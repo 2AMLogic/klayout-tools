@@ -56,6 +56,7 @@ from ..erc import (
     run_erc,
     validate_erc_spec,
 )
+from ..erc_antenna_diodes import diode_note
 from ..erc_pnr import supply_spec_from_pnr
 from ..erc_spec import DISCLOSURE_KIND_UNEXPRESSIBLE
 from ._request_file import RequestFileError, load_request_file
@@ -400,7 +401,7 @@ def _print_text(report: dict) -> None:
         print(
             f"{gate['gate_id']} ({escaped(label)}): "
             f"gate_area={gate['gate_area_um2']} um^2 "
-            f"antenna_verdict={gate['antenna_verdict']}{exempt}"
+            f"antenna_verdict={gate['antenna_verdict']}{exempt}{diode_note(gate)}"
         )
         for level in gate["levels"]:
             if level["step_area_um2"] is None:

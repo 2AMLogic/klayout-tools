@@ -180,9 +180,9 @@ _SKY130_ANTENNA_SOURCE_URL = (
 #: field oxide), Ant.c (Cont/gate) and Ant.d (cumulative via/gate) are not:
 #: the gate role is never graded and cont/via are `vias[]` roles, not
 #: `stackup` roles (same reason sky130's licon1/mcon/via1 never get a
-#: verdict). Ant.e/Ant.f (the with-diode limits, 20000 and 500) are not used
-#: because `klt erc` does not model protection diodes, so the conservative
-#: "w/o diode" limit applies, as for sky130.
+#: verdict). This table holds the no-diode limit; `erc_antenna_diodes`
+#: substitutes Ant.e (20000) on a gate meeting the runset's connected-diffusion
+#: criterion (#11761). Ant.f is unused, as via area is not graded.
 _SG13G2_ANTENNA_RATIO_MAX_EGAR: dict[str, tuple[float, str]] = {
     "Metal1": (200.0, "Ant_b"),
     "Metal2": (200.0, "Ant_b"),
@@ -212,7 +212,7 @@ _ANTENNA_SOURCE_URL_BY_PDK: dict[str, str] = {
     "gf180mcu": _gf180.ANTENNA_SOURCE_URL,
 }
 
-#: Tail of `levels[].antenna_ratio_source`: the limit used (always no-diode).
+#: Tail of `levels[].antenna_ratio_source` for the table's (no-diode) limit.
 _ANTENNA_SOURCE_NOTE_BY_PDK: dict[str, str] = {
     "sky130": "'Max EA/A w/o diode' column",
     "ihp-sg13g2": "IHP-Open-PDK v0.3.0, w/o-diode limit",

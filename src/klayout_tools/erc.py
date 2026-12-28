@@ -51,7 +51,6 @@ from __future__ import annotations
 from typing import Any
 
 from . import _warn, env_provenance, env_provenance_repo, erc_gate_population
-from . import erc_antenna_gf180mcu as _gf180
 from ._devices import (
     conductor_role_layers,
     cut_device_bodies,
@@ -90,6 +89,7 @@ from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason impor
     _resolve_antenna_limits,
     _skipped_accumulation_levels,
 )
+from .erc_antenna_diodes import annotate_diode_evidence
 from .erc_antenna_names import match_antenna_layers as match_antenna_layers
 from .erc_antenna_summary import antenna_summary, project_gates
 from .erc_antenna_supply import _supply_net_exemption, _supply_nets
@@ -1928,7 +1928,7 @@ def _accumulate_gates(
     # directly off the connectivity graph on the `findings_only` one (issue
     # #2219). Same answer either way; see `_gate_is_floating`.
     gate_floating: list[bool] = []
-    gf180_violations: list[tuple[dict[str, Any], Any]] = []
+    graded: list[tuple[dict[str, Any], Any]] = []
     candidate_count = len(candidates)
     for reached, net in enumerate(candidates, start=1):
         stage_count(reached, candidate_count, unit="nets")
@@ -1993,11 +1993,11 @@ def _accumulate_gates(
         gates.append(gate)
         gate_regions.append(gate_poly_region)
         gate_floating.append(is_floating)
-        if pdk == "gf180mcu" and gates[-1]["antenna_verdict"] == "violate":
-            gf180_violations.append((gates[-1], net))
+        if exemption is None and not findings_only:
+            graded.append((gate, net))
 
-    _gf180.annotate_contacted_diffusion(
-        gf180_violations, layout, top_cell, stackup, vias, active_region, l2n
+    annotate_diode_evidence(
+        pdk, graded, layout, top_cell, stackup, vias, active_region, l2n
     )
     return gates, gate_regions, gate_floating
 

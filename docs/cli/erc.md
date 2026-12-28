@@ -3806,31 +3806,95 @@ supply a limit you have confirmed, for a plain `pass`.
   `unchecked`. Without `--pdk`, the entries alone grade their roles.
 - **Same model.** The limit is applied by `klt erc`'s existing cumulative
   conductor-area ratio (`cumulative_area_um2 / gate_area_um2`, no diode
-  credit) — the same comparison the built-in table gets, not the foundry's
-  perimeter × `FLT` calculation.
+  credit, so the SG13G2 `Ant_e` credit never replaces a spec limit) — not the
+  foundry's perimeter × `FLT` calculation.
 - **The caller chooses the values.** `klt` does not know which stack option
   a layout was fabricated for and does not check the citation: select the
   values for the fabricated stack.
 
 ### SG13G2 antenna-ratio limits
 
-`--pdk ihp-sg13g2` uses the IHP-Open-PDK v0.3.0 antenna limit `Ant_b` from
+`--pdk ihp-sg13g2` uses the IHP-Open-PDK v0.3.0 antenna limits `Ant_b` and
+`Ant_e` from
 [`ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/sg13g2_tech_default.json`](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/v0.3.0/ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/sg13g2_tech_default.json)
-(cumulative metal area / gate area, *without* a protection diode; fetched
-2026-10-17). The `stackup` role names are the IHP layer names:
+(cumulative metal area / gate area). The `stackup` role names are the IHP
+layer names:
 
-| `stackup` role name | Limit | Source rule id |
-| -------------------- | ----: | --------------- |
-| `Metal1` … `Metal5`   | 200   | `Ant_b` |
-| `TopMetal1`            | 200   | `Ant_b` |
-| `TopMetal2`            | 200   | `Ant_b` |
+| `stackup` role name | No diode (`Ant_b`) | With diode (`Ant_e`) |
+| -------------------- | -----------------: | -------------------: |
+| `Metal1` … `Metal5`   | 200   | 20000 |
+| `TopMetal1`            | 200   | 20000 |
+| `TopMetal2`            | 200   | 20000 |
 
 Scope notes: `Ant.a` (GatPoly over field oxide), `Ant.c` (Cont/gate) and
-`Ant.d` (cumulative via/gate) cannot produce a `levels[]` verdict — the gate
-role is never graded and cont/via are `vias[]` roles. `Ant.e`/`Ant.f` (the
-with-diode limits) are not used because `klt erc` does not model protection
-diodes. A spec that names its layers differently (e.g. `met1`) leaves those
-levels `unchecked` and rolls up to `clean_partial`.
+`Ant.d`/`Ant.f` (cumulative via/gate) cannot produce a `levels[]` verdict —
+the gate role is never graded and cont/via are `vias[]` roles. A spec that
+names its layers differently (e.g. `met1`) leaves those levels `unchecked` and
+rolls up to `clean_partial`.
+
+#### Protection-diode evidence and credit (issue #11761)
+
+Every graded gate of an `ihp-sg13g2` run carries `gates[].antenna_diode`. It
+follows the pinned runset,
+[`rule_decks/antenna.drc`](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/v0.3.0/ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/antenna.drc),
+and reports two different quantities:
+
+```json
+"antenna_diode": {
+  "status": "assessed",
+  "unavailable_reason": null,
+  "connected_diffusion_area_um2": 1.0,
+  "connected_marked_diode_area_um2": 1.0,
+  "credit_eligible": true
+}
+```
+
+- **`connected_diffusion_area_um2`** — the runset's credit quantity. It is the
+  total area of every diffusion polygon that the gate's net contacts, summed
+  over the completed net. Diffusion means `Activ` (1/0) minus `GatPoly` (5/0),
+  minus `nSD.block` (7/21) where no `pSD` (14/0) is drawn. A polygon is
+  contacted when a `Cont` (6/0) overlaps it under the net's own `Metal1` (8/0).
+  It includes a driver's source/drain and any tap, not only protection diodes.
+- **`connected_marked_diode_area_um2`** — the part of that diffusion under
+  `Recog.diode` (99/31) that is a `dantenna` (no `pSD`, outside `NWell` 31/0)
+  or a `dpantenna` (`pSD`, inside `NWell`). Zero means no marked antenna diode
+  is connected, whatever the credit quantity says. This field never decides the
+  limit.
+- **`credit_eligible`** — `connected_diffusion_area_um2 > 0.16`, strictly, as
+  the runset's `has_diode` flag. When `true`, the gate's levels graded from the
+  built-in table report `antenna_ratio_max: 20000.0` and an
+  `antenna_ratio_source` citing `'Ant_e'`; a ratio above 20000 still violates.
+  When `false` they keep 200 and `'Ant_b'`.
+
+Only connected geometry counts. A diode that is merely nearby, or that shares a
+label with the gate net without a conductor path, gives no credit. A level
+graded from the spec's `antenna_limits` keeps that limit, eligible or not.
+
+**Assessed absence vs. unavailable evidence.** `status: "assessed"` with zero
+areas means the net was checked and contacts no such diffusion. When the spec
+cannot support the check, `status` is `"unavailable"`, both areas are `null`,
+`credit_eligible` is `false` and the verdicts are the conservative no-diode
+ones. `unavailable_reason` is then:
+
+| `unavailable_reason` | The spec needs |
+| -------------------- | -------------- |
+| `gate_layer_not_gatpoly` | `stackup[0].layer` to be `GatPoly` 5/0 |
+| `active_layer_not_activ` | `stackup[0].active_layer` to be `Activ` 1/0 |
+| `no_metal1_contact` | a `vias[]` entry on `Cont` 6/0 between the gate role and a `stackup` role on `Metal1` 8/0 |
+
+Exempt supply gates and `--findings-only` runs carry no `antenna_diode`.
+
+**Remaining differences from the runset.** A verdict here is not a signoff
+result:
+
+- The ratio's numerator includes the gate role's own `GatPoly` area; the
+  runset sums metal only. This makes `klt erc` stricter.
+- A level violates when its ratio is strictly above the limit; the runset also
+  flags a ratio equal to it.
+- The runset lets contacted diffusion conduct, so two metal nets that meet only
+  in diffusion are one net there and two here.
+- Via area (`Ant.d`/`Ant.f`) is not graded, and the minimum-diode-size,
+  well-placement rules (`Ant.g`–`Ant.i`) are not checked — run the runset.
 
 An unrecognised `--pdk` name (anything other than `sky130`, `ihp-sg13g2` or
 `gf180mcu`) is a clean exit-1 error, checked eagerly before the layout is even
@@ -4033,6 +4097,10 @@ net's routing:
   general-purpose fix — it bleeds off accumulated charge electrically
   regardless of which layer is at fault — so it is always a valid
   fallback. `target_layer` is `null` in this case.
+- **`"area_reduction"`** (issue #11761) — replaces `"diode_insertion"` on an
+  SG13G2 level graded against `Ant_e`: the net's connected diffusion is already
+  credited, so another diode does not raise the limit. Reduce the metal area
+  connected to the gate. `target_layer` is `null`.
 
 See `klayout_tools.erc._antenna_remedy`'s own docstring for the exact
 per-level logic, and `tests/test_erc.py`'s `# --- run_erc: antenna-
@@ -4540,6 +4608,12 @@ forward regardless (a `diode_insertion` remedy):
 | `gates[].antenna_exemption` | object | (issue #9453) Present **only** on a gate net that is a declared supply — a `nets[]` entry with `kind: "supply"`, or a name tied to one by `same_net_as` — in a run that accumulates (absent under `--findings-only`): `{"reason", "nets"}`. Such a gate is exempt from antenna grading: `antenna_verdict` is `"unchecked"`, every `levels[]` quantity is `null` (the `--findings-only` shape), and its levels are one `coverage.inapplicable` record (`antenna:["<gate_id>"]`, reason `supply_net`), never skipped. See "Declared-supply gate nets are exempt" above. |
 | `gates[].antenna_exemption.reason` | string | Always `"supply_net"` — the same token as the gate's coverage record carries. |
 | `gates[].antenna_exemption.nets` | array\<string\> | The `kind: "supply"` `nets[].name` values the exemption rests on, sorted — the supply declarations, not an alias label the net happened to carry. |
+| `gates[].antenna_diode` | object | (issue #11761) Present **only** on graded (non-exempt) gates of a `--pdk ihp-sg13g2` run: `{"status", "unavailable_reason", "connected_diffusion_area_um2", "connected_marked_diode_area_um2", "credit_eligible"}`. See "Protection-diode evidence and credit" above. |
+| `gates[].antenna_diode.status` | string | `"assessed"` or `"unavailable"`. |
+| `gates[].antenna_diode.unavailable_reason` | string \| null | `null` when assessed; else `"gate_layer_not_gatpoly"`, `"active_layer_not_activ"` or `"no_metal1_contact"`. |
+| `gates[].antenna_diode.connected_diffusion_area_um2` | number \| null | Contacted non-gate diffusion connected to the net, µm² — the quantity the credit is decided on. `null` when unavailable. |
+| `gates[].antenna_diode.connected_marked_diode_area_um2` | number \| null | The part of that area that is a marked `dantenna`/`dpantenna`, µm². `null` when unavailable. |
+| `gates[].antenna_diode.credit_eligible` | boolean | `connected_diffusion_area_um2 > 0.16`; `false` when unavailable. |
 | `gates[].levels` | array\<object\> | One entry per `stackup` role, in fabrication order — see below.                                  |
 | `levels[].layer` | string          | The contributing `stackup` role's own `name`.                                                     |
 | `levels[].step_area_um2` | number \| null | This net's own merged area on this role's layer, in µm². `null` on a `--findings-only` run (issue #2219) — the accumulation was not performed — and on an exempt declared-supply gate (issue #9453). |
@@ -4549,10 +4623,10 @@ forward regardless (a `diode_insertion` remedy):
 | `levels[].antenna_ratio_source` | string \| null | A citation for `antenna_ratio_max` (source URL + rule id + column), `"spec antenna_limits[<i>]: <source>"` for a caller-supplied limit, or `null` when unchecked. |
 | `levels[].verdict` | string        | `"pass"`, `"violate"`, or `"unchecked"` — see "Antenna-ratio verdict" above.                      |
 | `levels[].remedy` | object \| null | Fix guidance (issue #908, Phase 3) — `null` unless `verdict == "violate"`. See "Antenna-violation fix guidance" above and below. |
-| `remedy.type`    | string          | `"layer_jumping"` or `"diode_insertion"` — see "Antenna-violation fix guidance" above for the selection rule. |
+| `remedy.type`    | string          | `"layer_jumping"`, `"diode_insertion"` or `"area_reduction"` — see "Antenna-violation fix guidance" above for the selection rule. |
 | `remedy.net`     | string \| null  | The violating gate's own net name — identical to `gates[].net`.                                  |
 | `remedy.layer`   | string          | The violating `levels[].layer` value — identical to the entry this remedy is attached to.        |
-| `remedy.target_layer` | string \| null | For `"layer_jumping"`, the adjacent `stackup` role name to route through instead; `null` for `"diode_insertion"`. |
+| `remedy.target_layer` | string \| null | For `"layer_jumping"`, the adjacent `stackup` role name to route through instead; `null` otherwise. |
 | `remedy.justification` | string    | Human-readable explanation citing the specific ratio/limit values and (for `"layer_jumping"`) the target layer's own margin.     |
 | `antenna_summary` | object         | (issue #10216) Present **only** on a `--pdk --omit-antenna-tables` run: what the dropped passing `gates[]` rows said, as counts — `{"gates", "levels"}`. Absent otherwise, including the ungraded `--omit-antenna-tables` forms — see "Committing a graded report" above. |
 | `antenna_summary.gates` | object    | Gate-wide counts, one key per `antenna_verdict` — `pass`, `pass_partial`, `violate`, `unchecked` — plus `exempt` (gates carrying `antenna_exemption`, counted only there, since their verdict is `"unchecked"`). The five always sum to `gate_count`. |
