@@ -154,6 +154,8 @@ if TYPE_CHECKING:
 
     import klayout.db as kdb
 
+    from .extract_resistance_graph_caps import ResistanceGraphCaps
+
 
 #: Integer revision of the ``--parasitics`` R/C extraction model (issue #2957).
 #: Emitted as ``parasitics.model_revision``. Bump it whenever a change alters
@@ -584,7 +586,7 @@ def _measure_ground_roles(
     non_metal_roles: list[tuple[str, Any, list[int], list[int]]],
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
-    resistance_graph_caps: Mapping[str, int] | None,
+    resistance_graph_caps: ResistanceGraphCaps | None,
     pin_labels: PinLabelScope | None,
     parasitics_top_cell_only: bool,
     *,
@@ -692,7 +694,7 @@ def _compute_parasitics(
     capacitor_top_regions: dict[str, kdb.Region] | None = None,
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     pin_labels: PinLabelScope | None = None,
     *,
     resistance_ports: Sequence[ResistancePort] = (),
@@ -827,17 +829,15 @@ def _compute_parasitics(
     ``resistance_graph=True`` (``klt extract --resistance-graph``) attaches a
     ``resistance_graph`` object to every ground entry, built by
     :func:`~klayout_tools.extract_graph_ports.resistance_graph_report` from the
-    per-net geometry Pass 1 already holds. It is purely additive:
-    ``resistance_ohm`` and every other field keep their legacy value, and with
-    ``False`` (the default) no key is added and no graph work runs. Each
+    per-net geometry Pass 1 already holds. Existing fields keep their values.
+    With the graph disabled (the default), this pass is skipped. Each
     landing's per-cut resistance resolves from the deck (issue #6917; see
     :func:`~klayout_tools.extract_cut_resistance.cut_resistance_resolver`), so
     a net whose landing types are curated solves without
     ``--resistance-graph-r-cut``. On a net named by ``resistance_ports``
-    (issue #10675) the declared ports are the graph's only terminals.
-    ``pin_labels`` (``klt pex --resistance-network`` only, issue #10720) also
-    solves each net with two or more pin labels with one port per label
-    position.
+    (issue #10675) the declared ports are the graph's only terminals. With
+    ``klt pex --resistance-network``, nets with multiple admitted pin labels
+    also get a solve with a port per position (#10720).
 
     Returns a 3-tuple:
 
@@ -1658,32 +1658,27 @@ def _emit_single_net_parasitics(
     variants = options.variants
     drop_r = variants is not None and variants.drops_r(net_escaped)
     drop_c = variants is not None and variants.drops_c_ground(net_escaped)
-    site = NetSite(
-        entry,
-        net,
-        ctx.integ.add_node(net_escaped, origin_id),
-        origin_id,
-        instance_name,
-        # Snapshot before mutating: moving a terminal off `net` changes
-        # what `net.each_terminal()` would yield mid-iteration.
-        list(net.each_terminal()),
-        max(
-            _lumped_resistance_ohm(entry, options.emit_selected_resistance),
-            _MIN_PARASITIC_R_OHM,
-        ),
-    )
+    # Snapshot before mutating: moving a terminal off `net` changes
+    # what `net.each_terminal()` would yield mid-iteration.
+    refs = list(net.each_terminal())
     # `drop-r`/`drop-r-body` (issues #3056/#7317): the terminals that stay on
     # the hub. A variant or a `--mom-rlc-net` override keeps the net off the
     # reduced-network path (issue #6899), so only a clean plan takes it.
-    hub_only = star_hub_only_indices(variants, net_escaped, drop_r, site.terminal_refs)
+    hub_only = star_hub_only_indices(variants, net_escaped, drop_r, refs)
     network, mapping = reduced_network_plan(
         entry,
-        site.terminal_refs,
+        refs,
         emit_resistance_network=options.emit_resistance_network,
         variant_dropped_r=drop_r or bool(hub_only),
         variant_dropped_c=drop_c,
         emit_selected_resistance=options.emit_selected_resistance,
     )
+    # Built after the plan, which can put an over-budget net back on the
+    # legacy resistance (issue #11175).
+    r_ohm = _lumped_resistance_ohm(entry, options.emit_selected_resistance)
+    node = ctx.integ.add_node(net_escaped, origin_id)
+    r_ohm = max(r_ohm, _MIN_PARASITIC_R_OHM)
+    site = NetSite(entry, net, node, origin_id, instance_name, refs, r_ohm)
     ladder = (
         options.distributed_rc_nets is not None
         and net_escaped in options.distributed_rc_nets
