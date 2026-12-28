@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 import test_sim_batch_launch_process as fake_fleet
+from helpers.batch_aws_shim import uploaded_jobs
 from klayout_tools import sim_batch_launch_process as launch_process
 from klayout_tools import sim_batch_launch_supervisor as supervisor
 from test_sim_batch_launch_process import (
@@ -143,11 +144,25 @@ def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
     job_ids = [job_id for job_id, _state in shards()]
     assert [state for _job, state in shards()] == ["submitted", "pending"]
 
+    # A row whose launch writes were lost reads the same, so the repeat needs
+    # the fleet inventory to show that no instance holds the job.
+    inventory = fleet.root / "inventory.json"
+    hidden = inventory.rename(fleet.root / "inventory.hidden")
+    status, out, err = _Client(fleet, args, mode="ok").finish()
+
+    assert status == 1 and fleet.launches() == [], err
+    assert "batch_job_status_unreadable" in out + err
+    assert shards() == [(job_ids[0], "submitted"), (job_ids[1], "pending")]
+    assert uploaded_jobs(fleet.root) == job_ids[:1]
+
+    hidden.rename(inventory)
     status, out, err = _Client(fleet, args, mode="ok").finish()
 
     assert status == 0, err
     assert fleet.launches() == job_ids
     assert shards() == [(job_id, "launched") for job_id in job_ids]
+    # The first shard's upload was read back and launched, not replaced.
+    assert sorted(uploaded_jobs(fleet.root)) == sorted(job_ids)
 
 
 @pytest.mark.parametrize("mode, code", [("holder", 0), ("holder-failed", 3)])

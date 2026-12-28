@@ -457,6 +457,7 @@ def attach_recorded_job(
     ``BatchError`` becomes the ``SimError`` every backend entry point raises.
     """
     from .sim_batch import _run_batch_job
+    from .sim_batch_submit_contract import mapped_submission
 
     checked = sim_batch_receipt.check_attach_receipt(
         artifacts_dir,
@@ -480,6 +481,7 @@ def attach_recorded_job(
             request_dir=request_dir,
             attach=True,
             batch_netlist=batch_netlist,
+            recorded_submission=mapped_submission(artifacts_dir, job_id),
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

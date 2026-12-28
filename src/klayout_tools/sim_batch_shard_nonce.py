@@ -10,7 +10,7 @@ and ``--resume`` refused a map the same request had just written.
 
 As for a single job's receipt (#11346), everything this host *can* read is
 compared, and only the nonce is let through. A map written since records the
-closure key it was keyed with (:data:`sim_batch_shard_map.CLOSURE_KEY`); an
+closure key it was keyed with (:data:`CLOSURE_KEY`); an
 attach re-keys this run under those recorded nonces and hashes it again.
 Equal, and only the nonces differ: the map is collected, and every shard
 reports the entries as unverified, never as verified. A map without the key,
@@ -24,12 +24,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
 from .sim_netlist_scope import UNVERIFIED_CLOSURE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch_shard_fingerprint import RunFingerprint
+
+#: Top-level key of a shard map written for a deck with worker-resolved
+#: includes (issue #11581): the include-closure key, nonces included, that
+#: its fingerprint was computed with, so an attach can re-key a later run.
+CLOSURE_KEY = "netlist_closure"
 
 
 def host_resolved(closure: Any) -> tuple[dict[str, str], ...]:
@@ -60,7 +64,7 @@ def candidates(
     differs from this run's in nothing this host can read."""
     if run is None or not (own := host_resolved(getattr(run, "closure", None))):
         return ()
-    recorded = document.get(sim_batch_shard_map.CLOSURE_KEY)
+    recorded = document.get(CLOSURE_KEY)
     if recorded is None:
         return own
     from .sim_batch_netlist import nonce_only_entries
@@ -78,7 +82,7 @@ def tolerance(
     is as it was, and the map may be collected with these entries reported
     unverified. Empty otherwise: no key on record, another key, or something
     else that differs."""
-    recorded = document.get(sim_batch_shard_map.CLOSURE_KEY)
+    recorded = document.get(CLOSURE_KEY)
     if run is None or recorded is None or not candidates(document, run):
         return ()
     if run.under(run.requirement, recorded) != str(document["fingerprint"]):
@@ -87,6 +91,9 @@ def tolerance(
 
 
 def job_ids(document: dict[str, Any]) -> list[str]:
+    # Deferred: the shard map imports CLOSURE_KEY from this module.
+    from . import sim_batch_shard_map
+
     try:
         return [
             str(entry["job_id"])
@@ -103,7 +110,7 @@ def nonce_note(document: dict[str, Any], unverified: Sequence[dict[str, str]]) -
     which, and why the map's fingerprint cannot be compared on them -- it
     records no key to re-key this run under, or its key says something else
     differs too."""
-    if not document.get(sim_batch_shard_map.CLOSURE_KEY):
+    if not document.get(CLOSURE_KEY):
         why = (
             "this map records no include-closure key, so one written from "
             "this same deck by another run, or by a klt before #11581, "

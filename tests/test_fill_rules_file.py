@@ -30,7 +30,7 @@ from klayout_tools.fill_rules_file import load_fill_rules
 _BAD_FILES = [
     ("[]", "must decode to a JSON object, got an array"),
     ('{"Process": "x"}', "--rules: unknown key(s) Process"),
-    ("{}", "--rules needs a non-empty 'layers' array"),
+    ("{}", "--rules needs a non-empty 'layers' or 'patterns' array"),
     ('{"layers": []}', "--rules needs a non-empty 'layers' array"),
     ('{"layers": [5]}', "layers[0] must be a JSON object, got 5"),
     (
@@ -200,7 +200,7 @@ def test_an_entry_may_name_its_own_fill_layers(tmp_path):
         gate_entry(exclude_layers=[[20, 4]]),
     )
 
-    assert [r.fill_layers for r in load_fill_rules(path)] == [
+    assert [r.fill_layers for r in load_fill_rules(path).layers] == [
         ((10, 0), (10, 5)),
         ((20, 4),),
     ]

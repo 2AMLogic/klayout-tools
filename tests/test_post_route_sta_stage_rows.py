@@ -9,6 +9,9 @@ import pytest
 
 from klayout_tools.post_route_sta_stages import _stage_rows
 
+#: The three ``-fields`` stage keys (issue #11198), null on a table without them.
+NO_FIELDS = {"fanout": None, "cap_pf": None, "slew_ns": None}
+
 
 @pytest.mark.parametrize("pin_index", [0, 1, 2], ids=["start", "middle", "end"])
 @pytest.mark.parametrize("edge", ["", "v", "^", "vv", "^v"])
@@ -30,7 +33,13 @@ def test_stage_rows_preserve_v_prefixed_pin(pin_index, edge, separator):
 
     assert reason is None
     assert rows == [
-        {"pin": pins[0], "cell": "flop", "incr_ns": 0.25, "path_ns": 0.25},
-        {"pin": pins[1], "cell": "buffer", "incr_ns": 0.125, "path_ns": 0.375},
-        {"pin": pins[2], "cell": "flop", "incr_ns": 0.0, "path_ns": 0.375},
+        {"pin": pins[0], "cell": "flop", "incr_ns": 0.25, "path_ns": 0.25, **NO_FIELDS},
+        {
+            "pin": pins[1],
+            "cell": "buffer",
+            "incr_ns": 0.125,
+            "path_ns": 0.375,
+            **NO_FIELDS,
+        },
+        {"pin": pins[2], "cell": "flop", "incr_ns": 0.0, "path_ns": 0.375, **NO_FIELDS},
     ]

@@ -35,9 +35,7 @@ if TYPE_CHECKING:
 #: deck's substrate net. ``Net.cluster_id`` of an extracted net is never 0.
 _RESERVED = 0
 
-#: The side in um of the finite reference electrode that replaces each
-#: 2 x 2 dbu point. The reference resolves spreading both at the probe and
-#: where a narrow wire opens into the pad.
+#: Side in µm of the finite electrode used to check 2 x 2 dbu point contacts.
 POINT_PROBE_UM = 0.5
 
 
@@ -75,24 +73,33 @@ class PinLabelScope:
             set(self.owners.get(name.casefold(), ())) - {net_id}
         )
 
-    def attach(
+    def record_labels(
         self,
         entry: dict[str, Any],
         l2n: kdb.LayoutToNetlist,
         net: kdb.Net,
         label_layers: Mapping[int, str],
-        dbu: float,
-        build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
-    ) -> None:
-        """Solve the split for an admitted net with multiple labels. Verify
-        point-attached labels against the finite-probe bounds before emission."""
+    ) -> tuple[SplitPins, set[PinSite]] | None:
+        """Record admitted labels before either graph can run out of time."""
         if not net.cluster_id or net.pin_count() != 1:
-            return
+            return None
         sites = pin_label_sites(l2n, net, label_layers, None)
         labels = {site.name for site in sites if self.admits(net.cluster_id, site)}
         if len(labels) < 2:
-            return
+            return None
         split = SplitPins(tuple(sorted(labels)))
+        entry["_split_pins"] = split
+        return split, sites
+
+    def solve(
+        self,
+        split: SplitPins,
+        sites: set[PinSite],
+        net: kdb.Net,
+        dbu: float,
+        build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
+    ) -> None:
+        """Try a second graph with a port at each usable label position."""
         tied = net.expanded_name() in self.tied
 
         def add_pins(ports: list[PortInput], roles: list[RoleInput]) -> None:
@@ -101,15 +108,14 @@ class PinLabelScope:
         try:
             usable = _usable_sites(net, sites, self, tied)
             candidate = build(add_pins=add_pins)
-            split.graph, split.owners = candidate
             if split.pointed and (
                 reason := _point_reason(build, candidate, usable, dbu, tied)
             ):
                 raise _StaysJoined(reason)
+            split.graph, split.owners = candidate
         except _StaysJoined as refusal:
             split.reason = refusal.args[0]
             split.graph, split.pins = None, ()
-        entry["_split_pins"] = split
 
 
 def _name_owners(
