@@ -3452,10 +3452,16 @@ inventory checkout's Git environment, including its own index, even when
 the caller exports `GIT_INDEX_FILE`, `GIT_DIR` or `GIT_WORK_TREE`.
 Ordinary invocations still honor an index supplied by a Git hook.
 
-Resolution captures the merge parents before the checks run and verifies
-them again when publishing. If someone aborts, completes or replaces the
-merge while a check runs, resolution exits `1` and leaves the current pair
-intact. Retry against the checkout you want to attest.
+Resolution runs declared commands fresh. The job ledger does not record
+which Git index a command read, so `--resolve` neither reuses nor stores
+ledger results, even with `--retry-failed`.
+
+Resolution captures the merge parents and the staged paths, modes, blob IDs
+and conflict stages before checks run. It verifies them again under the Git
+index lock before replacing either file. If someone aborts, completes or
+replaces the merge, or changes the index (for example, by staging a new glob
+match), resolution exits `1` and leaves the current pair intact. Retry against
+the checkout you want to attest.
 
 **The pair is re-derived, never copied.** Coverage and pins come from the
 normal attestation over the resolved tree and index -- glob membership from
@@ -3470,7 +3476,9 @@ branch's contribution. At each commit, the envelope must bind the records
 path identified there and its `attestation.covered` must agree with the
 records membership. Parent envelopes can be plain JSON or gzip-compressed
 JSON, detected by content. A commit predating the first pair can lack both files.
-An incomplete pair or several candidates cause a refusal.
+An incomplete pair or several candidates cause a refusal. At publication,
+an existing readable format-2 envelope at `--output` must bind the intended
+inventory and records file, even if it was first created during the merge.
 
 - **Members.** A line one branch renewed or added stands, and its pin is
   whatever the merged file hashes to. A member both branches changed, whose
@@ -3491,6 +3499,14 @@ An incomplete pair or several candidates cause a refusal.
   pass `--accept-member PATH`. `changed_on_one_side` describes only what the
   written pair holds: a removal the resolution undid is not listed. A restored
   member is compared with the rule of the parent that kept it.
+
+  A local filename can spell the same `repo@commit:path` as a pinned Git
+  source. That spelling is ambiguous. Use `--accept-member ./repo@commit:path`
+  for the local file and `--accept-member git://repo@commit:path` for the Git
+  source. If both require a decision, pass both flags after reviewing each
+  member. The JSON entries give the explicit spelling in `selector`. In
+  Git selectors the repository and path are percent-encoded so that `@`
+  and `:` within either field cannot be mistaken for separators.
 - **Judgments.** The non-`present` checks are merged three ways by `id`:
   identical entries once, one side's change kept, and both sides' additions
   kept, written in the format's canonical `id` order. The same `id` judged
@@ -3505,7 +3521,9 @@ An incomplete pair or several candidates cause a refusal.
   pair with the ordinary `--records` write. A judgment the resolution declares that
   neither branch attested is run like any other and reported as `new`. If the
   resolution restores an ID that one branch removed, its entry must match the
-  parent that retained it.
+  parent that retained it. A duplicate ID in any one of the three envelopes
+  is refused before reconciliation, with the ID listed in
+  `error.resolve.judgments.duplicates`.
 
 **Diagnostics.** A refusal is exit `1` with nothing written, and both
 artifacts exactly as they were. Under `--format json` the error envelope on
@@ -3572,9 +3590,9 @@ ordinary `--records` write with `resolve.merge: null`, and on a current pair
 a byte-for-byte no-op (exit `0`, the files and their mtimes untouched),
 including when the envelope is compressed or uses different JSON formatting.
 `--accept-member` without a merge is refused, as is one naming a member
-both branches did not change. `--resolve` needs `--records` (so `--output`,
-and never `--check`, item 2 or `--update-tool-pin`); `--skip-local-only`
-and `--retry-failed` combine with it as with any write. Classic
+that needs no decision. `--resolve` needs `--records` (so `--output`,
+and never `--check`, item 2 or `--update-tool-pin`). `--skip-local-only`
+can still carry local-only checks. Classic
 attestations, and the ordinary `--records` write and `--check`, are
 unchanged: the manual path after a refusal is still that write, run once
 you have reviewed what the refusal named.

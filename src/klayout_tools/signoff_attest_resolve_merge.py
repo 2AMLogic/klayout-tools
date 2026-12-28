@@ -23,6 +23,7 @@ import functools
 import gzip
 import json
 import operator
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -138,23 +139,27 @@ def contribution(
     return next(iter(found.items()), None)
 
 
-def record_format_envelope(blob: bytes) -> dict[str, Any] | None:
-    """``blob`` parsed, when it is a record-format envelope of keyed checks."""
+def decode_record_envelope(blob: bytes) -> dict[str, Any] | None:
+    """Read the envelope even if its checks need repair, to protect its owner."""
     try:
         data = gzip.decompress(blob) if blob.startswith(GZIP_MAGIC) else blob
         doc = json.loads(data.decode("utf-8"))
     except READ_ERRORS + (ValueError, RecursionError):
         return None
-    attestation = doc.get("attestation") if isinstance(doc, dict) else None
+    if isinstance(doc, dict) and doc.get("kind") == RECORDS_ENVELOPE_KIND:
+        return doc
+    return None
+
+
+def record_format_envelope(blob: bytes) -> dict[str, Any] | None:
+    """``blob`` parsed, when it is a record-format envelope of keyed checks."""
+    doc = decode_record_envelope(blob)
+    if doc is None:
+        return None
+    attestation = doc.get("attestation")
     checks = attestation.get("checks") if isinstance(attestation, dict) else None
-    if (
-        isinstance(doc, dict)
-        and doc.get("kind") == RECORDS_ENVELOPE_KIND
-        and isinstance(checks, list)
-        and all(
-            isinstance(check, dict) and isinstance(check.get("id"), str)
-            for check in checks
-        )
+    if isinstance(checks, list) and all(
+        isinstance(check, dict) and isinstance(check.get("id"), str) for check in checks
     ):
         return doc
     return None
@@ -178,7 +183,7 @@ def _side_envelope(
             block,
             [rel],
         )
-    bound = _bound_audit(doc)
+    bound = bound_audit(doc)
     inventory, records = audit
     if bound is None or bound[0] != inventory or records not in (None, bound[1]):
         theirs = (
@@ -197,7 +202,7 @@ def _side_envelope(
     return doc, bound[1]
 
 
-def _bound_audit(envelope: Mapping[str, Any]) -> tuple[str, str] | None:
+def bound_audit(envelope: Mapping[str, Any]) -> tuple[str, str] | None:
     """The ``(inventory, records)`` paths a record-format ``envelope`` binds,
     ``None`` when its declarations do not hold together."""
     try:
@@ -290,9 +295,21 @@ def _side_evidence(
             block,
             [declared, envelope_path],
         )
+    checks = doc["attestation"]["checks"]
+    counts = Counter(check["id"] for check in checks)
+    duplicates = sorted(key for key, count in counts.items() if count > 1)
+    if duplicates:
+        block["judgments"]["duplicates"] = duplicates
+        shown = ", ".join(repr(key) for key in duplicates)
+        raise Refusal(
+            f"the envelope '{envelope_path}' at {side} ({rev}) has duplicate "
+            f"judgment IDs: {shown}. Settle each ID before reconciling. {_NOTHING}",
+            block,
+            duplicates,
+        )
     return ParentEvidence(
         {_unique_key(line): line for line in lines},
-        {check["id"]: check for check in doc["attestation"]["checks"]},
+        {check["id"]: check for check in checks},
     )
 
 

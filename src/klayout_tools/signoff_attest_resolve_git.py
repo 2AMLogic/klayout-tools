@@ -16,6 +16,7 @@ import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 from .env_provenance import find_repo_root
@@ -140,6 +141,17 @@ def hold_checkout_index(root: str) -> Iterator[None]:
         yield
     finally:
         lock.unlink()
+
+
+def index_snapshot(root: str) -> bytes:
+    """Fingerprint staged paths, modes, blobs and conflict stages, ignoring
+    Git's stat cache (a read-only status query can refresh it)."""
+    listed = git(root, "ls-files", "--stage", "-z")
+    if listed.returncode != 0:
+        raise AttestationError(
+            f"--resolve could not read the checkout index in '{root}'. {_NOTHING}"
+        )
+    return sha256(listed.stdout).digest()
 
 
 def unmerged_paths(root: str) -> list[str]:

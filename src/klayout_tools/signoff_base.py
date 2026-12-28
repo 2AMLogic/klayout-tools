@@ -349,6 +349,11 @@ def checkout_index(enabled: bool) -> Iterator[None]:
         _USE_CHECKOUT_INDEX.reset(token)
 
 
+def using_checkout_index() -> bool:
+    """Whether the current audit requires the checkout's own Git context."""
+    return _USE_CHECKOUT_INDEX.get()
+
+
 def checkout_env(*, use_checkout_index: bool = False) -> dict[str, str]:
     """The environment for a git query about one checkout: ``-C <root>`` then
     decides the repository. Commit hooks can name an index via
@@ -358,13 +363,13 @@ def checkout_env(*, use_checkout_index: bool = False) -> dict[str, str]:
         for key, value in os.environ.items()
         if key not in _GIT_REPOSITORY_ENV
     }
-    if use_checkout_index or _USE_CHECKOUT_INDEX.get():
+    if use_checkout_index or using_checkout_index():
         env.pop("GIT_INDEX_FILE", None)
     return env
 
 
 def attestation_env() -> dict[str, str]:
     """Declared commands inherit the caller's Git settings except during resolution."""
-    if _USE_CHECKOUT_INDEX.get():
+    if using_checkout_index():
         return checkout_env()
     return dict(os.environ)

@@ -12,8 +12,10 @@ both branches changed. A digest alone may differ: pins are re-derived.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
+from urllib.parse import quote
 
 from .signoff_attest_resolve_git import _NOTHING
 from .signoff_attest_resolve_merge import (
@@ -23,7 +25,7 @@ from .signoff_attest_resolve_merge import (
     _attested_by,
     three_way,
 )
-from .signoff_git_source import member_label
+from .signoff_git_source import git_scoped, member_label
 from .signoff_records import _unique_key
 
 
@@ -104,21 +106,52 @@ def _classify(
     return members
 
 
-def _accept(members: Mapping[str, Any], accept: Sequence[str], block: dict) -> None:
-    """Mark each member needing a decision ``accepted`` or not; refuse an
-    acceptance that names none of them."""
-    gated = [
+def _selector(path: Any) -> str:
+    """Keep scope and field boundaries even when two locators print alike."""
+    if not git_scoped(path):
+        return f"./{path}"
+    repo = quote(path["repo"])
+    name = quote(path["path"])
+    return f"git://{repo}@{path['commit'].lower()}:{name}"
+
+
+def _accept(
+    members: Mapping[str, Any], known: MemberLines, accept: Sequence[str], block: dict
+) -> None:
+    """Resolve each spelling to one record identity before granting any decision."""
+    decisions = [
         *members["changed_on_both_sides"],
         *members["missing"],
         *members["altered"],
     ]
-    taken: set[str] = set()
-    for entry in gated:
-        label = member_label(entry["path"])
-        matched = [value for value in accept if value in (label, entry["path"])]
-        entry["accepted"] = bool(matched)
-        taken.update(matched)
-    unused = [value for value in accept if value not in taken]
+    gated = {_unique_key(entry): entry for entry in decisions}
+    names: dict[str, set[tuple[Any, ...]]] = defaultdict(set)
+    for key, line in known.items():
+        path = line["path"]
+        names[member_label(path)].add(key)
+        names[_selector(path)].add(key)
+    for entry in decisions:
+        entry["accepted"] = False
+        if len(names[member_label(entry["path"])]) > 1:
+            entry["selector"] = _selector(entry["path"])
+
+    unused = []
+    for value in accept:
+        matches = names[value]
+        if len(matches) > 1:
+            choices = sorted(_selector(known[key]["path"]) for key in matches)
+            flags = " or ".join(f"--accept-member {choice}" for choice in choices)
+            raise Refusal(
+                f"--accept-member '{value}' is ambiguous. Select each member "
+                f"separately with {flags}. {_NOTHING}",
+                block,
+                [value, *choices],
+            )
+        key = next(iter(matches), None)
+        if key is None or key not in gated:
+            unused.append(value)
+        else:
+            gated[key]["accepted"] = True
     if not unused:
         return
     shown = ", ".join(f"--accept-member '{value}'" for value in unused)
@@ -140,7 +173,11 @@ def _unaccepted(members: Mapping[str, Any], kind: str) -> tuple[list, list[str],
     flags that would accept them."""
     refused = [entry for entry in members[kind] if not entry["accepted"]]
     names = [member_label(entry["path"]) for entry in refused]
-    return refused, names, " ".join(f"--accept-member {name}" for name in names)
+    flags = [
+        f"--accept-member {entry.get('selector', member_label(entry['path']))}"
+        for entry in refused
+    ]
+    return refused, names, " ".join(flags)
 
 
 def _refuse_changed_on_both(members: Mapping[str, Any], block: dict) -> None:
@@ -212,7 +249,7 @@ def reconcile_members(
     base, ours, theirs = (parent.members for parent in parents)
     fresh = {_unique_key(line): line for line in records["lines"]}
     block["members"] = members = _classify(base, ours, theirs, fresh)
-    _accept(members, accept, block)
+    _accept(members, base | ours | theirs | fresh, accept, block)
     _refuse_changed_on_both(members, block)
     _refuse_missing(members, ours, theirs, block)
     _refuse_altered(members, block)

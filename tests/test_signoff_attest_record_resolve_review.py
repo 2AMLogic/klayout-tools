@@ -6,6 +6,7 @@ does not lose a records file's ownership. The fixtures are in
 
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
 
@@ -28,9 +29,11 @@ from test_signoff_attest_record_resolve import (
     _envelope,
     _merged,
     _resolve,
+    _same_member,
     _settled_inventory,
     _write,
 )
+from test_signoff_attest_record_resolve_parents import _argv
 
 _RIGHT = "command:audit:name=right"
 
@@ -127,6 +130,61 @@ def test_a_parent_envelope_of_another_audit_is_refused(tmp_path, capsys, monkeyp
 
 
 # --- another audit's conflicts ------------------------------------------------ #
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_a_staged_envelope_created_during_the_merge_stays_with_its_audit(
+    tmp_path, capsys, monkeypatch, compressed
+):
+    repo, inventory, _ = _same_member(tmp_path, monkeypatch)
+    records, _ = _artifacts(repo)
+    blue = repo / "evidence/blue.json"
+    blue_inventory = repo / "attest/blue.json"
+    blue_inventory.write_text(json.dumps(_inventory(10, hygiene=["LICENSE"])))
+    assert main(_colour(repo, "blue")) == 0
+    if compressed:
+        blue.write_bytes(gzip.compress(blue.read_bytes()))
+    stage(repo, "attest/blue.json", "attest/blue.records", "evidence/blue.json")
+    capsys.readouterr()
+    assert _check(10, str(blue_inventory), blue, capsys)[0] == 0
+    before = records.read_bytes(), blue.read_bytes()
+
+    code = main(
+        [*_argv(repo, inventory, records, blue), "--accept-member", "covered/a.md"]
+    )
+
+    assert code == 1
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "conflicting audit ownership" in message
+    assert "attest/blue.json" in message and "attest/blue.records" in message
+    assert (records.read_bytes(), blue.read_bytes()) == before
+    assert _check(10, str(blue_inventory), blue, capsys)[0] == 0
+
+
+def test_a_duplicate_parent_judgment_refuses_before_mapping_ids(
+    tmp_path, capsys, monkeypatch
+):
+    repo, inventory, _ = _same_member(tmp_path, monkeypatch)
+    assert _git(repo, "merge", "--abort").returncode == 0
+    _, envelope = _artifacts(repo)
+    doc = _envelope(repo)
+    checks = doc["attestation"]["checks"]
+    [ci] = checks
+    checks.insert(0, {**ci, "argv": ["git", "--version"]})
+    envelope.write_text(json.dumps(doc))
+    _commit(repo, "duplicate the judgment")
+    capsys.readouterr()
+    assert _check(10, inventory, envelope, capsys)[0] == 3
+    merge_conflicting(repo, "right")
+    before = _bytes(repo)
+
+    code, _, err = _resolve(repo, inventory, capsys, "covered/a.md")
+
+    assert code == 1
+    assert "duplicate" in err["error"]["message"]
+    assert ci["id"] in err["error"]["message"]
+    assert err["error"]["resolve"]["judgments"]["duplicates"] == [ci["id"]]
+    assert _bytes(repo) == before
 
 
 def _colour(repo: Path, colour: str) -> list[str]:

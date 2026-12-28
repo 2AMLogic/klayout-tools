@@ -12,6 +12,7 @@ from __future__ import annotations
 import fnmatch
 import os
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any
 
 from . import signoff_attest_retry as retry
@@ -312,7 +313,9 @@ def write_result(
                 (output, render_envelope(view).encode("utf-8")),
             ],
             ownership_problem,
-            guard=resolution.publication_guard if resolution is not None else None,
+            guard=partial(resolution.publication_guard, output, view)
+            if resolution is not None
+            else None,
         )
     except OSError as exc:
         named = f"'{exc.filename or output}'"

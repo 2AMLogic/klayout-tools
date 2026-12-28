@@ -5,17 +5,20 @@ the written pair holds."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
 import pytest
 
 from helpers.signoff_record_git import git as _git
-from helpers.signoff_record_git import merge_conflicting, stage
+from helpers.signoff_record_git import init_repo, merge_conflicting, stage
 from klayout_tools import signoff_attest_resolve_members as members
+from klayout_tools.cli import main
 from klayout_tools.signoff_records import render_records
-from test_signoff import _OK, _inventory, _write_inventory
-from test_signoff_attest_record_format import _check, _lines
+from test_signoff import _OK, _attest_repo, _inventory, _write_inventory
+from test_signoff_attest_record_format import _attest, _check, _lines, _records_path
+from test_signoff_attest_record_grading import _graded, _verdict
 from test_signoff_attest_record_resolve import (
     _GLOB,
     _LITERAL,
@@ -303,3 +306,90 @@ def test_changed_on_one_branch_removed_on_the_other_accepts_the_removal(
     assert code == 0, errors
     assert f"  member changed on both sides, removal accepted: {_B}" in text
     assert _B not in _covered(repo)
+
+
+def test_a_local_file_spelling_a_git_locator_needs_two_decisions(
+    tmp_path, monkeypatch, capsys
+):
+    repo = _attest_repo(tmp_path)
+    init_repo(repo, monkeypatch)
+    _commit(repo, "upstream source")
+    assert _git(repo, "clone", "-q", ".", "vendor").returncode == 0
+    source = {
+        "repo": "vendor",
+        "commit": _git(repo, "rev-parse", "HEAD").stdout.strip(),
+        "path": "LICENSE",
+        "sha256": hashlib.sha256((repo / "LICENSE").read_bytes()).hexdigest(),
+    }
+    label = f"vendor@{source['commit']}:LICENSE"
+    _write(repo, label, "base\n")
+    inventory = _write_inventory(repo, 1, schema_version=2, sources=[label, source])
+    _commit(repo, "inventory")
+    assert _attest(repo, 1, inventory, capsys)[0] == 0
+    _commit(repo, "base attestation")
+    for side in ("left", "right"):
+        assert _git(repo, "checkout", "-qb", side, "main").returncode == 0
+        _write(repo, label, f"{side}\n")
+        assert _attest(repo, 1, inventory, capsys)[0] == 0
+        _commit(repo, side)
+    merge_conflicting(repo, "left")
+    _write(repo, label, "merged\n")
+    _write_inventory(repo, 1, schema_version=2, sources=[label])
+    stage(repo, label, "attest/item1.json")
+    records = _records_path(repo, 1)
+    envelope = repo / "evidence/item1.json"
+    before = records.read_bytes(), envelope.read_bytes()
+    argv = [
+        "signoff",
+        "--attest",
+        "1",
+        "--inventory",
+        inventory,
+        "--records",
+        str(records),
+        "-o",
+        str(envelope),
+        "--resolve",
+        "--format",
+        "json",
+    ]
+    assert main([*argv, "--accept-member", label]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "ambiguous" in error["message"]
+    assert (records.read_bytes(), envelope.read_bytes()) == before
+    local = f"./{label}"
+    pinned = f"git://{label}"
+    decisions = error["resolve"]["members"]
+    assert decisions["changed_on_both_sides"][0]["selector"] == local
+    assert decisions["missing"][0]["selector"] == pinned
+    for accepted in (local, pinned):
+        assert main([*argv, "--accept-member", accepted]) == 1
+        entries = json.loads(capsys.readouterr().err)["error"]["resolve"]["members"]
+        assert entries["changed_on_both_sides"][0]["accepted"] == (accepted == local)
+        assert entries["missing"][0]["accepted"] == (accepted == pinned)
+        assert (records.read_bytes(), envelope.read_bytes()) == before
+
+    assert main([*argv, "--accept-member", local, "--accept-member", pinned]) == 0
+    capsys.readouterr()
+    assert _check(1, inventory, envelope, capsys)[0] == 0
+    stage(repo, "attest/item1.records", "evidence/item1.json")
+    assert _verdict(_graded(repo, envelope, 1)) == ("met", None)
+
+
+def test_explicit_git_selectors_preserve_locator_field_boundaries():
+    commit = "a" * 40
+    first = {
+        "scope": "git",
+        "repo": "vendor",
+        "commit": commit,
+        "path": f"x@{commit}:y",
+    }
+    second = {
+        "scope": "git",
+        "repo": f"vendor@{commit}:x",
+        "commit": commit,
+        "path": "y",
+    }
+    assert members.member_label(first) == members.member_label(second)
+    assert members._selector(first) == f"git://vendor@{commit}:x%40{commit}%3Ay"
+    assert members._selector(second) == f"git://vendor%40{commit}%3Ax@{commit}:y"

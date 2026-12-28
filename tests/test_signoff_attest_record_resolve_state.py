@@ -13,12 +13,17 @@ import pytest
 from helpers.signoff_record_git import commit_all, git, merge_conflicting
 from klayout_tools import signoff_publish
 from klayout_tools.cli import main
+from test_signoff_attest_ledger import _record_run
 from test_signoff_attest_record_format import _check
 from test_signoff_attest_record_resolve import (
+    _GLOB,
     _LITERAL,
     _artifacts,
+    _both,
     _bytes,
+    _envelope,
     _merge,
+    _merged,
     _resolve,
     _same_member,
     _settled,
@@ -117,6 +122,60 @@ def test_a_concurrent_git_writer_keeps_its_index_lock(tmp_path, monkeypatch, cap
     assert lock.read_bytes() == b"another git process"
 
 
+def test_staging_a_glob_match_during_a_check_requires_a_retry(
+    tmp_path, monkeypatch, capsys
+):
+    edit = _ci_command(
+        [
+            sys.executable,
+            "-c",
+            "import os, subprocess\n"
+            "if os.environ.get('STAGE_EXTRA'):\n"
+            "    subprocess.run(['git', 'add', 'covered/extra.md'], check=True)",
+        ]
+    )
+    repo, inventory, _ = _merged(
+        tmp_path,
+        monkeypatch,
+        _GLOB,
+        _both(_settled("left"), edit),
+        _both(_settled("right"), edit),
+    )
+    extra = "covered/extra.md"
+    (repo / extra).write_text("new member\n")
+    before = _bytes(repo)
+    with monkeypatch.context() as during:
+        during.setenv("STAGE_EXTRA", "1")
+        code, _, err = _resolve(repo, inventory, capsys, "covered/a.md")
+
+    assert code == 1
+    assert "index changed" in err["error"]["message"]
+    assert _bytes(repo) == before
+    code, _, err = _resolve(repo, inventory, capsys, "covered/a.md")
+    assert code == 0, err
+    assert extra in _envelope(repo)["attestation"]["covered"]
+    assert _check(10, inventory, _artifacts(repo)[1], capsys)[0] == 0
+
+
+def test_index_is_rechecked_under_the_publication_lock(tmp_path, monkeypatch, capsys):
+    repo, inventory, _ = _same_member(tmp_path, monkeypatch)
+    before = _bytes(repo)
+    original = signoff_publish._stage_changes
+
+    def change_index(files, artifacts):
+        staged = original(files, artifacts)
+        assert git(repo, "rm", "--cached", "--", "LICENSE").returncode == 0
+        return staged
+
+    monkeypatch.setattr(signoff_publish, "_stage_changes", change_index)
+    code, _, err = _resolve(repo, inventory, capsys, "covered/a.md")
+
+    assert code == 1
+    assert "index changed" in err["error"]["message"]
+    assert _bytes(repo) == before
+    assert not (repo / ".git/index.lock").exists()
+
+
 def test_publication_holds_the_index_until_the_pair_is_replaced(
     tmp_path, monkeypatch, capsys
 ):
@@ -160,6 +219,37 @@ def test_declared_git_check_uses_checkout_index_only_during_resolution(
     assert _bytes(repo) == before
     _, ordinary = _check(10, inventory, _artifacts(repo)[1], capsys)
     assert ordinary["fresh_status"] == "pass"
+
+
+def test_resolution_cannot_replay_or_replace_an_alternate_index_result(
+    tmp_path, monkeypatch, capsys
+):
+    argv = ["git", "ls-files", "--error-unmatch", "--", "LICENSE"]
+    edit = _ci_command(argv)
+    repo, inventory, _ = _same_member(tmp_path, monkeypatch, left=edit, right=edit)
+    alternate = tmp_path / "saved-index"
+    shutil.copyfile(repo / ".git/index", alternate)
+    assert git(repo, "rm", "--cached", "--", "LICENSE").returncode == 0
+    before = _bytes(repo)
+    monkeypatch.setenv("GIT_INDEX_FILE", str(alternate))
+    monkeypatch.setenv("KLT_SIGNOFF_ATTEST_LEDGER", str(tmp_path / "ledger"))
+    capsys.readouterr()
+    assert _record_run(repo, argv) == 0
+    assert json.loads(capsys.readouterr().out)["recorded"]
+
+    code, result, _ = _resolve(repo, inventory, capsys, "covered/a.md")
+
+    assert code == 3
+    assert result["status"] == "fail"
+    assert _bytes(repo) == before
+    _, ordinary = _check(10, inventory, _artifacts(repo)[1], capsys)
+    assert ordinary["fresh_status"] == "pass"
+    [command] = [
+        check
+        for check in ordinary["fresh"]["attestation"]["checks"]
+        if check["check"] == "command"
+    ]
+    assert command["ledger_sourced"]
 
 
 @pytest.mark.parametrize("new_output", [False, True], ids=["same-path", "moved"])

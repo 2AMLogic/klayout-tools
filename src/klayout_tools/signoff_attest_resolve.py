@@ -56,6 +56,7 @@ from .signoff_attest_resolve_git import (
     MergeSides,
     git_text,
     hold_checkout_index,
+    index_snapshot,
     merge_sides,
     relative,
     repo_root,
@@ -64,48 +65,77 @@ from .signoff_attest_resolve_git import (
 from .signoff_attest_resolve_members import reconcile_members
 from .signoff_attest_resolve_merge import (
     Refusal,
+    bound_audit,
+    decode_record_envelope,
     parent_evidence,
     reconcile_judgments,
     record_format_envelope,
 )
 from .signoff_base import AttestationError
 from .signoff_git_source import git_entry, member_label
-from .signoff_records import committed_view, declared_records, read_text
+from .signoff_records import _unique_key, committed_view, declared_records, read_text
 
 
 @dataclass(frozen=True)
 class Resolution:
-    """The checkout and parent commits observed before running any checks."""
+    """The checkout, index and parent commits observed before running any checks."""
 
     root: str
     sides: MergeSides | None
     head: str | None
+    index: bytes
 
     @classmethod
     def capture(cls, root: str) -> Resolution:
         sides = merge_sides(root)
         # Outside a merge the checkout may have a HEAD, or be unborn.
         head = sides.ours if sides else git_text(root, "rev-parse", "--verify", "HEAD")
-        return cls(root, sides, head)
+        return cls(root, sides, head, index_snapshot(root))
 
     def verify(self) -> None:
-        if self.capture(self.root) != self:
+        current = self.capture(self.root)
+        if (current.sides, current.head) != (self.sides, self.head):
             raise AttestationError(
                 f"--resolve: the merge changed during attestation. Retry against "
                 f"the current checkout. {_NOTHING}"
             )
+        if current.index != self.index:
+            raise AttestationError(
+                f"--resolve: the Git index changed during attestation. Retry against "
+                f"the current checkout. {_NOTHING}"
+            )
 
     @contextmanager
-    def publication_guard(self) -> Iterator[None]:
+    def publication_guard(
+        self, output: str, fresh: Mapping[str, Any]
+    ) -> Iterator[None]:
         """Hold off a concurrent merge/abort between verification and replacement."""
         with hold_checkout_index(self.root):
             self.verify()
+            _check_output_owner(output, fresh)
             yield
 
     def records_conflicted(self, records_file: str) -> bool:
         if self.sides is None:
             return False
         return relative(records_file, self.root) in unmerged_paths(self.root)
+
+
+def _check_output_owner(output: str, fresh: Mapping[str, Any]) -> None:
+    """The working envelope may have been created after both parents."""
+    try:
+        existing = decode_record_envelope(Path(output).read_bytes())
+    except FileNotFoundError:
+        return
+    if existing is None:
+        return  # A conflict rendering or a damaged envelope can be regenerated.
+    owner = bound_audit(existing)
+    if owner is not None and owner != bound_audit(fresh):
+        raise AttestationError(
+            f"--output '{output}' already records the audit of '{owner[0]}' "
+            f"with records '{owner[1]}' -- conflicting audit ownership. "
+            f"Choose another output. {_NOTHING}"
+        )
 
 
 def prepare_resolution(inventory: str, records_file: str, output: str) -> Resolution:
@@ -326,16 +356,19 @@ def resolve_lines(result: Mapping[str, Any]) -> list[str]:
         f"(base {base[:7]})"
     ]
     members = block["members"]
-    written = {member_label(line["path"]) for line in result["records"]["lines"]}
+    written = {_unique_key(line) for line in result["records"]["lines"]}
     for entry in members["changed_on_both_sides"]:
-        label = member_label(entry["path"])
-        what = "merged bytes" if label in written else "removal"
+        label = entry.get("selector", member_label(entry["path"]))
+        what = "merged bytes" if _unique_key(entry) in written else "removal"
         lines.append(f"  member changed on both sides, {what} accepted: {label}")
     for key, what in (
         ("missing", "dropped by the resolution, removal accepted"),
         ("altered", "re-ruled by the resolution, accepted"),
     ):
-        lines += [f"  member {what}: {member_label(e['path'])}" for e in members[key]]
+        lines += [
+            f"  member {what}: {e.get('selector', member_label(e['path']))}"
+            for e in members[key]
+        ]
     for entry in members["changed_on_one_side"]:
         lines.append(
             f"  member {entry['change']} on {entry['side']}: "

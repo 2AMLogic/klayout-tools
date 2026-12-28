@@ -4423,7 +4423,10 @@ no `schema_version` bump, and the classic envelope is unchanged:
   side's records line (or `null`), `side` is `ours`, `theirs` or `both`, and `change` is `added`,
   `renewed` or `removed`; `missing` holds members the resolution dropped
   that neither branch removed, `altered` those it attests under another role
-  or hashing rule, and a member listed in either is in no other list;
+  or hashing rule, and a member listed in either is in no other list.
+  Where distinct members share a display label, each
+  decision entry also carries `selector`, the unambiguous `--accept-member`
+  value (`./` for the local file, `git://` for the Git source).
   `judgments` is `{shared, from_ours, from_theirs,
   removed, new, incompatible, missing, altered}`, lists of check ids except
   `incompatible` and `altered`; those two and `missing` are always empty on
@@ -4437,7 +4440,8 @@ no `schema_version` bump, and the classic envelope is unchanged:
   review, or `judgments.incompatible[]` (`{id, base, ours,
   theirs}`), `judgments.altered[]` (`{id, attested, resolved}`: a branch's
   entry and the one the resolution produces) and `judgments.missing[]`
-  naming the ids to settle.
+  naming the ids to settle. `judgments.duplicates` lists the repeated IDs
+  when a single parent or merge-base envelope contains duplicates.
   `--accept-member PATH` is repeatable; nothing else on the envelope
   changes. See
   [`cli/signoff.md`](cli/signoff.md#resolving-a-merge-conflict---resolve-issue-5946).
