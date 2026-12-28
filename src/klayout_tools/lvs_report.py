@@ -37,6 +37,21 @@ def _implicit_connect_disclosure(
     return {"join_same_named_nets": True}
 
 
+def _deck_module_echo(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
+    """The report echo of a deck module (issue #11060): ``deck_file`` as the
+    committable `{path, scope}` input, the shape ``klt extract`` records a
+    deck module under. ``{}`` for a built-in deck."""
+    if user_deck is None:
+        return {}
+    from . import env_provenance
+
+    return {
+        "deck_file": env_provenance.repo_relative_path(
+            user_deck.path, repo_root=repo_root
+        )
+    }
+
+
 def assemble_lvs_report(
     *,
     mismatches: Any,
@@ -75,6 +90,7 @@ def assemble_lvs_report(
     derived_anchors: Any = None,
     device_parameter_coverage: Any,
     reference_parameter_coverage: list[dict[str, Any]] | None = None,
+    ungraded_cells: list[dict[str, Any]] | None = None,
     counts: Any,
     device_classes: Any,
     net_correspondence: Any,
@@ -99,7 +115,12 @@ def assemble_lvs_report(
     # Deferred: these helpers live in ``lvs`` (which imports this module).
     from . import env_provenance
     from ._provenance import build_provenance, sha256_file
-    from .decks import deck_source_path
+    from .decks.user_deck import (
+        deck_provenance_fixup,
+        deck_provenance_overrides,
+        registered_deck,
+        resolved_deck_source,
+    )
     from .env_provenance_walk import common_repo_root
     from .lvs import (
         SCHEMA_VERSION,
@@ -138,7 +159,7 @@ def assemble_lvs_report(
 
     provenance = build_provenance(
         deck_name=layout_deck_name,
-        deck_path=(deck_source_path(layout_deck_name) if layout_deck_name else None),
+        deck_path=resolved_deck_source(layout_deck_name),
         # Issue #1901: populated only for a `gate-level-verilog`
         # reference whose `reference.pdk`/`reference.pdk_root` resolved
         # a PDK (see `reference_pdk_info` above) -- `None` for a plain
@@ -183,7 +204,9 @@ def assemble_lvs_report(
         # returns `None` and this has no effect.
         resolve_deck_options=True,
         include_klayout_version_mismatch=True,
+        **deck_provenance_overrides(layout_deck_name),
     )
+    provenance = deck_provenance_fixup(provenance, layout_deck_name)
     # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
     # field by git's verdict on that path (a `.git`-less copy of a checkout
     # under an unrelated repository reports `external`); `common_repo_root`
@@ -230,6 +253,9 @@ def assemble_lvs_report(
         # options. Absent when not requested (byte-identical reports).
         **({"def_net_names": True} if opts.def_net_names else {}),
         **({"def_pins": opts.def_pins_echo} if opts.def_pins_echo is not None else {}),
+        # Issue #11418: the applied `layout.hierarchical` opt-in. Absent when
+        # not requested (byte-identical reports).
+        **({"hierarchical": True} if opts.hierarchical else {}),
         # Issues #2853/#9874: abstraction and ignored-device-cell echoes.
         **_layout_abstraction_echo(opts.layout_abstraction, layout_abstracted_cells),
         **ignore_devices_echo(
@@ -252,6 +278,10 @@ def assemble_lvs_report(
         # with "top cell/subcircuit not found in reference netlist" -- see
         # `_reconstruct_lvs_request`.
         "reference_top": reference_circuit.name,
+        # Issue #11060: the deck module the layout-side deck was loaded from,
+        # as the committable `{path, scope}` input, so `--check` can find
+        # it. Absent for a built-in deck (byte-identical reports).
+        **_deck_module_echo(registered_deck(layout_deck_name), repo_root),
         # Issue #2673: the reference-conversion context `--rerun` needs to
         # replay a `reference.form: "subckt-call"` reference -- see
         # `_reference_conversion_echo`. Absent for every other form, so those
@@ -318,7 +348,10 @@ def assemble_lvs_report(
         # place the final `status` and the `net_correspondence` are both in
         # scope -- so a matched compare whose requested supplies paired
         # reports the evidence the compare itself produced. Every
-        # non-deriving path returns the block unchanged (byte-identical).
+        # non-deriving path returns the block unchanged (byte-identical),
+        # except the one a device-less macro withholds (issue #11263):
+        # `ungraded_cells` names the reference cells whose pins took no part,
+        # read off the reference before any flatten removed them.
         "power_connectivity": derive_finfet_gate_level_power(
             power_connectivity,
             status,
@@ -327,6 +360,7 @@ def assemble_lvs_report(
             reference_form=reference_form,
             power_connectivity_enabled=opts.power_connectivity_enabled,
             supply_nets=opts.supply_nets,
+            ungraded_cells=ungraded_cells,
         ),
         # Issue #1983: whether this layout's MOS body terminals were resolved
         # from real drawn/labelled geometry or from a deck-synthesized net --

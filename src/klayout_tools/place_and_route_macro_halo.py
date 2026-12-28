@@ -135,10 +135,11 @@ def _macro_blockage_regions(
     #2635) or a ``keepout`` (issue #5313), its placed footprint
     (:func:`_macro_footprint`) expanded by :func:`merge_macro_margins`.
 
-    Both halves of a run read this one list -- the ``"floorplan"`` stage's
-    :func:`_macro_blockage_lines` and the ``"route"`` stage's
-    :func:`_filler_blockage_lines` -- so the blockage the one writes is the
-    rectangle the other recognises.
+    The ``"floorplan"`` stage's :func:`_macro_blockage_lines`, the
+    ``"route"`` stage's :func:`_filler_blockage_lines` and the audit that
+    counts the tap and end-cap cells inside the blockage (issue #10925) all
+    read this one list, so the blockage the first writes is the rectangle
+    the other two recognise.
 
     Raises :class:`PlaceAndRouteError` when such a macro's LEF declared no
     ``SIZE`` -- there is no footprint to expand, and silently skipping the
@@ -186,6 +187,16 @@ def _macro_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
     constrains *movable* instance placement, so overlapping the already-
     fixed macro costs nothing and one rectangle is far easier to read in
     the generated Tcl than four.
+
+    **The blockage does not restrict** ``tapcell`` (issue #10925), for
+    ``halo`` exactly as for ``keepout``. ``tapcell`` reads neither field: it
+    cuts only the rows that meet the macro, at OpenROAD's own distance or by
+    ``library.tapcell.row_cut_halo``, and fills every other row at its pitch
+    straight through the blockage. Tap cells along those rows, and the end
+    caps at the cut row ends, therefore land inside this rectangle: it is a
+    keep-out for logic only, and ``power.placed.tapcells_in_blockage`` counts
+    what sits in it. The row-cut halo is the control that empties the band,
+    by cutting every row in it -- a row cut, not a placement-only keep-out.
 
     Emitted twice: in the ``"floorplan"`` stage, and again at the end of
     the ``"route"`` stage's filler pass to restore what

@@ -781,6 +781,86 @@ its declared order. On the `local` backend the same `$PDK_ROOT/...` entry is
 still existence-checked (`osdi_preload file not found` when `PDK_ROOT` is unset).
 This is also the fix for `osdi_abi_mismatch` on a host with ngspice < 44.
 
+## Solver aids: `options.ngspice_options`, `options.ngspice_init`, `options.nodeset`
+
+A cell whose testbench only finds its operating point with help -- more DC
+iterations, gmin or source stepping, a `.spiceinit` line its models expect, a
+hinted node voltage -- takes the same aid `klt sim` already accepts (issue
+[#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)). The three
+live under `options`, are validated **up front the way `klt sim` validates
+them**, and are forwarded to **every** `klt sim` request the run generates:
+the timing/power/leakage deck, each `--split-grid` leg, and every constraint
+probe deck.
+
+```json
+"options": {
+  "ngspice_options": { "itl1": 400, "gminsteps": 100 },
+  "ngspice_init": ["set ngbehavior=hsa"],
+  "nodeset": [{ "match": {}, "values": { "vdd": 1.8 }}]
+}
+```
+
+| Option | What it is |
+|---|---|
+| `options.ngspice_options` | An object of ngspice solver names mapped to numbers, booleans or bare-token strings, from the same allowlist as `klt sim` ([solver options](sim.md#solver-options-optionsngspice_options-issue-3111)): `itl1`/`itl2`/`itl4`, `gmin`/`gminsteps`/`srcsteps`, the tolerance set, `method`, ... A name outside it, or a bad value, is an application error (exit `1`) naming `request.options.ngspice_options`. `klt sim` renders the map as one `.options` card in each generated deck and echoes it in that report's `environment.ngspice_options`. |
+| `options.ngspice_init` | An array of `.spiceinit` lines, each written verbatim into the init file of every run, with [`klt sim`'s contract for it](sim.md#numeric-reproducibility-across-hosts): the file *replaces* the executing host's `~/.spiceinit`, so the lines must be complete. `.options` names belong in `ngspice_options`, not here. |
+| `options.nodeset` | `klt sim`'s `[{match, values}]` rule array unchanged ([initial-guess hints](sim.md#initial-guess-hints-optionsnodeset-issue-3036)); a hint is an initial guess, never an answer. A characterize request has exactly one corner, so `"match": {}` is the selector to reach for. `temperature_c`, `process` and `supply_v` (`vdd`) may name that corner; a rule that matches it nowhere, or a `params` entry (the generated corners sweep no parameter), fails the run's first `klt sim` (`matches no retained corner`). |
+
+**Naming a node.** A `nodeset` names a node of the **generated testbench**,
+not of the cell netlist alone. ngspice names a node inside a subcircuit
+instance `<instance>.<node>`, and the testbenches instantiate the cell many
+times: the timing deck once per grid point as `Xa<arc>s<slew>l<load>` (so
+`xa0s0l0.m` is node `m` of the first arc at the first slew and first load),
+plus one `Xlk<i>` leakage instance per input state and one `Xcp<i>` instance
+per input pin; each constraint deck instantiates it once per probe as
+`Xc<k>`. Every deck receives the same rules, and `klt sim` fails a deck whose
+hinted node does not exist (`options.nodeset could not be applied`), so a
+rule has to name nodes that exist in **every** deck the run generates:
+
+- For a combinational cell (no constraint decks), an instance-internal node
+  such as `xa0s0l0.net1` is accepted by the timing deck; every other
+  instance (`xa0s0l1.net1`, `xlk0.net1`, ...) is a separate name to list.
+- For a cell with setup/hold or recovery/removal arcs, the constraint decks
+  share only the `vdd` rail and ground with the timing deck, so a rule can
+  name `vdd` (measured on ngspice-47: `{"vdd": 1.8}` passes every deck,
+  while `xa0s0l0.s` passes the timing deck and fails the first constraint
+  deck). For an operating point that will not converge there, start with
+  `options.ngspice_options`.
+
+**`abstol` on constraint decks.** A constraint probe deck writes its own
+`.options abstol=1e-10` (a bisection walks its probes onto the metastable
+boundary, where ngspice's stock `abstol` can abort the whole transient).
+ngspice runs the circuit with the **last** `.options` card that sets a name,
+and `klt sim` writes its card after the deck body, so
+`options.ngspice_options.abstol` **replaces** that default on every constraint
+deck, as it sets `abstol` on the timing/power/leakage deck. Your tolerance can
+therefore change the setup/hold and recovery/removal measurements, and a
+tighter one can bring the transient aborts back; leave `abstol` out to keep
+`1e-10` on the constraint decks. (Measured on ngspice-47, from the `option`
+listing: `echo $abstol` reports the first card, not the one in force.)
+
+**How an uncaptured probe is graded.** Most probes of a bracket deck never
+capture, by construction, and ngspice answers each with `out of interval`.
+Every constraint probe deck declares `on_unreached: "null"` on its delay
+cards (issue #11627), so a miss grades `not_reached` -- an `info`
+`measurement_not_reached` note, value `null` -- rather than `error`, and
+`klt characterize` reads it as "no capture". That keeps a deck whose
+operating point needs a DC homotopy readable: ngspice narrates `Warning:
+singular matrix` / `... stepping failed` on its way to a completed run, and
+`klt sim` forgives that narration only beside measurements that are not
+`error`. The recovered homotopy note itself (`info` `dc_homotopy_recovery`)
+never fails a deck, whichever deck carries it. A genuine failure still does:
+an aborted analysis, a timeout, a netlist error or unrecovered stepping is
+reported with the diagnostics that blocked the deck.
+
+A request that sets none of the three generates byte-identical `klt sim`
+requests. The values are part of `--resume`'s reuse key (change one and the
+leg is re-simulated), and `klt sim`'s own backend rules apply unchanged: on
+`batch`/`remote` they ride the forwarded request document, and under the
+default `runner_version_check` a fleet image that predates one of them is
+refused before launch (see [`klt sim`'s request-feature
+check](sim.md#request-feature-capability-check-3249)).
+
 ## Request
 
 ```json
@@ -934,6 +1014,9 @@ says which input edge produces the *rising* output edge under this arc's own
 | `options.keep_artifacts` | boolean | Keep the ngspice log/deck. Default `false`; `--keep-artifacts` overrides. |
 | `options.resume` | boolean | Same as `--resume`. Default `false`. |
 | `options.osdi_preload` | array of string | `.osdi` shared libraries to `pre_osdi`, forwarded to `klt sim`'s `options.osdi_preload`. See "OSDI (Verilog-A) model preload". |
+| `options.ngspice_options` | object | Allowlisted ngspice solver `.options`, forwarded to `klt sim`'s `options.ngspice_options` on every generated deck. See "Solver aids". |
+| `options.ngspice_init` | array of string | `.spiceinit` lines, forwarded to `klt sim`'s `options.ngspice_init` on every generated deck. See "Solver aids". |
+| `options.nodeset` | array of `{match, values}` | Initial-guess hints, forwarded to `klt sim`'s `options.nodeset` on every generated deck. See "Solver aids". |
 | `netlist_source` | string | Forwarded to `klt sim` (`"schematic"` / `"extracted"` / `"gate-level"`), for provenance on a post-extraction or gate-level run. |
 | `batch` | object | Forwarded verbatim to every generated `klt sim` request (each cell's main sweep and constraint decks), e.g. `{"capacity_wait_s": 600}`; `--wait-for-capacity` overrides it. |
 

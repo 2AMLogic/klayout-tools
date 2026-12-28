@@ -27,7 +27,6 @@ from urllib.parse import quote
 from . import macros as macro_spec
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import (
-    count_violations,
     run_openroad,
     timing_status,
     write_sdf_line,
@@ -68,7 +67,7 @@ from .place_and_route_script import (
 )
 from .place_and_route_spef_macros import abstract_cell_kwargs
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
-from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
+from .sdf_time_unit import deliver_for_spef_sta as _deliver_sdf_unit
 
 
 def _write_stage_script(script: str, lines: list[str]) -> None:
@@ -518,8 +517,8 @@ def _post_route_spef_metrics(
             "worst_slack_ns": float | None,
             "total_negative_slack_ns": float | None,
             "timing_status": str | None,
-            "setup_violation_count": int,
-            "hold_violation_count": int,
+            "setup_violation_count": int | None,
+            "hold_violation_count": int | None,
             "nets_annotated": int,
             "nets_total": int,
             "design_nets_annotated": int,
@@ -534,7 +533,8 @@ def _post_route_spef_metrics(
     functional-verification``'s ``options.sdf`` consumes (flags:
     :func:`_spef_sta_script_lines`). ``sdf_time_unit`` (#8332) converts it
     and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``.
-    ``trailing_lines`` (#11141) run in that session after every report.
+    ``trailing_lines`` (#11141) run in that session after every report; the
+    two violation counts are ``None`` without a complete report (#11363).
 
     Two independent coverage ratios are reported, because they answer
     different questions (see :func:`_spef_sta_script_lines`):
@@ -730,10 +730,10 @@ def _post_route_spef_metrics(
 
         unit_fields = _deliver_sdf_unit(sdf_path, sdf_time_unit, PlaceAndRouteError)
         metrics = _read_stage_metrics(metrics_path, "route_spef_sta")
-    setup_violation_count = count_violations(
+    setup_violation_count = reported_violation_count(
         completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
     )
-    hold_violation_count = count_violations(
+    hold_violation_count = reported_violation_count(
         completed.stdout, _HOLD_VIOLATIONS_BEGIN, _HOLD_VIOLATIONS_END
     )
     nets_check = count_spef_nets_annotated(

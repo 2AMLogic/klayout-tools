@@ -35,25 +35,24 @@ Its independent envelope uses the sweep's exit codes.
 import argparse
 import os
 from functools import partial
-from typing import Any
 
 from .. import sim_commands, sim_decks
 from ..env_provenance import render_path_field
 from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
-from ..sim_batch_plan import print_dry_run_plan_line
-from ..sim_batch_refusal import refusal_fields
 from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
-from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
+from .sim_check_models_cmd import reject_stray_pdk
+from .sim_check_models_cmd import run as _run_check_models
+from .sim_dry_run_text import print_dry_run_text as _print_dry_run_text
 from .sim_error import emit_sim_error
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
-from .sim_job_text import print_sharded_submit_text
+from .sim_job_text import launch_recovery, print_sharded_submit_text
 from .sim_measurement_text import (
     print_corner,
     print_engine,
@@ -71,37 +70,6 @@ EXIT_MEASUREMENT_FAILED = 3
 EXIT_CORNER_ERRORED = 4
 
 
-def _print_dry_run_text(report: dict[str, Any]) -> None:
-    print(
-        f"klt sim --dry-run: valid ({report['unit_count']} unit(s), "
-        f"engine={report['engine']}, backend={report['backend']})"
-    )
-    for unit in report["units"]:
-        seeds = "".join(
-            f" {key}={unit[key]}"
-            for key in ("rndseed", "process_seed", "mismatch_seed")
-            if key in unit
-        )
-        print(f"  {escaped(unit.get('corner_id') or unit['id'])}{seeds}")
-    for staged in report["staged_files"]:
-        print(_stage_row(staged, staged["kind"]))
-    for item in report.get("staged_includes", ()):
-        print(_stage_row(item, "include"))
-    print_dry_run_plan_line(report)
-    for warning in report["warnings"]:
-        print(f"  warning: {escaped(warning)}")
-
-
-def _stage_row(staged: dict[str, Any], kind: str) -> str:
-    """One ``stage:`` row: the staged name and what the file is, plus -- where
-    the dry run reports them (issue #11335) -- the client path it ships from
-    and the sha256 of those bytes."""
-    detail = kind
-    if "source_path" in staged:
-        detail += f" from {staged['source_path']}, sha256 {staged['sha256']}"
-    return f"  stage: {escaped(staged['name'])} ({escaped(detail)})"
-
-
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
     """Usage failures of the single-request form of ``klt sim`` (``None`` =
     the arguments are fine)."""
@@ -113,6 +81,10 @@ def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
     in_job_id_mode = (
         vars(args).get("job_status") is not None or vars(args).get("cancel") is not None
     )
+    # Issue #10314: `--pdk` names the variant of `--check-models` only; a
+    # sweep reads its variant from the request's `models.pdk`.
+    if (stray := reject_stray_pdk(args)) is not None:
+        return stray
     if getattr(args, "require_pdk_match", None) and (
         in_job_id_mode
         or getattr(args, "list_jobs", False)
@@ -157,6 +129,8 @@ def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
 
 
 def run(args: argparse.Namespace) -> int:
+    if getattr(args, "check_models", None) is not None:
+        return _run_check_models(args)
     if getattr(args, "batch_set", None) is not None:
         return _run_batch_set(args)
     if (misuse := _reject_single_request_misuse(args)) is not None:
@@ -191,7 +165,9 @@ def _run_sweep(args: argparse.Namespace) -> int:
             max_concurrent_jobs=args.max_concurrent_jobs,
             dry_run=getattr(args, "dry_run", False),
             submit_only=getattr(args, "submit_only", False),
+            submit_token=getattr(args, "submit_token", None),
             attach_job_id=getattr(args, "attach_job_id", None),
+            attach_decks=getattr(args, "attach_decks", None),
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
             capacity_retries=getattr(args, "capacity_retries", None),
             command_approvals=getattr(args, "command_approvals", None),
@@ -202,7 +178,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
         )
     except (SimError, OutputLockError) as exc:
         return emit_sim_error(
-            exc, args.format, details=refusal_fields(exc), requests=(args.request,)
+            exc, args.format, requests=(args.request,), **launch_recovery(exc, args)
         )
 
     report = portable_batch_report(
@@ -279,13 +255,13 @@ def _print_submitted_text(report: dict) -> None:
 
 @keeping_request_strings()
 def _run_batch_set(args: argparse.Namespace) -> int:
-    """Submit a request set. Validation and usage failures return 1 and 2;
-    a completed or partial set returns its worst member exit code."""
+    """Submit a request set and return its worst member exit code."""
     conflicts = [
         flag
         for flag, value in (
             ("a positional request", args.request),
             ("--attach", getattr(args, "attach_job_id", None)),
+            ("--attach-deck", getattr(args, "attach_decks", None)),
             ("--plot", args.plot),
             ("--op-lint", getattr(args, "op_lint", False)),
             ("--submit-only", getattr(args, "submit_only", False)),
@@ -294,6 +270,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             ("--list-jobs", getattr(args, "list_jobs", False)),
             ("--require-pdk-match", getattr(args, "require_pdk_match", None)),
             ("--pdk-root", getattr(args, "pdk_root", None)),
+            ("--pdk", getattr(args, "pdk", None)),
             ("--timeout-s", getattr(args, "timeout_s", None)),
         )
         if value is not None and value is not False and value != ""

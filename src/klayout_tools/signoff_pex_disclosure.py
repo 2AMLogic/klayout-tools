@@ -15,9 +15,12 @@ own keys are read in :mod:`.signoff_digital_in_place`. Since issue #11089 a
 merged runset leg's block (``--engine klayout-runset --deck``) grades under
 the opt-in too, held to that leg's own boundary-path statement; that check
 lives in :mod:`.signoff_pex_boundary_paths`.
-``_pex_schematic_inputs`` is the one reader of a ``pex`` envelope's
-schematic-side content identities, moved here verbatim from ``signoff.py``
-for its file-size ratchet in the same change and re-imported there by name.
+
+A ``pex`` envelope's schematic-side content identities are enumerated by
+:func:`klayout_tools.pex_report_check.pex_schematic_inputs`, the reader
+``klt pex --check`` (issue #10806) and item 7's
+:func:`.signoff_pex_inputs._verify_pex_schematic_inputs` share; it lives
+with the verb that writes them.
 """
 
 from __future__ import annotations
@@ -216,35 +219,6 @@ def pex_leg_refusal(envelope: Mapping[str, Any]) -> str | None:
     models (issue #10462, :func:`model_set_refusal`) -- or ``None`` when the
     report states neither, which every comparable curated run does not."""
     return parasitic_free_refusal(envelope) or model_set_refusal(envelope)
-
-
-def _pex_schematic_inputs(envelope: Mapping[str, Any]) -> list[tuple[str, Any, Any]]:
-    """``(role, path_value, recorded_digest)`` for every schematic-side
-    content identity a ``klt pex`` envelope records (issue #2875): per
-    testbench the request JSON, its simulation body and the schematic DUT,
-    plus the run's ``reference_netlist``. A digest the envelope does not
-    carry (every pre-#2875 envelope) yields no entry -- legacy envelopes keep
-    their layout-only verification, visibly lacking this one."""
-    found: list[tuple[str, Any, Any]] = []
-    testbenches = envelope.get("testbenches")
-    if isinstance(testbenches, list):
-        for index, entry in enumerate(testbenches):
-            if not isinstance(entry, Mapping):
-                continue
-            for role, path_key in (
-                ("request", "request"),
-                ("netlist", "netlist"),
-                ("schematic_netlist", "schematic_netlist"),
-            ):
-                digest = entry.get(f"{path_key}_sha256")
-                if isinstance(digest, str) and digest:
-                    found.append(
-                        (f"testbenches[{index}].{role}", entry.get(path_key), digest)
-                    )
-    digest = envelope.get("reference_netlist_sha256")
-    if isinstance(digest, str) and digest:
-        found.append(("reference_netlist", envelope.get("reference_netlist"), digest))
-    return found
 
 
 #: The evidence-entry key of the ``require_digital_in_place`` opt-in (issue

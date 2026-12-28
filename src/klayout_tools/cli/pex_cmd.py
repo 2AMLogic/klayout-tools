@@ -37,8 +37,10 @@ import sys
 from .. import pex_async, pex_runset
 from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
+from ..extract_progress import nested_heartbeat
 from ..extract_runset import parse_device_params
-from ..output_lock import OutputDirLockedError, OutputLockError
+from ..output_lock import OutputLockError
+from ..output_lock_details import lock_details
 from ..pex import PexError, run_pex
 from ..pex_device_delta import (
     DEVICE_EQUIVALENCE_CODE,
@@ -100,6 +102,8 @@ _REQUEST_PATH_FIELDS = (
     "deck_file",
     # `--def-pins` (issue #9556): a DEF path, re-read on a bare `--attach`.
     "def_pins",
+    # `--parasitics-file` (issue #11236): the coefficient file, likewise.
+    "parasitics_file",
 )
 
 
@@ -109,8 +113,9 @@ def _submit_request(args: argparse.Namespace) -> dict:
     request = {k: v for k, v in vars(args).items() if k not in _REQUEST_EXCLUDED}
     if isinstance(request.get("top"), list) and len(request["top"]) == 1:
         request["top"] = request["top"][0]
-    if request.get("timeout_s") is None:
-        request.pop("timeout_s", None)
+    for key in ("timeout_s", "resistance_graph_max_net_seconds"):
+        if request.get(key) is None:
+            request.pop(key, None)
     for key in _REQUEST_PATH_FIELDS:
         if request.get(key):
             request[key] = os.path.abspath(request[key])
@@ -178,19 +183,6 @@ def _carried(exc: BaseException | None) -> tuple[str, ...]:
     return tuple(values)
 
 
-def _lock_details(exc: OutputLockError) -> dict | None:
-    """Structured owner of a refused output directory (issue #4692); ``None``
-    for lock errors that carry none. Unknown owner fields are ``null``."""
-    if not isinstance(exc, OutputDirLockedError):
-        return None
-    return {
-        "owner_pid": exc.owner_pid,
-        "owner_acquired_at": exc.owner_acquired_at,
-        "locked_directory": exc.locked_directory,
-        "relation": exc.relation,
-    }
-
-
 def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
     """``klt pex --attach MANIFEST`` with no layout, ``--deck`` or testbenches
     (issue #4692): take the request the ``--submit-only`` run recorded.
@@ -201,10 +193,28 @@ def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
     output format, the async flags, ``--dry-run``), not the recorded run. A
     stale ``"dry_run": false`` must not overwrite the ``--dry-run`` the caller
     just typed, which would turn the refusal into a real attach.
+
+    A typed ``--top`` list is not restored over (issue #11583): it must be the
+    recorded one, in order, or the attach is refused before any leg is
+    collected. A manifest recording no ``--top`` keeps the typed one, which
+    the netlist hash then judges.
     """
     request = pex_async.load_request(args.attach_manifest)
+    recorded = request.get("top")
+    submitted = [recorded] if isinstance(recorded, str) else recorded
+    if args.top is not None and submitted is not None and args.top != submitted:
+        typed, expected = (
+            " ".join(f"--top {top}" for top in tops) for tops in (args.top, submitted)
+        )
+        raise PexError(
+            f"--attach: '{typed}' is not the submitted '{expected}' of manifest "
+            f"'{args.attach_manifest}'; drop --top to collect the submitted run, "
+            "or submit again for the other list",
+            code=pex_async.FINGERPRINT_MISMATCH_CODE,
+            carried=(args.attach_manifest, *args.top, *submitted),
+        )
     for key, value in request.items():
-        if key in _REQUEST_EXCLUDED:
+        if key in _REQUEST_EXCLUDED or (key == "top" and value is None):
             continue
         if hasattr(args, key):
             setattr(args, key, value)
@@ -234,10 +244,13 @@ def run(args: argparse.Namespace) -> int:
             )
         except ExtractError as exc:
             return _fail(args, str(exc), exit_code=EXIT_USAGE_ERROR)
+        # Issue #11236: `--parasitics-file` without `--deck` brings the deck
+        # (its `layers` block), so `--deck` is optional then too.
+        deck_optional = runset is not None or args.parasitics_file is not None
         missing = [
             flag
             for flag, value in (("layout", args.layout), ("--deck", args.deck))
-            if value is None and not (flag == "--deck" and runset is not None)
+            if value is None and not (flag == "--deck" and deck_optional)
         ]
         if missing:
             return _fail(
@@ -382,6 +395,9 @@ def run(args: argparse.Namespace) -> int:
             mom_rlc_resistance_ohm=args.mom_rlc_resistance_ohm,
             mom_rlc_capacitance_ff=args.mom_rlc_capacitance_ff,
             mom_rlc_inductance_nh=args.mom_rlc_inductance_nh,
+            # `--parasitics-file` (issue #11236): the JSON coefficient file
+            # the extracted leg's R/C come from. `None` when never given.
+            parasitics_file=args.parasitics_file,
             **measurement,
             # `--device-equivalence` (issue #9409): `{model: expression}`,
             # `None` when the flag was never given, which is the exact
@@ -418,22 +434,22 @@ def run(args: argparse.Namespace) -> int:
             )
             emit_success(dry_report, args.format, _print_dry_run_text)
             return EXIT_PASS
-        report = run_pex(
-            args.layout,
-            args.testbenches,
-            args.deck,
-            output=args.output,
-            artifacts_dir=args.outdir,
-            submit_request=_submit_request(args) if args.submit_only else None,
-            # `--engine klayout-runset` (issue #6559): `None` for the curated
-            # engine, which leaves this call exactly as it was.
-            runset=runset,
-            **shared_kwargs,
-        )
+        with nested_heartbeat("klt pex", enabled=args.resistance_graph):
+            report = run_pex(
+                args.layout,
+                args.testbenches,
+                args.deck,
+                output=args.output,
+                artifacts_dir=args.outdir,
+                submit_request=_submit_request(args) if args.submit_only else None,
+                # `None` unless `--engine klayout-runset` (issue #6559).
+                runset=runset,
+                **shared_kwargs,
+            )
     except PexError as exc:
         return _fail(args, str(exc), code=exc.code, exc=exc)
     except OutputLockError as exc:
-        return _fail(args, str(exc), code=exc.code, details=_lock_details(exc))
+        return _fail(args, str(exc), code=exc.code, details=lock_details(exc))
 
     return _emit_report(args, report)
 

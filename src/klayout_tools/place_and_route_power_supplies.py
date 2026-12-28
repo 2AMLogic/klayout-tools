@@ -44,6 +44,7 @@ from typing import Any
 
 from . import _warn
 from .place_and_route_base import PlaceAndRouteError, format_warning_line
+from .place_and_route_macro_pg_pins import stub_fields
 from .place_and_route_power_pins import applied_power_pins
 
 _BEGIN = "===KLT_UNCONNECTED_SUPPLIES_BEGIN==="
@@ -375,7 +376,8 @@ def finish_stage(
 
     The floorplan stage returns ``{"unconnected_supplies": block,
     "crossed_supplies": block}`` read from its stdout (``None`` when the
-    script carried no probe). For a ``request.power`` run it also announces a
+    script carried no probe), plus ``macro_pg_stubs`` when supply pin stubs
+    were asked for (issue #11122). For a ``request.power`` run it also announces a
     nonzero or unmeasured count to stderr -- a route that fails later never
     assembles a response to carry it -- and, under
     ``require_connected_supplies``, raises :class:`PlaceAndRouteError` naming
@@ -398,4 +400,4 @@ def finish_stage(
         message = "; ".join(refusal for refusal in refusals if refusal is not None)
         if message:
             raise PlaceAndRouteError(f"{_GATE}: {message}")
-    return blocks
+    return {**blocks, **stub_fields(stage, completed)}

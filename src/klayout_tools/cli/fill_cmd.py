@@ -135,30 +135,52 @@ def _print_text(report: dict) -> None:
         print(f"spacing_um: {report['spacing_um']}")
     print(f"top_cell: {report['top_cell']}")
     print(f"window_um: {report['window_um']}")
+    _print_levels(report["layers"])
+    for index, pattern in enumerate(report.get("patterns", ())):
+        pitch = ", ".join(str(value) for value in pattern["pitch_um"])
+        print(
+            f"pattern {index}: pitch_um=[{pitch}] "
+            f"placements={pattern['placement_count']}"
+        )
+        _print_levels(pattern["levels"], f"pattern {index} ")
+
+
+def _print_levels(entries: list[dict], prefix: str = "") -> None:
+    """The per-layer table, then one ``miss`` line per window missed."""
     rows: list[tuple[str, ...]] = [
         (
             str(e["layer"]),
-            str(e["fill_layer"]),
-            str(e["fill_shape_count"]),
+            *_fill_columns(e),
             f"{e['density_before']['mean']:.4f}",
             f"{e['density_after']['mean']:.4f}",
             str(e["target_reached"]),
         )
-        for e in report["layers"]
+        for e in entries
     ]
     render_table(
         ("Layer", "Fill", "Shapes", "Mean before", "Mean after", "Target reached"),
         rows,
         left_aligned={0, 1, 5},
     )
-    for e in report["layers"]:
+    for e in entries:
         for miss in e.get("misses", ()):
             window = miss["window_um"]
             print(
-                f"miss: {e['layer']} [{window['left']}, {window['bottom']}, "
+                f"miss: {prefix}{e['layer']} [{window['left']}, {window['bottom']}, "
                 f"{window['right']}, {window['top']}] {miss['missed']} "
                 f"density_after={miss['density_after']}"
             )
+
+
+def _fill_columns(entry: dict) -> tuple[str, str]:
+    """PDK and single-destination rules show the total. Split rules also
+    show the count for each destination in the order the rule lists them."""
+    destinations = entry["fill_layer"]
+    total = str(entry["fill_shape_count"])
+    if isinstance(destinations, str):
+        return destinations, total
+    counts = ", ".join(str(entry["fill_counts"][layer]) for layer in destinations)
+    return ", ".join(destinations), f"{total} ({counts})"
 
 
 def add_parser(
@@ -199,8 +221,9 @@ def add_parser(
         default=None,
         help=(
             "fill rules JSON file for any process, in place of --pdk: per "
-            "drawing layer its fill layer, spacing, fill size and gap, "
-            "alignment grid, keep-out layers and density limits "
+            "drawing layer its fill layer or two, spacing, fill size and "
+            "gap, alignment grid, keep-out layers and density limits, and "
+            "patterns of shapes on several fill layers placed as one tile "
             "(docs/cli/fill.md)"
         ),
     )

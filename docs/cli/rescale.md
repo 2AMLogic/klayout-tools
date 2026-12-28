@@ -32,7 +32,8 @@ klt cells composed.gds                        # dbu_um: 0.001
   from `<file>`. The command also refuses a hard link, a symbolic link, or
   a differently capitalized name that resolves to the input file. Its name
   selects the output format, GDSII or OASIS; a name that selects
-  [Magic output](#magic-output) is refused.
+  [Magic output](#magic-output) is refused, and for OASIS every cell must
+  fit the [coordinate span OASIS carries](#a-cell-oasis-cannot-carry).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## What is divided
@@ -107,6 +108,43 @@ a stream, for the unit of the layout it is about to write. A verb that takes
 no unit of its own, such as [`klt clip`](clip.md) writing a GDS2 input out as
 OASIS, exits `1` with `could not write output '<path>': the database unit
 (<unit> um) cannot be ...` and leaves the output path untouched.
+
+### A cell OASIS cannot carry
+
+KLayout's OASIS writer does not refuse a cell whose x or y span exceeds
+**2,147,483,647 database units**. It writes the copy and reports nothing
+wrong: a rectangle 2,200,000,000 dbu wide at `0.001` µm comes back with
+other corners, and an 8-dbu box at the far end of the coordinate range
+comes back as a file KLayout cannot read (issue #10534). For OASIS output —
+`.oas` or `.oas.gz` — `klt rescale` therefore checks every cell of the
+rescaled stream with the rule [`klt draw`](draw.md#oasis-coordinate-span)
+applies, and exits `1` naming the cell instead of writing:
+
+```bash
+$ klt rescale wide.gds --dbu 0.001 -o copy.oas
+klt rescale: cell 'TOP' layer 66/20 shape[0] makes the OASIS x span 2200000000 database units (maximum 2147483647, including the cell origin), so the request is refused and no output is written
+```
+
+Each span runs from the smallest to the largest coordinate, the cell origin
+included, over every shape's bounding box, every path's points (a negative
+end extension puts one outside the path's outline), every text anchor and
+every placement origin with its array's copies. It is measured in each
+cell's own coordinates, in every cell of the stream. A span of exactly the
+limit is written and reads back exactly. The rule is deliberately
+conservative, as it is for `klt draw`: two small boxes at either end of
+that span would read back exactly and are refused all the same.
+
+The rule sees the rescaled values, so a larger `factor` can bring a stream
+within the limit: a cell spanning 4,000,000,000 units of a `0.0005` µm
+stream is written at `--dbu 0.001`. GDS2 output is not held to the limit,
+since it carries every coordinate KLayout read, so the same stream is
+copied exactly to `-o copy.gds`.
+
+The shared writer behind every other `klt` verb that writes a stream applies
+the same rule to every cell, with the verb's own error: [`klt cut`](cut.md#a-cell-oasis-cannot-carry)
+and [`klt clip`](clip.md#a-cell-oasis-cannot-carry) exit `1` with
+`could not write output '<path>': cell '<name>' ...` and leave the output
+path untouched, where they used to write the broken copy (issue #10539).
 
 ### Magic output
 
@@ -244,7 +282,7 @@ exit codes).
 | Code | Meaning                                                                                               |
 | ---- | ----------------------------------------------------------------------------------------------------- |
 | `0`  | Ran successfully — the rescaled copy was written.                                                      |
-| `1`  | Invalid layout, invalid target unit, Magic output, off-grid geometry or stored value, output path that aliases the input, or write failure. |
+| `1`  | Invalid layout, invalid target unit, Magic output, off-grid geometry or stored value, a cell exceeding the [OASIS coordinate span](#a-cell-oasis-cannot-carry), output path that aliases the input, or write failure. |
 | `2`  | Usage error (missing `--dbu` or `-o`, bad `--format` value) — from argparse.                          |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
@@ -283,6 +321,7 @@ The text after `klt rescale: ` on stderr, by cause:
 | Target not a whole multiple of the source unit | `'in.gds' has dbu=0.0005, which the target dbu=0.00075 is not an exact integer multiple of -- a stream can only be rescaled onto a whole multiple of its own dbu, so the request is refused and no output is written` |
 | Target finer than the source unit | `'in.gds' has dbu=0.0005, and the target dbu=0.00025 is finer still -- a stream is only rescaled onto a coarser unit, a whole multiple of its own dbu, so the request is refused and no output is written` |
 | An off-grid value or shape vertex | `'in.gds' cannot be rescaled onto dbu=0.001: a shape vertex on layer 68/20 in cell 'TOP' carries coordinate (2001, 300) dbu, which is not a multiple of the factor 2 -- rescaling would round it, so the request is refused and no output is written`. A shape vertex can be a box corner, a polygon vertex or a point on a path outline. Other errors name the path parameter, text position or size, instance displacement, or array vector. |
+| A cell exceeding the OASIS coordinate span (OASIS output) | `cell 'TOP' layer 66/20 shape[0] makes the OASIS x span 2200000000 database units (maximum 2147483647, including the cell origin), so the request is refused and no output is written`. The cell is named first; after it come the layer and the offending shape, or `instance[i]` for a placement origin. |
 | `--output` is the input | `--output must differ from the input: klt rescale writes a copy, it never edits a stream in place` |
 | Magic input | `Magic input is not supported: 'src/TOP.mag' is a Magic layout, and a Magic file does not state its unit, so it would be read at an unknown scale -- export GDSII from Magic instead` |
 | Missing input | `file not found: in.gds` |

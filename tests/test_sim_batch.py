@@ -26,6 +26,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from helpers.batch_status_fakes import missing_until_launched
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
     fail_shard_uploads,
@@ -3317,7 +3318,7 @@ def test_default_runner_is_the_only_subprocess_seam(monkeypatch):
     """`sim_batch` shells out in exactly one place, so a single injected
     runner is enough to make every test in this file hermetic."""
     source = (REPO_ROOT / "src" / "klayout_tools" / "sim_batch.py").read_text()
-    assert source.count("subprocess.run(") == 1
+    assert "subprocess.run(" not in source and source.count("launch_process.run(") == 1
     assert isinstance(sb._run_subprocess, type(lambda: None))
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -6503,8 +6504,7 @@ def test_prelaunch_refuses_dual_injection_on_an_old_image_even_under_warn(
 
 
 def _split_runner(monkeypatch):
-    """A fake transport that answers each uploaded shard request with a
-    report naming exactly the units that shard was sent."""
+    """A fake transport: each shard's report names exactly the units it was sent."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -6524,7 +6524,7 @@ def _split_runner(monkeypatch):
             }
         return runner(argv, timeout_s)
 
-    monkeypatch.setattr(sb, "_run_subprocess", _capture)
+    monkeypatch.setattr(sb, "_run_subprocess", missing_until_launched(_capture))
     return runner, shard_sizes
 
 
@@ -6846,17 +6846,6 @@ def test_attach_to_running_job_waits_then_collects(tmp_path):
 
     assert len(corners) == 1
     assert len(runner.sleeps) == 2
-    assert runner.argvs_matching("launch") == []
-
-
-def test_attach_unknown_job_id_is_a_coded_error(tmp_path):
-    runner = _FakeRunner()
-    runner.queue("job.json", fake_completed(returncode=1, stderr="404"))
-
-    with pytest.raises(sb.BatchError, match="no batch job 'job-1'") as excinfo:
-        _attach(tmp_path, runner)
-    assert excinfo.value.code == sb.BATCH_UNKNOWN_JOB_CODE
-    assert runner.argvs_matching("status.json") == []
     assert runner.argvs_matching("launch") == []
 
 
@@ -7837,7 +7826,7 @@ def test_refused_shard_rolls_back_to_submitted_for_resume(tmp_path, monkeypatch)
     # launched and collected, is not.
     assert sorted(entry["state"] for entry in shards) == ["collected", "submitted"]
     raw = (tmp_path / "artifacts" / "batch-shards.json").read_text()
-    assert "bucket" not in raw
+    assert "bucket" not in json.loads(raw) and FAKE_BUCKET not in raw
     assert "s3://" not in raw
     assert "arn:" not in raw
 

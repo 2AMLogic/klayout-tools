@@ -25,7 +25,7 @@ the unfinished units again, up to N more times with doubling backoff.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ._broken_pipe import print_diagnostic
@@ -39,7 +39,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
-from .sim_batch_refusal import refusal_fields
+from .sim_batch_refusal import shell_arg, sim_launch_error
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
@@ -143,18 +143,26 @@ def _with_member_capacity_retries(
 
 
 def raised_fields(
-    exc: BaseException, outstanding: list[str], directory: str
+    exc: BaseException,
+    outstanding: list[str],
+    directory: str,
+    request_path: str,
+    run_kwargs: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record an attempt failure, including any jobs still needing recovery."""
     if isinstance(exc, (SimError, OutputLockError)):
-        code, message = getattr(exc, "code", None), str(exc)
+        code = exc.code
+        recovery, details = sim_launch_error(
+            exc, request_path, {**(run_kwargs or {}), "artifacts_dir": directory}
+        )
+        message = f"{exc}{recovery}"
     else:
-        code, message = None, f"{type(exc).__name__}: {exc}"
+        code, message, details = None, f"{type(exc).__name__}: {exc}", {}
     fields: dict[str, Any] = {
         "exit_code": 4
         if code in (COLLECTED_NETLIST_MISMATCH, NOT_LAUNCHED_CODE)
         else 1,
-        "error": {"message": message, "code": code, **refusal_fields(exc)},
+        "error": {"message": message, "code": code, **details},
     }
     if outstanding:
         fields.update(
@@ -400,24 +408,26 @@ def _without_withdrawal(
     index: int,
     number: int,
 ) -> tuple[list[str], int | None]:
-    """The member's provisioner has no queued-only withdrawal (issue #10053).
+    """No queued-only withdrawal on this provisioner (#10053, #11029).
 
-    A launch refusal raised by the run keeps the retry it always had: submit
-    the request again and leave the refused job queued, since the manual
-    ``cancel`` verb would also terminate a job that started meanwhile. The
-    scan then ignores the left job, which no later launch of this member
-    waits on. A returned report (a reported refusal or a poll timeout) was
-    never retried before the stall retry existed, so it ends the pass and
-    keeps the outstanding job IDs."""
+    A raised launch refusal keeps its retry and leaves the refused job
+    queued: manual ``cancel`` would also terminate one that had started.
+    Later scans ignore it. A returned report (reported refusal or poll
+    timeout) was never retried before the stall retry, so it ends the pass
+    and keeps the outstanding IDs."""
     left = pending[index:]
     refused = signal == "launch_refusal"
     action = "re-submitting without withdrawing" if refused else "not re-submitting"
     print_diagnostic(
         f"klt sim: notice: {_escaped(path)}: the fleet's provisioner does not support "
-        f"cancel-queued (2AMLogic/klayout-tools#10053); {action} "
-        f"{_ids(left)}; cancel a job that stays queued with "
-        "klt sim --cancel <job id>"
+        f"cancel-queued (2AMLogic/klayout-tools#10053); {action} {_ids(left)}"
     )
+    for job_id in left:
+        print_diagnostic(
+            f"klt sim: notice: {_escaped(path)}: batch job {_escaped(job_id)} is still "
+            "queued (pending) and may still hold a launch reservation -- clear "
+            f"it with klt sim {shell_arg(path)} --cancel {shell_arg(job_id)}"
+        )
     if not refused:
         tracker.hold_pending(left)
         return left, None

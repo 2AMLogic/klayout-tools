@@ -21,10 +21,12 @@ it, so a dropped entry never emits a diagnostic at all.
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from ._digest import sha256_file_required
 from .functional_verification_base import (
     SDF_ALIAS_PORT_DROPPED_CLASS,
     SDF_ANNOTATE_MODULE,
@@ -53,10 +55,8 @@ from .functional_verification_sdf import (
     _write_sdf_annotate_shim,
     _write_sdf_dut_wrapper,
 )
-from .functional_verification_sdf_cond_twin import (
-    SDF_COND_UNSUPPORTED_REASONS,
-    _reject_twinless_cond_arcs,
-)
+from .functional_verification_sdf_cond_twin import SDF_COND_UNSUPPORTED_REASONS
+from .functional_verification_sdf_cond_wrapper import _carry_cond_paths
 from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics
 from .functional_verification_sdf_instance import (
     _reject_sdf_unresolvable_scopes,
@@ -80,6 +80,7 @@ from .functional_verification_sdf_steps import (
     _write_sdf_drop_step,
 )
 from .functional_verification_sdf_timingcheck import _reconcile_sdf_dropped
+from .sdf_syntax import interconnect_delays
 
 #: A human-readable reason per dropped class, surfaced in
 #: ``environment.sdf.dropped`` (issue #1102) so a caller can explain *why* a
@@ -96,81 +97,72 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "the SDF"
     ),
     SDF_ALIAS_PORT_DROPPED_CLASS: (
-        "Icarus Verilog cannot insert an intermodpath onto a top-level port "
-        "bit the gate-level netlist drives through a Verilog 'assign' alias "
-        "(the shape a P&R backend produces for a constant/tie-cell-driven "
-        "output: 'assign uio_oe[0] = net0;'), so every INTERCONNECT entry "
-        "with such a destination fails with 'Could not find intermodpath!'. "
-        "Entries whose every min:typ:max delay value is zero model no delay "
-        "at any corner, so they are removed before annotation and counted "
-        "here instead of failing the run -- a non-zero-delay entry on the "
+        "Icarus Verilog cannot insert an intermodpath onto a top-level port bit the "
+        "gate-level netlist drives through a Verilog 'assign' alias (the shape a P&R "
+        "backend produces for a constant/tie-cell-driven output: 'assign uio_oe[0] = "
+        "net0;'), so every INTERCONNECT entry with such a destination fails with "
+        "'Could not find intermodpath!'. Entries whose every min:typ:max delay value "
+        "is zero model no delay at any corner, so they are removed before annotation "
+        "and counted here instead of failing the run -- a non-zero-delay entry on the "
         "same destination is left in place and still fails loudly"
     ),
     SDF_PHYSICAL_ONLY_DROPPED_CLASS: (
-        "Icarus Verilog can insert an intermodpath only for the last-declared "
-        "load on a bit-selected top-level input port net. INTERCONNECT entries "
-        "for other loads fail with 'Could not find intermodpath!'. A physical-only "
-        "destination (such as a router-inserted antenna diode or a timing-empty "
-        "filler/tapcell) has no specify block or output pin and can be the "
-        "surviving load. Its entries are removed before annotation only when "
-        "every min:typ:max delay value is zero, which preserves simulated "
-        "timing at every corner. Non-zero entries remain subject to the "
-        "annotation diagnostic gate"
+        "Icarus Verilog can insert an intermodpath only for the last-declared load on "
+        "a bit-selected top-level input port net. INTERCONNECT entries for other loads "
+        "fail with 'Could not find intermodpath!'. A physical-only destination (such "
+        "as a router-inserted antenna diode or a timing-empty filler/tapcell) has no "
+        "specify block or output pin and can be the surviving load. Its entries are "
+        "removed before annotation only when every min:typ:max delay value is zero, "
+        "which preserves simulated timing at every corner. Non-zero entries remain "
+        "subject to the annotation diagnostic gate"
     ),
     SDF_BUS_PORT_SOURCE_DROPPED_CLASS: (
-        "Icarus Verilog can fail to insert an intermodpath for an "
-        "INTERCONNECT entry whose source is a bit-selected top-level input "
-        "port -- such an entry fails with 'Could not find intermodpath!'. "
-        "Entries whose every min:typ:max delay value is zero model no delay "
-        "at any corner, so they are removed before annotation and counted "
-        "here instead of failing the run -- a non-zero-delay entry on the "
-        "same source is left in place and still fails loudly"
+        "Icarus Verilog can fail to insert an intermodpath for an INTERCONNECT entry "
+        "whose source is a bit-selected top-level input port -- such an entry fails "
+        "with 'Could not find intermodpath!'. Entries whose every min:typ:max delay "
+        "value is zero model no delay at any corner, so they are removed before "
+        "annotation and counted here instead of failing the run -- a non-zero-delay "
+        "entry on the same source is left in place and still fails loudly"
     ),
     SDF_IOPATH_DROPPED_CLASS: (
-        "The request selected options.sdf.entries: 'interconnect' "
-        "(net-delay back-annotation only), so every non-INTERCONNECT delay "
-        "entry -- on a real write_sdf output, the IOPATH module-path "
-        "delays -- was removed from the SDF text before annotation and "
-        "counted here. This drop is requested, not derived from an Icarus "
-        "limitation: on a timing-clean design (positive setup/hold slack at "
-        "the SDF's own corner) IOPATH annotation on the sky130 "
-        "specify-branch models kills the design in Icarus even at a "
-        "10x-relaxed clock period, while INTERCONNECT-only annotation "
-        "simulates correctly (issue #2364) -- this mode makes that "
-        "configuration first-class and honestly reported instead of "
-        "hand-filtered. A run that did not select the mode never carries "
-        "this class"
+        "The request selected options.sdf.entries: 'interconnect' (net-delay "
+        "back-annotation only), so every non-INTERCONNECT delay entry -- on a real "
+        "write_sdf output, the IOPATH module-path delays -- was removed from the SDF "
+        "text before annotation and counted here. This drop is requested, not derived "
+        "from an Icarus limitation: on a timing-clean design (positive setup/hold "
+        "slack at the SDF's own corner) IOPATH annotation on the sky130 specify-branch "
+        "models kills the design in Icarus even at a 10x-relaxed clock period, while "
+        "INTERCONNECT-only annotation simulates correctly (issue #2364). The cell "
+        "models' own specify path delays then stay in force unless options.build_args "
+        "carries -gno-specify; model_path_delays_in_force says which (issue #11383). "
+        "A run that did not select the mode never carries this class"
     ),
     SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS: (
-        "The cell's own Verilog model declares this arc only through "
-        "'ifnone' edge-sensitive module paths (e.g. 'ifnone (posedge A1 => "
-        "(Z:A1))', the shape gf180mcu models give XOR/XNOR inputs and MUX "
-        "selects), which Icarus Verilog does not support: it discards every "
-        "such path at elaboration ('sorry: ifnone with an edge-sensitive path "
-        "is not supported'), so no IOPATH entry -- unqualified or "
-        "edge-qualified -- can match it ('Unable to match ModPath'). Those "
-        "IOPATH entries were removed before annotation and counted here, and "
-        "'arcs' names every affected cell arc. Removing them cannot change "
-        "simulated timing relative to annotating them, but the listed arcs "
-        "simulate with NO module-path delay at all (neither the SDF's nor "
-        "the model's placeholder): their characterised cell delay is not "
-        "represented in this run. An IOPATH that fails to match any other "
-        "arc is left in place and still fails loudly"
+        "The cell's own Verilog model declares this arc only through 'ifnone' "
+        "edge-sensitive module paths (e.g. 'ifnone (posedge A1 => (Z:A1))', the shape "
+        "gf180mcu models give XOR/XNOR inputs and MUX selects), which Icarus Verilog "
+        "does not support: it discards every such path at elaboration ('sorry: ifnone "
+        "with an edge-sensitive path is not supported'), so no IOPATH entry -- "
+        "unqualified or edge-qualified -- can match it ('Unable to match ModPath'). "
+        "Those IOPATH entries were removed before annotation and counted here, and "
+        "'arcs' names every affected cell arc. Removing them cannot change simulated "
+        "timing relative to annotating them, but the listed arcs simulate with NO "
+        "module-path delay at all (neither the SDF's nor the model's placeholder): "
+        "their characterised cell delay is not represented in this run. An IOPATH that "
+        "fails to match any other arc is left in place and still fails loudly"
     ),
     SDF_BUS_BIT_MODPATH_DROPPED_CLASS: (
-        "The cell's own Verilog model declares this output as a bus and "
-        "reaches it only through a whole-vector module path (e.g. '(A_CLK *> "
-        "A_DOUT)', a hard macro's shape), which registers no per-bit modpath "
-        "in Icarus Verilog: a per-bit 'IOPATH A_CLK A_DOUT[0]' entry (OpenSTA's "
-        "write_sdf output) is a syntax error unescaped and 'Unable to match "
-        "ModPath' escaped, so it can never annotate. Those IOPATH entries "
-        "were removed before annotation and counted here, and 'arcs' names "
-        "every affected cell arc (the bus, bit-select dropped). The listed "
-        "arcs simulate with the model's own module-path delay, not the SDF's "
-        "per-bit delay: their characterised cell delay is not represented in "
-        "this run. An IOPATH onto a bus with a bit-indexed model path, a "
-        "scalar port, or a cell with no model is left in place and still "
-        "fails loudly"
+        "The cell's own Verilog model declares this output as a bus and reaches it "
+        "only through a whole-vector module path (e.g. '(A_CLK *> A_DOUT)', a hard "
+        "macro's shape), which registers no per-bit modpath in Icarus Verilog: a "
+        "per-bit 'IOPATH A_CLK A_DOUT[0]' entry (OpenSTA's write_sdf output) is a "
+        "syntax error unescaped and 'Unable to match ModPath' escaped, so it can never "
+        "annotate. Those IOPATH entries were removed before annotation and counted "
+        "here, and 'arcs' names every affected cell arc (the bus, bit-select dropped). "
+        "The listed arcs simulate with the model's own module-path delay, not the "
+        "SDF's per-bit delay: their characterised cell delay is not represented in "
+        "this run. An IOPATH onto a bus with a bit-indexed model path, a scalar port, "
+        "or a cell with no model is left in place and still fails loudly"
     ),
     **SDF_IOPATH_SYNTAX_REASONS,
     **SDF_COND_UNSUPPORTED_REASONS,
@@ -241,13 +233,8 @@ def _sdf_extend_sources(
 
 @dataclass(frozen=True)
 class _PreparedSdf:
-    """What :func:`prepare_sdf_annotation` hands its caller: the build
-    sources with the SDF scaffolding appended, the Verilog toplevel the build
-    must elaborate, the ``iverilog`` flags the annotation needs
-    (:data:`SDF_BUILD_ARGS` plus ``-T <corner>``, the compile-time corner
-    selection), the ``vvp`` arguments for after the compiled design (issue
-    #9917; ``[]`` when none), the files ``$sdf_annotate`` reads in call order,
-    and the two ``environment.sdf`` report lists."""
+    """Build inputs, runtime arguments, annotation files in call order and
+    the rename and output-concat records for the report."""
 
     sources: list[str]
     build_hdl_toplevel: str
@@ -258,26 +245,38 @@ class _PreparedSdf:
     output_concat: list[dict[str, Any]]
 
 
+def _capture_sdf(sdf: dict[str, Any], output_dir: str) -> str:
+    """Pin the caller's bytes before any validation or transformation reads them."""
+    source = sdf["file"]
+    snapshot = os.path.join(output_dir, "klt_sdf_snapshot.sdf")
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+        shutil.copyfile(source, snapshot)
+        sdf["file_sha256"] = sha256_file_required(snapshot)
+    except OSError as exc:
+        raise FunctionalVerificationError(
+            f"Cannot capture SDF {source!r} for annotation: {exc}"
+        ) from exc
+    return snapshot
+
+
 def _reject_unannotatable_sdf(
+    snapshot: str,
     sdf: dict[str, Any],
     sources: list[str],
     hdl_toplevel: str,
     parameters: dict[str, Any],
 ) -> None:
-    """Refuse, before any build artifact is written, what would otherwise
+    """Refuse, before generating the build scaffolding, what would otherwise
     abort ``vvp`` rather than read as a request error: an escaped-divider
     pin/port in an ``INTERCONNECT`` (#1890; an *instance* of that shape is
     renamed instead, #2897), an SDF rooted below the annotation scope
     (#4521), an endpoint naming an instance the netlist lacks (#3740), and
     ``request.parameters``, whose override would silently target the
     generated wrapper instead of the real DUT (#1056)."""
-    _reject_sdf_escaped_divider_interconnects(sdf["file"])
-    _reject_sdf_mis_scoped_top_cell(
-        sdf["file"], sources, hdl_toplevel, sdf.get("scope")
-    )
-    _reject_sdf_unresolvable_scopes(
-        sdf["file"], sources, hdl_toplevel, sdf.get("scope")
-    )
+    _reject_sdf_escaped_divider_interconnects(snapshot)
+    _reject_sdf_mis_scoped_top_cell(snapshot, sources, hdl_toplevel, sdf.get("scope"))
+    _reject_sdf_unresolvable_scopes(snapshot, sources, hdl_toplevel, sdf.get("scope"))
     if parameters:
         raise FunctionalVerificationError(
             "request.parameters cannot currently be combined with "
@@ -296,18 +295,15 @@ def _write_annotation_shim(
     ports: list[tuple[str, str, str]],
 ) -> tuple[list[str], str]:
     """Write what ``$sdf_annotate`` reads and the module calling it; return
-    ``(sdf_paths, shim_path)``. ``ports`` are those of the SDF's root module
-    (the scope's module under ``hdl_toplevel``, issue #8380), which is what
-    its paths resolve against.
+    ``(sdf_paths, shim_path)``. ``ports`` are the SDF root (scope) module's (#8380).
 
     Issue #1619: a bit-selected top-level-port ``INTERCONNECT`` entry can
     poison a sibling entry on its own net within one ``$sdf_annotate`` call,
     so those entries are deferred to their own, later call
     (:func:`_split_sdf_bus_port_interconnects`; the scalar-ports-only no-op
-    of #1069 keeps ``sdf_paths`` single-element). Issue #5769: those files are
-    stashed into ``sdf`` (internal keys, never reported), so a later refusal
-    resolves its intermodpath locators against what Icarus reads, not the request's SDF.
-    """
+    of #1069 keeps ``sdf_paths`` single-element). The files are frozen and
+    their net delays counted before the run (#11383), then stashed into
+    ``sdf``, so a later refusal resolves against what Icarus reads (#5769)."""
     vector_ports = {name for _, width, name in ports if width}
     split = _split_sdf_bus_port_interconnects(annotate_source_path, vector_ports)
     if split is None:
@@ -322,6 +318,7 @@ def _write_annotation_shim(
             handle.write(deferred_text)
         sdf_paths = [safe_path, deferred_path]
     sdf.update(_sdf_refusal_attribution(sdf_paths, ports))
+    sdf["interconnect_delays"] = interconnect_delays(sdf_paths)
     shim_path = os.path.join(output_dir, f"{SDF_ANNOTATE_MODULE}.v")
     _write_sdf_annotate_shim(
         shim_path,
@@ -339,31 +336,24 @@ def prepare_sdf_annotation(
     hdl_toplevel: str,
     verilog_tb: dict[str, Any] | None,
     parameters: dict[str, Any],
+    user_build_args: list[str],
     output_dir: str,
     pre_dropped_counts: dict[str, int],
     pre_dropped_arcs: dict[str, list[dict[str, str]]],
 ) -> _PreparedSdf:
-    """Prepare an ``options.sdf`` run's annotation; the caller then builds
-    with what comes back.
+    """Prepare the SDF and build sources for both runners.
 
-    ``engine_version`` is the probed Icarus version, resolved by the caller
-    (``None`` when the probe found none -- the capability check of issue
-    #1004 is a courtesy, not a gate). ``sdf`` is the resolved option dict,
-    mutated in place only by the #5769 attribution stash. ``sources`` are
-    the request's build sources; the #2897 escaped-divider rename and the
-    #7534 concat rewrite may replace some with build-dir copies (the
-    caller's files are untouched), and on the cocotb path the transparent
-    pass-through wrapper (issue #1056) and ``$sdf_annotate`` shim are appended.
-    Every drop is recorded in place into ``pre_dropped_counts`` / ``pre_dropped_arcs``.
+    Each step reads the snapshot or the preceding step's output. Renames,
+    output concats and conditional wrappers can substitute build-dir copies
+    for the caller's sources. Both paths append the annotation shim and
+    cocotb also gets the pass-through wrapper (#1056).
 
-    Each normalization step reads the file the previous one wrote (or the
-    request's own SDF while nothing has matched) and is a no-op -- returning
-    its input path untouched, the SDF not even read -- on an SDF it does not
-    touch. The steps are applied directly rather than through one wrapper per
-    drop: those existed only to keep ``run_functional_verification``'s complexity flat.
+    Update ``sdf`` with the captured digest, annotation details and wrapper
+    records. Record drops in ``pre_dropped_counts`` and ``pre_dropped_arcs``.
     """
     _check_sdf_engine_capability(engine_version)
-    _reject_unannotatable_sdf(sdf, sources, hdl_toplevel, parameters)
+    snapshot = _capture_sdf(sdf, output_dir)
+    _reject_unannotatable_sdf(snapshot, sdf, sources, hdl_toplevel, parameters)
     ports = _parse_toplevel_ports(sources, hdl_toplevel)
     # SDF paths are relative to the annotation scope's module (the DUT when
     # a bench wraps it), so the SDF-path passes read *its* ports; only the
@@ -374,7 +364,7 @@ def prepare_sdf_annotation(
     wrapper_parameters = _parse_toplevel_parameters(sources, hdl_toplevel)
     wrapper_path = os.path.join(output_dir, f"{SDF_WRAPPER_MODULE}.v")
     annotate_source_path, sources, renamed = _apply_sdf_escaped_divider_rename(
-        sdf["file"], sources, output_dir
+        snapshot, sources, output_dir
     )
     annotate_source_path = _apply_sdf_header_normalization(
         annotate_source_path, output_dir
@@ -409,8 +399,18 @@ def prepare_sdf_annotation(
         pre_dropped_arcs,
     )
     earlier_drops = _sdf_dropped_report(pre_dropped_counts, pre_dropped_arcs)
-    vvp_args = _reject_twinless_cond_arcs(  # #9513: before #5296's drop
-        annotate_source_path, earlier_drops, pre_dropped_counts, pre_dropped_arcs
+    annotate_source_path, sources, vvp_args = _carry_cond_paths(  # #11246, #9513
+        sdf,
+        annotate_source_path,
+        sources,
+        sdf_module,
+        earlier_drops,
+        pre_dropped_counts,
+        pre_dropped_arcs,
+        top=hdl_toplevel,
+        nested=verilog_tb is not None,
+        output_dir=output_dir,
+        build_args=user_build_args,
     )
     annotate_source_path = _apply_sdf_iopath_syntax_drops(
         annotate_source_path, output_dir, pre_dropped_counts, pre_dropped_arcs

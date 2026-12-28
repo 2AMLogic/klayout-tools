@@ -31,6 +31,7 @@ from . import (
     sim_batch_plan,
     sim_decks,
     sim_decks_collect,
+    sim_decks_reattach,
 )
 from .sim_batch_cancel import terminal_or_cancelled
 from .sim_decks_batch import ClientTimestamps
@@ -139,7 +140,9 @@ def attach_single_job(
     (issue #9140), and its collected report is checked again. The request's
     own PDK policy grades the collected report (issue #9399): repeat
     ``--require-pdk-match`` at attach for a flag-only policy. Its init lines
-    are not used: the job's own are (:func:`_with_submitted_init`)."""
+    are not used: the job's own are (:func:`_with_submitted_init`). The
+    pre-launch runner gates do not run (issue #11251): the job was submitted,
+    so what it ran on is read from its own report."""
     units = worker_request[sim_decks.DECKS_FIELD]
     expected = [unit["id"] for unit in units]
     serial_worst_s = sim_batch_plan.deck_serial_worst_s(units)
@@ -148,18 +151,13 @@ def attach_single_job(
             request,
             corner_count=1,
             timeout_s=serial_worst_s,
+            check_runner=False,
             check_budget_ceiling=False,
         )
-        if not sim_batch.job_exists(config, job_id):
-            raise sim_batch.BatchError(
-                f"no batch job {job_id!r} in the configured bucket under "
-                f"prefix {config.jobs_prefix!r} (never submitted, wrong "
-                "bucket/profile/region, or expired)",
-                code=sim_batch.BATCH_UNKNOWN_JOB_CODE,
-            )
+        sim_batch.require_recorded_job(config, job_id)
         submitted = sim_batch._submitted_job_config(config, job_id)
         job_request = refuse_mismatched_job(submitted, job_id, expected)
-        return sim_decks_collect.collect(
+        report = sim_decks_collect.collect(
             submitted,
             job_id,
             _with_submitted_init(worker_request, job_request),
@@ -167,13 +165,15 @@ def attach_single_job(
             read_report=partial(read_attached_report, job_id, expected),
             policy=request,
         )
+        sim_decks_reattach.settle_receipt(outdir, job_id, report)
+        return report
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
 
 
 def partial_state(
     config: sim_batch.BatchConfig,
-    manifest: DeckShardManifest,
+    manifest: DeckShardManifest | sim_batch._ShardManifest,
     entry: dict[str, Any],
     timestamps: ClientTimestamps,
 ) -> tuple[str, dict[str, Any] | None]:

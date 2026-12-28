@@ -32,7 +32,11 @@ from pathlib import Path
 import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
-from helpers.sta_register_nets import without_group_report, without_register_net_lookup
+from helpers.sta_register_nets import (
+    without_group_report,
+    without_register_net_lookup,
+    without_spef_correlation,
+)
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools._openroad_engine import container_runtime_hint
@@ -4406,13 +4410,8 @@ def test_clock_capture_fixture_matches_module_tcl():
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
-    # The historical capture includes every linked net. Its buffered design
-    # has no driver-only nets, so the #6970 predicate leaves its counts intact.
-    at = stored.index("    incr klt_design_total")
-    assert (
-        current
-        == stored[:at] + list(post_route_sta.SPEF_SKIP_DRIVER_ONLY) + stored[at:]
-    )
+    # The #11351 correlation block postdates the capture; see its own tests.
+    assert without_spef_correlation(current) == without_spef_correlation(stored)
 
 
 def test_unit_pin_precedes_clock_and_metrics_issue_4089():
@@ -5949,7 +5948,7 @@ def test_run_sta_without_completeness_block_is_unknown_not_zero(tmp_path, monkey
 
     completeness = report["constraint_completeness"]
     assert completeness["status"] == "unknown"
-    for key in ("unconstrained_endpoints", "unclocked_registers"):
+    for key in completeness.keys() - {"status", "sample_limit"}:
         check = completeness[key]
         assert check["status"] == "unavailable"
         assert check["count"] is None
@@ -6073,8 +6072,8 @@ def test_cli_text_prints_constraint_completeness(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: incomplete "
-        "(unconstrained_endpoints=50, unclocked_registers=25)"
+        "constraint_completeness: incomplete (unconstrained_endpoints=50, "
+        "unclocked_registers=25, unconstrained_inputs=0)"
     ) in out
     assert "unclocked_registers (sample): u00/CLK, u01/CLK" in out
     assert "... (25 total)" in out
@@ -6088,8 +6087,8 @@ def test_cli_text_prints_unavailable_not_zero(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: unknown "
-        "(unconstrained_endpoints=unavailable, unclocked_registers=unavailable)"
+        "constraint_completeness: unknown (unconstrained_endpoints=unavailable, "
+        "unclocked_registers=unavailable, unconstrained_inputs=unavailable)"
     ) in out
 
 
@@ -7157,6 +7156,7 @@ def test_live_engine_spef_name_map_annotation(tmp_path):
     assert annotation["design_nets_annotated"] > 0
     assert annotation["design_nets_annotated"] == annotation["design_nets_total"]
     assert annotation["design_nets_missing_sample"] == []
+    assert 0 < annotation["design_nets_annotated"] <= annotation["nets_annotated"]
 
 
 @_LIVE_ONLY

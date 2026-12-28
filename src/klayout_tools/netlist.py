@@ -148,7 +148,13 @@ from .netlist_pdk import (
 )
 from .netlist_port_order import sibling_symbol as _sibling_symbol
 from .netlist_record_braces import check_no_record_without_braces
-from .netlist_search_path import REPORT_ENV, REPORT_PATH, symbol_search_path
+from .netlist_search_path import (
+    REPORT_ENV,
+    REPORT_PATH,
+    resolve_symbol_path,
+    symbol_search_path,
+)
+from .netlist_short_records import check_no_short_record
 from .netlist_symbol_content import (
     check_no_missing_schematic,
     check_symbol_content,
@@ -169,6 +175,7 @@ from .netlist_xschem import (  # noqa: F401 -- _timeout_message is re-exported f
     _launch_xschem,
     _probe_xschem_version,
     _timeout_message,
+    read_layer_count,
 )
 from .netlist_xschem import (
     VERSION_PROBE_TIMEOUT_S as VERSION_PROBE_TIMEOUT_S,
@@ -243,22 +250,6 @@ def _pdk_consistency(
         "variant_established": unestablished is None,
         "unestablished_warning": unestablished,
     }
-
-
-def _resolve_symbol_path(symbol_path: Sequence[str]) -> list[str]:
-    """Absolute-resolve each ``--symbol-path`` DIR, refusing a non-directory."""
-    resolved: list[str] = []
-    for entry in symbol_path:
-        if not os.path.isdir(entry):
-            raise NetlistError(f"--symbol-path is not a directory: {entry}")
-        real = os.path.realpath(entry)
-        if os.pathsep in real:  # xschem would split it into other directories.
-            raise NetlistError(
-                f"--symbol-path cannot contain {os.pathsep!r}, which separates "
-                f"the entries of xschem's search path: {real}"
-            )
-        resolved.append(real)
-    return resolved
 
 
 def run_netlist(
@@ -339,7 +330,7 @@ def run_netlist(
     _validate_run_inputs(
         schematic, check, ignore_comments, timeout_s, rcfile, block=block, subckt=subckt
     )
-    resolved_symbol_path = _resolve_symbol_path(symbol_path)
+    resolved_symbol_path = resolve_symbol_path(symbol_path)
     pdk_block = _pdk_consistency(rcfile, pdk, pdk_root)
 
     stem = os.path.splitext(os.path.basename(schematic))[0]
@@ -375,11 +366,13 @@ def run_netlist(
             stderr=stderr,
             fresh=fresh,
         )
-        check_no_dropped_wire(stderr, schematic, work_dir, fresh)
-        check_no_dropped_instance(stderr, schematic, work_dir, fresh)
+        layer_count = read_layer_count(work_dir)
+        check_no_dropped_wire(stderr, schematic, work_dir, fresh, layer_count)
+        check_no_dropped_instance(stderr, schematic, work_dir, fresh, layer_count)
+        check_no_short_record(stderr, schematic, work_dir, fresh, layer_count)
         with open(produced, "rb") as handle:
             fresh_data = handle.read()
-        check_no_record_without_braces(schematic, work_dir, fresh)
+        check_no_record_without_braces(schematic, work_dir, fresh, layer_count)
 
         top = os.path.basename(produced)
         siblings = [

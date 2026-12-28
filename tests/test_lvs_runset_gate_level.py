@@ -103,6 +103,60 @@ def test_matching_runset_reports_match_and_grades_power(tmp_path, fake_klayout):
     assert "reference_netlist_closure" not in report["environment"]
 
 
+def test_keep_extracted_retains_hierarchical_netlist(tmp_path, fake_klayout):
+    request = _request(tmp_path, fake_klayout, options={"keep_extracted": True})
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request))
+
+    report = run_lvs(str(path))
+    destination = tmp_path / ".klt" / "lvs" / "TOP.spice"
+    assert report["status"] == "match"
+    assert report["environment"]["extracted_netlist"] == str(destination)
+    assert "INV" in destination.read_text()
+    assert report["options"] == {}
+    (source,) = report["provenance"]["pin_order_sources"]
+    assert (
+        source["sha256"]
+        == hashlib.sha256((tmp_path / "cells.sp").read_bytes()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("route", ["direct", "library-link", "include"])
+def test_keep_extracted_protects_gate_level_pin_order_inputs(
+    tmp_path, fake_klayout, route
+):
+    request = _request(tmp_path, fake_klayout, options={"keep_extracted": True})
+    destination = tmp_path / ".klt" / "lvs" / "TOP.spice"
+    destination.parent.mkdir(parents=True)
+    content = fx.GATE_LEVEL_PIN_ORDERS
+    if route == "direct":
+        request["reference"]["pin_order_files"] = [str(destination)]
+    elif route == "library-link":
+        root = tmp_path / "pdk_install"
+        library = root / "sky130A/libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice"
+        library.parent.mkdir(parents=True)
+        (root / "sky130A/libs.tech").mkdir()
+        library.symlink_to(destination)
+        del request["reference"]["pin_order_files"]
+        request["reference"].update(
+            {"library": "sky130_fd_sc_hd", "pdk": "sky130A", "pdk_root": str(root)}
+        )
+    else:
+        # The pin-order source's provenance also records its includes.
+        with (tmp_path / "cells.sp").open("a") as handle:
+            handle.write(".include .klt/lvs/TOP.spice\n.include missing.sp\n")
+        content = "* included library text\n"
+    destination.write_text(content)
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request))
+
+    with pytest.raises(LvsError, match="gate-level pin-order source"):
+        run_lvs(str(path))
+
+    assert destination.read_text() == content
+    assert not list(destination.parent.glob(".retain-*"))
+
+
 def test_changed_signal_connection_is_a_comparison_mismatch(tmp_path, fake_klayout):
     report, _ = _staged(
         fake_klayout,
@@ -269,7 +323,7 @@ def test_net_tie_hints_are_refused(tmp_path, fake_klayout):
     request = _request(
         tmp_path, fake_klayout, hints={"short_nets": {"nets": [["a", "y"]]}}
     )
-    with pytest.raises(LvsError, match="request.hints is not supported"):
+    with pytest.raises(LvsError, match="request.hints.short_nets is not supported"):
         run_lvs(json.dumps(request))
     assert "cmd" not in fake_klayout
 

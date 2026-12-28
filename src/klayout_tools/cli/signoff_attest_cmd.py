@@ -17,11 +17,11 @@ from __future__ import annotations
 import argparse
 
 from ..signoff import SignoffError
-from ..signoff_attest import STREAM_ATTESTABLE_ITEM, write_attestation
+from ..signoff_attest import STREAM_ATTESTABLE_ITEM
 from ..signoff_attest_build import attach_build_drift, build_drift_line
 from ..signoff_attest_carry import compute_attestation as _compute_attestation
 from ..signoff_attest_carry import flag_problem as _skip_local_only_problem
-from ..signoff_attest_carry import skip_lines
+from ..signoff_attest_carry import skip_lines, write_result
 from ..signoff_attest_input import input_line, with_entry
 from ..signoff_attest_live import attach_live_fields
 from ..signoff_attest_pin_bump import ToolPinUsageError, update_tool_pin
@@ -215,13 +215,9 @@ def _run_attest(
         and output
         and not getattr(args, "update_tool_pin", False)
     ):
-        try:
-            envelope = {k: v for k, v in result.items() if k != "skipped_checks"}
-            write_attestation(envelope, output)
-        except OSError as exc:
-            return emit_error(
-                "signoff", f"could not write --output '{output}': {exc}", args.format
-            )
+        problem = write_result(result, output, getattr(args, "records", None))
+        if problem is not None:
+            return emit_error("signoff", problem, args.format)
     attach_live_fields(result)
     attach_pin_remedy(result, args, inventory)
     emit_success(with_entry(result, output), args.format, _print_attestation_text)
@@ -279,14 +275,17 @@ def _print_attestation_check_text(result: dict) -> None:
     """The drift render, then the lines ``--check`` composes itself. A carried
     ``local_only`` check brings the committed envelope's own strings, so each
     composed row is fitted by :func:`escaped` (issue #10263); ``result`` keeps
-    the recorded values, which the pin remedy's commands are built from."""
+    the recorded values, which the pin remedy's commands are built from.
+    Besides every failing check, a passing one that printed a warning is
+    shown too, with its warning rows (issue #10799): the command's own
+    output is captured, so this is the only place the warning is reported."""
     render_rerun_drift(result)  # Fits its own values.
     _say(f"fresh_status: {result['fresh_status']}")
     _say(build_drift_line(result))
     for line in note_lines(result):
         _say(escaped(line))
     for check in result["fresh"]["attestation"]["checks"]:
-        if not check["passed"]:
+        if not check["passed"] or check.get("warnings"):
             _say(_attestation_check_line(check, escaped))
     for line in skip_lines(result, check_label):
         _say(escaped(line))

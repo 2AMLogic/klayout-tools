@@ -7,6 +7,7 @@ The mixed-signal fixture is `tests/lvs_composite_support.py`.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import jsonschema
@@ -21,10 +22,12 @@ from lvs_composite_support import (
     LIBRARY,
     NFET,
     PFET,
+    PRE_EXTRACTED,
     SPICE,
     VERILOG,
     write_inputs,
 )
+from test_lvs_batch import _envelope
 from test_lvs_batch import fake as fake
 
 _SCHEMA = json.loads(
@@ -147,21 +150,6 @@ def test_power_connectivity_options_still_apply(tmp_path, net, status):
     assert _lvs(tmp_path, request)["power_connectivity"]["status"] == status
 
 
-_PRE_EXTRACTED = """\
-.subckt mylib__inv_1 A VGND VPB VPWR Y
-.ends
-.subckt analog_ls VPWR AGND
-.ends
-.subckt mixed_top din bias aout VPWR VGND AGND
-X0 din VGND VPWR VPWR mid mylib__inv_1
-X1 mid VGND VPWR VPWR dout mylib__inv_1
-X2 VPWR AGND analog_ls
-M1 aout dout AGND AGND nfet L=0.4U W=1U
-M2 aout bias VPWR VPWR pfet L=0.4U W=1U
-.ends
-"""
-
-
 @pytest.mark.parametrize(
     "call, status",
     [("Xa VPWR AGND analog_ls", "match"), ("Xa VPWR VGND analog_ls", "mismatch")],
@@ -177,7 +165,7 @@ def test_an_analog_block_with_only_supply_pins_is_compared_not_pruned(
         spice=".subckt analog_ls VPWR AGND\n.ends\n"
         + SPICE.replace("Xdig", f"{call}\nXdig"),
     )
-    (tmp_path / "layout.spice").write_text(_PRE_EXTRACTED)
+    (tmp_path / "layout.spice").write_text(PRE_EXTRACTED)
     request["layout"] = {"netlist": str(tmp_path / "layout.spice"), "top": "mixed_top"}
 
     report = _lvs(tmp_path, request)
@@ -192,8 +180,48 @@ def test_an_analog_block_with_only_supply_pins_is_compared_not_pruned(
     )
 
 
+_DECAP_LIBRARY = ".subckt mylib__decap_1 VPWR VGND\n.ends\n"
+
+
+@pytest.mark.parametrize("cell", ["decap", "mylib__decap_1"])
+@pytest.mark.parametrize(
+    "supply, status", [("VGND", "match"), ("AGND", "mismatch")], ids=["right", "wrong"]
+)
+def test_a_supply_only_spice_side_cell_is_compared_not_pruned(
+    tmp_path, cell, supply, status
+):
+    """Unlike ``analog_ls`` above, whose ``AGND`` is not a power pin at all,
+    every pin here is one, so only the prune's scope keeps it: ``decap`` is
+    not a library cell, which the layout-side filter honours;
+    ``mylib__decap_1`` is one the Verilog never instantiates, which the
+    reference-side filter does. The layout stays wired to ``VGND``; only the
+    SPICE call varies (issue #11260)."""
+    stub = f".subckt {cell} VPWR VGND\n.ends\n"
+    (tmp_path / "layout.spice").write_text(
+        PRE_EXTRACTED.replace(
+            ".subckt analog_ls VPWR AGND", f".subckt {cell} VPWR VGND"
+        ).replace("X2 VPWR AGND analog_ls", f"Xd VPWR VGND {cell}")
+    )
+    request = write_inputs(
+        tmp_path,
+        spice=stub + SPICE.replace("Xdig", f"Xd VPWR {supply} {cell}\nXdig"),
+        library=LIBRARY + _DECAP_LIBRARY,
+    )
+    request["layout"] = {"netlist": str(tmp_path / "layout.spice"), "top": "mixed_top"}
+
+    report = _lvs(tmp_path, request)
+
+    assert report["status"] == status, report["mismatches"]
+    masters = report["power_connectivity"]["power_pins_derivation"]["masters"]
+    assert masters == _MASTERS
+    [pruned] = [
+        m for m in report["mismatches"] if m["category"] == "topology.power_only_pruned"
+    ]
+    assert not re.search(rf"\b{cell.upper()}\b", pruned["description"]), pruned
+
+
 _HIERARCHICAL = (
-    _PRE_EXTRACTED.split(".subckt analog_ls")[0]
+    PRE_EXTRACTED.split(".subckt analog_ls")[0]
     + """\
 .subckt buf2 a y VPWR VGND
 X0 a VGND VPWR VPWR mid mylib__inv_1
@@ -402,7 +430,7 @@ def test_rerun_resolves_composite_inputs_after_moving_checkout(tmp_path, monkeyp
 def _cli(capsys, *extra: str) -> tuple[int, dict]:
     rc = main(["lvs", "request.json", "--format", "json", *extra])
     captured = capsys.readouterr()
-    return rc, json.loads(captured.out if rc != 1 else captured.err)
+    return rc, json.loads(captured.out if rc != 1 else _envelope(captured.err))
 
 
 def test_batch_report_matches_local(tmp_path, monkeypatch, capsys, fake):
@@ -415,6 +443,8 @@ def test_batch_report_matches_local(tmp_path, monkeypatch, capsys, fake):
 
     assert (local_rc, batch_rc) == (0, 0), batch
     assert batch["environment"].pop("remote")["state"] == "done"
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    batch.pop("timing"), local.pop("timing")
     assert batch == local
     (root / "report.json").write_text(json.dumps(batch))
     assert rerun_lvs_report("report.json")["status"] == "match"

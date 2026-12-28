@@ -10,9 +10,10 @@ from typing import Any
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, stub_subprocess_run
 from klayout_tools import sim, sim_batch_resume, sim_batch_transport
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_async as sba
 from test_sim_batch import (
     _CAP_REFUSAL,
     _CAPACITY_REFUSAL,
@@ -147,7 +148,7 @@ def _install_recording_subprocess(
     monkeypatch: pytest.MonkeyPatch, **kwargs: Any
 ) -> list[tuple[list[str], dict[str, str] | None]]:
     stub = _RecordingSubprocess(**kwargs)
-    monkeypatch.setattr(subprocess, "run", stub)
+    stub_subprocess_run(monkeypatch, stub)
     monkeypatch.setattr(sb.time, "sleep", lambda _s: None)
     monkeypatch.setattr(sim_batch_transport, "sleep", lambda _s: None)
     return stub.recorded
@@ -243,8 +244,7 @@ def test_sharded_submit_only_supplies_metadata_defaults(tmp_path, monkeypatch):
     netlist = _write_body(tmp_path)
     recorded = _install_recording_subprocess(monkeypatch)
 
-    identities, _ = sb._submit_batch_shards(
-        config=_config(tmp_path),
+    payload = sba.submit_only(
         request=_sharded_request(tmp_path, hosts=2),
         corner_points=_corner_points(2),
         netlist_path=str(netlist),
@@ -254,9 +254,8 @@ def test_sharded_submit_only_supplies_metadata_defaults(tmp_path, monkeypatch):
         artifacts_dir=str(tmp_path / "artifacts"),
         hosts=2,
         shard_fingerprint="fp-submit-only",
-        request_identity={"request_sha256": "abc"},
     )
-    assert len(identities) == 2
+    assert len(payload["shards"]) == 2
     uploads, launches, _ = _split_calls(recorded)
     assert len(uploads) == 4 and len(launches) == 2
     for _argv, env in [*uploads, *launches]:
@@ -269,9 +268,8 @@ def test_single_job_scopes_metadata_env_to_its_launch(tmp_path, monkeypatch):
     monkeypatch.delenv("AWS_METADATA_SERVICE_TIMEOUT", raising=False)
     monkeypatch.delenv("AWS_METADATA_SERVICE_NUM_ATTEMPTS", raising=False)
     recorded: list[dict[str, str] | None] = []
-    monkeypatch.setattr(
-        subprocess,
-        "run",
+    stub_subprocess_run(
+        monkeypatch,
         lambda argv, **kwargs: recorded.append(kwargs.get("env")) or fake_completed(),
     )
     spec = sb._build_batch_job_spec(

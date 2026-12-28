@@ -7,8 +7,9 @@ from unittest.mock import Mock
 
 import pytest
 
+from helpers.batch_memory_fakes import stub_job_exists
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_decks_shard_map
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shard_map as shard_map
 from klayout_tools.sim_batch import submit_job as real_submit
@@ -176,7 +177,7 @@ def test_retry_refuses_before_touching_any_job_or_the_map(
     request, path, doc, _, calls = _interrupted(
         tmp_path, monkeypatch, ["launched", "submitted", "pending"], request=request
     )
-    monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
+    stub_job_exists(monkeypatch, lambda job: False)
     flags = {"max_units_per_job": 2}
     if change == "request":
         request["decks"][0]["timeout_s"] += 1
@@ -237,15 +238,23 @@ def test_retry_checks_every_shard_before_dispatch(tmp_path, monkeypatch, state, 
     assert calls == [] and path.read_bytes() == before
 
 
-def test_submit_refuses_a_blocking_split_map(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_submit_refuses_a_blocking_split_map(tmp_path, monkeypatch, legacy):
     _, calls = _install(monkeypatch)
     request = _request(tmp_path)
     _run(tmp_path, request, max_units_per_job=2)
     path = tmp_path / "out" / _MAP
+    if legacy:
+        document = json.loads(path.read_bytes())
+        del document[sim_decks_shard_map.BLOCKING_RUN_KEY]
+        for shard in document["shards"]:
+            del shard["inputs_sha256"]
+        path.write_text(json.dumps(document))
     before = path.read_bytes()
     calls.clear()
 
-    with pytest.raises(sim.SimError, match="missing inputs_sha256") as err:
+    reason = "missing inputs_sha256" if legacy else "Recover it with --resume"
+    with pytest.raises(sim.SimError, match=reason) as err:
         _submit(tmp_path, request)
 
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
@@ -265,8 +274,7 @@ def test_map_without_bucket_digest_can_launch_verified_jobs(
     )
     del doc["bucket_sha256"]
     path.write_text(json.dumps(doc))
-    exists = Mock(side_effect=lambda config, job: job in fleet.specs)
-    monkeypatch.setattr(sb, "job_exists", exists)
+    stub_job_exists(monkeypatch, lambda job: job in fleet.specs)
     receipt = _submit(tmp_path, request)
     assert [s["job_id"] for s in receipt["shards"]] == [
         s["job_id"] for s in doc["shards"]
@@ -286,7 +294,7 @@ def test_legacy_missing_evidence_stops_all_launches(tmp_path, monkeypatch, missi
     if missing == "original inputs":
         del doc["shards"][-1]["inputs_sha256"]
     path.write_text(json.dumps(doc))
-    monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
+    stub_job_exists(monkeypatch, lambda job: False)
     if missing == "original bucket":
         monkeypatch.setenv(sb.BUCKET_ENV, "new-bucket")
     with pytest.raises(sim.SimError) as err:
@@ -316,7 +324,7 @@ def test_retry_uses_recorded_slice_boundaries(tmp_path, monkeypatch):
     doc["shards"][0]["state"] = "pending"
     del fleet.specs[first_job]
     path.write_text(json.dumps(doc))
-    monkeypatch.setattr(sb, "job_exists", lambda config, job: job in fleet.specs)
+    stub_job_exists(monkeypatch, lambda job: job in fleet.specs)
     calls.clear()
     retry = _submit(tmp_path, request)
     assert retry["shards"] == receipt["shards"]
@@ -362,7 +370,7 @@ def test_changed_copy_stops_every_dispatch_on_retry(tmp_path, monkeypatch):
         materialize(self, root)
 
     monkeypatch.setattr(sb.BatchJobInput, "materialize", edit_last_shard)
-    monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
+    stub_job_exists(monkeypatch, lambda job: False)
     upload = Mock(
         wraps=partial(real_submit, runner=Mock(return_value=fake_completed()))
     )
@@ -380,7 +388,7 @@ def test_edit_after_staging_uploads_the_verified_copy(tmp_path, monkeypatch):
     )
     source = tmp_path / request["decks"][0]["deck"]
     original = source.read_bytes()
-    monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
+    stub_job_exists(monkeypatch, lambda job: False)
     uploaded = []
 
     def change_then_submit(config, job, spec, **kwargs):
@@ -451,7 +459,7 @@ def test_retry_requires_writable_map_before_upload_or_launch(tmp_path, monkeypat
     request, path, _, _, calls = _interrupted(
         tmp_path, monkeypatch, ["launched", "submitted", "pending"]
     )
-    monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
+    stub_job_exists(monkeypatch, lambda job: False)
     before = path.read_bytes()
     monkeypatch.setattr(
         shard_map, "_publish_batch_json", Mock(side_effect=OSError("disk full"))

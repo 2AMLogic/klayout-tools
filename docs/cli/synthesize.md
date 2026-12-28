@@ -51,9 +51,11 @@ flag line carries cleanly — not positional RTL file args.
   `--restructure-timing` runs on any netlist it actually resizes.
 - `--equiv-engine` — `klt equiv` proof engine for the `--verify-equivalence`
   gate: `yosys` (the default, combinational only) or `yosys-sequential`
-  (register-correspondence proof, for designs with flip-flops). No effect
-  unless `--verify-equivalence` is given. The `--restructure-timing` check
-  stays combinational. Must be re-passed with `--check --rerun`.
+  (register-correspondence proof, for designs with flip-flops; a state
+  machine Yosys re-encoded is proved through the run's encoding map,
+  `fsm_encoding_path`). No effect unless `--verify-equivalence` is given.
+  The `--restructure-timing` check stays combinational. Must be re-passed
+  with `--check --rerun`.
 - `--yosys-timeout-s` — per-invocation Yosys wall-clock budget in seconds
   for this run (default `300`, cap `3600`); overrides the request
   document's `yosys_timeout_s` field, with `$KLT_YOSYS_TIMEOUT_S` between
@@ -211,13 +213,14 @@ one `proc`/`setattr` pair carrying `(* keep *)` from a register to its flop
 (see [Fan-out control](#fan-out-control-replicated-drivers-keep_hierarchy)):
 
 ```
-read_verilog <source-1>        # `read_verilog -sv` for .sv/.svh sources
-read_verilog <source-2>
+read_verilog -nowb <source-1>  # `read_verilog -nowb -sv` for .sv/.svh sources
+read_verilog -nowb <source-2>
 ...
+setattr -mod -unset whitebox =A:whitebox
 hierarchy -check -top <hdl_toplevel>
 proc
 setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i
-synth -top <hdl_toplevel>
+synth -top <hdl_toplevel> -encfile <fsm encoding path>
 dfflibmap -liberty <liberty path>
 tee -q -o <abc log path> abc -liberty <liberty path> -constr <constr path> [-D <picoseconds>] [-dont_use <glob> ...]
 clean
@@ -230,6 +233,39 @@ write_verilog -noattr <netlist path>
 
 The three bracketed lines are emitted together, or none of them: only when the
 resolved `pdk.cell_library` has an entry in `_TIE_CELLS` ("Constant ties").
+
+**`(* whitebox *)` modules (issue #10949).** Every `read_verilog` of the RTL
+`sources` carries `-nowb`, and the reads end with the one `setattr` line. A
+module marked `(* whitebox *)` (or `(* lib_whitebox *)`) in `sources` is this
+design's own logic, so `klt synthesize` derives, lowers and maps it like any
+other module. Left marked, `proc` and `synth` skipped it and `write_verilog`
+left it out as a boxed module: the netlist kept `u0`/`u1` naming a module it
+did not define, `instance_count` and `area_um2` read zero,
+`--verify-equivalence` stopped at the gate side's `is not part of the design`
+elaboration error, `outputs.elaborated_design` failed on the module's
+processes, and a module-qualified `parameters` override on the module failed
+with `selection is empty: $abstract\<module>`. The same reads serve every
+pass that re-elaborates the sources (the arithmetic probe and trial runs, the
+memory evidence pass, the elaborated-design side invocation), so an adder
+inside the module is found and substituted too. The `setattr` follows the
+reads because a `-defer` read (any module-qualified `parameters` key) keeps
+the attribute on the module's `$abstract` placeholder, which hides it from
+the `select` before its `chparam`. It runs **before** the declared macros'
+`read_verilog -lib` stubs ("Hard macros"), which keep whatever attribute
+their file carries: a macro whose stub is marked `(* whitebox *)` stays an
+opaque instance, exactly like a `(* blackbox *)` stub. A `(* blackbox *)`
+module in `sources` is unchanged. Every generated `.ys` gains the flag and
+the one line; for a design with no such module both do nothing.
+
+`synth` always carries `-encfile <top>_fsm.enc` (issue #10176). Yosys re-encodes
+every state machine `synth` detects (`fsm_recode`, `auto` to one-hot), and that
+option makes it record the recoding beside the netlist without changing the
+netlist: the same run without it writes byte-identical output. The file is
+Yosys's own `.fsm`/`.map` text, empty when no state machine was recoded. It is
+what lets [`klt equiv`](equiv.md) prove the RTL against this netlist (or a
+post-route netlist derived from it, which keeps the encoding): name it as that
+request's `fsm_encoding`. `synthesis.abc_timeout_s`'s staged scripts carry the
+option on their `synth -noabc` stage, so the map is written in either flow.
 
 `run_synthesize` then applies one post-`write_verilog` text rewrite to the
 emitted netlist, stripping any `signed` port/wire qualifier yosys left in
@@ -421,6 +457,7 @@ and `run_id` still identifies the retained directory next to that request.
 | `synth_<top>.ys` | The generated Yosys script (`script_path` in the response) — the **commit-safe** form, with the liberty written as `$PDK_ROOT/…` (issue #1870). |
 | `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — on a WASI-sandboxed engine (issue #7010, #9249) the capture makes the sibling exist for its own sake, carrying absolute paths so Yosys can execute from the run directory. |
 | `<top>_synth.v` | The mapped gate-level netlist (`netlist_path`). |
+| `<top>_fsm.enc` | The FSM encoding map `synth -encfile` wrote (issue #10176; `fsm_encoding_path` in the response): `.fsm <module> <signal>` and one `.map <RTL bits> <netlist bits>` line per state of every state machine Yosys re-encoded. Empty — and reported as `null` — when there was none. It is an input to a later `klt equiv`, not to this run's own proof: the gate reads it from the run directory. |
 | `<top>_latch_map.v` | The generated `techmap` rule file for `request.latch_map` (`latch_map.techmap_path`) — present only when the request sets `latch_map`. Commit-safe. |
 | `<top>_stats.json` | The captured `stat -liberty … -json` output this command parses for `instance_count`/`area_um2`. |
 | `<top>_pre_map_stats.json` | The `stat -json` taken just before `dfflibmap`, after `synth` and the `latch_map` `techmap` — where every inferred latch is still a `$_DLATCH_*_` primitive unless `latch_map` already mapped it. The file `structural.latches` is read from (issue #10775). |
@@ -432,8 +469,10 @@ and `run_id` still identifies the retained directory next to that request.
 | `<top>_memory_evidence.ys` / `.log` | The side memory-evidence script (`memory_mapping.script_path`) and its captured log (issue #2745). Never the production script; see "`memory_mapping`" below. **Commit-safe** when its sources and `outputs.dir` sit inside the repo: those paths are written repo-relative (anything outside the repo stays absolute). |
 | `<top>_blackboxes.txt` | The evidence script's `select -list =A:blackbox =A:whitebox` output, read for `blackbox_modules`. |
 | `<top>_memory_elaborated.json` / `<top>_memory_pre_lowering.json` | The evidence script's two `stat -json` captures — the `elaborated` and `pre_lowering` stages `memory_mapping` is derived from. |
-| `<top>_elaborated.json` | The design as elaborated, before any mapping — Yosys `write_json` after `hierarchy -check -top` and `proc` (`elaborated_design_path`). Present only when the request sets `outputs.elaborated_design`; see "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". |
-| `<top>_elaborated.ys` / `.run.ys` / `.log` | The elaborated side invocation's script (`elaborated_design_script_path`), its rehydrated runnable sibling and captured log (`<top>_elaborated.run.log`; `<top>_elaborated.log` when no rehydrated sibling was needed). The `.ys` is **commit-safe** like `synth_<top>.ys`. Present only with `outputs.elaborated_design`. |
+| `<top>_elaborated.json` | The design as elaborated, before any mapping — Yosys `write_json` after `hierarchy -check -top -purge_lib` and `proc` (`elaborated_design_path`): the design and only the blackboxes it instantiates. Present only when the request sets `outputs.elaborated_design`; see "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". |
+| `<top>_elaborated.ys` / `.run.ys` / `.log` | The script that writes the elaborated design (`elaborated_design_script_path`), its rehydrated runnable sibling (only when the script holds a `$PDK_ROOT` path) and captured log (`<top>_elaborated.log`; `<top>_elaborated.run.log` for the sibling). The `.ys` is **commit-safe** like `synth_<top>.ys`. Present only with `outputs.elaborated_design`. |
+| `<top>_elaborated_cells.ys` / `.run.ys` / `.log` | The discovery script, its rehydrated sibling and the execution log. Present only with `outputs.elaborated_design`. |
+| `<top>_elaborated_cells_<N>.il` / `<top>_elaborated_cells.il` | RTLIL declarations for the instantiated Liberty cells. Each numbered file corresponds to one Liberty read in production order (the standard-cell library is 0). The combined file gives those interfaces stable port numbers after instances have been connected by name. |
 
 ### ABC mapping effort
 
@@ -1644,8 +1683,11 @@ it did before this field existed, and `response.arithmetic` is `null`.
    design and reads the `Y_WIDTH` of every `$add` cell. This is deliberately
    *not* regexed out of the RTL: a `+` in the source can be constant-folded
    away, widened by context, or shared, and only the elaborated netlist knows
-   the width Yosys will actually build. Nothing at or above `min_width` is
-   reported as `status: "no-wide-adders"` and the run continues untouched.
+   the width Yosys will actually build. The sources are read as the production
+   script reads them (`-nowb`, issue #10949), so an adder inside a
+   `(* whitebox *)` module is found and substituted too. Nothing at or above
+   `min_width` is reported as `status: "no-wide-adders"` and the run continues
+   untouched.
 2. **Generate.** Each candidate architecture is generated at every probed
    width by [`klt arith-gen`](arith-gen.md)'s own generator, into
    `.klt/synthesize/<run_id>/arith/<architecture>/rtl/`.
@@ -1913,9 +1955,22 @@ instead of failing to elaborate (`Module ... is not part of the design`):
   message names the opaque cell and its type (`cell 'gate.u_sram' instantiates
   'sram_256x32', a declared blackbox ...`) rather than an elaboration error.
   A macro the RTL never instantiates is declared too and changes nothing.
+  To prove the logic *around* an instantiated macro, run `klt equiv` on the
+  request this gate wrote (`equiv_request_<hdl_toplevel>.json` in the run
+  directory, kept with the other artifacts) with `"engine":
+  "yosys-sequential"` and `"opaque_cut": "<instance name>"` added -- see
+  [`klt equiv`](equiv.md)'s "Proving around one macro". The gate itself does
+  not pass `opaque_cut` through.
 
 A request with neither a library cell named in its RTL nor a `macros[]` entry
 produces the same equivalence request and scripts as before.
+
+**`(* whitebox *)` source modules (issue #10949).** The netlist carries such a
+module's mapped logic (see "Generated `.ys` script"), so the gate compares it
+like any other logic: a combinational design using the attribute proves
+`"equivalent"` on `yosys`, a sequential one on `yosys-sequential`. Before, the
+netlist kept the module's instances without its definition and the gate
+stopped at the gate side's `Module ... is not part of the design`.
 
 **Combinational by default; `--equiv-engine yosys-sequential` for sequential
 designs.** The default `yosys` engine is combinational-only; a design
@@ -1925,6 +1980,22 @@ succeeded. Pass `--equiv-engine yosys-sequential` to gate such a design
 through `klt equiv`'s register-correspondence engine instead; the engine that
 ran is echoed as `equivalence.engine`. See `docs/cli/equiv.md`'s "Scope"
 section.
+
+**A re-encoded state machine passes its encoding map to the gate (issue
+#10176).** `synth` recodes every state machine it detects, so such a netlist
+has another state register than the RTL and the sequential engine, which
+pairs registers by name, cannot prove it on its own. Under
+`--equiv-engine yosys-sequential` the gate therefore names the run's
+`<top>_fsm.enc` as the request's `fsm_encoding` whenever Yosys wrote one, and
+`klt equiv` decodes the re-encoded register through it — with undef modelling
+on the proof passes, since without it a netlist that reaches a code the map
+does not list is proven wrong, and with a check that the re-encoding is
+faithful and the two start in corresponding states. **That start needs an
+asynchronous reset (or initial values both sides declare): a state machine
+that only resets synchronously ends `"inconclusive"`.** A design with no state machine (or one Yosys
+did not recode) produces the same request as before. The map reaches the
+`yosys` engine never: that engine rejects any design with a register anyway.
+See `docs/cli/equiv.md`, "FSM encoding map".
 
 **`equivalence.artifacts` is not normalized (known gap, issue #1844).**
 Unlike `netlist_path`/`script_path` above, `equivalence.artifacts.
@@ -1958,7 +2029,7 @@ separately if it turns out to matter for evidence-record committing.
 | --- | --- | --- |
 | `schema` | string | Request contract identifier + major version. Not validated — user-authored input, never emitted by this tool. |
 | `engine` | string | `"yosys"` (default; only value implemented). |
-| `sources` | array\<string\> | RTL source file paths (`read_verilog` inputs), resolved relative to the request file's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. Sources with a `.sv` or `.svh` extension (case-insensitive) are read with `read_verilog -sv` so ordinary SystemVerilog (`logic`, `always_ff`) parses; every other extension keeps plain `read_verilog` (Verilog-2005). Supported subset: whatever Yosys's native `-sv` front end parses (known good: `logic`, `always_ff`, per #3797). Known unsupported: unpacked-array module ports (`input logic [31:0] a_i[2]`) -- the failure keeps the raw Yosys `ERROR:` line and appends a hint naming the construct class (message text only, no new JSON fields, issue #4181); workaround: set `sv_frontend` to `"sv2v"` (below), or rewrite as a packed/flattened port. Other constructs beyond the front end surface as a raw Yosys error. The same rule applies in the arithmetic probe, the memory evidence pass, the elaborated-design side invocation and the `--verify-equivalence` gold side (issue #3797). |
+| `sources` | array\<string\> | RTL source file paths (`read_verilog` inputs), resolved relative to the request file's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. Sources with a `.sv` or `.svh` extension (case-insensitive) are read with `read_verilog -sv` so ordinary SystemVerilog (`logic`, `always_ff`) parses; every other extension keeps plain `read_verilog` (Verilog-2005). Supported subset: whatever Yosys's native `-sv` front end parses (known good: `logic`, `always_ff`, per #3797). Known unsupported: unpacked-array module ports (`input logic [31:0] a_i[2]`) -- the failure keeps the raw Yosys `ERROR:` line and appends a hint naming the construct class (message text only, no new JSON fields, issue #4181); workaround: set `sv_frontend` to `"sv2v"` (below), or rewrite as a packed/flattened port. Other constructs beyond the front end surface as a raw Yosys error. The same rule applies in the arithmetic probe, the memory evidence pass, the elaborated-design side invocation and the `--verify-equivalence` gold side (issue #3797). A module marked `(* whitebox *)` in a source is synthesized as logic like any other module (issue #10949, see "Generated `.ys` script"). |
 | `sv_frontend` | string \| omitted | SystemVerilog front end (issue #4198): `"yosys"` (default; unchanged behavior, including the #4181 hint on a native-front-end failure) or `"sv2v"`. With `"sv2v"` all `sources` (`.v`/`.sv`, `.svh` as include directories) are converted **once** by a single `sv2v` invocation (resolved from `PATH`) into `<top>_sv2v.v` in the run directory, and that Verilog-2005 file is what the main synthesis script, the arithmetic probe, the memory evidence pass, the elaborated-design side invocation and the `--verify-equivalence` gold side all read, so every number describes one elaboration; `parameters` overrides apply after conversion, and `defines` are passed to `sv2v` itself as `--define=NAME[=VALUE]` (sorted by name) because `sv2v` preprocesses the sources during conversion. `provenance.input.content_hash` still hashes the original `sources`. The route is recorded as `provenance.sv_frontend` = `{"route": "sv2v", "sv2v_version": "<sv2v --version first line>"}` (additive; the field is absent for the default route). A missing `sv2v`, a failed conversion or any other value is a structured error -- never a silent fallback to the native front end. `sv2v` is not provisioned by `klt`; the [project installer](../../scripts/install-sv2v.sh) pins the Linux release to 0.0.13 and checks its SHA-256. |
 | `hdl_toplevel` | string | The design's top module name. Required; must not contain path separators. |
 | `parameters` | object \| omitted | Top-level Verilog `parameter` overrides, `name -> value` (issue #3466), applied with Yosys `chparam -set` after the `read_verilog` lines and before `hierarchy`, so one committed RTL file can be synthesised at several parameterisations without per-point source rewrites. Keys must be Verilog identifiers; values must be integers or plain strings (booleans, floats, and strings containing quotes, backslashes, `;`, `#` or control characters are rejected — values land in a generated `.ys` script). A name the top module does not declare fails the run (`yosys synthesis failed: … Can't find object for defparam`). Unqualified keys target `hdl_toplevel`. A module-qualified key `module.PARAM` (issue #4698) overrides a parameter of another module (e.g. `"sub.INIT_FILE": "init.hex"` for a sub-module `$readmemh(INIT_FILE)`): when any key is qualified every RTL source is read with `read_verilog -defer`, so the override lands before the sub-module is elaborated, and each target module is checked to exist (`select -assert-any`) so an unknown module fails the run with `Assertion failed: selection is empty: $abstract\<module>`. Only one qualification level is accepted (`module.PARAM`); top-only requests keep their script unchanged. The same override is applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, the elaborated-design side invocation, and the `--verify-equivalence` gold side), so all reported numbers describe one elaboration. Echoed as the response's `parameters` and `provenance.parameters`. |
@@ -2203,18 +2274,19 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `structural` | object | **Always present** (issue #1588) — a pass/fail verdict over the three unambiguously-wrong synchronous-design conditions Yosys's own `synth`/`stat` already know about: `{latches, expected_latches, unexpected_latches, comb_loops, multi_driven, has_critical}`. `latches` is the total instance count of every Yosys-internal latch primitive (`$_DLATCH_P_` and siblings) in the `stat -json` taken just before `dfflibmap` — after `request.latch_map`, so a latch it mapped is exempt, and before Yosys 0.69+ can map the rest onto cells with no `dlatch` in their names (issue #10775). `expected_latches` echoes the request's `structural.expected_latches` (default `0`); `unexpected_latches` is `max(0, latches - expected_latches)`. `comb_loops`/`multi_driven` count the **distinct** `Warning: found logic loop` / `Warning: multiple conflicting drivers` lines `synth -top <top>`'s own internal `check` sub-stages print. `has_critical` is `true` iff `comb_loops > 0 \|\| multi_driven > 0 \|\| unexpected_latches > 0` — see "`structural`" below and "Exit codes". |
 | `cell_exclusions` | object | **Always present** (issue #2382) — the standard-cell exclusion this run actually applied, and how it was arrived at: `{mode, requested, library_defaults, effective, validated, engine_supports_dont_use}`. `mode` is the resolved `constraints.dont_use_mode` (`"additive"` by default); `requested` is the request's own `constraints.dont_use`, normalized and deduplicated; `library_defaults` is the built-in per-library table's entry for the resolved `pdk.cell_library` (always reported, even when `mode` suppressed it, so a report says what was *not* excluded too); **`effective` is exactly the `-dont_use` glob list handed to ABC**, deduplicated and order-preserved. `validated` is `true` when every `requested` pattern was matched against the resolved liberty's cell names, or `null` when there was nothing to check or that cell list could not be established. `engine_supports_dont_use` is the `yosys -p 'help abc'` probe result, or `null` when there was nothing to exclude and no probe was made — `false` with a non-empty `requested` and an empty `effective` is the "older Yosys build dropped it" case, also surfaced as a `dont_use_unsupported` warning. Additive field, no `schema_version` bump. See "Request-level cell exclusion" above. |
 | `abc_constr` | object | **Always present** (issue #4662) — where the `abc -constr` inputs came from: `{source, driving_cell, load_ff}`. `source` is `"request"` (`constraints.abc_constr`), `"builtin"` (the per-library table), or `null` (no `-constr` passed; `driving_cell`/`load_ff` are then `null` and the `unsupported_cell_library` warning names the skipped capability). Additive field, no `schema_version` bump. |
-| `warnings` | object | **Always present** (issue #1588) — a bounded, deterministic summary of every `Warning: ` line in the captured Yosys run log plus missing-library-capability warnings, never the raw log itself: `{total, by_category, representatives}`. `total` counts engine warning lines plus capability warnings (Yosys can reprint an unresolved problem's identical warning text at more than one of `synth`'s internal `check` calls, so this is "how noisy was this run", not a distinct-problem count — see `structural`'s own dedup discipline above for that). `by_category` is `{category: count}`, keys sorted for determinism, grouped into a small taxonomy (`latch_inferred`, `logic_loop`, `multiple_drivers`, `undriven_wire`, `other`, `unsupported_cell_library`, `dont_use_unsupported`, `netlist_x_constants`, `netlist_behavioural_latch`). `representatives` is `[{category, count, text}]`, one entry per category (the first message text seen), sorted by category and capped at 10 entries. An `unsupported_cell_library` entry whose missing capability is the tie-cell mapping also names the `cell_library` keys that do have one, closest first (issue #5074), and a `netlist_x_constants` entry's advice names that missing mapping as the cause instead of blaming the RTL — message text only, category names unchanged. |
+| `warnings` | object | **Always present** (issue #1588) — a bounded, deterministic summary of every `Warning: ` line in the captured Yosys run log plus missing-library-capability warnings, never the raw log itself: `{total, by_category, representatives}`. `total` counts engine warning lines plus capability warnings (Yosys can reprint an unresolved problem's identical warning text at more than one of `synth`'s internal `check` calls, so this is "how noisy was this run", not a distinct-problem count — see `structural`'s own dedup discipline above for that). `by_category` is `{category: count}`, keys sorted for determinism, grouped into a small taxonomy (`latch_inferred`, `logic_loop`, `multiple_drivers`, `undriven_wire`, `other`, `unsupported_cell_library`, `dont_use_unsupported`, `netlist_x_constants`, `netlist_behavioural_latch`, `tri_state_drive`). `representatives` is `[{category, count, text}]`, one entry per category (the first message text seen), sorted by category and capped at 10 entries. An `unsupported_cell_library` entry whose missing capability is the tie-cell mapping also names the `cell_library` keys that do have one, closest first (issue #5074), and a `netlist_x_constants` entry's advice names that missing mapping as the cause instead of blaming the RTL — message text only, category names unchanged. |
 | `sources_unused` | array\<object\> | **Always present** (issue #10945) — the `sources` entries none of whose modules survived the requested top's elaboration, in request order. `[]` when the top uses every named source and whenever the run's log establishes nothing. Each entry is a `{path, scope}` envelope: a source the request spelled relatively is `{"path": "<as declared>", "scope": "request"}`, resolved from the request file's directory; one spelled absolutely is the usual `repo`/`external` envelope, so no host path is recorded. Read from the run's own Yosys log — no second engine invocation. See "Named sources the top does not use" below for what it can and cannot establish. Additive field, no `schema_version` bump. |
 | `memory_mapping` | object | **Always present** (issue #2745) — bounded evidence of what happened to inferred memories: `{status, reason, modules, script_path}`. `status` is one of `"none_detected"`, `"lowered_to_logic"`, `"optimized_away"`, `"surviving"`, `"mixed"`, `"indeterminate"`; `reason` is a free-text explanation, non-`null` only when something is `"indeterminate"`. `modules` is one row per module definition with at least one memory at any stage, sorted by name: `{module, status, elaborated_memories, elaborated_memory_bits, pre_lowering_memories, final_memories}`. `script_path` is the side evidence script, the same `{path, scope}` shape as `script_path`. See "`memory_mapping`" below for the stages, the classification rules, overhead, and limitations. Additive field, no `schema_version` bump. |
-| `blackbox_modules` | array\<string\> \| null | **Always present** (issue #2745) — sorted names of modules declared `(* blackbox *)`/`(* whitebox *)` that still have at least one instance in the final mapped design. **Their area is not included in `area_um2`** (Yosys's `stat -liberty` has no area for them) and they are never counted as memories. `[]` when there are none; `null` when the evidence invocation failed and the list could not be established. Additive field, no `schema_version` bump. |
+| `blackbox_modules` | array\<string\> \| null | **Always present** (issue #2745) — sorted names of modules that still carry a `blackbox` or `whitebox` attribute when the design is elaborated and have at least one instance in the final mapped design: a `(* blackbox *)` RTL module, or a declared macro's `-lib` stub. A `(* whitebox *)` module of `sources` is synthesized as logic and is never listed (issue #10949). **Their area is not included in `area_um2`** (Yosys's `stat -liberty` has no area for them) and they are never counted as memories. `[]` when there are none; `null` when the evidence invocation failed and the list could not be established. Additive field, no `schema_version` bump. |
 | `netlist_path` | object | The mapped gate-level netlist (`write_verilog -noattr`'s output), normalized to the `{path, scope}` shape `env_provenance.repo_relative_path()` defines (issue #1844, matching the precedent `klt pex`/`klt sim` set in issue #1261): `path` is repo-relative and `scope` is `"repo"` when the netlist resolves inside the invocation's repo, else `{"path": null, "scope": "external"}` — the absolute path is never echoed, so a committed evidence record never leaks it. `external` has three causes — no repository above the request, a path outside it, or a request file's directory the repository ignores (an ignored `.klt/` under a tracked request directory is still `repo`); see ["When paths are reported as `scope: "external"`"](#when-paths-are-reported-as-scope-external). Never re-derive `instance_count`/`area_um2` by parsing this file. |
 | `netlist_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `netlist_path` refers to, computed after signed-qualifier stripping (issue #2452). It is computed from the real file even when `netlist_path` is redacted as `external`, so two runs' outputs can be compared from their envelopes alone. It identifies output *bytes* only: it does not prove engine identity or semantic equivalence, and any byte difference (comments, ordering, a different Yosys/abc build) changes it. Additive field; `schema_version` stays 2. |
 | `netlist_sha256_banner_normalised` | string | Lowercase 64-character SHA-256 of the same final bytes as `netlist_sha256` with one leading line omitted: the file's first line, and only it, when it consists entirely of a single `/* Generated by Yosys … */` comment starting at byte zero (the banner `write_verilog` writes, which names the compiler that built the Yosys binary). The omitted line's LF or CRLF terminator goes with it; every remaining byte — blank lines, other comments, all line endings — is hashed verbatim. Yosys's banner varies with the build of Yosys itself even at a fixed version and git sha, so two hosts with differently-built binaries record different `netlist_sha256` for byte-identical netlist content while this digest agrees: compare it to tell "the design changed" from "the Yosys build changed". Without a matching first line the digest equals `netlist_sha256` (a banner appearing later in the file is ordinary content), and it is computed from the real file even when `netlist_path` is redacted as `external`. The emitted netlist keeps its banner, and `netlist_sha256` remains the exact-file integrity check — a banner-only edit still drifts it, including for reports that predate this field. Additive field (issue #7277); `schema_version` stays 2. |
 | `script_path` | object | The generated `.ys` script, the same `{path, scope}` shape as `netlist_path` — kept as a debuggable artifact. This is the **commit-safe** form: every embedded path is either repo-relative or `$PDK_ROOT`-relative (issue #1870), so `klt env-provenance scan` on it is clean. Because Yosys does not expand environment variables, it is not the file Yosys was run on — see `run_script_path`. With `synthesis.abc_timeout_s` set it is the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
+| `fsm_encoding_path` | object \| null | The FSM encoding map `synth -encfile` wrote (issue #10176), `<top>_fsm.enc` beside the netlist, in the same `{path, scope}` shape as `netlist_path` — the recoding of every state machine Yosys detected, in Yosys's own `.fsm`/`.map` text. `null` when none was recoded (Yosys then leaves an empty file, which the response does not name). Synthesis output is unchanged by it. Name the file as a [`klt equiv`](equiv.md) request's `fsm_encoding` to prove the RTL against this netlist or a post-route netlist derived from it. Additive field, no `schema_version` bump. Run-scoped bookkeeping for `--rerun`: it lives under the run directory, so it is dropped from that diff like `netlist_path`. |
 | `run_script_path` | object | The `.ys` script Yosys was actually handed (issue #1870), same `{path, scope}` shape — the rehydrated `synth_<top>.run.ys` sibling with the real absolute liberty path substituted for `$PDK_ROOT`, or exactly `script_path` when no token was written (a liberty resolving outside the PDK install root). Additive field, no `schema_version` bump. Machine-specific by construction: commit `script_path`, not this. With `synthesis.abc_timeout_s` set it is the runnable form of the third (Liberty-mapping) stage only — see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `elaborated_design_path` | object | **Present only when `outputs.elaborated_design` is `true`** (issue #11250) — the design as elaborated, before any mapping, in the same `{path, scope}` shape as `netlist_path`: `<top>_elaborated.json` in the run directory, next to the netlist. Yosys `write_json` output, verbatim. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". Additive field; no `schema_version` bump. |
-| `elaborated_design_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `elaborated_design_path` refers to (issue #11250). A function of the sources, `defines`, `parameters`, library cells and macro declarations, of their locations relative to the repository, and of the **Yosys build** — never of the checkout, the host or the `run_id`, for sources inside the repository. See "Reproducibility" below. Additive field; no `schema_version` bump. |
-| `elaborated_design_script_path` | object | The side invocation's script `<top>_elaborated.ys` (issue #11250), the same `{path, scope}` shape as `script_path`, and like it the **commit-safe** form: the rehydrated `<top>_elaborated.run.ys` sibling is what Yosys ran when the liberty was written as `$PDK_ROOT/…`. Additive field; no `schema_version` bump. |
+| `elaborated_design_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `elaborated_design_path` refers to (issue #11250). A function of the sources, `defines`, `parameters`, the liberty cells the design instantiates and the Verilog or LEF macro declarations, of their locations relative to the repository, and of the **Yosys build** — never of the checkout, the host or the `run_id`, for sources inside the repository. See "Reproducibility" below. Additive field; no `schema_version` bump. |
+| `elaborated_design_script_path` | object | The script that writes the design, `<top>_elaborated.ys` (issue #11250), the same `{path, scope}` shape as `script_path`, and like it the **commit-safe** form. It reads the retained Liberty interfaces from the numbered and combined `<top>_elaborated_cells*.il` files beside it. Additive field; no `schema_version` bump. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the pre-execution content hash of declared `sources` (a combined, order-independent hash when more than one source file is given — the digest `klt functional-verification`, `klt formal` and `klt equiv` record for HDL too, which `klt signoff` compares per role), with `input.role: "source"` (issue #2027 — RTL source, not a layout stream or a netlist). For several sources `input` also carries `ordered_content_hash` (issue #10945): the same per-file digests in **request order**, hashed under their own label — equal across equivalent checkouts, different for the same files in another order. Mutation of declared inputs before return is an error. Transitive includes are not snapshotted. |
 | `equivalence` | object \| null | `null` unless `--verify-equivalence` was given. When given and the gate passed: `{status: "equivalent", engine, engine_version, timeout_s, elapsed_s, artifacts}` — `artifacts` is `klt equiv`'s own `{script_path, netlist_path, log_path, attempt_dir}` (see [`docs/cli/equiv.md`](equiv.md)). A non-equivalent or inconclusive verdict never reaches this field — it is a `SynthesizeError` instead (see "Equivalence gate" above). |
 | `restructuring` | object \| null | `null` unless `--restructure-timing` was given: `{target_period_ns, max_iterations, initial_worst_path_delay_ns, final_worst_path_delay_ns, converged, iterations_used, gave_up_reason, resizes_applied, restructured_netlist_path, equivalence}` — see "Timing-driven restructuring" above for the full field-by-field description, including the `restructured_netlist_path` netlist-handoff contract for #700 (`klt par`). |
@@ -2703,7 +2775,11 @@ and the opposite of what feeding the vendor's behavioural Verilog through
 `\<cell>' referenced in module `\<top>' in cell `\<inst>' is not part of the
 design` — this command's own error message appends a hint naming the
 `request.macros` entry that would fix it, rather than leaving a caller to
-guess between "missing RTL source" and "undeclared hard macro".
+guess between "missing RTL source" and "undeclared hard macro". The stub is
+read after the sources' `setattr -mod -unset whitebox =A:whitebox`
+("Generated `.ys` script"), so a `verilog_blackbox` file marked
+`(* whitebox *)` keeps the attribute and the macro stays opaque: its stub
+body is never synthesized (issue #10949).
 
 **A macro `lib` map with no entry for the run's corner (and no `"default"`)
 is a request error**, naming the macro, the corner, and the keys that are
@@ -2783,7 +2859,11 @@ the usual `status: "ok"` envelope.
 
 `blackbox_modules` lists modules carrying a `blackbox` or `whitebox`
 attribute (from the evidence script's `select -list`, read after `hierarchy`)
-that still have instances in the production run's final stats. Membership
+that still have instances in the production run's final stats. The evidence
+script reads the sources with `-nowb` and the same `setattr` as the production
+script, so a `(* whitebox *)` module of `sources` is logic there too and is
+never listed; the attribute survives only on a `(* blackbox *)` RTL module or a
+declared macro's `-lib` stub (see "Generated `.ys` script"). Membership
 comes from the attribute, never the name, so a macro named `sram_*` is not a
 memory. A declared blackbox that optimization disconnected and removed is not
 listed. **Blackbox area is excluded from `area_um2`.** This command does not
@@ -2820,35 +2900,74 @@ script that can drift from them:
 { "outputs": { "elaborated_design": true } }
 ```
 
-**What it is.** After the production run has succeeded, one more Yosys
-invocation, `<top>_elaborated.ys`, repeats the production script's front end
-and stops:
+**What it is.** After production synthesis succeeds, two more Yosys invocations
+elaborate the design. The first, `<top>_elaborated_cells.ys`, reads the same
+inputs in production order and finds the Liberty blackboxes reachable from
+the top. KLT probes `help write_rtlil` for the sort option. Older writers
+sort by default. The export commands run once per Liberty input, numbered `N`.
 
 ```
-read_liberty -lib <liberty>            # as synth_<top>.ys writes it
-read_verilog … <each source>           # the same -sv / -defer / -D flags
-read_liberty -lib | read_verilog -lib <each declared macro's blackbox>
-chparam …                              # the request's `parameters`
-hierarchy -check -top <top>
+read_liberty -lib -setattr $klt_liberty_0 <standard-cell liberty>
+read_verilog -nowb … <each source>     # the same -sv / -defer / -D / -I flags
+setattr -mod -unset whitebox =A:whitebox
+read_liberty -lib -setattr $klt_liberty_N … | read_verilog -lib …  # each macro in order
+chparam …
+hierarchy -check -top <top> -purge_lib
+select =A:$klt_liberty_N =A:\$klt_liberty_N %d
+setattr -mod -unset $klt_liberty_N
+write_rtlil -sort -selected <top>_elaborated_cells_<N>.il
+select -clear
+```
+
+The file tag is a private RTLIL identifier. Verilog attributes use public
+identifiers, even when a user spells one `$klt_liberty_0`. The selection
+excludes that public spelling before exporting the interfaces. Each numbered
+file holds the surviving declarations from its input, with their original
+port numbers. KLT removes the discovery run's generated-name counter and builds a combined interface file with ports
+renumbered in Yosys's sorted wire order.
+
+The second invocation, `<top>_elaborated.ys`, substitutes each numbered
+interface file at the corresponding Liberty read.
+
+```
+read_rtlil -overwrite <top>_elaborated_cells_0.il
+read_verilog -nowb … <each source>
+setattr -mod -unset whitebox =A:whitebox
+read_rtlil -overwrite <top>_elaborated_cells_<N>.il | read_verilog -lib …  # each macro
+chparam …
+hierarchy -check -top <top> -purge_lib
+read_rtlil -overwrite <top>_elaborated_cells.il
 proc
 write_json <top>_elaborated.json
 ```
+
+The fresh process sees only the retained cell and pin names. This matters
+because Yosys assigns internal identifiers on first use. An unused cell can
+otherwise change a register's generated name or a retained cell's port
+number. Hierarchy binds positional instances using the production port
+numbers. Once instance connections name their pins, loading the combined
+interfaces gives the JSON stable port ordering while preserving those
+connections (issue #11304).
 
 No `techmap`, `synth`, `abc`, arithmetic substitution or `latch_map` runs, so
 word-level cells such as `$add` are present and the module hierarchy is not
 flattened: a two-module design elaborates to its top module and, under a
 generated name, the specialised copy of its submodule
-(`$paramod\adder\WIDTH=…` for a parameterised `adder`). The file is what
+(`$paramod\adder\WIDTH=…` for a parameterised `adder`). A `(* whitebox *)`
+module of the sources is written as logic, with its processes lowered and no
+`whitebox` attribute (issue #10949). The file is what
 Yosys's `write_json` writes, verbatim: modules with their `ports`, `cells`,
 `netnames` and attributes, each object carrying the `src` location it came
 from. Two properties matter to a rule that walks it:
 
-- `hierarchy` keeps the library cells `read_liberty -lib` declared, even the
-  ones the design never instantiates, so `modules` also holds one empty
-  module with a `blackbox` attribute per cell of the standard-cell library. A
-  rule over the design skips every module carrying that attribute; an
-  instantiated hard macro or library cell is such a module too, which is
-  what makes it recognisable.
+- `hierarchy -purge_lib` drops every blackbox the design does not
+  instantiate, so `modules` holds the design and only the blackboxes it
+  instantiates (issue #11304): an instantiated library cell or hard macro is
+  one module with a `blackbox` attribute, its ports and no cells, which is
+  what makes it recognisable to a rule over the design, while an unused
+  library cell, declared macro or `(* blackbox *)` module is absent. Without
+  the flag `hierarchy` keeps every blackbox it was given — with a sky130
+  liberty, over 400 empty modules, almost all of the file.
 - `creator` names the Yosys build, so **`elaborated_design_sha256` depends
   on the Yosys build**: the same design on another build hashes differently,
   as `netlist_sha256` does. Compare hashes across runs of one build only.
@@ -2856,8 +2975,8 @@ from. Two properties matter to a rule that walks it:
 **Reproducibility.** Yosys records the spelling of each path it is given in
 `src` attributes and in auto-generated cell names (`$add$rtl/adder.v:6$4`),
 so the side script names every input the way the production script does —
-repo-relative inside the repository, absolute outside it — and runs from the
-repository root, as the production run does. With sources inside the
+repo-relative inside the repository, absolute outside it — and both side
+scripts run from the repository root, as the production run does. With sources inside the
 repository the file therefore contains no absolute host path, and two
 checkouts of the same tree give the same `elaborated_design_sha256` on the
 same Yosys build with a defaulted `run_id`.
@@ -2865,23 +2984,30 @@ same Yosys build with a defaulted `run_id`.
 Files this run *generates into the run directory* are the one exception. An
 `sv2v` conversion (`<top>_sv2v.v`) or a blackbox stub derived from a LEF
 (`<cell>_blackbox.v`) has a path carrying the `run_id`, which would put the
-run into the hash. Whenever the design has such an input the side invocation
-runs from the run directory instead, naming those files bare
+run into the hash. Whenever the design has such an input both side scripts
+run from the run directory instead, naming those files bare
 (`top_sv2v.v:12.5-12.9`, resolvable next to the JSON itself) and every other
 in-repository path relative to it (`../../../rtl/top.v`); the same rule
-applies to `elaborated_design_script_path`'s own paths, so that script runs
-from the directory it names files relative to — the repository root, or the
-run directory. The hash stays a function of the inputs.
+applies to the two side scripts' own paths, so each runs from the directory
+it names files relative to — the repository root, or the run directory. The
+hash stays a function of the inputs.
 
 What the hash still follows, beyond the inputs and the build: the source
 locations *relative to the repository root* (`src` is `rtl/top.v`, so moving
-a file within the repository changes it), and the liberty and macro files'
-content, unused library cells included. A source outside the repository
-keeps its absolute path in `src`, so such a design's hash follows its
-location.
+a file within the repository changes it), and the liberty files' content
+*through the cells the design instantiates* — their ports and attributes. With
+named pins, adding or changing an unused Liberty cell leaves the bytes and digest unchanged. For a positional Liberty
+instance, some Yosys builds change the actual pin binding when an earlier
+cell introduces a pin name. The artifact records the same wiring as production,
+so its digest changes if that wiring changes. A Liberty blackbox records no
+file path. A Verilog or LEF-derived macro
+declaration is different: it is read in full beside the sources, so although
+an unused one is absent from the file, editing it can still move the hash. A
+source outside the repository keeps its absolute path in `src`, so such a
+design's hash follows its location.
 
 **Failure behaviour.** The field asks for a file, so a run that cannot
-produce it fails: a Yosys error or timeout in the side invocation, or a
+produce it fails: a Yosys error or timeout in either side invocation, or a
 missing, unreadable or module-less `<top>_elaborated.json`, is the usual
 error envelope (exit `1`) — never a `status: "ok"` report without the
 artifact. The production artifacts of that run are retained. The three
@@ -2891,7 +3017,7 @@ invocation, and `netlist_path`, `script_path`, `netlist_sha256` and every
 other field are what they were. In `--format text` the design prints as one
 `elaborated_design_path:` line.
 
-**Verification.** `--rerun` replays the side invocation too and compares
+**Verification.** `--rerun` replays the side invocations too and compares
 `elaborated_design_sha256`, so it verifies that the design reproduces;
 `elaborated_design_path` and `elaborated_design_script_path` are dropped
 from that diff as run-scoped bookkeeping. One caveat follows from the
@@ -3172,6 +3298,40 @@ offending line, and means P&R will refuse the netlist with its own named
 error (not a raw `STA-0171`); re-running `klt synthesize` with the same
 inputs will not clear it. A clean netlist — including a `latch_map`-mapped
 one, where the mapped latch is a cell instance — emits none.
+
+A `tri_state_drive` warning ([issue
+#11416](https://github.com/2AMLogic/klayout-tools/issues/11416)) is added for
+every tri-state drive whose output enable synthesis may have discarded, so
+that a netlist which drives a bus unconditionally is never reported as a
+clean success. **What it means for the mapped netlist:** Yosys has only
+limited support for tri-state logic, and `assign bus = oe ? data : 8'bz;`
+synthesizes to `assign bus = data;` with `oe` unused — the netlist drives
+`bus` whatever `oe` is, and `status: "ok"` with exit 0 does not mean the
+enable survived. The diagnostic does not lean on a `z` literal in the
+netlist (none is left) or on RTL text: it is read from the two places the
+drive is still visible before optimization. Yosys's Verilog frontend prints
+an "only limited support for tri-state logic" warning for a `z`-valued
+conditional, **source-prefixed** (`tri.v:2: Warning: ...`), so the line does
+not start with `Warning: ` and the `Warning: ` scan above never counted it;
+the summary now recognises that one prefixed line and classifies it, like
+its bare form, as `tri_state_drive` rather than `other`. The primitive forms
+(`bufif1`, `bufif0`, `notif1`, `notif0`) print nothing at all, so the side
+evidence invocation that already elaborates the design for `memory_mapping`
+additionally dumps the design's `$mux`/`$pmux` cells right after `proc` — a
+read-only pass that leaves the memory evidence untouched — where every
+tri-state drive, whichever way it was written, is a mux with a `z`-valued
+data input. `by_category.tri_state_drive` is the number of drives: each
+engine line counts once, plus the dumped cells the log did not already
+account for, never both for one drive; the category's single representative
+is the actionable explanation, not Yosys's wording. A bus declared `inout`
+is reported exactly like an `output` one. Conversely a disabled branch
+replaced by a constant (`oe ? data : 8'b0`) maps the enable onto real cells
+and emits nothing — even with the original tri-state expression left in a
+comment. **Workaround:** synthesize the logic below the tri-state wrapper
+and keep the external tri-state driver in the wrapper, outside this
+standard-cell synthesis run; automatic tri-state cell mapping is not part of
+this flow (Yosys's `tribuf` leaves `$_TBUF_` cells that ABC does not extract
+against a liberty).
 
 ## Declaration-order sensitivity: the `sensitivity` block
 
@@ -3577,7 +3737,7 @@ optional flags are not echoed in the report, so re-pass them (including
 drift on `equivalence.engine`.
 
 Run-scoped bookkeeping is dropped from **both** sides before the diff:
-`run_id`, `netlist_path`, `script_path`, `run_script_path`,
+`run_id`, `netlist_path`, `script_path`, `run_script_path`, `fsm_encoding_path`,
 `elaborated_design_path`, `elaborated_design_script_path`,
 `restructuring.restructured_netlist_path`, `preplacement_repair.repaired_netlist_path`,
 `arithmetic.candidates[].measured.{netlist_path,script_path}`,

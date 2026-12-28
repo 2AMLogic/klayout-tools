@@ -5,27 +5,41 @@ the tests, and no real process's data is in the repo. Layouts are built with
 ``klayout.db`` at a 1 nm database unit.
 
 - ``FIN`` (10/0) fills onto ``FIN_FILL`` (10/4), ``GATE`` (20/0) onto
-  ``GATE_FILL`` (20/4).
+  ``GATE_FILL`` (20/4). ``split_entry`` splits ``FIN`` over ``FIN_FILL`` and
+  ``FIN_FILL2`` (10/5).
+- ``VIA`` (30/0) fills onto ``VIA_FILL`` (30/4): a via-like level between
+  the others for ``enclosed_by`` (issue #11066).
 - ``NO_FILL`` (90/5) is a keep-out marker layer a rule may name.
+- ``PRB`` (235/4) is the prBoundary layer.
 - ``entry`` is a rule for ``FIN``: 1 x 1 um tiles that abut each other and
   the drawn shapes, unless overridden.
+- ``level``, ``member`` and ``pattern`` build a pattern unit (issue #11053):
+  ``STRIPES`` alternates a 0.2 x 4 um stripe on 10/4 with one on 20/4, on a
+  0.4 x 4.2 um lattice.
 """
 
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import klayout.db as kdb
 
+from klayout_tools import fill_rules_file
 from klayout_tools.fill_rules import run_fill_rules
 
 DBU = 0.001
 FIN = (10, 0)
 FIN_FILL = (10, 4)
+FIN_FILL2 = (10, 5)
 GATE = (20, 0)
 GATE_FILL = (20, 4)
+VIA = (30, 0)
+VIA_FILL = (30, 4)
 NO_FILL = (90, 5)
 PRB = (235, 4)
+REFERENCE = Path(__file__).resolve().parents[2] / "docs" / "cli" / "fill.md"
 
 
 def box(x0, y0, x1, y1):
@@ -113,10 +127,93 @@ def gate_entry(**overrides):
     return entry(layer=list(GATE), fill_layer=list(GATE_FILL), **overrides)
 
 
-def rules(tmp_path, *entries, text=None):
-    """Write a rules file of ``entries`` (or the raw ``text``); its path."""
+def via_entry(**overrides):
+    """A rule for the via-like level (see the module docstring)."""
+    return entry(layer=list(VIA), fill_layer=list(VIA_FILL), **overrides)
+
+
+def split_entry(**overrides):
+    """A rule for the fin layer over its two fill layers."""
+    return entry(fill_layer=[list(FIN_FILL), list(FIN_FILL2)], **overrides)
+
+
+_LEVEL_OF = {FIN_FILL: FIN, GATE_FILL: GATE}
+
+
+def level(layer=FIN, fill_layer=FIN_FILL, **overrides):
+    """A pattern level: ``layer`` fills onto ``fill_layer`` with no spacing,
+    no keep-out and no density limit, unless overridden."""
+    rule = {"layer": list(layer), "fill_layer": list(fill_layer), "spacing_um": 0.0}
+    rule.update(overrides)
+    return rule
+
+
+def member(fill_layer=FIN_FILL, offset_um=(0, 0), size_um=1.0, **overrides):
+    """A pattern member: a ``size_um`` rectangle at ``offset_um`` on
+    ``fill_layer``."""
+    out = {
+        "fill_layer": list(fill_layer),
+        "offset_um": list(offset_um)
+        if isinstance(offset_um, (tuple, list))
+        else offset_um,
+        "size_um": size_um,
+    }
+    out.update(overrides)
+    return out
+
+
+def pattern(*members, levels=None, pitch_um=(2.0, 2.0)):
+    """A pattern of ``members`` on a ``pitch_um`` lattice. Without ``levels``,
+    one plain level per fill layer the members name, in order of first use."""
+    if levels is None:
+        named: list[list[int]] = []
+        for m in members:
+            if m["fill_layer"] not in named:
+                named.append(m["fill_layer"])
+        levels = [
+            level(_LEVEL_OF.get(tuple(fill), (fill[0], 0)), fill) for fill in named
+        ]
+    return {
+        "pitch_um": list(pitch_um) if isinstance(pitch_um, (tuple, list)) else pitch_um,
+        "levels": list(levels),
+        "members": list(members),
+    }
+
+
+#: Two 0.2 x 4 um stripes per 0.4 x 4.2 um cell, on 10/4 then on 20/4.
+STRIPES = pattern(
+    member(FIN_FILL, offset_um=(0, 0), size_um=(0.2, 4)),
+    member(GATE_FILL, offset_um=(0.2, 0), size_um=(0.2, 4)),
+    pitch_um=(0.4, 4.2),
+)
+
+
+def reference_json(heading):
+    """The first ``json`` block under ``heading`` in ``docs/cli/fill.md``."""
+    section = REFERENCE.read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1]
+    return section.split("\n```json\n", 1)[1].split("\n```\n", 1)[0]
+
+
+def docstring_examples():
+    """The indented ``::`` examples in the ``fill_rules_file`` docstring."""
+    return [
+        matched.group(1)
+        for matched in re.finditer(r"::\n\n((?:    .*\n)+)", fill_rules_file.__doc__)
+    ]
+
+
+def rules(tmp_path, *entries, patterns=(), text=None):
+    """Write a rules file of ``entries`` and ``patterns`` (or the raw
+    ``text``); its path."""
     path = tmp_path / "rules.json"
-    path.write_text(text if text is not None else json.dumps({"layers": entries}))
+    if text is None:
+        data = {}
+        if entries or not patterns:
+            data["layers"] = list(entries)
+        if patterns:
+            data["patterns"] = list(patterns)
+        text = json.dumps(data)
+    path.write_text(text)
     return str(path)
 
 

@@ -19,7 +19,9 @@ from .lvs_runset_ideal_passives import bind_ideal_passives
 from .lvs_runset_label_scope import refuse_unsupported_scope
 from .lvs_runset_net_ties import refuse_unsupported_fields, request_net_ties
 from .lvs_runset_passthrough import Passthrough
+from .lvs_runset_rf_mos import with_rf_mos_classes
 from .lvs_runset_sg13g2_cards import PASSIVE_CARD_SHAPES, sg13g2_model_name
+from .lvs_runset_sg13g2_resistors import restore_resistor_card, sg13g2_card_fields
 from .lvs_runset_top import (
     prepare_reference_top,
     rename_top_subckt,
@@ -293,49 +295,23 @@ def is_sg13g2_runset(deck_file: str) -> bool:
     return os.path.basename(deck_file) in ("sg13g2.lvs", "sg13cmos5l.lvs")
 
 
-def reference_spice_reader(deck_file: str | None, card_names: bool = False) -> Any:
-    """Use the SG13G2-family reader for its census and unresolved-call scan.
-    All other decks use the plain SPICE reader, whatever ``card_names``."""
+def reference_spice_reader(
+    deck_file: str | None,
+    card_names: bool = False,
+    *,
+    mos_modes: dict[tuple[str, str], float] | None = None,
+) -> Any:
+    """Use the tolerant reader for SG13G2-family decks, plain SPICE otherwise."""
     import klayout.db as kdb
 
     if deck_file and is_sg13g2_runset(deck_file):
-        return tolerant_spice_reader(card_names)
+        return tolerant_spice_reader(
+            card_names, deck_file=deck_file, mos_modes=mos_modes
+        )
     return kdb.NetlistSpiceReader()
 
 
 _VALUE_ELEMENTS = ("C", "R", "L")
-_CDL_SUBSTRATE = re.compile(r"(?<!\S)\$?SUB\s*=\s*", re.IGNORECASE)
-
-
-def _sg13g2_card_fields(
-    reader: kdb.NetlistSpiceReaderDelegate, s: str, element: str
-) -> tuple[str, kdb.ParseElementComponentsData]:
-    """Apply IHP's resistor field separator after identifying a poly model."""
-    parts = reader.parse_element_components(s, reader.variables())
-    if element == "R" and "\\" in parts.strings:
-        model = sg13g2_model_name(parts.strings[-1], element)
-        if PASSIVE_CARD_SHAPES.get(model) == ("R", 3):
-            s = re.sub(r"\s+\\\s+", " ", s)
-            parts = reader.parse_element_components(s, reader.variables())
-    return s, parts
-
-
-def _restore_poly_card(
-    reader: kdb.NetlistSpiceReaderDelegate, s: str, card: kdb.ParseElementData
-) -> None:
-    """Keep KLayout's parsed resistance and recover the IHP model and substrate."""
-    model = sg13g2_model_name(card.model_name, "R")
-    if PASSIVE_CARD_SHAPES.get(model) != ("R", 3):
-        return
-    card.model_name = model
-    if (
-        len(card.net_names) == 2
-        and {"$SUB", "SUB"}.intersection(card.parameters)
-        and (substrate := _CDL_SUBSTRATE.search(s))
-    ):
-        # Read the RHS as a net token so e.g. 007 keeps its spelling.
-        tail = reader.parse_element_components(s[substrate.end() :], reader.variables())
-        card.net_names = [*card.net_names, tail.strings[0]]
 
 
 def _create_generic_device(
@@ -345,11 +321,8 @@ def _create_generic_device(
     nets: Sequence[Any],
     registry: dict[str, Any],
 ) -> None:
-    """Add ``name`` to ``circuit`` as a device of a class named ``model`` with
-    one terminal per net: the shape KLayout's own ``C``/``R``/``L`` handler
-    refuses (a three-net ``L``, a four-net ``C``). One class object per
-    ``model`` (``registry``); a card with another net count than the class's
-    first card raises, so the reference stays unreadable rather than guessed."""
+    """Share a generic class per model for shapes the stock reader refuses
+    (three-net L, four-net C). Mismatched net counts raise."""
     import klayout.db as kdb
 
     from .netlist_class_registry import shared_device_class
@@ -375,18 +348,18 @@ def _create_generic_device(
         device.connect_terminal(terminal.name, net)
 
 
-def tolerant_spice_reader(card_names: bool = False) -> Any:
-    """A ``NetlistSpiceReader`` that keeps the valueless ``R``/``C``/``L``
-    cards ``sg13g2.lvs``'s own reader keeps (issue #7855).
-
-    Read model-last terminals as net names, including numeric substrates.
-    Valued poly resistors take their substrate from the CDL SUB parameter.
-    Other valueless cards use the deck's stand-in value. RF inductor and
-    varactor cards that KLayout still refuses use a generic device class, as
-    do the native three-terminal ESD clamp ``D`` cards (issue #9814).
-
-    ``card_names`` names each device after its whole card (``M1``, not ``1``),
-    for the source census (issue #11168)."""
+def tolerant_spice_reader(
+    card_names: bool = False,
+    *,
+    deck_file: str | None = None,
+    mos_modes: dict[tuple[str, str], float] | None = None,
+) -> Any:
+    """Keep valueless R/C/L cards with the deck's stand-in value (#7855).
+    Read model-last terminals as nets, including numeric substrates, and
+    recover valued poly substrates from CDL SUB. Use generic classes for
+    unsupported RF inductors, varactors and three-terminal clamps (#9814).
+    IHP MOS cards use their runset's class (#11169, #11213). For the census,
+    card_names keeps the element letter (#11168) and mos_modes the RF mode."""
     import klayout.db as kdb
 
     from .lvs_runset_sg13g2_cards import stand_in_card, with_card_names, with_esd_clamps
@@ -399,14 +372,13 @@ def tolerant_spice_reader(card_names: bool = False) -> Any:
             s = re.sub(r"\s+/\s+", " ", s)
             if element not in _VALUE_ELEMENTS:
                 return super().parse_element(s, element)
-            s, parts = _sg13g2_card_fields(self, s, element)
+            s, parts = sg13g2_card_fields(self, s, element)
             if parts.strings:
                 *nets, model = parts.strings
                 model = sg13g2_model_name(model, element)
                 params = parts.parameters
                 value = params.get(element, 0.0)
-                # CDL can put a resistance in the third field. Let KLayout
-                # parse that value before connecting a named substrate below.
+                # Parse any CDL resistance before connecting a named substrate.
                 if (
                     PASSIVE_CARD_SHAPES.get(model) == (element, len(nets))
                     and not {"$SUB", "SUB", "MODEL"}.intersection(params)
@@ -422,7 +394,7 @@ def tolerant_spice_reader(card_names: bool = False) -> Any:
                 card = super().parse_element(*stand_in_card(s, element))
 
             if element == "R":
-                _restore_poly_card(self, s, card)
+                restore_resistor_card(self, s, card)
             return card
 
         def element(
@@ -446,17 +418,14 @@ def tolerant_spice_reader(card_names: bool = False) -> Any:
             return True
 
     clamps = with_esd_clamps(_Delegate, _create_generic_device, registry)
-    delegate = with_card_names(clamps) if card_names else clamps
+    rf_mos = with_rf_mos_classes(clamps, deck_file)
+    delegate = with_card_names(rf_mos, mos_modes) if card_names else rf_mos
     return kdb.NetlistSpiceReader(delegate())
 
 
 def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:
-    """Upper-cased callees the runset's own reader is known to turn into
-    devices, which the unresolved-call scan therefore must not report: the
-    classes either side declares plus the deck's ``DEVICE_LIST``.
-
-    The IHP readers convert no ``X`` card (issues #7836, #9437): declaring a
-    class cannot prove a call to it survived, so nothing is exempt."""
+    """Exempt declared classes and DEVICE_LIST from the unresolved-call scan.
+    IHP readers convert no X cards, so nothing is exempt (#7836, #9437)."""
     if is_sg13g2_runset(deck_file):
         return set()
     from .lvs_runset import _deck_device_list

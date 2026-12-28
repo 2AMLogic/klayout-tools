@@ -17,11 +17,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from ._time_budget import checked
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
 
-def _polygon_cut_coordinates(polygon: kdb.Polygon) -> tuple[list[int], list[int]]:
+def polygon_cut_coordinates(polygon: kdb.Polygon) -> tuple[list[int], list[int]]:
     """The sorted, deduplicated x/y coordinates of every vertex of a merged
     polygon (hull **and** holes) -- the cut lines of the rectangular grid
     :func:`decompose_manhattan_polygon` carves it into."""
@@ -51,7 +53,7 @@ def decomposition_grid(
     Only those strictly inside the polygon's own vertex extent are added, so
     a coordinate that cannot cut it neither adds cells nor changes the grid;
     with none given the grid is exactly the vertex grid."""
-    xs, ys = _polygon_cut_coordinates(polygon)
+    xs, ys = polygon_cut_coordinates(polygon)
     if xs and ys:
         xs = sorted({*xs, *(x for x in extra_x if xs[0] < x < xs[-1])})
         ys = sorted({*ys, *(y for y in extra_y if ys[0] < y < ys[-1])})
@@ -100,7 +102,7 @@ def decompose_manhattan_polygon(
     columns = {x: index for index, x in enumerate(xs)}
     poly_region = kdb.Region(polygon)
     cells: list[tuple[int, int, kdb.Box]] = []
-    for row in range(len(ys) - 1):
+    for row in checked(range(len(ys) - 1)):
         band = kdb.Region(kdb.Box(xs[0], ys[row], xs[-1], ys[row + 1])) & poly_region
         for part in band.merged().each():
             if not part.is_box():

@@ -184,6 +184,7 @@ from . import gen_compose_layer_suggest as _layer_suggest
 from . import gen_compose_pin_labels as _pin_labels
 from . import gen_compose_port_request as _pr
 from . import gen_compose_well_tap as _well_tap
+from . import verified_compaction as _verified_compaction
 from ._c_stdout import read_layout
 from ._jsonnum import is_finite_number, is_int
 from ._layout import write_layout
@@ -240,6 +241,7 @@ from .gen_compose_footprints import (
     check_placement_overlap as check_placement_overlap,
 )
 from .gen_compose_footprints import translate_bbox as translate_bbox
+from .gen_compose_footprints import union_bbox as _union_bbox
 from .gen_compose_ladder_floors import (
     _resolve_intermediate_landing_pad_sizes as _resolve_intermediate_landing_pad_sizes,
 )
@@ -554,15 +556,6 @@ def array_placement_bbox_um(
         "y0": bbox_um["y0"] + origin["y"],
         "x1": bbox_um["x1"] + origin["x"] + (cols - 1) * col_pitch_um,
         "y1": bbox_um["y1"] + origin["y"] + (rows - 1) * row_pitch_um,
-    }
-
-
-def _union_bbox(bboxes_um: list[dict[str, float]]) -> dict[str, float]:
-    return {
-        "x0": min(b["x0"] for b in bboxes_um),
-        "y0": min(b["y0"] for b in bboxes_um),
-        "x1": max(b["x1"] for b in bboxes_um),
-        "y1": max(b["y1"] for b in bboxes_um),
     }
 
 
@@ -2737,11 +2730,17 @@ def compose(
     Raises :class:`GenComposeError` for an unresolvable PDK, an unrecognised
     ``request.pdk`` key, a malformed request, an unsupported
     ``placement.strategy``, a ``connectivity[]`` reference to a nonexistent
-    block ``id``/port, an ``options.output`` that names a block's stream
-    (issue #10962), or a GDS read/write failure.
+    block ``id``/port, an ``options.output`` that selects Magic output or
+    names a block's stream (issues #10753, #10962), or a GDS read/write failure.
     """
     if not isinstance(request, dict):
         raise GenComposeError("request must be a JSON object")
+    if _verified_compaction.compaction_requested(
+        request.get("options"), GenComposeError
+    ):
+        return _verified_compaction.compose_compacted(
+            request, request_dir, interface_labels=interface_labels
+        )
 
     pdk_request = request.get("pdk") or {}
     if not isinstance(pdk_request, dict):

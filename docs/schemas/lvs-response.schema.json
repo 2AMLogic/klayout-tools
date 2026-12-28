@@ -143,10 +143,25 @@
     },
     "hints": {
       "type": "object",
-      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets: the request's own net groups, echoed verbatim. The echo --check --rerun replays -- it re-applies the groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
-      "required": ["short_nets"],
+      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets (issue #9731) and/or hints.layout_short_nets.nets (issue #11557): the request's own net groups, echoed verbatim. The echo --check --rerun replays -- it re-applies the short_nets groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back, and re-asserts the layout_short_nets groups as tap-device ties of the extracted layout, recomputing their hints.layout_short_nets_applied warnings. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
+      "anyOf": [
+        {"required": ["short_nets"]},
+        {"required": ["layout_short_nets"]}
+      ],
       "properties": {
         "short_nets": {
+          "type": "object",
+          "required": ["nets"],
+          "properties": {
+            "nets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "array", "minItems": 2, "items": {"type": "string", "minLength": 1}}
+            }
+          },
+          "additionalProperties": false
+        },
+        "layout_short_nets": {
           "type": "object",
           "required": ["nets"],
           "properties": {
@@ -305,10 +320,32 @@
       "type": ["array", "null"],
       "description": "Issue #10568. One row per device pair the klayout engine's comparer matched (len == counts.devices.matched, whatever the status), sorted by the reference device, then the layout device, each by (circuit, name, class). Null for the netgen and klayout-runset engines, which do not record it; [] means the klayout engine matched no device, or, on a status: inconclusive report carrying compare.timeout, that the compare ran out of options.compare_timeout_s before it recorded any pair (issue #10999). Absent from reports made before the field existed.",
       "items": {"$ref": "#/$defs/device_correspondence_entry"}
+    },
+    "timing": {
+      "type": "object",
+      "description": "Issue #11432. Wall seconds of this run, klt extract's timing object: stages (exclusive seconds per named stage: extract_layout for layout.file, reference_conversion for a gate-level-verilog reference, reference_preparation, netlist_preparation, compare; {} on the klayout-runset engine, which names no stage), total_seconds and unattributed_seconds, so sum(stages) + unattributed_seconds is about total_seconds. For layout.file, extract_layout is the inline extraction's own timing object (its sub-stages) and extract_layout.total_seconds equals stages.extract_layout. Present whatever --progress said. A measurement, never evidence: it changes no verdict field and klt lvs --check --rerun excludes it. Absent from reports made before the field existed.",
+      "required": ["stages", "total_seconds", "unattributed_seconds"],
+      "properties": {
+        "stages": {"type": "object", "additionalProperties": {"type": "number"}},
+        "total_seconds": {"type": "number"},
+        "unattributed_seconds": {"type": "number"},
+        "extract_layout": {"$ref": "#/$defs/timing_object"}
+      },
+      "additionalProperties": true
     }
   },
   "additionalProperties": true,
   "$defs": {
+    "timing_object": {
+      "type": "object",
+      "required": ["stages", "total_seconds", "unattributed_seconds"],
+      "properties": {
+        "stages": {"type": "object", "additionalProperties": {"type": "number"}},
+        "total_seconds": {"type": "number"},
+        "unattributed_seconds": {"type": "number"}
+      },
+      "additionalProperties": true
+    },
     "net_position_selector": {
       "type": "object",
       "description": "Issue #11197: the one layout net of this name with a drawn label at this point, in top-cell um.",
@@ -343,7 +380,15 @@
                 "l": {"type": "string", "minLength": 1},
                 "substrate": {"type": "string", "minLength": 1, "description": "Third terminal of a native SG13G2 poly resistor."},
                 "b": {"type": "string", "minLength": 1},
-                "ps": {"type": "string", "minLength": 1}
+                "ps": {"type": "string", "minLength": 1},
+                "m": {
+                  "description": "Issue #11559. The drawn multiplicity, replacing the card's own m (which otherwise carries through): the number of parallel PDK units the card stands for. A positive integer, as a JSON number or a decimal string. Refused for an L binding, whose reader ignores m.",
+                  "oneOf": [
+                    {"type": "integer", "minimum": 1},
+                    {"type": "string", "pattern": "^\\+?[0-9]*[1-9][0-9]*$"}
+                  ]
+                },
+                "top": {"type": "string", "minLength": 1, "description": "Issue #11559. A cap_cmim binding only: the card's node that the layout draws as the top plate (the reader's mim_top terminal, which does not swap with mim_btm), written first on the native card. Must name one of the card's two nodes. Refused for an R or L binding."}
               },
               "additionalProperties": false
             },
@@ -456,7 +501,7 @@
     },
     "runset_provenance": {
       "type": "object",
-      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (issue #8560: the deck included, unmodified, behind klt's abstract-cell name-binding wrapper). An overlay run adds abstract_cell_name_binding. content_hash is always the foundry deck's own.",
+      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (the deck included, unmodified, behind klt's comparison wrapper: issue #8560's abstract-cell name-binding overlay, issue #11557's layout-tie overlay, or both). A name-binding run adds abstract_cell_name_binding. content_hash is always the foundry deck's own.",
       "properties": {
         "comparison_mode": {"enum": ["foundry_runset", "foundry_runset_plus_overlay"]},
         "abstract_cell_name_binding": {
@@ -968,7 +1013,8 @@
             },
             "additionalProperties": true
           }
-        }
+        },
+        "warning_absent_reason": {"type": "string", "description": "Issue #11267. Present only on an entry with \"secondary\" parameters that raises no device.geometry_not_compared warning (a mos entry): the prose that warning would have carried -- names those parameters as NOT verified, states what this run compared (never a parameter compare_parameters narrowed away), and says why mismatches[] carries no entry for them. Absent from a resistor/capacitor entry (it carries the warning) and from an entry with no \"secondary\" parameter. A gate that must reject unverified parameters reads not_compared: mismatches[] and category_counts do not name them."}
       },
       "additionalProperties": true
     },

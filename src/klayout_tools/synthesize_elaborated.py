@@ -8,16 +8,26 @@ had no output, so a consumer had to run ``yosys`` by hand with its own script
 request used.
 
 ``outputs.elaborated_design: true`` asks this run for it. After the
-production run has succeeded, a **separate** Yosys invocation repeats the
+production run has succeeded, **separate** Yosys invocations repeat the
 production script's own front end -- ``read_liberty -lib``, the same
 ``read_verilog`` lines with the same ``defines``/``parameters``/``-sv`` flags,
 each declared macro's blackbox declaration, ``chparam`` and ``hierarchy
--check -top`` -- then ``proc`` and ``write_json``. It stops there: no
+-check -top -purge_lib`` -- then ``proc`` and ``write_json``. It stops there: no
 ``techmap``, ``synth``, ``abc``, arithmetic substitution or ``latch_map``
 touches the design, so word-level cells such as ``$add`` are present and the
-module hierarchy is not flattened. The production script, netlist, stats and
-every other response field are untouched, and without the field there is no
-extra invocation.
+module hierarchy is not flattened. ``-purge_lib`` makes the file the design
+and only the blackboxes it instantiates (library cells, declared macros):
+without it ``hierarchy`` keeps every blackbox it was given, so a sky130
+liberty adds one empty module per library cell -- almost all of the file
+(issue #11304). The production script, netlist, stats and every other
+response field are untouched, and without the field there is no extra
+invocation.
+
+Discovery keeps the instantiated Liberty interfaces in one RTLIL file per
+input library. A fresh Yosys process reads them in production declaration
+order, so unused cells cannot affect generated register names. Hierarchy
+binds positional instances using production port numbers. Once connections
+are named, the writer can number each blackbox's ports deterministically.
 
 Unlike ``synthesize_memory``'s evidence pass this one **raises**: the caller
 asked for the file, so a run that cannot produce it fails with the usual
@@ -48,13 +58,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._digest import sha256_file_required
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, synthesize_source_lines
 from .synthesize_abc_stages import SynthesizeError
+from .synthesize_abc_timing import _probe_yosys
 from .synthesize_script import (
     _publish_script,
     _script_liberty_text,
@@ -64,10 +77,13 @@ from .synthesize_script import (
 #: The ``request.outputs`` key that opts in.
 REQUEST_KEY = "elaborated_design"
 
-#: File names, inside the run directory, of the side invocation's design and
-#: script (``<top>_elaborated.json``, ``<top>_elaborated.ys``).
+#: File names, inside the run directory, of the side invocations' design and
+#: script (``<top>_elaborated.json``, ``<top>_elaborated.ys``), and of the
+#: instantiated liberty cells and the script that extracts them.
 ELABORATED_SUFFIX = "_elaborated"
 SCRIPT_SUFFIX = "_elaborated.ys"
+CELLS_SUFFIX = "_elaborated_cells.il"
+CELLS_SCRIPT_SUFFIX = "_elaborated_cells.ys"
 
 #: The ``macro_inputs`` disposition (:func:`klayout_tools.synthesize.
 #: _macro_blackbox_inputs`) whose blackbox stub this run generated into the
@@ -131,12 +147,48 @@ def _speller(cwd: str | None, repo_root: Any) -> Callable[[str], str]:
     return spell
 
 
+# In Yosys-written RTLIL a port is a wire with a direction and a port number.
+# Width, offset, signedness and the wire identifier are preserved verbatim.
+_PORT_NUMBER = re.compile(r"^(  wire .*?\b(?:input|output|inout) )\d+(?= )")
+
+
+def _canonical_cell_ports(cells_path: str, interfaces: list[str]) -> None:
+    """Combine sorted blackbox declarations, renumbering ports within each module.
+
+    The original files are still needed to resolve positional instances.
+    Each contains declarations only. A discovery-process autoidx would also
+    reserve unrelated generated cell names in the process that runs proc.
+    """
+    try:
+        with open(cells_path, "w", encoding="utf-8") as canonical:
+            for path in interfaces:
+                lines = Path(path).read_text(encoding="utf-8").splitlines(keepends=True)
+                declarations = [
+                    line for line in lines if not line.startswith("autoidx ")
+                ]
+                Path(path).write_text("".join(declarations), encoding="utf-8")
+                port = 0
+                for line in declarations:
+                    if line.startswith("module "):
+                        port = 0
+                    elif match := _PORT_NUMBER.match(line):
+                        port += 1
+                        line = f"{match[1]}{port}{line[match.end() :]}"
+                    canonical.write(line)
+    except (OSError, UnicodeError) as exc:
+        raise SynthesizeError(
+            f"could not prepare elaborated cell interfaces: {exc}"
+        ) from exc
+
+
 def elaborated_script_lines(
     *,
     sources: list[str],
     hdl_toplevel: str,
     liberty_path: str,
+    cells_path: str,
     elaborated_path: str,
+    explicit_sort: bool = True,
     macro_inputs: tuple[dict[str, str], ...] = (),
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
@@ -144,21 +196,26 @@ def elaborated_script_lines(
     repo_root: Any = None,
     pdk_root: str | None = None,
     cwd: str | None = None,
-) -> list[str]:
-    """The side invocation's ``.ys`` lines: the production script's front
-    end (``synthesize_script._write_script_lines``), then ``proc`` and
-    ``write_json``.
+) -> tuple[list[str], list[str], list[str]]:
+    """Discovery script, design script, and their per-Liberty interface files.
 
-    The reads are the production ones -- the liberty ``-lib`` (so RTL that
-    instantiates a library cell elaborates, issue #4205), each source through
-    the same :func:`klayout_tools._verilog_params.read_verilog_line` with
-    the same ``include_dirs`` (so ``-sv``, ``-defer``, ``-D`` and ``-I``
-    agree), then every
-    declared macro's blackbox declaration between the RTL and ``hierarchy``,
-    because ``hierarchy -check -top`` rejects a module instantiated but never
-    read (issue #2635) -- and ``chparam`` before ``hierarchy`` so the override
-    is what elaboration sees (issue #3466). ``proc`` turns always blocks into
-    cells, which is where a structural rule finds ``$add``.
+    Both scripts read what production reads, in production's order: the
+    liberty ``-lib`` (so RTL that instantiates a library cell elaborates,
+    issue #4205), the sources through the same
+    :func:`klayout_tools._verilog_params.synthesize_source_lines` with the
+    same ``include_dirs`` (so ``-nowb``, ``-sv``, ``-defer``, ``-D`` and
+    ``-I`` agree, and a ``(* whitebox *)`` module is written as logic, issue
+    #10949), then every declared macro's blackbox declaration between the
+    RTL and ``hierarchy``, because ``hierarchy -check -top`` rejects a module
+    instantiated but never read (issue #2635) -- and ``chparam`` before
+    ``hierarchy`` so the override is what elaboration sees (issue #3466).
+    ``proc`` turns always blocks into cells, which is where a structural rule
+    finds ``$add``.
+
+    The design script reads each liberty as the RTLIL the discovery script
+    extracted from it, at the same point. Each Liberty import gets a private
+    RTLIL identifier as its file tag. The Verilog front end puts user
+    attributes in the public namespace.
 
     Paths are spelled by :func:`_speller` for ``cwd``, the directory the
     caller must then run the script from; the liberty follows
@@ -173,27 +230,59 @@ def elaborated_script_lines(
         text = spell(path)
         return text if text != path else _script_liberty_text(path, pdk_root=pdk_root)
 
-    lines = [
-        f"read_liberty -lib {_script_liberty_text(liberty_path, pdk_root=pdk_root)}"
-    ]
-    lines += [
-        read_verilog_line(
-            spell(path), defines, parameters, (include_dirs or {}).get(path, ())
+    rtl = synthesize_source_lines(
+        sources, defines, parameters, include_dirs, spell=spell
+    )
+    discover: list[str] = []
+    design: list[str] = []
+    exports: list[str] = []
+    interfaces: list[str] = []
+    sort = " -sort" if explicit_sort else ""
+
+    def read_library(text: str) -> None:
+        index = len(interfaces)
+        tag = f"$klt_liberty_{index}"
+        path = f"{os.path.splitext(cells_path)[0]}_{index}.il"
+        interfaces.append(path)
+        discover.append(f"read_liberty -lib -setattr {tag} {text}")
+        design.append(f"read_rtlil -overwrite {spell(path)}")
+        # Yosys selection patterns match the printed name of a public ID as
+        # well as its escaped RTLIL spelling. Subtract the public spelling
+        # explicitly to select only our private $-prefixed import tag.
+        exports.extend(
+            [
+                rf"select =A:{tag} =A:\{tag} %d",
+                f"setattr -mod -unset {tag}",
+                f"write_rtlil{sort} -selected {spell(path)}",
+                "select -clear",
+            ]
         )
-        for path in sources
+
+    read_library(_script_liberty_text(liberty_path, pdk_root=pdk_root))
+    discover.extend(rtl)
+    design.extend(rtl)
+    for macro in macro_inputs:
+        text = input_text(macro["path"])
+        if macro["source"] == "liberty":
+            read_library(text)
+        else:
+            discover.append(f"read_verilog -lib {text}")
+            design.append(f"read_verilog -lib {text}")
+
+    elaborate = [
+        *chparam_lines(parameters or {}, hdl_toplevel),
+        f"hierarchy -check -top {hdl_toplevel} -purge_lib",
     ]
-    for macro_input in macro_inputs:
-        reader = (
-            "read_liberty -lib"
-            if macro_input["source"] == "liberty"
-            else "read_verilog -lib"
-        )
-        lines.append(f"{reader} {input_text(macro_input['path'])}")
-    lines += chparam_lines(parameters or {}, hdl_toplevel)
-    lines.append(f"hierarchy -check -top {hdl_toplevel}")
-    lines.append("proc")
-    lines.append(f"write_json {spell(elaborated_path)}")
-    return lines
+    discover.extend([*elaborate, *exports])
+    design.extend(
+        [
+            *elaborate,
+            f"read_rtlil -overwrite {spell(cells_path)}",
+            "proc",
+            f"write_json {spell(elaborated_path)}",
+        ]
+    )
+    return discover, design, interfaces
 
 
 def _verified_sha256(path: str) -> str:
@@ -232,15 +321,16 @@ def capture_elaborated_design(
     repo_root: Any,
     out_root: Any,
 ) -> dict[str, Any]:
-    """Run the side invocation and return the response's three
+    """Run the side invocations and return the response's three
     ``elaborated_design_*`` fields -- ``{}``, and no Yosys run, unless
     ``request.outputs.elaborated_design`` is ``true``.
 
-    Writes ``<top>_elaborated.ys`` (commit-safe, through the production
-    script's own :func:`klayout_tools.synthesize_script._publish_script`,
-    which also emits the rehydrated ``.run.ys`` sibling the liberty token
-    needs and names the script to execute) into ``output_dir`` and runs it
-    from ``cwd``: the run directory when the design has an input this run
+    Writes ``<top>_elaborated_cells.ys`` and ``<top>_elaborated.ys``
+    (commit-safe, through the production script's own
+    :func:`klayout_tools.synthesize_script._publish_script`, which also
+    emits the rehydrated ``.run.ys`` sibling a ``$PDK_ROOT`` token needs and
+    names the script to execute) into ``output_dir`` and runs them in that
+    order from ``cwd``: the run directory when the design has an input this run
     generated there (``converted_source``, the ``sv2v`` conversion, or a LEF
     stub in ``macro_inputs``), otherwise ``repo_root`` -- the production
     run's own ``cwd``. ``out_root`` normalises the two reported paths, as
@@ -257,27 +347,32 @@ def capture_elaborated_design(
     elaborated_path = os.path.join(
         output_dir, f"{hdl_toplevel}{ELABORATED_SUFFIX}.json"
     )
+    cells_script_path = os.path.join(output_dir, f"{hdl_toplevel}{CELLS_SCRIPT_SUFFIX}")
     generated = converted_source is not None or any(
         macro_input["source"] == _GENERATED_MACRO_SOURCE for macro_input in macro_inputs
     )
     cwd = output_dir if generated else repo_root
-    executed = _publish_script(
-        script_path,
-        elaborated_script_lines(
-            sources=sources,
-            hdl_toplevel=hdl_toplevel,
-            liberty_path=liberty_path,
-            elaborated_path=elaborated_path,
-            macro_inputs=macro_inputs,
-            parameters=parameters,
-            defines=defines,
-            repo_root=repo_root,
-            pdk_root=pdk_root,
-            cwd=cwd,
-        ),
-        pdk_root,
+    cells_path = os.path.join(output_dir, f"{hdl_toplevel}{CELLS_SUFFIX}")
+    # Older RTLIL writers (including Yosys 0.33) always sort and reject
+    # -sort. New writers expose it as an explicit option.
+    writer_help = _probe_yosys(["-p", "help write_rtlil"])
+    cells_script, design_script, interfaces = elaborated_script_lines(
+        sources=sources,
+        hdl_toplevel=hdl_toplevel,
+        liberty_path=liberty_path,
+        cells_path=cells_path,
+        explicit_sort=not writer_help or "-sort" in writer_help.split(),
+        elaborated_path=elaborated_path,
+        macro_inputs=macro_inputs,
+        parameters=parameters,
+        defines=defines,
+        repo_root=repo_root,
+        pdk_root=pdk_root,
+        cwd=cwd,
     )
-    _run_yosys(executed, cwd=cwd)
+    _run_yosys(_publish_script(cells_script_path, cells_script, pdk_root), cwd=cwd)
+    _canonical_cell_ports(cells_path, interfaces)
+    _run_yosys(_publish_script(script_path, design_script, pdk_root), cwd=cwd)
     return {
         "elaborated_design_path": env_provenance.repo_relative_path(
             elaborated_path, repo_root=out_root

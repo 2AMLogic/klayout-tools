@@ -29,6 +29,9 @@ from .sim_errors import SimError
 #: pinned build. Distinct from ``sim.UNSUPPORTED_ANALYSIS_CODE``.
 ENGINE_VERSION_UNMET_CODE = "engine_version_unmet"
 
+#: A pinned off-host run returned neither an engine version nor a pin refusal.
+ENGINE_VERSION_UNREPORTED_CODE = "engine_version_unreported"
+
 
 @dataclass(frozen=True)
 class MinimumVersion:
@@ -54,9 +57,12 @@ def version_components(text: str) -> tuple[int, ...] | None:
     return tuple(int(part) for part in match.group(1).split(".")) if match else None
 
 
-def version_satisfies_pin(pin: EngineVersionPin, found: str | None) -> bool | None:
-    """Compare ``found`` with the pin, returning None for an unreadable version."""
-    parsed = version_components(found) if found else None
+def version_satisfies_pin(pin: EngineVersionPin, found: object) -> bool | None:
+    """Compare ``found`` with the pin, returning None for an unreadable version.
+
+    ``found`` can come straight from a collected report or a manifest, so any
+    value that is not a string is unreadable too."""
+    parsed = version_components(found) if isinstance(found, str) else None
     if parsed is None:
         return None
     if not isinstance(pin, MinimumVersion):
@@ -88,7 +94,7 @@ def validate_engine_version_pin(request: dict[str, Any]) -> EngineVersionPin | N
 
 
 def check_engine_version_pin(
-    pin: EngineVersionPin, found: str | None, engine: str, *, where: str
+    pin: EngineVersionPin, found: object, engine: str, *, where: str
 ) -> None:
     """Raise engine_version_unmet when the reported version cannot satisfy the pin."""
     matches = version_satisfies_pin(pin, found)

@@ -22,7 +22,9 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from . import env_provenance
+from ._provenance import content_hash
 from .extract import SPICE_GLOBAL_GROUND_NODE
+from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_runset_flags import RUNSET_ENGINE
 from .pex_body_bias import _COMBINED_BODY_BIAS, _body_bias_report, _combine_body_bias
 
@@ -57,7 +59,7 @@ def _union_in_top_order(values: Sequence[Sequence[str]]) -> list[str]:
 
     The lists differ only when the names were *resolved* per top rather than
     echoed (``--critical-net-pattern`` / ``--critical-net-all``, which
-    :func:`klayout_tools.extract._adopt_resolved_net_selectors` replaces with
+    :func:`klayout_tools.extract_netselect._adopt_resolved_net_selectors` replaces with
     the set that matched *that* cell). Then the union is taken, so the
     combined field names every net scoped as critical anywhere in the
     combined netlist instead of the first top's resolution only -- the same
@@ -269,7 +271,7 @@ def _extraction_block(
     netlist_sha256: str | None,
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     pin_controls: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The report's ``extraction`` block for one ``run_extract`` report.
@@ -359,6 +361,14 @@ def _extraction_block(
         # (verbatim per-net payloads, `parasitics.nets[]` order). See
         # `_parasitic_integrity_report`.
         "parasitic_integrity": _parasitic_integrity_report(parasitics),
+        # Additive field (issue #11236): the `--parasitics-file` the
+        # coefficients came from (`{name, path, sha256}`), present only
+        # when the flag was given.
+        **(
+            {"coefficient_file": parasitics["coefficient_file"]}
+            if "coefficient_file" in parasitics
+            else {}
+        ),
         # Additive field (issue #3056): echoes `--parasitic-variant`
         # back so a variant run is attributable -- present only when
         # the flag was given, byte-identical to before otherwise.
@@ -382,6 +392,27 @@ def _extraction_block(
     }
 
 
+def _device_only_result_fields(
+    device_only_netlist_path: str | None,
+    device_only_parity: dict[str, Any] | None,
+    *,
+    repo_root: Any,
+) -> dict[str, Any]:
+    """Additive report fields (issue #3298), present only under
+    ``--device-only-leg`` so a run without it is byte-identical to before.
+    Moved here verbatim from :mod:`klayout_tools.pex` (file-size ratchet,
+    issue #11236)."""
+    if device_only_netlist_path is None:
+        return {}
+    return {
+        "device_only_netlist": env_provenance.repo_relative_path(
+            device_only_netlist_path or None, repo_root=repo_root
+        ),
+        "device_only_netlist_sha256": content_hash(device_only_netlist_path),
+        **(device_only_parity or {}),
+    }
+
+
 def _tops_block(
     per_top_reports: Sequence[Mapping[str, Any]],
     per_top_preflight: Sequence[Mapping[str, Any]],
@@ -390,7 +421,7 @@ def _tops_block(
     deck_name: str | None,
     resistance_graph: bool,
     resistance_graph_r_cut_ohm: float | None,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     repo_root: str | None,
     pin_controls: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]] | None:

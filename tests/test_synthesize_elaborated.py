@@ -23,11 +23,7 @@ from klayout_tools import synthesize
 from klayout_tools import synthesize_elaborated as se
 from klayout_tools._report_verify import strip_keys
 from klayout_tools.cli import synthesize_cmd
-from klayout_tools.synthesize import (
-    SynthesizeError,
-    load_request,
-    run_synthesize,
-)
+from klayout_tools.synthesize import SynthesizeError, load_request, run_synthesize
 from test_synthesize import (
     _base_request,
     _make_pdk_install,
@@ -83,6 +79,7 @@ def _checkout(root: Path, **request) -> str:
 
 
 def _stubbed_env(tmp_path: Path, monkeypatch, **request) -> str:
+    monkeypatch.setattr(se, "_probe_yosys", lambda args: "    -sort\n")
     isolate_pdk_search_space(monkeypatch, tmp_path)
     install_root = tmp_path / "install"
     _make_pdk_install(install_root, "sky130A")
@@ -91,21 +88,18 @@ def _stubbed_env(tmp_path: Path, monkeypatch, **request) -> str:
 
 
 def _write_design(script: str, document, cwd: str | None) -> None:
-    """What a real Yosys does with the side script: write ``document`` (a
-    string verbatim, anything else as JSON) to its ``write_json`` path,
-    resolved against the ``cwd`` it ran in."""
-    with open(script, encoding="utf-8") as handle:
-        target = next(
-            line.split()[1] for line in handle if line.startswith("write_json ")
-        )
-    if not os.path.isabs(target):
-        target = os.path.join(cwd or os.getcwd(), target)
-    text = document if isinstance(document, str) else json.dumps(document)
-    Path(target).write_text(text, encoding="utf-8")
+    """Write the selected interfaces or JSON as the side script would."""
+    root = Path(cwd or os.getcwd())
+    for line in _lines(script):
+        if line.startswith("write_rtlil "):
+            (root / line.split()[-1]).write_text("autoidx 1\n", encoding="utf-8")
+        if line.startswith("write_json ") and document is not None:
+            text = document if isinstance(document, str) else json.dumps(document)
+            (root / line.split()[1]).write_text(text, encoding="utf-8")
 
 
 def _stub_elaborated(monkeypatch, document=_DOCUMENT) -> list:
-    """Answer the side ``<top>_elaborated[.run].ys`` invocation and record
+    """Answer the side ``<top>_elaborated*.ys`` invocations and record
     every ``(script, cwd)`` Yosys is invoked with. Install after
     ``_stub_yosys_success``; ``document=None`` leaves the file unwritten."""
     scripts: list[tuple[str, str | None]] = []
@@ -115,8 +109,7 @@ def _stub_elaborated(monkeypatch, document=_DOCUMENT) -> list:
         if cmd[:2] == ["yosys", "-s"]:
             scripts.append((cmd[2], kwargs.get("cwd")))
             if "top_elaborated" in os.path.basename(cmd[2]):
-                if document is not None:
-                    _write_design(cmd[2], document, kwargs.get("cwd"))
+                _write_design(cmd[2], document, kwargs.get("cwd"))
                 return fake_completed()
         return inner(cmd, **kwargs)
 
@@ -127,11 +120,6 @@ def _stub_elaborated(monkeypatch, document=_DOCUMENT) -> list:
 def _lines(path) -> list[str]:
     with open(path, encoding="utf-8") as handle:
         return [line for line in handle.read().splitlines() if not line.startswith("#")]
-
-
-# ---------------------------------------------------------------------------
-# Offline unit tests
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("value", ["yes", 1, 0, None, [], {}])
@@ -201,22 +189,36 @@ def test_field_writes_design_next_to_netlist_with_path_and_digest(
         == hashlib.sha256(design.read_bytes()).hexdigest()
     )
     assert (run_dir / "top_synth.v").is_file()  # next to the netlist
-    # The commit-safe script repeats the production front end and stops.
-    lines = _lines(run_dir / "top_elaborated.ys")
-    assert lines[0].startswith("read_liberty -lib $PDK_ROOT/")
-    assert lines[1:] == [
-        "read_verilog -D EXTRA rtl/adder.v",
-        "read_verilog -D EXTRA rtl/top.v",
+    cells = f".klt/synthesize/{run_id}/top_elaborated_cells"
+    front_end = [
+        "read_verilog -nowb -D EXTRA rtl/adder.v",
+        "read_verilog -nowb -D EXTRA rtl/top.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "chparam -set WIDTH 8 top",
-        "hierarchy -check -top top",
+        "hierarchy -check -top top -purge_lib",
+    ]
+    lines = _lines(run_dir / "top_elaborated_cells.ys")
+    assert lines[0].startswith("read_liberty -lib -setattr $klt_liberty_0 $PDK_ROOT/")
+    assert lines[1:6] == front_end
+    assert f"write_rtlil -sort -selected {cells}_0.il" in lines
+    assert _lines(run_dir / "top_elaborated.ys") == [
+        f"read_rtlil -overwrite {cells}_0.il",
+        *front_end,
+        f"read_rtlil -overwrite {cells}.il",
         "proc",
         f"write_json .klt/synthesize/{run_id}/top_elaborated.json",
     ]
-    # Yosys ran the rehydrated sibling, from the repository root as production does.
+    # Yosys ran the rehydrated sibling where one was needed, in order, from
+    # the repository root as production does.
     side = [(script, cwd) for script, cwd in scripts if "top_elaborated" in script]
-    assert [os.path.basename(script) for script, _ in side] == ["top_elaborated.run.ys"]
-    assert side[0][1] == str(tmp_path)
-    assert _lines(side[0][0])[0].startswith(f"read_liberty -lib {tmp_path}/install/")
+    assert [os.path.basename(script) for script, _ in side] == [
+        "top_elaborated_cells.run.ys",
+        "top_elaborated.ys",
+    ]
+    assert {cwd for _, cwd in side} == {str(tmp_path)}
+    assert _lines(side[0][0])[0].startswith(
+        f"read_liberty -lib -setattr $klt_liberty_0 {tmp_path}/install/"
+    )
 
 
 @pytest.mark.parametrize(
@@ -255,15 +257,41 @@ def test_side_invocation_engine_error_fails_the_run(tmp_path, monkeypatch):
         run_synthesize(request)
 
 
-def test_script_mirrors_production_front_end_and_stops_before_mapping():
-    lines = se.elaborated_script_lines(
+def test_interface_port_numbers_are_local_to_each_module(tmp_path):
+    ports = (
+        "  wire width 4 offset 2 upto inout 3 \\bus\n"
+        "  wire input 1 \\clk\n"
+        "  wire output 2 \\q\n"
+    )
+    modules = "".join(f"module \\{name}\n{ports}end\n" for name in ("ram", "rom"))
+    source, combined = tmp_path / "library.il", tmp_path / "combined.il"
+    source.write_text("autoidx 42\n" + modules)
+
+    se._canonical_cell_ports(str(combined), [str(source)])
+
+    assert source.read_text() == modules
+    assert combined.read_text() == modules.replace("inout 3", "inout 1").replace(
+        "input 1", "input 2"
+    ).replace("output 2", "output 3")
+
+
+def test_missing_discovery_file_fails_elaboration(tmp_path):
+    with pytest.raises(SynthesizeError, match="missing.il"):
+        se._canonical_cell_ports(
+            str(tmp_path / "combined.il"), [str(tmp_path / "missing.il")]
+        )
+
+
+def test_scripts_mirror_production_front_end_and_stop_before_mapping():
+    cells_script, design_script, interfaces = se.elaborated_script_lines(
         sources=["/repo/rtl/top.sv", "/ext/other.v"],
         hdl_toplevel="top",
         liberty_path="/pdk/cells.lib",
+        cells_path="/repo/.klt/run/top_elaborated_cells.il",
         elaborated_path="/repo/.klt/run/top_elaborated.json",
         macro_inputs=(
-            {"cell": "sram", "source": "liberty", "path": "/pdk/sram.lib"},
             {"cell": "rom", "source": "verilog_blackbox", "path": "/repo/rom.v"},
+            {"cell": "sram", "source": "liberty", "path": "/pdk/sram.lib"},
             {"cell": "pll", "source": "lef", "path": "/repo/.klt/run/pll_blackbox.v"},
         ),
         parameters={"WIDTH": 8, "rom.INIT": "init.hex"},
@@ -273,44 +301,73 @@ def test_script_mirrors_production_front_end_and_stops_before_mapping():
         pdk_root="/pdk",
         cwd="/repo",
     )
-    assert lines == [
-        "read_liberty -lib $PDK_ROOT/cells.lib",
-        "read_verilog -sv -defer -D A -D B=2 -I/inc rtl/top.sv",
-        "read_verilog -defer -D A -D B=2 /ext/other.v",
-        "read_liberty -lib $PDK_ROOT/sram.lib",
+    rtl = [
+        "read_verilog -nowb -sv -defer -D A -D B=2 -I/inc rtl/top.sv",
+        "read_verilog -nowb -defer -D A -D B=2 /ext/other.v",
+        "setattr -mod -unset whitebox =A:whitebox",
+    ]
+    verilog_macros = [
         "read_verilog -lib rom.v",
         "read_verilog -lib .klt/run/pll_blackbox.v",
+    ]
+    elaborate = [
         "chparam -set WIDTH 8 top",
         "select -assert-any $abstract\\rom",
         'chparam -set INIT "init.hex" rom',
-        "hierarchy -check -top top",
+        "hierarchy -check -top top -purge_lib",
+    ]
+    reads = [
+        "read_liberty -lib -setattr $klt_liberty_0 $PDK_ROOT/cells.lib",
+        *rtl,
+        verilog_macros[0],
+        "read_liberty -lib -setattr $klt_liberty_1 $PDK_ROOT/sram.lib",
+        verilog_macros[1],
+        *elaborate,
+    ]
+    assert cells_script[: len(reads)] == reads
+    assert [line for line in cells_script if line.startswith("write_rtlil ")] == [
+        f"write_rtlil -sort -selected .klt/run/{Path(path).name}" for path in interfaces
+    ]
+    assert design_script == [
+        "read_rtlil -overwrite .klt/run/top_elaborated_cells_0.il",
+        *rtl,
+        verilog_macros[0],
+        "read_rtlil -overwrite .klt/run/top_elaborated_cells_1.il",
+        verilog_macros[1],
+        *elaborate,
+        "read_rtlil -overwrite .klt/run/top_elaborated_cells.il",
         "proc",
         "write_json .klt/run/top_elaborated.json",
     ]
 
 
-def test_script_without_repository_keeps_every_path_absolute():
-    lines = se.elaborated_script_lines(
+def test_scripts_without_repository_keep_every_path_absolute():
+    cells_script, design_script, interfaces = se.elaborated_script_lines(
         sources=["/repo/rtl/top.v"],
         hdl_toplevel="top",
         liberty_path="/pdk/cells.lib",
+        cells_path="/repo/.klt/run/top_elaborated_cells.il",
         elaborated_path="/repo/.klt/run/top_elaborated.json",
         pdk_root="/pdk",
+        explicit_sort=False,
     )
-    assert lines == [
-        "read_liberty -lib $PDK_ROOT/cells.lib",
-        "read_verilog /repo/rtl/top.v",
-        "hierarchy -check -top top",
-        "proc",
-        "write_json /repo/.klt/run/top_elaborated.json",
+    assert cells_script[:3] == [
+        "read_liberty -lib -setattr $klt_liberty_0 $PDK_ROOT/cells.lib",
+        "read_verilog -nowb /repo/rtl/top.v",
+        "setattr -mod -unset whitebox =A:whitebox",
     ]
+    assert f"write_rtlil -selected {interfaces[0]}" in cells_script
+    assert design_script[0] == f"read_rtlil -overwrite {interfaces[0]}"
+    assert "read_verilog -nowb /repo/rtl/top.v" in design_script
+    assert design_script[-1] == "write_json /repo/.klt/run/top_elaborated.json"
 
 
-def test_script_run_from_the_run_directory_names_generated_inputs_bare():
-    lines = se.elaborated_script_lines(
+def test_scripts_run_from_the_run_directory_name_generated_inputs_bare():
+    cells_script, design_script, interfaces = se.elaborated_script_lines(
         sources=["/repo/.klt/run/top_sv2v.v", "/ext/other.v"],
         hdl_toplevel="top",
         liberty_path="/pdk/cells.lib",
+        cells_path="/repo/.klt/run/top_elaborated_cells.il",
         elaborated_path="/repo/.klt/run/top_elaborated.json",
         macro_inputs=(
             {"cell": "sram", "source": "lef", "path": "/repo/.klt/run/s_blackbox.v"},
@@ -319,15 +376,16 @@ def test_script_run_from_the_run_directory_names_generated_inputs_bare():
         pdk_root="/pdk",
         cwd="/repo/.klt/run",
     )
-    assert lines == [
-        "read_liberty -lib $PDK_ROOT/cells.lib",
-        "read_verilog top_sv2v.v",
-        "read_verilog /ext/other.v",
-        "read_verilog -lib s_blackbox.v",
-        "hierarchy -check -top top",
-        "proc",
-        "write_json top_elaborated.json",
-    ]
+    for script in (cells_script, design_script):
+        assert script[1:5] == [
+            "read_verilog -nowb top_sv2v.v",
+            "read_verilog -nowb /ext/other.v",
+            "setattr -mod -unset whitebox =A:whitebox",
+            "read_verilog -lib s_blackbox.v",
+        ]
+    assert f"write_rtlil -sort -selected {Path(interfaces[0]).name}" in cells_script
+    assert design_script[0] == "read_rtlil -overwrite top_elaborated_cells_0.il"
+    assert design_script[-1] == "write_json top_elaborated.json"
 
 
 @pytest.mark.parametrize("kind", ["sources", "sv2v", "lef-stub"])
@@ -351,11 +409,13 @@ def test_side_run_cwd_is_the_run_directory_only_for_generated_inputs(
     seen = {}
 
     def spy(script_path, *, cwd=None, **_):
-        seen.update(script=script_path, cwd=cwd)
-        Path(script_path).with_suffix(".json").write_text(json.dumps(_DOCUMENT))
+        seen.setdefault("scripts", []).append(Path(script_path))
+        seen.setdefault("cwds", set()).add(cwd)
+        _write_design(script_path, _DOCUMENT, cwd)
         return ""
 
     monkeypatch.setattr(synthesize, "_run_yosys", spy)
+    monkeypatch.setattr(se, "_probe_yosys", lambda args: "write_rtlil [filename]")
     arguments = dict(
         request={"outputs": {"elaborated_design": True}},
         output_dir=str(run_dir),
@@ -372,8 +432,11 @@ def test_side_run_cwd_is_the_run_directory_only_for_generated_inputs(
     )
     fields = se.capture_elaborated_design(**{**arguments, **generated.get(kind, {})})
 
-    assert seen["cwd"] == (str(run_dir) if kind in generated else str(tmp_path))
-    assert Path(seen["script"]) == run_dir / "top_elaborated.ys"
+    assert seen["cwds"] == {str(run_dir) if kind in generated else str(tmp_path)}
+    assert seen["scripts"] == [
+        run_dir / "top_elaborated_cells.ys",
+        run_dir / "top_elaborated.ys",
+    ]
     assert fields["elaborated_design_path"] == {
         "path": ".klt/run/top_elaborated.json",
         "scope": "repo",

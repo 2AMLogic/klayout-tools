@@ -12,7 +12,9 @@ import re
 
 import pytest
 
+from _place_and_route_macro_lib_support import _one_arc_lib
 from helpers import place_and_route_search_fakes as fakes
+from helpers.place_and_route_macro_view_fakes import _stub_view_writers
 from helpers.place_and_route_search_fakes import (
     _setup,
     _stage_root,
@@ -30,11 +32,9 @@ from klayout_tools.place_and_route import (
 )
 from klayout_tools.place_and_route_batch_async import run_place_and_route_async
 from klayout_tools.place_and_route_search import REPORT_FILENAME, TRIALS_DIRNAME
-from test_place_and_route import _write, _write_macro_lef
+from test_place_and_route import _make_pdk_install, _write, _write_macro_lef
 from test_place_and_route_batch import fake
 from test_place_and_route_batch_single import _single
-from test_place_and_route_macro_lib import _one_arc_lib
-from test_place_and_route_macro_views import _stub_view_writers
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -296,7 +296,19 @@ def test_a_delay_only_macro_lib_is_refused_before_anything_is_cleared(
 
 
 def test_the_winners_macro_views_are_published_and_check(tmp_path, monkeypatch):
-    request_path = _setup(tmp_path, monkeypatch, _SEARCH, macro_views=True)
+    corners = ["ss_100C_1v60", "tt_025C_1v80"]
+    request_path = _setup(
+        tmp_path,
+        monkeypatch,
+        _SEARCH,
+        macro_views=True,
+        pdk={
+            "cell_library": "sky130_fd_sc_hd",
+            "corner": "tt_025C_1v80",
+            "sweep_corners": corners,
+        },
+    )
+    _make_pdk_install(tmp_path / "install", "sky130A", corner=corners[0])
     _stub_search_openroad(monkeypatch)
     _stub_view_writers(monkeypatch)
     root = _stage_root(tmp_path)
@@ -305,6 +317,14 @@ def test_the_winners_macro_views_are_published_and_check(tmp_path, monkeypatch):
 
     for key, name in (("lef", "gcd.abstract.lef"), ("lib", "gcd.timing.lib")):
         assert report["macro_views"][key]["path"] == str(root / name)
+    # Issue #11290: the winner's per-corner timing models are published too,
+    # beside the trial directory they were written in.
+    assert [
+        (m["corner"], m["lib"]["path"]) for m in report["macro_views"]["timing_models"]
+    ] == [(c, str(root / "gcd.timing_models" / f"gcd__{c}.lib")) for c in corners]
+    assert all(
+        (root / "gcd.timing_models" / f"gcd__{c}.lib").is_file() for c in corners
+    )
     path = _write(tmp_path / "report.json", json.dumps(report))
     assert check_place_and_route_report(path, request_path)["status"] == "match"
 
@@ -315,6 +335,7 @@ def test_the_winners_macro_views_are_published_and_check(tmp_path, monkeypatch):
     _stub_view_writers(monkeypatch)
     run_place_and_route(request_path)
     assert _published(root) == []
+    assert not list(root.glob("gcd.timing_models/*.lib"))
 
 
 def test_an_unlaunchable_engine_is_not_a_density_failure(tmp_path, monkeypatch):

@@ -7,7 +7,7 @@ in, so this module never imports :mod:`.sky130` back).
 
 Provenance: this module is listed in ``sky130.DRC_RULE_SOURCES``, so
 ``provenance.deck.content_hash`` covers it together with ``decks/sky130.py``
-and the 75 rules built here stay inside the deck identity (see "PROVENANCE"
+and the 77 rules built here stay inside the deck identity (see "PROVENANCE"
 below; #6741).
 """
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from . import DrcRule, RuleProvenance
+from .sky130_cuts import INSIDE_EN_UHVI, OUTSIDE_EN_UHVI
 from .sky130_unmodeled import native_output_id
 
 # ---------------------------------------------------------------------------
@@ -46,7 +47,7 @@ from .sky130_unmodeled import native_output_id
 #                                    "x.3a : non 45 degree angle dnwell")
 #
 # so the transcription below is a table with one row per source-deck layer,
-# in the source block's own line order, rather than ~75 near-identical
+# in the source block's own line order, rather than ~77 near-identical
 # `DrcRule(...)` literals: a row-per-source-line table can be diffed directly
 # against that contiguous section of the upstream file, which is the property
 # that makes a transcription of this size reviewable. The rules it builds are
@@ -58,8 +59,8 @@ from .sky130_unmodeled import native_output_id
 # tuple (#6741; see `docs/cli/deck.md`). The table lives in this sibling module
 # only to keep `sky130.py` under its file-size ceiling (issue #5737), and the
 # hash covers `decks/sky130.py` plus the siblings that tuple lists: dropping
-# `"sky130_offgrid"` from it would make all 75 rules built here (38 `grid_um` +
-# 37 angle, of the deck's 153) invisible to the deck identity, so editing this
+# `"sky130_offgrid"` from it would make all 77 rules built here (38 `grid_um` +
+# 39 angle, of the deck's 161) invisible to the deck identity, so editing this
 # file -- `OFFGRID_GRID_UM`, a row, an angle limit -- would leave the hash
 # byte-identical. `tests/test_deck_hash.py` pins the listing.
 #
@@ -80,7 +81,7 @@ from .sky130_unmodeled import native_output_id
 # source deck uses, and documents the gap, rather than "correcting" the rule
 # into something whose verdict is no longer comparable to the PDK deck's own.
 #
-# Two deliberate deviations, both recorded rather than silently defaulted:
+# One marker-scoped pair and one deliberate deviation:
 #
 # 1. `diff`/`tap` angle: the source deck does not apply one limit to these
 #    two layers. It splits each by a *three-input derived* layer --
@@ -90,21 +91,23 @@ from .sky130_unmodeled import native_output_id
 #
 #    -- i.e. 90 degrees outside the extended-drain/ultra-high-voltage marker
 #    intersection and 45 degrees inside it. `DerivedLayer` combines exactly
-#    two drawn layers, so neither half is expressible here. Both rows below
-#    therefore transcribe the **45-degree floor** (`x.2c`), the weaker of the
-#    two limits: every corner it flags is also flagged by the official deck
-#    (a corner under 45 degrees is under 90 too), so this can only
-#    under-report, never produce a finding the real deck would not. That is
-#    the same "transcribe the unconditional floor rather than the published
-#    conditional value" pattern `sky130`'s own threshold-fidelity note
-#    (see its module docstring, `li1.enclosing.licon1.1`/
-#    `tap.enclosing.licon.1`) already established. These two rules are also
-#    the only ones in this group left `voltage_independent=False`: their
-#    source rule genuinely publishes two columns, so the
-#    `coverage.voltage_domain_warnings` gate's "may have applied the wrong
-#    column" premise does hold for them (issue #552/#2369). Every other row
-#    here publishes a single value for every layer and voltage domain, which
-#    is what `voltage_independent=True` asserts.
+#    two drawn layers, so the split is a named `layer_selection` instead
+#    (`sky130_cuts.en_uhvi_scope`, the same clip): each row below is the
+#    outside half, `<stem>.angle.1` at 90 degrees, and `_EN_UHVI_SPLIT_STEMS`
+#    adds the inside half, `<stem>.angle.2` at 45 degrees (issue #10366;
+#    before it both layers carried the 45-degree floor everywhere, so a
+#    corner between 45 and 90 degrees outside the marker passed). A layout
+#    drawing neither marker has an empty inside region, and that rule is
+#    graded inapplicable. These four rules are also the only ones in this
+#    group left `voltage_independent=False`: their source rule genuinely
+#    publishes two columns (issue #552/#2369). Every other row here publishes
+#    a single value for every layer and voltage domain, which is what
+#    `voltage_independent=True` asserts.
+#
+#    Limit of the primitive, not of the split: `with_angle` bounds the
+#    interior *corner* angle, so a 45-degree chamfer (135-degree corners) is
+#    not selected at a 90-degree limit, here or in the source runsets. Magic
+#    rejects the 45-degree *edge* itself; that is not modelled.
 #
 # 2. `areaid_re` (areaid.rfdiode, 81/125) is checked `ongrid` but has **no
 #    `with_angle` call in the OFFGRID block at all** -- the one layer in the
@@ -141,9 +144,10 @@ _OFFGRID_ROWS: tuple[tuple[str, tuple[int, int], float | None, str], ...] = (
     ("hvtr", (18, 20), 45.0, "x.3a"),
     ("lvtn", (125, 44), 45.0, "x.3a"),
     ("ncm", (92, 44), 45.0, "x.3a"),
-    # `x.2`/`x.2c` pair, transcribed at the 45-degree floor -- see note 1.
-    ("diff", (65, 20), 45.0, "x.2c"),
-    ("tap", (65, 44), 45.0, "x.2c"),
+    # `x.2` outside `areaid_en & uhvi`; the `x.2c` half is
+    # `_EN_UHVI_SPLIT_STEMS` -- see note 1.
+    ("diff", (65, 20), 90.0, "x.2"),
+    ("tap", (65, 44), 90.0, "x.2"),
     ("tunm", (80, 20), 45.0, "x.3a"),
     ("poly", (66, 20), 90.0, "x.2"),
     ("rpm", (86, 20), 45.0, "x.3a"),
@@ -175,6 +179,12 @@ _OFFGRID_ROWS: tuple[tuple[str, tuple[int, int], float | None, str], ...] = (
     ("areaid_re", (81, 125), None, ""),
 )
 
+#: Stems whose row is only the outside half of the source block's
+#: `areaid_en & uhvi` split (note 1): each also gets `<stem>.angle.2`, the
+#: inside half, at `_EN_UHVI_INSIDE_LIMIT_DEG` under `x.2c`.
+_EN_UHVI_SPLIT_STEMS: frozenset[str] = frozenset({"diff", "tap"})
+_EN_UHVI_INSIDE_LIMIT_DEG = 45.0
+
 #: Layers the source deck defines and this curated deck otherwise models, but
 #: which `sky130.lydrc`'s OFFGRID block checks **neither** grid nor angle on
 #: -- recorded so a reader can tell a transcribed absence from an untranscribed
@@ -200,9 +210,9 @@ OFFGRID_UNCHECKED_LAYERS: dict[tuple[int, int], str] = {
 
 #: Magic's edge-direction rules for the rows above whose corner bound is a
 #: different check: ``stem -> (Magic rule id, edge-direction step in degrees,
-#: Magic layer list, the corner check the KLayout runset applies)``. The
+#: Magic layer list)``. The
 #: `angles` statements of open_pdks `f6eeac7d`'s `sky130A.tech`, one row per
-#: `<stem>.angle.1` rule here that each covers.
+#: layer they cover.
 #:
 #: Disclosed, not enforced (issue #10417): this group transcribes
 #: `sky130.lydrc`, so the rows stay corner bounds and their verdicts stay
@@ -210,27 +220,47 @@ OFFGRID_UNCHECKED_LAYERS: dict[tuple[int, int], str] = {
 #: `edge_orientation` rule at the Magic step would add findings neither
 #: runset reports. `coreli` (local interconnect inside SRAM cells, step 45) is
 #: a Magic-only alias of li1 and has no row.
-_MAGIC_ANGLE_STATEMENTS: dict[str, tuple[str, int, str, str]] = {
-    "diff": ("x.2", 90, "allactive", "x.2 outside areaid_en & uhvi and x.2c inside"),
-    "tap": ("x.2", 90, "allactive", "x.2 outside areaid_en & uhvi and x.2c inside"),
-    "li1": ("x.2", 90, "*locali,rli", "x.3a across local interconnect"),
-    "poly": ("x.2", 90, "allpoly,polyfill", "x.2"),
-    "met1": ("x.3a", 45, "allm1,m1fill", "x.3a"),
-    "met2": ("x.3a", 45, "allm2", "x.3a"),
-    "met3": ("x.3a", 45, "allm3", "x.3a"),
-    "met4": ("x.3a", 45, "allm4", "x.3a"),
-    "met5": ("x.3a", 45, "allm5", "x.3a"),
+_MAGIC_ANGLE_STATEMENTS: dict[str, tuple[str, int, str]] = {
+    "diff": ("x.2", 90, "allactive"),
+    "tap": ("x.2", 90, "allactive"),
+    "li1": ("x.2", 90, "*locali,rli"),
+    "poly": ("x.2", 90, "allpoly,polyfill"),
+    "met1": ("x.3a", 45, "allm1,m1fill"),
+    "met2": ("x.3a", 45, "allm2"),
+    "met3": ("x.3a", 45, "allm3"),
+    "met4": ("x.3a", 45, "allm4"),
+    "met5": ("x.3a", 45, "allm5"),
 }
 
 
+def native_offgrid_aliases() -> dict[str, str]:
+    """Native ``sky130A.lydrc`` OFFGRID output ids -> implementing deck rule (#5254).
+
+    The deck cites the official ``x.1b``/``x.2*``/``x.3a`` rule id in
+    ``provenance.rule_id``, but the native ``.output()`` id is
+    ``<layer>_OFFGRID`` / ``<layer>_angle``, so the native-vs-deck coverage diff
+    (``tests/test_drc_sky130_unmodeled_vs_native.py``) needs this map to see the
+    rule as implemented. Derived from ``_OFFGRID_ROWS``, never
+    hand-listed.
+    """
+    return {
+        **{f"{stem}_OFFGRID": f"{stem}.ongrid.1" for stem, *_ in _OFFGRID_ROWS},
+        **{
+            f"{stem}_angle": f"{stem}.angle.1"
+            for stem, _layer, limit, _rid in _OFFGRID_ROWS
+            if limit is not None
+        },
+    }
+
+
 def _orientation_gap(
-    stem: str, layer: tuple[int, int], angle_limit_deg: float
+    stem: str, layer: tuple[int, int], angle_limit_deg: float, klayout_rule: str
 ) -> list[dict[str, str]] | None:
     """Disclose the Magic edge-direction rule a corner-bound row leaves unchecked."""
     statement = _MAGIC_ANGLE_STATEMENTS.get(stem)
     if statement is None:
         return None
-    magic_rule, magic_step, magic_layers, klayout_rule = statement
+    magic_rule, magic_step, magic_layers = statement
     return [
         {
             "class": "edge_orientation",
@@ -280,28 +310,66 @@ def offgrid_rules(
         )
         if angle_limit_deg is None:
             continue
-        rid = native_output_id(stem, "angle", angle_rule_id)
+        if stem not in _EN_UHVI_SPLIT_STEMS:
+            rules.append(
+                _angle_rule(provenance, stem, layer, angle_limit_deg, angle_rule_id)
+            )
+            continue
         rules.append(
-            DrcRule(
-                id=f"{stem}.angle.1",
-                description=(
-                    f"minimum {angle_limit_deg:g}-degree interior corner "
-                    f"angle on {stem}"
-                ),
-                layer=layer,
-                check="angle",
-                threshold_dbu=0,  # unused by "angle" -- see angle_limit_deg
-                angle_limit_deg=angle_limit_deg,
-                approximations=_orientation_gap(stem, layer, angle_limit_deg),
-                # sky130.lydrc OFFGRID block:
-                # `<layer>.with_angle(0 .. <limit>)`
-                # -> "<rule id> : non <limit> degree angle <layer>"
-                scope="x",  # sky130.lydrc "x.*" rule-id family (#566)
-                provenance=provenance("sky130/klayout/sky130.lydrc", rid),
-                # `x.2c` is the diff/tap floor of a genuinely two-column
-                # source rule (note 1 above) -- the only rows here that keep
-                # the conservative default.
-                voltage_independent=angle_rule_id != "x.2c",
+            _angle_rule(
+                provenance, stem, layer, angle_limit_deg, angle_rule_id, OUTSIDE_EN_UHVI
+            )
+        )
+        rules.append(
+            _angle_rule(
+                provenance,
+                stem,
+                layer,
+                _EN_UHVI_INSIDE_LIMIT_DEG,
+                "x.2c",
+                INSIDE_EN_UHVI,
             )
         )
     return rules
+
+
+def _angle_rule(
+    provenance: Callable[[str, str], RuleProvenance],
+    stem: str,
+    layer: tuple[int, int],
+    angle_limit_deg: float,
+    angle_rule_id: str,
+    selection: str | None = None,
+) -> DrcRule:
+    """One `"angle"` rule; ``selection`` is the `areaid_en & uhvi` half of a
+    split row (note 1 above), `None` for a row checked everywhere."""
+    where = {
+        None: "",
+        OUTSIDE_EN_UHVI: " outside areaid_en & uhvi",
+        INSIDE_EN_UHVI: " inside areaid_en & uhvi",
+    }[selection]
+    return DrcRule(
+        id=f"{stem}.angle.{2 if selection == INSIDE_EN_UHVI else 1}",
+        description=(
+            f"minimum {angle_limit_deg:g}-degree interior corner angle on {stem}{where}"
+        ),
+        layer=layer,
+        check="angle",
+        threshold_dbu=0,  # unused by "angle" -- see angle_limit_deg
+        angle_limit_deg=angle_limit_deg,
+        layer_selection=selection,
+        approximations=_orientation_gap(
+            stem, layer, angle_limit_deg, angle_rule_id + where
+        ),
+        # sky130.lydrc OFFGRID block:
+        # `<layer>.with_angle(0 .. <limit>)`
+        # -> "<rule id> : non <limit> degree angle <layer>"
+        scope="x",  # sky130.lydrc "x.*" rule-id family (#566)
+        provenance=provenance(
+            "sky130/klayout/sky130.lydrc",
+            native_output_id(stem, "angle", angle_rule_id),
+        ),
+        # The split rows are the two columns of one source rule (note 1
+        # above) -- the only rows here that keep the conservative default.
+        voltage_independent=selection is None,
+    )

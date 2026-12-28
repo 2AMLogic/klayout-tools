@@ -9,6 +9,8 @@ Files that were already untracked before the session do not count.
 Environment:
     KLT_TESTS_ALLOW_DIRTY_TREE=1  disable the tripwire.
     KLT_TEST_SHARD=k/N            run one shard of the suite (``_sharding.py``).
+    KLT_TEST_RUNNING_DIR=DIR      record the running tests into DIR
+                                  (``_running_tests.py``; CI's deadline reads them).
 
 The check is skipped outside a git checkout and, under pytest-xdist, runs on
 the controller only.
@@ -35,6 +37,7 @@ from klayout_tools import (
     _openroad_io,
     _version_scheme,
     equiv_transition_budget,
+    sim_batch_headroom,
     sim_batch_image,
     sim_batch_launch,
     sim_batch_runner_version,
@@ -231,6 +234,11 @@ def _no_host_sim_backend_default(monkeypatch):
     # refusal in one test must not serialize the concurrent launches of the
     # next, so every test starts with the gate open.
     monkeypatch.setattr(sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate())
+    # The headroom readings are process-wide too (issue #11399): a reading one
+    # test took must not serve the next, so every test starts with none.
+    monkeypatch.setattr(
+        sim_batch_headroom, "_readings", sim_batch_headroom.HeadroomReadings()
+    )
     # A worker that has its own `openroad` on PATH must not leak its build
     # string into the error text of a failed run (issue #9763): the formatter
     # probes `openroad -version`, so the tests that pin that text would
@@ -275,6 +283,10 @@ def pytest_configure(config):
         import _sharding
 
         _sharding.activate(config)
+    if os.environ.get("KLT_TEST_RUNNING_DIR"):
+        import _running_tests
+
+        _running_tests.activate(config)
     if config.getoption("cov_source", default=None):
         _save_coverage_from_lvs_worker()
 

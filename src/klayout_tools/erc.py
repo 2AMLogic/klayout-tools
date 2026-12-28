@@ -1552,13 +1552,13 @@ def _extract_connectivity(
     **A declared device body is not a wire (issue #2183).** ``device_cuts``
     (from :func:`device_body_cuts`, ``{}`` when the spec declares no
     ``devices[]``) maps a ``stackup``/``vias`` role to the merged region of
-    the device bodies drawn on it; each role's conductor region is
-    registered with that region subtracted, so a rail-to-rail poly-resistor
-    string breaks the net at the resistor body instead of conducting
-    through it and inventing an ``erc.supply_short`` between the two
-    supplies it deliberately spans. Nothing else about the graph changes:
-    with ``devices[]`` omitted, ``device_cuts`` is empty and every region
-    below is the raw drawn layer, exactly as before.
+    the device bodies drawn on it -- under ``--deck``, plus the severed
+    enclosure-band flanks of its resistors (issue #11508); each role's
+    conductor region is registered with that region subtracted, so a
+    rail-to-rail poly-resistor string breaks the net at the resistor body
+    instead of conducting through it and inventing an ``erc.supply_short``
+    between the two supplies it spans. With no ``devices[]`` and no
+    ``--deck``, every region below is the raw drawn layer, as before.
 
     Each tie registers the full derived tap conductor (tap diffusion narrowed
     by its markers and boxes, clipped to its well). The well itself supplies

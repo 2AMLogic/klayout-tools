@@ -135,7 +135,10 @@ def test_report_survives_worker_boundary(tmp_path, match, expected_rc):
     )
     assert rc == expected_rc, stderr
     assert len(pids) == 1
-    assert json.loads(stdout) == expected
+    report = json.loads(stdout)
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    report.pop("timing"), expected.pop("timing")
+    assert report == expected
 
 
 def test_worker_exit_before_compare_names_preparation(tmp_path, monkeypatch):
@@ -210,7 +213,10 @@ def test_worker_announces_effective_default_before_native_call(
 
     def check_stage(comparer, *args):
         assert reader.poll(1)
-        assert reader.recv() == f"netlist compare (top-level pin anchoring {setting})"
+        latest = reader.recv()
+        while reader.poll():
+            latest = reader.recv()
+        assert latest == f"netlist compare (top-level pin anchoring {setting})"
         return original(comparer, *args)
 
     monkeypatch.setattr(kdb.NetlistComparer, "compare", check_stage)

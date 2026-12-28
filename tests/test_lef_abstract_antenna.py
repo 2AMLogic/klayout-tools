@@ -56,7 +56,7 @@ def test_gate_area_is_poly_over_diff_reached_through_a_via(tmp_path, monkeypatch
         "    ANTENNAPARTIALMETALAREA 0.391000 LAYER li1 ;",
         "    PORT",
     ]
-    # The additive change: one new key per pin entry, nothing else moved.
+    # Additive keys only (`antenna`, issue #10902's `obs_covering_layers`).
     assert set(pin) == {
         "name",
         "direction",
@@ -65,7 +65,9 @@ def test_gate_area_is_poly_over_diff_reached_through_a_via(tmp_path, monkeypatch
         "gds_layer",
         "geometry_source",
         "rects_um",
+        "polygons_um",
         "antenna",
+        "obs_covering_layers",
     }
 
 

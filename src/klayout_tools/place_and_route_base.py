@@ -11,6 +11,33 @@ STAGE_ORDER = ("floorplan", "place", "cts", "route")
 DETAILED_PLACEMENT_STAGES = ("place", "cts")
 
 
+def _coverage_declaration():
+    """Issue #2781: fixed declaration of metal-density coverage.
+
+    Standard-cell gap fillers (`filler_placement`) are not metal density
+    fill, and a zero routing-DRC count is not density compliance.
+    """
+    return {
+        "metal_density_fill": {
+            "status": "unsupported",
+            "inserted": False,
+            "reason": (
+                "no metal density fill is inserted at any stage; "
+                "standard-cell gap fillers are not metal fill"
+            ),
+        },
+        "density_compliance": {
+            "status": "unsupported",
+            "evaluated": False,
+            "reason": (
+                "metal density rules are not evaluated by place-and-route; "
+                "a zero route_drc_violation_count does not imply density "
+                "compliance"
+            ),
+        },
+    }
+
+
 def format_warning_line(warning: str, corner: str | None = None) -> str:
     """Format a stderr warning consistently during preflight and report rendering."""
     prefix = f"[{corner}] " if corner is not None else ""
@@ -29,6 +56,10 @@ def format_warning_line(warning: str, corner: str | None = None) -> str:
 #: today by ``klt extract``/``klt drc``/``klt lvs`` for this same PDK); no
 #: new deck family is introduced here, this table just bridges to it.
 #:
+#: ``sg13cmos5l_stdcell`` (issue #11310) -> ``"sg13cmos5l"`` -- the same
+#: bridge to the CMOS5L deck family (``klayout_tools.decks.sg13cmos5l``),
+#: which this PDK variant ``ihp-sg13cmos5l`` classifies into.
+#:
 #: ``gf180mcu_fd_sc_mcu7t5v0`` (issue #5825) -> ``"gf180mcu"`` -- 7t and 9t
 #: route over the same ``Metal2-Metal5`` stack, so one deck serves both.
 _EXTRACT_DECK_FOR_CELL_LIBRARY: dict[str, str] = {
@@ -36,6 +67,7 @@ _EXTRACT_DECK_FOR_CELL_LIBRARY: dict[str, str] = {
     "gf180mcu_fd_sc_mcu9t5v0": "gf180mcu",
     "gf180mcu_fd_sc_mcu7t5v0": "gf180mcu",
     "sg13g2_stdcell": "sg13g2",
+    "sg13cmos5l_stdcell": "sg13cmos5l",
     "asap7sc7p5t_rvt": "asap7",
     "asap7sc7p5t_28_R": "asap7",
 }
@@ -233,8 +265,11 @@ class PdnCoreFitError(PlaceAndRouteError):
 
 def reported_violation_count(stdout: str, begin: str, end: str) -> int | None:
     """``"(VIOLATED)"`` lines in a marker-delimited report, or ``None`` when
-    the marker pair is absent: a report that never ran is not a measured zero
-    (issue #11291)."""
+    the report is not delimited by ``begin`` then ``end`` in that order
+    (absent, one-sided or reversed): a report that never ran -- or that a
+    truncated capture lost -- is not a measured zero (issues #11291, #11363).
+    The nominal, ``spef_sta`` and sweep counts of ``klt place-and-route``
+    all scrape through this."""
     _head, found, tail = stdout.partition(begin)
     block, closed, _tail = tail.partition(end)
     return block.count("(VIOLATED)") if found and closed else None

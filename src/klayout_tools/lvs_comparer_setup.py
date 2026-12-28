@@ -49,6 +49,7 @@ def _setup_comparer(
     derive_net_anchors: bool = False,
     compare_timeout_s: float | None = None,
     device_class_pairs: Sequence[tuple[Any, Any]] = (),
+    budget: CompareBudget | None = None,
     label_positions: Mapping[int, list[dict[str, Any]]] | None = None,
 ) -> _ComparerSetup:
     """Build one pass's fresh ``NetlistComparer`` and apply the request's
@@ -80,6 +81,10 @@ def _setup_comparer(
     ``compare_timeout_s`` (issue #9163) starts the pass's budget right
     before the derivation; a derivation that outlives it leaves that budget
     spent on the returned setup instead of raising (see ``CompareBudget``).
+    ``budget`` (issue #11339) is a budget the caller already started for
+    this pass -- one a refinement that precedes the setup has been charging
+    -- so the compare runs on what is left of it; omitted, the budget starts
+    here.
     """
     import klayout.db as kdb
 
@@ -131,7 +136,8 @@ def _setup_comparer(
             *lvs._constant_binding_pairs(constant_bindings),
         ],
     )
-    budget = CompareBudget(compare_timeout_s)
+    if budget is None:
+        budget = CompareBudget(compare_timeout_s)
     derived = None
     if derive_net_anchors:
         try:

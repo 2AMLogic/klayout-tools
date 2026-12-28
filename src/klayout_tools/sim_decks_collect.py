@@ -48,9 +48,10 @@ the thread pin and the init klt generated for it
 report, the way a corner job does, into
 ``environment.remote.worker_environment.threads_per_worker`` /
 ``.ngspice_init`` -- for a failed job that still left a usable report too,
-each slice of a split run beside its ``unit_ids``. Without that report (an
-older runner, a job whose units are reported from their completion records)
-both stay ``None``: the client's own request is never the fallback.
+each slice of a split run beside its ``unit_ids``, and for a job that left
+no report from the launch block of the pool record the worker wrote before
+its first unit (issue #11552). Without either (an older runner) both stay
+``None``: the client's own request is never the fallback.
 """
 
 from __future__ import annotations
@@ -76,6 +77,7 @@ from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from .sim_batch_launch_fields import annotate as _annotate_capacity
 from .sim_decks_batch import ClientTimestamps
 from .sim_errors import request_options
+from .sim_exit_reason import failed_job_detail
 
 #: What a report without a collected worker capture grades as: no observed
 #: stamp, so nothing to compare.
@@ -229,12 +231,14 @@ def recover_failed(
     whatever streams the upload holds of it, flagged partial (issue #10199).
     ``capacity_wait`` is what the submitting launch waited through; ``None``
     omits the key. The worker's launch configuration (issue #9908) is read
-    from the deck report it left, and stays unknown when there is none. The
-    worker's pool block is recovered from its record (issue #10710)."""
+    from the deck report it left, and -- when it left none -- from the pool
+    record's launch block, which the worker wrote before its first unit
+    (issue #11552); both stay unknown without that evidence. The worker's
+    pool block is recovered from its record (issue #10710)."""
     units = worker_request[sim_decks.DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
-    detail = str(status.get("detail") or "").strip()
+    detail = failed_job_detail(status)
     base_message = f"batch job {job_id} finished {state!r}" + (
         f" ({detail})" if detail else ""
     )
@@ -290,6 +294,11 @@ def recover_failed(
                 )
             )
             pool = sim_decks_pool_width.read_pool_record(collected, units)
+            # With no report, the launch block of the same record is the
+            # worker's evidence (issue #11552); a report above took precedence.
+            environment["worker_environment"].update(
+                sim_decks_pool_width.read_launch_record(collected, units)
+            )
     except (sim_batch.BatchError, OSError) as exc:
         note = str(exc)
         recovered, partial = {}, {}
@@ -392,6 +401,7 @@ def collect(
     policy: dict[str, Any] | None = None,
     capacity_wait: CapacityWaitObserved | None = None,
     shard_map: str | None = None,
+    sleep: Callable[[float], None] | None = None,
 ) -> dict[str, Any]:
     """Poll and collect a deck job. Transport errors raise ``BatchError``.
     Failed or timed-out jobs return a recovered or synthesized report; one
@@ -418,8 +428,9 @@ def collect(
     timestamps = timestamps or ClientTimestamps()
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
+    waits: dict[str, Any] = {} if sleep is None else {"sleep": sleep}
     try:
-        status = sim_batch.poll_status(config, job_id)
+        status = sim_batch.poll_status(config, job_id, **waits)
     except sim_batch.BatchPollTimeout as exc:
         report = unpolled_report(
             config,

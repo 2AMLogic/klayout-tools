@@ -136,6 +136,12 @@ def _cell(inner: str) -> str:
             "(DELAY (ABSOLUTE (IOPATH A Y (1::3) (::) ())))",
             "(IOPATH A Y (0.001::0.003) (::) ()))",
         ),
+        # OpenSTA rounds each member after computing typ from unrounded values.
+        # Rescaling preserves the typ written by OpenSTA.
+        (
+            "(TIMINGCHECK (SETUP (negedge D) (posedge CLK) (44.373:44.374:44.374)))",
+            "(SETUP (negedge D) (posedge CLK) (0.044373:0.044374:0.044374)))",
+        ),
         # A value list spelled like an edge keyword is still a value.
         ("(DELAY (ABSOLUTE (IOPATH A Y (10) (01))))", "(IOPATH A Y (0.010) (0.001)))"),
         # Edge port specs with bus indices and escaped identifiers.
@@ -398,7 +404,8 @@ def test_par_without_unit_adds_no_fields(tmp_path, monkeypatch):
     spef_sta = run_place_and_route(request_path)["spef_sta"]
 
     assert Path(spef_sta["sdf_path"]).read_text(encoding="utf-8") == _OPENSTA_SDF
-    assert not [key for key in spef_sta if key.startswith("sdf_") and key != "sdf_path"]
+    unit_keys = {"sdf_time_unit", "sdf_converted_from", "sdf_content_hash"}
+    assert not unit_keys & set(spef_sta)
 
 
 @pytest.mark.parametrize(

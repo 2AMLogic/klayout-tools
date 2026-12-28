@@ -37,12 +37,15 @@ Invariants that live only in code, and must be preserved:
 - Cut-point refinement only removes assumptions and never blacklists a
   top-level port, so a genuinely different design cannot be laundered into
   ``"equivalent"``. That depends on ``equiv_sequential._parse_module_ports``
-  seeing every port, including Verilog escaped identifiers (``\\q.x ;``)
-  and ``signed`` ports (#10963): ``equiv_sequential._PORT_DECL_RE`` matches
-  them, and a header name with no readable declaration is an error.
+  seeing every port. Its ``_PORT_DECL_RE`` matches signed and escaped ports
+  (``\\q.x ;``). A header name without a readable declaration raises (#10963).
+- ``request.fsm_encoding`` (issue #10176): see ``equiv_fsm_reset``.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
-  nothing is ``"inconclusive"``, never ``"equivalent"``.
+  nothing is ``"inconclusive"``, never ``"equivalent"``. A request that
+  names a reset (``request.reset``, issue #11563) starts that search from
+  the reset's state instead, never by forcing a register: see
+  ``equiv_reset_start``.
 - ``--resume`` skips stage 1 only for a fully corroborated stage record
   (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
@@ -50,13 +53,9 @@ Invariants that live only in code, and must be preserved:
   Concurrent runs serialize publication of the report paths and checkpoint
   under ``.klt/equiv/``, including runs under a delegated PEX lock.
 
-Layout (#8630): the Yosys runner and SAT-output parsing live in
-``equiv_yosys``; side resolution -- with the top-level ``pdk`` selector
-applied first (``equiv_pdk``, #10194) -- the report envelope and the
-``--check``/``--rerun`` helpers live in ``equiv_report``. Both are acyclic
-leaves whose names are re-exported here, keeping this module's import surface
-(including the helpers tests and ``evidence_canonicalize`` look up) intact.
-The artifact directory's ownership lives in ``equiv_artifacts`` (#11349).
+Yosys execution lives in ``equiv_yosys``; report and verification helpers
+live in ``equiv_report``, with proof coverage in ``equiv_coverage`` and
+the rerun comparison in ``equiv_rerun``. Names used by callers are re-exported here.
 """
 
 from __future__ import annotations
@@ -72,9 +71,14 @@ from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_artifacts import artifact_workspace
-from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
+from .equiv_aux import (
+    ProofInputs,
+    _equiv_aux_hash,  # noqa: F401 -- re-exported: test hook
+)
+from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
-from .equiv_opaque import opaque_cell_diagnostic
+from .equiv_fsm_encoding import resolve_fsm_encoding
+from .equiv_opaque import opaque_cell_diagnostic, plan_opaque_cut
 from .equiv_pdk import _PdkLiberty, _resolve_request_sides
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
@@ -85,17 +89,20 @@ from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public h
     resolve_sim_backend,
 )
 from .equiv_report import (  # noqa: F401 -- re-exported: public + test/canonicalizer hooks
-    _EQUIV_RERUN_EXCLUDE_PATHS,
-    RERUN_BOOKKEEPING_KEYS,
     SCHEMA_VERSION,
     _build_report,
     _build_resume_block,
-    _canonicalize_equiv_report_for_rerun_diff,
     _equiv_input_hash,
     _resolve_side,
     check_equiv_report_with,
     rerun_equiv_report_with,
 )
+from .equiv_rerun import (  # noqa: F401 -- re-exported: the --rerun view (#11252)
+    _EQUIV_RERUN_EXCLUDE_PATHS,
+    RERUN_BOOKKEEPING_KEYS,
+    _canonicalize_equiv_report_for_rerun_diff,
+)
+from .equiv_reset_start import resolve_reset
 from .equiv_yosys import (  # noqa: F401 -- re-exported: test-accessed helpers
     _build_counterexample,
     _classify_sat_result,
@@ -191,22 +198,6 @@ def _effective_timeout_s(timeout_s: float | None, request_doc: dict[str, Any]) -
     return effective_timeout_s
 
 
-def _validate_port_map(request_doc: dict[str, Any]) -> dict[str, str] | None:
-    """``request.port_map`` (``{gate_port_name: gold_port_name}``) or ``None``
-    when absent; :class:`EquivError` for any other shape."""
-    port_map = request_doc.get("port_map")
-    if port_map is not None:
-        if not isinstance(port_map, dict) or not all(
-            isinstance(k, str) and isinstance(v, str) and k and v
-            for k, v in port_map.items()
-        ):
-            raise EquivError(
-                "request.port_map must be a JSON object of "
-                "{gate_port_name: gold_port_name} string pairs"
-            )
-    return port_map
-
-
 def run_equiv(
     request: str,
     *,
@@ -238,32 +229,23 @@ def run_equiv(
     corroborated ``stage1.commit.json`` skips stage 1 entirely; every
     other case re-runs from stage 1. For the combinational engine the
     flag is accepted and without effect beyond the additive ``resume``
-    envelope block: that engine is a single Yosys subprocess with no
-    earlier stage artifact to re-enter from, so re-entry *is* the re-run
-    -- accepted so an agent fleet can issue one uniform retry command
-    regardless of engine. When given, the returned dict carries the
-    additive ``resume`` block (``{"resumed_stage": 0 | 1, "record_path":
-    ...}``); when ``False``, the returned dict is byte-identical to
-    pre-#2280 output (the key is omitted entirely, the same
-    present-only-when-requested convention ``klt sim``'s
-    ``environment.resume`` block uses).
+    envelope block (re-entry *is* the re-run), so an agent fleet can retry
+    uniformly across engines. When given, the returned dict carries that
+    block (``{"resumed_stage": 0 | 1, "record_path": ...}``); when
+    ``False`` it is omitted, as ``klt sim``'s ``environment.resume`` block is.
+
+    ``request.opaque_cut`` (issue #10869) is validated by
+    :func:`~klayout_tools.equiv_opaque.plan_opaque_cut` before any proof is built.
 
     Returns a dict matching the documented JSON schema (see
-    ``docs/cli/equiv.md``). Raises :class:`EquivError` for anything that
-    prevents a verdict from being reached *at all* -- see
-    :class:`EquivError`'s own docstring. A solver/process timeout is
-    **not** an error: it is reported as ``status: "inconclusive"`` in the
-    returned dict (this module's own scope requires a timeout is never
-    silently reported as ``"equivalent"``).
+    ``docs/cli/equiv.md``). Request, engine and artifact errors raise
+    :class:`EquivError`. A solver/process timeout returns
+    ``status: "inconclusive"``.
 
-    Generated artifacts (the ``.ys`` script, the flattened combined
-    netlist, the raw Yosys log, and -- on a counterexample -- the
-    confirmation testbench) are written to ``.klt/equiv/`` next to the
-    request file (or the current working directory for the stdin/inline
-    forms) and kept as debuggable artifacts, never deleted -- the same
-    convention ``klt synthesize``'s ``.klt/synthesize/`` and ``klt sim``'s
-    ``.klt/sim/`` already use. That directory is owned for the whole run
-    (#11349): a concurrent run on it waits for this one to finish first.
+    A run owns ``.klt/equiv/`` next to the request (or in the current
+    directory for stdin/inline requests) while writing its proof artifacts.
+    On contention it waits for the owner, then raises EquivError with the
+    lock code and owner details if the wait expires.
     """
     request_doc, request_dir = load_request_arg(request)
 
@@ -284,14 +266,26 @@ def run_equiv(
     # The checks above run in this fixed order on purpose (engine, then the
     # yosys binary, then sim backend, then timeout, then the sides -- with
     # the top-level `pdk` selector resolved first, issue #10194 -- then
-    # `port_map`): it decides which error a request with several problems
-    # reports, so it must not be reshuffled by a tidy-up.
+    # `port_map`, `fsm_encoding` and `reset`): it decides which error a
+    # request with several problems reports, so it must not be reshuffled by
+    # a tidy-up.
     gold, gate, pdk_liberty = _resolve_request_sides(
         request_doc, request_dir, _resolve_side
     )
     port_map = _validate_port_map(request_doc)
+    fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
+    reset = resolve_reset(request_doc, engine)
 
     with artifact_workspace(request_dir, engine) as workspace:
+        plan_elapsed, revision = plan_opaque_cut(
+            request_doc,
+            gold,
+            gate,
+            port_map,
+            str(workspace.path),
+            effective_timeout_s,
+            yosys_binary,
+        )
         resume_block = _build_resume_block(engine, str(workspace.root), resume)
 
         if engine == "yosys-sequential":
@@ -305,6 +299,7 @@ def run_equiv(
                 gate=gate,
                 port_map=port_map or {},
                 workspace=workspace,
+                planning_inputs=revision,
                 effective_timeout_s=effective_timeout_s,
                 induction_depth=induction_depth,
                 engine=engine,
@@ -314,6 +309,8 @@ def run_equiv(
                 pdk_liberty=pdk_liberty,
                 request_doc=request_doc,
                 request_dir=request_dir,
+                fsm_encoding=fsm_encoding,
+                reset=reset,
             )
         else:
             report = _run_combinational(
@@ -330,6 +327,7 @@ def run_equiv(
                 request_doc=request_doc,
                 request_dir=request_dir,
             )
+        report["elapsed_s"] = round(report["elapsed_s"] + plan_elapsed, 3)
         return workspace.report(report)
 
 
@@ -363,16 +361,18 @@ def _run_combinational(
     log_path = os.path.join(output_dir, "equiv.log")
 
     int_timeout = max(1, round(effective_timeout_s))
+    inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
     _write_script(
         script_path=script_path,
-        gold=gold,
-        gate=gate,
+        gold=inputs.gold,
+        gate=inputs.gate,
         port_map=port_map or {},
         netlist_path=netlist_path,
         sat_timeout_s=int_timeout,
     )
 
-    run = _run_yosys_subprocess(script_path, effective_timeout_s, yosys_binary)
+    run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
+    run = run_yosys(script_path, effective_timeout_s, yosys_binary)
     _write_yosys_log(log_path, run)
 
     # Issue #2423: re-derive `engine_version` from the *same* binary that was
@@ -432,6 +432,7 @@ def _run_combinational(
                 status = "inconclusive"
 
     return _build_report(
+        input_hashes=inputs.verified_hashes(),
         resume=resume_block,
         engine=engine,
         engine_version=engine_version,
@@ -455,10 +456,10 @@ def _run_combinational(
 def check_equiv_report(report_path: str, request: str) -> dict[str, Any]:
     """``klt equiv <request> --check <report>`` (cheap mode, issues #2224 +
     #2280): verify a committed ``klt equiv --format json`` report still
-    reproduces from ``request`` by re-resolving and re-hashing its sources,
-    without invoking Yosys. Returns the shared ``--check`` payload (``status:
-    "match"`` / ``"drifted"``); raises :class:`EquivError` for a missing/
-    unparseable report or an unresolvable request -- never a traceback.
+    reproduces from ``request`` by re-hashing its sources and, for mapped
+    proofs, checking its Yosys elaboration. Returns the shared ``--check``
+    payload (``status: "match"`` / ``"drifted"``); raises :class:`EquivError`
+    for a missing/unparseable report or an unresolvable request.
 
     The full contract lives on
     :func:`~klayout_tools.equiv_report.check_equiv_report_with`, which this
@@ -479,7 +480,7 @@ def rerun_equiv_report(
     request declares (via this module's :func:`run_equiv`) and diffing the
     fresh report against the committed one. Pass the same ``--timeout-s``/
     ``--sim-backend`` the original run used. Raises :class:`EquivError` for a
-    missing/unparseable report or any error the re-run raises.
+    missing/unparseable report and propagates errors from :func:`run_equiv`.
 
     The full contract -- what is excluded from the diff and the cross-host
     limitation -- lives on

@@ -31,9 +31,9 @@ from klayout_tools.equiv_transition import (
     ANALYSIS_SCRIPT,
     PROOF_SCRIPT,
     TransitionOutcome,
-    _classify,
     run_transition_check,
 )
+from klayout_tools.equiv_transition_outcome import classify
 
 #: The fake Yosys claims each run's elapsed time; with the clock the check
 #: measures its post-processing on frozen (#10996), that is all an exact
@@ -157,6 +157,7 @@ def test_transition_proof_decides_a_pair_stage_one_cannot(tmp_path):
     check = report["transition_check"]
     assert check["status"] == "proven"
     assert check["registers"] == {"gold": 2, "gate": 2, "mapped": 2}
+    assert check["hierarchy_separator_normalised"] is False
     assert check["register_types"] == {"$_DFF_PP0_": 2}
     assert check["compared"] == {"output_bits": 1, "register_input_bits": 6}
     assert check["violations"] == []
@@ -361,11 +362,9 @@ class _FakeYosys:
         return equiv._YosysRunResult(False, 0, self.proof_stdout, "", 0.5)
 
     def _write_design(self, script_path: str) -> None:
-        with open(script_path, encoding="utf-8") as handle:
-            line = next(ln for ln in handle if ln.startswith("write_json "))
-        Path(line.split(maxsplit=1)[1].strip()).write_text(
-            json.dumps(self.design), encoding="utf-8"
-        )
+        for line in Path(script_path).read_text(encoding="utf-8").splitlines():
+            if line.startswith("write_json "):
+                Path(line[11:]).write_text(json.dumps(self.design), encoding="utf-8")
 
 
 def _side(source: str) -> dict:
@@ -408,7 +407,11 @@ def test_driver_reports_a_proven_outcome(tmp_path):
     assert block["elapsed_s"] == 1.0
     assert block["registers"] == {"gold": 1, "gate": 1, "mapped": 1}
     assert block["compared"] == {"output_bits": 1, "register_input_bits": 2}
-    assert block["mapping"] == [{"names": ["q[0]", "state[0]"], "type": "$_DFF_P_"}]
+    names = [["q[0]", "state[0]"]]
+    assert block["mapping"] == [
+        {"names": names[0], "type": "$_DFF_P_", "gold": names, "gate": names}
+    ]
+    assert block["hierarchy_separator_normalised"] is False
     assert block["reason"] is None
     assert (tmp_path / ANALYSIS_JSON).is_file()
     assert outcome.terminal_diagnostic() == outcome.diagnostic
@@ -471,6 +474,7 @@ def test_driver_falls_back_from_every_failure(
     assert block["elapsed_s"] == elapsed_s
     assert fragment in block["reason"]
     assert block["violations"] is None
+    assert block["hierarchy_separator_normalised"] is False
     terminal = outcome.terminal_diagnostic()
     assert terminal["code"] == f"equiv_transition_{status}"
     assert terminal["severity"] == outcome.diagnostic["severity"]
@@ -485,7 +489,7 @@ def test_classify_reads_the_violated_bits_off_the_model_table():
         def __init__(self, label: str) -> None:
             self.label, self.wire = label, "klt_cmp." + label
 
-    status, violations, reason = _classify(
+    status, violations, reason = classify(
         _FAIL_TABLE, [_C("out.q[0]"), _C("reg.q[0].D")]
     )
 

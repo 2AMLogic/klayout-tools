@@ -72,13 +72,15 @@ def test_port_floor_is_what_the_deck_declares_on_the_port_layer():
 
 def test_port_floor_keeps_the_area_and_enclosure_floors():
     # Where the deck does floor the port layer, the port floor keeps it:
-    # met1.area.1 squares at 0.2881um over an mcon cut...
+    # met1.area.1 squares at 0.2881um over an mcon cut, and m1.5's
+    # two-adjacent-edges 0.06um (#10366) lifts that to 0.29um...
     floor, floors = ladder_floors._port_landing_pad_floor_um(
         _VARIANT, _MET1, _MCON, _cut(_MCON)
     )
-    assert floor == pytest.approx(0.2881, abs=1e-4)
+    assert floor == pytest.approx(0.29)
     assert dict(floors)["met1.area.1"] == pytest.approx(0.2881, abs=1e-4)
     assert dict(floors)["met1.enclosing.mcon.1"] == pytest.approx(0.23)
+    assert dict(floors)["met1.enclosing_adjacent.mcon.1"] == pytest.approx(0.29)
     # ...and met1.enclosing_adjacent.via.1 floors a met1 pad over via1 at
     # 0.32um, above the plain met1.enclosing.via.1 enclosure (0.26um).
     floor, floors = ladder_floors._port_landing_pad_floor_um(
@@ -325,7 +327,7 @@ def test_search_stack_sizes_the_ladder_as_the_mode_draws_it():
     )
     assert stack == {
         (_LI1, _MCON): pytest.approx(0.17),
-        (_MET1, _MCON): pytest.approx(0.2881, abs=1e-4),
+        (_MET1, _MCON): pytest.approx(0.29),  # met1.enclosing_adjacent.mcon.1
         (_MET1, _VIA1): pytest.approx(0.32),
         (_MET2, _VIA1): pytest.approx(_BASELINE),
     }

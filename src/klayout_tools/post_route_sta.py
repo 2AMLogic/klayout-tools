@@ -125,9 +125,9 @@ response/``corners[]`` entry carries the parsed ``constraint_completeness``
 block (:func:`_parse_constraint_completeness`): counts, a bounded identity
 sample with explicit truncation, and ``unavailable``/``unknown`` (never a
 fabricated zero) when the query could not run. The query and parser live in
-:mod:`.post_route_sta_completeness`; an output port carrying a generated
-clock (issue #10193) is removed from ``unconstrained_endpoints`` and named
-in that record's ``clock_ports``.
+:mod:`.post_route_sta_completeness`; a generated-clock port (issue #10193)
+is removed from ``unconstrained_endpoints`` into ``clock_ports``, and
+``unconstrained_inputs`` (issue #11277) counts the inputs with no arrival.
 
 **Pre-route DEFs (issue #1826).** Nothing about this module's OpenSTA session
 construction (``read_lef`` x2, ``read_def`` -- no ``-floorplan_initialize``,
@@ -261,20 +261,25 @@ import subprocess  # noqa: F401 -- tests patch post_route_sta.subprocess.run
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from dataclasses import field as _dataclass_field
 from typing import Any
 
 from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, env_provenance
 from . import _macros_blackbox as macro_blackbox
 from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
+from . import _sta_exceptions as _exceptions
 from . import _sta_generated_clocks as _generated
 from . import _sta_power_report as _power_report
+from . import _sta_reference_pin as _reference_pin
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
+from . import post_route_sta_derived_input_delay as _derived
 from . import post_route_sta_multicycle as _multicycle
 from . import post_route_sta_register_nets as _register_nets
 from . import post_route_sta_selected_paths as _selected
+from . import post_route_sta_worst_paths as _worst_n
 from . import sdf_time_unit as _sdf_unit
 from ._digest import canonical_json_sha256
 from ._jsonnum import is_finite_number
@@ -305,7 +310,9 @@ from ._provenance import (
     sha256_file,
 )
 from ._request_fields import check_known_fields
-from ._sta_artifact_inputs import StoredInputs, resolve_geometry
+from ._sta_artifact_inputs import StoredInputs
+from ._sta_artifact_inputs import resolve_def as _resolve_def
+from ._sta_artifact_inputs import resolve_verilog as _resolve_verilog
 from ._sta_clock_transition import (
     validate_propagated_clock as _validate_propagated_clock,
 )
@@ -321,12 +328,12 @@ from ._sta_io_delay_clock import IoDelayMap
 from ._sta_io_delay_clock import (
     check_port_delay_key as _check_port_delay_key,
 )
+from ._sta_io_delay_clock import delays_for_corner as _delays_for_corner
 from ._sta_io_delay_clock import (
-    validate_port_delay_maps as _validate_delay_maps,
+    validate_sta_port_delay_maps as _validate_port_delay_maps,
 )
 from ._sta_macro_inputs import MacroInputDigests, macros_echo, session_macro_files
 from ._sta_multicycle import multicycle_lines as _multicycle_lines
-from ._sta_multicycle import multicycle_session_lines as _mcp_session_lines
 from ._sta_multicycle import (
     validate_multicycle_paths as _validate_multicycle_paths,
 )
@@ -361,6 +368,10 @@ from ._sta_request_diag import timed_pins as _timed_pins
 from ._sta_request_diag import validate_full_lists as _validate_full_lists
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
+from ._sta_spef_net_names import (  # noqa: F401 -- re-exported names
+    _spef_net_names,
+    _unescape_spef_name,
+)
 from ._sta_work_dir import resolve_work_dir
 from ._tcl import tcl_literal as _tcl_literal
 from .env_provenance_repo import output_root
@@ -381,7 +392,6 @@ from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported nam
 )
 from .post_route_sta_completeness import (  # noqa: F401 -- re-exported names
     _COMPLETENESS_BEGIN,
-    _COMPLETENESS_CHECKS,
     _COMPLETENESS_END,
     _COMPLETENESS_SAMPLE_LIMIT,
     _constraint_completeness_lines,
@@ -398,6 +408,7 @@ from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
     _parse_electrical_check,
 )
 from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
+from .post_route_sta_input_arrivals import input_arrivals as _input_arrivals
 from .post_route_sta_instance_paths import (
     _instance_path_lines,
     _instance_paths_corner_field,
@@ -464,21 +475,8 @@ _SETUP_VIOLATIONS_END = "===KLT_STA_SETUP_VIOLATIONS_END==="
 _HOLD_VIOLATIONS_BEGIN = "===KLT_STA_HOLD_VIOLATIONS_BEGIN==="
 _HOLD_VIOLATIONS_END = "===KLT_STA_HOLD_VIOLATIONS_END==="
 _SPEF_NET_CHECK_RE = re.compile(r"(\d+)\s+(\d+)\s+(\d+)\s+(\d+)")
-#: ``*D_NET <name> <total_cap>`` -- the SPEF net-declaration line every
-#: writer (including this repo's own ``extract.py::_write_spef``) emits one
-#: of per net. Used only to recover the *name set* a caller-supplied
-#: ``spef`` file declares, for the net-name-correlation sanity check below --
-#: never to parse capacitance/resistance values.
-_SPEF_D_NET_RE = re.compile(r"^\*D_NET\s+(\S+)", re.MULTILINE)
-#: Reverses ``extract_spef.py``'s ``_spef_name()`` escaping (backslash
-#: before every character outside ``[A-Za-z0-9_]``) -- see
-#: :func:`_unescape_spef_name`.
-_SPEF_ESCAPED_CHAR_RE = re.compile(r"\\(.)")
 #: Liberty cell/pin identifier for ``constraints.driving_cell`` (issue #3742).
 _LIBERTY_IDENT_RE = re.compile(r"[A-Za-z0-9_$.]+")
-#: A ``*NAME_MAP`` entry (``*12 data\[0\]``) and a ``*<n>`` index reference.
-_SPEF_NAME_MAP_ENTRY_RE = re.compile(r"^(\*\d+)\s+(\S+)", re.MULTILINE)
-_SPEF_HEADER_DIVIDER_RE = re.compile(r"^\*DIVIDER\s+(\S)", re.MULTILINE)
 
 #: Brackets the ``read_spef`` call itself, so every diagnostic OpenSTA's own
 #: SPEF *reader* emits while parsing the file lands in one delimited stdout
@@ -666,7 +664,7 @@ def run_sta(
     )
     declared_clocks = _domains.declared_clock_names(clock_port, clock_extras)
     input_delays, output_delays = _validate_port_delay_maps(
-        request["constraints"], clock_port, declared_clocks
+        request["constraints"], clock_port, declared_clocks, requested_corners
     )
     input_transition_ns, input_transitions = _validate_input_transitions(
         request["constraints"], clock_port
@@ -693,6 +691,7 @@ def run_sta(
         ),
         false_path_from=_validate_false_path_from(request["constraints"], clock_port),
         false_path_edges=_validate_false_path_edges(request["constraints"]),
+        false_paths=_exceptions.validate_false_paths(request["constraints"]),
         report_instances=_validate_report_instances(request["constraints"]),
         selected_paths=_selected.validate_report_paths(request["constraints"]),
     )
@@ -701,9 +700,13 @@ def run_sta(
     )
     clock_transition = _transition.validate_clock_transition(request["constraints"])
     propagated_clock = _validate_propagated_clock(request["constraints"], has_def)
+    _reference_pin.check_request(
+        input_delays, output_delays, clock_port, propagated_clock, clock_extras
+    )
     power_activity = _validate_power_activity(request["constraints"])
     clock_uncertainty = _validate_clock_uncertainty(request["constraints"])
     multicycle = _validate_multicycle_paths(request["constraints"])
+    path_delays = _exceptions.validate_path_delays(request["constraints"])
     timing_derate = _derate.validate_timing_derate(request["constraints"])
     sdc_path = resolve_sdc_check(request.get("sdc_check"), request_dir)
 
@@ -795,6 +798,7 @@ def run_sta(
         clock_uncertainty=clock_uncertainty,
         clock_transition=clock_transition,
         multicycle=multicycle,
+        path_delays=path_delays,
         timing_derate=timing_derate,
         output_dir=output_dir,
         input_path=input_path,
@@ -975,13 +979,7 @@ class _ReportPaths:
 
 @dataclass(frozen=True)
 class _StaConstraints:
-    """Issue #7023: the validated port/path constraint values carried
-    unchanged, inside :class:`_StaRunConfig`, from :func:`run_sta` into every
-    corner session, where the Tcl script and the response are assembled.
-
-    The clock-period resolution and the SPEF choice are resolved per corner,
-    so they stay explicit arguments.
-    """
+    """Validated run constraints. Each session resolves its own I/O delay bounds."""
 
     input_delay_ns: float | None
     output_delay_ns: float | None
@@ -996,6 +994,7 @@ class _StaConstraints:
     max_violating_endpoints: int | None
     false_path_from: list[str] | None
     false_path_edges: list[dict[str, str]] | None
+    false_paths: list[dict[str, Any]] | None  # `constraints.false_paths` (#11551)
     report_instances: list[str] | None
     selected_paths: list[dict[str, Any]] | None  # `constraints.report_paths`
 
@@ -1038,6 +1037,7 @@ class _StaRunConfig:
     clock_uncertainty: dict[str, float | None] | None
     clock_transition: float | None
     multicycle: list[dict[str, Any]] | None
+    path_delays: list[dict[str, Any]] | None
     timing_derate: dict[str, float | None] | None
     output_dir: str
     input_path: str
@@ -1045,6 +1045,7 @@ class _StaRunConfig:
     write_sdf: bool
     sdf_time_unit: str | None
     spef_full_lists: bool
+    reference_objects: dict[str, str] = _dataclass_field(default_factory=dict)  # #11037
 
 
 def _response_header(
@@ -1218,10 +1219,13 @@ def _dispatch_sta(
         "reg_to_reg",
         "generated_clocks",
         "violating_endpoints",
+        "derived_input_delays",
+        "path_delays",
     ):
         if field in corner_fields:
             response[field] = corner_fields[field]
     response.update(_false_path_echo(run.constraints))  # only when requested
+    response.update(_reference_pin.response_echo(run))
     if run.multicycle:  # additive (issue #6921): only when entries named
         for field in ("multicycle_paths", "multicycle_engine_sessions"):
             response[field] = corner_fields[field]
@@ -1251,8 +1255,7 @@ def _run_corner_session(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run one complete, fresh OpenSTA session (``read_lef`` x2, ``read_def``
     or ``read_verilog``/``link_design``, ``read_liberty``, ``create_clock``,
-    optionally ``read_spef``) at ``corner_name`` (the nominal corner when
-    ``None``), exactly like :func:`run_sta`'s single-corner path always has.
+    optionally ``read_spef``) at ``corner_name`` (``None`` is the nominal corner).
 
     ``run`` (issue #7712) carries every corner-invariant request field; the
     unqualified names below (``propagated_clock``, ``report_paths``, ...)
@@ -1268,43 +1271,37 @@ def _run_corner_session(
     ``corner_fields``; ``False`` leaves the emitted Tcl and every derived field
     byte-identical to the pre-#2739 session, with ``clock_propagation: None``.
 
-    Both the original scalar (``request.pdk.corner``) path and issue #1871's
-    additive multi-corner (``request.pdk.corners``) path call this once per
-    corner -- this is the extraction point that lets the latter reuse the
-    former's exact engine-invocation/metrics-parsing logic instead of a
-    second, independently-drifting copy.
+    The scalar (``pdk.corner``) and multi-corner (``pdk.corners``, #1871) paths
+    both call this once per corner, so they share engine and metrics logic.
+
+    An ``after_port`` input delay (issue #10952) is measured and applied after
+    the parasitics by :mod:`.post_route_sta_derived_input_delay`.
 
     Returns ``(corner_fields, resolution)``:
 
-    - ``corner_fields`` -- every field this command's response has always
-      reported *per corner* (``worst_slack_ns``, ..., ``spef_annotation``) --
-      the exact dict this module built inline before this refactor, now
-      returned instead of assembled directly into ``response``.
+    - ``corner_fields`` -- every field this command's response reports *per
+      corner* (``worst_slack_ns``, ..., ``spef_annotation``), returned rather
+      than assembled directly into ``response``.
     - ``resolution`` -- ``{"corner": str, "liberty_path": str, "pdk_info": dict}``,
-      everything the caller needs to build its own ``provenance``/``deck`` block(s);
-      kept separate from ``corner_fields`` because the multi-corner caller hoists
-      ``pdk_info`` to the top-level response once (shared across every corner)
-      while nesting only ``deck`` per corner (see :func:`_run_multi_corner`).
+      what the caller needs for its ``provenance``/``deck`` block(s); kept
+      separate because the multi-corner caller hoists ``pdk_info`` to the top
+      level once while nesting only ``deck`` per corner (:func:`_run_multi_corner`).
 
-    ``macros`` (issue #2635) adds one ``read_lef`` per declared hard macro
-    -- which is what makes a macro-bearing ``def``/``verilog`` load at all
-    instead of failing ``[ERROR ORD-2013] instance <inst> LEF master <cell>
-    not found`` -- plus one ``read_liberty`` per macro with a liberty for
-    *this* corner, each file pinned by digest first (issue #11038). ``[]``
-    (the default for pre-#2635 requests) emits neither, script byte-identical.
-    ``sdf_stem`` (issue #2886) -- when given (only ever for a ``def``-mode
-    request with a ``spef``; :func:`validate_sdf_request` enforces both) -- makes this
-    session write ``<output_dir>/<sdf_stem>.<corner>.sdf`` right after ``read_spef``
+    ``macros`` (issue #2635) adds a ``read_lef`` per hard macro to avoid
+    ``ORD-2013`` (LEF master missing) and a ``read_liberty`` per macro with
+    a liberty for this corner. Each file is pinned by digest (issue #11038).
+    The default empty list leaves the script byte-identical.
+    With ``sdf_stem`` (issue #2886, only in DEF mode with SPEF), the session
+    writes ``<output_dir>/<sdf_stem>.<corner>.sdf`` right after ``read_spef``
     and adds its ``{path, scope, content_hash}`` identity to ``corner_fields["sdf"]``
-    (``report_paths`` supplies the ``{path, scope}`` resolution). Any previous file
-    at that path is removed first, so a missing or empty file after the run is
-    this session's own failure, raised, never reported. ``None`` leaves the
-    emitted Tcl byte-identical to the pre-#2886 session, with ``sdf: None``.
+    (``report_paths`` supplies the ``{path, scope}`` resolution). A previous file
+    there is removed first: one missing or empty after the run is raised. ``None``
+    leaves the Tcl byte-identical to the pre-#2886 session, with ``sdf: None``.
 
     Raises :class:`PostRouteStaError` for an unresolvable
     ``cell_library``/``corner_name``/LEF, a macro liberty with no entry for
-    this corner, or an OpenROAD engine failure -- otherwise identical to
-    this command's pre-#1871 single-corner behaviour."""
+    this corner, an ``after_port`` input delay the session could not time, or
+    an OpenROAD engine failure -- otherwise identical to the pre-#1871 behaviour."""
     constraints = run.constraints
     has_def = run.has_def
     report_paths = run.report_paths
@@ -1320,6 +1317,11 @@ def _run_corner_session(
     script_path = os.path.join(output_dir, f"sta_{script_tag}.tcl")
     metrics_path = os.path.join(output_dir, f"{script_tag}_metrics.json")
     mcp_lines = _multicycle_lines(run.multicycle)
+    # Issue #11551: both blocks after the parasitics and derived delays,
+    # ahead of the multicycle measurement.
+    exception_lines = _exceptions.session_lines(
+        constraints.false_paths, run.path_delays
+    )
     sdf_path: str | None = None
     if sdf_stem is not None:
         sdf_path = os.path.join(output_dir, f"{sdf_stem}.{corner}.sdf")
@@ -1352,6 +1354,9 @@ def _run_corner_session(
             wire_load_model=run.wire_load_model,
             wire_load_mode=run.wire_load_mode,
         )
+    input_delays, output_delays = _delays_for_corner(
+        constraints.input_delays, constraints.output_delays, corner_name
+    )
     lines = _build_sta_session_lines(
         design,
         tech_lef=tech_lef,
@@ -1364,8 +1369,9 @@ def _run_corner_session(
         output_delay_ns=constraints.output_delay_ns,
         macro_lefs=macro_files.lefs,
         macro_liberty_paths=macro_files.liberty_paths,
-        input_delays=constraints.input_delays,
-        output_delays=constraints.output_delays,
+        macro_cells=[macro["cell"] for macro in run.macros],
+        input_delays=input_delays,
+        output_delays=output_delays,
         input_transition_ns=constraints.input_transition_ns,
         input_transitions=constraints.input_transitions,
         boundary=constraints.boundary,
@@ -1382,6 +1388,7 @@ def _run_corner_session(
         clock_uncertainty=run.clock_uncertainty,
         clock_transition=run.clock_transition,
         multicycle_lines=mcp_lines,
+        exception_lines=exception_lines,
         timing_derate=run.timing_derate,
     )
     write_script(script_path, lines, label="sta", error_cls=PostRouteStaError)
@@ -1393,17 +1400,21 @@ def _run_corner_session(
         repo_root=report_paths._repo_root,
     )
     with completed.diagnostics(PostRouteStaError):
+        stdout, stderr = completed.stdout or "", completed.stderr or ""
         # Issue #2740: a rejected per-port map key stops the session before
         # any timing is reported -- surface that as the actionable request
         # error it is, ahead of the generic engine-failure message.
-        port_errors = _parse_port_check_errors(completed.stdout or "")
+        port_errors = _parse_port_check_errors(stdout)
         if port_errors:
             raise PostRouteStaError(
                 _generated.link_error(port_errors)
                 or _port_check_error_message(port_errors)
             )
-        _selected.check_selected_path_errors(completed.stdout or "")
-        _multicycle.check_multicycle_errors(completed.stdout or "", run.multicycle)
+        _reference_pin.check_errors(stdout, run.reference_objects)  # #11037
+        _selected.check_selected_path_errors(stdout)
+        _multicycle.check_multicycle_errors(stdout, run.multicycle)
+        _exceptions.check_errors(stdout, run.path_delays, constraints.false_paths)
+        _derived.check(stdout)
         if completed.returncode != 0:
             raise PostRouteStaError(
                 _engine_error_message(
@@ -1426,9 +1437,8 @@ def _run_corner_session(
     fmax_hz = metrics.get("timing__fmax")
     clock_skew = metrics.get("clock__skew__setup")
     worst_setup_path, worst_hold_path = _worst_paths(
-        completed.stdout or "", worst_slack, worst_hold_slack
+        stdout, worst_slack, worst_hold_slack
     )
-    stdout, stderr = completed.stdout or "", completed.stderr or ""
     worst_setup_path, worst_hold_path = _attach_worst_path_stages(  # issue #5783
         stdout,
         worst_setup_path,
@@ -1436,6 +1446,7 @@ def _run_corner_session(
         enabled=constraints.report_path_stages,
     )
 
+    arrivals = _input_arrivals(run.clock_port, clock_extras, constraints)
     corner_fields: dict[str, Any] = {
         "engine_log": completed.engine_log,
         "worst_slack_ns": round(worst_slack, 5) if worst_slack is not None else None,
@@ -1449,10 +1460,9 @@ def _run_corner_session(
         "fmax_mhz": round(fmax_hz / 1e6, 4) if fmax_hz is not None else None,
         "timing_status": timing_status((worst_slack, worst_hold_slack)),
         # Additive field (issue #2780): whether every endpoint is constrained
-        # and every register is clocked in this session -- independent of
-        # `timing_status`, which only says whether the slack numbers are
-        # measurements. See `_parse_constraint_completeness`.
-        "constraint_completeness": _parse_constraint_completeness(stdout),
+        # and every register is clocked in this session, and (issue #11277)
+        # every input has an arrival. See `_parse_constraint_completeness`.
+        "constraint_completeness": _parse_constraint_completeness(stdout, arrivals),
         # Additive field (issue #7411): see `_liberty_warnings`.
         "liberty_warnings": _liberty_warnings.parse(completed, report_paths, decks),
         "macro_liberties": macro_files.liberties,  # issue #11038
@@ -1538,10 +1548,14 @@ def _run_corner_session(
             stdout, run.multicycle, lines, output_dir, script_tag, has_def
         )
     )
+    corner_fields.update(
+        _exceptions.path_delay_corner_field(stdout, run.path_delays)  # issue #11551
+    )
 
     resolution = {"corner": corner, "liberty_path": liberty_path, "pdk_info": pdk_info}
     corner_fields.update(_generated.response(clock_extras, stdout, stderr))
     _register_nets.fill_register_nets(corner_fields, stdout)
+    corner_fields.update(_derived.corner_field(stdout))
     return corner_fields, resolution
 
 
@@ -1686,6 +1700,7 @@ def _run_multi_corner(
         "corners": corner_entries,
     }
     response.update(_false_path_echo(run.constraints))  # only when requested
+    response.update(_reference_pin.response_echo(run))
     return response
 
 
@@ -1862,20 +1877,6 @@ def _spef_annotation_block(
 # --------------------------------------------------------------------------- #
 # Request-field resolution
 # --------------------------------------------------------------------------- #
-
-
-def _resolve_def(def_field: Any, request_dir: str) -> str:
-    """Resolve ``request.def`` -- :func:`._sta_artifact_inputs.resolve_geometry`,
-    the one rule both geometry sources share: a path relative to the request
-    file's own directory, or (issue #10185) an ``artifact:`` URI."""
-    return resolve_geometry("def", def_field, request_dir)
-
-
-def _resolve_verilog(verilog_field: Any, request_dir: str) -> str:
-    """Resolve ``request.verilog`` (issue #1825) -- the mutually-exclusive
-    counterpart to :func:`_resolve_def` for a from-scratch, netlist-input
-    request, resolved by the same rule."""
-    return resolve_geometry("verilog", verilog_field, request_dir)
 
 
 def _validate_constraints(
@@ -2155,20 +2156,6 @@ def _validate_port_number_map(
             )
         parsed[port] = number
     return parsed or None
-
-
-def _validate_port_delay_maps(
-    constraints: dict[str, Any],
-    clock_port: str,
-    declared_clocks: set[str] | None = None,
-) -> tuple[IoDelayMap | None, IoDelayMap | None]:
-    """``constraints.input_delays``/``.output_delays`` (issue #2740):
-    optional per-port, per-bound I/O delay maps -- validated by
-    :mod:`._sta_io_delay_clock`, which owns the entry rules (bounds, key
-    form, and issue #7399's optional per-entry ``clock`` naming a declared
-    clock; the primary clock when omitted, so a ``clock``-free request
-    parses identically)."""
-    return _validate_delay_maps(constraints, clock_port, declared_clocks)
 
 
 def _resolve_pdk_selection(
@@ -2774,10 +2761,15 @@ def _build_sta_session_lines(
     clock_uncertainty: dict[str, float | None] | None = None,
     clock_transition: float | None = None,
     multicycle_lines: list[str] | None = None,
+    exception_lines: list[str] | None = None,
     timing_derate: dict[str, float | None] | None = None,
     false_path_edges: list[dict[str, str]] | None = None,
+    macro_cells: list[str] | None = None,
 ) -> list[str]:
-    """Assemble constraints, parasitics and reports in their engine order."""
+    """Assemble constraints, parasitics and reports in their engine order.
+
+    ``macro_cells`` (issue #11198) names the ``request.macros`` cells, the
+    hard macros a ``report_paths`` ``*_registers`` end leaves out."""
     lefs = [
         f"read_lef {_tcl_literal(path)}"
         for path in [tech_lef, cell_lef, *(macro_lefs or [])]
@@ -2814,9 +2806,12 @@ def _build_sta_session_lines(
         false_path_edges,
         ports[1:],
     )
-    lines += _selected.selected_path_resolution_lines(selected_paths)
+    lines += _selected.selected_path_resolution_lines(selected_paths, macro_cells)
     # Issue #6921: after the port check and I/O exceptions, before every report.
-    lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(ports))
+    parasitics = design.parasitic_lines(ports)
+    delays = (input_delays, output_delay_ns, output_delays)
+    session = _derived.session(multicycle_lines, parasitics, delays, clock_port)
+    lines += _exceptions.insert_exception_lines(session, exception_lines)
     lines += [
         "report_worst_slack_metric -setup",
         "report_worst_slack_metric -hold",
@@ -2836,6 +2831,7 @@ def _build_sta_session_lines(
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)
     lines += _selected.selected_path_lines(selected_paths)
+    lines += _worst_n.worst_path_lines(selected_paths)
     lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
@@ -2845,81 +2841,6 @@ def _build_sta_session_lines(
         _generated.session_clock_ports(clock_extras)
     )
     return lines
-
-
-# --------------------------------------------------------------------------- #
-# SPEF net-name parsing
-# --------------------------------------------------------------------------- #
-
-
-def _unescape_spef_name(name: str) -> str:
-    """The exact inverse of ``extract_spef.py``'s ``_spef_name()``: strips
-    the backslash SPEF's own (IEEE 1481-1999) identifier grammar requires
-    before every *special* character (anything outside ``[A-Za-z0-9_]``),
-    e.g. ``a\\[10\\]`` -> ``a[10]``, ``u_sub\\/net`` -> ``u_sub/net``.
-
-    A SPEF-declared ``*D_NET`` name is written *escaped*
-    (:func:`extract_spef._spef_name`'s own docstring: "Reading tools strip
-    the backslashes back off, so the name an STA session matches against its
-    own netlist is the unescaped one"). :func:`_spef_net_names` must apply
-    this before a recovered name is used as an OpenSTA ``get_nets``/Tcl
-    array-key value, or every name containing a SPEF-reserved character
-    (bus-index brackets, hierarchical-path slashes, ...) silently fails to
-    correlate against the design's real, unescaped net names (issue #1422:
-    measured ~51% vs. a true ~99.5% structural agreement on a real routed
-    design, split exactly along "name contains `[`/`]`/`/`")."""
-    return _SPEF_ESCAPED_CHAR_RE.sub(r"\1", name)
-
-
-def _spef_net_names(spef_path: str) -> list[str]:
-    """Recover the net *name set* a caller-supplied ``spef`` file declares,
-    by scanning its own ``*D_NET <name> <total_cap>`` lines (the SPEF net-
-    declaration line every writer -- including this repo's own
-    ``extract.py::_write_spef`` -- emits one of per net), then un-escaping
-    each recovered name (:func:`_unescape_spef_name`) back to its real,
-    design-side spelling. Used only to feed :func:`_spef_net_check_lines`'s
-    correlation check; never to parse capacitance/resistance values. Raises
-    :class:`PostRouteStaError` if the file cannot be read."""
-    try:
-        with open(spef_path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError as exc:
-        raise PostRouteStaError(f"could not read spef '{spef_path}': {exc}") from exc
-    name_map = _spef_name_map(text)
-    divider_match = _SPEF_HEADER_DIVIDER_RE.search(text)
-    divider = divider_match.group(1) if divider_match else "/"
-    names: set[str] = set()
-    for raw in _SPEF_D_NET_RE.findall(text):
-        # A name-mapped SPEF (OpenROAD's ``write_spef``) declares nets as
-        # ``*D_NET *12 <cap>``; resolve the index through ``*NAME_MAP``
-        # (issue #3742). An unmapped ``*<n>`` is kept verbatim.
-        name = _unescape_spef_name(name_map.get(raw, raw))
-        if divider != "/":
-            # OpenSTA addresses hierarchy with ``/``; translate a header
-            # ``*DIVIDER`` of another character to it.
-            name = name.replace(divider, "/")
-        names.add(name)
-    return sorted(names)
-
-
-def _spef_name_map(text: str) -> dict[str, str]:
-    """``{"*12": "data\\[0\\]", ...}`` from the ``*NAME_MAP`` section (the
-    still-escaped spelling; the caller unescapes), ``{}`` when the SPEF has
-    none. The section is the run of ``*<n> <name>`` lines after the
-    ``*NAME_MAP`` header; it ends at the first other ``*`` section keyword."""
-    names: dict[str, str] = {}
-    in_map = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not in_map:
-            in_map = stripped == "*NAME_MAP"
-            continue
-        match = _SPEF_NAME_MAP_ENTRY_RE.match(stripped)
-        if match:
-            names[match.group(1)] = match.group(2)
-        elif stripped.startswith("*"):
-            break
-    return names
 
 
 # --------------------------------------------------------------------------- #

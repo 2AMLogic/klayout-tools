@@ -7,12 +7,16 @@ record was threaded through the submit (issue #9944), the way
 imports :mod:`sim_decks` at load time; :mod:`sim_decks` imports it lazily,
 inside the functions that use it, and :mod:`sim_decks_split` at load time.
 
+**What to submit.** :func:`sim_decks_split_plan.run_pending` selects jobs to
+collect and slices to submit.
+
 **One submit.** :func:`_prepare_decks_batch` resolves the launch config,
 assesses the deck ceiling and builds the job spec around
 :func:`_deck_batch_command` -- the job's shell, kept here beside its only
 caller. Every slice of a split run goes through it too.
 :func:`assess_deck_list` checks the planned slices for dry runs and batch-set
-preflight, and :func:`dry_run_fields` is what the dry-run report adds on top
+preflight, :func:`describe_deck_units` gives the assessment its unit
+description, and :func:`dry_run_fields` is what the dry-run report adds on top
 of that preflight. :func:`_run_decks_batch` submits, launches and
 collects the one job under the request's PDK policy (issue #9399), handing
 :func:`sim_decks_collect.collect` what :func:`sim_batch.launch_job` waited
@@ -46,6 +50,7 @@ from . import (
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_contract_jobspec import physical_cores_worker_flag
 from .sim_batch_knobs import dry_run_batch_fields
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
 
@@ -159,12 +164,18 @@ def assess_deck_list(
     sim_batch._assess_deck_support(request, config)
     sim_deck_init_provenance.from_config(request, config)
     slices = balanced_slices(config, units)
-    # The ceiling and memory policy are common to all slices. The greatest
-    # bound decides the result. A stated timeout gives every slice the same bound.
+    # Ceiling and memory policy are common to all slices. Match the receipt:
+    # take the first slice with the greatest job_bound_s. Adding startup slack
+    # can make different serial sums tie, and a stated timeout ties every slice.
     largest = (
         slices[0]
         if config.job_timeout_s is not None
-        else max(slices, key=sim_batch_plan.deck_serial_worst_s)
+        else max(
+            slices,
+            key=lambda chunk: sim_batch.default_batch_job_timeout_s(
+                1, sim_batch_plan.deck_serial_worst_s(chunk)
+            ),
+        )
     )
     return config, sim_batch_plan.plan_deck_job(
         config,
@@ -203,6 +214,36 @@ def preflight_deck_member(
     if plan_out is not None:
         plan_out.update(deck_plan(units, config, largest))
     return largest
+
+
+def describe_deck_units(
+    job_ceiling: dict[str, Any],
+    units: list[dict[str, Any]],
+    config: sim_batch.BatchConfig,
+) -> dict[str, Any]:
+    """A deck job's ceiling assessment that describes the units the job
+    holds (issue #11342). :func:`sim_batch_plan.plan_deck_job` assesses a
+    deck job as one unit whose timeout is the list's serial worst case, and
+    the policy is read off that -- the bound, the verdict,
+    ``recommended_hosts``, ``split`` / ``effective_hosts`` and the refusals
+    -- because the split planner takes ``unit_count`` and
+    ``max_units_per_job`` from the assessment while deck slicing is
+    :func:`balanced_slices`'. Those fields are kept as they are. Only the
+    description is replaced, with what :func:`sim_batch.assess_job_ceiling`
+    says of the real units at their largest ``timeout_s`` -- the corner
+    meaning: ``unit_count`` and ``job_unit_count`` are the decks in the job,
+    ``per_unit_timeout_s`` the largest ``timeout_s`` among them (never the
+    sum, which is no unit's timeout) and ``max_units_per_job`` the number of
+    such units that fit the ceiling. Under a stated ``batch.job_timeout_s``
+    the last is the unit count, or ``0`` over the ceiling, and
+    ``job_unit_count`` stays absent, as it does for a corner request."""
+    described = sim_batch.assess_job_ceiling(
+        unit_count=len(units),
+        per_unit_timeout_s=max(unit["timeout_s"] for unit in units),
+        config=config,
+    )
+    fields = ("unit_count", "job_unit_count", "per_unit_timeout_s", "max_units_per_job")
+    return job_ceiling | {key: described[key] for key in fields if key in described}
 
 
 def _job_input(item: sim_staging.StagedFile, expected: dict[str, str]) -> Any:
@@ -311,21 +352,30 @@ def _run_decks_batch(
     *,
     outdir: str,
     capacity_wait_flag: float | None = None,
+    attach_deck_ids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Submit one deck-list job and collect its report with the request's
     PDK policy (issue #9399). The report carries the launch's
-    ``capacity_wait`` (issue #9944)."""
-    from . import sim_decks_collect
+    ``capacity_wait`` (issue #9944). The submit receipt holds a digest of
+    every deck as uploaded, for a ``--resume`` to find the job by (issue
+    #10669); the job is not launched when the receipt cannot be written."""
+    from . import sim_decks_collect, sim_decks_inputs, sim_decks_jobs
 
     config, spec, job_ceiling = _prepare_decks_batch(
         request, files, worker_request, capacity_wait_flag=capacity_wait_flag
     )
     job_id = sim_batch.new_job_id()
     try:
-        timestamps = ClientTimestamps(client_submitted_at=sim_batch._utc_now())
-        sim_batch.submit_job(config, job_id, spec)
-        observed = sim_batch.launch_single_job(config, job_id)
+        timestamps = ClientTimestamps()
+        with sim_decks_inputs.upload_snapshot(spec) as (root, deck_inputs):
+            receipt = sim_decks_jobs.JobReceipt(
+                outdir, config, job_id, request, deck_inputs
+            )
+            timestamps.client_submitted_at = sim_batch._utc_now()
+            sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
+        observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
         timestamps.client_launched_at = sim_batch._utc_now()
+        receipt.mark("launched")
         report = sim_decks_collect.collect(
             config,
             job_id,
@@ -338,8 +388,11 @@ def _run_decks_batch(
             capacity_wait=observed,
         )
         report["environment"]["remote"]["job_ceiling"] = job_ceiling
+        sim_decks_jobs.settle_receipt(outdir, job_id, report)
         return report
     except sim_batch.BatchError as exc:
+        if isinstance(exc, BatchLaunchUnknown):
+            exc.deck_ids = attach_deck_ids
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
 
 
@@ -348,21 +401,37 @@ def _submit_decks_batch_only(
     files: list[sim_staging.StagedFile],
     worker_request: dict[str, Any],
     *,
-    artifacts_dir: str | None,
+    outdir: str,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for a deck list (issue #3958): upload and launch the
     one deck job and return its identity, ceiling assessment included (#8243).
     The payload carries the pre-launch ``warn`` feature diagnostic as a
     top-level ``diagnostics[]`` when there is one (issue #9032)."""
+    from . import sim_decks_inputs, sim_decks_jobs
+
+    job_id = sim_batch.new_job_id()
     try:
         config, spec, job_ceiling = _prepare_decks_batch(request, files, worker_request)
+        with sim_decks_inputs.upload_snapshot(spec) as (root, deck_inputs):
+            receipt = sim_decks_jobs.JobReceipt(
+                outdir, config, job_id, request, deck_inputs
+            )
+            payload = sim_batch_async.launch_prepared_job(
+                config=config,
+                spec=spec,
+                job_id=job_id,
+                unit_count=len(worker_request[DECKS_FIELD]),
+                job_ceiling=job_ceiling,
+                receipt_identity={
+                    "request_sha256": sim_batch_async.request_sha256(request),
+                    **sim_decks_jobs.job_fields(config, deck_inputs),
+                },
+                artifacts_dir=outdir,
+                submit_extra={"staged_inputs_root": root},
+                launch_extra={"on_phase": receipt.mark},
+                submit_token=submit_token,
+            )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    return sim_batch_async.launch_prepared_job(
-        request=request,
-        config=config,
-        spec=spec,
-        unit_count=len(worker_request[DECKS_FIELD]),
-        job_ceiling=job_ceiling,
-        artifacts_dir=artifacts_dir,
-    ) | prelaunch_diagnostics_field(request, config)
+    return payload | prelaunch_diagnostics_field(request, config)

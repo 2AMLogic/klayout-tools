@@ -25,8 +25,10 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._c_stdout import read_layout
+from ._deck_refusal import RegistryRefusal
 from ._layout import resolve_top_cell
 from .decks import (
+    ExtractionDeck,
     InvalidDeckOptionError,
     InvalidLabelLayerError,
     UnknownExtractionDeckError,
@@ -86,8 +88,13 @@ def require_declared_set_for_rename(
 
 
 def extraction_deck_error(exc: Exception, deck_name: str) -> ExtractError:
-    """Wrap a registry refusal whose cause retains any positional fields."""
-    if isinstance(exc, InvalidDeckOptionError) and exc.fields:
+    """Wrap a registry refusal whose cause retains any positional fields.
+
+    A refusal built with fields -- a rejected deck option, an unknown
+    label-layer role (issues #10859, #10875) -- names the deck among them, so
+    the deck name is not ``carried`` too; any other refusal is.
+    """
+    if isinstance(exc, RegistryRefusal) and exc.fields:
         return ExtractError(str(exc))
     return ExtractError(str(exc), carried=(deck_name,))
 
@@ -120,15 +127,21 @@ def resolve_parasitics_deck(
 
 def preflight_layout(
     path: str,
-    deck_name: str,
+    deck_name: str | None,
     *,
     top: str | None = None,
     deck_options: Mapping[str, str] | None = None,
     label_layers: Mapping[str, tuple[int, int] | None] | None = None,
     refuse_options: Mapping[str, Any] | None = None,
+    deck: ExtractionDeck | None = None,
 ) -> LayoutPreflight:
     """Resolve ``deck_name`` and ``path``'s top cell without extracting
     anything.
+
+    ``deck`` (issue #11236) is an already-resolved deck to use in place of
+    the registry lookup: the one a ``--parasitics-file`` without ``--deck``
+    builds from its ``layers`` block, which no deck name identifies. The
+    label-layer overrides are its caller's to have applied.
 
     ``refuse_options`` is the ``{flag: requested}`` mapping
     :func:`klayout_tools.extract_finfet.refuse_layout_options` grades -- a
@@ -140,12 +153,16 @@ def preflight_layout(
     Raises :class:`ExtractError` for a missing/unreadable file, an unknown
     deck, an invalid ``deck_options``/``label_layers`` entry, or a
     missing/ambiguous top cell. Errors identify the layout path, deck name,
-    top cell or rejected deck option for text rendering (issues #10766, #10859).
+    top cell, rejected deck option or unknown label-layer role for text
+    rendering (issues #10766, #10859, #10875).
     """
     if not os.path.exists(path):
         raise ExtractError(f"file not found: {path}", carried=(path,))
     if os.path.isdir(path):
         raise ExtractError(f"not a file: {path}", carried=(path,))
+
+    if deck is not None:
+        return _finish_preflight(path, deck, top, deck_name, refuse_options)
 
     # Resolved through :mod:`klayout_tools.extract`'s own module attribute,
     # not a direct ``decks`` import: ``extract.get_extraction_deck`` is the
@@ -155,15 +172,30 @@ def preflight_layout(
     # imports this module at load time.
     from . import extract as _extract
 
+    # No deck and no name is a caller error the registry lookup names.
+    name = deck_name if deck_name is not None else ""
     try:
-        deck = _extract.get_extraction_deck(deck_name, deck_options, label_layers)
+        deck = _extract.get_extraction_deck(name, deck_options, label_layers)
     except (
         UnknownExtractionDeckError,
         InvalidDeckOptionError,
         InvalidLabelLayerError,
     ) as exc:
-        raise extraction_deck_error(exc, deck_name) from exc
+        raise extraction_deck_error(exc, name) from exc
 
+    return _finish_preflight(path, deck, top, deck_name, refuse_options)
+
+
+def _finish_preflight(
+    path: str,
+    deck: ExtractionDeck,
+    top: str | None,
+    deck_name: str | None,
+    refuse_options: Mapping[str, Any] | None,
+) -> LayoutPreflight:
+    """The half of :func:`preflight_layout` that needs the KLayout database:
+    the layout read, the top cell and the FinFET option refusal (a no-op for
+    a file-built deck, which names no FinFET family)."""
     # Imported lazily (after the cheap checks above) so `klt --version` and
     # argument parsing never pay the cost of loading the KLayout database
     # module -- same discipline as `_layout.load_layout`.
@@ -185,6 +217,6 @@ def preflight_layout(
     # below -- refuse them by name instead of half-applying them.
     from .extract_finfet import refuse_layout_options
 
-    refuse_layout_options(deck, deck_name, **dict(refuse_options or {}))
+    refuse_layout_options(deck, deck_name or "", **dict(refuse_options or {}))
 
     return LayoutPreflight(deck, layout, top_cell)

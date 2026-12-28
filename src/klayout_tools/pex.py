@@ -42,6 +42,8 @@ from .coverage import (
     work_id,
 )
 from .extract import ExtractError, run_extract
+from .extract_resistance_graph_caps import ResistanceGraphCaps
+from .parasitics_file import one_snapshot
 from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
     adapt_leg_netlists,
@@ -81,7 +83,11 @@ from .pex_multi_top import (
     extract_every_top,
 )
 from .pex_multi_top_flags import resolve_tops
-from .pex_multi_top_report import _extraction_block, _tops_block
+from .pex_multi_top_report import (
+    _device_only_result_fields,
+    _extraction_block,
+    _tops_block,
+)
 from .pex_netlist_text import (  # noqa: F401 -- re-exported, see pex_netlist_text
     _device_model_counts,
     _device_only_parity,
@@ -1505,7 +1511,7 @@ def _extract_device_only_leg(
             deck_name,
             output=f"{stem}.device-only{ext}",
             parasitics=False,
-            **options.device_only_kwargs(),
+            **options.device_only_kwargs(deck_name),
         )
     except ExtractError as exc:
         raise PexError(f"device-only extraction failed: {exc}") from exc
@@ -1564,25 +1570,6 @@ def _run_device_only_sim(
     return report, None
 
 
-def _device_only_result_fields(
-    device_only_netlist_path: str | None,
-    device_only_parity: dict[str, Any] | None,
-    *,
-    repo_root: Any,
-) -> dict[str, Any]:
-    """Additive report fields (issue #3298), present only under
-    ``--device-only-leg`` so a run without it is byte-identical to before."""
-    if device_only_netlist_path is None:
-        return {}
-    return {
-        "device_only_netlist": env_provenance.repo_relative_path(
-            device_only_netlist_path or None, repo_root=repo_root
-        ),
-        "device_only_netlist_sha256": content_hash(device_only_netlist_path),
-        **(device_only_parity or {}),
-    }
-
-
 def _load_testbench_requests(
     testbench_paths: Sequence[str],
     timeout_s: float | None,
@@ -1636,6 +1623,8 @@ def _require_single_dut(dut_paths: Sequence[str]) -> None:
 
 
 @output_lock.owns_run
+@pex_async.keeps_submitted_netlist
+@one_snapshot()
 def run_pex(
     layout_path: str,
     testbench_paths: Sequence[str],
@@ -1671,13 +1660,14 @@ def run_pex(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_network: bool = False,
-    resistance_graph_caps: Mapping[str, int] | None = None,
+    resistance_graph_caps: ResistanceGraphCaps | None = None,
     parasitic_variants: Sequence[str] | None = None,
     substrate_tie_ohms: float | None = None,
     mom_rlc_net: str | None = None,
     mom_rlc_resistance_ohm: float | None = None,
     mom_rlc_capacitance_ff: float | None = None,
     mom_rlc_inductance_nh: float | None = None,
+    parasitics_file: str | None = None,
     measure_command: Sequence[str] | None = None,
     reference_netlist: str | None = None,
     measure_timeout_s: float | None = None,
@@ -1697,9 +1687,8 @@ def run_pex(
 ) -> dict[str, Any]:
     """Extract ``layout_path`` with lumped-RC parasitics, measure schematic
     against extracted, and return a per-corner, per-spec-row delta report as
-    a JSON-serializable dict. The full contract -- every option and report field
-    -- is ``docs/cli/pex.md``; where this docstring and that guide disagree, the
-    guide (and the code) win.
+    a JSON-serializable dict. See ``docs/cli/pex.md`` for the full contract,
+    including integer graph size caps and the fractional per-net time budget.
 
     **Exactly one of three input modes** (``measurement.mode`` names which):
 
@@ -1736,7 +1725,7 @@ def run_pex(
 
     **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output``
     and the extraction options (``deck_options`` through
-    ``mom_rlc_inductance_nh``, except ``tie_nets``) go to
+    ``parasitics_file``, except ``tie_nets``) go to
     :func:`~klayout_tools.extract.run_extract` with ``parasitics=True``,
     unless ``runset`` selects the runset engine
     (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
@@ -1821,9 +1810,6 @@ def run_pex(
         mom_rlc_net=mom_rlc_net,
         measure_command=measure_command,
         extract_only=extract_only,
-        submit_only=submit_only,
-        attach=attach,
-        resume=resume,
         schematic_top=schematic_top,
         bind_pins_by_name=bind_pins_by_name,
         runset_engine=runset is not None,
@@ -1845,7 +1831,7 @@ def run_pex(
         tie_nets=tie_nets,
         resistance_network=resistance_network,
         digital_in_place=digital_in_place is not None,
-        merged=bool(deck_name),
+        merged=pex_runset.has_parasitic_source(deck_name, parasitics_file),
     )
 
     # Issue #1261: every input-path field this run's own JSON response
@@ -1912,8 +1898,19 @@ def run_pex(
         mom_rlc_resistance_ohm=mom_rlc_resistance_ohm,
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
+        parasitics_file=parasitics_file,
     )
-    extract_report, per_top_reports = extract_every_top(
+    work_dir = _pex_work_dir(artifacts_dir, layout_path)
+    # Issue #4619: routes each `run_sim` leg (blocking / submit / attach).
+    legs = pex_async.AsyncLegs(
+        submit_only=submit_only,
+        attach=attach,
+        work_dir=work_dir,
+        request=submit_request,
+        device_only_leg=device_only_leg,
+    )
+    extract_report, per_top_reports = legs.extract(
+        extract_every_top,
         layout_path,
         deck_name,
         tops,
@@ -1953,29 +1950,18 @@ def run_pex(
         else extract_report["netlist_sha256"]
     )
 
-    work_dir = _pex_work_dir(artifacts_dir, layout_path)
     os.makedirs(work_dir, exist_ok=True)
     leg_extracted, leg_device_only = adapt_leg_netlists(
         deck_name, ext_path, dev_path, work_dir, skip=extract_only or command_mode
     )
     net_maps = pex_net_map.plan_legs(net_maps, leg_extracted, leg_device_only)
-    # Issue #4619: routes each `run_sim` leg (blocking / submit / attach).
-    legs = pex_async.AsyncLegs(
-        submit_only=submit_only,
-        attach=attach,
-        work_dir=work_dir,
-        request=submit_request,
-        device_only_leg=device_only_leg,
-    )
 
     # Every testbench's schematic- and extracted-side `klt sim` call gets its
-    # own `keep_artifacts` output directory, explicitly namespaced under
-    # `work_dir` -- `run_sim`'s own default (next to its request file) would
-    # otherwise collide: every extracted-side request this module writes
-    # lives directly in `work_dir` (see `_prepare_extracted_request`), so two
-    # testbenches' extracted-side runs would share one default artifacts
-    # directory, and corner-slug subdirectories would overwrite each other's
-    # logs/rawfiles whenever a testbench sets `options.keep_artifacts`.
+    # own `keep_artifacts` output directory under `work_dir`: `run_sim`'s own
+    # default (next to its request file) would collide, because every
+    # extracted-side request lives directly in `work_dir` (see
+    # `_prepare_extracted_request`) and corner-slug subdirectories would then
+    # overwrite each other's logs/rawfiles under `options.keep_artifacts`.
 
     single_testbench = len(testbench_paths) == 1
     labels: list[str] = []
@@ -2458,8 +2444,10 @@ def run_pex(
         "layout": env_provenance.repo_relative_path(
             layout_path or None, repo_root=repo_root
         ),
+        # Multi-top legs read a private copy; the report names `-o` (#11583).
         "netlist": env_provenance.repo_relative_path(
-            extracted_netlist_path or None, repo_root=outputs_root
+            extract_report.get("published_netlist_path", extracted_netlist_path),
+            repo_root=outputs_root,
         ),
         "reference_netlist": env_provenance.repo_relative_path(
             reference_netlist_path or None, repo_root=repo_root

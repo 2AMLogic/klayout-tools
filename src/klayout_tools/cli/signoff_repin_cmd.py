@@ -27,6 +27,7 @@ EXIT_OK = 0
 _REPIN_EXCLUSIVE_FLAGS = (
     ("--fleet", "fleet"),
     ("--attest", "attest"),
+    ("--records", "records"),
     ("--check", "check"),
     ("--describe-grader", "describe_grader"),
     ("--reproducible", "reproducible"),

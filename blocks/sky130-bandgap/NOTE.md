@@ -64,3 +64,58 @@ non-pin/non-comment `C {...}` instances — `MPOUT`, `MPAMP`
 `XAMP` (`design/error_amp.sym`, drawn as a black box — its internals are a
 separate sub-block, out of scope per issue #1122's "top-level schematic is
 the MVP" decision) — matches the diagram exactly.
+
+## Known DRC findings (issue #10427)
+
+Since #10413 the curated sky130 deck enforces the contact-enclosure rules
+li.5, licon.7 and m1.5 (`src/klayout_tools/decks/sky130_cuts.py`), and the
+staged `output/bandgap_core_routed.gds` fails all three. Measured 2026-12-27
+on klt `5d846376c2bc` (KLayout 0.30.14, deck `sky130`, content hash
+`sha256:1895f3f68f1e08a73075095dacb45f20ceb70d302f4ca7a48e309172a0a537ac`)
+with `klt drc blocks/sky130-bandgap/output/bandgap_core_routed.gds --deck
+sky130 --format json`: exit 3, 2860 findings over 13 rules, and all three rule
+ids in `coverage.rules_checked`. The full deck, not a rule subset, produced
+the counts below.
+
+- Staged GDS sha256: `sha256:311c0f14cdd85aa5255018c590cbe755e31fd1ac81e04895d6302fea2146aae9`
+  (`provenance.input.content_hash` of that report).
+- Upstream identity: `2AMLogic/sky130-bandgap` @
+  `4759dddd613ca18535a45d005ac5ae47110684d4`, path
+  `layout/bandgap-core/reports/20260923-070209-dbd57a9/bandgap_core_routed.gds`,
+  git blob `c22d32f8a16309d4c30fddfb9911cda3d1721174`, the blob GitHub serves
+  for that path at that revision.
+
+| Rule | Findings | Where, and what is short |
+| --- | ---: | --- |
+| `li1.enclosing_adjacent.licon1.1` (li.5) | 70 | A 0.17 µm licon at the end of a 0.24 µm wide li1 run in the `diff_pair` cells: 0.035 µm of li1 on both long sides and on the end. |
+| `met1.enclosing_adjacent.mcon.1` (m1.5) | 323 | A 0.17 µm mcon in the met1 of `bandgap_core_bus` with 0.035 µm of met1 on at least two adjacent whole sides: typically both long sides of a 0.24 µm wide run plus a wire end (319 cuts), elsewhere two sides at a corner (4). |
+| `tap.enclosing_adjacent.licon.1` (licon.7) | 54 | A 0.22 µm licon in a 0.42 µm wide arm of the isolated tap ring in the `diff_pair` cells: 0.10 µm of tap on the two sides across the arm, where a pair of opposite edges needs 0.12 µm. The cut is 0.22 µm, not the 0.17 µm licon.1 size (each one is also among this layout's 669 `licon1.width.1` findings), so its other two sides never pair as the clearing pair the source expression forms from edges 0.17 µm apart. |
+
+The other 2413 findings are `licon1.width.1` 669, `poly_rs.enclosed.rpm.1`
+628 (rpm.3, tracked in #10377), `licon1.ongrid.1` 264, `mcon.ongrid.1` 240,
+`poly.endcap.diff.1` 219, `rpm.width.1` 201, `met1.ongrid.1` 130,
+`li1.ongrid.1` 24, `via.ongrid.1` 20 and `met2.ongrid.1` 18. The LVS-clean
+verdict above is not a DRC claim.
+
+**Why these are accepted here.** The mirror is not this repo's to edit: a
+fix applied to the staged GDS would be undone by the next `ingest-canary.py`
+run, and the geometry is what the rules prohibit, so per
+[`docs/cli/drc.md`](../../docs/cli/drc.md#verifying-zero-new-findings-for-a-require_containment-opt-in-issue-6174)
+the fix belongs upstream in the canary repo, not in a waiver here.
+Upstream's default branch still carries it: at
+`fd862ced767a442e78ee0e1a1b676d88448fed25` (2026-12-27) the same path is the
+same blob, still the newest committed routed GDS (`reports/LATEST` names
+`20261215-112700-c25182b6`, which commits no GDS), so there is nothing newer
+to refresh to. The plain containment rules `li1.enclosing.licon1.1`,
+`met1.enclosing.mcon.1` and `tap.enclosing.licon.1` report zero findings on
+this file: every flagged cut is fully covered, and only the two-edge margin
+is short. No gate in this repo requires a mirrored layout to be clean; the
+counts above are this block's documented findings until the upstream generator
+is corrected and the mirror is re-ingested, which #10377 tracks for its own
+rule on this same file.
+
+`tests/test_gallery_block_drc_findings.py` re-hashes the staged file and
+re-runs these three rules against it. A refresh or a deck change that moves a
+count fails there until this section is re-measured. See
+[`../README.md`](../README.md#known-drc-findings-on-mirrored-layouts-issue-10427)
+for the record's format.

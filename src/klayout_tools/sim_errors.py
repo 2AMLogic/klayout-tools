@@ -79,6 +79,11 @@ class SimError(Exception):
     ``"batch_no_capacity"`` for a retryable batch-fleet capacity refusal.
     ``None`` (every other error today) emits no ``code`` field at all.
 
+    ``details`` (issue #10314) is an optional mapping of extra structured
+    evidence the CLI merges into the envelope's ``error`` object beside
+    ``code`` -- e.g. the ``diagnostics`` a selected pre-flight code emitted.
+    ``None`` adds nothing, so every other error envelope is unchanged.
+
     ``carried`` (issue #10741) names the caller's strings the message
     interpolates verbatim -- a request file's name, its ``engine`` -- for the
     CLI's ``--format text`` error line to show each of their control

@@ -3,7 +3,9 @@
 A tolerance ladder (`.options reltol` rungs) cannot be a `.control` loop --
 `.options` cannot be altered from the control language -- so the axis zips
 equal-length arrays of numbers by index, sits innermost (below `params`), and
-is emitted as one `.options` card per point in the generated deck. Sibling of
+is emitted as one `.options` card per point in the generated deck. Where that
+card sits, and what ngspice then runs with, is measured in
+`tests/test_sim_options_deck_order.py` (issue #11398). Sibling of
 `tests/test_sim_params.py`: unit tests need no simulator, the order
 measurement runs the real `ngspice -b` and skips without it.
 """
@@ -11,7 +13,6 @@ measurement runs the real `ngspice -b` and skips without it.
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -238,86 +239,9 @@ def test_op_sanity_refuses_an_options_axis():
 
 
 # --------------------------------------------------------------------------- #
-# Deck emission and the measured injection order
+# Through `klt sim`. Where the deck writer puts the `.options` cards is
+# measured in `tests/test_sim_options_deck_order.py` (issue #11398).
 # --------------------------------------------------------------------------- #
-
-
-def _write_deck(tmp_path: Path, point: sim.CornerPoint, **kwargs) -> list[str]:
-    deck = tmp_path / "deck.spice"
-    sim._write_corner_deck(
-        deck_path=str(deck),
-        netlist_path=str(tmp_path / "body.spice"),
-        models_lib=None,
-        point=point,
-        analysis={"kind": "op", "args": ""},
-        measurements_spec=[],
-        raw_path=None,
-        **kwargs,
-    )
-    return deck.read_text().splitlines()
-
-
-def test_decks_of_two_rungs_differ_only_by_the_options_card(tmp_path):
-    first, second = _expand({"options": {"reltol": [1e-3, 1e-4]}})
-    a = _write_deck(tmp_path, first)
-    b = _write_deck(tmp_path, second)
-    assert [x for x in a if x not in b] == [".options reltol=0.001"]
-    assert [x for x in b if x not in a] == [".options reltol=0.0001"]
-    assert len(a) == len(b)
-    # Ahead of the body include and of the control block.
-    assert a.index(".options reltol=0.001") < a.index(f".include {tmp_path}/body.spice")
-
-
-def test_deck_without_options_is_unchanged(tmp_path):
-    (point,) = _expand({})
-    assert not any(line.startswith(".options") for line in _write_deck(tmp_path, point))
-
-
-def test_options_card_precedes_request_level_ngspice_options(tmp_path):
-    (point,) = _expand({"options": {"reltol": [1e-4], "itl4": [100]}})
-    lines = _write_deck(tmp_path, point, ngspice_options={"reltol": 1e-2})
-    assert ".options itl4=100 reltol=0.0001" in lines
-    assert lines.index(".options itl4=100 reltol=0.0001") < lines.index(
-        ".options reltol=0.01"
-    )
-
-
-@_SKIP_NO_NGSPICE
-def test_real_ngspice_corner_card_wins_over_body_and_request_options(tmp_path):
-    """Measured, not assumed: ngspice honors the FIRST `.options` card that
-    sets a name, so the generated card (ahead of the `.include`) beats a
-    body-level `.options reltol=` and `options.ngspice_options`."""
-    (tmp_path / "body.spice").write_text("V1 in 0 1\nR1 in 0 1k\n.options reltol=0.5\n")
-    (point,) = _expand({"options": {"reltol": [1e-4]}})
-    lines = _write_deck(tmp_path, point, ngspice_options={"reltol": 0.25})
-    # Report the effective option from inside the run.
-    lines.insert(lines.index("quit"), "echo EFFECTIVE_RELTOL=$reltol")
-    deck = tmp_path / "probe.spice"
-    deck.write_text("\n".join(lines) + "\n")
-    out = subprocess.run(
-        ["ngspice", "-b", str(deck)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=tmp_path,
-    ).stdout
-    effective = [x for x in out.splitlines() if x.startswith("EFFECTIVE_RELTOL=")]
-    assert effective and float(effective[0].split("=", 1)[1]) == pytest.approx(1e-4)
-
-    # Control: without the corner axis the body-level card is the one in force.
-    (plain,) = _expand({})
-    base = _write_deck(tmp_path, plain, ngspice_options={"reltol": 0.25})
-    base.insert(base.index("quit"), "echo EFFECTIVE_RELTOL=$reltol")
-    deck.write_text("\n".join(base) + "\n")
-    out = subprocess.run(
-        ["ngspice", "-b", str(deck)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=tmp_path,
-    ).stdout
-    effective = [x for x in out.splitlines() if x.startswith("EFFECTIVE_RELTOL=")]
-    assert float(effective[0].split("=", 1)[1]) == pytest.approx(0.5)
 
 
 @_SKIP_NO_NGSPICE
@@ -405,14 +329,6 @@ def test_seed_zips_by_index_and_duplicate_seeds_are_refused():
 def test_exclude_options_can_drop_one_seed():
     points = _expand({"options": {"seed": [101, 202]}}, [{"options": {"seed": 101}}])
     assert [p.corner_id for p in points] == ["default/novdd/27C/options:seed=202"]
-
-
-def test_seed_deck_card_is_an_integer_ahead_of_the_body(tmp_path):
-    for point in _expand({"options": {"seed": [101, 2147483647]}}):
-        lines = _write_deck(tmp_path, point)
-        card = f".options seed={point.options['seed']}"
-        assert card in lines
-        assert lines.index(card) < lines.index(f".include {tmp_path}/body.spice")
 
 
 def test_wire_revalidates_the_seed_range():

@@ -45,6 +45,7 @@ from typing import Any
 
 from .extract import run_extract
 from .extract_netselect import SelectorWarning
+from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_runset_flags import (
     RUNSET_ENGINE,
     parse_deck_vars,
@@ -72,17 +73,11 @@ class PexRunset:
 
 @dataclass(frozen=True)
 class PexExtractOptions:
-    """The 27 ``klt pex`` extraction options every internal helper threads
-    toward ``run_extract`` (issue #7818).
+    """Extraction options shared by PEX dry runs and measured runs (issue #7818).
 
-    Before this bundle each of the internal signatures between
-    :func:`klayout_tools.pex.run_pex` /
-    :func:`klayout_tools.pex_dry_run.run_pex_dry_run` and ``run_extract``
-    re-declared all of them verbatim, so one new ``klt pex`` extraction flag
-    meant five identical signature edits. The public entry points keep their
-    flat keyword signatures and construct this bundle once; every field
-    default is the ``None``/``False`` a caller passed before the flag
-    existed, so the ``run_extract`` calls these feed are unchanged."""
+    The public entry points collect their keyword arguments here so each leg
+    can forward the applicable options to ``run_extract``.
+    """
 
     top: str | None = None
     pdk_variant: str | None = None
@@ -104,17 +99,19 @@ class PexExtractOptions:
     resistance_graph: bool = False
     resistance_graph_r_cut_ohm: float | None = None
     resistance_network: bool = False
-    resistance_graph_caps: Mapping[str, int] | None = None
+    resistance_graph_caps: ResistanceGraphCaps | None = None
     parasitic_variants: Sequence[str] | None = None
     substrate_tie_ohms: float | None = None
     mom_rlc_net: str | None = None
     mom_rlc_resistance_ohm: float | None = None
     mom_rlc_capacitance_ff: float | None = None
     mom_rlc_inductance_nh: float | None = None
+    # Issue #11236: the `--parasitics-file` coefficient file, or `None`.
+    parasitics_file: str | None = None
 
     def run_extract_kwargs(self) -> dict[str, Any]:
         """The keyword arguments of the parasitics-path ``run_extract`` call
-        ``klt pex`` always makes: the 27 fields plus the two derived emission
+        ``klt pex`` always makes: the options plus the two derived emission
         switches, exactly as the pre-bundle call passed them -- ``None``/
         ``False`` whenever the flags were never given (issues #1558, #2854,
         #2686, #4037, #9556), ``emit_selected_resistance`` tracking
@@ -155,9 +152,10 @@ class PexExtractOptions:
             "mom_rlc_resistance_ohm": self.mom_rlc_resistance_ohm,
             "mom_rlc_capacitance_ff": self.mom_rlc_capacitance_ff,
             "mom_rlc_inductance_nh": self.mom_rlc_inductance_nh,
+            "parasitics_file": self.parasitics_file,
         }
 
-    def device_only_kwargs(self) -> dict[str, Any]:
+    def device_only_kwargs(self, deck_name: str | None = None) -> dict[str, Any]:
         """The 12-field subset the parasitic-free device-only leg
         (:func:`klayout_tools.pex._extract_device_only_leg`, issue #3298)
         can serve: the parasitics-only options (``critical_nets``,
@@ -168,7 +166,9 @@ class PexExtractOptions:
         served: that leg is the testbench's DUT on another run, so it has to
         declare the same interface as the parasitic one -- an over-promoted
         device-only ``.SUBCKT`` would fail to bind exactly as the parasitic
-        one did before the controls were forwarded."""
+        one did before the controls were forwarded. So is the coefficient
+        file (issue #11236): without ``--deck`` it is the only source of
+        layers, so even a parasitic-free leg needs it."""
         from .decks.parasitics import device_deck_options
 
         return {
@@ -184,6 +184,9 @@ class PexExtractOptions:
             "pin_source_cells": self.pin_source_cells,
             "label_layers": self.label_layers,
             "device_models": self.device_models,
+            # Only when the file *is* the deck (issue #11236): beside a curated
+            # deck it supplies coefficients, which this leg does not model.
+            "parasitics_file": None if deck_name else self.parasitics_file,
         }
 
 
@@ -308,6 +311,11 @@ def extract_options(runset: PexRunset | None) -> dict[str, Any]:
     }
 
 
+def has_parasitic_source(deck_name: str | None, parasitics_file: str | None) -> bool:
+    """A runset leg with either input also runs the parasitic extraction."""
+    return deck_name is not None or parasitics_file is not None
+
+
 def refuse_unsupported(
     runset: PexRunset | None,
     *,
@@ -332,8 +340,8 @@ def refuse_unsupported(
     a plain leg has none. Silence would be worse than refusal: a caller who
     believes any of these is in force would read the report as if it were.
 
-    ``merged`` says the run gave ``--deck <curated>`` under this engine, so
-    the leg is the merged route and attaches the curated parasitic network:
+    ``merged`` says the run gave a curated deck or a coefficient file, so
+    the leg attaches the selected parasitic network:
     that route carries ``--digital-in-place`` (issue #11089), and the
     declaration is then checked against the cards it actually wrote. The
     other three options are refused on both shapes.
@@ -360,7 +368,7 @@ def refuse_unsupported(
         "parasitics; see docs/cli/pex.md, 'Runset engine'"
         + (
             ". --digital-in-place needs a parasitic network to disclose: the "
-            "merged route (--deck <curated>) attaches the curated one and "
+            "merged route (--deck <curated> or --parasitics-file) attaches one and "
             "accepts the declaration"
             if "--digital-in-place" in refused
             else ""
@@ -375,13 +383,9 @@ def extraction_fields(extract_report: Mapping[str, Any]) -> dict[str, Any]:
     A runset leg carries the following fields:
 
     - ``engine`` -- ``"klayout-runset"``.
-    - ``parasitics_carried`` -- ``false`` for a plain runset leg (no R/C
-      cards, so a ``delta[]`` over it is a device-representation delta, not
-      a parasitic one). ``true`` only for a merged leg
-      (``--deck <curated>``, issue #6606) whose correspondence actually
-      attached at least one parasitic card; the grading policy this field
-      feeds is ``klt signoff``'s ``no_parasitics`` refusal (issue #6606
-      AC 4 -- ``signoff_pex_disclosure.parasitic_free_refusal``).
+    - ``parasitics_carried`` -- whether the merged writer attached any R/C
+      cards. A plain runset leg always reports false. This field feeds the
+      ``klt signoff`` parasitic-free refusal.
     - ``params_not_carried`` -- per device class, the measured parameters the
       ``X`` cards do **not** carry, so those devices simulate at the PDK
       subcircuit's own defaults. ``{}`` once every parameter is declared with
@@ -460,21 +464,16 @@ def run_extract_leg(
     - ``runset is None`` -- the curated-deck engine, ``run_extract`` with
       the parasitics path on: the only shape before the runset route
       existed, and the exact call this module's callers made then.
-    - ``runset is not None`` and no ``deck_name`` -- the runset engine's
+    - ``runset is not None`` and no parasitic source -- the runset engine's
       device-only leg (``extract_options(runset)``).
-    - ``runset is not None`` **and** ``deck_name`` -- the merged route
-      (issue #6606): :func:`klayout_tools.pex_merged_leg.merged_runset_extract`
-      runs the runset leg *and* a curated parasitic extraction, joins them
-      by the geometric net correspondence, and attaches the curated
-      parasitic network to the runset devices. ``deck_name`` and the
-      ``label_layers``/``device_models``/``critical_net*`` fields of
-      ``options`` route to the curated leg here; every other option only a
-      richer curated parasitic model could serve is refused by name in there.
+    - A runset with a deck or coefficient file runs the merged route
+      (issue #6606). The parasitic extraction applies the critical-net
+      selectors and supplies the R/C network attached to the runset nodes.
 
     Raises :class:`ExtractError` (the caller wraps it into a ``PexError``)
     for every extraction-side failure and usage refusal.
     """
-    if runset is not None and deck_name:
+    if runset is not None and has_parasitic_source(deck_name, options.parasitics_file):
         from .pex_merged_leg import merged_runset_extract
 
         return merged_runset_extract(

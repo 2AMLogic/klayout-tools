@@ -35,9 +35,9 @@ def add_pex_digital_in_place_args(pex_parser: argparse.ArgumentParser) -> None:
             "(inter-block coupling, shared supply and ground, substrate). "
             "Requires --digital-switch-source; refused with two or more "
             "--top, --measure-command, --extract-only, and --engine "
-            "klayout-runset without --deck (the merged route, --deck "
-            "<curated>, carries it; a merged leg that attaches no parasitic "
-            "card is refused after extraction). Absent, `digital_in_place` "
+            "klayout-runset without a parasitic source (--deck or "
+            "--parasitics-file). A merged leg that attaches no parasitic "
+            "card is refused after extraction. Absent, `digital_in_place` "
             "is null and the report is byte-identical to before this option "
             "existed."
         ),

@@ -125,10 +125,19 @@ def spef_net_check_lines(
 
     ``net_names`` uses the unescaped design spelling returned by
     ``post_route_sta._spef_net_names`` and OpenSTA's ``get_full_name`` (issue
-    #1422). The SPEF side counts every listed name found in the design. The
-    design side skips empty or driver-only internal nets and collects missing
-    names: the first :data:`SPEF_MISSING_NETS_SAMPLE_LIMIT`, or all of them
-    with ``full_lists`` (issue #11187)."""
+    #1422). Both count pairs resolve names against one ``get_nets -quiet *``
+    enumeration of the linked design, keyed by ``get_full_name`` in a Tcl
+    array, so the OpenSTA query count stays at one bulk query per session
+    however many names the SPEF declares (issue #11351: the per-name
+    ``get_nets`` pattern search it replaced -- one per SPEF name, each over
+    the whole linked design -- was reported to keep the first corner of a
+    660,000-instance DEF from reaching ``read_spef`` for tens of minutes).
+
+    The SPEF side counts every listed name found in the design, including
+    nets the design side's own eligibility test excludes. The design side
+    skips empty or driver-only internal nets and collects missing names: the
+    first :data:`SPEF_MISSING_NETS_SAMPLE_LIMIT`, or all of them with
+    ``full_lists`` (issue #11187)."""
     if full_lists:
         limit_lines: list[str] = []
         missing_branch = "    } else {"
@@ -139,24 +148,28 @@ def spef_net_check_lines(
         )
     return [
         f"set klt_spef_nets [list {tcl_net_list(net_names)}]",
-        "set klt_spef_annotated 0",
         "foreach klt_spef_net $klt_spef_nets {",
         "    set klt_spef_have($klt_spef_net) 1",
-        "    if {[llength [get_nets -quiet $klt_spef_net]] > 0} {",
-        "        incr klt_spef_annotated",
-        "    }",
         "}",
         "set klt_design_total 0",
         "set klt_design_annotated 0",
         "set klt_design_missing {}",
         *limit_lines,
         "foreach klt_design_net [get_nets -quiet *] {",
+        "    set klt_design_name [get_full_name $klt_design_net]",
+        "    set klt_design_have($klt_design_name) 1",
         *SPEF_SKIP_DRIVER_ONLY,
         "    incr klt_design_total",
-        "    if {[info exists klt_spef_have([get_full_name $klt_design_net])]} {",
+        "    if {[info exists klt_spef_have($klt_design_name)]} {",
         "        incr klt_design_annotated",
         missing_branch,
-        "        lappend klt_design_missing [get_full_name $klt_design_net]",
+        "        lappend klt_design_missing $klt_design_name",
+        "    }",
+        "}",
+        "set klt_spef_annotated 0",
+        "foreach klt_spef_net $klt_spef_nets {",
+        "    if {[info exists klt_design_have($klt_spef_net)]} {",
+        "        incr klt_spef_annotated",
         "    }",
         "}",
         f'puts "{SPEF_NET_CHECK_BEGIN}"',
