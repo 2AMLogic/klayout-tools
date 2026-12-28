@@ -135,13 +135,23 @@ def _passivity_eigenvalues(s: list[complex]) -> list[float]:
 # --- acceptance: a spiral over a conductive substrate ------------------------
 
 
-def test_spiral_over_a_conductive_wafer_has_a_bracketed_q_peak_and_srf(tmp_path):
+@pytest.fixture(scope="module")
+def wafer_report(tmp_path_factory):
+    return _solve(
+        tmp_path_factory.mktemp("wafer"),
+        "spiral",
+        ports=[{}, {}],
+        frequencies_hz=_log_sweep(6, 1.0e9, 1.0e11),
+    )
+
+
+def test_spiral_over_a_conductive_wafer_has_a_bracketed_q_peak_and_srf(wafer_report):
     """A winding with two terminal ports over a conductive stack returns
     finite two-port S-parameters at every frequency, and the sweep brackets
     an interior port-Q maximum and the first inductive-to-capacitive
     crossing of the driving-point impedance."""
     frequencies_hz = _log_sweep(6, 1.0e9, 1.0e11)
-    report = _solve(tmp_path, "spiral", ports=[{}, {}], frequencies_hz=frequencies_hz)
+    report = wafer_report
     points = report["full_wave_sweep"]
     assert [p["frequency_hz"] for p in points] == frequencies_hz
     # The terminal ports take no position; the default impedance is applied.
@@ -245,7 +255,7 @@ def test_zero_conductivity_substrate_adds_no_loss(tmp_path):
 def test_an_unbracketed_sweep_reports_null_and_says_so(tmp_path):
     frequencies_hz = [1.0e8, 3.0e8, 9.0e8]
     report = _solve(
-        tmp_path, "low", layers=PEC, ports=[{}, {}], frequencies_hz=frequencies_hz
+        tmp_path, "low", layers=[OXIDE], ports=[{}, {}], frequencies_hz=frequencies_hz
     )
     points = report["full_wave_sweep"]
     q = [_two_port(p)["port_q"] for p in points]
@@ -273,6 +283,7 @@ def test_an_unbracketed_sweep_reports_null_and_says_so(tmp_path):
 # --- requests the model cannot represent name the condition -----------------
 
 
+# A uniform oxide exercises port validation without integrating a ground-plane image.
 @pytest.mark.parametrize(
     ("layers", "ports", "sigma", "condition"),
     [
@@ -283,20 +294,20 @@ def test_an_unbracketed_sweep_reports_null_and_says_so(tmp_path):
             "dielectric_stack",
         ),
         (
-            [PEC[0]],
+            [OXIDE],
             [{"reference_impedance_ohm": 50.0}],
             CONDUCTIVITY_S_PER_M,
             "exactly two ports",
         ),
         (
-            PEC,
+            [OXIDE],
             [{"position_um": 0.0}, {"position_um": 50.0}],
             CONDUCTIVITY_S_PER_M,
             "take no position",
         ),
-        (PEC, [{}, {}], None, "conductivity_s_per_m"),
+        ([OXIDE], [{}, {}], None, "conductivity_s_per_m"),
         (
-            PEC,
+            [OXIDE],
             [{"reference_impedance_ohm": -50.0}, {}],
             CONDUCTIVITY_S_PER_M,
             "positive",
@@ -336,7 +347,7 @@ def test_a_polygon_winding_is_refused_not_approximated(tmp_path):
                 "z1_um": OXIDE_TOP_UM,
                 "conductivity_S_per_m": CONDUCTIVITY_S_PER_M,
             },
-            *PEC,
+            OXIDE,
         ],
     }
     spec_path = tmp_path / "outline.mom.json"
@@ -348,9 +359,8 @@ def test_a_polygon_winding_is_refused_not_approximated(tmp_path):
 # --- the Touchstone export ----------------------------------------------------
 
 
-def test_touchstone_comments_report_the_winding_quantities_with_units(tmp_path):
-    frequencies_hz = _log_sweep(4, 1.0e9, 1.0e11)
-    report = _solve(tmp_path, "s2p", ports=[{}, {}], frequencies_hz=frequencies_hz)
+def test_touchstone_comments_report_the_winding_quantities_with_units(wafer_report):
+    report = wafer_report
     summary = report["winding_two_port_summary"]
     text = write_touchstone_s2p(report)
     lines = text.splitlines()
@@ -358,7 +368,7 @@ def test_touchstone_comments_report_the_winding_quantities_with_units(tmp_path):
     # The data layout is untouched: one option line, one line per frequency.
     assert lines.count("# HZ S RI R 50.0") == 1
     data = [line for line in lines if line and not line.startswith(("!", "#"))]
-    assert len(data) == len(frequencies_hz)
+    assert len(data) == len(report["full_wave_sweep"])
     assert all(line.startswith("! ") for line in comments)
     joined = "\n".join(comments)
     assert "port 1 is the winding's start terminal" in joined
@@ -382,7 +392,7 @@ def test_touchstone_comments_report_the_winding_quantities_with_units(tmp_path):
     )
     lo, hi = summary["self_resonant_bracket_hz"]
     assert f"{lo:.6g} and {hi:.6g} Hz" in joined
-    assert "sweep coverage 1e+09 to 1e+11 Hz, 4 points" in joined
+    assert "sweep coverage 1e+09 to 1e+11 Hz, 6 points" in joined
 
 
 def test_touchstone_comments_are_unchanged_for_a_line_report():

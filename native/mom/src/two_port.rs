@@ -163,19 +163,6 @@ fn grounded_port(zs: Complex64, y: Complex64) -> Result<(Complex64, f64), String
     Ok((z, port_q))
 }
 
-/// The port's reference impedance, ohms; `number` is its 1-based port number.
-fn reference_impedance(port: &PortRequest, number: usize) -> Result<f64, String> {
-    let z0 = port
-        .reference_impedance_ohm
-        .unwrap_or(crate::contract::DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM);
-    if !z0.is_finite() || z0 <= 0.0 {
-        return Err(format!(
-            "port {number}'s reference_impedance_ohm must be positive and finite, got {z0}"
-        ));
-    }
-    Ok(z0)
-}
-
 /// Fill the two-port winding model into a finished sweep. `points` carry the
 /// full-wave impedance matrix and (with a stack) the substrate correction;
 /// `shunt_sweep` is the layered shunt at the same frequencies.
@@ -220,7 +207,7 @@ pub(crate) fn attach(
                  omit position_um"
             ));
         }
-        z0_ohm[index] = reference_impedance(port, number)?;
+        z0_ohm[index] = port.reference_impedance(number)?;
     }
     if !conductor.polygons.is_empty() {
         return Err(format!(

@@ -159,6 +159,21 @@ pub struct PortRequest {
     pub reference_impedance_ohm: Option<f64>,
 }
 
+impl PortRequest {
+    /// Resolve the reference impedance in ohms. Diagnostics use the RF port number.
+    pub(crate) fn reference_impedance(&self, number: usize) -> Result<f64, String> {
+        let z0 = self
+            .reference_impedance_ohm
+            .unwrap_or(DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM);
+        if !z0.is_finite() || z0 <= 0.0 {
+            return Err(format!(
+                "port {number}'s reference_impedance_ohm must be positive and finite, got {z0}"
+            ));
+        }
+        Ok(z0)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ConductorRequest {
     /// Electrical node name (e.g. a net name). Multiple boxes may share a

@@ -492,25 +492,18 @@ fn resolve_ports(
     }
 
     let mut resolved: Vec<ResolvedPort> = Vec::with_capacity(2);
-    for (i, port) in ports.iter().enumerate() {
-        let reference_impedance_ohm = port
-            .reference_impedance_ohm
-            .unwrap_or(crate::contract::DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM);
-        if !reference_impedance_ohm.is_finite() || reference_impedance_ohm <= 0.0 {
-            return Err(format!(
-                "port {i}'s reference_impedance_ohm must be positive and finite, got \
-                 {reference_impedance_ohm}"
-            ));
-        }
+    for (index, port) in ports.iter().enumerate() {
+        let number = index + 1;
+        let reference_impedance_ohm = port.reference_impedance(number)?;
         let Some(position_um) = port.position_um.filter(|p| p.is_finite()) else {
             return Err(format!(
-                "port {i}: position_um must be finite, got {:?}",
+                "port {number}: position_um must be finite, got {:?}",
                 port.position_um
             ));
         };
         if position_um < axis_lo_um - 1e-6 || position_um > axis_hi_um + 1e-6 {
             return Err(format!(
-                "port {i}'s position_um ({position_um:.6}) lies outside the modeled bar span \
+                "port {number}'s position_um ({position_um:.6}) lies outside the modeled bar span \
                  [{axis_lo_um:.6}, {axis_hi_um:.6}] um -- a port outside the modeled geometry \
                  has nothing to de-embed against"
             ));
@@ -1670,7 +1663,7 @@ mod tests {
         let err = solve_full_wave_sweep(&conductors, 1.0, &[1.0e9], 5.0, &capacitance, &ports)
             .unwrap_err();
         assert!(
-            err.contains("outside the modeled bar span"),
+            err.contains("port 2's position_um") && err.contains("outside the modeled bar span"),
             "unexpected error: {err}"
         );
     }
