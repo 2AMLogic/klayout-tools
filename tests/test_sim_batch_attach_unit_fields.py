@@ -45,6 +45,19 @@ def _collects(row, point):
         return scope.report_scope_problem("job-1", [row], [point]) is None
 
 
+def test_fake_worker_requires_the_point_for_a_request_id():
+    # A single-rail ID omits the rail name. The same ID could refer to avdd.
+    point = CornerPoint(None, {"avdd": 1.8}, 16)
+    with pytest.raises(ValueError, match="pass points="):
+        sim_report([point.corner_id])
+    (row,) = json.loads(sim_report(points=[point]))["corners"]
+    assert (row["process"], row["supply_v"], row["temperature_c"]) == (
+        None,
+        {"avdd": 1.8},
+        16,
+    )
+
+
 @pytest.mark.parametrize("label", ["exact", "respelled"])
 @pytest.mark.parametrize("field", _FIELDS)
 def test_attach_compares_each_unit_field(field, label):

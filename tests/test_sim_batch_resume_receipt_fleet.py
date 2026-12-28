@@ -57,21 +57,20 @@ def _receipt_fleet_fixture(tmp_path, monkeypatch):
     unreadable: set[str] = set()
     gone: set[str] = set()
     uploads: dict[str, list[str]] = {}
-    grid = SimpleNamespace(ids=[], default_state="running")
+    grid = SimpleNamespace(default_state="running")
 
     def _transport(argv, timeout_s):
         joined = " ".join(argv)
         captured = uploaded_request_of(argv)
         if captured is not None:
             document, job_id = captured
-            points = sim._corner_points_from_wire(
-                document.get("_explicit_points") or []
+            points = (
+                sim._corner_points_from_wire(document["_explicit_points"])
+                if "_explicit_points" in document
+                else sim.expand_corners(document["corners"], [])
             )
-            ids = [point.corner_id for point in points] or list(grid.ids)
-            uploads[job_id] = ids
-            runner.outputs_by_job[job_id] = {
-                "report.json": _sim_report(corner_ids=tuple(ids))
-            }
+            uploads[job_id] = [point.corner_id for point in points]
+            runner.outputs_by_job[job_id] = {"report.json": _sim_report(points=points)}
         if "head-object" in argv and any(
             f"jobs/{job}/job.json" in joined for job in gone
         ):
@@ -99,8 +98,8 @@ def _receipt_fleet_fixture(tmp_path, monkeypatch):
         corners={"supply_v": {"vdd": [1.8]}, "temperature_c": [-40, 0, 27, 125]},
     )
     request["batch"]["poll_timeout_s"] = 0.05
-    grid.ids = [point.corner_id for point in sim.expand_corners(request["corners"], [])]
-    assert len(grid.ids) == 4
+    points = sim.expand_corners(request["corners"], [])
+    assert len(points) == 4
     path = _write_request(tmp_path, request)
     artifacts = tmp_path / "artifacts"
 
@@ -117,7 +116,8 @@ def _receipt_fleet_fixture(tmp_path, monkeypatch):
         artifacts=artifacts,
         request=request,
         rewrite=lambda document: _write_request(tmp_path, document),
-        ids=grid.ids,
+        points=points,
+        ids=[point.corner_id for point in points],
         fleet=grid,
     )
 
@@ -260,7 +260,7 @@ def test_units_recovered_from_a_job_killed_at_its_ceiling_are_not_run_again(
     the other two."""
     fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
     recorded = _abandoned_first_run(fixture)
-    finished = json.loads(_sim_report(corner_ids=tuple(fixture.ids)))["corners"][:2]
+    finished = json.loads(_sim_report(points=fixture.points[:2]))["corners"]
     fixture.states[recorded] = "timeout"
     fixture.runner.outputs_by_job[recorded] = {"harness.log": "no report"}
     fixture.fleet.default_state = "done"
@@ -424,9 +424,8 @@ def unstarted_receipt(tmp_path, monkeypatch):
     """A first launch with an unknown outcome that did not allocate a host."""
     _write_body(tmp_path)
     request = _batch_request(tmp_path, corners={"temperature_c": [-40, 27]})
-    ids = [point.corner_id for point in sim.expand_corners(request["corners"], [])]
-    fleet = PaidFleet(ids[0])
-    fleet.outputs = {"report.json": _sim_report(corner_ids=tuple(ids))}
+    points = sim.expand_corners(request["corners"], [])
+    fleet = PaidFleet(_sim_report(points=points))
     _install_fake_batch_transport(monkeypatch, runner=fleet)
     path = _write_request(tmp_path, request)
     artifacts = tmp_path / "artifacts"

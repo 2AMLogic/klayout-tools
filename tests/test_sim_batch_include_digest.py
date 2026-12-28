@@ -316,9 +316,9 @@ def _batch_report(pdk, tmp_path, monkeypatch, runner_entry, **run_kwargs):
     runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
     runner.default = fake_completed(_status("done"))
 
-    def runner_report(corner_ids):
+    def runner_report(points):
         return _sim_report(
-            corner_ids,
+            points=points,
             netlist_sha256=deck_sha,
             netlist_closure=[
                 {"path": "netlist.cir", "scope": "external", "sha256": deck_sha},
@@ -334,9 +334,7 @@ def _batch_report(pdk, tmp_path, monkeypatch, runner_entry, **run_kwargs):
                 points = sim._corner_points_from_wire(request["_explicit_points"])
             else:
                 points = sim.expand_corners(request["corners"], [])
-            runner.outputs_by_job[job_id] = {
-                "report.json": runner_report([point.corner_id for point in points])
-            }
+            runner.outputs_by_job[job_id] = {"report.json": runner_report(points)}
         return runner(argv, timeout_s)
 
     monkeypatch.setattr(sb, "_run_subprocess", register_shard_report)

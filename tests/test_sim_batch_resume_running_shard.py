@@ -100,14 +100,10 @@ class _Fleet:
             captured = uploaded_request_of(argv)
             if captured is not None:
                 document, job = captured
-                ids = [
-                    point.corner_id
-                    for point in sim._corner_points_from_wire(
-                        document["_explicit_points"]
-                    )
-                ]
+                points = sim._corner_points_from_wire(document["_explicit_points"])
+                ids = [point.corner_id for point in points]
                 self.runner.outputs_by_job[job] = {
-                    "report.json": _sim_report(corner_ids=tuple(ids))
+                    "report.json": _sim_report(points=points)
                 }
                 self.submitted.append(ids)
                 self.holder.update({unit: job for unit in ids})

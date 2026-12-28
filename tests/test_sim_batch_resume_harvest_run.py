@@ -88,12 +88,10 @@ def _harvest_run_fixture(
         captured = uploaded_request_of(argv)
         if captured is not None:
             document, job_id = captured
-            ids = [
-                point.corner_id
-                for point in sim._corner_points_from_wire(document["_explicit_points"])
-            ]
+            points = sim._corner_points_from_wire(document["_explicit_points"])
+            ids = [point.corner_id for point in points]
             runner.outputs_by_job[job_id] = {
-                "report.json": _sim_report(corner_ids=tuple(ids)),
+                "report.json": _sim_report(points=points),
                 "worker_environment.json": _capture(cpu_model=job_id),
             }
             submitted.append(ids)
@@ -435,14 +433,9 @@ def test_resume_single_job_keeps_outstanding_draws(tmp_path, monkeypatch, with_p
             uploads.append(wire)
             assert not {"corners", "monte_carlo", "exclude"}.intersection(document)
             points = sim._corner_points_from_wire(wire)
-            report = json.loads(_sim_report([p.corner_id for p in points]))
-            for corner, point in zip(report["corners"], points, strict=True):
+            report = json.loads(_sim_report(points=points))
+            for corner in report["corners"]:
                 corner.update(
-                    params=point.params,
-                    monte_carlo={
-                        "sample_index": point.sample_index,
-                        "seed": point.mc_seed["rndseed"],
-                    },
                     runtime_s=2.0 if resuming else 1.0,
                     measurements=[
                         dict(name="vout", value=1.0, margin=None, status="pass")

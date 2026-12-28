@@ -160,7 +160,8 @@ def test_unsharded_attach_by_job_id_is_unchanged(tmp_path, monkeypatch):
     request, so the worker's underscore labels collect (#11633)."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report(corner_ids=tuple(_CORNER_IDS))}
+    points = sim.expand_corners({"temperature_c": list(range(4))}, [])
+    runner.outputs = {"report.json": _sim_report(_CORNER_IDS, points=points)}
     _install_fake_batch_transport(monkeypatch, runner=runner)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     path = _request(tmp_path)

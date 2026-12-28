@@ -434,8 +434,12 @@ def test_sharded_reservation_refusal_is_never_a_fresh_submission(
     shard_map = json.loads((tmp_path / "out" / "batch-shards.json").read_text())
     assert [shard["state"] for shard in shard_map["shards"]] == ["submitted"] * 2
     healthy = _RefusingRunner(refusals=0)
+    request = json.loads((tmp_path / "request.json").read_text())
+    points = {p.corner_id: p for p in sim.expand_corners(request["corners"], [])}
     healthy.outputs_by_job = {
-        shard["job_id"]: {"report.json": _sim_report(corner_ids=tuple(shard["units"]))}
+        shard["job_id"]: {
+            "report.json": _sim_report(points=[points[u] for u in shard["units"]])
+        }
         for shard in shard_map["shards"]
     }
     third = _fleet(tmp_path, monkeypatch, healthy, resume=True)

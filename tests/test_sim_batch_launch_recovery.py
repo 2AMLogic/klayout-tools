@@ -36,11 +36,10 @@ def _collect_command(error):
 def _corner_request(tmp_path, monkeypatch, *, two_hosts=False):
     _write_body(tmp_path)
     points = [sim.CornerPoint(None, {"vdd": 1.8}, temp) for temp in (27, 125)]
-    fleet = _install_fake_batch_transport(
-        monkeypatch, runner=PaidFleet(points[0].corner_id)
-    )
     report = _graded_report_document(json.loads(_sim_report(points=points)))
-    fleet.outputs = {"report.json": json.dumps(report)}
+    fleet = _install_fake_batch_transport(
+        monkeypatch, runner=PaidFleet(json.dumps(report))
+    )
     request = _batch_request(
         tmp_path,
         corners={"supply_v": {"vdd": [1.8]}, "temperature_c": [27, 125]},

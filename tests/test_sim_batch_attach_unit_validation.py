@@ -118,8 +118,8 @@ def test_attach_cannot_grade_a_passing_report_for_a_different_circuit(
 def test_attach_rejects_other_unit_coordinates(
     tmp_path, monkeypatch, label, additional_fields
 ):
-    report = json.loads(_sim_report(corner_ids=(label,)))
-    report["corners"][0].update(process=None, supply_v={}, **additional_fields)
+    report = json.loads(_sim_report([label], points=[sim.CornerPoint(None, {}, 27)]))
+    report["corners"][0].update(additional_fields)
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {"report.json": json.dumps(report)}

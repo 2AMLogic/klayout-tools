@@ -89,7 +89,10 @@ def test_corner_job_attach_verifies_the_inputs_before_collection(
     assert receipt["request_sha256"] == submitted["request_sha256"]
     runner.calls.clear()
     runner.default = fake_completed(_status("done", job_id=job_id))
-    runner.outputs = {"report.json": _sim_report([f"{p}_1.800_27" for p in process])}
+    points = sim.expand_corners(request["corners"], [])
+    runner.outputs = {
+        "report.json": _sim_report([f"{p}_1.800_27" for p in process], points=points)
+    }
 
     report = sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=job_id)
     assert report["corner_count"] == 3

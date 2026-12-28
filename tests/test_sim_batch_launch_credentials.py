@@ -54,10 +54,7 @@ def _materialize_report(argv: list[str], points: list[Any]) -> None:
     destination = argv[argv.index("cp") + 2]
     report_path = Path(destination) / "report.json"
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    doc = json.loads(_sim_report(corner_ids=tuple(p.corner_id for p in points)))
-    for corner, point in zip(doc["corners"], points, strict=True):
-        corner["temperature_c"] = point.temperature_c
-    report_path.write_text(json.dumps(doc), encoding="utf-8")
+    report_path.write_text(_sim_report(points=points), encoding="utf-8")
 
 
 class _RecordingSubprocess:

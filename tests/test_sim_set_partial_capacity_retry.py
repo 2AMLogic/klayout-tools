@@ -153,7 +153,7 @@ def _corner_fleet(tmp_path, monkeypatch, retries):
             worker = json.loads((Path(source) / "request.json").read_text())
             points = sim._corner_points_from_wire(worker["_explicit_points"])
             submitted[job] = [point.corner_id for point in points]
-            runner.outputs_by_job[job] = {"report.json": _sim_report(submitted[job])}
+            runner.outputs_by_job[job] = {"report.json": _sim_report(points=points)}
         if argv[1] == "launch" and "--apply" in argv:
             jobs.append(argv[3])
             if 2 <= len(jobs) <= retries + 1:

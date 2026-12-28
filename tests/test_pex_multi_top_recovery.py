@@ -23,6 +23,7 @@ import os
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
+from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.pex import PexError, run_pex
@@ -154,14 +155,8 @@ class _Fleet:
         if captured is not None:
             document, job_id = captured
             self.uploads.append(job_id)
-            report = json.loads(
-                _sim_report(
-                    corner_ids=tuple(
-                        f"default/novdd/{int(point['temperature_c'])}C"
-                        for point in document["_explicit_points"]
-                    )
-                )
-            )
+            points = sim._corner_points_from_wire(document["_explicit_points"])
+            report = json.loads(_sim_report(points=points))
             for corner in report["corners"]:
                 corner["measurements"] = [_measurement(1.4)]
             self.runner.outputs_by_job[job_id] = (

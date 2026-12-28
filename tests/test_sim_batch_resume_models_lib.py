@@ -62,12 +62,10 @@ def _client_install(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
 
 
-def _worker_report(ids, image: dict) -> str:
-    """The report of a job that ran ``ids`` on ``image``: the image's library
+def _worker_report(points, image: dict) -> str:
+    """The report of a job that ran ``points`` on ``image``: the image's library
     digest, and its divider output on every corner."""
-    document = json.loads(
-        _sim_report(corner_ids=tuple(ids), models_lib_sha256=image["sha"])
-    )
+    document = json.loads(_sim_report(points=points, models_lib_sha256=image["sha"]))
     for corner in document["corners"]:
         corner["measurements"] = [
             {
@@ -101,14 +99,13 @@ def _request(tmp_path, **overrides) -> Path:
     return _write_request(tmp_path, request)
 
 
-def _fake_fleet(monkeypatch, image: dict, *, whole: list[str] | None = None):
+def _fake_fleet(monkeypatch, image: dict):
     """The fake transport under ``image``, for every run of one test. Each
     shard's job reports the image as it stands when the job is uploaded, so a
     job re-attached later still answers for the image that ran it. Returns
     the runner, what the fleet received (each job's corner ids) and
     ``control``: the first job whose corner ids ``control["fail"]`` accepts
-    fails terminally and leaves its units unrun, which disarms it. A job sent
-    the whole request has no explicit points; ``whole`` is its ids."""
+    fails terminally and leaves its units unrun, which disarms it."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -129,13 +126,14 @@ def _fake_fleet(monkeypatch, image: dict, *, whole: list[str] | None = None):
         captured = uploaded_request_of(argv)
         if captured is not None:
             document, job_id = captured
-            ids = document.get("_explicit_points") and [
-                point.corner_id
-                for point in sim._corner_points_from_wire(document["_explicit_points"])
-            ]
-            ids = ids or whole
+            points = (
+                sim._corner_points_from_wire(document["_explicit_points"])
+                if "_explicit_points" in document
+                else sim.expand_corners(document["corners"], [])
+            )
+            ids = [point.corner_id for point in points]
             runner.outputs_by_job[job_id] = {
-                "report.json": _worker_report(ids, image),
+                "report.json": _worker_report(points, image),
                 "worker_environment.json": _capture(cpu_model=job_id),
             }
             submitted.append(ids)
@@ -384,7 +382,7 @@ def test_every_job_block_names_the_corners_it_returned(tmp_path, monkeypatch):
         models=_FORMS["pdk_relative"],
         corners={"process": ["tt"], "temperature_c": _TEMPERATURES},
     )
-    _fake_fleet(monkeypatch, {"sha": _OLD, "vout": 0.5}, whole=_IDS)
+    _fake_fleet(monkeypatch, {"sha": _OLD, "vout": 0.5})
     artifacts = str(tmp_path / "artifacts")
     single = sim.run_sim(str(path), artifacts_dir=artifacts)
     sharded = sim.run_sim(str(path), artifacts_dir=artifacts, hosts=2)

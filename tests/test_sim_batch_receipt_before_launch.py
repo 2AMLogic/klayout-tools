@@ -26,6 +26,7 @@ from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _batch_request,
     _install_fake_batch_transport,
+    _sim_report,
     _status,
     _write_body,
     _write_request,
@@ -55,7 +56,9 @@ class _FullDiskStderr(io.StringIO):
 
 @pytest.fixture
 def fleet(monkeypatch):
-    return _install_fake_batch_transport(monkeypatch, runner=PaidFleet(CORNER_ID))
+    return _install_fake_batch_transport(
+        monkeypatch, runner=PaidFleet(_sim_report([CORNER_ID]))
+    )
 
 
 @pytest.fixture

@@ -257,19 +257,15 @@ def test_require_pdk_match_checks_every_sharded_member(tmp_path, monkeypatch):
     _install_fake_batch_transport(monkeypatch, runner=runner)
     pdk = json.loads(_capture())["pdk"]
 
-    ids = {point.temperature_c: point.corner_id for point in _corner_points(2)}
-
     def _register(argv, timeout_s):
         captured = uploaded_request_of(argv)
         if captured is not None:
             document, job_id = captured
-            points = document["_explicit_points"]
-            first = int(points[0]["temperature_c"])
+            points = sim._corner_points_from_wire(document["_explicit_points"])
+            first = points[0].temperature_c
             sha = _WORKER_SHA if first == 0 else _OTHER_SHA  # one bad member
             runner.outputs_by_job[job_id] = {
-                "report.json": _sim_report(
-                    corner_ids=tuple(ids[p["temperature_c"]] for p in points)
-                ),
+                "report.json": _sim_report(points=points),
                 "worker_environment.json": _capture(pdk={**pdk, "stamp_sha256": sha}),
             }
         return runner(argv, timeout_s)

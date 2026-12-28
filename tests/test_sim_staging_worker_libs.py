@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import sim, sim_staging
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_staging
 from klayout_tools.sim_batch_netlist import BatchNetlist
 from klayout_tools.sim_staging_worker_libs import unverified_libraries
 from test_sim_batch import _launches, _sim_report
@@ -287,9 +287,11 @@ def test_upgrade_collects_the_original_jobs(tmp_path, monkeypatch, form, kind, a
         path = out / sb.BATCH_SHARDS_FILENAME
         target = str(path)
         jobs = {row["job_id"] for row in record["shards"]}
+        request = json.loads((tmp_path / "request.json").read_text())
+        points = {p.corner_id: p for p in sim.expand_corners(request["corners"], [])}
         for row in record["shards"]:
             runner.outputs_by_job[row["job_id"]] = {
-                "report.json": _sim_report(corner_ids=row["units"])
+                "report.json": _sim_report(points=[points[u] for u in row["units"]])
             }
     path.write_bytes(fixture.read_bytes())
 

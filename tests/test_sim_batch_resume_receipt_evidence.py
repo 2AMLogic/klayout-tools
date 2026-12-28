@@ -171,9 +171,12 @@ def test_plain_resume_keeps_worker_ids_from_a_complete_report(tmp_path, monkeypa
     fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
     job = _abandoned_first_run(fixture)
     fixture.states[job] = "done"
-    report = json.loads(_sim_report(corner_ids=fixture.ids))
-    for row, temp in zip(report["corners"], [-40, 0, 27, 125], strict=True):
-        row.update(corner_id=f"worker-{temp}", process=None, temperature_c=temp)
+    report = json.loads(
+        _sim_report(
+            [f"worker-{p.temperature_c:g}" for p in fixture.points],
+            points=fixture.points,
+        )
+    )
     fixture.runner.outputs_by_job[job] = {"report.json": json.dumps(report)}
 
     for _ in range(2):
@@ -200,8 +203,10 @@ def test_a_done_job_without_every_corner_is_submitted_once(
     job = _abandoned_first_run(fixture)
     fixture.states[job] = fixture.fleet.default_state = "done"
     reports = {
-        "incomplete": _sim_report(corner_ids=tuple(fixture.ids[:2])),
-        "disjoint": _sim_report(corner_ids=("old-a", "old-b", "old-c", "old-d")),
+        "incomplete": _sim_report(points=fixture.points[:2]),
+        "disjoint": _sim_report(
+            ("old-a", "old-b", "old-c", "old-d"), points=fixture.points
+        ),
         "error-envelope": _ERROR_ENVELOPE,
     }
     report = reports[kind]
