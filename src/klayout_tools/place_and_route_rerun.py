@@ -81,7 +81,7 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
 RERUN_PIN_AUDIT_RUN_KEYS: tuple[str, ...] = ("elapsed_s", "time_limit_s", "workload")
 
 
-def _drop_pin_audit_run_keys(node: dict[str, Any]) -> None:
+def drop_pin_audit_run_keys(node: dict[str, Any]) -> None:
     """``node`` is a report, a corner run or a stage: each echoes the block."""
     completeness = (node.get("congestion") or {}).get("completeness") or {}
     audit = completeness.get("pin_connectivity")
@@ -175,8 +175,8 @@ def canonicalize_place_and_route_report_for_rerun_diff(
             for stage in stages:
                 if isinstance(stage, dict):
                     stage.pop("threads", None)
-                    _drop_pin_audit_run_keys(stage)
-        _drop_pin_audit_run_keys(unit)
+                    drop_pin_audit_run_keys(stage)
+        drop_pin_audit_run_keys(unit)
     return comparison
 
 
