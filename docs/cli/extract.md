@@ -11016,13 +11016,22 @@ limits: raising them costs time and output size, never a different model.
   terminal count, from `sum(T_c - 1)` unit injections per net over its
   terminal-bearing components (64 for a 65-terminal connected rail, one for a
   two-terminal net). Each net's graph is factorised once and every injection
-  is then a substitution over the terminal block (issue #11174), so solve
-  time is mostly the factorisation and depends little on the terminal count.
-  Factorisation time and memory grow faster than the node count, and depend
-  on the shape: narrow conductors stay sparse, while several wide levels
-  joined by a dense via lattice fill in and cost the most. Three or more
-  terminals never select a scalar (`terminal_count_not_two`); the matrix is
-  the result.
+  is then a substitution (issue #11174), so solve time is mostly the
+  factorisation and depends little on the terminal count. Factorisation time
+  and memory grow faster than the node count, and depend on the shape: narrow
+  conductors stay sparse, while several wide levels joined by a dense via
+  lattice fill in and cost the most. On a net with both sheet and via edges
+  the split (issue #11573) also reads the voltage at both ends of every cut,
+  so the substitution runs over the whole factorisation and that is what is
+  held in memory: proportional to the fill, 19 to 34 entries per node on the
+  via lattice of issue #11173 from `N = 10` to `40`. That is a little more
+  than the small terminal block on a net with a handful of vias, and far less
+  than the filled block over every cut end on a net with thousands. The cut
+  ends are eliminated with the rest of the net rather than kept for last
+  (issue #11173), so a net with many vias and few terminals costs the
+  factorisation of its shape and no more; keeping them made a block that
+  fills in, cubic in the via count. Three or more terminals never select a
+  scalar (`terminal_count_not_two`); the matrix is the result.
 - `klt extract` adds no field for the caps: the diagnostics above carry the
   applied values. `klt pex` records all four effective caps under
   `extraction.resistance_graph.caps` when any cap flag was given.

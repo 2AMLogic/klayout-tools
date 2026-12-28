@@ -155,8 +155,8 @@ def test_budget_interrupts_factorisation_between_pivots(
             clock.now += 1.0
             return super().pop(node)
 
-    def eliminate(rows, ground, last):
-        return real(TimedRows(rows), ground, last)
+    def eliminate(rows, ground, last, **options):
+        return real(TimedRows(rows), ground, last, **options)
 
     monkeypatch.setattr(ir_factor, "_eliminate", eliminate)
 
@@ -270,11 +270,11 @@ def _record_heartbeats(monkeypatch):
     real = ir_factor._eliminate
     lines = []
 
-    def eliminate(rows, ground, last):
+    def eliminate(rows, ground, last, **options):
         timer = extract_progress._active.get()
         if timer is not None and timer._progress:
             lines.append(f"{timer._label}: {timer._heartbeat_line()}")
-        return real(rows, ground, last)
+        return real(rows, ground, last, **options)
 
     monkeypatch.setattr(ir_factor, "_eliminate", eliminate)
     return lines
