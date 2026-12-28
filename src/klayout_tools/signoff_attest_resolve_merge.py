@@ -34,7 +34,18 @@ from .signoff_attest_resolve_git import (
     renamed_from,
 )
 from .signoff_base import RECORDS_ENVELOPE_KIND
-from .signoff_records import declared_records
+from .signoff_input_set import _uncovered
+from .signoff_records import _unique_key, declared_records, parse_records, records_owner
+
+MemberLines = dict[tuple[Any, ...], dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class ParentEvidence:
+    """The members and judgments from one commit's validated pair."""
+
+    members: MemberLines
+    judgments: dict[str, dict[str, Any]]
 
 
 @dataclass
@@ -93,14 +104,16 @@ def contribution(
     owns: Callable[[bytes], bool],
     side: str,
     block: dict,
-) -> bytes | None:
-    """The artifact one side contributes: the file at ``rel``, else -- that
+) -> tuple[str, bytes] | None:
+    """The path and bytes one side contributes: the file at ``rel``, else -- that
     branch having moved it, or not yet -- the one file at ``rev`` that
     ``owns`` recognizes as this audit's. ``None`` when there is neither;
     several refuse, for none can be said to be the one."""
     content = blob(root, rev, rel)
-    if content is not None or rev is None:
-        return content
+    if content is not None:
+        return rel, content
+    if rev is None:
+        return None
     found: dict[str, bytes] = {}
     for path in paths_mentioning(root, rev, needle):
         data = blob(root, rev, path)
@@ -116,7 +129,7 @@ def contribution(
             block,
             [rel, *sorted(found)],
         )
-    return next(iter(found.values()), None)
+    return next(iter(found.items()), None)
 
 
 def _record_format_envelope(blob: bytes) -> dict[str, Any] | None:
@@ -140,21 +153,16 @@ def _record_format_envelope(blob: bytes) -> dict[str, Any] | None:
     return None
 
 
-def side_judgments(
-    blob: bytes | None,
+def _side_envelope(
+    data: bytes,
     side: str,
     rev: str | None,
     rel: str,
-    audit: tuple[str, str],
+    audit: tuple[str, str | None],
     block: dict,
-) -> dict[str, dict[str, Any]]:
-    """One side's judgment checks by ``id``, ``{}`` where that side has no
-    envelope. Anything but a record-format envelope refuses, and so does one
-    bound to another inventory or records file than ``audit``, the
-    ``(inventory, records)`` pair being resolved."""
-    if blob is None:
-        return {}
-    doc = _record_format_envelope(blob)
+) -> tuple[dict[str, Any], str]:
+    """Validate the envelope against the inventory and records path of its commit."""
+    doc = _record_format_envelope(data)
     if doc is None:
         raise Refusal(
             f"the envelope '{rel}' at {side} ({rev}) is not a record-format "
@@ -164,7 +172,8 @@ def side_judgments(
             [rel],
         )
     bound = _bound_audit(doc)
-    if bound != audit:
+    inventory, records = audit
+    if bound is None or bound[0] != inventory or records not in (None, bound[1]):
         theirs = (
             "names no usable inventory and records file"
             if bound is None
@@ -176,9 +185,9 @@ def side_judgments(
             "ownership; write the pair with the ordinary --records write. "
             f"{_NOTHING}",
             block,
-            [rel, *(bound or ()), *audit],
+            [rel, *(bound or ()), inventory, *([records] if records else [])],
         )
-    return {check["id"]: check for check in doc["attestation"]["checks"]}
+    return doc, bound[1]
 
 
 def _bound_audit(envelope: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -195,6 +204,128 @@ def _bound_audit(envelope: Mapping[str, Any]) -> tuple[str, str] | None:
     if pinned != {"path": inventory, "scope": "repo"}:
         return None
     return inventory, records
+
+
+def _side_lines(
+    data: bytes, side: str, rev: str | None, rel: str, inventory: str, block: dict
+) -> list[dict[str, Any]]:
+    """Read a commit's records and verify they belong to this inventory."""
+    text = data.decode("utf-8", "surrogateescape")
+    lines = parse_records(text)
+    if lines is None:
+        raise Refusal(
+            f"the records file '{rel}' at {side} ({rev}) is not a records "
+            "file -- --resolve reads both branches' pins; write the pair "
+            f"with the ordinary --records write. {_NOTHING}",
+            block,
+            [rel],
+        )
+    owner = records_owner(text)
+    if owner != inventory:
+        raise Refusal(
+            f"the records file '{rel}' at {side} ({rev}) holds the pins of "
+            f"the audit of '{owner}', not of '{inventory}' -- conflicting "
+            "audit ownership; delete the stale records file, then write the "
+            f"pair with the ordinary --records write. {_NOTHING}",
+            block,
+            [rel, str(owner), inventory],
+        )
+    return lines
+
+
+def _side_evidence(
+    side: str,
+    rev: str | None,
+    records: tuple[str, bytes] | None,
+    envelope: tuple[str, bytes] | None,
+    inventory: str,
+    item: int,
+    block: dict,
+) -> ParentEvidence:
+    if envelope is None:
+        if records is None:
+            return ParentEvidence({}, {})
+        raise Refusal(
+            f"the records file '{records[0]}' at {side} ({rev}) has no matching "
+            f"envelope for '{inventory}'. {_NOTHING}",
+            block,
+            [records[0], inventory],
+        )
+    envelope_path, data = envelope
+    doc, declared = _side_envelope(
+        data,
+        side,
+        rev,
+        envelope_path,
+        (inventory, records[0] if records else None),
+        block,
+    )
+    if doc.get("t1_item") != item:
+        raise Refusal(
+            f"the envelope '{envelope_path}' at {side} ({rev}) is for a different "
+            f"signoff item than item {item}. {_NOTHING}",
+            block,
+            [envelope_path],
+        )
+    if records is None:
+        raise Refusal(
+            f"the envelope '{envelope_path}' at {side} ({rev}) declares missing "
+            f"records file '{declared}'. {_NOTHING}",
+            block,
+            [envelope_path, declared],
+        )
+    lines = _side_lines(records[1], side, rev, declared, inventory, block)
+    mismatches = _uncovered(doc, lines)
+    if mismatches:
+        raise Refusal(
+            f"the records in '{declared}' at {side} ({rev}) do not match "
+            f"attestation.covered in '{envelope_path}'. {_NOTHING}",
+            block,
+            [declared, envelope_path],
+        )
+    return ParentEvidence(
+        {_unique_key(line): line for line in lines},
+        {check["id"]: check for check in doc["attestation"]["checks"]},
+    )
+
+
+def parent_evidence(
+    root: str, sides: MergeSides, rel: str, fresh: Mapping[str, Any], block: dict
+) -> tuple[ParentEvidence, ParentEvidence, ParentEvidence]:
+    """Load the evidence pairs of the merge base, ours and theirs, in order.
+
+    Each commit can use different artifact paths. An incomplete or mismatched
+    pair refuses before either half is used to infer a branch's changes.
+    """
+    inventory = fresh["source"]
+    item = fresh["t1_item"]
+    records_rel = fresh["provenance"]["input"]["records"]["path"]
+    aliases = functools.cache(lambda: inventory_names(root, sides, inventory))
+
+    def owns_records(data: bytes) -> bool:
+        return records_owner(data.decode("utf-8", "surrogateescape")) in aliases()
+
+    def owns_envelope(data: bytes) -> bool:
+        doc = _record_format_envelope(data)
+        if doc is None or doc.get("t1_item") != item:
+            return False
+        source = doc.get("source")
+        return isinstance(source, str) and source in aliases()
+
+    def read(side: str, rev: str | None) -> ParentEvidence:
+        records = contribution(
+            root, rev, records_rel, '"inventory"', owns_records, side, block
+        )
+        envelope = contribution(
+            root, rev, rel, RECORDS_ENVELOPE_KIND, owns_envelope, side, block
+        )
+        return _side_evidence(side, rev, records, envelope, inventory, item, block)
+
+    return (
+        read("the merge base", sides.base),
+        read("ours", sides.ours),
+        read("theirs", sides.theirs),
+    )
 
 
 #: How a run obtained a command's outcome (a ledger result, an earlier run's),
@@ -220,41 +351,16 @@ def _same_judgment(
     return not _differing(first, second)
 
 
-def _parent_judgments(
-    root: str, sides: MergeSides, rel: str, fresh: Mapping[str, Any], block: dict
-) -> list[dict[str, dict[str, Any]]]:
-    """The judgments of the merge base, ours and theirs, in that order, each
-    read from that commit's envelope of the ``fresh`` audit."""
-    ref = fresh["provenance"]["input"]
-    audit = (fresh["source"], ref["records"]["path"])
-    aliases = functools.cache(lambda: inventory_names(root, sides, audit[0]))
-
-    def owns(data: bytes) -> bool:
-        doc = _record_format_envelope(data)
-        if doc is None or doc.get("t1_item") != fresh.get("t1_item"):
-            return False
-        source = doc.get("source")
-        return isinstance(source, str) and source in aliases()
-
-    def judgments(side: str, rev: str | None) -> dict[str, dict[str, Any]]:
-        data = contribution(root, rev, rel, RECORDS_ENVELOPE_KIND, owns, side, block)
-        return side_judgments(data, side, rev, rel, audit, block)
-
-    return [
-        judgments("the merge base", sides.base),
-        judgments("ours", sides.ours),
-        judgments("theirs", sides.theirs),
-    ]
-
-
 def reconcile_judgments(
-    root: str, sides: MergeSides, rel: str, fresh: Mapping[str, Any], block: dict
+    parents: tuple[ParentEvidence, ParentEvidence, ParentEvidence],
+    fresh: Mapping[str, Any],
+    block: dict,
 ) -> None:
     """Fill ``block["judgments"]`` from the three envelopes and the fresh
     result, refusing an id judged differently on both sides and a judgment
     a branch attested that the resolved inventory and the current checks no
     longer produce, or now produce with other fields."""
-    base, ours, theirs = _parent_judgments(root, sides, rel, fresh, block)
+    base, ours, theirs = (parent.judgments for parent in parents)
     merged, clashes = three_way(base, ours, theirs, _same_judgment)
     judged = block["judgments"]
     judged["incompatible"] = [

@@ -55,7 +55,7 @@ from .signoff_attest_resolve_git import (
     unmerged_paths,
 )
 from .signoff_attest_resolve_members import reconcile_members
-from .signoff_attest_resolve_merge import Refusal, reconcile_judgments
+from .signoff_attest_resolve_merge import Refusal, parent_evidence, reconcile_judgments
 from .signoff_git_source import git_entry, member_label
 from .signoff_records import committed_view
 
@@ -246,12 +246,10 @@ def attach_resolve(
         },
     }
     try:
-        reconcile_members(
-            root, sides, result["records"], result["source"], accept, block
-        )
-        reconcile_judgments(
-            root, sides, relative(output, root), committed_view(result), block
-        )
+        fresh = committed_view(result)
+        parents = parent_evidence(root, sides, relative(output, root), fresh, block)
+        reconcile_members(parents, result["records"], accept, block)
+        reconcile_judgments(parents, fresh, block)
     except Refusal as refusal:
         return refusal
     result["resolve"] = block
@@ -263,7 +261,7 @@ def records_conflicted(
 ) -> bool:
     """Whether a reconciled ``result`` replaces a records file git left
     unmerged. Both branches' copies are then verified to be this audit's
-    (:func:`.signoff_attest_resolve_members.reconcile_members`), which the
+    (:func:`.signoff_attest_resolve_merge.parent_evidence`), which the
     conflicted file itself may no longer say."""
     root = repo_root(inventory)
     if root is None or result["resolve"]["merge"] is None:

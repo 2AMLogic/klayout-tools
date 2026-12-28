@@ -28,7 +28,9 @@ import math
 import os
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from ._jsongz import READ_ERRORS, open_text
@@ -332,13 +334,30 @@ _GIT_REPOSITORY_ENV = frozenset(
     }
 )
 
+_USE_CHECKOUT_INDEX: ContextVar[bool] = ContextVar(
+    "signoff_checkout_index", default=False
+)
 
-def checkout_env() -> dict[str, str]:
+
+@contextmanager
+def checkout_index(enabled: bool) -> Iterator[None]:
+    """Select the checkout index for the Git queries in this attestation."""
+    token = _USE_CHECKOUT_INDEX.set(enabled)
+    try:
+        yield
+    finally:
+        _USE_CHECKOUT_INDEX.reset(token)
+
+
+def checkout_env(*, use_checkout_index: bool = False) -> dict[str, str]:
     """The environment for a git query about one checkout: ``-C <root>`` then
-    decides the repository, whatever the caller exported. ``GIT_INDEX_FILE``
-    stays: a commit hook names the index being committed with it."""
-    return {
+    decides the repository. Commit hooks can name an index via
+    ``GIT_INDEX_FILE``. Merge resolution uses the checkout's own index."""
+    env = {
         key: value
         for key, value in os.environ.items()
         if key not in _GIT_REPOSITORY_ENV
     }
+    if use_checkout_index or _USE_CHECKOUT_INDEX.get():
+        env.pop("GIT_INDEX_FILE", None)
+    return env

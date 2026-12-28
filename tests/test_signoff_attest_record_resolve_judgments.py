@@ -11,7 +11,6 @@ import pytest
 
 from helpers.signoff_record_git import git as _git
 from helpers.signoff_record_git import init_repo, stage
-from klayout_tools import signoff_attest_resolve_members as members
 from klayout_tools import signoff_attest_resolve_merge as merge
 from klayout_tools.cli import main
 from test_signoff import _attest_repo, _write_inventory
@@ -243,9 +242,7 @@ def test_a_branch_records_file_that_is_no_ones_or_someone_elses_refuses(
     block = {"merge": {}, "members": {}, "judgments": {}}
 
     with pytest.raises(merge.Refusal, match=fragment) as caught:
-        members.side_members(
-            text.encode(), "ours", "o", "r", "attest/item10.json", block
-        )
+        merge._side_lines(text.encode(), "ours", "o", "r", "attest/item10.json", block)
 
     assert caught.value.resolve is block
     assert caught.value.carried == carried
@@ -256,7 +253,7 @@ def test_a_branch_envelope_that_is_not_record_format_refuses():
     classic = json.dumps({"kind": "generic", "attestation": {"checks": []}}).encode()
 
     with pytest.raises(merge.Refusal, match="not a record-format envelope"):
-        merge.side_judgments(classic, "theirs", "t", "e.json", ("i.json", "r"), block)
+        merge._side_envelope(classic, "theirs", "t", "e.json", ("i.json", "r"), block)
 
 
 def test_three_way_merges_by_key():

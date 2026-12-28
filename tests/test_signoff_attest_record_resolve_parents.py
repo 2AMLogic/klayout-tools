@@ -8,6 +8,7 @@ judgment, and no other mode swallows the flags. The fixtures are in
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -18,8 +19,9 @@ from klayout_tools import signoff_records_guard as guard
 from klayout_tools.cli import main
 from klayout_tools.signoff_attest_resolve import _named_by
 from test_signoff import _OK
-from test_signoff_attest_record_format import RECORDS
+from test_signoff_attest_record_format import RECORDS, _check
 from test_signoff_attest_record_resolve import (
+    _GLOB,
     _LITERAL,
     _adds,
     _artifacts,
@@ -27,9 +29,12 @@ from test_signoff_attest_record_resolve import (
     _commit,
     _envelope,
     _merge,
+    _merged,
     _resolve,
     _same_member,
+    _settled,
     _settled_inventory,
+    _write,
 )
 
 _CI = "command:audit:name=ci-run"
@@ -121,24 +126,35 @@ def test_pins_survive_a_records_rename(tmp_path, capsys, monkeypatch):
         tmp_path,
         monkeypatch,
         _LITERAL,
-        lambda repo: (repo / "covered/a.md").write_text("left\n"),
-        lambda repo: (repo / "covered/a.md").write_text("right\n"),
+        _settled("left"),
+        _settled("right"),
     )
     records, envelope = _artifacts(repo)
     moved = records.with_name("moved.records")
     assert _git(repo, "mv", _RECORDS, str(moved.relative_to(repo))).returncode == 0
+    argv = _argv(repo, inventory, moved, envelope)
+    assert main([arg for arg in argv if arg != "--resolve"]) == 0
     _commit(repo, "move the records file")
-    assert _git(repo, "merge", "--no-edit", "right").returncode != 0
-    (repo / "covered/a.md").write_text("both\n")
-    stage(repo, "covered/a.md")
     capsys.readouterr()
+    assert _check(10, inventory, envelope, capsys)[0] == 0
+    assert _git(repo, "merge", "--no-edit", "right").returncode != 0
+    assert _git(repo, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() == [
+        "attest/moved.records"
+    ]
 
-    code = main(_argv(repo, inventory, moved, envelope))
+    code = main(argv)
 
     err = json.loads(capsys.readouterr().err)
     assert code == 1
     [entry] = err["error"]["resolve"]["members"]["changed_on_both_sides"]
     assert entry["path"] == "covered/a.md"
+
+    assert main([*argv, "--accept-member", "covered/a.md"]) == 0, (
+        capsys.readouterr().err
+    )
+    stage(repo, "attest/moved.records", _ENVELOPE)
+    capsys.readouterr()
+    assert _check(10, inventory, envelope, capsys)[0] == 0
 
 
 # --- no MERGE_HEAD, and a caller's GIT_DIR ------------------------------------ #
@@ -183,6 +199,34 @@ def test_a_callers_git_dir_does_not_redirect_the_merge_queries(
     [entry] = err["error"]["resolve"]["members"]["changed_on_both_sides"]
     assert entry["path"] == "covered/a.md"
     assert _bytes(repo) == before
+
+
+def test_resolve_expands_globs_from_the_same_checkout_index_as_conflict_detection(
+    tmp_path, capsys, monkeypatch
+):
+    repo, inventory, _ = _merged(
+        tmp_path, monkeypatch, _GLOB, _adds("left"), _adds("right")
+    )
+    _settled_inventory(repo, "left", "right")
+    stage(repo, _INVENTORY)
+    alternate = tmp_path / "alternate-index"
+    shutil.copyfile(repo / ".git" / "index", alternate)
+    added = "covered/added-in-resolution.md"
+    _write(repo, added, "added during the merge\n")
+    stage(repo, added)
+    records, envelope = _artifacts(repo)
+
+    with monkeypatch.context() as caller:
+        caller.setenv("GIT_INDEX_FILE", str(alternate))
+        code, _, err = _resolve(repo, inventory, capsys)
+
+        assert code == 0, err
+        assert added in _envelope(repo)["attestation"]["covered"]
+        assert _check(10, inventory, envelope, capsys)[0] == 3
+
+    stage(repo, _RECORDS, _ENVELOPE)
+    assert _check(10, inventory, envelope, capsys)[0] == 0
+    assert added in records.read_text()
 
 
 # --- the pre-check reads input fields ----------------------------------------- #

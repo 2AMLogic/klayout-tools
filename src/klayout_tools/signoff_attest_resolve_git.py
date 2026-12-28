@@ -40,14 +40,12 @@ def git(root: str, *args: str) -> subprocess.CompletedProcess[bytes]:
     :class:`AttestationError`: ``--resolve`` fails closed rather than
     attest a tree it cannot ask about the merge of. It asks ``root``'s own
     repository and index, whatever the caller's environment names."""
-    env = checkout_env()
-    env.pop("GIT_INDEX_FILE", None)  # The merge is in the checkout's own index.
     try:
         return subprocess.run(
             ["git", "-C", root, *args],
             capture_output=True,
             timeout=_GIT_TIMEOUT_S,
-            env=env,
+            env=checkout_env(use_checkout_index=True),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise AttestationError(

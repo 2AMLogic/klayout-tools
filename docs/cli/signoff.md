@@ -3447,8 +3447,10 @@ cleanly merged or already hand-resolved, in any `merge.conflictStyle`.
 **It needs a `git merge` in progress.** A squash merge, cherry-pick, rebase
 or stash can leave the pair unmerged with no `MERGE_HEAD`, so there are no
 two branches to reconcile; `--resolve` refuses (exit `1`) before any check
-runs. Git is asked about the inventory's own checkout: an exported `GIT_DIR`,
-`GIT_WORK_TREE` or `GIT_INDEX_FILE` does not redirect these queries.
+runs. Conflict detection and glob expansion both use the inventory checkout's
+own index, even when `GIT_INDEX_FILE` is exported. An exported `GIT_DIR` or
+`GIT_WORK_TREE` does not redirect these queries. Ordinary invocations still
+honor an index supplied by a Git hook.
 
 **The pair is re-derived, never copied.** Coverage and pins come from the
 normal attestation over the resolved tree and index -- glob membership from
@@ -3459,7 +3461,10 @@ contributed is read from the object database (`HEAD`, `MERGE_HEAD` and their
 merge base) and held against that result. A commit that does not have the
 records file or envelope at the path given -- a branch moved it -- is searched
 for the one that belongs to this audit, so a rename does not drop that
-branch's contribution; several candidates are a refusal.
+branch's contribution. At each commit, the envelope must bind the records
+path identified there and its `attestation.covered` must agree with the
+records membership. A commit predating the first pair can lack both files.
+An incomplete pair or several candidates cause a refusal.
 
 - **Members.** A line one branch renewed or added stands, and its pin is
   whatever the merged file hashes to. A member both branches changed, whose

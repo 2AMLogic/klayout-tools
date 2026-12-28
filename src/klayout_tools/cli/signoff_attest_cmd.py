@@ -40,6 +40,7 @@ from ..signoff_attest_resolve import (
 from ..signoff_attest_retry import scope as retry_scope
 from ..signoff_attest_text import attestation_check_line as _attestation_check_line
 from ..signoff_attest_text import check_label, note_lines
+from ..signoff_base import checkout_index
 from ..signoff_output import non_attest_problem
 from ._stdout_encoding import encodable_on_stdout, escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
@@ -280,7 +281,10 @@ def _run_attest(
     if refused is not None:
         return refused
     try:
-        with retry_scope(getattr(args, "retry_failed", False)):
+        with (
+            checkout_index(getattr(args, "resolve", False)),
+            retry_scope(getattr(args, "retry_failed", False)),
+        ):
             if getattr(args, "update_tool_pin", False):
                 assert inventory is not None  # Required above for item 9.
                 result = update_tool_pin(args, inventory)

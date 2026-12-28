@@ -12,58 +12,19 @@ both branches changed. A digest alone may differ: pins are re-derived.
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .signoff_attest_resolve_git import _NOTHING, MergeSides
+from .signoff_attest_resolve_git import _NOTHING
 from .signoff_attest_resolve_merge import (
+    MemberLines,
+    ParentEvidence,
     Refusal,
     _attested_by,
-    contribution,
-    inventory_names,
     three_way,
 )
 from .signoff_git_source import member_label
-from .signoff_records import _unique_key, parse_records, records_owner
-
-_Lines = dict[tuple[Any, ...], dict[str, Any]]
-
-
-def side_members(
-    blob: bytes | None,
-    side: str,
-    rev: str | None,
-    rel: str,
-    inventory: str,
-    block: dict,
-) -> _Lines:
-    """One side's records lines by member, ``{}`` where that side has no
-    records file. A file that is no records file, or holds another audit's
-    pins, refuses: the ownership is in conflict."""
-    if blob is None:
-        return {}
-    text = blob.decode("utf-8", "surrogateescape")
-    lines = parse_records(text)
-    if lines is None:
-        raise Refusal(
-            f"the records file '{rel}' at {side} ({rev}) is not a records "
-            "file -- --resolve reads both branches' pins; write the pair "
-            f"with the ordinary --records write. {_NOTHING}",
-            block,
-            [rel],
-        )
-    owner = records_owner(text)
-    if owner != inventory:
-        raise Refusal(
-            f"the records file '{rel}' at {side} ({rev}) holds the pins of "
-            f"the audit of '{owner}', not of '{inventory}' -- conflicting "
-            "audit ownership; delete the stale records file, then write the "
-            f"pair with the ordinary --records write. {_NOTHING}",
-            block,
-            [rel, str(owner), inventory],
-        )
-    return {_unique_key(line): line for line in lines}
+from .signoff_records import _unique_key
 
 
 def _pin(line: Mapping[str, Any] | None) -> str:
@@ -92,7 +53,9 @@ def _rule_changes(attested: Mapping[str, Any], fresh: Mapping[str, Any]) -> list
     )
 
 
-def _classify(base: _Lines, ours: _Lines, theirs: _Lines, fresh: _Lines) -> dict:
+def _classify(
+    base: MemberLines, ours: MemberLines, theirs: MemberLines, fresh: MemberLines
+) -> dict:
     """``block["members"]``: each member of either side in at most one place.
     ``changed_on_one_side`` describes only what the written pair holds, so a
     removal the resolution undid is not listed."""
@@ -192,7 +155,7 @@ def _refuse_changed_on_both(members: Mapping[str, Any], block: dict) -> None:
 
 
 def _refuse_missing(
-    members: Mapping[str, Any], ours: _Lines, theirs: _Lines, block: dict
+    members: Mapping[str, Any], ours: MemberLines, theirs: MemberLines, block: dict
 ) -> None:
     refused, names, flags = _unaccepted(members, "missing")
     if not refused:
@@ -231,10 +194,8 @@ def _refuse_altered(members: Mapping[str, Any], block: dict) -> None:
 
 
 def reconcile_members(
-    root: str,
-    sides: MergeSides,
+    parents: tuple[ParentEvidence, ParentEvidence, ParentEvidence],
     records: Mapping[str, Any],
-    inventory: str,
     accept: Sequence[str],
     block: dict,
 ) -> None:
@@ -242,20 +203,7 @@ def reconcile_members(
     the freshly derived ``{path, lines}``, refusing a member both branches
     changed, or one the resolution dropped or re-ruled, that the user has not
     accepted."""
-    rel = records["path"]
-    # Asked only when a side has no file at ``rel``.
-    aliases = functools.cache(lambda: inventory_names(root, sides, inventory))
-
-    def owns(data: bytes) -> bool:
-        return records_owner(data.decode("utf-8", "surrogateescape")) in aliases()
-
-    def read(side: str, rev: str | None) -> _Lines:
-        data = contribution(root, rev, rel, '"inventory"', owns, side, block)
-        return side_members(data, side, rev, rel, inventory, block)
-
-    base = read("the merge base", sides.base)
-    ours = read("ours", sides.ours)
-    theirs = read("theirs", sides.theirs)
+    base, ours, theirs = (parent.members for parent in parents)
     fresh = {_unique_key(line): line for line in records["lines"]}
     block["members"] = members = _classify(base, ours, theirs, fresh)
     _accept(members, accept, block)

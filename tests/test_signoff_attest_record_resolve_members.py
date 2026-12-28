@@ -5,13 +5,15 @@ the written pair holds."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from helpers.signoff_record_git import git as _git
-from helpers.signoff_record_git import stage
+from helpers.signoff_record_git import merge_conflicting, stage
 from klayout_tools import signoff_attest_resolve_members as members
+from klayout_tools.signoff_records import render_records
 from test_signoff import _OK, _inventory, _write_inventory
 from test_signoff_attest_record_format import _check, _lines
 from test_signoff_attest_record_resolve import (
@@ -21,12 +23,15 @@ from test_signoff_attest_record_resolve import (
     _artifacts,
     _both,
     _bytes,
+    _commit,
+    _merge,
     _merged,
     _resolve,
     _write,
 )
 
 _B = "covered/b.md"
+_INVENTORY = "attest/item10.json"
 
 
 def _renews(name: str, side: str):
@@ -129,6 +134,63 @@ def test_a_member_the_resolved_inventory_no_longer_names_needs_acceptance(
     assert code == 0
     assert f"  member dropped by the resolution, removal accepted: {_B}" in text
     assert f"member renewed on ours: {_B}" not in text
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        ("missing records", "declares missing records file"),
+        ("missing envelope", "has no matching envelope"),
+        ("missing line", "do not match attestation.covered"),
+        ("surplus line", "do not match attestation.covered"),
+        ("wrong binding", "conflicting audit ownership"),
+    ],
+)
+def test_an_incomplete_parent_pair_cannot_authorize_member_removal(
+    tmp_path, capsys, monkeypatch, damage, message
+):
+    repo, inventory = _merge(
+        tmp_path, monkeypatch, _GLOB, _adds("left"), _adds("right")
+    )
+    records, envelope = _artifacts(repo)
+    if damage == "missing records":
+        records.unlink()
+    elif damage == "missing envelope":
+        envelope.unlink()
+    elif damage == "wrong binding":
+        alternate = records.with_name("other.records")
+        alternate.write_bytes(records.read_bytes())
+        doc = json.loads(envelope.read_text())
+        doc["provenance"]["input"]["records"]["path"] = alternate.relative_to(
+            repo
+        ).as_posix()
+        envelope.write_text(json.dumps(doc))
+    else:
+        lines = _lines(repo, 10)
+        if damage == "missing line":
+            lines = [line for line in lines if line["path"] != _B]
+        else:
+            lines.append(
+                {"path": "covered/extra.md", "role": "hygiene", "attest": "presence"}
+            )
+        records.write_text(render_records(lines, _INVENTORY))
+    _commit(repo, damage)
+    merge_conflicting(repo, "right")
+    assert _git(repo, "cat-file", "-e", f"HEAD:{_B}").returncode == 0
+    assert _git(repo, "cat-file", "-e", f"MERGE_HEAD:{_B}").returncode == 0
+    _settle(repo, _GLOB)
+    _remove(repo, _B)
+    before = tuple(
+        path.read_bytes() if path.exists() else None for path in (records, envelope)
+    )
+
+    code, out, err = _resolve(repo, inventory, capsys)
+
+    assert (code, out) == (1, "")
+    assert message in err["error"]["message"]
+    assert "ours" in err["error"]["message"]
+    for path, original in zip((records, envelope), before, strict=True):
+        assert (path.read_bytes() if path.exists() else None) == original
 
 
 def test_a_member_the_resolution_re_rules_needs_acceptance(
