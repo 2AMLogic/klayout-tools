@@ -460,7 +460,7 @@ also the order a `--rules` subset executes in.
 | `nominal_dbu_um` | The deck's nominal database unit in um; `threshold_dbu = threshold_um / nominal_dbu_um`. |
 | `rule_count` | Total registered rules in the deck. |
 | `groups.check` / `groups.scope` | Rule counts per check kind and per non-empty `scope` (the existing `DrcRule.scope` metadata `coverage.deck_scope` is built from), sorted by key. |
-| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`; plus `subtract` and the context stages only when set), `other_derived_layer` (the same shape for a derived second operand, `null` otherwise), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight `*.via_side_overlap.*` rules, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `operand` (`{clip, select, edge_length_um, slot_length_um}`, present only on a rule that declares `DrcRule.region_spec` as an `OperandSpec` — sky130's five clipped-operand resistor rules of issue #11358, `select`/`edge_length_um`/`slot_length_um` only when set; see `"operand_enclosed"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `edge_straddle`, `comp_coverage`, `tap_distance`, `no_overlap` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
+| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`; plus `subtract` and the context stages only when set), `other_derived_layer` (the same shape for a derived second operand, `null` otherwise), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, plus `marker_enlarge_um` when the spec sets one; present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight via `*.via_side_overlap.*` rules and the contact's `metal1.via_side_overlap.contact.1`, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `eol_overlap` (`{narrow_width_um, side_length_um, eol_length_um}`, present only on a rule that declares `DrcRule.eol_overlap_spec` — gf180mcu's `metal1.eol_overlap.contact.1`; see `"eol_overlap"` below), `butted_diffusion` (`{diffusion, implant, other_implant}`, present only on a rule whose `DrcRule.region_spec` is a `ButtedDiffusionSpec` — gf180mcu's two `contact.butted_enclosed.*.1` rules; see `"butted_enclosed"` below), `operand` (`{clip, select, edge_length_um, slot_length_um}`, present only on a rule that declares `DrcRule.region_spec` as an `OperandSpec` — sky130's five clipped-operand resistor rules of issue #11358, `select`/`edge_length_um`/`slot_length_um` only when set; see `"operand_enclosed"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `edge_straddle`, `comp_coverage`, `tap_distance`, `no_overlap` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
 | `provenance` | The shared block, pinning the deck's content hash; no `input`, since no layout was read. |
 
 A listing **is not a DRC verdict**: it carries no `status`, `violations` or
@@ -2435,12 +2435,86 @@ single-threshold special case and cannot hold both values. The first
 operation is a facing-edge check, so it takes the `"enclosing"` reduction
 of issue #9785 when that pays.
 
+`ViaSideOverlapSpec.marker_enlarge_um` (issue #11309) grows each marker by
+that distance before the two terms are joined. gf180mcu's contact rule
+`CO.6b` (`contact.rb`) is the `Vn.3d` statement on `contact.not(sramcore)`
+with `.polygons(0.001.um)`, which the runset applies as a one-database-unit
+enlargement: the strip beside a short adjacent side reaches the cut it sits
+against and the OR makes one marker of them, where the via rules report two.
+`metal1.via_side_overlap.contact.1` carries `marker_enlarge_um: 0.001` and
+`other_layer_subtract` for the `SramCore` exclusion; the via rules leave it
+at `0.0`, so their markers are unchanged.
+
 Until issue #10348 neither id was transcribed and both were disclosed as
 narrow-metal end-of-line companions: `klt gen spiral_inductor` landings and
 the `examples/row-mix-gf180` layout read `clean` here while the foundry
 runset flagged them. `tests/test_drc_gf180mcu_via_side_overlap.py` runs the
 issue's margin fixture at every via level and re-runs the unmodified runset
-where a `klayout` binary and a gf180mcuD install are available.
+where a `klayout` binary and a gf180mcuD install are available;
+`tests/test_drc_gf180mcu_contact_eol.py` does the same for `CO.6b`.
+
+### `"eol_overlap"`: a cut at the end of a narrow line (gf180mcu `CO.6a`, issue #11309)
+
+`rule_decks/contact.rb`'s `CO.6a`: a Metal1 line at most 0.34 um wide must
+extend 0.06 um past a contact at its end. The runset finds the line with
+`metal1.width(0.34.um + 1.dbu).with_length(0.24.um, nil, both)` -- two
+facing edges at most 0.34 um apart, each at least 0.24 um long -- and its
+ends as the Metal1 edges shorter than 0.34 um that join one edge of each
+orientation and are neither of them; `contact.edges.enclosed(<ends>, 0.06.um,
+projection)` then reports each contact edge an end overlaps by less than
+0.06 um.
+
+`check="eol_overlap"` is those edge operations in `klayout.db`.
+`DrcRule.layer` is the conductor and `other_layer` the cut;
+`DrcRule.threshold_dbu` is the end overlap (0.06 um) and
+`DrcRule.eol_overlap_spec` (`EolOverlapSpec(narrow_width_dbu=340,
+side_length_dbu=240, eol_length_dbu=340)`) the three line selections, which
+`--list-rules` shows as `eol_overlap: {"narrow_width_um": 0.34,
+"side_length_um": 0.24, "eol_length_um": 0.34}`. A line more than 0.34 um
+wide -- a strap -- is never measured, whatever the end margin, and neither is
+a cut side, which faces no end edge: the side margins stay `CO.6`'s (0.005
+um) and `CO.6b`'s. The bounds are the runset's own: a line exactly 0.34 um
+wide qualifies (the width check takes one unit more), but its end edge is
+then 0.34 um long and no end edge, so a contact at such a line's end is not
+reported. There is no `SramCore` exclusion, and the conductor is drawn
+Metal1 (34/0) alone, as `CO.6` reads it; the runset's `metal1` includes
+dummy Metal1 (34/4), so a line completed by dummy still reports here.
+
+Until issue #11309 the id was disclosed as an end-of-line companion (issue
+#3968) and a contact 0.03 um from the end of a 0.30 um line read `clean`
+here while the foundry runset flagged it. The via rules `Vn.3c`/`Vn.4b`
+are the same statement on a via with 0.28 um sides and stay untranscribed.
+`tests/test_drc_gf180mcu_contact_eol.py` runs the issue's fixtures and
+re-runs the unmodified runset where a `klayout` binary and a gf180mcuD
+install are available.
+
+### `"butted_enclosed"`: a cut on butted diffusion (gf180mcu `CO.5a`/`CO.5b`, issue #11309)
+
+A butted pair is one `Comp` split between the two implants.
+`rule_decks/contact.rb`'s `CO.5a` takes `ncomp.interacting(pcomp).
+not_overlapping(pcomp)` -- the N+ diffusion that touches the P+ one without
+sharing area with it -- and requires it to enclose every contact touching it
+by 0.10 um, euclidian; `CO.5b` mirrors it on `pcomp`. A contact beside the
+butting edge but on the other implant is the mirrored rule's to report, and
+where the implants overlap the diffusion under both is not a butted pair.
+
+`check="butted_enclosed"` resolves its own layers, like the operand checks
+below: `DrcRule.layer` is the cut and `DrcRule.region_spec` a
+`ButtedDiffusionSpec` naming the shared `diffusion`, the `implant` whose
+butted polygons enclose the cut, and the `other_implant` it butts against
+(`--list-rules`: `butted_diffusion: {"diffusion": "22/0", "implant": "32/0",
+"other_implant": "31/0"}`). `contact.butted_enclosed.nplus.1` (`CO.5a`) and
+`contact.butted_enclosed.pplus.1` (`CO.5b`) report one edge pair per contact
+edge within 0.10 um of the butted implant's boundary. An absent context
+layer is an empty region, never a skipped input: with no butted diffusion
+in the stream the rules have nothing to measure and are graded inapplicable
+(`inapplicable_empty_checked_region`). `CO.9`, the contact straddling the
+butting edge, is a separate rule and stays untranscribed.
+
+Until issue #11309 both ids were disclosed as unmodeled and a contact 0.05
+um from the butting edge read `clean` here. `tests/test_drc_gf180mcu_contact_butted.py`
+runs the issue's fixtures and re-runs the unmodified runset where a
+`klayout` binary and a gf180mcuD install are available.
 
 ### Required containment for single-population cuts (`require_containment`, issue #2726)
 
@@ -4205,11 +4279,14 @@ literal 0.0 um, `V1.4a` at 0.01 um), `metal2`/`metal3` around `Via2`
 exactly onto the PDK deck's own `cut.enclosed(metal, d) OR cut.not(metal)`
 form — the same pair of conditions `klt drc` reports for an `"enclosing"`
 rule (see "`"enclosing"` / `"enclosed"` also catch zero-overlap escapes"
-above) — so none of the nine is an approximation. Their **end-of-line**
-companions (`CO.6a`/`CO.6b`, `Vn.3c`/`Vn.4b`) are *not*
+above) — so none of the nine is an approximation. The via **end-of-line**
+companions (`Vn.3c`/`Vn.4b`) are *not*
 transcribed (they are listed in `coverage.unmodeled_rules`, issue #3968): each conditions a 0.06 um margin on a narrow-metal
-end-of-line predicate that `DrcRule`'s vocabulary cannot express, the same
-class of gap as sky130's `m2.6` above. `Vn.3d`/`Vn.4c` are not end-of-line
+end-of-line predicate, the same class of gap as sky130's `m2.6` above. The
+contact deck's `CO.6a` is that statement on a contact and is transcribed
+since issue #11309 as `metal1.eol_overlap.contact.1` (see `"eol_overlap"`
+above), with its adjacent-side companion `CO.6b` as
+`metal1.via_side_overlap.contact.1`. `Vn.3d`/`Vn.4c` are not end-of-line
 rules: the conditional via side overlap, at any metal width, is transcribed
 since issue #10348 (see `"via_side_overlap"` above).
 
@@ -4227,8 +4304,19 @@ markers inside the two `SRAMCORE` rectangles of the `tt_um_essen` layout,
 against zero from the foundry deck. `SramCore` (108/5) is now a deck layer: a
 stream that draws it lists it under `coverage.deck_layers`/`layers_checked`
 rather than `layers_in_stream_without_rules`. `CO.3`
-(`poly2.enclosing.contact.1`) takes the same subtraction (issue #7960); the
-untranscribed `CO.6b` also excludes `SramCore` upstream and is unchanged.
+(`poly2.enclosing.contact.1`) takes the same subtraction (issue #7960), and
+so does `CO.6b` (`metal1.via_side_overlap.contact.1`, issue #11309), whose
+upstream operand is the same `contact.not(sramcore)`.
+
+**Butted-diffusion contact enclosure (`CO.5a`/`CO.5b`, issue #11309).**
+`contact.butted_enclosed.nplus.1` and `contact.butted_enclosed.pplus.1`
+require the N+ (P+) diffusion butted against the other implant to enclose
+every contact touching it by 0.10 um, euclidian —
+`ncomp.interacting(pcomp).not_overlapping(pcomp)` and its mirror in
+`rule_decks/contact.rb`. They are `check="butted_enclosed"` rules (see
+`"butted_enclosed"` above) and are inapplicable on a layout with no butted
+diffusion. `CO.9`, the contact straddling the butting edge, is not
+transcribed and stays in `coverage.unmodeled_rules`.
 
 The DRM 9.2 bond-pad *guideline* table (`PAD.1`, `PAD.2`, `PAD.5`–`PAD.20`) is
 not evaluated either (issue #4001): only 9.1's `PAD.4` is a coded rule. They
@@ -6467,7 +6555,7 @@ for which skipped rules make a run partial and which do not.
 | `isolation_only_rules`             | array\<object\> | `{"rule": string, "layer": "<layer>/<datatype>", "reason": "isolation_only", "description": string}` — `--engine klayout` with the packaged `asap7.drc` only (issue #4029): boundary-sensitive rules (`FIN.W.2`, `GATE.S.3`, `NSELECT.W.1`, `PSELECT.W.1`, `WELL.W.1`) whose layer is in the stream. `klt drc` judges the top cell in free space, so a shape ending at the cell outline can trip them for a cell built to be abutted; see "Checking abutment-designed cells". Describes the check, not the outcome: listed on `clean` and `violations` runs alike, and purely informational (does not change `status`, violations or the exit code). Sorted by rule id; `[]` for any other deck or a byte-different deck file. Additive. |
 | `marker_blind_layers_in_stream`    | array\<string\> | Area-marker pairs present in scope for which the curated deck has incomplete rule coverage. In sky130, no rule reads the five latch-up and ESD markers `81/6` `areaid.sf`, `81/7` `areaid.sl`, `81/8` `areaid.sr`, `81/14` `areaid.ld` and `81/19` `areaid.ed`. The core marker `81/2` `areaid.ce` can change a verdict. `mcon.width.1` checks ordinary non-ring contacts outside the core, and the `li.5`, `licon.7` and `m1.5` adjacent-enclosure rules subtract the core from their cut operands. Other core-specific rules are unmodeled, so `81/2` can appear in both this list and `layers_checked`. Sorted as strings, with `[]` when none are present. The deck-wide list is `klt deck rules`’ `marker_blind_layers` (issues #3815, #10385). |
 | `deck_scope`                       | array\<string\> | Every distinct DRM section / official rule-id prefix the selected deck's rules claim to implement — a static property of the deck, independent of the input stream (issue #566). Sorted alphabetically. |
-| `unmodeled_rules`                  | array\<string\> | Published foundry rule ids the selected deck knowingly does **not** transcribe (issue #3031) — a static property of the deck. For sky130 this includes the published W11 `hvntm` rows `hvntm.6b`, `hvntm.7` and `hvntm.10`, the enclosure refinements and the thick-oxide/marker-layer width and spacing rules (`UNMODELED_RULES` in `decks/sky130_unmodeled.py` is the authoritative list; it is not an exhaustive inventory of the published rule tables, see `coverage.unmodeled_rules` below); sg13g2: the `Pad.*` and `LU.*` ids (issue #3854), the BEOL `V1.b1`–`V4.b1`, `V1.c1`–`V4.c1`, `M2.c`–`M5.c`, `M2.c1`–`M5.c1`, `M1.d`–`M5.d`, `M1.e`–`M5.e` and `M1.f`–`M5.f` ids (issue #9209) the Metal1 endcap `M1.c1` (issue #9224), and the Passiv `Pas.*`, seal-ring `Seal.*`, metal-slit `Slt.*`, antenna `Ant.*`, ThickGateOxide `TGO.*`, 3.3 V gate-length `Gat.a3`/`Gat.a4`, net-aware well `NW.b1`, top-metal `TM1.c`/`TM1.d`/`TM2.bR`/`TM2.c`/`TM2.d` and filler `AFil.*`/`GFil.*`/`TM1Fil.*`/`TM2Fil.*` ids (issue #9998), and the transistor rules `Act.c`, `Cnt.f`, `Cnt.j`, `Gat.c`, `Gat.f`, `pSD.i`, `pSD.i1`, `pSD.j` and `pSD.j1` (issues #10705, #10737) -- a partial list, see `unmodeled_rules_partial`; sg13cmos5l: those same nine plus `M1.c1` and `M1.d` (issues #10705, #10737), also partial; gf180mcu: `MT30.*`, `MT.2b`/`MT.3`/`MT.4`, `MSLOT.*`, the Metal1–5 wide-metal `M1.2b`–`M5.2b` and narrow-line end-of-line `CO.6a`/`CO.6b`, `V1.3c`/`V1.4b` and `V2`–`V4` equivalents (issue #3968; the conditional side overlap `Vn.3d`/`Vn.4c` left the list with issue #10348), the DRM 9.2 bond-pad guideline ids `PAD.1`, `PAD.2`, `PAD.5`–`PAD.20` (issue #4001; only 9.1's `PAD.4` is evaluated), and the untranscribed `ESD.*`/`GR.*` remainder (issues #3796, #3792, #11142) and `MDN.*`/`MDP.*` LDMOS remainder (issue #4569); plus, since issue #10165, every other id the native runset emits that no rule transcribes -- the 3.3V `DF.*_LV`/`NW.*_LV`/`PL.*_LV` remainders, the `NP.*`/`PP.*`/`SB.*` context splits, the device decks (`LRES.*`, `PRES.*`, `MIM.*`/`MIMTM.*`, `NAT.*`, `MC.*`, `DN.*`, `LPW.*`, `BJT.*`, the `O.*`/`Y.*`/`S.*` marker-scoped rules), antenna `ANT.*`, dummy fill (`DCF.*`, `DPF.*`, `DE.*`, `DM<n>.*`), density (`M1.4`–`M5.4`, `PL.8`, `DCF.1b`/`DCF.1d`), `MSLOT<n>.*` and the `<layer>_ACUTE`/`<layer>_OFFGRID` ids without an ongrid rule (717 ids in all; `MIMTM.10` left the list with issue #11665). `--engine klayout` with the packaged `asap7.drc`: the ids under "Not implemented" in the ASAP7 deck section; any other deck script gets `[]`. See below. Sorted alphabetically; empty for a deck that declares none. |
+| `unmodeled_rules`                  | array\<string\> | Published foundry rule ids the selected deck knowingly does **not** transcribe (issue #3031) — a static property of the deck. For sky130 this includes the published W11 `hvntm` rows `hvntm.6b`, `hvntm.7` and `hvntm.10`, the enclosure refinements and the thick-oxide/marker-layer width and spacing rules (`UNMODELED_RULES` in `decks/sky130_unmodeled.py` is the authoritative list; it is not an exhaustive inventory of the published rule tables, see `coverage.unmodeled_rules` below); sg13g2: the `Pad.*` and `LU.*` ids (issue #3854), the BEOL `V1.b1`–`V4.b1`, `V1.c1`–`V4.c1`, `M2.c`–`M5.c`, `M2.c1`–`M5.c1`, `M1.d`–`M5.d`, `M1.e`–`M5.e` and `M1.f`–`M5.f` ids (issue #9209) the Metal1 endcap `M1.c1` (issue #9224), and the Passiv `Pas.*`, seal-ring `Seal.*`, metal-slit `Slt.*`, antenna `Ant.*`, ThickGateOxide `TGO.*`, 3.3 V gate-length `Gat.a3`/`Gat.a4`, net-aware well `NW.b1`, top-metal `TM1.c`/`TM1.d`/`TM2.bR`/`TM2.c`/`TM2.d` and filler `AFil.*`/`GFil.*`/`TM1Fil.*`/`TM2Fil.*` ids (issue #9998), and the transistor rules `Act.c`, `Cnt.f`, `Cnt.j`, `Gat.c`, `Gat.f`, `pSD.i`, `pSD.i1`, `pSD.j` and `pSD.j1` (issues #10705, #10737) -- a partial list, see `unmodeled_rules_partial`; sg13cmos5l: those same nine plus `M1.c1` and `M1.d` (issues #10705, #10737), also partial; gf180mcu: `MT30.*`, `MT.2b`/`MT.3`/`MT.4`, `MSLOT.*`, the Metal1–5 wide-metal `M1.2b`–`M5.2b` and via narrow-line end-of-line `V1.3c`/`V1.4b` and `V2`–`V4` equivalents (issue #3968; the conditional side overlap `Vn.3d`/`Vn.4c` left the list with issue #10348 and the contact `CO.5a`/`CO.5b`/`CO.6a`/`CO.6b` with issue #11309), the DRM 9.2 bond-pad guideline ids `PAD.1`, `PAD.2`, `PAD.5`–`PAD.20` (issue #4001; only 9.1's `PAD.4` is evaluated), and the untranscribed `ESD.*`/`GR.*` remainder (issues #3796, #3792, #11142) and `MDN.*`/`MDP.*` LDMOS remainder (issue #4569); plus, since issue #10165, every other id the native runset emits that no rule transcribes -- the 3.3V `DF.*_LV`/`NW.*_LV`/`PL.*_LV` remainders, the `NP.*`/`PP.*`/`SB.*` context splits, the device decks (`LRES.*`, `PRES.*`, `MIM.*`/`MIMTM.*`, `NAT.*`, `MC.*`, `DN.*`, `LPW.*`, `BJT.*`, the `O.*`/`Y.*`/`S.*` marker-scoped rules), antenna `ANT.*`, dummy fill (`DCF.*`, `DPF.*`, `DE.*`, `DM<n>.*`), density (`M1.4`–`M5.4`, `PL.8`, `DCF.1b`/`DCF.1d`), `MSLOT<n>.*` and the `<layer>_ACUTE`/`<layer>_OFFGRID` ids without an ongrid rule (713 ids in all; `MIMTM.10` left the list with issue #11665). `--engine klayout` with the packaged `asap7.drc`: the ids under "Not implemented" in the ASAP7 deck section; any other deck script gets `[]`. See below. Sorted alphabetically; empty for a deck that declares none. |
 | `unmodeled_notes`                  | array\<object\> | `{"topic": string, "rules": array<string>, "description": string}` — one plain-language sentence per group of unmodeled rules the deck declares (issue #8663), so a reader of a `clean` verdict need not look up a rule id. `rules` is the sorted subset of `unmodeled_rules` the note covers; it is `[]` for a family without a published rule id, whose note is then its only disclosure. Such a note also records the deck's decision (issue #10385): `disposition` (string), `reason` (string), `missing` (array\<string\>, the inputs that would reopen it) and `markers` (array\<string\>, `"<layer>/<datatype>"`). Curated sky130 only, four notes: `implant_enclosure_overlap` says the deck does not check nsdm/psdm enclosure of diffusion and tap, overlap of the implants with them, or implant area (`n/psdm.5a`/`5b`/`6`/`7`/`8` and the area rules `n/psdm.10a`/`10b`); `latchup_tap_distance` and `guard_ring_esd` say it checks no latch-up tap-distance rule and no guard-ring or ESD layout rule. `esd_nwell_tap_enclosure` describes the published, unchecked `hvntm.7`. A statement about the deck, not about any shape: it is emitted whether or not the stream draws diffusion, tap, either implant or any marker. The key is **absent** (not `[]`) for every other deck and for `--engine klayout`, whose reports are unchanged. Purely informational: does not change `status`, violations or the exit code. See "`coverage.unmodeled_notes`" below. Additive. |
 | `unmodeled_rules_partial`         | boolean          | `true` on a deck whose `unmodeled_rules` is a **partial** list: other rule ids that the PDK's runset defines, and that the deck neither checks nor lists, are not named (issue #10737). Curated `sg13g2` and `sg13cmos5l` only. A statement about the deck, not about any input: it is emitted whether or not the stream draws anything, and it quotes no count. The key is **absent** for every other deck and for `--engine klayout`, whose reports are not described as partial. Purely informational: does not change `status`, violations or the exit code. See "`coverage.unmodeled_rules`" below. Additive. |
 | `approximated_rules`               | array\<object\> | `{"rule": string, "class": string, "description": string}` — one entry per approximation a **checked** rule declares (`DrcRule.approximations`, issue #5805; gf180mcu's four `comp.tap_distance.*` rules are the first, disclosing the deck's D1 whole-polygon selection — a count of 0 is not the DRM `DF.13`/`DF.14` universal form — and D3 non-complement voltage selection). Describes the rule's fidelity, not the outcome: disclosed on `clean` and `violations` runs alike, so it is populated on exactly the zero-violation runs the caveat matters for. Skipped/inapplicable rules contribute nothing. The key is **absent** (not `[]`) when no checked rule declares any, so decks without approximations emit an unchanged `coverage` block. Purely informational: does not change `status`, violations or the exit code. Sorted by rule id, declaration order within a rule. Additive. Curated engine only. |
@@ -6939,9 +7027,10 @@ deck script yields `[]` (the engine has no deck identity beyond content).
 gf180mcu (issue #3796) lists the thick-MetalTop `MT30.*` (30 kÅ option),
 wide-metal/die-level `MT.2b`/`MT.3`/`MT.4`, and metal-slotting `MSLOT.1`–`MSLOT.8`
 rules (DRM 7.15, 7.16, 14.6.3), plus (issue #3968) Metal1–5 wide-metal spacing
-`M1.2b`–`M5.2b` (DRM `Mn.2b`) and the narrow-line end-of-line rules `CO.6a`/`CO.6b`,
+`M1.2b`–`M5.2b` (DRM `Mn.2b`) and the via narrow-line end-of-line rules
 `V1.3c`/`V1.4b` and `V2`–`V4` equivalents; the conditional via side overlap
-`Vn.3d`/`Vn.4c` is transcribed since issue #10348. The curated deck has no PDK-variant selection
+`Vn.3d`/`Vn.4c` is transcribed since issue #10348 and the contact rules
+`CO.5a`/`CO.5b`/`CO.6a`/`CO.6b` since issue #11309. The curated deck has no PDK-variant selection
 beyond the `MT.1`/`MT.2a` top-metal rebind of issues #10758 and #10794, and
 models only standard-thickness MetalTop (`MT.1`/`MT.2a`), so `0 violations`
 on e.g. `--pdk gf180mcuA` (30K) does not cover them — a run the report then
@@ -6954,7 +7043,7 @@ Since issue #10165 the gf180mcu list is complete: every rule id the PDK's own
 runset (`rule_decks/*.rb`, open_pdks `f6eeac7d`) can emit on the 5LM stack is
 either cited in a rule's `provenance`, credited through an alias
 (`M1.1`–`M5.2a` and `V1.1`–`V4.2a` to the `Mn.*`/`Vn.*` rules, `NW.2a_LV` and
-`PL.1_LV` to the rules citing their DRM ids) or listed -- 717 ids, among them
+`PL.1_LV` to the rules citing their DRM ids) or listed -- 713 ids, among them
 the `DF.9`, `DF.18`, `PP.9`, `PRES.*`, `DCF.1b`, `PL.8` and `M1.4`–`M5.4`
 that the native deck reports on generated cells the curated deck reads
 `clean`. `tests/fixtures/gf180mcu_native_rule_ids.txt` is the checked-in
