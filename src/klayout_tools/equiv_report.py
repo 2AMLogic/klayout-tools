@@ -43,6 +43,7 @@ from .equiv_opaque import opaque_cut_checks
 from .equiv_opaque_sources import recorded_input_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_rerun import tolerated_absent_paths
+from .equiv_reset_start import reset_checks
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
 from .request_paths import RequestPaths, resolve_readable_files
@@ -352,13 +353,12 @@ def check_equiv_report_with(
     directly (:func:`_side_value_check`) as four more ``checks[]`` entries
     appended after the content hash, so no earlier position moves --
     ``gold.defines``, ``gate.defines``, ``gold.parameters``,
-    ``gate.parameters``. A dropped, added or changed value reports
-    ``drifted`` naming ``<side>.<field>``.
+    ``gate.parameters``. A dropped, added or changed value reports ``drifted``
+    naming ``<side>.<field>``, or ``reset`` (#11563, :func:`reset_checks`).
 
     A side's liberty, fallback and blackbox files are compared on
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
     after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
-
     Mapless file checks support relocated inputs. The RTLIL pin of a mapped
     proof can include the tool version and source paths.
     The request loader is injected to avoid an import cycle (#8630).
@@ -382,6 +382,7 @@ def check_equiv_report_with(
         recorded_input_checks(committed, {"gold": gold, "gate": gate}, request_dir)
     )
     checks.extend(opaque_cut_checks(committed, request_doc))
+    checks.extend(reset_checks(committed, request_doc))
     if (
         request_doc.get("engine") == FSM_ENCODING_ENGINE
         and request_doc.get(FSM_ENCODING_FIELD) is not None

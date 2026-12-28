@@ -85,6 +85,20 @@ def names_stored_object(name: str, value: str) -> bool:
     return True
 
 
+def resolve_def(def_field: Any, request_dir: str) -> str:
+    """Resolve ``request.def`` -- :func:`resolve_geometry`, the one rule both
+    geometry sources share: a path relative to the request file's own
+    directory, or (issue #10185) an ``artifact:`` URI."""
+    return resolve_geometry("def", def_field, request_dir)
+
+
+def resolve_verilog(verilog_field: Any, request_dir: str) -> str:
+    """Resolve ``request.verilog`` (issue #1825) -- the mutually-exclusive
+    counterpart to :func:`resolve_def` for a from-scratch, netlist-input
+    request, resolved by the same rule."""
+    return resolve_geometry("verilog", verilog_field, request_dir)
+
+
 def resolve_geometry(name: str, value: Any, request_dir: str) -> str:
     """Resolve ``request.def`` or ``request.verilog`` (``name`` says which).
 

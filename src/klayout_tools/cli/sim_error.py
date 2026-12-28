@@ -37,6 +37,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..output_lock import OutputLockError
+from ..pdk import PdkNotFoundError
 from ..sim_errors import SimError, kept_request_strings
 from ._error_envelope import error_envelope
 from ._stdout_encoding import escaped
@@ -54,11 +55,23 @@ def sim_error_envelope(
     ``details`` and ``recovery`` are as :func:`emit_sim_error` takes them.
     The dict is what that function renders to stderr under ``--format json``,
     so a file written from it is byte-identical to the emitted document."""
-    return error_envelope("sim", f"{exc}{recovery}", exc.code, details)
+    return error_envelope(
+        "sim", f"{exc}{recovery}", exc.code, _merged_details(exc, details)
+    )
+
+
+def _merged_details(
+    exc: SimError | OutputLockError | PdkNotFoundError,
+    details: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """``details`` over the error's own (issue #10314: the ``diagnostics`` a
+    selected pre-flight code emitted); an explicit key wins."""
+    own = getattr(exc, "details", None)
+    return {**own, **(details or {})} if own else details
 
 
 def emit_sim_error(
-    exc: SimError | OutputLockError,
+    exc: SimError | OutputLockError | PdkNotFoundError,
     format: str,
     *,
     details: dict[str, Any] | None = None,
@@ -69,7 +82,9 @@ def emit_sim_error(
     """Emit ``exc`` as ``klt sim``'s error envelope and return the exit code.
 
     ``details`` are the further ``error`` fields of the JSON envelope, as
-    :func:`~klayout_tools.cli.output.emit_error` takes them. ``requests`` are
+    :func:`~klayout_tools.cli.output.emit_error` takes them. An error's own
+    ``details`` (issue #10314: the ``diagnostics`` a selected pre-flight code
+    emitted) are merged with them; an explicit key wins. ``requests`` are
     the request files the invocation names: under ``--format text`` each such
     path, and each string read from a request, that the message holds is
     shown with its control characters as escapes, as the strings in
@@ -80,6 +95,7 @@ def emit_sim_error(
     be written (issue #11288); the message then names both after the rest,
     so a caller does not read what is still at ``path`` as this run's."""
     message = f"{exc}{recovery}"
+    details = _merged_details(exc, details)
     carried = _carried(exc, format, requests)
     if recovery:
         carried = (*carried, recovery)
@@ -91,14 +107,16 @@ def emit_sim_error(
         "sim",
         message,
         format,
-        code=exc.code,
+        code=getattr(exc, "code", None),
         details=details,
         carried=carried,
     )
 
 
 def _carried(
-    exc: SimError | OutputLockError, format: str, requests: Sequence[str]
+    exc: SimError | OutputLockError | PdkNotFoundError,
+    format: str,
+    requests: Sequence[str],
 ) -> tuple[str, ...]:
     """What ``exc`` carries, and under text the paths in ``requests`` and the
     strings read from a request that the text line may have to fit."""

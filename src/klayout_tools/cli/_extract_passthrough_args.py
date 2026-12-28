@@ -112,6 +112,12 @@ SHARED_EXTRACT_ARGS: dict[str, dict[str, Any]] = {
         "default": None,
         "metavar": "N",
     },
+    "--resistance-graph-max-net-seconds": {
+        "dest": "resistance_graph_max_net_seconds",
+        "type": float,
+        "default": None,
+        "metavar": "SECONDS",
+    },
     "--parasitic-variant": {
         "dest": "parasitic_variants",
         "type": _parasitic_variant_arg,

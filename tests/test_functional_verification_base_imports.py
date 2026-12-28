@@ -27,12 +27,13 @@ _BASE_PUBLIC_NAMES = (
     "SDF_WRAPPER_MODULE",
     "DEFAULT_SDF_CORNER",
     "DEFAULT_SDF_ENTRIES",
+    "model_path_delays_in_force",
 )
 
 # Imported into the base module for its own use, not part of the re-export
-# contract: ``re``, the ``Any`` typing helper, and the ``annotations``
+# contract: ``re``, the ``Any`` and ``Iterator`` typing helpers, and the ``annotations``
 # future-import feature object.
-_BASE_IMPORTED_NAMES = frozenset({"re", "Any", "annotations"})
+_BASE_IMPORTED_NAMES = frozenset({"re", "Any", "Iterator", "annotations"})
 
 
 def test_base_reexports_each_moved_object():

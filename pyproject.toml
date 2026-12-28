@@ -234,6 +234,11 @@ packages = ["src/klayout_tools"]
 # wheel.)
 [tool.hatch.build.targets.wheel.force-include]
 "data/remote-sim-ami-manifest.json" = "klayout_tools/data/remote-sim-ami-manifest.json"
+# I/O library descriptions `klt chip check` loads by name (`gf180mcu_fd_io`),
+# so a packaged install reads them without a checkout (issue #11567); the
+# directory must stay in sync with `shipped_io_library_path` in
+# src/klayout_tools/io_library.py.
+"data/io_libraries" = "klayout_tools/data/io_libraries"
 "docs/design-evidence-tiers.md" = "klayout_tools/data/design-evidence-tiers.md"
 # Per-verb CLI pages: `--help` text points at `docs/cli/<verb>.md`, so ship them
 # for wheel-only installs (issue #5288).
