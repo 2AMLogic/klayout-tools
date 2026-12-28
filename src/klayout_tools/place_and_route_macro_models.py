@@ -41,6 +41,7 @@ from .place_and_route_macro_views import (
     require_view,
     view_paths,
 )
+from .place_and_route_post_route import post_route_step
 from .place_and_route_script import _wire_rc_lines
 from .place_and_route_sta import _sweep_macro_libs
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
@@ -109,50 +110,55 @@ def write_timing_models(
     require_view(lef_path)
     views.claim_corner_models()
     models: list[dict[str, Any]] = []
-    for corner in views.corners:
-        name = corner["name"]
-        stem = f"{views.hdl_toplevel}_timing_{quote(name, safe='')}"
-        script_path = os.path.join(views.output_dir, f"pnr_{stem}.tcl")
-        path = corner_lib_path(views.output_dir, views.hdl_toplevel, name)
-        write_script(
-            script_path,
-            _script_lines(
-                views,
-                corner,
-                checkpoint_in=checkpoint_in,
-                macro_libs=_sweep_macro_libs(macros, name),
-                clocks=clocks,
-                spef_path=spef_path,
-                io_spec=io_spec,
-                library=library,
-            ),
-            label="place-and-route",
-            error_cls=PlaceAndRouteError,
-        )
-        completed = run_openroad(
-            script_path,
-            os.path.join(views.output_dir, f"{stem}_metrics.json"),
-            error_cls=PlaceAndRouteError,
-            threads=threads,
-            engine_logs=engine_logs,
-            repo_root=repo_root,
-        )
-        _check_request_errors(completed)
-        with completed.diagnostics(PlaceAndRouteError):
-            if completed.returncode != 0:
-                raise PlaceAndRouteError(
-                    _engine_error_message(f"route (timing model: {name})", completed)
-                )
-        require_view(path)
-        finalize_timing_model(path, lef_path, views.hdl_toplevel)
-        models.append(
-            {
-                "corner": name,
-                "lib": {"path": path, "content_hash": content_hash(path)},
-                "parasitics_source": (
-                    PARASITICS_SPEF if spef_path is not None else PARASITICS_ESTIMATE
+    with post_route_step("timing_models"):  # one session per corner (#11743)
+        for corner in views.corners:
+            name = corner["name"]
+            stem = f"{views.hdl_toplevel}_timing_{quote(name, safe='')}"
+            script_path = os.path.join(views.output_dir, f"pnr_{stem}.tcl")
+            path = corner_lib_path(views.output_dir, views.hdl_toplevel, name)
+            write_script(
+                script_path,
+                _script_lines(
+                    views,
+                    corner,
+                    checkpoint_in=checkpoint_in,
+                    macro_libs=_sweep_macro_libs(macros, name),
+                    clocks=clocks,
+                    spef_path=spef_path,
+                    io_spec=io_spec,
+                    library=library,
                 ),
-                "liberty_check": check_timing_model(path, lef_path),
-            }
-        )
+                label="place-and-route",
+                error_cls=PlaceAndRouteError,
+            )
+            completed = run_openroad(
+                script_path,
+                os.path.join(views.output_dir, f"{stem}_metrics.json"),
+                error_cls=PlaceAndRouteError,
+                threads=threads,
+                engine_logs=engine_logs,
+                repo_root=repo_root,
+            )
+            _check_request_errors(completed)
+            with completed.diagnostics(PlaceAndRouteError):
+                if completed.returncode != 0:
+                    raise PlaceAndRouteError(
+                        _engine_error_message(
+                            f"route (timing model: {name})", completed
+                        )
+                    )
+            require_view(path)
+            finalize_timing_model(path, lef_path, views.hdl_toplevel)
+            models.append(
+                {
+                    "corner": name,
+                    "lib": {"path": path, "content_hash": content_hash(path)},
+                    "parasitics_source": (
+                        PARASITICS_SPEF
+                        if spef_path is not None
+                        else PARASITICS_ESTIMATE
+                    ),
+                    "liberty_check": check_timing_model(path, lef_path),
+                }
+            )
     return models

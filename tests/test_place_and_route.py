@@ -434,7 +434,7 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 38
+    assert len(_ALLOWED_REQUEST_KEYS) == 39
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
     for key in _ALLOWED_REQUEST_KEYS:
         request.setdefault(key, {} if key in ("backend", "batch", "outputs") else 1)
@@ -4111,8 +4111,7 @@ def test_spef_sta_script_writes_sdf_immediately_after_read_spef():
     """Survey section 4.3's own sequencing: the SDF must be written *after*
     section 4.1's `read_spef`, so its delays reflect the real extracted
     routed parasitics rather than the `estimate_parasitics -global_routing`
-    estimate -- and before any report command, so nothing can sit between the
-    parasitics and the delays derived from them."""
+    estimate, and before any report. Only #11743's marker touch sits between."""
     lines = place_and_route._spef_sta_script_lines(
         checkpoint_in="/tmp/x.odb",
         liberty_path="/tmp/x.lib",
@@ -4125,7 +4124,8 @@ def test_spef_sta_script_writes_sdf_immediately_after_read_spef():
     write_index = next(
         index for index, line in enumerate(lines) if line.startswith("write_sdf")
     )
-    assert lines[write_index - 1] == "read_spef /tmp/x.spef"
+    assert lines[write_index - 2] == "read_spef /tmp/x.spef"
+    assert lines[write_index - 1] == "close [open /tmp/gcd_route.sdf.started w]"
     # `-divider .` (a Verilog simulator's hierarchy separator, not OpenSTA's
     # own `/` default) and `-include_typ` (Icarus's default `-T typ` selects
     # the triplet's typ member, which OpenSTA leaves empty by default) are

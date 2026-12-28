@@ -58,6 +58,11 @@ from .place_and_route_base import (
 )
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
+from .place_and_route_post_route import (
+    marker_paths,
+    post_route_marked_pass,
+    post_route_step,
+)
 from .place_and_route_script import (
     _design_rule_check_lines,
     _design_rule_constraint_lines,
@@ -65,7 +70,7 @@ from .place_and_route_script import (
     _violation_count_lines,
     _wire_rc_lines,
 )
-from .place_and_route_spef_macros import abstract_cell_kwargs
+from .place_and_route_spef_extract import extract_routed_spef
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
 from .sdf_time_unit import deliver_for_spef_sta as _deliver_sdf_unit
 
@@ -360,7 +365,13 @@ def _spef_sta_script_lines(
         f"read_spef {_tcl_literal(spef_path)}",
     ]
     if sdf_path is not None:
-        lines.append(write_sdf_line(sdf_path))
+        # Issue #11743: the two files name this part of the session while it runs.
+        started, finished = marker_paths(sdf_path)
+        lines += [
+            f"close [open {_tcl_literal(started)} w]",
+            write_sdf_line(sdf_path),
+            f"close [open {_tcl_literal(finished)} w]",
+        ]
     lines += _metrics_report_lines(include_fmax=False, include_power=False)
     lines += _violation_count_lines()
     return lines
@@ -630,52 +641,20 @@ def _post_route_spef_metrics(
     """
     extract_deck = _require_extract_deck_for_cell_library(cell_library)
 
-    # Local import (mirrors `_merge_def_to_gds`'s own local `klayout.db`
-    # import): keeps `extract.py`'s own (heavier) import cost out of every
-    # `place_and_route.py` import that never exercises this opt-in path.
-    from .extract import ExtractError, def_net_instance_pins, run_extract
-
     spice_path = os.path.join(output_dir, f"{hdl_toplevel}_route_parasitics.spice")
     spef_path = os.path.join(output_dir, f"{hdl_toplevel}_route.spef")
-    # Issue #961: the DEF's own `PINS` section is the ground truth for real ports
-    # (`None` = no parseable `PINS`, so no `declared_pins` restriction is passed), and
-    # its `NETS` section names each net's real `(instance, pin)` connections (`{}` =
-    # no parseable `NETS`, never `None`) -- the docstring's paragraphs say why.
-    declared_pins = _def_pin_net_names(def_path)
-    net_instance_pins = def_net_instance_pins(def_path)
-    abstract = abstract_cell_kwargs(
-        macros, gds_path, extract_deck, pdk_info, cell_lef=cell_lef
+    extraction = extract_routed_spef(
+        gds_path,
+        extract_deck,
+        def_path=def_path,
+        top=hdl_toplevel,
+        spice_path=spice_path,
+        spef_path=spef_path,
+        declared_pins_of=_def_pin_net_names,
+        macros=macros,
+        pdk_info=pdk_info,
+        cell_lef=cell_lef,
     )
-    try:
-        extraction = run_extract(
-            gds_path,
-            extract_deck,
-            output=spice_path,
-            top=hdl_toplevel,
-            parasitics=True,
-            spef_output=spef_path,
-            # Issue #951: name every routed net from the DEF net name KLayout's LEF/DEF
-            # reader left on its geometry (GDS shape property 1) when
-            # `_merge_def_to_gds` produced this GDS, rather than from text labels --
-            # which the merge only emits for top-level pins. This is what makes the
-            # SPEF's `*D_NET` names the same strings the OpenSTA session below has
-            # linked, and so what makes `read_spef` annotate anything at all.
-            def_net_names=True,
-            # Issue #961: restrict the promoted-pin set (and so the written SPEF's
-            # `*PORTS`/`*P` entries) to the DEF's own declared ports -- see this
-            # function's docstring, "declared_pins" paragraph. `None` is `run_extract`'s
-            # own "no restriction" default, i.e. exactly the pre-#961 behaviour.
-            declared_pins=declared_pins,
-            # Issue #961: real cell-instance `*CONN`/`*RES` correlation --
-            # see this function's docstring, "def_net_connections" paragraph.
-            def_net_connections=net_instance_pins,
-            **abstract,
-        )
-    except ExtractError as exc:
-        raise PlaceAndRouteError(
-            f"request.post_route_spef: klt extract --parasitics failed on "
-            f"the routed GDS '{gds_path}': {exc}"
-        ) from exc
 
     parasitics = extraction["parasitics"]
     net_names = sorted({entry["net"] for entry in parasitics["nets"]})
@@ -685,51 +664,54 @@ def _post_route_spef_metrics(
     sdf_path = (
         os.path.join(output_dir, f"{hdl_toplevel}_route.sdf") if write_sdf else None
     )
-    lines = _spef_sta_script_lines(
-        checkpoint_in=checkpoint_in,
-        liberty_path=liberty_path,
-        macro_liberty_paths=macro_liberty_paths,
-        clocks=clocks,
-        spef_path=spef_path,
-        net_names=net_names,
-        sdf_path=sdf_path,
-        max_transition_ns=max_transition_ns,
-        max_capacitance_pf=max_capacitance_pf,
-        max_fanout=max_fanout,
-        input_delay_ns=input_delay_ns,
-        output_delay_ns=output_delay_ns,
-        multicycle=multicycle,
-    )
-    _write_stage_script(script_path, [*lines, *trailing_lines])
+    with post_route_step("spef_sta"), post_route_marked_pass("sdf_write", sdf_path):
+        lines = _spef_sta_script_lines(
+            checkpoint_in=checkpoint_in,
+            liberty_path=liberty_path,
+            macro_liberty_paths=macro_liberty_paths,
+            clocks=clocks,
+            spef_path=spef_path,
+            net_names=net_names,
+            sdf_path=sdf_path,
+            max_transition_ns=max_transition_ns,
+            max_capacitance_pf=max_capacitance_pf,
+            max_fanout=max_fanout,
+            input_delay_ns=input_delay_ns,
+            output_delay_ns=output_delay_ns,
+            multicycle=multicycle,
+        )
+        _write_stage_script(script_path, [*lines, *trailing_lines])
 
-    completed = run_openroad(
-        script_path,
-        metrics_path,
-        error_cls=PlaceAndRouteError,
-        threads=threads,
-        engine_logs=engine_logs,
-        repo_root=repo_root,
-    )
-    _check_request_errors(completed)
-    with completed.diagnostics(PlaceAndRouteError):
-        if completed.returncode != 0:
-            raise PlaceAndRouteError(_engine_error_message("route_spef_sta", completed))
+        completed = run_openroad(
+            script_path,
+            metrics_path,
+            error_cls=PlaceAndRouteError,
+            threads=threads,
+            engine_logs=engine_logs,
+            repo_root=repo_root,
+        )
+        _check_request_errors(completed)
+        with completed.diagnostics(PlaceAndRouteError):
+            if completed.returncode != 0:
+                raise PlaceAndRouteError(
+                    _engine_error_message("route_spef_sta", completed)
+                )
 
-        # Fail loud rather than reporting a path to a file that is not there
-        # (issue #1002): a `sdf_path` in the response is a promise a downstream
-        # `klt functional-verification --options.sdf` run will consume, and a
-        # missing-but-reported artifact would surface there as a *silent*
-        # zero-delay run (Icarus's `$sdf_annotate` treats an unopenable file as a
-        # non-fatal `SDF WARNING`, `vvp` still exits 0 -- see
-        # `docs/design/sdf-annotate-feasibility-spike.md` §3.3).
-        if sdf_path is not None and not os.path.isfile(sdf_path):
-            raise PlaceAndRouteError(
-                "request.post_route_sdf: the post-route OpenSTA session reported "
-                f"success but wrote no SDF file at '{sdf_path}'"
-            )
+            # Fail loud rather than reporting a path to a file that is not there
+            # (issue #1002): a `sdf_path` in the response is a promise a downstream
+            # `klt functional-verification --options.sdf` run will consume, and a
+            # missing-but-reported artifact would surface there as a *silent*
+            # zero-delay run (Icarus's `$sdf_annotate` treats an unopenable file as a
+            # non-fatal `SDF WARNING`, `vvp` still exits 0 -- see
+            # `docs/design/sdf-annotate-feasibility-spike.md` §3.3).
+            if sdf_path is not None and not os.path.isfile(sdf_path):
+                raise PlaceAndRouteError(
+                    "request.post_route_sdf: the post-route OpenSTA session reported "
+                    f"success but wrote no SDF file at '{sdf_path}'"
+                )
 
-        unit_fields = _deliver_sdf_unit(sdf_path, sdf_time_unit, PlaceAndRouteError)
-        metrics = _read_stage_metrics(metrics_path, "route_spef_sta")
+            unit_fields = _deliver_sdf_unit(sdf_path, sdf_time_unit, PlaceAndRouteError)
+            metrics = _read_stage_metrics(metrics_path, "route_spef_sta")
     setup_violation_count = reported_violation_count(
         completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
     )

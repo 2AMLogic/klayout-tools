@@ -106,6 +106,7 @@ _ALLOWED_REQUEST_KEYS = (
     "seed",
     "threads",
     "stage_timeout_s",
+    "pin_audit_timeout_s",
     "target_stage",
     "route_critical_nets_percentage",
     "placement_density",

@@ -1,5 +1,5 @@
 """Name the post-route step a failure came out of (issue #9493), and its
-passes as they run (issue #10927).
+passes as they run (issues #10927 and #11743).
 
 A routed run ends with work that happens *after* the route stage has
 committed: the DEF->GDS merge and the repair passes inside it, and the pin
@@ -39,6 +39,12 @@ merge installs none; :func:`narrated` gives it a log that writes ahead:
 
 A repair pass has one name in all three places -- its error, its lines and
 the record -- because :func:`post_route_step` opens a :func:`post_route_pass`.
+
+A full route goes on after the merge (issue #11743): the pin audit, the well
+check, SPEF extraction and its timing session. :func:`post_route_scope` keeps
+the merge's log open for them, so each is a pass of the same record, and
+:func:`post_route_marked_pass` names a part of a child process's script.
+``--from-def`` returns after its merge and runs under no scope.
 """
 
 from __future__ import annotations
@@ -47,6 +53,7 @@ import contextlib
 import functools
 import json
 import os
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
@@ -77,6 +84,13 @@ _R = TypeVar("_R")
 _active: ContextVar[_MergeProgress | None] = ContextVar(
     "klt_post_route_progress", default=None
 )
+# Where a log goes to stay open until the run that opened it ends (#11743).
+_scope: ContextVar[contextlib.ExitStack | None] = ContextVar(
+    "klt_post_route_scope", default=None
+)
+
+#: Seconds between looks for the files of a :func:`post_route_marked_pass`.
+_MARKER_POLL_S = 0.2
 
 
 class PostRouteStepError(PlaceAndRouteError):
@@ -173,9 +187,10 @@ class _MergeProgress:
     @contextlib.contextmanager
     def pass_(self, name: str, note: str | None = None) -> Iterator[None]:
         """Open pass ``name``: on disk and on stderr before it runs, timed
-        and closed when it returns. A pass that raises stays the current one
-        and is not among the finished."""
-        self._current = name
+        and closed when it returns, when the current pass is again the one
+        enclosing it. A pass that raises stays the current one and is not
+        among the finished."""
+        enclosing, self._current = self._current, name
         self._write("in_progress")
         started = time.monotonic()
         with self._timer.stage(name, note=note):
@@ -183,11 +198,16 @@ class _MergeProgress:
         self._passes.append(
             {"pass": name, "elapsed_s": round(time.monotonic() - started, 3)}
         )
+        self._current = enclosing
         self._write("in_progress")
 
     def note(self, note: str) -> None:
         """One flushed line ``<pass> <note>`` about the open pass."""
         self._timer.note(note)
+
+    def quiet(self) -> contextlib.AbstractContextManager[None]:
+        """Stop the heartbeat thread for a block that forks."""
+        return self._timer.heartbeat_paused()
 
     def count(self, done: int, total: int, unit: str) -> None:
         """``-- done/total unit`` on the open pass's next heartbeat and
@@ -224,6 +244,17 @@ def record_path_for(out_path: str) -> str:
 
 
 @contextlib.contextmanager
+def _installed(progress: _MergeProgress) -> Iterator[None]:
+    """``progress`` as the active log, opened on entry and closed on exit."""
+    token = _active.set(progress)
+    try:
+        with progress:
+            yield
+    finally:
+        _active.reset(token)
+
+
+@contextlib.contextmanager
 def post_route_progress(
     out_path: str, *, hdl_toplevel: str, stream: TextIO | None = None
 ) -> Iterator[None]:
@@ -232,7 +263,8 @@ def post_route_progress(
     The record is written at once, so it replaces what an earlier run left
     even if this merge stops before its first pass. A merge that raises
     leaves it ``failed``, with the message; one that is killed leaves
-    ``in_progress``, naming the pass.
+    ``in_progress``, naming the pass. Inside a :func:`post_route_scope` the
+    log stays open after the block and ends with the scope.
     """
     if stream is None:
         ensure_stderr()
@@ -242,12 +274,110 @@ def post_route_progress(
         gds=out_path,
         stream=stream,
     )
-    token = _active.set(progress)
-    try:
-        with progress:
+    scope = _scope.get()
+    if scope is None:
+        with _installed(progress):
             yield
+    else:
+        scope.enter_context(_installed(progress))
+        yield
+
+
+def post_route_scope(run: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Keep the log a merge opens inside ``run`` open until ``run`` ends, so
+    that the steps after the merge are passes of the same record (#11743).
+
+    Its ``status`` is then ``complete`` when ``run`` returns and ``failed``,
+    with the error, when it raises.
+    """
+
+    @functools.wraps(run)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with contextlib.ExitStack() as logs:
+            token = _scope.set(logs)
+            try:
+                return run(*args, **kwargs)
+            finally:
+                _scope.reset(token)
+
+    return wrapper
+
+
+@contextlib.contextmanager
+def post_route_fork() -> Iterator[None]:
+    """Hold around a fork: the active log's heartbeat thread is stopped, so
+    the child is not forked while it holds a lock. A no-op without a log."""
+    progress = _active.get()
+    if progress is None:
+        yield
+        return
+    with progress.quiet():
+        yield
+
+
+class _Unfinished(Exception):
+    """A marked pass whose block ended before its ``finished`` file."""
+
+
+def _follow_markers(
+    progress: _MergeProgress,
+    name: str,
+    started: str,
+    finished: str,
+    ended: threading.Event,
+) -> None:
+    while not os.path.exists(started):
+        if ended.wait(_MARKER_POLL_S) and not os.path.exists(started):
+            return
+    with contextlib.suppress(_Unfinished), progress.pass_(name):
+        while not os.path.exists(finished):
+            if ended.wait(_MARKER_POLL_S) and not os.path.exists(finished):
+                raise _Unfinished
+
+
+@contextlib.contextmanager
+def post_route_marked_pass(name: str, path: str | None) -> Iterator[None]:
+    """Name a part of the block that runs in a child process as pass ``name``.
+
+    The child's script creates the first of :func:`marker_paths` of ``path``
+    before that part and the second after it. A thread polls for the two,
+    because the block itself is waiting on the child. A child that ends in
+    between leaves ``name`` the current pass. Both files are removed before
+    and after. A no-op when ``path`` is ``None``.
+    """
+    if path is None:
+        yield
+        return
+    started, finished = marker_paths(path)
+
+    def clear() -> None:
+        for marker in (started, finished):
+            with contextlib.suppress(OSError):
+                os.remove(marker)
+
+    clear()
+    progress, ended = _active.get(), threading.Event()
+    follower = None
+    if progress is not None:
+        follower = threading.Thread(
+            target=_follow_markers,
+            args=(progress, name, started, finished, ended),
+            name="klt-post-route-markers",
+            daemon=True,
+        )
+        follower.start()
+    try:
+        yield
     finally:
-        _active.reset(token)
+        ended.set()
+        if follower is not None:
+            follower.join()
+        clear()
+
+
+def marker_paths(path: str) -> tuple[str, str]:
+    """The ``(started, finished)`` files around the writing of ``path``."""
+    return f"{path}.started", f"{path}.finished"
 
 
 @contextlib.contextmanager
