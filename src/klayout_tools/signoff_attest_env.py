@@ -50,7 +50,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ._warn import warn
-from .signoff_base import AttestationError
+from .signoff_base import AttestationError, attestation_env
 
 #: The one name the shim directory re-exposes from the stripped venv ``bin``.
 _KLT = "klt"
@@ -223,7 +223,7 @@ def command_env(takes_candidate: bool = False) -> dict[str, str]:
     command (issue #8413) gets the staged candidate's absolute path, and
     every other command has the variable removed, so an inherited one (a
     nested attest) never reaches a command that did not ask for it."""
-    env = dict(os.environ)
+    env = attestation_env()
     for name, path in (
         (CANDIDATE_ENV, _candidate_path),
         (CANDIDATE_RECORDS_ENV, _candidate_records_path),

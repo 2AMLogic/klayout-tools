@@ -15,6 +15,7 @@ from ._batch_common import is_job_id
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
 from .sim_batch_legacy_fingerprint import ADOPTED_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
+from .sim_batch_shard_nonce import CLOSURE_KEY
 from .sim_checkpoint_file import FINGERPRINT_SCHEME, FINGERPRINT_SCHEME_KEY
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): each launched
@@ -93,8 +94,7 @@ DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
 
 
 def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
-    """Keep location, digests and provenance on rewrite. Marker, scheme and PDK
-    requirement stay the stored fingerprint's own (#10900, #11270, #11555)."""
+    """Keep location, digests and the stored fingerprint's own provenance."""
     fields = (
         "jobs_prefix",
         "region",
@@ -103,6 +103,7 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         "request_sha256",
         "request_sections",
         "pdk_requirement",
+        CLOSURE_KEY,
         DISPATCH_DIGEST_FIELD,
         ADOPTED_KEY,
     )
@@ -377,8 +378,7 @@ def map_document(
     manifest: sim_batch._ShardManifest, entries: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, Any]:
     """The shard map a manifest writes (:func:`written_map`, from ``entries``
-    when not yet committed), with its fingerprint's scheme (#11555). A rewrite
-    never marks an older map (#11270) nor gives it a scheme."""
+    when not yet committed). A rewrite adds no mark (#11270) or scheme (#11555)."""
     if entries is None:
         entries = manifest._entries
     location = dict(manifest._location)

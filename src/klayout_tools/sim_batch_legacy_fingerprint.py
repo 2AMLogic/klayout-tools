@@ -231,7 +231,7 @@ def require_resolvable_circuit(
     from . import sim_batch
     from .sim_batch_shard_fingerprint import RunFingerprint
 
-    closure = current.closure() if isinstance(current, RunFingerprint) else None
+    closure = current.closure if isinstance(current, RunFingerprint) else None
     if closure is not None and not closure:
         return
     raise SimError(

@@ -64,7 +64,7 @@ dev = [
     # Exercise the optional placement optimizer throughout the Python CI matrix.
     "klayout-tools[compaction]",
 ]
-compaction = ["z3-solver>=4.13,<5"]
+compaction = ["z3-solver>=4.13,<6"]
 # Backs `klt mcp serve` (issue #2830): the stdio MCP bridge over the verb
 # registry. Optional so the base install gains no dependency.
 mcp = [

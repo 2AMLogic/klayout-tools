@@ -14,6 +14,7 @@ from . import (
     sim_batch_init_lines,
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
+    sim_batch_shard_nonce,
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_seen import observed_state, record_observed_launch
@@ -30,7 +31,7 @@ from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     shard_map_request_fields,
     without_submission_only,
 )
-from .sim_batch_shard_fingerprint import mismatch_error
+from .sim_batch_shard_fingerprint import RunFingerprint, mismatch_error
 from .sim_errors import SimError
 
 #: ``error.code`` of a ``--submit-only`` whose effective concurrency cap is
@@ -156,6 +157,24 @@ def shard_points_for_job(
     return None
 
 
+def unlisted_shard_hint(artifacts_dir: str, job_id: str) -> str | None:
+    """What a ``--attach <job id>`` collection says when no shard map in
+    ``artifacts_dir`` lists ``job_id`` (issue #11581): nothing narrowed the
+    request, and one shard of a split request covers its own units only."""
+    name = sim_batch.BATCH_SHARDS_FILENAME
+    try:
+        with open(os.path.join(artifacts_dir, name), encoding="utf-8") as handle:
+            if any(e.get("job_id") == job_id for e in json.load(handle)["shards"]):
+                return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return (
+        f"; no {name} in {artifacts_dir} lists job {job_id}: if it is one shard of "
+        "a split request, pass the -o directory of the submitting run, whose "
+        f"shard map names the units that shard ran (or `--attach <that dir>/{name}`)"
+    )
+
+
 def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
     """``resolved.corner_points`` narrowed to one shard's slice when
     ``--attach`` names a shard job of a sharded submit: a bare shard job
@@ -220,14 +239,15 @@ def check_shard_map_filename(manifest_path: str) -> None:
 
 
 def load_resume_shard_map(
-    path: str, fingerprint: str, request: dict[str, Any]
+    path: str, fingerprint: str, request: dict[str, Any], *, run: Any = None
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
     """Read + validate the retained shard map at ``path`` (issue #5775):
     ``None`` when there is no map, or a well-formed one listing no shards --
     an inert file, not a stale one. An unreadable map, or one written for a
     different fingerprint/request, refuses with
     :data:`sim_batch.BATCH_SHARD_MANIFEST_CODE` -- never a silent attach of
-    stale results."""
+    stale results. ``run`` (the run's ``RunFingerprint``) only words that
+    refusal (issue #11581)."""
     if not os.path.isfile(path):
         return None
     try:
@@ -245,7 +265,7 @@ def load_resume_shard_map(
     if not document["shards"]:
         return None
     if map_fingerprint != fingerprint:
-        raise mismatch_error(path, document, fingerprint, False)
+        raise mismatch_error(path, document, fingerprint, False, run=run)
     mismatch = shard_map_mismatch(document, request)
     if mismatch is not None:
         raise SimError(
@@ -374,8 +394,10 @@ def attach_batch_shards(
     sharded ``--submit-only`` recorded and merge them exactly as the blocking
     sharded run does. The map must belong to this request (digest and
     fingerprint; only the PDK requirement changing is tolerated, issue
-    #10900); a shard whose job is gone is reported lost, never resubmitted.
-    A pre-#8390 map is read without being written under ``--collect-partial
+    #10900, or only the nonces keyed on worker-resolved includes, #11581 --
+    then every collected shard reports those entries unverified); a shard
+    whose job is gone is reported lost, never resubmitted. A pre-#8390 map is
+    read without being written under ``--collect-partial
     --adopt-legacy-fingerprint`` (issue #11555)."""
     check_shard_map_filename(manifest_path)
     try:
@@ -407,7 +429,7 @@ def attach_batch_shards(
         requested=adopt_legacy_fingerprint,
     )
     try:
-        return sim_batch._run_batch_fleet(
+        corners, engine_version, environment = sim_batch._run_batch_fleet(
             corner_points=corner_points,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
@@ -428,3 +450,10 @@ def attach_batch_shards(
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    run = shard_fingerprint if isinstance(shard_fingerprint, RunFingerprint) else None
+    unverified = sim_batch_shard_nonce.tolerance(document, run)
+    return (
+        corners,
+        engine_version,
+        sim_batch_shard_nonce.mark_unverified(environment, unverified),
+    )
