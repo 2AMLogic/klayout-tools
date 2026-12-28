@@ -28,6 +28,7 @@ from .signoff_attest_canonical_yaml import rehash_members
 from .signoff_base import AttestationError, input_set_digest
 from .signoff_git_source import GitPath, git_scoped
 from .signoff_records import declared_records, parse_records, records_owner
+from .signoff_records_index import grader_reason
 
 
 def member_identity(path: Any) -> tuple[str, ...] | None:
@@ -441,8 +442,9 @@ def fold_records(
     :func:`verify_generic_input_set``, ``attest: "yaml"`` lines through the
     canonical-parse re-hash of :mod:`.signoff_attest_canonical_yaml` -- so
     ``verified`` / ``stale`` / ``unverifiable`` mean exactly what they mean
-    for a ``paths`` set. A records file that is unreadable, malformed or
-    empty is ``unverifiable``, never a pass; a stale line is ``False``. The
+    for a ``paths`` set. A records file that is untracked (issue #11578),
+    unreadable, malformed or empty is ``unverifiable``, never a pass, its
+    reason saying which; a stale line is ``False``. The
     envelope states its own coverage: a records file that does not cover
     exactly ``attestation.covered`` is unverifiable, each disagreement named
     (:func:`_uncovered`). The records file's owner line must name the
@@ -455,9 +457,8 @@ def fold_records(
     evidence_dir = evidence_dir_of(resolution)
     read = _read_records(records, spec, evidence_dir, repo_root)
     if read is None:
-        return [_unverifiable(records, None, "records_unreadable")], _unverified(
-            input_verified
-        )
+        reason = grader_reason(records, spec, evidence_dir, repo_root)
+        return [_unverifiable(records, None, reason)], _unverified(input_verified)
     owner, lines = read
     bound = envelope["provenance"]["input"].get("path")
     if member_identity(bound) != ("path", owner):

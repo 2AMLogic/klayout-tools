@@ -9,10 +9,13 @@ outside cell is reported, never fatal (issue #11289).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ._tcl import tcl_literal
+from .place_and_route_fence_audit import members_file_name, read_fence_members
 from .place_and_route_groups import FENCE, GUIDE, has_glob, region_kind
+from .place_and_route_pins import read_def_instance_groups
 
 # Install after linking, floorplan initialization and fixed-cell placement.
 # OpenDB's EXCLUSIVE region writes a DEF FENCE. Both placers use the dbGroup
@@ -260,3 +263,25 @@ def checked_fence_reports(
         if exact or report.get("within_region") is not True:
             raise error(f"final DEF does not satisfy placement fence {group['name']!r}")
     return reports
+
+
+def final_group_reports(
+    def_path: str | None,
+    groups: list[dict[str, Any]],
+    error: type[Exception],
+    output_dir: str,
+    hdl_toplevel: str,
+) -> list[dict[str, Any]] | None:
+    """The response's ``instance_groups``: every group's DEF-read report, once
+    each hard fence is verified against it over the members recorded when it
+    was installed; ``None`` without a DEF."""
+    if not def_path:
+        return None
+    members = None
+    if any(region_kind(group) == FENCE for group in groups):
+        record = os.path.join(output_dir, members_file_name(hdl_toplevel))
+        members = read_fence_members(record)
+        if members is None:
+            raise error("no complete record of the placement fence members")
+    reports = read_def_instance_groups(def_path, groups, members)
+    return checked_fence_reports(reports, groups, error)

@@ -140,9 +140,9 @@ def test_non_routing_layer_has_type_but_no_pitch_offset():
 
 
 def test_layer_statements_not_confused_by_a_spacingtable_stanza():
-    """A multi-line SPACINGTABLE statement (no nested block, just a
-    multi-line statement ending in `;`) must not break the single-block
-    LAYER regex or leak WIDTH/PITCH/SPACING from the wrong statement."""
+    """A multi-line SPACINGTABLE statement (no nested block, just a statement
+    ending in `;`) must not break the single-block LAYER regex or leak WIDTH/PITCH
+    from the wrong statement; its zero-width row is the spacing (issue #10970)."""
     text = """\
 LAYER met1
   TYPE ROUTING ;
@@ -159,7 +159,7 @@ END met1
 """
     (layer,) = parse_lef_header(text)["layers"]
     assert layer["width_um"] == 0.14
-    assert layer["spacing_um"] is None
+    assert layer["spacing_um"] == 0.14
 
 
 def test_parses_thickness_current_density_and_resistance():

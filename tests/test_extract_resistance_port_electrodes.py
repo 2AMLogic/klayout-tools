@@ -70,6 +70,9 @@ def test_only_coincident_ports_reach_the_net(rail, missed):
     assert graph["status"] == "ok"
     codes = [d["code"] for d in graph["diagnostics"]]
     assert codes == ["unattached_port"] * len(missed)
+    assert graph["selected_resistance_split_ohm"] is None
+    assert graph["pair_sheet_resistance_ohm"] == graph["pair_resistance_ohm"]
+    assert graph["pair_cut_resistance_ohm"] == graph["pair_resistance_ohm"]
     pairs = _pairs(graph)
     assert pairs.pop(("west", "sense")) == 0.0
     assert list(pairs.values()) == [None] * len(pairs)

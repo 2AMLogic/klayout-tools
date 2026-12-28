@@ -13,10 +13,9 @@ from pathlib import Path
 
 import klayout.db as kdb
 
-from helpers.sky130_native_aliases import NATIVE_ALIASES
+from helpers.sky130_native_aliases import DECK_IDS, IMPLEMENTED, NATIVE_ALIASES
 from klayout_tools.decks import get_unmodeled_rules
 from klayout_tools.decks import sky130 as deck_mod
-from klayout_tools.decks.sky130_unmodeled import native_offgrid_aliases
 from klayout_tools.drc import run_drc
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -31,35 +30,6 @@ def _ids(name: str) -> set[str]:
 
 
 NATIVE = _ids("sky130_native_rule_ids.txt")
-_DECK_BY_ID = {r.id: r for r in deck_mod.DECK}
-
-IMPLEMENTED = {r.provenance.rule_id for r in deck_mod.DECK if r.provenance is not None}
-IMPLEMENTED |= {n for n, deck_id in NATIVE_ALIASES.items() if deck_id in _DECK_BY_ID}
-# <layer>_OFFGRID / <layer>_angle are implemented by the deck's ongrid/angle rules,
-# which cite the official x.1b/x.2*/x.3a ids in provenance (#5254). The stems
-# listed here are credited through that map; the others are credited via
-# NATIVE_ALIASES above (#5252) or cite the native id in provenance directly.
-_ALIAS_STEMS = (
-    "areaid_re",
-    "diff",
-    "lvtn",
-    "ncm",
-    "npc",
-    "nsdm",
-    "poly",
-    "psdm",
-    "tap",
-    "tunm",
-    "via",
-    "via2",
-    "via3",
-    "via4",
-)
-IMPLEMENTED |= {
-    native
-    for native, rule_id in native_offgrid_aliases().items()
-    if rule_id in _DECK_BY_ID and native.rsplit("_", 1)[0] in _ALIAS_STEMS
-}
 UNMODELED = set(deck_mod.UNMODELED_RULES)
 
 
@@ -73,7 +43,7 @@ def test_snapshot_header_records_pdk_version_and_command():
 
 
 def test_native_aliases_resolve_to_deck_rules():
-    missing = {n: d for n, d in NATIVE_ALIASES.items() if d not in _DECK_BY_ID}
+    missing = {n: d for n, d in NATIVE_ALIASES.items() if d not in DECK_IDS}
     assert not missing, f"alias targets absent from the deck: {missing}"
 
 
@@ -218,11 +188,13 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "hvi.2a",
         "hvi.4",
         "hvntm.1",
+        "hvntm.10",
         "hvntm.2",
         "hvntm.3",
         "hvntm.4",
         "hvntm.5",
         "hvntm.6a",
+        "hvntm.6b",
         "hvntm.7",
         "hvntm.9",
         "hvnwel.9",
