@@ -868,6 +868,7 @@
         "klayout_tools.lef_abstract_antenna_trace",
         "klayout_tools.lef_abstract_no_layout",
         "klayout_tools.lef_abstract_obs_access",
+        "klayout_tools.lef_abstract_overlap",
         "klayout_tools.lef_abstract_pins",
         "klayout_tools.lef_abstract_resource",
         "klayout_tools.lef_abstract_write"
@@ -1674,6 +1675,7 @@
         "klayout_tools.signoff_pex_disclosure",
         "klayout_tools.signoff_post_layout_rows",
         "klayout_tools.signoff_power_delivery",
+        "klayout_tools.signoff_power_delivery_port_location",
         "klayout_tools.signoff_power_delivery_substrate",
         "klayout_tools.signoff_power_delivery_supply_pairing",
         "klayout_tools.signoff_power_delivery_tie_coverage",
