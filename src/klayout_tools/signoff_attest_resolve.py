@@ -17,7 +17,8 @@ the result is held against the two branches git is merging:
   pins disagree, is named and refused until the user accepts the merged
   bytes with ``--accept-member PATH``: git may have merged the source
   cleanly, yet the merged file matches neither attested byte string. A
-  member a branch legitimately removed disappears.
+  member a branch legitimately removed disappears; one the resolution drops
+  on its own, or re-rules, needs the same acceptance.
 * **Judgments.** The non-``present`` checks are merged three ways by ``id``:
   identical entries once, one side's change kept, both sides' additions
   kept. The same ``id`` judged differently on both sides, or a judgment a
@@ -31,7 +32,8 @@ runs after a write: this audit's inventory and covered files must be resolved
 only then published. With no merge in progress nothing is reconciled, and a
 current pair is left byte for byte. Git facts are
 :mod:`.signoff_attest_resolve_git`, the three-way merge
-:mod:`.signoff_attest_resolve_merge`; the attestation itself is
+:mod:`.signoff_attest_resolve_merge` and its member side
+:mod:`.signoff_attest_resolve_members`; the attestation itself is
 :mod:`.signoff_attest`.
 """
 
@@ -52,11 +54,8 @@ from .signoff_attest_resolve_git import (
     repo_root,
     unmerged_paths,
 )
-from .signoff_attest_resolve_merge import (
-    Refusal,
-    reconcile_judgments,
-    reconcile_members,
-)
+from .signoff_attest_resolve_members import reconcile_members
+from .signoff_attest_resolve_merge import Refusal, reconcile_judgments
 from .signoff_git_source import git_entry, member_label
 from .signoff_records import committed_view
 
@@ -248,7 +247,7 @@ def attach_resolve(
     }
     try:
         reconcile_members(
-            root, sides, result["records"]["path"], result["source"], accept, block
+            root, sides, result["records"], result["source"], accept, block
         )
         reconcile_judgments(
             root, sides, relative(output, root), committed_view(result), block
@@ -264,7 +263,7 @@ def records_conflicted(
 ) -> bool:
     """Whether a reconciled ``result`` replaces a records file git left
     unmerged. Both branches' copies are then verified to be this audit's
-    (:func:`.signoff_attest_resolve_merge.reconcile_members`), which the
+    (:func:`.signoff_attest_resolve_members.reconcile_members`), which the
     conflicted file itself may no longer say."""
     root = repo_root(inventory)
     if root is None or result["resolve"]["merge"] is None:
@@ -287,11 +286,16 @@ def resolve_lines(result: Mapping[str, Any]) -> list[str]:
         f"(base {base[:7]})"
     ]
     members = block["members"]
+    written = {member_label(line["path"]) for line in result["records"]["lines"]}
     for entry in members["changed_on_both_sides"]:
-        lines.append(
-            "  member changed on both sides, merged bytes accepted: "
-            f"{member_label(entry['path'])}"
-        )
+        label = member_label(entry["path"])
+        what = "merged bytes" if label in written else "removal"
+        lines.append(f"  member changed on both sides, {what} accepted: {label}")
+    for key, what in (
+        ("missing", "dropped by the resolution, removal accepted"),
+        ("altered", "re-ruled by the resolution, accepted"),
+    ):
+        lines += [f"  member {what}: {member_label(e['path'])}" for e in members[key]]
     for entry in members["changed_on_one_side"]:
         lines.append(
             f"  member {entry['change']} on {entry['side']}: "
@@ -319,8 +323,9 @@ def add_resolve_argument(parser: Any) -> None:
             "leaves the records file or the judgment envelope conflicted, "
             "regenerate the pair from the resolved tree and reconcile it "
             "with both branches (HEAD, MERGE_HEAD and their merge base). A "
-            "member both branches changed is named and refused until you "
-            "pass --accept-member; an audit judged differently on both "
+            "member both branches changed, or one the resolution drops or "
+            "re-rules on its own, is named and refused until you pass "
+            "--accept-member; an audit judged differently on both "
             "sides, or dropped or changed by the resolution, is named and "
             "refused. This audit's inventory and the files it names must be "
             "resolved first. "
@@ -333,11 +338,11 @@ def add_resolve_argument(parser: Any) -> None:
         metavar="PATH",
         action="append",
         help=(
-            "with --resolve (issue #5946): a covered member both branches "
-            "changed whose merged bytes you have reviewed; its pin is "
-            "re-derived from the merged file, never copied from either "
-            "branch. Repeatable. Refused for a member nothing changed on "
-            "both sides."
+            "with --resolve (issue #5946): a covered member whose outcome "
+            "you have reviewed -- both branches changed it, or the resolution "
+            "drops or re-rules it; any pin is re-derived from the merged "
+            "file, never copied from a branch. Repeatable. Refused for a "
+            "member needing no decision."
         ),
     )
 

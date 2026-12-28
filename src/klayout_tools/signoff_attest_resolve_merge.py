@@ -1,11 +1,13 @@
-"""The three-way reconciliation behind ``--resolve`` (issue #5946).
+"""The three-way reconciliation behind ``--resolve`` (issue #5946): the
+shared merge and the judgment side.
 
 Both branches' artifacts and their merge base are merged by key -- records
 lines by member, judgment checks by ``id`` -- and the result is held against
 the pair re-derived from the merged tree. Identical entries stand once; a
 change on one side stands; a change on both sides is a member the user must
 accept (its merged bytes match neither attested pin) or a judgment the user
-must settle. A judgment a branch made that the resolved inventory no longer
+must settle (:mod:`.signoff_attest_resolve_members` is the member side).
+A judgment a branch made that the resolved inventory no longer
 produces, or produces with other fields, is refused too: a resolution must
 not drop or reword an audit unawares. Every
 refusal is a :class:`Refusal`, raised before anything is written.
@@ -20,7 +22,7 @@ from __future__ import annotations
 import functools
 import json
 import operator
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,13 +34,7 @@ from .signoff_attest_resolve_git import (
     renamed_from,
 )
 from .signoff_base import RECORDS_ENVELOPE_KIND
-from .signoff_git_source import member_label
-from .signoff_records import (
-    _unique_key,
-    declared_records,
-    parse_records,
-    records_owner,
-)
+from .signoff_records import declared_records
 
 
 @dataclass
@@ -144,42 +140,6 @@ def _record_format_envelope(blob: bytes) -> dict[str, Any] | None:
     return None
 
 
-def side_members(
-    blob: bytes | None,
-    side: str,
-    rev: str | None,
-    rel: str,
-    inventory: str,
-    block: dict,
-) -> dict[tuple[Any, ...], dict[str, Any]]:
-    """One side's records lines by member, ``{}`` where that side has no
-    records file. A file that is no records file, or holds another audit's
-    pins, refuses: the ownership is in conflict."""
-    if blob is None:
-        return {}
-    text = blob.decode("utf-8", "surrogateescape")
-    lines = parse_records(text)
-    if lines is None:
-        raise Refusal(
-            f"the records file '{rel}' at {side} ({rev}) is not a records "
-            "file -- --resolve reads both branches' pins; write the pair "
-            f"with the ordinary --records write. {_NOTHING}",
-            block,
-            [rel],
-        )
-    owner = records_owner(text)
-    if owner != inventory:
-        raise Refusal(
-            f"the records file '{rel}' at {side} ({rev}) holds the pins of "
-            f"the audit of '{owner}', not of '{inventory}' -- conflicting "
-            "audit ownership; delete the stale records file, then write the "
-            f"pair with the ordinary --records write. {_NOTHING}",
-            block,
-            [rel, str(owner), inventory],
-        )
-    return {_unique_key(line): line for line in lines}
-
-
 def side_judgments(
     blob: bytes | None,
     side: str,
@@ -235,112 +195,6 @@ def _bound_audit(envelope: Mapping[str, Any]) -> tuple[str, str] | None:
     if pinned != {"path": inventory, "scope": "repo"}:
         return None
     return inventory, records
-
-
-def _pin(line: Mapping[str, Any] | None) -> str:
-    if line is None:
-        return "no line"
-    if "sha256" not in line:
-        return str(line.get("attest", "presence"))
-    return f"sha256 {line['sha256'][:12]}"
-
-
-def _standing(*lines: dict[str, Any] | None) -> dict[str, Any]:
-    """The first of ``lines`` that exists: a member some side has."""
-    for line in lines:
-        if line is not None:
-            return line
-    raise AssertionError("no side has this member")  # pragma: no cover
-
-
-def reconcile_members(
-    root: str,
-    sides: MergeSides,
-    rel: str,
-    inventory: str,
-    accept: Sequence[str],
-    block: dict,
-) -> None:
-    """Fill ``block["members"]`` from the three records files, refusing a
-    member both branches changed whose pin the user has not accepted."""
-    # Asked only when a side has no file at ``rel``.
-    aliases = functools.cache(lambda: inventory_names(root, sides, inventory))
-
-    def owns(data: bytes) -> bool:
-        return records_owner(data.decode("utf-8", "surrogateescape")) in aliases()
-
-    def members(side: str, rev: str | None) -> dict[tuple[Any, ...], dict[str, Any]]:
-        data = contribution(root, rev, rel, '"inventory"', owns, side, block)
-        return side_members(data, side, rev, rel, inventory, block)
-
-    base = members("the merge base", sides.base)
-    ours = members("ours", sides.ours)
-    theirs = members("theirs", sides.theirs)
-    merged, clashes = three_way(base, ours, theirs)
-    both: list[dict[str, Any]] = []
-    one: list[dict[str, Any]] = []
-    same = 0
-    clash_set = set(clashes)
-    for key in sorted(merged):
-        b, o, t = base.get(key), ours.get(key), theirs.get(key)
-        path = _standing(o, t, b)["path"]
-        if key in clash_set:
-            both.append({"path": path, "base": b, "ours": o, "theirs": t})
-        elif merged[key] is None:
-            side = (
-                "both"
-                if o is None and t is None
-                else ("theirs" if o is not None else "ours")
-            )
-            one.append({"path": path, "side": side, "change": "removed"})
-        elif o == t:
-            same += 1
-        else:
-            one.append(
-                {
-                    "path": path,
-                    "side": "theirs" if o == b else "ours",
-                    "change": "added" if b is None else "renewed",
-                }
-            )
-    taken: set[str] = set()
-    for entry in both:
-        label = member_label(entry["path"])
-        entry["accepted"] = any(value in (label, entry["path"]) for value in accept)
-        taken.update(value for value in accept if value in (label, entry["path"]))
-    block["members"] = {
-        "changed_on_both_sides": both,
-        "changed_on_one_side": one,
-        "same_on_both": same,
-    }
-    unused = [value for value in accept if value not in taken]
-    if unused:
-        shown = ", ".join(f"--accept-member '{value}'" for value in unused)
-        known = ", ".join(member_label(entry["path"]) for entry in both)
-        raise Refusal(
-            f"{shown}: neither branch changed that member on both sides, "
-            "so there is nothing to accept"
-            + (f" (changed on both sides: {known})" if known else "")
-            + f". {_NOTHING}",
-            block,
-            [*accept, *(member_label(entry["path"]) for entry in both)],
-        )
-    refused = [entry for entry in both if not entry["accepted"]]
-    if refused:
-        names = [member_label(entry["path"]) for entry in refused]
-        shown = "; ".join(
-            f"'{member_label(entry['path'])}' (ours {_pin(entry['ours'])}, "
-            f"theirs {_pin(entry['theirs'])})"
-            for entry in refused
-        )
-        flags = " ".join(f"--accept-member {name}" for name in names)
-        raise Refusal(
-            f"both branches changed the pin of {shown} -- the merged file "
-            "hashes to neither; review it, then pass "
-            f"{flags} to pin its merged bytes. {_NOTHING}",
-            block,
-            names,
-        )
 
 
 #: How a run obtained a command's outcome (a ledger result, an earlier run's),
@@ -474,7 +328,7 @@ def reconcile_judgments(
         )
 
 
-def _attested_by(key: str, ours: Mapping[str, Any], theirs: Mapping[str, Any]) -> str:
+def _attested_by(key: Any, ours: Mapping[Any, Any], theirs: Mapping[Any, Any]) -> str:
     sides = [
         side for side, entries in (("ours", ours), ("theirs", theirs)) if key in entries
     ]

@@ -4418,15 +4418,20 @@ no `schema_version` bump, and the classic envelope is unchanged:
   their merge base as full SHAs, `base` `null` for unrelated histories --
   or `null` outside a merge; `members` is `{changed_on_both_sides: [{path,
   base, ours, theirs, accepted}], changed_on_one_side: [{path, side, change}],
-  same_on_both}` where each side's value is that side's records line (or
-  `null`), `side` is `ours`, `theirs` or `both`, and `change` is `added`,
-  `renewed` or `removed`; `judgments` is `{shared, from_ours, from_theirs,
+  same_on_both, missing: [{path, base, ours, theirs, accepted}], altered:
+  [{path, attested, resolved, accepted}]}` where each side's value is that
+  side's records line (or `null`), `side` is `ours`, `theirs` or `both`, and `change` is `added`,
+  `renewed` or `removed`; `missing` holds members the resolution dropped
+  that neither branch removed, `altered` those it attests under another role
+  or hashing rule, and a member listed in either is in no other list;
+  `judgments` is `{shared, from_ours, from_theirs,
   removed, new, incompatible, missing, altered}`, lists of check ids except
   `incompatible` and `altered`; those two and `missing` are always empty on
   success. A refusal is exit `1`, nothing written, and the error envelope
   carries the same object as `error.resolve` --
-  `members.changed_on_both_sides[]` with `accepted: false` naming each
-  member to review, or `judgments.incompatible[]` (`{id, base, ours,
+  `members.changed_on_both_sides[]`, `members.missing[]` or
+  `members.altered[]` entries with `accepted: false` naming each member to
+  review, or `judgments.incompatible[]` (`{id, base, ours,
   theirs}`), `judgments.altered[]` (`{id, attested, resolved}`: a branch's
   entry and the one the resolution produces) and `judgments.missing[]`
   naming the ids to settle.

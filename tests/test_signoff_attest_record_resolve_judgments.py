@@ -11,6 +11,7 @@ import pytest
 
 from helpers.signoff_record_git import git as _git
 from helpers.signoff_record_git import init_repo, stage
+from klayout_tools import signoff_attest_resolve_members as members
 from klayout_tools import signoff_attest_resolve_merge as merge
 from klayout_tools.cli import main
 from test_signoff import _attest_repo, _write_inventory
@@ -242,7 +243,9 @@ def test_a_branch_records_file_that_is_no_ones_or_someone_elses_refuses(
     block = {"merge": {}, "members": {}, "judgments": {}}
 
     with pytest.raises(merge.Refusal, match=fragment) as caught:
-        merge.side_members(text.encode(), "ours", "o", "r", "attest/item10.json", block)
+        members.side_members(
+            text.encode(), "ours", "o", "r", "attest/item10.json", block
+        )
 
     assert caught.value.resolve is block
     assert caught.value.carried == carried

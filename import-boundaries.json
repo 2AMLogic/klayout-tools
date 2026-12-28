@@ -1607,6 +1607,7 @@
         "klayout_tools.signoff_attest_recorded",
         "klayout_tools.signoff_attest_resolve",
         "klayout_tools.signoff_attest_resolve_git",
+        "klayout_tools.signoff_attest_resolve_members",
         "klayout_tools.signoff_attest_resolve_merge",
         "klayout_tools.signoff_attest_retry",
         "klayout_tools.signoff_attest_shape",

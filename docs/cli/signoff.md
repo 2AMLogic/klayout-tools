@@ -3471,6 +3471,14 @@ branch's contribution; several candidates are a refusal.
   glob -- disappears. A literal path the resolved inventory still requires
   but the tree lacks fails the attestation as ever: exit `3`, both artifacts
   as they were.
+
+  The members either branch attested are also held against the pair just
+  derived. One that neither branch's records removed, but the resolution no
+  longer covers (deleted from the tree, renamed, or taken out of the
+  inventory), is named and refused. So is one now attested under another
+  `role`, `attest` rule or `select`. Restore it, or review the change and
+  pass `--accept-member PATH`. `changed_on_one_side` describes only what the
+  written pair holds: a removal the resolution undid is not listed.
 - **Judgments.** The non-`present` checks are merged three ways by `id`:
   identical entries once, one side's change kept, and both sides' additions
   kept, written in the format's canonical `id` order. The same `id` judged
@@ -3488,8 +3496,10 @@ branch's contribution; several candidates are a refusal.
 **Diagnostics.** A refusal is exit `1` with nothing written, and both
 artifacts exactly as they were. Under `--format json` the error envelope on
 stderr carries the findings as an additive `error.resolve` object (the same
-shape as the success block below, with `members.changed_on_both_sides[]`
-naming each refused member with its `base`, `ours` and `theirs` lines, or
+shape as the success block below, with `members.changed_on_both_sides[]` or
+`members.missing[]` naming each refused member with its `base`, `ours` and
+`theirs` lines, `members.altered[]` giving the `attested` and `resolved` lines,
+or
 `judgments.incompatible[]` / `judgments.altered[]` / `judgments.missing[]`
 naming the ids); under
 `--format text` the `klt signoff: ...` line names the members or ids and
@@ -3514,7 +3524,7 @@ On success the live result (`--format json` on stdout) carries an additive
     "changed_on_one_side": [
       {"path": "design/bias.sch", "side": "ours", "change": "renewed"}
     ],
-    "same_on_both": 3
+    "same_on_both": 3, "missing": [], "altered": []
   },
   "judgments": {
     "shared": ["command:audit:name=ci-run"], "from_ours": ["command:audit:name=left"],
