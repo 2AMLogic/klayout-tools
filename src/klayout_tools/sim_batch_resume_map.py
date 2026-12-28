@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_pdk
 from .sim_batch_contract import BATCH_TERMINAL_STATES
+from .sim_batch_fleet_rollups import job_records
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import publish_shard_map
 from .sim_batch_resume_plan import _replacement_groups, kept_groups
@@ -366,8 +367,8 @@ def merge_resume_environment(
 
     Keep harvested map order, then dispatch order, preserving unknown shard
     entries and dispatch-level signals. A job observed in both phases uses
-    the newer dispatch observation once. Single-job dispatch metadata belongs
-    inside ``fleet[]``, never at the fleet level. Neither input is mutated.
+    the newer dispatch observation once. A single-job completion record or
+    dispatch contributes one job to ``fleet[]``. Neither input is mutated.
     """
     if harvested is None:
         return dispatched
@@ -386,7 +387,7 @@ def merge_resume_environment(
     }
     result["fleet"] = [
         entry
-        for entry in harvested["fleet"]
+        for entry in job_records(harvested)
         if not (isinstance(entry, dict) and entry.get("job_id") in dispatched_jobs)
     ] + dispatched_fleet
     set_shared_selection(result, result["fleet"])

@@ -119,7 +119,10 @@ def test_resume_wholly_skipped_shards(
     assert again == resumed["corners"]
 
 
-def test_wholly_orphaned_shard_can_retry_with_same_request(tmp_path, monkeypatch):
+@pytest.mark.parametrize("also_probe_skipped", [False, True])
+def test_wholly_orphaned_shard_can_retry_with_same_request(
+    tmp_path, monkeypatch, also_probe_skipped
+):
     fleet, request = setup_job(
         tmp_path, monkeypatch, temps=range(24, 28), keep=False, backend="local"
     )
@@ -140,7 +143,13 @@ def test_wholly_orphaned_shard_can_retry_with_same_request(tmp_path, monkeypatch
     with monkeypatch.context() as first:
 
         def orphan(*, point, measurements_spec, **kwargs):
-            return sim._unrun_corner_report(point, measurements_spec, "orphaned"), None
+            corner = sim._unrun_corner_report(point, measurements_spec, "orphaned")
+            if also_probe_skipped:
+                probe = sim._unrun_corner_report(
+                    point, measurements_spec, "timeout_budget_unreachable"
+                )
+                corner["diagnostics"].extend(probe["diagnostics"])
+            return corner, None
 
         first.setattr(fleet, "grade", orphan)
         assert main(argv) == 4
