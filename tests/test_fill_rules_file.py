@@ -272,7 +272,12 @@ def test_the_documented_report_entry_is_what_a_run_reports(tmp_path):
     src = write(tmp_path / "in.gds", [(FIN, (6, 6, 9, 9)), (NO_FILL, (0, 0, 5, 5))])
     path = rules(
         tmp_path,
-        entry(exclude_layers=[list(NO_FILL)], min_density=0.2, max_density=0.3),
+        entry(
+            exclude_layers=[list(NO_FILL)],
+            spacing_to={"20/0": 0.3},
+            min_density=0.2,
+            max_density=0.3,
+        ),
     )
 
     report = run(

@@ -3715,6 +3715,27 @@ All eight share one contract:
   report only names (`klt lvs`, `klt extract`, `klt synthesize`) adds a third
   value, `"unverifiable"` (exit `4`): a recorded digest whose file cannot be
   read, with no drift among the checks that could be made (issue #10946).
+- **`klt lvs --check` echoes the committed report's own verdict (issue
+  #11112).** `klt lvs` is the one verb whose fresh report reuses the check's
+  own `status` token for a different question: a committed `mismatch`
+  report that still reproduces is `status: "match"` (exit `0`), which reads
+  as a verified clean compare. Its `--check` payload — in both modes —
+  therefore carries two additive, optional top-level fields copied from the
+  **committed** report: `report_status` (its `status`) and
+  `report_error_count` (its `error_count`), placed directly after `status`;
+  each key is omitted when the committed report lacks its field, so a report
+  predating either verifies exactly as before. `status` and the exit code
+  are unchanged: they answer only whether the record still holds. A consumer
+  gating on the LVS verdict reads `report_status`, never `status`. Cheap mode
+  checks the recorded input digests and copies the stored verdict without
+  recomputing it; only a completed `--rerun` compares a fresh LVS result,
+  whose verdict stays in `fresh.status`, as before. A gate that requires a
+  reproduced clean result needs both a successful `--rerun` (`status:
+  "match"`) and `report_status: "match"`. No
+  other verb carries the keys, so every other `--check` payload — and every
+  text render — is byte-identical. Additive by the envelope rules above; no
+  `schema_version` bump. See [`cli/lvs.md`](cli/lvs.md)'s "`--check` /
+  `--rerun`".
 - **`klt lvs --check` names curated-deck drift alone** (issue #11456). When
   every failed check compares two valid, different curated-deck hashes,
   cheap mode can add `deck_only_drift: true` to a `status: "drifted"` result
