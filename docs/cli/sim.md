@@ -296,36 +296,67 @@ this document (and the code) win.
   holds the run's output locks through publication and also locks the
   resolved report destination. If it cannot write the error envelope, the
   original diagnostic also names the destination and the write failure.
-- `--portable-paths` — keep the submitting machine's engine path out of the
-  report
-  ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)). On
-  `local` and `local-parallel`, for corner and deck-list requests alike,
-  `environment.ngspice_binary` becomes the binary's basename instead of the
-  absolute path resolved from `options.ngspice_binary` /
-  `$KLT_NGSPICE_BINARY` / `$PATH`; `engine_version` and
-  `engine_build.binary_sha256` still identify the engine, and a `null`
-  (`engine: "xyce"`) stays `null`. On `batch` and `remote` the engine path
-  is already the worker's and is kept. A command-list report names no
-  engine and is unchanged. Stdout, the `--report-out` copy and the implicit
-  `<outdir>/report.json` all carry the rewritten report. Without the flag
-  the report is unchanged. With `--batch-set` the flag also makes the member
-  report paths relative (see "Submitting a set of requests" below).
+- `--portable-paths` — keep the submitting machine's paths out of the report
+  ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937),
+  [#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)). Stdout,
+  the `--report-out` copy and the implicit `<outdir>/report.json` all carry
+  the rewritten report; without the flag the report is unchanged. Under the
+  flag, measured against the checkout containing the request file:
+  - `environment.ngspice_binary` on `local` and `local-parallel`, for corner
+    and deck-list requests alike, becomes the binary's basename instead of
+    the absolute path resolved from `options.ngspice_binary` /
+    `$KLT_NGSPICE_BINARY` / `$PATH`; `engine_version` and
+    `engine_build.binary_sha256` still identify the engine, and a `null`
+    (`engine: "xyce"`) stays `null`. On `batch` and `remote` the engine path
+    is already the worker's and is kept. A command-list report names no
+    engine and is unchanged.
+  - A corner report gains the top-level `outdir` the deck- and command-list
+    reports carry -- the artifacts directory as `{path, scope}`, the default
+    `.klt/sim` beside the request or the `-o` directory. Kept-artifact paths
+    are written **relative to it** in `corners[].artifacts.*`
+    (log, deck, rawfile, waveform, values, the spectrum, the two-port file,
+    ...), `corners[].passes[].raw`, `corners[].artifacts.plots[].path`,
+    top-level `plots[].path` and `measurements[].plot`, each as a POSIX path.
+    With a repo-scoped `outdir`, these fields are `null` for files that
+    resolve outside the checkout, including plots sent there by `--plot`.
+    Plots elsewhere inside the checkout may use `../<plot dir>/...`. An
+    artifacts directory given as an absolute path is reported the same way
+    (by where it is, never by how it was spelled): inside the checkout it is
+    `{"path": "<repo-relative>", "scope": "repo"}`, and outside it
+    `{"path": null, "scope": "external"}` -- the artifact paths are still
+    relative to it, and the caller supplies the directory. A `batch` report
+    follows the same rule, since its kept
+    artifacts are installed under that directory before the report returns,
+    and so does each `--batch-set` member report, relative to its own member
+    directory (see "Submitting a set of requests" below).
+  - The free text that quotes a host path names no directory either:
+    `environment.netlist_closure_error` / `netlist_identity_error` when an
+    `.include` does not resolve, every `diagnostics[].message` (the
+    report's, each corner's and each deck or command unit's --
+    `netlist_title_line` names the netlist), and a `--dry-run` report's
+    `netlist`, `models_lib`, staged `source_path` entries and `warnings[]`
+    (the `--regrade --dry-run` preview included).
+    Each absolute path becomes checkout-relative, or its basename outside
+    the checkout. In this free text, a relative path that `lint-envelope`
+    would read as rooted part way (below `sim (rev A)/`, say) is also
+    reduced to its basename; the fields that hold a single path keep it whole.
+  - `environment.remote` is left alone: the worker observations there are
+    the worker's own, as on every report.
+  - The companion record of a `--regrade` run (`regrade.json` and its
+    `--report-out` copy) is **not** rewritten: it still names the request,
+    the derived request and the re-run's artifacts by absolute path. Only
+    the `--regrade --dry-run` preview is.
 
-  **The flag does not make every report safe to commit.** On a `local` or
-  `local-parallel` single-request report the engine path is the only field it
-  rewrites. Other fields keep absolute paths, among them:
-  - `corners[].artifacts.*` (log, deck, rawfile, waveform, values) when
-    artifacts are kept, by `options.keep_artifacts` or by `--plot`, which
-    forces it.
-    `options.portable_artifacts` rewrites paths inside the deck and log
-    files, not these report fields.
-  - `environment.netlist_closure_error` and
-    `environment.netlist_identity_error` when an `.include` does not resolve.
-  - the top-level `netlist` of a `--dry-run` report.
+  `--format text` names each plot relative to the invocation directory, so
+  the printed link opens as it is.
 
-  A passing corner run that keeps no artifacts, with its own paths inside
-  its checkout, passes `klt env-provenance scan` with the binary under a home
-  directory. Run `scan` on a report before committing it.
+  `klt evidence record` resolves a flagged report's relative `deck`/`log`
+  from `outdir.path` under the checkout containing `--request`, and says why
+  it cannot when the report withheld the directory (see
+  [evidence.md](evidence.md)). The flag does
+  not touch the *contents* of a kept deck or log -- that is
+  `options.portable_artifacts`' job. Run `klt env-provenance scan` and
+  `lint-envelope` on a report before committing it.
 - `--plot` — write one self-contained, dependency-free waveform SVG per
   non-sweep signal per corner to this directory, forcing
   `options.waveforms`/`keep_artifacts` on for this run. See "Waveform
@@ -4404,7 +4435,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   report never records `environment.client_ngspice_binary`, with or without
   the flag. On a single-request report the flag reduces a `local` or
   `local-parallel` run's `environment.ngspice_binary` to its basename
-  (`--portable-paths` above).
+  (`--portable-paths` above). Each member report is rewritten the way a
+  single-request report is ([#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)):
+  a corner report carries its own `outdir` -- the member directory, as
+  `{path, scope}` -- and its kept-artifact paths relative to it.
   In a batch set, resolve each non-null `requests[].report` from the
   aggregate file's directory when using `--report-out`, including for the
   copy on stdout. For stdout alone, use the directory containing
@@ -4624,6 +4658,18 @@ additive block, `merge` (`schema_version: 1`, `shard_count`, `shards[]` with
 `schema_version` is unchanged
 ([`docs/schemas/sim-merge-report.schema.json`](../schemas/sim-merge-report.schema.json)).
 `measurements[].plot` is not carried over (it names one shard's artifact).
+
+When portable shards name different output directories inside the checkout,
+the merged report uses the checkout root (`outdir.path` is `"."`). Its deck,
+log and plot paths still point to each shard's own files, and withheld paths
+stay `null`. Shards that name the same directory keep that base.
+
+A shard with an external output directory withholds its location. When a
+multi-shard merge includes such a shard, or mixes portable and unflagged
+reports, each portable corner and top-level plot carries its source
+`outdir` and the merged report omits the top-level `outdir`. Resolve a
+corner's artifacts (including plots) and a top-level plot from that entry's
+base. Supply the originating shard's directory for an external base.
 
 **Refusals.** Nothing is merged from a set that is not exactly the plan. A
 refusal is a verdict, so (per the "a report was emitted" rule for exits `>= 3`)
@@ -6702,7 +6748,8 @@ Set `options.keep_artifacts: true` (and pass `--outdir DIR` to choose where
 they land). The job writes `artifacts/` inside its `outputs/`, klt downloads
 it, and each corner's `artifacts.deck` / `artifacts.log` point at the local
 copies under `DIR` (one `DIR/<job_id>/` subdirectory per shard when
-`hosts > 1`). This works for any run that produced a simulator report,
+`hosts > 1`) -- by absolute path, or relative to the report's `outdir` under
+`--portable-paths`. This works for any run that produced a simulator report,
 including failed corners and exit-3/4 jobs.
 
 What comes back for a kept corner, per corner directory: `corner.cir`, the
@@ -7366,6 +7413,20 @@ To open a unit's evidence from a report:
   caller passes `artifacts_dir` to `run_sim`); `sim_decks.resolve_deck_outdir`
   and `sim_commands.resolve_outdir` resolve it exactly as the CLI does.
   `--format text` prints that directory on its `outdir:` line either way.
+
+**A corner report under `--portable-paths` carries the same `outdir`
+([#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)).** The
+corner report has no `outdir` of its own otherwise; with the flag it names
+its artifacts directory -- the default `.klt/sim` beside the request, or
+the `-o` directory, resolved exactly as above -- in the same `{path, scope}`
+form, and its kept-artifact paths are relative to it: join `outdir.path`
+onto the checkout root (`scope: "repo"`), or the directory you passed
+(`scope: "external"`), then the corner's `artifacts.deck`,
+`artifacts.log`, `artifacts.values`, each `passes[].raw` and
+`artifacts.plots[].path`, top-level `plots[].path` and
+`measurements[].plot` onto that. A plot
+directory outside the artifacts directory reads `../..`-relative. Without
+the flag those paths are absolute and there is no `outdir`, as before.
 
 **Version 3 to 4.** `schema_version` `4` retypes `outdir` from the absolute
 string a version `3` list report carried to the object above. The version
@@ -14069,8 +14130,11 @@ would and reports it, before anything is submitted:
   sha256 <hex>)` row per entry and each warning as a `warning:` line.
 
 A dry run is read on the submitting host before anything is submitted and is
-not committed evidence, so it may carry client paths -- as its `netlist` and
-`models_lib` fields already do. The collected report is unchanged: its
+not committed evidence, so by default it may carry client paths -- as its
+`netlist` and `models_lib` fields already do. `--portable-paths` rewrites
+them anyway ([#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)):
+`netlist`, `models_lib` and each `source_path` checkout-relative or, outside
+the checkout, a basename. The collected report is unchanged: its
 external closure entries keep `{"path": null, "scope": "external"}` with the
 same `sha256`. A deck-list dry run stages at declared relative paths instead
 of rewriting, so it lists its includes in `staged_files[]`, each with the same
@@ -16392,6 +16456,10 @@ $ klt sim request.json --regrade report.json \
   attempts' values or waveform references, execution status and batch job
   provenance when available. The same checker then re-grades the tightened
   observations — a failure that survives the tightened run stays a failure.
+  When the source report was written with `--portable-paths`, a unit's
+  `first.artifacts` paths stay relative and `first.outdir` carries their
+  `{path, scope}` base (the corner's own in a merged report, else the source
+  report's), so they are not read against the re-run's directory.
 - **Grades.** A completed tightened run grades `pass`/`fail` from its own
   limits. A timeout, missing result or unusable solve grades `unresolved`
   with an explicit reason (and the first observation still in the record) —
@@ -17904,7 +17972,10 @@ a corner's own artifact-directory slug (e.g. `ss/1.620V/125C` →
 non-alphanumeric characters collapsed to `_` (e.g. `v(out)` → `v_out`).
 
 Every written file is listed in the response's top-level `plots` field and
-in each corner's own `artifacts.plots`:
+in each corner's own `artifacts.plots` (each path as `--plot` spelled the
+directory; under `--portable-paths`, relative to the report's `outdir`, or
+`null` if the report names a checkout-relative `outdir` and the plot is
+outside the checkout):
 
 ```json
 {
@@ -17924,7 +17995,8 @@ missed.
 
 **On a measurement miss, the miss report names the plot.** Every entry in
 the top-level `measurements[]` rollup gets a `plot` field (a path, or
-`null` when no rendered plot matches that measurement's own signal) —
+`null` when no rendered plot matches that measurement's own signal or its
+location is withheld under `--portable-paths`) —
 present only when `--plot` was used, pointing at the SVG for that
 measurement's own `worst_case` corner:
 
@@ -18710,7 +18782,7 @@ corner-sweep rollup fields above are declared.
 | `measurements[]` | array\<object\>  | `name`, `value` (number, or `null` when unextractable), `unit`, `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` for an `optional` measurement with no value — issue #2925, `value`/`margin` `null`, info diagnostic `measurement_absent` — and `"inconclusive"` when this value fell outside its declared plausibility bound — issue #2493), `margin` (`null` on that `"inconclusive"` path — `limits` never ran). An `options.fail_on_diagnostic` disqualification (issue #2492) leaves each measurement's own `status` alone — it applies to the whole corner — so a `pass` measurement inside an `inconclusive` corner is expected, and is exactly what the corner's marker diagnostic explains. Additive/optional (issue #2482, `analysis_steps[]` requests only): a step-scoped entry also carries `step` (its source step's name; its `name` is `<step>.<measurement>`), and any entry computed from other results carries `derived_from` (the `name`s of its inputs, in first-reference order). Absent for every scalar-`analysis` request. Additive/optional (issue #5731): a measurement expanded from a `{case}` template (`options.measurement_cases`) carries `case` (its scope string) on every result entry; absent for every request that declares neither the option nor a placeholder. Additive/optional (issue #2868): an entry declared with `crossings` carries `value` = the crossing count and a `crossings` object `{times, edges, truncated}` (see "Threshold-crossing time series" above); absent on every other entry and when no series was extracted. Additive/optional (issue #2947): an entry declared with `cycle_mean` carries `value` = the cycle-aligned mean and a `cycle_mean` object `{t_start, t_end, cycles_used}` (see "Cycle-aligned mean" above); absent on every other entry and when no mean was computed. Additive/optional (issue #3033): an entry declared with `energy` carries `value` = the net energy (J) and an `energy` object `{net, gross, recovered, charge, from, to}` (see "Source energy over a transient window" above); absent on every other entry and when nothing was extracted. |
 | `steps`          | array\<object\>  | Additive/optional (issue #2482): present only on a corner of an `analysis_steps[]` request that was dispatched to the engine — one `{name, kind, status}` per declared step, in declaration order, `status` `"ok"` when that step's analysis produced its own plot and `"error"` otherwise (it failed, or the run was killed before reaching it). Absent for scalar-`analysis` requests and for corners that never started (`budget_exceeded`, `orphaned`, …). |
 | `diagnostics`    | array\<object\>  | `{ "severity": "error"\|"warning"\|"info", "code": "...", "message": "..." }` — see the classification table above. `"warning"` occurs for a recovered `singular_matrix`/`nonconvergence` (does not affect `status`) and for the two grading markers, `inconclusive` and `implausible_solution` (issues #2492/#2493) — neither marker *causes* the status by itself; each records which of the two reasons graded this corner `inconclusive`. `waveform_too_large` (issue #3211) and `noise_mechanism_incomplete` (issue #5553) are also always warnings. `dc_homotopy_recovery` records a completed DC stepping method at `"info"` severity. A few codes carry additional code-specific fields beside these three (additive, no `schema_version` bump): `timeout_budget_unreachable`'s `reached_s`/`fraction`, `timestep_too_small`'s `time_s`/`timestep_s`/`node` (issue #2918). Empty for a clean run. |
-| `artifacts`      | object           | `{"log": ..., "raw": ..., "waveform": ..., "deck": ...}`, each an absolute path or `null`. All `null` unless `options.keep_artifacts` is true; `raw`/`waveform` additionally require `options.waveforms`. `deck` is the exact per-corner ngspice deck synthesized for this corner (`.lib`/`.temp`/`alter` lines included) -- the file ngspice actually consumed, not a hash of the unexpanded source netlist (see `environment.netlist_sha256` for that). Raw log text is **never** inlined into the JSON. Additive/optional (issue #5622): `raw_bytes` (integer, the rawfile's size in bytes) is present only when a rawfile was kept. Additive/optional (issue #1723): also carries `plots` (array of `{signal, path}`) when `--plot` was used and this corner's waveform rendered at least one signal. Additive/optional (issue #7866): `waveform_spectrum` (path to `waveform_spectrum.raw.json`, the per-frequency `Noise Spectral Density Curves` plot) on a `noise` corner whose rawfile was kept (`options.waveforms` + `options.keep_artifacts`); `null` when it was not produced, absent for every other corner -- see "Noise spectrum: `artifacts.waveform_spectrum`". |
+| `artifacts`      | object           | `{"log": ..., "raw": ..., "waveform": ..., "deck": ...}`, each an absolute path or `null` (under `--portable-paths`, a path relative to the report's `outdir`, [#10968](https://github.com/2AMLogic/klayout-tools/issues/10968) — see `--portable-paths` above). All `null` unless `options.keep_artifacts` is true; `raw`/`waveform` additionally require `options.waveforms`. `deck` is the exact per-corner ngspice deck synthesized for this corner (`.lib`/`.temp`/`alter` lines included) -- the file ngspice actually consumed, not a hash of the unexpanded source netlist (see `environment.netlist_sha256` for that). Raw log text is **never** inlined into the JSON. Additive/optional (issue #5622): `raw_bytes` (integer, the rawfile's size in bytes) is present only when a rawfile was kept. Additive/optional (issue #1723): also carries `plots` (array of `{signal, path}`) when `--plot` was used and this corner's waveform rendered at least one signal. Additive/optional (issue #7866): `waveform_spectrum` (path to `waveform_spectrum.raw.json`, the per-frequency `Noise Spectral Density Curves` plot) on a `noise` corner whose rawfile was kept (`options.waveforms` + `options.keep_artifacts`); `null` when it was not produced, absent for every other corner -- see "Noise spectrum: `artifacts.waveform_spectrum`". |
 | `monte_carlo`    | object \| null   | `null` unless this corner is a Monte Carlo sample, else `{sample_index, seed, process_seed, mismatch_seed}` (plus `seed_scope`/`seed_mode`/`mismatch_scale` when the request declared them) — this sample's index and its derived seed components (`seed` is the combined value written as `.options seed=` in the generated deck). See "Monte Carlo sampling" above for the seed contract and the scope of the negative control (it does not cover decks that draw mismatch from ngspice's own RNG). |
 
 ### `coverage`
