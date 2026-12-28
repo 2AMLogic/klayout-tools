@@ -35,6 +35,18 @@ with its ``cell_library``); ``netlist``/``floorplan``/``seed`` may be
 omitted, and every key :func:`klayout_tools.place_and_route.load_request`
 allows is accepted here too, so a consumer can point ``--from-def`` at the
 request file of the original run unchanged.
+
+**T1 item-11 evidence for the committed stream** (issue #11569): the
+response is a ``place-and-route`` envelope whose ``power`` block is
+*measured* from the supplied DEF (:mod:`klayout_tools.place_and_route_def_
+evidence`), so ``klt signoff`` can grade a PDN that a standalone OpenROAD
+script routed -- no reroute. ``stage_reached`` is ``"merge"``: no flow stage
+ran. With ``--gds <committed.gds>`` the response additionally records that
+the DEF describes that GDS (``from_def.gds``, an instance-by-instance
+correspondence read through the same LEF/DEF reader the merge uses), which
+is what lets an existing GDS -- the one a cited ``klt erc``/``klt lvs`` ran
+on -- carry the claim; without it the PDN facts describe no GDS in
+particular and item 11 refuses them.
 """
 
 from __future__ import annotations
@@ -60,6 +72,10 @@ from .place_and_route import (
     _validate_outputs,
 )
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_def_evidence import (
+    def_gds_correspondence,
+    routed_def_power_block,
+)
 from .place_and_route_gds_merge import _merge_def_to_gds
 from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_portable import portable_response
@@ -174,10 +190,33 @@ def _merge_request_fields(
     }
 
 
+def _resolve_committed_gds(gds: str | None, out_path: str) -> str | None:
+    """The absolute path of the ``--gds`` committed GDS (issue #11569), or
+    ``None`` when none was given.
+
+    Refused by name when the file is missing, and when it *is* the merge's
+    own output path: comparing that file with itself would report a
+    correspondence no committed stream backs, and the merge would have
+    overwritten the only copy of whatever was there.
+    """
+    if gds is None:
+        return None
+    if not os.path.isfile(gds):
+        raise PlaceAndRouteError(f"--gds GDS not found: {gds}")
+    gds = os.path.abspath(gds)
+    if os.path.realpath(gds) == os.path.realpath(out_path):
+        raise PlaceAndRouteError(
+            f"--gds GDS '{gds}' is this run's own output "
+            f"('{out_path}'); name the committed GDS to compare against"
+        )
+    return gds
+
+
 def run_merge_from_def(
     request_path: str,
     from_def: str,
     *,
+    gds: str | None = None,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
 ) -> dict[str, Any]:
@@ -188,7 +227,10 @@ def run_merge_from_def(
     are accepted and ignored; only ``hdl_toplevel`` and ``pdk.cell_library``
     are required). ``pdk_variant``/``pdk_root`` are the CLI's ``--pdk``/
     ``--pdk-root`` flags, threaded to :func:`klayout_tools.pdk.find_pdk`
-    exactly as the full flow threads them.
+    exactly as the full flow threads them. ``gds`` (issue #11569) is the
+    CLI's ``--gds``: the committed GDS the routed DEF is asserted to
+    describe -- only ever read, hashed into the response, and compared with
+    the merge's own instances (see the module docstring).
 
     No OpenROAD stage runs: no ODB checkpoint, commit record or metrics file
     is read or written, and the response carries no stage timing, routing or
@@ -201,16 +243,18 @@ def run_merge_from_def(
     (:func:`~klayout_tools.place_and_route_post_route.record_path_for`).
 
     Returns the JSON-schema response (see ``docs/cli/place-and-route.md``,
-    "--from-def"): the merge's own repair/scan report fields
+    "--from-def"): ``stage_reached: "merge"``, the merge's own repair/scan
+    report fields
     (``layer_map``, ``def_net_names``, ``min_area_repair``,
     ``via_pad_trim`` with its nested ``tip_check``/``router_fill_scan``,
     ``power_stack_repair``, ``m4_grid_repair``, ``pin_conductor``), the
     artifact paths
-    (``def_path``/``gds_path``/``gds_dbu_um``), and an additive ``from_def``
-    block reporting the actual merge inputs with the supplied DEF's content
-    hash. Raises :class:`PlaceAndRouteError` for a missing DEF, an
-    unresolvable PDK/LEF/GDS view, a top-cell mismatch, or any merge
-    failure -- the existing checks, unchanged.
+    (``def_path``/``gds_path``/``gds_dbu_um``), the ``power`` block measured
+    from the DEF, and an additive ``from_def`` block reporting the actual
+    merge inputs with the supplied DEF's content hash -- plus, with ``gds``,
+    its ``gds`` sub-block. Raises :class:`PlaceAndRouteError` for a missing
+    DEF or ``--gds`` file, an unresolvable PDK/LEF/GDS view, a top-cell
+    mismatch, or any merge failure -- the existing checks, unchanged.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     request = _load_merge_request(request_path)
@@ -251,6 +295,7 @@ def run_merge_from_def(
 
     stage_root = _stage_root(request_dir, request)
     out_path = os.path.join(stage_root, f"{hdl_toplevel}{_FROM_DEF_GDS_SUFFIX}")
+    gds = _resolve_committed_gds(gds, out_path)
     try:
         os.makedirs(stage_root, exist_ok=True)
     except OSError as exc:
@@ -287,6 +332,12 @@ def run_merge_from_def(
         "schema_version": SCHEMA_VERSION,
         "status": "ok",
         "hdl_toplevel": hdl_toplevel,
+        # Issue #11569: the two fields `klt signoff` recognises a
+        # `place-and-route` response by, so this envelope is citable for T1
+        # item 11 -- `"merge"` because no flow stage ran, and a `power` block
+        # *measured* from the DEF rather than echoed from a `request.power`.
+        "stage_reached": "merge",
+        "power": routed_def_power_block(request, from_def, cell_library),
         # The actual merge inputs (issue #7721: "report the actual merge
         # inputs and results"), with the supplied DEF's content hash so a
         # consumer can pin which committed routing the report graded.
@@ -298,6 +349,13 @@ def run_merge_from_def(
             "cell_gds": cell_gds,
             "macro_lefs": [macro["lef"] for macro in macros],
             "macro_gds": [macro["gds"] for macro in macros if macro["gds"] is not None],
+            **(
+                {
+                    "gds": def_gds_correspondence(out_path, gds, hdl_toplevel),
+                }
+                if gds is not None
+                else {}
+            ),
         },
         "def_path": from_def,
         "gds_path": out_path,

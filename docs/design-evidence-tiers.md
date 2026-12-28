@@ -685,7 +685,19 @@ written to every block.
       sub-case" above), this item is satisfied instead by the Analog
       column's artifacts, exactly as items 1, 2, and 5 are: there is no
       `klt place-and-route` response to cite, and the hand-drawn block's
-      SPICE-reference LVS already carries its supplies.
+      SPICE-reference LVS already carries its supplies. A block that a
+      standalone OpenROAD script routed need not re-route to obtain the
+      response: `klt place-and-route --from-def <routed.def> --gds
+      <committed.gds>` measures the same PDN facts from the committed
+      routing (`power.pdn`, the placed `tapcell_master` or `tapless`, the
+      strap layers) and records that the DEF describes that GDS. That
+      response satisfies the Digital column only when `klt signoff` can tie
+      it to the layout the other citations checked — the GDS it was compared
+      against must be the stream the ERC and LVS reports hashed — so a DEF
+      paired with an unrelated GDS, or an ERC/LVS citation for another
+      stream, leaves the item unmet (`def_gds_mismatch`; see
+      `docs/cli/place-and-route.md` → "T1 item-11 evidence from a committed
+      routed DEF").
     - Both columns rest on the same `klt erc` **supply spec** run
       (`docs/cli/erc.md`): a spec declaring every supply as a `nets[]`
       entry with `"kind": "supply"`, a stackup covering the layers the

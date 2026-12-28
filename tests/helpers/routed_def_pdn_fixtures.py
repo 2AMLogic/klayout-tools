@@ -1,0 +1,284 @@
+"""Fixtures for `klt place-and-route --from-def --gds` and the T1 item-11
+evidence it produces (issue #11569).
+
+A synthetic OpenROAD-routed block: a fabricated open_pdks-layout ``asap7``
+install (tech LEF with a via, a cell LEF with a standard cell, a tap cell and
+a filler, their GDS, a layer map), a routed DEF whose ``SPECIALNETS`` carry a
+PDN, and -- built with KLayout directly, independently of klt's merge -- the
+GDS a standalone flow would have merged from that DEF. Shared by
+``tests/test_place_and_route_from_def_pdn.py`` (the producer) and
+``tests/test_signoff_routed_def_pdn_e2e.py`` (the manifest grading).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
+from klayout_tools import _openroad_engine, place_and_route
+from klayout_tools.cli import main
+
+kdb = pytest.importorskip("klayout.db")
+
+_CELL = "testcell"
+_TAP = "tapcell"
+_FILL = "fillcell"
+_M1 = (19, 0)
+
+_TECH_LEF = """VERSION 5.7 ;
+UNITS
+  DATABASE MICRONS 1000 ;
+END UNITS
+MANUFACTURINGGRID 0.005 ;
+SITE asap7sc7p5t
+  SYMMETRY Y ;
+  CLASS CORE ;
+  SIZE 0.54 BY 2.7 ;
+END asap7sc7p5t
+LAYER M1
+  TYPE ROUTING ;
+  DIRECTION HORIZONTAL ;
+  WIDTH 0.018 ;
+END M1
+LAYER M2
+  TYPE ROUTING ;
+  DIRECTION VERTICAL ;
+  WIDTH 0.018 ;
+END M2
+LAYER V1
+  TYPE CUT ;
+END V1
+VIA V1 DEFAULT
+  LAYER M1 ;
+    RECT -0.03 -0.03 0.03 0.03 ;
+  LAYER V1 ;
+    RECT -0.025 -0.025 0.025 0.025 ;
+  LAYER M2 ;
+    RECT -0.03 -0.03 0.03 0.03 ;
+END V1
+END LIBRARY
+"""
+
+_CELL_LEF = """VERSION 5.7 ;
+UNITS
+  DATABASE MICRONS 1000 ;
+END UNITS
+MACRO testcell
+  CLASS CORE ;
+  SITE asap7sc7p5t ;
+  SIZE 0.54 BY 2.7 ;
+  PIN A
+    DIRECTION INPUT ;
+    PORT
+      LAYER M1 ;
+      RECT 0 0 0.1 0.1 ;
+    END
+  END A
+END testcell
+MACRO tapcell
+  CLASS CORE ;
+  SITE asap7sc7p5t ;
+  SIZE 0.54 BY 2.7 ;
+END tapcell
+MACRO fillcell
+  CLASS CORE ;
+  SITE asap7sc7p5t ;
+  SIZE 0.54 BY 2.7 ;
+END fillcell
+END LIBRARY
+"""
+
+_LAYER_MAP = "M1 NET,SPNET,VIA 19 0\nM2 NET,SPNET,VIA 20 0\nV1 NET,SPNET,VIA 21 0\n"
+
+
+def _def_text(*, taps: bool = True, rails_only: bool = False) -> str:
+    """A routed DEF with a PDN: a FOLLOWPIN rail and a STRIPE with a via per
+    supply, two standard cells (one mirrored), the tap and a filler."""
+    straps = (
+        ""
+        if rails_only
+        else "  NEW M2 100 + SHAPE STRIPE V1 ( 1000 1350 ) ( 1000 500 ) ( 1000 4900 )\n"
+        "  NEW M2 100 + SHAPE STRIPE V1 ( 3000 4050 ) ( 3000 500 ) ( 3000 4900 )\n"
+    )
+    return (
+        'VERSION 5.8 ;\nDIVIDERCHAR "/" ;\nBUSBITCHARS "[]" ;\nDESIGN top ;\n'
+        "UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 4000 5400 ) ;\n"
+        "ROW ROW_0 asap7sc7p5t 0 0 N DO 7 BY 1 STEP 540 0 ;\n"
+        "ROW ROW_1 asap7sc7p5t 0 2700 N DO 7 BY 1 STEP 540 0 ;\n"
+        f"COMPONENTS {4 if taps else 3} ;\n"
+        "- inst1 testcell + PLACED ( 500 500 ) N ;\n"
+        "- inst2 testcell + PLACED ( 1040 500 ) FS ;\n"
+        + ("- tap1 tapcell + PLACED ( 0 0 ) N ;\n" if taps else "")
+        + "- fill1 fillcell + PLACED ( 3000 0 ) N ;\n"
+        "END COMPONENTS\n"
+        "NETS 1 ;\n"
+        "- n1\n  ( inst1 A )\n  ( inst2 A )\n"
+        "  + ROUTED M1 ( 500 500 ) ( 1040 3200 ) ;\n"
+        "END NETS\n"
+        "SPECIALNETS 2 ;\n"
+        "- VPWR\n"
+        "  + ROUTED M1 0 + SHAPE FOLLOWPIN ( 0 1350 ) ( 4000 1350 )\n"
+        + straps
+        + "  + USE POWER ;\n"
+        "- VGND\n"
+        "  + ROUTED M1 0 + SHAPE FOLLOWPIN ( 0 4050 ) ( 4000 4050 )\n"
+        + straps
+        + "  + USE GROUND ;\n"
+        "END SPECIALNETS\n"
+        "END DESIGN\n"
+    )
+
+
+#: The DEF's components as KLayout's LEF/DEF reader places them -- the
+#: ``FS`` cell lands mirrored at the top of its row (``m0`` at ``y = 3200``).
+_PLACEMENTS = [
+    (_CELL, 0, False, 500, 500),
+    (_CELL, 0, True, 1040, 3200),
+    (_TAP, 0, False, 0, 0),
+    (_FILL, 0, False, 3000, 0),
+]
+
+
+def _library_gds(path: Path) -> None:
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    for name in (_CELL, _TAP, _FILL):
+        layout.create_cell(name).shapes(layout.layer(*_M1)).insert(
+            kdb.Box(0, 0, 540, 2700)
+        )
+    layout.write(str(path))
+
+
+def _committed_gds(
+    path: Path, *, placements=_PLACEMENTS, dbu: float = 0.001, top: str = "top"
+) -> None:
+    """The GDS a standalone flow merged from the DEF, built independently of
+    klt's merge: the same masters, each at its DEF placement."""
+    layout = kdb.Layout()
+    layout.dbu = dbu
+    for name in (_CELL, _TAP, _FILL):
+        layout.create_cell(name).shapes(layout.layer(*_M1)).insert(
+            kdb.Box(0, 0, round(540 * 0.001 / dbu), round(2700 * 0.001 / dbu))
+        )
+    top_cell = layout.create_cell(top)
+    scale = 0.001 / dbu
+    for name, rot, mirror, x, y in placements:
+        top_cell.insert(
+            kdb.CellInstArray(
+                layout.cell(name).cell_index(),
+                kdb.Trans(rot, mirror, round(x * scale), round(y * scale)),
+            )
+        )
+    layout.write(str(path))
+
+
+def _request(tmp_path: Path, **extra) -> str:
+    request: dict = {
+        "hdl_toplevel": "top",
+        "pdk": {"cell_library": _CELL},
+        "outputs": {"dir": "artifacts"},
+        "library": {"tapcell": {"master": _TAP, "distance_um": 14}},
+        "power": {"power_net": "VPWR", "ground_net": "VGND"},
+    }
+    request.update(extra)
+    for key in [key for key, value in extra.items() if value is None]:
+        request.pop(key, None)
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    return str(path)
+
+
+#: The DEF without its tap, as the standalone flow would have merged it.
+_NO_TAP_PLACEMENTS = [p for p in _PLACEMENTS if p[0] != _TAP]
+
+
+def _build_env(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    def_text: str | None = None,
+    placements=_PLACEMENTS,
+    **request,
+):
+    """The committed-stream environment: install, request, routed DEF and the
+    GDS merged from it (``placements`` -- the DEF's own components). Returns
+    ``(request_path, def_path, gds_path)``."""
+    _isolate_pdk(monkeypatch, tmp_path)
+    lib = tmp_path / "install" / "asap7" / "libs.ref" / _CELL
+    for folder in ("techlef", "lef", "gds"):
+        (lib / folder).mkdir(parents=True)
+    klayout_tech = tmp_path / "install" / "asap7" / "libs.tech" / "klayout" / "tech"
+    klayout_tech.mkdir(parents=True)
+    (lib / "techlef" / f"{_CELL}__nom.tlef").write_text(_TECH_LEF, encoding="utf-8")
+    (lib / "lef" / f"{_CELL}.lef").write_text(_CELL_LEF, encoding="utf-8")
+    _library_gds(lib / "gds" / f"{_CELL}.gds")
+    (klayout_tech / "asap7.map").write_text(_LAYER_MAP, encoding="utf-8")
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "install"))
+
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    def_path = evidence / "top.def"
+    def_path.write_text(
+        def_text if def_text is not None else _def_text(), encoding="utf-8"
+    )
+    (tmp_path / "artifacts").mkdir()
+    gds_path = tmp_path / "artifacts" / "top.gds"
+    _committed_gds(gds_path, placements=placements)
+    _refuse_openroad(monkeypatch)
+    return _request(tmp_path, **request), str(def_path), str(gds_path)
+
+
+def _refuse_openroad(monkeypatch) -> None:
+    """Any OpenROAD launch fails the test -- `--from-def` must run no stage
+    and dispatch nothing -- while every other subprocess, the git probes
+    `klt signoff` makes when it grades included, runs for real."""
+
+    def _is_openroad(cmd) -> bool:
+        return "openroad" in Path(str(cmd[0])).name
+
+    real_run, real_popen = subprocess.run, subprocess.Popen
+
+    def _run(cmd, *args, **kwargs):  # pragma: no cover - fails if reached
+        if _is_openroad(cmd):
+            raise AssertionError(f"OpenROAD was invoked: {cmd[:2]}")
+        return real_run(cmd, *args, **kwargs)
+
+    class _Popen(real_popen):  # type: ignore[misc,valid-type]
+        def __init__(self, cmd, *args, **kwargs):  # pragma: no cover
+            if _is_openroad(cmd):
+                raise AssertionError(f"OpenROAD was invoked: {cmd[:2]}")
+            super().__init__(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(place_and_route.subprocess, "run", _run)
+    monkeypatch.setattr(_openroad_engine, "Popen", _Popen)
+
+
+def _run(capsys, request_path: str, def_path: str, *extra: str, fmt: str = "json"):
+    code = main(
+        [
+            "place-and-route",
+            request_path,
+            "--from-def",
+            def_path,
+            *extra,
+            "--format",
+            fmt,
+        ]
+    )
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def _report(capsys, request_path: str, def_path: str, *extra: str) -> dict:
+    code, out, err = _run(capsys, request_path, def_path, *extra)
+    assert code == 0, err
+    return json.loads(out)
+
+
+#: The supply spec this block's `klt erc` ran with: the sky130 fixture spec
+#: widened to the DEF's own strap and rail layers, so its stackup covers the
+#: layers the supply is routed on (item 11's own rule).
