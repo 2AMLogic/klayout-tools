@@ -17,6 +17,7 @@ from typing import Any
 
 from . import remote_transport, sim_batch, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
+from .sim_batch_launch_record import shard_launch_unconfirmed
 from .sim_batch_launch_seen import observed_state
 from .sim_batch_resume_map import _entry_index, observe_resume_state
 
@@ -99,7 +100,12 @@ def terminal_resume_status(
         replacement_jobs.add(job_id)
         _skip_notice(entry, "still interrupted after its grace; planning a replacement")
     elif status is None:
-        if not recheck and not sim_batch_shard_map.given_up(entry, probed):
+        # An unconfirmed paid launch is never replaced: dispatch waits for it.
+        if not (
+            recheck
+            or shard_launch_unconfirmed(entry)
+            or sim_batch_shard_map.given_up(entry, probed)
+        ):
             sim_batch.require_recorded_job(config, job_id)
         _skip_notice(entry, "status unreadable")
     else:

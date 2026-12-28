@@ -165,6 +165,99 @@ def test_shared_master_geometry_matches_the_source_once(
     assert merged.cell(_LEAF).parent_cells() == 1
 
 
+def test_a_library_cell_the_macro_carries_is_not_laid_over_the_library_copy(
+    tmp_path, monkeypatch, capsys
+):
+    """A routed block used as a hard macro (issue #11290) carries the library
+    masters it placed. Each is already in the stream from the standard-cell
+    view, so the macro's copy must add nothing to it -- while the master's
+    own instances of it stay."""
+    request, routed_def, source = _macro_env(tmp_path, monkeypatch, [True, False])
+    macro = kdb.Layout()
+    macro.read(str(source))
+    # The library master as the install's own GDS view draws it.
+    shared = macro.create_cell("testcell")
+    shared.shapes(macro.layer(*_M1)).insert(kdb.Box(0, 0, 540, 2700))
+    macro.cell(_MASTER).insert(kdb.CellInstArray(shared.cell_index(), kdb.Trans(0, 0)))
+    macro.write(str(source))
+    _fail_if_openroad_invoked(monkeypatch)
+
+    report = _run_cli_json(capsys, request, routed_def)
+    assert report["status"] == "ok"
+
+    merged = _reopen(report["gds_path"])
+    assert _direct_shapes(merged, "testcell") == {_M1: 1}
+    master = merged.cell(_MASTER)
+    assert master.child_instances() == _LEAF_REFS + 1
+    # Both users of the one master: the DEF's own placement and the macro's.
+    assert {
+        merged.cell(i).name for i in merged.cell("testcell").each_parent_cell()
+    } == {
+        "top",
+        _MASTER,
+    }
+
+
+def _write_boxed(path: Path, master: str, private: str, width: int) -> None:
+    """A macro view whose ``master`` places its own ``private`` cell, one box
+    ``width`` dbu wide."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top, leaf = layout.create_cell(master), layout.create_cell(private)
+    leaf.shapes(layout.layer(*_M1)).insert(kdb.Box(0, 0, width, 40))
+    top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans(10, 10)))
+    layout.write(str(path))
+
+
+def _widths(layout, master: str) -> dict[str, int]:
+    """``{child name: width}`` of every cell ``master`` places."""
+    return {
+        inst.cell.name: inst.cell.bbox().width()
+        for inst in layout.cell(master).each_inst()
+    }
+
+
+def test_private_cells_that_share_a_name_keep_their_own_definitions(tmp_path):
+    """Two macros with different ``via_local`` cells, plus a third agreeing
+    with the second: neither geometry is bound to the other's instances."""
+    cells = tmp_path / "cells.gds"
+    _write_cell_gds(cells, "testcell")
+    macros = []
+    for name, width in (("A", 20), ("B", 60), ("C", 60)):
+        path = tmp_path / f"{name}.gds"
+        _write_boxed(path, name, "via_local", width)
+        macros.append({"gds": str(path), "cell_name": name})
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+
+    merge._merge_library_views(kdb, layout, str(cells), macros)
+
+    assert _widths(layout, "A") == {"via_local": 20}
+    assert _widths(layout, "B") == {"via_local$1": 60}
+    assert _widths(layout, "C") == {"via_local$1": 60}
+    assert layout.cell("via_local$2") is None
+
+
+def test_two_definitions_of_one_placed_macro_are_refused(tmp_path):
+    cells, first, second = (tmp_path / n for n in ("cells.gds", "1.gds", "2.gds"))
+    _write_cell_gds(cells, "testcell")
+    _write_boxed(first, "A", "leaf", 20)
+    _write_boxed(second, "A", "leaf", 60)
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+
+    with pytest.raises(PlaceAndRouteError) as excinfo:
+        merge._merge_library_views(
+            kdb,
+            layout,
+            str(cells),
+            [{"gds": str(path), "cell_name": "A"} for path in (first, second)],
+        )
+
+    for part in ("macro cell 'A'", str(first), str(second)):
+        assert part in str(excinfo.value)
+
+
 def test_each_distinct_macro_gds_is_imported_once_in_declaration_order(
     tmp_path, monkeypatch
 ):
@@ -177,7 +270,9 @@ def test_each_distinct_macro_gds_is_imported_once_in_declaration_order(
 
     imported: list[str] = []
     monkeypatch.setattr(
-        merge, "_merge_gds_view", lambda _kdb, _layout, path: imported.append(path)
+        merge,
+        "_merge_gds_view",
+        lambda _kdb, _layout, path, **_options: imported.append(path),
     )
     macros = [
         {"gds": "first.gds"},  # request-relative spelling, first declaration
@@ -215,3 +310,98 @@ def test_corrupt_distinct_macro_view_still_names_the_macro_gds(tmp_path):
         rf"could not read macro GDS view '{re.escape(str(bad))}' for GDS merge: ",
         str(excinfo.value),
     )
+
+
+def _write_cell(layout, name: str, width: int):
+    cell = layout.create_cell(name)
+    cell.shapes(layout.layer(*_M1)).insert(kdb.Box(0, 0, width, 40))
+    return cell
+
+
+def _write_wrapper(path: Path, inner: str, width: int) -> None:
+    """A view of ``WRAP`` placing its own cell named ``inner``."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("WRAP")
+    leaf = _write_cell(layout, inner, width)
+    top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans(10, 10)))
+    layout.write(str(path))
+
+
+def _wrap_and_tile(tmp_path, monkeypatch, capsys, tile_width: int | None, order: str):
+    """``--from-def`` with two placed macros: ``WRAP``, whose private cell is
+    named ``TILE`` (20 wide), and ``TILE`` itself, ``tile_width`` wide, or
+    LEF-only for ``None``. Returns the reopened merged GDS."""
+    request, routed_def = _build_env(tmp_path, monkeypatch)
+    _write_wrapper(tmp_path / "WRAP.gds", "TILE", 20)
+    views = {"WRAP": "WRAP.gds"}
+    if tile_width is not None:
+        source = kdb.Layout()
+        source.dbu = 0.001
+        _write_cell(source, "TILE", tile_width)
+        source.write(str(tmp_path / "TILE.gds"))
+        views["TILE"] = "TILE.gds"
+    macros = []
+    for name, x_um in (("WRAP", 1.5), ("TILE", 2.5)):
+        _write_cell_lef(tmp_path / f"{name}.lef", name)
+        macros.append(
+            {
+                "instance": f"u_{name}",
+                "lef": f"{name}.lef",
+                "x_um": x_um,
+                "y_um": 0,
+                "orientation": "R0",
+                **({"gds": views[name]} if name in views else {}),
+            }
+        )
+    fields = json.loads(Path(request).read_text(encoding="utf-8"))
+    fields["macros"] = macros if order == "wrap-first" else macros[::-1]
+    Path(request).write_text(json.dumps(fields), encoding="utf-8")
+    def_file = Path(routed_def)
+    def_file.write_text(
+        def_file.read_text(encoding="utf-8")
+        .replace("COMPONENTS 1 ;", "COMPONENTS 3 ;")
+        .replace(
+            "END COMPONENTS",
+            "- u_WRAP WRAP + PLACED ( 1500 0 ) N ;\n"
+            "- u_TILE TILE + PLACED ( 2500 0 ) N ;\n"
+            "END COMPONENTS",
+        ),
+        encoding="utf-8",
+    )
+    _fail_if_openroad_invoked(monkeypatch)
+
+    report = _run_cli_json(capsys, request, routed_def)
+    assert report["status"] == "ok"
+    return _reopen(report["gds_path"])
+
+
+@pytest.mark.parametrize("order", ["wrap-first", "tile-first"])
+def test_a_private_cell_never_fills_a_lef_only_master(
+    tmp_path, monkeypatch, capsys, order
+):
+    merged = _wrap_and_tile(tmp_path, monkeypatch, capsys, None, order)
+
+    assert _widths(merged, "WRAP") == {"TILE$1": 20}
+    assert merged.cell("TILE").bbox().empty()
+
+
+@pytest.mark.parametrize("order", ["wrap-first", "tile-first"])
+def test_a_private_cell_never_takes_another_views_master(
+    tmp_path, monkeypatch, capsys, order
+):
+    merged = _wrap_and_tile(tmp_path, monkeypatch, capsys, 60, order)
+
+    assert _widths(merged, "WRAP") == {"TILE$1": 20}
+    assert merged.cell("TILE").bbox().width() == 60
+
+
+@pytest.mark.parametrize("order", ["wrap-first", "tile-first"])
+def test_an_identical_copy_of_another_views_master_is_reused(
+    tmp_path, monkeypatch, capsys, order
+):
+    # What `WRAP`'s own `TILE` holds, so the two definitions agree.
+    merged = _wrap_and_tile(tmp_path, monkeypatch, capsys, 20, order)
+
+    assert _widths(merged, "WRAP") == {"TILE": 20}
+    assert merged.cell("TILE$1") is None

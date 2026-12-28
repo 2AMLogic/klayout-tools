@@ -1,0 +1,164 @@
+{
+  "schema_version": "klt.cmos_row.geometry/1",
+  "bounds_dbu": [0, 0, 1760, 2570],
+  "strips": {
+    "n": {
+      "x_dbu": [0, 1760],
+      "y_dbu": 0,
+      "height_dbu": 650,
+      "segments": [
+        {
+          "x_dbu": [0, 1760],
+          "devices": [
+            {
+              "id": "XN1",
+              "net": "Bias",
+              "w_dbu": 650,
+              "l_dbu": 150,
+              "x_dbu": [0, 880],
+              "column_dbu": 545,
+              "channel_dbu": [470, 0, 620, 650]
+            },
+            {
+              "id": "XN2",
+              "net": "Bias",
+              "w_dbu": 500,
+              "l_dbu": 160,
+              "x_dbu": [880, 1760],
+              "column_dbu": 1215,
+              "channel_dbu": [1135, 0, 1295, 500]
+            }
+          ],
+          "regions": [
+            {
+              "net": "Z",
+              "box_dbu": [0, 0, 420, 650],
+              "boundary_dbu": null,
+              "terminals": [
+                {
+                  "device_id": "XN1",
+                  "terminal": "D"
+                }
+              ]
+            },
+            {
+              "net": "MID",
+              "box_dbu": [670, 0, 1090, 650],
+              "boundary_dbu": 880,
+              "terminals": [
+                {
+                  "device_id": "XN1",
+                  "terminal": "S"
+                },
+                {
+                  "device_id": "XN2",
+                  "terminal": "D"
+                }
+              ]
+            },
+            {
+              "net": "Vn",
+              "box_dbu": [1340, 0, 1760, 500],
+              "boundary_dbu": null,
+              "terminals": [
+                {
+                  "device_id": "XN2",
+                  "terminal": "S"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "p": {
+      "x_dbu": [0, 1090],
+      "y_dbu": 1370,
+      "height_dbu": 1200,
+      "segments": [
+        {
+          "x_dbu": [0, 1090],
+          "devices": [
+            {
+              "id": "XP",
+              "net": "Bias",
+              "w_dbu": 1200,
+              "l_dbu": 180,
+              "x_dbu": [0, 1090],
+              "column_dbu": 545,
+              "channel_dbu": [455, 1370, 635, 2570]
+            }
+          ],
+          "regions": [
+            {
+              "net": "Vp",
+              "box_dbu": [0, 1370, 420, 2570],
+              "boundary_dbu": null,
+              "terminals": [
+                {
+                  "device_id": "XP",
+                  "terminal": "S"
+                }
+              ]
+            },
+            {
+              "net": "Z",
+              "box_dbu": [670, 1370, 1090, 2570],
+              "boundary_dbu": null,
+              "terminals": [
+                {
+                  "device_id": "XP",
+                  "terminal": "D"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "access": [
+    {
+      "net": "Z",
+      "layer": "li1.drawing",
+      "box_dbu": [0, 0, 420, 650],
+      "device_id": "XN1",
+      "terminal": "D"
+    },
+    {
+      "net": "MID",
+      "layer": "li1.drawing",
+      "box_dbu": [670, 0, 1090, 650],
+      "device_id": "XN1",
+      "terminal": "S"
+    },
+    {
+      "net": "MID",
+      "layer": "li1.drawing",
+      "box_dbu": [670, 0, 1090, 650],
+      "device_id": "XN2",
+      "terminal": "D"
+    },
+    {
+      "net": "Vn",
+      "layer": "li1.drawing",
+      "box_dbu": [1340, 0, 1760, 500],
+      "device_id": "XN2",
+      "terminal": "S"
+    },
+    {
+      "net": "Vp",
+      "layer": "li1.drawing",
+      "box_dbu": [0, 1370, 420, 2570],
+      "device_id": "XP",
+      "terminal": "S"
+    },
+    {
+      "net": "Z",
+      "layer": "li1.drawing",
+      "box_dbu": [670, 1370, 1090, 2570],
+      "device_id": "XP",
+      "terminal": "D"
+    }
+  ]
+}

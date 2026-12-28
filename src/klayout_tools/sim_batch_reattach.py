@@ -268,9 +268,10 @@ def _try_reattach_job(
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
     past its grace. Client interrupts, a lookup that does not say what became
-    of the job (:mod:`~.sim_batch_job_lookup`) and an unconfirmed launch
-    reservation propagate, as does a failure beside a job last seen at work
-    (issue #10670).
+    of the job (:mod:`~.sim_batch_job_lookup`), an unknown launch outcome
+    (``batch_launch_unknown``, issue #10665) and an unconfirmed launch
+    reservation propagate, so the caller keeps the recorded job ID, as does a
+    failure beside a job last seen at work (issue #10670).
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice

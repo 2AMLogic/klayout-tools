@@ -31,6 +31,7 @@ import os
 import re
 import tempfile
 from decimal import Decimal
+from typing import Any
 
 from ._provenance import sha256_file
 from .sdf_syntax import (
@@ -38,6 +39,7 @@ from .sdf_syntax import (
     child_clauses,
     clause_end,
     file_clauses,
+    interconnect_delays,
     mask_syntax,
     parse_time_unit,
 )
@@ -148,6 +150,27 @@ def deliver_prefixed(
     fields = deliver(path, unit, export, error_cls)
     fields["content_hash"] = f"sha256:{sha256_file(path)}"
     return {f"sdf_{key}": value for key, value in fields.items()}
+
+
+def deliver_for_spef_sta(
+    path: str | None, unit: str | None, error_cls: type[Exception]
+) -> dict[str, Any]:
+    """Every ``spef_sta`` field that describes the SDF ``sdf_path`` names:
+    :func:`deliver_prefixed`'s, plus ``sdf_interconnect_delays`` (issue
+    #11383) over the delivered file; neither when there is nothing to say.
+
+    ``klt place-and-route``'s SPEF models every net as one lumped capacitance
+    reached through zero ohms from each load pin, so the parasitics reach
+    timing through the ``IOPATH`` delays and ``write_sdf`` can emit an
+    ``INTERCONNECT`` population whose every ``min:typ:max`` triplet is zero.
+    A downstream ``entries: "interconnect"`` simulation of such a file
+    annotates no delay at all; the count shows that before it is launched.
+    """
+    fields: dict[str, Any] = dict(deliver_prefixed(path, unit, error_cls))
+    counts = None if path is None else interconnect_delays([path])
+    if counts is not None:
+        fields["sdf_interconnect_delays"] = counts
+    return fields
 
 
 def _power_of_ten(source_fs: int, target_fs: int) -> int | None:
