@@ -1,12 +1,11 @@
 """Source attribution for ``klt drc`` violations (per-instance ownership, and
 the geometry-based grid-marker rule of issue #6447).
 
-Split out of :mod:`klayout_tools.drc` to satisfy the per-file size ratchet, the
-same way :mod:`klayout_tools.drc_layer_selection` was. It answers one question
-for every recorded violation: *which placed instance owns it?* -- reported as
-the ``"source_cell"`` / ``"source_path"`` pair (both ``None`` when no single
-placement can be named; the caller's top-cell attribution is then the only
-honest answer).
+Split out of :mod:`klayout_tools.drc` to satisfy the per-file size ratchet, the same way
+:mod:`klayout_tools.drc_layer_selection` was. It answers one question for every recorded
+violation: *which placed instance owns it?* -- reported as the ``"source_cell"`` /
+``"source_path"`` pair (both ``None`` when no single placement can be named; the
+caller's top-cell attribution is then the only honest answer).
 
 The curated engine uses these attribution rules:
 
@@ -43,6 +42,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from .decks import DerivedLayer
+from .drc_butted_enclosed_spec import ButtedDiffusionSpec
 from .drc_check_kinds import _GRID_CHECKS
 from .drc_operand_spec import OperandSpec
 
@@ -72,13 +72,12 @@ def attribute_to_instance(top_cell: Any, bbox: Any) -> Attribution:
     innermost placed instance whose own bounding box fully contains it.
 
     Returns a ``(source_cell, source_path)`` pair. ``source_cell`` is the
-    cell-definition name of that innermost instance and ``source_path`` is
-    the chain of cell names from ``top_cell``'s direct child down to it
-    (inclusive). Both are ``None`` when no single placed instance contains
-    ``bbox`` -- i.e. the violation is top-level geometry, or its bbox
-    straddles an instance boundary (a spacing/enclosure violation *between*
-    two placements belongs to neither), so the caller's top-cell attribution
-    is the only honest answer.
+    cell-definition name of that innermost instance and ``source_path`` is the chain of
+    cell names from ``top_cell``'s direct child down to it (inclusive). Both are
+    ``None`` when no single placed instance contains ``bbox`` -- i.e. the violation is
+    top-level geometry, or its bbox straddles an instance boundary (a spacing/enclosure
+    violation *between* two placements belongs to neither), so the caller's top-cell
+    attribution is the only honest answer.
 
     This never touches the flattened geometry the check actually ran on: it
     is a pure, additive lookup over the instance tree, spatially restricted
@@ -170,12 +169,11 @@ def attribute_marker(rule: Any, cell: Any, bbox: Any) -> Attribution:
     - when no containing instance owns any of the marker, that single owner
       is the answer on its own.
 
-    When no placement is named, the pair is ``None``: the marker is owed to
-    geometry drawn in the checked cell itself, its source shapes lie under
-    more than one of the checked cell's direct placements and no instance
-    contains it, or nothing on the rule's layers touches it at all. No
-    bounding-box fallback is applied, so a waiver cannot reach such a marker
-    through a cell that drew none of it.
+    When no placement is named, the pair is ``None``: the marker is owed to geometry
+    drawn in the checked cell itself, its source shapes lie under more than one of the
+    checked cell's direct placements and no instance contains it, or nothing on the
+    rule's layers touches it at all. No bounding-box fallback is applied, so a waiver
+    cannot reach such a marker through a cell that drew none of it.
     """
     layers = _layer_indexes(cell.layout(), rule)
     if not layers:
@@ -230,17 +228,20 @@ def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
     A derived region contributes the layers its derivation takes geometry
     from -- ``base``, plus ``intersect_with`` where the mode clips or joins
     it -- and not ``rule.layer``, which on a derived rule is only the
-    reporting name. A layer that merely *selects* whole polygons or edges (a
-    voltage marker, the poly that scopes ``gate_endcap``, a well context,
-    the zone a ``"scope_other"`` rule selects with, issue #11285) forms no
-    part of a marker and is deliberately absent; a ``"scope_other"`` marker
-    is made of the raw ``layer`` shapes its selected polygons are measured
-    against.
+    reporting name; a butted-enclosure rule (issue #11309) adds the cut and
+    the butted implant to that. A layer that merely *selects* whole polygons
+    or edges (a voltage marker, the poly that scopes ``gate_endcap``, a well
+    context, the zone a ``"scope_other"`` rule selects with, issue #11285,
+    the other implant of a butted pair) forms no part of a marker and is
+    deliberately absent; a ``"scope_other"`` marker is made of the raw
+    ``layer`` shapes its selected polygons are measured against.
     """
     derived = rule.derived_layer
     operand = rule.region_spec
     if isinstance(operand, OperandSpec):
         layers = set(operand.geometry_layers())
+    elif isinstance(operand, ButtedDiffusionSpec):
+        layers = {rule.layer, *operand.geometry_layers()}
     elif derived is None or derived.mode == "scope_other":
         layers = {rule.layer}
     else:
