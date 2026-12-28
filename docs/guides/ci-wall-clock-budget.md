@@ -21,6 +21,11 @@ measurements behind it, and what to do when it fires.
 > derived; where this page says "the autoscaled pool" it means that pool, in
 > the past tense. **The fixed fallback ceilings are owed a re-measure on hosted
 > runners** — see [Re-measuring](#re-measuring).
+>
+> Two jobs, `Tests` and the native extraction cross-checks, can overflow to a
+> self-hosted pool when hosted runners are saturated. This is off unless the
+> repository variable `CI_OVERFLOW` is set; the comment on `ci.yml`'s `test` job
+> has the rules. Merge groups, which the rolling window reads, stay hosted.
 
 ## If this check just failed your build
 

@@ -115,24 +115,29 @@ def _load_mutation_proposals_json(path: str) -> Any:
         ) from exc
 
 
-def _raise_collected(errors: list[str]) -> None:
+def _raise_collected(errors: list[str], *, carried: tuple[str, ...] = ()) -> None:
     """Raise one :class:`FunctionalVerificationError` naming every collected
     validation failure (issue #5679: the author sees the whole schema gap in
     one run, not one field per run). A single failure raises its message
     unchanged; several are joined with ``"; "``, each message's text kept
-    intact so substring matchers still find it. No-op when ``errors`` is
-    empty."""
+    intact so substring matchers still find it. ``carried`` names the strings
+    whose control characters the ``--format text`` line shows as escapes: a
+    path, or a whole message that lists strings read from a document (issue
+    #11086). No-op when ``errors`` is empty."""
     if errors:
-        _raise_all_collected(errors)
+        _raise_all_collected(errors, carried=carried)
 
 
-def _raise_all_collected(errors: list[str]) -> NoReturn:
+def _raise_all_collected(
+    errors: list[str], *, carried: tuple[str, ...] = ()
+) -> NoReturn:
     """The always-raising half of :func:`_raise_collected`, for call sites
     that know the list is non-empty and read better typed as diverging."""
     if len(errors) == 1:
-        raise _fv.FunctionalVerificationError(errors[0])
+        raise _fv.FunctionalVerificationError(errors[0], carried=carried)
     raise _fv.FunctionalVerificationError(
-        f"--mutations input has {len(errors)} validation errors: " + "; ".join(errors)
+        f"--mutations input has {len(errors)} validation errors: " + "; ".join(errors),
+        carried=carried,
     )
 
 
@@ -307,9 +312,12 @@ def _validate_mutation_scope(scope: list[str], request_sources: list[str]) -> No
     """``<proposals>.scope`` must be a subset of `<request>.sources` (spike
     §3b) -- a proposal targeting a file the baseline build never compiles
     cannot be meaningfully tested. Whole-document exit 1, checked before the
-    (expensive) baseline ever runs.
+    (expensive) baseline ever runs. The one message lists every string, so it
+    is carried whole: carrying each source would search the message once per
+    source, quadratic in their number (issue #11086).
     """
-    _raise_collected(_scope_errors(scope, request_sources))
+    errors = _scope_errors(scope, request_sources)
+    _raise_collected(errors, carried=tuple(errors))
 
 
 def _load_request_and_proposals(
@@ -344,11 +352,11 @@ def _load_request_and_proposals(
         )
     _fv._reject_verilog_top_mutations(request_doc.get("testbench"))
     raw_sources = request_doc.get("sources")
+    sources = raw_sources if isinstance(raw_sources, list) else []
     errors.extend(_index_errors(indices))
-    errors.extend(
-        _scope_errors(scope, raw_sources if isinstance(raw_sources, list) else [])
-    )
-    _raise_collected(errors)
+    scope_errors = _scope_errors(scope, sources)
+    errors.extend(scope_errors)
+    _raise_collected(errors, carried=tuple(scope_errors))
     return request_doc, request_dir, scope, proposal_records
 
 
