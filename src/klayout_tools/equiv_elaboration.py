@@ -21,7 +21,7 @@ from ._report_verify import get_path, hash_check
 from ._yosys_script import require_literal_path, yosys_path_needs_quoting
 from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
-from .equiv_fsm_encoding import FSM_ENCODING_FIELD
+from .equiv_fsm_encoding import FSM_ENCODING_ENGINE, FSM_ENCODING_FIELD
 from .equiv_opaque import stage1_failure_report
 from .equiv_paths import validate_engine_paths
 from .equiv_yosys import (
@@ -89,6 +89,15 @@ def elaborate_pair(
     return result, digest
 
 
+def _requires_elaboration(
+    engine: str | None, run_dir: str, *, mapped: bool, opaque_cut: bool
+) -> bool:
+    """Whether the proof consumes an elaborated pair and must pin its digest."""
+    return engine == FSM_ENCODING_ENGINE and (
+        mapped or (not opaque_cut and yosys_path_needs_quoting(run_dir))
+    )
+
+
 def prepare_sequential_inputs(
     report_ctx: _SequentialReportContext,
     output_dir: str,
@@ -101,9 +110,11 @@ def prepare_sequential_inputs(
     Verilog include or memory lookup. An opaque cut already supplies
     prepared RTLIL.
     """
-    encoding = report_ctx.fsm_encoding
-    if encoding is None and (
-        report_ctx.gold.get("opaque_cut") or not yosys_path_needs_quoting(output_dir)
+    if not _requires_elaboration(
+        report_ctx.engine,
+        output_dir,
+        mapped=report_ctx.fsm_encoding is not None,
+        opaque_cut=bool(report_ctx.gold.get("opaque_cut")),
     ):
         return report_ctx, 0.0, None
     gold, gate = report_ctx.inputs.gold, report_ctx.inputs.gate
@@ -178,12 +189,24 @@ def check_elaboration(
 ) -> list[dict[str, Any]]:
     """Re-elaborate to resolve includes and library inputs the way Yosys does.
 
-    A missing pin or an elaboration failure cannot verify a mapped proof.
+    A proof that used the elaborated pair must have a reproducible pin.
     The proof's artifact directory is untouched by verification.
     """
     inputs = get_path(committed, ("provenance", "input"))
     pins = inputs if isinstance(inputs, dict) else {}
-    if ELABORATION_HASH not in pins and request_doc.get(FSM_ENCODING_FIELD) is None:
+    # The original run chose its proof inputs before the request or report
+    # could be relocated. Use the recorded path only to identify that choice.
+    run_dir = get_path(committed, ("artifacts", "attempt_dir"))
+    if not isinstance(run_dir, str):
+        # Older reports published the script beside the checkpoint.
+        script = get_path(committed, ("artifacts", "script_path"))
+        run_dir = os.path.dirname(script) if isinstance(script, str) else request_dir
+    if ELABORATION_HASH not in pins and not _requires_elaboration(
+        committed.get("engine", request_doc.get("engine")),
+        run_dir,
+        mapped=request_doc.get(FSM_ENCODING_FIELD) is not None,
+        opaque_cut="opaque_cut" in request_doc,
+    ):
         return []
     recorded = pins.get(ELABORATION_HASH)
     actual = None

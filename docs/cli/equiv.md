@@ -1474,15 +1474,15 @@ reproduce *from this request*".
     one reports `status: "drifted"` against such a report, with `expected:
     null` on the `provenance.input.aux_content_hash` entry and no `skipped`
     list.
-  - **Reports with an elaboration pin verify it.** After the file and
-    request-value checks pass, Yosys elaborates the current request in a
-    temporary directory. This applies to mapped proofs and to mapless
-    sequential proofs that recorded a pin in a quoted run directory.
-    A different `provenance.input.elaboration_hash`
-    reports `drifted`, including when an included file changed the
-    elaboration or Yosys could not produce it. Mapped proofs also report
-    drift when the pin is missing. Use the original source paths and Yosys
-    build to verify elaborated evidence.
+  - **Proofs that used the elaborated inputs require their digest.**
+    Mapped sequential proofs require `provenance.input.elaboration_hash`.
+    A mapless sequential proof also requires it when the original run
+    directory needed quoting and the proof had no opaque cut. A missing
+    digest reports `drifted`. After the file and request-value checks pass,
+    `--check` recomputes a recorded digest by asking Yosys to elaborate the
+    current request in a temporary directory. A different digest or a
+    failed elaboration reports `drifted`. Use the original source paths
+    and Yosys build to verify elaborated evidence.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,

@@ -358,8 +358,8 @@ def check_equiv_report_with(
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
     after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
 
-    Mapless file checks support relocated inputs. The RTLIL pin of a mapped
-    proof can include the tool version and source paths.
+    File checks support relocated inputs. Proofs that also pin elaborated
+    RTLIL can depend on the original tool version and source paths.
     The request loader is injected to avoid an import cycle (#8630).
     """
     committed = load_committed_report(report_path, EquivError)

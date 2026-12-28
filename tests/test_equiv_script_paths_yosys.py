@@ -105,6 +105,25 @@ def _cell_request(directory: Path, **gate_fields) -> str:
 
 
 @needs_yosys
+@pytest.mark.parametrize("engine", [{}, {"engine": "yosys"}], ids=["default", "yosys"])
+def test_check_ignores_fsm_encoding_for_a_combinational_proof(tmp_path, engine):
+    directory = tmp_path / "req dir"
+    _write(directory / "design.v", _GOLD_AND)
+    side = {"sources": ["design.v"], "top": "top"}
+    request = _request(directory, side, side, fsm_encoding="unused.enc", **engine)
+    report = run_equiv(request)
+    assert report["status"] == "equivalent"
+    assert "elaboration_hash" not in report["provenance"]["input"]
+
+    report_file = str(_write(tmp_path / "report.json", json.dumps(report)))
+    check = check_equiv_report(report_file, request)
+    assert check["status"] == "match", check["checks"]
+    assert "provenance.input.elaboration_hash" not in [
+        c["field"] for c in check["checks"]
+    ]
+
+
+@needs_yosys
 @pytest.mark.parametrize("directory", QUOTED_DIRS)
 def test_a_quoted_request_directory_reads_like_a_plain_one(tmp_path, directory):
     plain = run_equiv(_cell_request(tmp_path / "plain"))
@@ -458,6 +477,9 @@ def test_an_opaque_cut_in_a_quoted_directory(tmp_path, directory):
     report = run_equiv(request, resume=True)
 
     assert report["status"] == "equivalent", report["diagnostics"]
+    assert "elaboration_hash" not in report["provenance"]["input"]
+    report_file = str(_write(cut_dir / "report.json", json.dumps(report)))
+    assert check_equiv_report(report_file, request)["status"] == "match"
     assert run_equiv(request, resume=True)["resume"]["resumed_stage"] == 1
 
     gate = cut_dir / "gate.v"
