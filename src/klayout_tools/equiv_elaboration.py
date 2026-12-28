@@ -20,7 +20,7 @@ from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
 from .equiv_errors import EquivError
 from .equiv_opaque import stage1_failure_report
-from .equiv_opaque_check import opaque_check
+from .equiv_opaque_check import OpaqueStop, opaque_check
 from .equiv_yosys import (
     _resolve_yosys_binary,
     _run_yosys_subprocess,
@@ -156,6 +156,17 @@ def prepare_mapped_inputs(
         elapsed,
         None,
     )
+
+
+def record_checked_elaboration(
+    report_ctx: _SequentialReportContext, stop: OpaqueStop
+) -> _SequentialReportContext:
+    """Give a mapped proof stopped by the opaque-instance check the evidence
+    :func:`check_elaboration` compares: no proof stage elaborated it."""
+    if report_ctx.fsm_encoding is None:
+        return report_ctx
+    hashes = {**report_ctx.inputs.hashes, ELABORATION_HASH: stop.design_hash()}
+    return replace(report_ctx, inputs=replace(report_ctx.inputs, hashes=hashes))
 
 
 def check_elaboration(

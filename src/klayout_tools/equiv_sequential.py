@@ -26,7 +26,11 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
 )
-from .equiv_elaboration import ELABORATION_HASH, prepare_mapped_inputs
+from .equiv_elaboration import (
+    ELABORATION_HASH,
+    prepare_mapped_inputs,
+    record_checked_elaboration,
+)
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput
 from .equiv_opaque_check import OpaqueStop, opaque_check
@@ -277,11 +281,8 @@ def _run_sequential(
     )
     checked_s = stop.elapsed_s if stop else 0.0
     if stop and stop.diagnostics:
-        if fsm_encoding is not None:  # What `--check` compares for a mapped proof.
-            hashes = {**inputs.hashes, ELABORATION_HASH: stop.design_hash()}
-            report_ctx = replace(report_ctx, inputs=replace(inputs, hashes=hashes))
         return replace(
-            report_ctx,
+            record_checked_elaboration(report_ctx, stop),
             stage1_script_path=stop.script_path,
             stage1_log_path=stop.log_path,
             netlist_path="",
