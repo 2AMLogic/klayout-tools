@@ -3239,12 +3239,11 @@ def build_tier_report(
     envelope names -- ``True`` re-hashed and matched, ``False`` re-hashed
     and disagreed, ``None`` nothing was re-hashed, so the pinned hash was
     only ever compared to another claim; graded only by ``input_drift_refusal``
-    -- see :func:`_verify_input_artifact`), and ``exit_status``: the
-    subprocess's *actually observed* return code for a command-backed entry;
-    for a file-backed entry the producing verb's own code for the envelope's
-    ``status`` (issue #11672, :mod:`.signoff_exit_status`) -- ``0`` for every
-    passing status, ``3``/``4`` for an ``erc``/``drc``/``lvs`` report that
-    found violations or reached no verdict -- never observed.
+    -- see :func:`_verify_input_artifact`), and ``exit_status``, which records
+    the subprocess return code for a command-backed entry. For a file-backed
+    entry, :mod:`.signoff_exit_status` derives the code from the envelope's
+    ``status`` (issue #11672). Passing reports yield ``0``. ERC, DRC and LVS
+    reports yield ``3`` when they find violations and ``4`` without a verdict.
 
     T2-T4 render as single ladder-row items (per the doc's "The ladder"
     table -- a Curator correction on issue #722: only T1 has an itemized
