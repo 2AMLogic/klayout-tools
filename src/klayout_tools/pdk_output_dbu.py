@@ -14,14 +14,18 @@ questions**, and both are needed:
   must be written at": the family's entry in :data:`_REQUIRED_STREAM_DBU_UM`
   when one is declared, falling through to :func:`klayout_tools.pdk.
   resolve_pdk_dbu` otherwise. ``klt gen`` writes at this value (issue
-  #5721); ``klt place_and_route``'s DEF reading keeps ``resolve_pdk_dbu``.
+  #5721). ``klt place_and_route`` reads its DEF at ``resolve_pdk_dbu`` but,
+  unless ``request.output_dbu_um`` says otherwise, converts its finished
+  stream onto the declared requirement (issue #11211).
 - :func:`required_stream_dbu` (here too) is the narrower half of that
   answer -- only a *declared* requirement, ``None`` with no fall-through.
   ``klt gen-compose`` resolves its target with it: its fallback when no
   requirement is declared is the *finest block's* own dbu (issue #1514),
   not the tech LEF's, so falling through to ``resolve_pdk_dbu`` there would
   silently replace that refinement target for every family whose install
-  ships a readable tech LEF (sky130 et al.).
+  ships a readable tech LEF (sky130 et al.). ``klt place-and-route`` uses
+  the same accessor, for the same reason: with nothing declared it keeps
+  the tech LEF dbu its merge ran at.
 """
 
 from __future__ import annotations

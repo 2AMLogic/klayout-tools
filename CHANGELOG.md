@@ -31,13 +31,12 @@ not `klt --version`, if you need to detect this kind of drift. See
   `batch_runner_lacks_engine_version_minimum` (a candidate image runs a
   released `klt` known to predate the form) or
   `batch_runner_engine_version_minimum_unverified` (no published identity, an
-  unreadable version, a development build, whose version does not show its
-  ancestry, or a release newer than 0.10.13 while the first supporting release
-  is unrecorded), each listing the old or unknown
+  unreadable version or a development build, whose version does not show its
+  ancestry), each listing the old or unknown
   candidates under `images[]` with their `support` -- a current candidate
-  does not clear the request, since the fleet chooses the image. No published
-  release has the form as of 0.10.13 (`first_supporting_release: null` until
-  one is recorded), so every released runner warns today. A retry that only
+  does not clear the request, since the fleet chooses the image. The form
+  first shipped in 0.10.14 (`first_supporting_release`), so released runners
+  through 0.10.13 warn. A retry that only
   launches already-uploaded inputs warns before that launch, and a split deck
   list describes every image its per-job pointer reads returned. Advisory only:
   the submission proceeds, the existing refusals come first, and exact pins,

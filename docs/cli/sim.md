@@ -137,8 +137,10 @@ this document (and the code) win.
   `klt sim` prints on stderr at launch) instead of submitting a new one.
   Waits for it, bounded by `batch.poll_timeout_s`, and reports it without
   uploading or launching anything. A sharded run is re-attached through its
-  shard map, `--attach <dir>/batch-shards.json`: the basename must be exactly
-  `batch-shards.json` — a map under any other name is refused with
+  shard map, `--attach <dir>/batch-shards.json`. A plain corner-grid attach
+  can launch a submitted shard left waiting by an interrupted submit.
+  The basename must be exactly `batch-shards.json` — a map under any other
+  name is refused with
   `error.code: "batch_shard_manifest_filename"` before it is opened (see
   "Asynchronous submit, status and cancel"). See "Waiting, job id, and
   re-attaching" below.
@@ -516,9 +518,8 @@ is no upper bound or range, no other operator, and no space after `>=`.
 **A minimum needs a runner that knows the form.** A `klt` built before the
 minimum form was added rejects `">=..."` as an invalid `engine_version`. The
 form landed on `main` in merge `8370dd954` ([#11235](https://github.com/2AMLogic/klayout-tools/pull/11235)),
-which no tag contains as of `v0.10.13`: the first supporting release is
-*pending*, every published klt release predates it, and only a build of `main`
-from that merge on has it. A local run says so at once. Off-host the request is
+and first shipped in klt `0.10.14`: releases through `0.10.13` predate it. A
+local run says so at once. Off-host the request is
 forwarded unchanged, so a runner image carrying such a `klt` rejects it *on the
 runner, after launch*: no corner simulates and the run still fails closed (on
 `batch`, each unit reports `batch_job_failed` quoting the runner's error, and
@@ -561,15 +562,12 @@ top-level `diagnostics[]` entry, beside any
 | `batch_runner_engine_version_minimum_unverified` | No candidate is known to predate the form, but at least one's support cannot be read. |
 
 Both are `severity: "warning"` and carry the pin as `engine_version`, the
-boundary as `first_supporting_release` (`null` while the release is pending),
+boundary as `first_supporting_release` (`"0.10.14"`),
 `runner_klt_version`, `client_klt_version`, `source: "manifest"` and
 `images[]`: each candidate that is a possible risk, with `support:
 "predates"` or `"unknown"`. The boundary is `ENGINE_MINIMUM_RUNNER_RELEASE`
-in `klayout_tools.sim_batch_prelaunch`. It is `null` until the first supporting
-release is recorded there, and a released client can ship that way (the version
-bump does not edit it): releases through `0.10.13`, verified to lack the form,
-then read as `"predates"` and any later release as `"unknown"`. Once recorded,
-a released runner is compared patch-aware against it. The warning is advisory --
+in `klayout_tools.sim_batch_prelaunch`, and a released runner is compared
+patch-aware against it. The warning is advisory --
 the submission proceeds -- and the refusals above still come first, so the
 post-run comparison stays the backstop. Published metadata cannot guarantee two things, and the entry says
 so rather than guessing:
@@ -591,9 +589,10 @@ does not describe), or an image with no readable `klt` version (the whole
 string must parse: `0.10.14-broken` is unreadable, not `0.10.14`), is the
 `unverified` entry, with an empty `images[]` or one carrying `support:
 "unknown"`. An exact pin, an unpinned request, a `local` or `remote` run, and
-`--attach`, `--job-status` and `--job-cancel` get no such warning (an attach
-launches nothing the submit did not already warn about). The runner side is
-unchanged: the job command is still the plain `klt sim --backend
+`--attach`, `--job-status` and `--job-cancel` get no such warning. An attach
+that recovers a submitted, unlaunched shard re-runs the refusals above against a
+fresh read before that launch, but does not repeat this warning. The runner side
+is unchanged: the job command is still the plain `klt sim --backend
 local-parallel`, which refuses or honours the forwarded pin as its own build
 dictates.
 
@@ -2515,8 +2514,11 @@ per-shard `--attach <job id>`; it never asks for the map to be deleted
 ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)). Under
 `options.require_pdk_match` without a pin, a PDK stamp that changed on the
 attaching host alone is tolerated instead
-("Requiring a PDK revision match"). `--attach` only re-attaches: a
-shard whose job is gone is reported as lost, a shard recorded as `launching`
+("Requiring a PDK revision match"). A plain corner-grid map attach can
+launch a shard recorded as `submitted` if it finds neither a worker status
+nor evidence of an allocation. It checks the published runner before that
+launch (see "Runner/client `klt` version skew"). A shard whose job is gone
+is reported as lost. A shard recorded as `launching`
 that has a `job.json` but never publishes a `status.json` stops waiting after
 600 s (`_LAUNCHING_UNSTARTED_LIMIT_S`, [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100))
 instead of `batch.poll_timeout_s` and reports its units unrun
@@ -3084,7 +3086,8 @@ reason is dropped the same way and never fails the run; the job id stays in
 `environment.remote.job_id` and in the submit receipt.
 
 `klt sim <request> --backend batch --attach <job_id>` resumes such a job:
-it does not stage, upload, or launch anything, polls until the job is
+it does not stage, upload, or launch anything, applies none of the pre-launch
+runner gates (see "Runner/client `klt` version skew"), polls until the job is
 terminal (or `batch.poll_timeout_s` elapses), and collects and grades it
 exactly as the original invocation would have. Pass the **same request** the
 job was submitted from — the request supplies the unit list and the
@@ -3113,8 +3116,8 @@ through its shard map (`--attach <batch-shards.json>`). A job whose submitted
 request cannot be read, or is not a deck-list request, is not attached
 either: it fails with `batch backend failed: …`, likewise before the outdir
 is touched. `--resume` is refused with `--submit-only` and `--attach`.
-`--wait-for-capacity` is refused with `--attach` (attach launches nothing, so
-there is no capacity to wait for) but combines with `--submit-only`.
+`--wait-for-capacity` is refused with `--attach` but combines with
+`--submit-only`.
 
 ### Capacity refusal and `batch_no_capacity`
 
@@ -5772,7 +5775,9 @@ re-run the request or raise the budget rather than to update the image.
   satisfies the pin, an `engine` other than `ngspice` (the manifest
   publishes no identity for it) — defers to the post-run comparison, which
   stays as the backstop because the manifest records what was *published*,
-  not what the launched instance runs.
+  not what the launched instance runs. On `--attach` the published pin
+  check runs only before a recovery launch. The post-run comparison still
+  grades the collected report.
 - **`enforce` (default).** A known mismatch fails the whole request once,
   before any S3 write or launch call. It exits `1` with a top-level
   `error.code` of `batch_runner_version_mismatch` (the existing code). The
@@ -5783,6 +5788,30 @@ re-run the request or raise the budget rather than to update the image.
   once, not once per shard.
 - **`warn`.** Prints the same message to stderr and submits as before. The
   runner-side preflight then runs in its `warn` mode.
+- **Collection with `--attach`.** Attaching by job id, collecting a deck
+  list by shard map, and collecting already-launched corner shards skip the
+  published pointer and all pre-launch gates. This also applies to
+  `--collect-partial`, which reports a shard recorded as `submitted` as
+  `unlaunched` ([#11251](https://github.com/2AMLogic/klayout-tools/issues/11251)).
+  The job's `runner_identity.json` supplies `runner_klt_version` and any
+  feature diagnostic (`source: "runner"`). `client_klt_version` is the
+  **collecting** client's, not the submitter's, so `runner_compatibility`
+  and `runner_compatibility_warning` compare the job's runner with the client
+  running `--attach`: collecting with another major.minor reports `mismatch`
+  for a job whose submitter matched its runner. The post-run
+  `engine_version` comparison still refuses a report whose engine the pin
+  excludes.
+- **Recovery with `--attach <batch-shards.json>`.** A plain corner-grid
+  attach probes a shard recorded as `submitted`. If the job has no status
+  or recorded allocation, the client checks the published runner before
+  launching it. All recovery launches share one pointer read and the same
+  version, request-feature, engine-pin and PDK-variant checks as a submit.
+  Each shard is probed again after that read: one that started meanwhile is
+  collected, neither launched nor refused.
+  Under `enforce`, a known version mismatch returns
+  `batch_runner_version_mismatch` before any recovery launch, if a shard
+  still needs one. That shard stays submitted. Use `--collect-partial` to
+  collect finished shards independently of the published image.
 - **Unknown.** A missing or unreadable pointer, a malformed record, or a
   different region yields `published_runner.status: "unknown"`. Submission
   proceeds to the existing runner-side checks. A pointer whose klt

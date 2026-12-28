@@ -49,7 +49,11 @@ from .sim_batch_contract_spec import (
 )
 from .sim_batch_features import _feature_diagnostic, warn_unverified_features
 from .sim_batch_image import separate_image_profile
-from .sim_batch_runner_version import _UNKNOWN_RUNNER_CAUSES
+from .sim_batch_runner_version import (
+    _UNKNOWN_RUNNER_CAUSES,
+    SUBMISSION,
+    RunnerGate,
+)
 from .sim_engine_version import (
     ENGINE_VERSION_UNREPORTED_CODE,
     MinimumVersion,
@@ -65,7 +69,7 @@ if TYPE_CHECKING:
 
 
 def _enforce_published_runner_features(
-    request: dict[str, Any], assessment: dict[str, Any]
+    request: dict[str, Any], assessment: dict[str, Any], gate: RunnerGate = SUBMISSION
 ) -> dict[str, Any] | None:
     """Check all features before upload or launch (#3249). A legacy entry, unknown
     runner version or capable image defers to runner preflight. With no images,
@@ -96,21 +100,19 @@ def _enforce_published_runner_features(
     )
     if mandatory:
         raise SimError(
-            f"backend 'batch' refused before submission: {message} -- the "
-            "request was not submitted and no instance was launched; a "
+            f"{gate.prefix}: {message} -- {gate.outcome}; a "
             "runner that predates this feature would drop it, so "
             "runner_version_check does not relax this (rebuild the runner "
             "image from a release that has the feature; see docs/cli/sim.md)",
             code=BATCH_RUNNER_FEATURE_CODE,
         )
     if assessment["check"] != "enforce":
-        _warn.warn(f"klt sim: warning: {message}; submitting anyway")
+        _warn.warn(f"klt sim: warning: {message}; {gate.action} anyway")
         return _feature_diagnostic(
             missing, versions, assessment["client_klt_version"], "manifest"
         )
     raise SimError(
-        f"backend 'batch' refused before submission: {message} -- the request "
-        "was not submitted and no instance was launched (rebuild the runner "
+        f"{gate.prefix}: {message} -- {gate.outcome} (rebuild the runner "
         "image from a release that has the feature, or set "
         'request.batch.runner_version_check to "warn"; see docs/cli/sim.md)',
         code=BATCH_RUNNER_FEATURE_CODE,
@@ -125,13 +127,11 @@ def _enforce_published_runner_features(
 LAST_RELEASE_WITHOUT_ENGINE_MINIMUM: Final = "0.10.13"
 
 #: The first klt release whose runner parses the minimum form (merge
-#: ``8370dd954``). ``None`` while this is not recorded: releases up to
+#: ``8370dd954``), as ``git tag --contains 8370dd954`` names it; the comparison
+#: is patch-aware. ``None`` stands for no recorded release: releases up to
 #: :data:`LAST_RELEASE_WITHOUT_ENGINE_MINIMUM` then predate the form and later
-#: ones are unverified -- the automated version bump does not edit this file,
-#: so a released client can carry ``None``. Set it to the release segment
-#: ``git tag --contains 8370dd954`` names, never to a guess; the comparison is
-#: patch-aware from then on.
-ENGINE_MINIMUM_RUNNER_RELEASE: str | None = None
+#: ones are unverified.
+ENGINE_MINIMUM_RUNNER_RELEASE: str | None = "0.10.14"
 
 #: Top-level ``diagnostics[]`` warning: at least one candidate image runs a
 #: released ``klt`` that predates the minimum form.

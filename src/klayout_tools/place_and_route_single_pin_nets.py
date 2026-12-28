@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from ._region_limits import BOOLEAN_COORD_MAX, BOOLEAN_COORD_MIN
 from .lef_header import read_lef_macro_pin_ports
 
 #: The user-property key KLayout's own LEF/DEF reader records each DEF
@@ -22,20 +23,6 @@ from .lef_header import read_lef_macro_pin_ports
 #: alone identifies nothing. See
 #: :func:`stamp_single_pin_def_net_names` (issue #1488).
 _DEF_INSTANCE_NAME_PROPERTY_ID = 1
-
-#: Half-width, in database units, of the marker box
-#: :func:`stamp_single_pin_def_net_names` draws to carry an unrouted
-#: single-pin net's DEF name. Deliberately tiny (a 2 dbu square, i.e. 2 nm on
-#: a 0.001 um-dbu PDK) *and* only ever drawn where the merged layout already
-#: has drawn conductor covering it, so the marker is a geometric no-op: every
-#: consumer of the merged GDS -- DRC, LVS, extraction's own region merge --
-#: sees exactly the same merged polygons it saw before, and the marker
-#: contributes only its shape property. Its edges are even in source dbu
-#: (issue #9197): a stream at twice the source dbu (a 0.0005 um DEF
-#: composed at 0.001 um) halves every coordinate, and an odd edge is the
-#: one thing that coarsening cannot do exactly -- `klt gen-compose` refuses
-#: the whole block over it.
-_SINGLE_PIN_NET_MARKER_HALF_DBU = 1
 
 
 def _box_is_inside_drawn_geometry(
@@ -55,20 +42,26 @@ def _box_is_inside_drawn_geometry(
     return (kdb.Region(box) - covering).is_empty()
 
 
-def _marker_boxes(kdb: Any, point: Any, half: int) -> list[Any]:
-    """The ``2 * half``-dbu marker boxes to try for a pin centre ``point``,
-    best first.
+def _marker_boxes(kdb: Any, point: Any, coarsen_grid: int | None) -> list[Any]:
+    """Try the grid squares that contain or touch the pin centre."""
+    grid = coarsen_grid or 2
+    x0, y0 = grid * (point.x // grid), grid * (point.y // grid)
+    if coarsen_grid is not None:
+        # On a grid line, either bordering square can carry the name.
+        xs = (x0, x0 - grid) if point.x == x0 else (x0,)
+        ys = (y0, y0 - grid) if point.y == y0 else (y0,)
+        return [
+            kdb.Box(x, y, x + grid, y + grid)
+            for x in xs
+            for y in ys
+            if BOOLEAN_COORD_MIN <= x <= BOOLEAN_COORD_MAX - grid
+            and BOOLEAN_COORD_MIN <= y <= BOOLEAN_COORD_MAX - grid
+        ]
 
-    The even-edged one comes first: the box centred on ``point``, moved so
-    each lower edge sits on the even source-dbu coordinate at or below the
-    centre (issue #9197). That *is* the centred box for an odd centre and
-    the same box shifted +1 dbu on each even axis otherwise. The centred box
-    follows only when the two differ, as the fallback for an even-edged box
-    the drawn conductor does not cover.
-    """
-    centred = kdb.Box(point.x - half, point.y - half, point.x + half, point.y + half)
-    x0, y0 = 2 * (point.x // 2), 2 * (point.y // 2)
-    even_edged = kdb.Box(x0, y0, x0 + 2 * half, y0 + 2 * half)
+    # Keep the even-edged preference (#9197) and centred fallback when the
+    # merge can write the marker as drawn.
+    centred = kdb.Box(point.x - 1, point.y - 1, point.x + 1, point.y + 1)
+    even_edged = kdb.Box(x0, y0, x0 + grid, y0 + grid)
     return [even_edged] if even_edged == centred else [even_edged, centred]
 
 
@@ -115,10 +108,11 @@ def _stamp_pin(
     trans: Any,
     ports: Iterable[dict[str, Any]],
     lef_to_gds: dict[str, tuple[int, int]],
+    *,
+    coarsen_grid: int | None = None,
 ) -> bool:
     """Stamp the first port with drawn conductor covering a marker box at
-    its centre (even-edged first, the centred box as the fallback)."""
-    half = _SINGLE_PIN_NET_MARKER_HALF_DBU
+    its centre."""
     dbu = layout.dbu
     for port in ports:
         gds_layer = lef_to_gds.get(port["layer"])
@@ -131,7 +125,7 @@ def _stamp_pin(
         point = trans * kdb.Point(
             round((x0 + x1) / 2 / dbu), round((y0 + y1) / 2 / dbu)
         )
-        for marker in _marker_boxes(kdb, point, half):
+        for marker in _marker_boxes(kdb, point, coarsen_grid):
             if not _box_is_inside_drawn_geometry(kdb, top_cell, layer_index, marker):
                 continue
             shape = top_cell.shapes(layer_index).insert(marker)
@@ -148,6 +142,7 @@ def stamp_single_pin_def_net_names(
     def_path: str,
     lef_paths: Iterable[str],
     net_layers: Callable[[], dict[str, tuple[int, int]]],
+    coarsen_grid: int | None = None,
 ) -> dict[str, Any]:
     """Give every **unrouted single-pin** DEF net a shape carrying its own DEF
     net name, so ``klt extract --def-net-names`` can recover it (issue #1488).
@@ -165,17 +160,17 @@ def stamp_single_pin_def_net_names(
     Skip nets already named by top-cell routing. Resolve the remaining pin
     through its DEF instance, macro-local LEF port, and placement transform.
     Draw the name on a tiny top-cell marker only if existing conductor on
-    the port layer covers the entire marker. The marker is the even-edged
-    2 dbu box nearest the pin centre, so a stream at twice the source dbu
-    takes it exactly (issue #9197); the box centred on the pin is used only
-    where the conductor covers no even-edged one. The original polygons and
-    connectivity are preserved.
+    the port layer covers the entire marker. For a coarser stream, try
+    one-output-dbu squares at the pin centre on ``coarsen_grid`` (expressed
+    in source dbu). Otherwise prefer the even-edged 2 dbu box (issue #9197)
+    and fall back to the centred box. Coverage preserves the original
+    polygons and connectivity.
 
     Returns ``{"single_pin_markers": <int>, "unresolved_single_pin_nets":
     [<net name>, ...]}``. A net lands in ``unresolved_single_pin_nets`` when
     any step above cannot be completed (no layer-map file to resolve the LEF
-    ``PORT`` layer through, a macro/pin the LEF never declares, a pin whose
-    centre is not covered by drawn geometry) -- never an error: the merge
+    ``PORT`` layer through, a macro/pin the LEF never declares, or no
+    covered marker box at the pin centre) -- never an error: the merge
     still produces its GDS and that net simply keeps today's synthesized
     ``$<id>`` fallback downstream.
     """
@@ -222,6 +217,7 @@ def stamp_single_pin_def_net_names(
                 trans,
                 ports,
                 lef_to_gds,
+                coarsen_grid=coarsen_grid,
             ):
                 report["single_pin_markers"] += 1
                 continue

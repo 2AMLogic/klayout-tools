@@ -31,6 +31,7 @@ from test_sim_batch import (
     _FakeRunner,
     _image,
     _install_fake_batch_transport,
+    _launches,
     _pin_client_version,
     _publish_manifest,
     _sim_report,
@@ -38,6 +39,8 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
+from test_sim_batch_attach_recovery_gate import _interrupted_submit, _never_launched
+from test_sim_batch_attach_runner_gate import RUNNER, _publish
 from test_sim_batch_image import other_calls, pointer_record, serve_pointer
 from test_sim_batch_prelaunch import (
     FEATURE,
@@ -57,7 +60,7 @@ CORNER_IDS = ("tt_1.800_-40", "tt_1.800_27", "tt_1.800_125")
 
 @pytest.fixture(autouse=True)
 def _pending_release(monkeypatch):
-    """The boundary as shipped: no release recorded as having the form."""
+    """The fallback these cases cover: no release recorded as having the form."""
     monkeypatch.setattr(prelaunch, "ENGINE_MINIMUM_RUNNER_RELEASE", None)
 
 
@@ -266,24 +269,38 @@ def test_status_and_attach_add_no_warning(tmp_path, monkeypatch, capsys):
     assert "is a minimum" not in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    "skip", [{"check_runner": False}, {"warn_engine_minimum": False}]
-)
-def test_read_only_config_resolution_makes_no_entry(
-    tmp_path, monkeypatch, capsys, skip
-):
-    """``check_runner=False`` is what status and cancel resolve with; an
-    attach keeps the runner gates but passes ``warn_engine_minimum=False``."""
+def test_read_only_config_resolution_makes_no_entry(tmp_path, monkeypatch, capsys):
+    """``check_runner=False`` is what status, cancel and attach resolve with."""
     _older_manifest(tmp_path, monkeypatch)
     config = sb.resolve_batch_config(
         _batch_request(tmp_path, engine_version=">=47"),
         corner_count=1,
         timeout_s=30.0,
-        **skip,
+        check_runner=False,
     )
     assert config.engine_minimum_diagnostic is None
     assert config.prelaunch_diagnostics() == ()
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_an_attach_that_recovers_an_unlaunched_shard_adds_no_warning(
+    tmp_path, monkeypatch, capsys
+):
+    """The recovery launch is held to the runner gates (issue #11251), but an
+    attach gets no minimum-pin warning."""
+    world, job_id = _interrupted_submit(tmp_path, monkeypatch, engine_version=">=46")
+    _never_launched(world, job_id)
+    reads = _publish(tmp_path, monkeypatch, _image(klt_version=RUNNER))
+    launches = len(_launches(world.runner))
+    capsys.readouterr()
+
+    report = world.run(attach_job_id=str(world.map_path))
+
+    assert len(reads) == 1
+    assert len(_launches(world.runner)) == launches + 1
+    assert _entries(report, LACKS, UNVERIFIED) == []
+    assert "is a minimum" not in capsys.readouterr().err
 
 
 # --- deck list -------------------------------------------------------------- #

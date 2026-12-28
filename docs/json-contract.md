@@ -531,13 +531,13 @@ A minimum `engine_version` pin (`">=MAJOR"` / `">=MAJOR.MINOR"`, issue #11215)
 adds a second pre-launch warning to the same optional `diagnostics[]`, on every
 one of those documents and on a collected corner or deck-list report alike
 (issue #11264): `batch_runner_lacks_engine_version_minimum` when a published
-candidate image runs a released `klt` known to predate the form (below the
-first supporting release, or `0.10.13` or older while none is recorded),
+candidate image runs a released `klt` known to predate the form (below
+`0.10.14`, the first supporting release),
 `batch_runner_engine_version_minimum_unverified` when support cannot be
-verified (no published identity, an unreadable version, a development build, or
-a later release while none is recorded). Both are `severity: "warning"`, are emitted under either
+verified (no published identity, an unreadable version or a development
+build). Both are `severity: "warning"`, are emitted under either
 `runner_version_check`, carry `engine_version` (the pin), `first_supporting_release`
-(`null` while that release is pending), `images[]` (each old or unknown
+(`"0.10.14"`), `images[]` (each old or unknown
 candidate with its `support`), `runner_klt_version`, `client_klt_version` and
 `source: "manifest"`, and never refuse: the entry is lifted out of
 `environment.remote.engine_minimum_diagnostic`, as the feature entry is out of
@@ -3713,6 +3713,27 @@ All eight share one contract:
   report only names (`klt lvs`, `klt extract`, `klt synthesize`) adds a third
   value, `"unverifiable"` (exit `4`): a recorded digest whose file cannot be
   read, with no drift among the checks that could be made (issue #10946).
+- **`klt lvs --check` echoes the committed report's own verdict (issue
+  #11112).** `klt lvs` is the one verb whose fresh report reuses the check's
+  own `status` token for a different question: a committed `mismatch`
+  report that still reproduces is `status: "match"` (exit `0`), which reads
+  as a verified clean compare. Its `--check` payload — in both modes —
+  therefore carries two additive, optional top-level fields copied from the
+  **committed** report: `report_status` (its `status`) and
+  `report_error_count` (its `error_count`), placed directly after `status`;
+  each key is omitted when the committed report lacks its field, so a report
+  predating either verifies exactly as before. `status` and the exit code
+  are unchanged: they answer only whether the record still holds. A consumer
+  gating on the LVS verdict reads `report_status`, never `status`. Cheap mode
+  checks the recorded input digests and copies the stored verdict without
+  recomputing it; only a completed `--rerun` compares a fresh LVS result,
+  whose verdict stays in `fresh.status`, as before. A gate that requires a
+  reproduced clean result needs both a successful `--rerun` (`status:
+  "match"`) and `report_status: "match"`. No
+  other verb carries the keys, so every other `--check` payload — and every
+  text render — is byte-identical. Additive by the envelope rules above; no
+  `schema_version` bump. See [`cli/lvs.md`](cli/lvs.md)'s "`--check` /
+  `--rerun`".
 - **`klt lvs --check` names curated-deck drift alone** (issue #11456). When
   every failed check compares two valid, different curated-deck hashes,
   cheap mode can add `deck_only_drift: true` to a `status: "drifted"` result
@@ -4553,8 +4574,8 @@ attest`'s stream checks.
   | `netlist` | `batch_no_capacity` | `--backend batch`: the fleet launcher refused the job for a temporary capacity limit, including Spot availability, the shared vCPU budget, or a profile’s vCPU slice. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
   | `sim` | `batch_runner_feature_unsupported` | `--backend batch` under `batch.runner_version_check: "enforce"`: the request uses a feature (currently `analysis_steps`) that every runner image the AMI manifest publishes predates. Refused once, before any upload or launch (issue #3249). The same code appears as `runner_code` on per-corner `batch_job_failed` diagnostics when the runner-side preflight finds it. Those diagnostics also carry additive `missing_features[]` (the request-feature keys the runner predates; issue #4863). See [docs/cli/sim.md](cli/sim.md) "Request-feature capability check". |
   | `sim` | `batch_runner_request_feature_predated` | A **warning** (top-level `diagnostics[]` entry, not an error code): `--backend batch` under `batch.runner_version_check: "warn"` and the request uses fields (`options.osdi_preload`, `measurements[].expr`, ...) the fleet runner `klt` predates. Lists `features[]`, `runner_klt_version`, `source` (`manifest` before launch, `runner` post-run). Carried by corner and deck-list reports and by a `--submit-only` payload alike, each only when an entry was lifted (issues #2901, #9040). See [docs/cli/sim.md](cli/sim.md) "Request-feature capability check". |
-  | `sim` | `batch_runner_lacks_engine_version_minimum` | A **warning** (top-level `diagnostics[]` entry, not an error code): `--backend batch` under either `batch.runner_version_check` and the request's `engine_version` pin is a minimum (`">=MAJOR"` / `">=MAJOR.MINOR"`) that at least one published candidate image's released `klt` is known to predate. Lists `engine_version`, `first_supporting_release` (`null` while pending), `images[]` with per-image `support`, `runner_klt_version`, `client_klt_version`, `source: "manifest"`. The submission proceeds; a runner without the form would reject the pin after launch (issue #11264). Carried by corner and deck-list reports and by a `--submit-only` payload alike, only when there is one. See [docs/cli/sim.md](cli/sim.md) "Pinning the simulator version". |
-  | `sim` | `batch_runner_engine_version_minimum_unverified` | A **warning** (top-level `diagnostics[]` entry, not an error code): as above, but no candidate is known to predate the form and at least one's support cannot be verified -- no published runner identity (a failed pointer read, a separate image profile), an unreadable `klt` version, a development build, or a release newer than `0.10.13` while no first supporting release is recorded. Same fields; `images[]` entries carry `support: "unknown"`, or the list is empty when nothing was published (issue #11264). |
+  | `sim` | `batch_runner_lacks_engine_version_minimum` | A **warning** (top-level `diagnostics[]` entry, not an error code): `--backend batch` under either `batch.runner_version_check` and the request's `engine_version` pin is a minimum (`">=MAJOR"` / `">=MAJOR.MINOR"`) that at least one published candidate image's released `klt` is known to predate. Lists `engine_version`, `first_supporting_release` (`"0.10.14"`), `images[]` with per-image `support`, `runner_klt_version`, `client_klt_version`, `source: "manifest"`. The submission proceeds; a runner without the form would reject the pin after launch (issue #11264). Carried by corner and deck-list reports and by a `--submit-only` payload alike, only when there is one. See [docs/cli/sim.md](cli/sim.md) "Pinning the simulator version". |
+  | `sim` | `batch_runner_engine_version_minimum_unverified` | A **warning** (top-level `diagnostics[]` entry, not an error code): as above, but no candidate is known to predate the form and at least one's support cannot be verified -- no published runner identity (a failed pointer read, a separate image profile), an unreadable `klt` version or a development build. Same fields; `images[]` entries carry `support: "unknown"`, or the list is empty when nothing was published (issue #11264). |
   | `netlist` | `batch_concurrency_cap` | `--backend batch`: the fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES`. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
   | `sim` | `batch_runner_lacks_decks` | `--backend batch` with a deck-list (`decks[]`) request: the AMI manifest publishes only runner images whose `klt` predates `decks[]` support, so the request was refused once, before any upload or launch (issue #3303). Also the `error.code` of a runner-side preflight envelope (exit 87) when the runner's own `klt --version` lacks `decks[]`; `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/sim.md](cli/sim.md) "Runner support for `decks[]` on the batch backend". |
   | `sim` | `batch_shard_manifest_filename` | `--attach <path>` with a shard map (any `*.json` argument) whose basename is not exactly `batch-shards.json`. Refused before the file is opened, so a nonexistent path under the wrong name reports this code too. Distinct from `resume_fingerprint_mismatch`, which keeps its documented meaning (a `request_sha256` / fingerprint mismatch, or an unreadable correctly named map); `error.message` names the required basename, the offending one and the fix. Nothing is uploaded or launched. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel" (issue #8503). |

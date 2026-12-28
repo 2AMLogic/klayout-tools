@@ -32,9 +32,13 @@ CLIENT = "0.10.14.dev668+gaa21c93a9041"
 FEATURE = "batch_runner_request_feature_predated"
 
 
+#: Read at import, before the fixture below replaces it.
+SHIPPED_RELEASE = prelaunch.ENGINE_MINIMUM_RUNNER_RELEASE
+
+
 @pytest.fixture(autouse=True)
 def _pending_release(monkeypatch):
-    """The boundary as shipped: no release recorded as having the form."""
+    """The fallback these cases cover: no release recorded as having the form."""
     monkeypatch.setattr(prelaunch, "ENGINE_MINIMUM_RUNNER_RELEASE", None)
 
 
@@ -390,3 +394,12 @@ def test_hoist_batch_diagnostics_lifts_the_prelaunch_minimum():
     sim_decks_pool.hoist_batch_diagnostics(report, prelaunch_minimum=entry)
     assert report["diagnostics"] == [entry]
     assert report["environment"]["remote"] == {}
+
+
+def test_the_shipped_boundary_is_the_first_release_with_the_form(monkeypatch):
+    """``v0.10.14`` is the first tag containing merge ``8370dd954``."""
+    monkeypatch.setattr(prelaunch, "ENGINE_MINIMUM_RUNNER_RELEASE", SHIPPED_RELEASE)
+    assert SHIPPED_RELEASE == "0.10.14"
+    assert prelaunch.minimum_runner_support("0.10.13") == "predates"
+    assert prelaunch.minimum_runner_support("0.10.14") == "supported"
+    assert prelaunch.minimum_runner_support("0.10.15.dev1") == "unknown"
