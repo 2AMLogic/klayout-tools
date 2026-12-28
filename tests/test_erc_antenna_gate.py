@@ -5,7 +5,8 @@ Every expected ratio is computed by hand from the fixture's own boxes:
 
     ratio = poly outline outside diffusion x thickness / (poly AND diffusion)
 
-with sky130's ``.poly.1`` values, thickness 0.18 um and limit 50.
+with sky130's ``.poly.1`` values, thickness 0.18 um and limit 50. The report
+modes are covered in ``test_erc_antenna_gate_modes.py``.
 """
 
 from __future__ import annotations
@@ -15,8 +16,7 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools.cli import main
-from klayout_tools.erc import ErcError, rerun_erc_report, run_erc, validate_erc_spec
+from klayout_tools.erc import ErcError, run_erc, validate_erc_spec
 
 POLY, DIFF, LICON = (66, 20), (65, 20), (66, 44)
 LI1, LI1_LABEL, RES_MARK = (67, 20), (67, 5), (66, 13)
@@ -372,89 +372,6 @@ def test_nothing_graded_lists_every_skipped_level(tmp_path):
         ('antenna:["gate0","poly"]', "missing_antenna_pdk"),
         ('antenna:["gate0","li1"]', "missing_antenna_pdk"),
     }
-
-
-# --- the report modes --------------------------------------------------------
-
-
-def test_exempt_supply_gate_stays_exempt(tmp_path):
-    draw = _long()
-    draw.label("VPWR", 0.07, 19.9)
-    report = _run(
-        tmp_path,
-        draw,
-        gate_antenna={},
-        nets=[{"name": "VPWR", "kind": "supply"}],
-    )
-    [gate] = report["gates"]
-    assert gate["antenna_exemption"]["reason"] == "supply_net"
-    assert gate["antenna_verdict"] == "unchecked"
-    assert "gate_antenna" not in gate["levels"][0]
-    assert report["coverage"]["inapplicable"][0]["count"] == 2
-    assert "antenna_rules_not_evaluated" not in report
-
-
-def test_findings_only_ignores_the_opt_in(tmp_path):
-    report = _run(
-        tmp_path,
-        _long(),
-        pdk=None,
-        gate_antenna={},
-        options={"findings_only": True},
-    )
-    assert "gate_antenna" not in report["gates"][0]["levels"][0]
-    assert report["status"] == "not_checked"
-
-
-def test_omit_antenna_tables_keeps_the_violating_gate(tmp_path):
-    draw = _long()
-    draw.finger(5.0, 0.75)
-    report = _run(
-        tmp_path,
-        draw,
-        gate_antenna={},
-        options={"omit_antenna_tables": True},
-    )
-    [kept] = report["gates"]
-    assert kept["antenna_verdict"] == "violate"
-    assert report["status"] == "violations"
-    poly = report["antenna_summary"]["levels"][0]
-    assert (poly["layer"], poly["pass"], poly["violate"]) == ("poly", 1, 1)
-    assert poly["worst"]["antenna_ratio"] == pytest.approx(LONG_RATIO, rel=1e-5)
-
-
-def test_omit_antenna_tables_without_pdk_never_drops_a_gate_verdict(tmp_path):
-    values = {"max_ratio": 50, "thickness_um": 0.18, "source": "x"}
-    with pytest.raises(ErcError, match="gate_antenna"):
-        _run(
-            tmp_path,
-            _long(),
-            pdk=None,
-            gate_antenna=values,
-            options={"omit_antenna_tables": True},
-        )
-
-
-def test_cli_exit_code_text_and_rerun(tmp_path, capsys):
-    gds = _long().write(tmp_path / "gate.gds")
-
-    assert main(["erc", gds, _spec(tmp_path), "--pdk", "sky130"]) == 0
-    text = capsys.readouterr().out
-    assert "antenna rule not evaluated: .poly.1 on poly (not_requested)" in text
-
-    spec = _spec(tmp_path, gate_antenna={})
-    assert main(["erc", gds, spec, "--pdk", "sky130", "--format", "json"]) == 3
-    report = tmp_path / "report.json"
-    report.write_text(capsys.readouterr().out)
-    assert rerun_erc_report(str(report))["status"] == "match"
-
-
-def test_rerun_of_a_report_predating_the_disclosure_is_not_drift(tmp_path):
-    report = _run(tmp_path, _long())
-    del report["antenna_rules_not_evaluated"]
-    committed = tmp_path / "report.json"
-    committed.write_text(json.dumps(report))
-    assert rerun_erc_report(str(committed))["status"] == "match"
 
 
 # --- spec validation ---------------------------------------------------------

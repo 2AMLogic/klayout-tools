@@ -55,7 +55,7 @@ def _counted_antenna_records(
     skips = Counter(
         _level_skip_reason(level, reason)
         for gate in gates
-        for level in graded_levels(gate["levels"])
+        for level in graded_levels(gate)
         if level["verdict"] == "unchecked"
     )
     skip_id = work_id("antenna") if omit_tables else work_id("antenna", "levels")
@@ -68,7 +68,11 @@ def _counted_antenna_records(
         }
         for why, count in skips.items()
     ]
-    references = sum(GATE_KEY not in gate["levels"][0] for gate in gates)
+    references = sum(
+        GATE_KEY not in gate["levels"][0]
+        for gate in gates
+        if "antenna_exemption" not in gate
+    )
     record = {
         "id": work_id("antenna", reference),
         "reason": "gate_reference_level",
@@ -87,16 +91,15 @@ def _antenna_coverage(
     """Count skipped and reference work for graded runs and collapsed modes.
 
     A gate carrying ``antenna_exemption`` (issue #9453, a declared supply
-    net) is neither checked nor skipped: all of its levels are one
-    ``inapplicable`` record per gate, so the exemption is disclosed and
-    never makes an otherwise complete run partial."""
+    net) has its exempt levels in one ``inapplicable`` record per gate, so
+    the exemption is disclosed and never makes an otherwise complete run
+    partial; only a requested gate level of it is checked or skipped."""
     checked = []
     if not findings_only:
         checked = [
             work_id("antenna", gate["gate_id"], level["layer"])
             for gate in gates
-            if "antenna_exemption" not in gate
-            for level in graded_levels(gate["levels"])
+            for level in graded_levels(gate)
             if level["verdict"] in {"pass", "violate"}
         ]
     skipped: list[dict[str, Any]] = []
@@ -104,31 +107,29 @@ def _antenna_coverage(
         {
             "id": work_id("antenna", gate["gate_id"]),
             "reason": gate["antenna_exemption"]["reason"],
-            "count": len(gate["levels"]),
+            "count": len(gate["levels"]) - len(graded_levels(gate)),
         }
         for gate in gates
         if "antenna_exemption" in gate
     ]
-    graded = [gate for gate in gates if "antenna_exemption" not in gate]
     reason = _antenna_skip_reason(pdk, findings_only)
     if not gates:
         # (issue #2896) Nothing to accumulate against: inapplicable, not
         # skipped -- no antenna work was requested that failed to run.
         inapplicable.append({"id": work_id("antenna"), "reason": REASON_NO_GATES})
-    elif graded and (checked or omit_tables or compact):
-        skipped, counted = _counted_antenna_records(graded, reason, omit_tables)
+    elif checked or omit_tables or compact:
+        skipped, counted = _counted_antenna_records(gates, reason, omit_tables)
         inapplicable.extend(counted)
     else:
-        for gate in graded:
-            for index, level in enumerate(gate["levels"]):
+        for gate in gates:
+            first = gate["levels"][0]
+            if "antenna_exemption" not in gate and GATE_KEY not in first:
+                identity = work_id("antenna", gate["gate_id"], first["layer"])
+                inapplicable.append({"id": identity, "reason": "gate_reference_level"})
+            for level in graded_levels(gate):
                 identity = work_id("antenna", gate["gate_id"], level["layer"])
-                if index == 0 and GATE_KEY not in level:
-                    inapplicable.append(
-                        {"id": identity, "reason": "gate_reference_level"}
-                    )
-                else:
-                    why = _level_skip_reason(level, reason)
-                    skipped.append({"id": identity, "reason": why})
+                why = _level_skip_reason(level, reason)
+                skipped.append({"id": identity, "reason": why})
     return {
         "scope": "antenna",
         **build_check_coverage(

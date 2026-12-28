@@ -75,27 +75,31 @@ _NOT_BUILT_IN: dict[str, tuple[str, str]] = {
 }
 
 
-def graded_levels(levels: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The ``levels[]`` entries an antenna verdict is owed on: every non-gate
-    role, plus the gate role when the spec asked for its rule."""
-    return levels if GATE_KEY in levels[0] else levels[1:]
+def graded_levels(gate: dict[str, Any]) -> list[dict[str, Any]]:
+    """The ``levels[]`` entries of ``gate`` an antenna verdict is owed on:
+    every non-gate role, none of them on an exempt declared-supply gate, plus
+    the gate role when the spec asked for its rule."""
+    levels = gate["levels"]
+    requested = levels[:1] if GATE_KEY in levels[0] else []
+    return requested if "antenna_exemption" in gate else requested + levels[1:]
 
 
 def antenna_verdict(levels: list[dict[str, Any]]) -> str:
     """One gate's aggregate ``antenna_verdict`` (issue #1997).
 
-    Only :func:`graded_levels` count: without ``gate_antenna`` the gate role
-    is always ``"unchecked"`` by construction, and its presence must never, on
-    its own, downgrade an otherwise fully-graded gate to ``"pass_partial"``.
-    Among the graded levels: ``"violate"`` wins outright regardless of
-    coverage; absent a violation, ``"pass_partial"`` reports that at least one
-    graded level passed but at least one other was not compared (e.g.
-    sky130's table has no met3-5 entries, or a requested gate rule could not
-    be evaluated); plain ``"pass"`` only when every graded level was compared
-    against a limit and none violated; ``"unchecked"`` when none was compared
-    at all (e.g. ``--pdk`` omitted, a ``findings_only`` run).
+    Without ``gate_antenna`` the gate role is always ``"unchecked"`` by
+    construction, and its presence must never, on its own, downgrade an
+    otherwise fully-graded gate to ``"pass_partial"``. Among the graded
+    levels: ``"violate"`` wins outright regardless of coverage; absent a
+    violation, ``"pass_partial"`` reports that at least one graded level passed
+    but at least one other was not compared (e.g. sky130's table has no met3-5
+    entries, or a requested gate rule could not be evaluated); plain
+    ``"pass"`` only when every graded level was compared against a limit and
+    none violated; ``"unchecked"`` when none was compared at all (e.g.
+    ``--pdk`` omitted, a ``findings_only`` run).
     """
-    verdicts = {level["verdict"] for level in graded_levels(levels)}
+    graded = levels if GATE_KEY in levels[0] else levels[1:]
+    verdicts = {level["verdict"] for level in graded}
     if "violate" in verdicts:
         return "violate"
     if "pass" in verdicts:
@@ -215,6 +219,7 @@ def _worst_polygon(
         "perimeter": perimeter,
         "gate_area": gate_area,
         "count": len(measured),
+        "role_area": gate_region.area() * dbu * dbu,
     }
 
 
@@ -256,6 +261,10 @@ def _grade_level(
     level[GATE_KEY] = detail
     if measured is None:
         return
+    if level["step_area_um2"] is None:
+        # An exempt gate was not accumulated; this level now has been.
+        area = round(measured["role_area"], 9)
+        level.update(step_area_um2=area, cumulative_area_um2=area)
     sidewall = measured["perimeter"] * rule["thickness_um"]
     detail.update(
         perimeter_um=round(measured["perimeter"], 9),
@@ -283,9 +292,8 @@ def _unevaluated(
     pdk: str | None, gate_layer: str, opted_in: bool, gates: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """``{antenna_rules_not_evaluated: [...]}`` when ``--pdk`` has a gate rule
-    that at least one non-exempt gate was not judged against, else ``{}``."""
-    graded = [gate for gate in gates if "antenna_exemption" not in gate]
-    if not graded:
+    that the run's gates were not judged against, else ``{}``."""
+    if not gates:
         return {}
     if pdk in _NOT_BUILT_IN:
         rule, source = _NOT_BUILT_IN[pdk]
@@ -295,7 +303,7 @@ def _unevaluated(
         source = SKY130_ANTENNA_SOURCE_URL
         reason = "not_requested"
         if opted_in:
-            detail = graded[0]["levels"][0][GATE_KEY]
+            detail = gates[0]["levels"][0][GATE_KEY]
             reason = detail["unavailable_reason"]
     else:
         return {}
@@ -315,12 +323,15 @@ def grade_gate_antenna(
     top_cell: Any,
     stackup: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Grade every non-exempt gate's ``levels[0]`` in place when the spec opts
-    in, and return the report's additive top-level fields.
+    """Grade every gate's ``levels[0]`` in place when the spec opts in, and
+    return the report's additive top-level fields.
 
     ``findings_only`` measures nothing, so it ignores ``gate_antenna`` as it
-    ignores ``antenna_limits``. An exempt declared-supply gate stays exempt at
-    every level.
+    ignores ``antenna_limits``. A declared-supply gate is graded here too: its
+    exemption rests on the rail's diffusion ties and conductor area, and
+    neither is connected when poly is etched. Its metal levels stay exempt,
+    and its ``antenna_verdict`` moves off ``"unchecked"`` only to report a
+    violation.
     """
     config = None if findings_only else spec.get(GATE_KEY)
     if config is not None:
@@ -330,13 +341,14 @@ def grade_gate_antenna(
             polygons = _DrawnPolygons(region(layout, top_cell, stackup[0]["layer"]))
             active = _DrawnPolygons(region(layout, top_cell, active_layer))
         for gate, gate_region in zip(gates, gate_regions, strict=True):
-            if "antenna_exemption" in gate:
-                continue
             measured = None
             if rule["unavailable_reason"] is None:
                 measured = _worst_polygon(
                     polygons, active, gate_region, rule["thickness_um"], layout.dbu
                 )
             _grade_level(gate, rule, measured)
-            gate["antenna_verdict"] = antenna_verdict(gate["levels"])
+            verdict = antenna_verdict(gate["levels"])
+            if "antenna_exemption" in gate and verdict != "violate":
+                verdict = "unchecked"
+            gate["antenna_verdict"] = verdict
     return _unevaluated(pdk, stackup[0]["name"], config is not None, gates)
