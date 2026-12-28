@@ -1614,7 +1614,7 @@ instance on either side outside a validated `opaque_cut` ends the run
  "message": "cell 'gold.u_sub.u_sram' instantiates 'sram_256x32', a declared blackbox with no logic model (a hard macro): the proof cannot reason through it, so equivalence is neither proven nor refuted -- inconclusive, not 'equivalent'; gate instantiates no declared blackbox; to prove the logic around one macro, use yosys-sequential with opaque_cut"}
 ```
 
-- **The check.** Without a cut, both engines elaborate each side once more — the same
+- **The check.** Without a cut, both engines elaborate each side first — the same
   reads, `hierarchy -check`, `proc` — and dump the design as JSON *before*
   the `opt_clean` of the regular side preparation, the pass that would
   otherwise remove an instance whose outputs nothing reads. The dump is
@@ -1629,12 +1629,13 @@ instance on either side outside a validated `opaque_cut` ends the run
   `-lib` reads a `(* blackbox=0 *)` stub empty too. Any other module counts
   only when Yosys reads its `blackbox` or `whitebox` attribute as set, so a
   zero-valued attribute on real RTL leaves that logic in the proof.
-- **Included files.** The check and the proof each read the sources, so a
-  file a source reads without the request declaring it (an `` `include `` or
-  `$readmem` file) is identified from Yosys's dependency output. The check
-  is repeated once such a file is found, and a file that changes before the
-  proof ends is exit `1` (`equivalence input '<path>' changed during the
-  proof`).
+- **One read.** Without a cut, the check also writes each side's elaborated
+  design as RTLIL (`equiv_opaque_{gold,gate}.il`, or `equiv_seq_opaque_*` for
+  the sequential engine), and every proof stage reads those files, not the
+  sources. A file a source reads without the request declaring it (an
+  `` `include `` or `$readmem` file) therefore cannot resolve to other content
+  between the check and the proof. `--check` elaborates a mapped proof the
+  same way.
 - **What is named.** One diagnostic per side with an unselected instance,
   gold first, naming the shallowest such instance in sorted name order
   and its module. A one-sided diagnostic says when the other side has no

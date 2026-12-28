@@ -20,6 +20,7 @@ from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
 from .equiv_errors import EquivError
 from .equiv_opaque import stage1_failure_report
+from .equiv_opaque_check import opaque_check
 from .equiv_yosys import (
     _resolve_yosys_binary,
     _run_yosys_subprocess,
@@ -177,9 +178,16 @@ def check_elaboration(
         try:
             yosys = _resolve_yosys_binary(request_doc, request_dir)
             with TemporaryDirectory(prefix="klt-equiv-check-") as directory:
-                _, actual = elaborate_pair(
-                    gold, gate, port_map, directory, timeout_s, yosys
+                # Read the sides as the proof did: with a declaration, from
+                # the opaque-instance check's designs.
+                stop = opaque_check(
+                    gold, gate, directory, timeout_s, yosys, sequential=True
                 )
+                if not stop.diagnostics:
+                    sides = stop.proof_sides(gold, gate)
+                    _, actual = elaborate_pair(
+                        *sides, port_map, directory, timeout_s, yosys
+                    )
         except (EquivError, OSError):
             pass
     return hash_check(f"provenance.input.{ELABORATION_HASH}", recorded, actual)

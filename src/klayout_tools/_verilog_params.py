@@ -147,6 +147,13 @@ def yosys_filename(path: object) -> str:
     return f'"{text}"' if re.search(r"[\s;#]", text) else text
 
 
+def yosys_output_filename(path: object) -> str:
+    """``path`` as the argument of a Yosys ``write_*`` command, which opens it
+    literally: quoted like :func:`yosys_filename`, but never escaped."""
+    text = str(path)
+    return f'"{text}"' if re.search(r"[\s;#]", text) else text
+
+
 def engine_liberty_target(path: str) -> str:
     """The file a ``klt equiv`` liberty input names to the engine (issue
     #10195): its ``os.path.realpath`` whenever the target can be represented

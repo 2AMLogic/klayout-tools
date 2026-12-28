@@ -76,11 +76,26 @@ def test_walk_skips_only_one_instance_even_if_an_escaped_name_matches():
     assert _opaque_instance(design, "t", "sub.u") == ("sub.u", "mac")
 
 
-def test_walk_reports_a_parameterised_module_by_its_declared_name():
-    derived = "mac$paramod\\6067ab\\MODE=0"
-    design = _design(t=_module(u_m=derived), **{derived: _BLACKBOX_MODULE})
+def test_walk_keeps_a_literal_module_name_that_mentions_paramod():
+    name = "mac$paramod_bank"
+    design = _design(t=_module(u_m=name), **{name: _BLACKBOX_MODULE})
 
-    assert _opaque_instance(design, "t") == ("u_m", "mac")
+    assert _opaque_instance(design, "t") == ("u_m", name)
+
+
+@pytest.mark.parametrize(
+    "hdlname, expected",
+    [("mac", "mac"), ("x ", "x"), (None, "$paramod\\mac\\W=3")],
+    ids=["hdlname", "padded-bit-like-name", "no-hdlname"],
+)
+def test_walk_names_a_derived_module_from_its_hdlname(hdlname, expected):
+    derived = "$paramod\\mac\\W=3"
+    attributes = dict(_BLACKBOX_MODULE["attributes"])
+    if hdlname is not None:
+        attributes["hdlname"] = hdlname
+    design = _design(t=_module(u_m=derived), **{derived: {"attributes": attributes}})
+
+    assert _opaque_instance(design, "t") == ("u_m", expected)
 
 
 def test_walk_visits_every_prefix_of_the_selected_path():
@@ -164,8 +179,7 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
     reads: that is the removal this issue reports."""
     scripts: list[list[str]] = []
 
-    def fake_run(script_path, timeout_s, yosys_binary, deps):
-        Path(deps).write_text(f"out: {script_path}\n", encoding="utf-8")
+    def fake_run(script_path, timeout_s, yosys_binary):
         lines = Path(script_path).read_text(encoding="utf-8").splitlines()
         scripts.append(lines)
         for label, design in (
@@ -187,16 +201,17 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
     )
 
     [script] = scripts
-    assert script[:7] == [
+    assert script[:8] == [
         "read_verilog -nowb /gold.v",
         UNSET_WHITEBOX_LINE,
         "read_verilog -lib -setattr klt_declared_blackbox -nowb /bb.v",
         "hierarchy -check -top t",
         "proc",
         f"write_json {tmp_path}/equiv_opaque_gold.json",
+        f"write_rtlil {tmp_path}/equiv_opaque_gold.il",
         "design -reset",
     ]
-    assert script[7:12] == [
+    assert script[8:13] == [
         "read_verilog -nowb /gate.v",
         UNSET_WHITEBOX_LINE,
         "read_verilog -lib -setattr klt_declared_blackbox -nowb /bb.v",
@@ -205,14 +220,19 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
     ]
     assert not [line for line in script if line.startswith("opt")]
     assert stop.elapsed_s == 0.25
+    gold, gate = stop.proof_sides({"top": "t"}, {"top": "t"})
+    assert gold["checked_design"] == f"{tmp_path}/equiv_opaque_gold.il"
+    assert gate["checked_design"] == f"{tmp_path}/equiv_opaque_gate.il"
+    assert _side_prep_lines("gold", gold, {})[0] == (
+        f"read_rtlil {gold['checked_design']}"
+    )
     assert stop.script_path == f"{tmp_path}/equiv_opaque.ys"
     assert Path(stop.log_path).is_file()
 
 
 @pytest.mark.parametrize("dump", [None, "{}", "not JSON"])
 def test_check_refuses_to_prove_without_a_usable_design_dump(tmp_path, dump):
-    def run(script_path, timeout_s, yosys_binary, deps):
-        Path(deps).write_text(f"out: {script_path}\n", encoding="utf-8")
+    def run(script_path, timeout_s, yosys_binary):
         if dump is not None:
             (tmp_path / "equiv_opaque_gold.json").write_text(dump)
         return _YosysRunResult(False, 0, "", "", 0.1)
@@ -284,8 +304,7 @@ def test_read_lines_are_what_precedes_hierarchy_in_the_side_preparation():
 def test_check_refuses_to_prove_without_one_identifiable_top(tmp_path, marked):
     modules = {f"m{i}": _TOP for i in range(marked)}
 
-    def run(script_path, timeout_s, yosys_binary, deps):
-        Path(deps).write_text(f"out: {script_path}\n", encoding="utf-8")
+    def run(script_path, timeout_s, yosys_binary):
         for label in ("gold", "gate"):
             (tmp_path / f"equiv_opaque_{label}.json").write_text(
                 json.dumps(_design(t=_module(), **modules)), encoding="utf-8"

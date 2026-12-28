@@ -356,13 +356,14 @@ def _run_combinational(
         yosys_binary,
         run_yosys=run_yosys,
     )
-    inputs, elapsed_s = inputs.pinning(stop.read_states), stop.elapsed_s
+    elapsed_s = stop.elapsed_s
     run: _YosysRunResult | None = None
     if not stop.diagnostics:
+        read_gold, read_gate = stop.proof_sides(inputs.gold, inputs.gate)
         _write_script(
             script_path=script_path,
-            gold=inputs.gold,
-            gate=inputs.gate,
+            gold=read_gold,
+            gate=read_gate,
             port_map=port_map or {},
             netlist_path=netlist_path,
             sat_timeout_s=max(1, round(effective_timeout_s)),

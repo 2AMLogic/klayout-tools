@@ -21,7 +21,6 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv, equiv_sequential, equiv_yosys
-from klayout_tools.equiv_errors import EquivError
 from test_synthesize_equiv_gate import _write, _write_request
 
 needs_yosys = pytest.mark.skipif(
@@ -309,17 +308,14 @@ def test_another_spelling_of_the_top_does_not_bypass_the_check(tmp_path, engine,
     assert "cell 'gold.u_m' instantiates 'mac'" in report["diagnostics"][0]["message"]
 
 
-def _edit_header_after_check(monkeypatch, header: Path, runs: int) -> None:
-    """Rewrite ``header`` as soon as the check's ``runs``-th Yosys run returns."""
+def _after_check(monkeypatch, change) -> None:
+    """Call ``change`` as soon as the check's Yosys run returns."""
     launch = equiv_yosys.run_in_group
-    seen: list[list[str]] = []
 
     def run(cmd, **kwargs):
         completed = launch(cmd, **kwargs)
-        if "-E" in cmd:
-            seen.append(cmd)
-            if len(seen) == runs:
-                header.write_text("`define BODY mac u(.clk(d[0]), .A(d), .Q());\n")
+        if cmd[1] == "-s" and cmd[2].endswith("opaque.ys"):
+            change()
         return completed
 
     monkeypatch.setattr(equiv_yosys, "run_in_group", run)
@@ -336,28 +332,41 @@ _INCLUDING = (
 
 @needs_yosys
 @pytest.mark.parametrize("engine", ENGINES)
-def test_an_include_edited_after_the_first_read_is_read_again(
+def test_an_include_edited_after_the_check_is_not_read_again(
     tmp_path, engine, monkeypatch
 ):
-    _write(tmp_path / "body.vh", "`define BODY\n")
-    _edit_header_after_check(monkeypatch, tmp_path / "body.vh", runs=1)
+    header = tmp_path / "body.vh"
+    _write(header, "`define BODY\n")
+    macro = "`define BODY mac u(.clk(d[0]), .A(d), .Q());\n"
+    _after_check(monkeypatch, lambda: header.write_text(macro))
 
     report = _run(tmp_path, _INCLUDING, _MISSING, engine)
 
-    assert report["status"] == "inconclusive"
-    assert "cell 'gold.u' instantiates 'mac'" in report["diagnostics"][0]["message"]
+    assert header.read_text() == macro
+    assert report["status"] == "equivalent"
+    assert report["diagnostics"] == []
 
 
 @needs_yosys
 @pytest.mark.parametrize("engine", ENGINES)
-def test_an_include_edited_between_the_check_and_the_proof_is_refused(
+def test_a_higher_priority_include_created_after_the_check_is_not_read(
     tmp_path, engine, monkeypatch
 ):
-    _write(tmp_path / "body.vh", "`define BODY\n")
-    _edit_header_after_check(monkeypatch, tmp_path / "body.vh", runs=2)
+    """Yosys searches the invocation directory before the source's own, so a
+    file created there changes what a second read of the sources would see."""
+    project, cwd = tmp_path / "project", tmp_path / "cwd"
+    project.mkdir()
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    _write(project / "logic.vh", "assign o = ~d;\n")
+    gold = 'module t(input [3:0] d, output [3:0] o);\n`include "logic.vh"\nendmodule\n'
+    shadow = "mac u(.clk(d[0]), .A(d), .Q()); assign o = d;\n"
+    _after_check(monkeypatch, lambda: (cwd / "logic.vh").write_text(shadow))
 
-    with pytest.raises(EquivError, match="body.vh' changed during the proof"):
-        _run(tmp_path, _INCLUDING, _MISSING, engine)
+    report = _run(project, gold, _MISSING, engine)
+
+    assert (cwd / "logic.vh").is_file()
+    assert report["status"] == "counterexample"
 
 
 @needs_yosys
@@ -369,6 +378,37 @@ def test_an_unchanged_include_still_proves(tmp_path, engine):
 
     assert report["status"] == "equivalent"
     assert report["diagnostics"] == []
+
+
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_checked_design_is_written_to_the_literal_directory(tmp_path, engine):
+    project = tmp_path / "lane[0]"
+    project.mkdir()
+
+    report = _run(project, _MISSING, _MISSING, engine)
+
+    assert report["status"] == "equivalent"
+    assert report["diagnostics"] == []
+
+
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_parameter_override_keeps_the_module_name(tmp_path, engine):
+    stub = (
+        "(* blackbox=0 *) module mac #(parameter W = 4)(input [W-1:0] A);\nendmodule\n"
+    )
+    gold = (
+        "module t(input [3:0] d, output [3:0] o);\n"
+        "  mac #(.W(3)) u(.A(d[2:0]));\n"
+        "  assign o = d;\n"
+        "endmodule\n"
+    )
+
+    report = _run(tmp_path, gold, _MISSING, engine, stubs=stub)
+
+    assert report["status"] == "inconclusive"
+    assert "cell 'gold.u' instantiates 'mac'," in report["diagnostics"][0]["message"]
 
 
 # --- a request with no opaque instance is unchanged --------------------------

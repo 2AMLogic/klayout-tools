@@ -251,7 +251,8 @@ def _side_prep_lines(
     *,
     extra_opt: bool = False,
 ) -> list[str]:
-    """Elaborate one side, or load the already validated opaque-cut design.
+    """Elaborate one side, or load the design already validated for the
+    opaque cut or inspected by the opaque-instance check.
 
     The sequential stages map memories and normalize combinational logic with
     `opt -noff`, preserving registers for name-based correspondence. The
@@ -262,9 +263,12 @@ def _side_prep_lines(
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
         lines = [f"read_rtlil {side['opaque_cut'].design}"]
     else:
-        lines = _side_read_lines(side)
-        # Module-qualified overrides defer elaboration until hierarchy (#9770).
-        lines += [f"hierarchy -check -top {side['top']}", "proc"]
+        if design := side.get("checked_design"):
+            lines = [f"read_rtlil {yosys_filename(design)}"]
+        else:
+            lines = _side_read_lines(side)
+            # Module-qualified overrides defer elaboration until hierarchy (#9770).
+            lines += [f"hierarchy -check -top {side['top']}", "proc"]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs

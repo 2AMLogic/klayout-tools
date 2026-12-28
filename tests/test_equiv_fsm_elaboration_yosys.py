@@ -116,6 +116,34 @@ def test_check_compares_the_flatten_separator_for_a_mapped_proof(tmp_path):
     }
 
 
+def test_check_elaborates_a_declaring_request_as_its_proof_did(tmp_path):
+    # With a declaration the proof reads the opaque-instance check's designs
+    # (issue #10887), so `--check` has to reach the same elaboration hash.
+    include = tmp_path / "impl.vh"
+    include.write_text(_RING_RTL, encoding="utf-8")
+    _report(tmp_path, _COUNTER_RTL, '`include "impl.vh"\n')
+    (tmp_path / "bb.v").write_text(
+        "(* blackbox *) module mac(input a); endmodule\n", encoding="utf-8"
+    )
+    request = tmp_path / "request.json"
+    doc = json.loads(request.read_text(encoding="utf-8"))
+    for side in ("gold", "gate"):
+        doc[side]["blackbox_verilog"] = ["bb.v"]
+    request.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = run_equiv(str(request))
+
+    assert report["status"] == "equivalent"
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report), encoding="utf-8")
+    assert check_equiv_report(str(committed), str(request))["status"] == "match"
+    _replace_file(include, _ZERO_HOT_RING_RTL)
+    check = check_equiv_report(str(committed), str(request))
+    assert [entry["field"] for entry in check["checks"] if not entry["match"]] == [
+        "provenance.input.elaboration_hash"
+    ]
+
+
 def test_fallback_cannot_prove_a_replacement_gate(tmp_path, monkeypatch):
     launch = equiv_sequential._run_yosys_subprocess
 

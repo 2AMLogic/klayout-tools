@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -234,10 +234,6 @@ class ProofInputs:
         for path, entry in zip(named, by_side["gold"] + by_side["gate"], strict=True):
             entry["path"] = path
         return cls(hashes, states, *copies, snapshot)
-
-    def pinning(self, states: dict[str, tuple[int, ...]]) -> ProofInputs:
-        """Also watch files a read found beyond the request's own."""
-        return replace(self, file_states={**states, **self.file_states})
 
     def verified_hashes(self) -> dict[str, Any]:
         for path, before in self.file_states.items():

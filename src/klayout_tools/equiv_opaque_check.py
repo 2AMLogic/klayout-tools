@@ -6,16 +6,14 @@ import json
 import os
 import re
 import shutil
-import tempfile
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from ._verilog_params import yosys_filename
+from ._verilog_params import yosys_output_filename
 from ._yosys_error_messages import yosys_error_message
-from .equiv_aux import _AUX_FILE_KEYS, _engine_files, _file_state, read_dependencies
 from .equiv_errors import EquivError
 from .equiv_yosys import (
     DECLARED_BLACKBOX_ATTR,
@@ -75,14 +73,26 @@ def opaque_cell_diagnostic(
 @dataclass(frozen=True)
 class OpaqueStop:
     """Check evidence and time outside cut planning. An empty diagnostic list
-    lets the proof proceed. ``read_states`` identifies the files the check read
-    beyond the request's, which must not change before the proof ends."""
+    lets the proof proceed, reading ``designs``: each side as the check
+    inspected it."""
 
     elapsed_s: float
     script_path: str
     log_path: str
     diagnostics: list[dict[str, str]]
-    read_states: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    designs: dict[str, str] = field(default_factory=dict)
+
+    def proof_sides(
+        self, gold: dict[str, Any], gate: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """``gold`` and ``gate`` as the proof reads them. A second read of the
+        sources could resolve an ``include`` or ``$readmem`` to another file."""
+        if not self.designs:
+            return gold, gate
+        return (
+            {**gold, "checked_design": self.designs["gold"]},
+            {**gate, "checked_design": self.designs["gate"]},
+        )
 
 
 def opaque_check(
@@ -97,9 +107,9 @@ def opaque_check(
 ) -> OpaqueStop:
     """Check both sides before optimization can drop an unused macro (#10887).
 
-    Only requests with a declaration need this extra Yosys run. It uses the
-    same reads as the proof and a separate timeout. A cut instead uses the
-    planner's own dump (:func:`check_planned_instances`).
+    Only requests with a declaration need this extra Yosys run. It reads each
+    side once, for itself and for the proof, on its own timeout. A cut instead
+    uses the planner's own dump (:func:`check_planned_instances`).
     """
     # The workspace publishes only the current engine's artifacts.
     stem = os.path.join(
@@ -109,95 +119,32 @@ def opaque_check(
     log_path = f"{stem}.log"
     if not _declares_blackbox(gold, gate):
         return OpaqueStop(0.0, script_path, log_path, [])
-    designs = {label: f"{stem}_{label}.json" for label in ("gold", "gate")}
+    dumps = {label: f"{stem}_{label}.json" for label in ("gold", "gate")}
+    designs = {label: f"{stem}_{label}.il" for label in ("gold", "gate")}
     lines: list[str] = []
     for label, side in (("gold", gold), ("gate", gate)):
         lines += _side_read_lines(side, mark_declared=True)
         lines += [
             f"hierarchy -check -top {side['top']}",
             "proc",
-            f"write_json {yosys_filename(designs[label])}",
+            f"write_json {yosys_output_filename(dumps[label])}",
+            f"write_rtlil {yosys_output_filename(designs[label])}",
             "design -reset",
         ]
-    stop = _pinned_run(
-        lines,
-        OpaqueStop(0.0, script_path, log_path, []),
-        _declared_states(gold, gate),
-        timeout_s,
-        yosys_binary,
-        run_yosys,
-    )
-    if stop.diagnostics:
-        return stop
-    return replace(stop, diagnostics=_instance_diagnostics(gold, gate, designs))
-
-
-def _declared_states(
-    gold: dict[str, Any], gate: dict[str, Any]
-) -> dict[str, tuple[int, ...]]:
-    """The identity of each file the two sides name, before any read."""
-    return {
-        os.path.abspath(path): _file_state(path)
-        for side in (gold, gate)
-        for key in ("sources", *_AUX_FILE_KEYS)
-        if side.get(key)
-        for path in _engine_files(key, side[key])
-        if os.path.exists(path)
-    }
-
-
-def _pinned_run(
-    lines: list[str],
-    stop: OpaqueStop,
-    declared: dict[str, tuple[int, ...]],
-    timeout_s: float,
-    yosys_binary: str,
-    run_yosys: Callable[..., Any],
-) -> OpaqueStop:
-    """Run the check until every file it opens was identified beforehand.
-
-    A source can read a file the request does not declare (an `` `include `` or
-    ``$readmem``), which the proof opens again. Yosys's dependency file names
-    those; a run that finds a new one is discovery only and is repeated, and
-    the caller verifies the recorded identities after the proof.
-    """
-    pinned = dict(declared)
-    elapsed_s = 0.0
-    script = os.path.abspath(stop.script_path)
-    # A subdirectory: the input snapshot rewrites the paths in files that sit
-    # beside the script.
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(script)) as scratch:
-        deps = os.path.join(scratch, "check.d")
-        while elapsed_s < timeout_s:
-            # Written each time: the previous run's script was rewritten too.
-            _write_script(script, lines)
-            _write_script(deps, [])
-            run = run_yosys(script, timeout_s - elapsed_s, yosys_binary, deps)
-            elapsed_s = round(elapsed_s + run.elapsed_s, 3)
-            _write_yosys_log(stop.log_path, run)
-            if run.timed_out:
-                break
-            if run.returncode != 0:
-                raise EquivError(
-                    yosys_error_message(run.stdout, run.stderr, run.returncode)
-                )
-            opened = {str(path) for path in read_dependencies(Path(deps), "equiv")}
-            new = opened - pinned.keys() - {script}
-            if not new:
-                found = {p: s for p, s in pinned.items() if p not in declared}
-                return replace(stop, elapsed_s=elapsed_s, read_states=found)
-            pinned.update((path, _file_state(path)) for path in sorted(new))
-    message = (
-        f"yosys (opaque-instance check) did not complete within {timeout_s}s "
-        "(process killed) -- proof is inconclusive, not 'equivalent'"
-    )
-    return replace(
-        stop,
-        elapsed_s=elapsed_s,
-        diagnostics=[
-            {"severity": "error", "code": "process_timeout", "message": message}
-        ],
-    )
+    _write_script(script_path, lines)
+    run = run_yosys(script_path, timeout_s, yosys_binary)
+    _write_yosys_log(log_path, run)
+    stop = OpaqueStop(run.elapsed_s, script_path, log_path, [], designs)
+    if run.timed_out:
+        message = (
+            f"yosys (opaque-instance check) did not complete within {timeout_s}s "
+            "(process killed) -- proof is inconclusive, not 'equivalent'"
+        )
+        timeout = {"severity": "error", "code": "process_timeout", "message": message}
+        return replace(stop, diagnostics=[timeout])
+    if run.returncode != 0:
+        raise EquivError(yosys_error_message(run.stdout, run.stderr, run.returncode))
+    return replace(stop, diagnostics=_instance_diagnostics(gold, gate, dumps))
 
 
 def check_planned_instances(
@@ -318,7 +265,6 @@ def _opaque_instance(
     every copy of a module holds the same instances, so it is visited once.
     Each instance along that path is visited, as escaped names (``a.b``) can
     make several of them prefixes of the selected one.
-    Report the declared module name without Yosys's ``$paramod`` suffix.
     """
     modules = design.get("modules") if isinstance(design, dict) else None
     if not isinstance(modules, dict):
@@ -335,7 +281,7 @@ def _opaque_instance(
                     # An escaped name can spell the same path as a nested cell.
                     selected = ""
                     continue
-                return path, cell_type.split("$paramod", 1)[0]
+                return path, _module_name(cell_type, target)
             child_prefix = f"{path}{separator}"
             if not selected.startswith(child_prefix):
                 if cell_type in entered:
@@ -361,6 +307,16 @@ def _cells(definition: Any) -> list[tuple[str, str]]:
 def _attributes(module: Any) -> dict[str, Any]:
     attributes = module.get("attributes") if isinstance(module, dict) else None
     return attributes if isinstance(attributes, dict) else {}
+
+
+def _module_name(cell_type: str, module: Any) -> str:
+    """The name a module was declared with. A parameter override derives a
+    ``$paramod...`` type, whose ``hdlname`` keeps the original."""
+    if cell_type.startswith("$paramod"):
+        # ``write_json`` pads a string of only 0/1/x/z with a space.
+        declared = str(_attributes(module).get("hdlname", "")).strip()
+        return declared or cell_type
+    return cell_type
 
 
 def _is_set(value: Any) -> bool:
