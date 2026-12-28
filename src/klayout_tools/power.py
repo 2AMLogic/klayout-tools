@@ -140,7 +140,7 @@ Resistor-network model (MVP, stated plainly):
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TextIO
 
 from ._devices import validate_devices
 from ._layout import load_layout, select_top_cells
@@ -154,6 +154,7 @@ from ._power_spec import (
     _apply_deck_via_resistance,
     _resolve_resistance_corner,
     _validate_max_decomposition_cells,
+    _validate_max_ir_iterations,
     _validate_power_nets,
     _validate_stackup,
     _validate_vias,
@@ -235,6 +236,8 @@ def run_power(
     top: str | None = None,
     deck: str | None = None,
     resistance_corner: str | None = None,
+    max_iterations: int | None = None,
+    progress: TextIO | None = None,
 ) -> dict[str, Any]:
     """Run ``klt power``'s resistive-network extraction (and, when the spec
     asks for one, the static IR-drop solve) end to end.
@@ -286,6 +289,11 @@ def run_power(
     non-rectangular merged polygon may need before its island is declared
     unsolved. The effective value is echoed as a top-level key.
 
+    ``max_ir_iterations`` (optional positive integer; issue #11561) caps the
+    IR solve's conjugate-gradient iterations per component; an island that
+    runs out comes back ``unsolved_reason: "not_converged"`` instead of
+    running until the caller kills it.
+
     ``top`` selects the top cell to analyse when the stream has more than
     one (required in that case, matching ``select_top_cells``'s convention
     -- see ``docs/cli/layers.md``'s ``--top``).
@@ -298,6 +306,12 @@ def run_power(
     the report gains ``resistance_corner`` and a top-level ``vias`` block
     recording each via's ``resistance_ohm`` and ``resistance_source``, and
     ``provenance.deck`` is populated; without it the report is unchanged.
+
+    ``max_iterations`` (``--max-ir-iterations``) overrides the spec's
+    ``max_ir_iterations``. ``progress`` is a text stream (``klt power``
+    passes stderr) that a solve running longer than a few seconds reports
+    its iteration count and residual to, once per interval; ``None`` keeps
+    the library silent.
 
     Returns a dict matching the documented ``klt power`` JSON schema (see
     ``docs/cli/power.md``), including ``schema_version``.
@@ -353,6 +367,12 @@ def run_power(
     max_decomposition_cells = _validate_max_decomposition_cells(
         spec, spec_path, MAX_DECOMPOSITION_CELLS
     )
+    # The CLI cap wins over the spec's (issue #11561).
+    cli_cap = _validate_max_ir_iterations(max_iterations, "--max-ir-iterations")
+    spec_cap = _validate_max_ir_iterations(
+        spec.get("max_ir_iterations"), f"spec '{spec_path}': 'max_ir_iterations'"
+    )
+    max_iterations = cli_cap if cli_cap is not None else spec_cap
     pads = _validate_pads(spec, spec_path, power_nets)
     instances = _validate_current_model(spec, spec_path, power_nets)
 
@@ -379,7 +399,15 @@ def run_power(
     ir_drop_map = None
     worst_case_droop_mv = None
     if pads or instances is not None:
-        ir_drop_map = _solve_ir_drop(networks, pads, instances, net_extents, warnings)
+        ir_drop_map = _solve_ir_drop(
+            networks,
+            pads,
+            instances,
+            net_extents,
+            warnings,
+            max_iterations,
+            progress,
+        )
         worst_case = ir_drop_map["worst_case"]
         worst_case_droop_mv = worst_case["droop_mv"] if worst_case else None
 

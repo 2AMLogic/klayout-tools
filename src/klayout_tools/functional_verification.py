@@ -238,6 +238,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     SDF_WRAPPER_DUT_INSTANCE,
     SDF_WRAPPER_MODULE,
     FunctionalVerificationError,
+    _CarriedMessageError,
     _InitialStateError,
 )
 from .functional_verification_command import resolve_command, run_command
@@ -370,7 +371,7 @@ DEFAULT_MUTATION_TIMEOUT_S = 600.0
 #: never itself a source of an unbounded wait.
 _MUTATION_KILL_GRACE_S = 5.0
 
-_rpath = RequestPaths(FunctionalVerificationError)
+_rpath = RequestPaths(_CarriedMessageError)
 
 
 # ---------------------------------------------------------------------------
@@ -1002,10 +1003,9 @@ def _resolve_includes(
     """Validate the optional ``request.options.includes`` array and resolve
     each entry to an absolute directory path (relative to ``request_dir`` --
     the same convention :func:`_resolve_sources`/:func:`_resolve_testbench`
-    already use), or ``[]`` when omitted.
-
-    Forwarded to ``Runner.build(includes=...)`` for a cell library split
-    across multiple files with `` `include `` directives.
+    already use), or ``[]`` when omitted. Forwarded to ``Runner.build(includes=...)``
+    for a cell library split across multiple files with `` `include `` directives. An
+    error carries its message whole, for the ``--format text`` line (issue #11086).
     """
     if includes is None:
         return []
@@ -1022,7 +1022,7 @@ def _resolve_includes(
     for entry in includes:
         path = _rpath(entry, request_dir, "request.options.includes entry")
         if not os.path.isdir(path):
-            raise FunctionalVerificationError(f"include directory not found: {entry}")
+            raise _CarriedMessageError(f"include directory not found: {entry}")
         resolved.append(os.path.abspath(path))
     return resolved
 
