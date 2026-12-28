@@ -3401,24 +3401,30 @@ so is a records file or `--output` path that matches an inventory glob, even
 before git tracks it: once tracked, the file would be an input of its own
 attestation.
 `--skip-local-only` (with `--records` again) and a `takes_candidate` command
-work as for a classic envelope. **Dropping back to the classic shape is a
-deliberate choice, never an omitted flag.** A refresh that would write a
-classic envelope over a record-format one is refused (exit `1`) with nothing
-written, naming the envelope and `--records <path>` as what renews the pair:
+work as for a classic envelope.
 
-- a plain `--attest ITEM --inventory FILE -o ENVELOPE` over an existing
-  record-format `ENVELOPE` without `--records` (issue #11724). This is the
-  pre-#5945 refresh command, and it used to leave the records file orphaned
-  with exit `0` -- both kinds grade `met`, so nothing else said so. It is
-  refused before any inventory command runs. An `-o` that names a new path,
-  a classic envelope or nothing parseable is written as ever;
-- `--skip-local-only` without `--records`;
-- `--update-tool-pin --output`.
+The pre-#5945 plain refresh command could orphan the records file and still
+exit `0`. Either envelope could grade `met`. If `--output` names a
+record-format envelope, the following refreshes preserve the pair (issue #11724).
 
-To mint a classic envelope where one in record format stands, remove the old
-envelope and its records file first. Item 2 takes no `--records`, so
-`--attest 2 -o` over a record-format envelope is refused the same way and
-told to name another `-o`.
+- For items 1, 8, 9 and 10, a plain `--attest ITEM --inventory FILE -o ENVELOPE`
+  or a refresh with `--skip-local-only` exits `1` unless you pass
+  `--records <path>` again.
+  The format is checked before inventory commands run and again at
+  publication. On POSIX the writer holds the same directory lock as a
+  records publisher for the final check and write. A pair published while
+  checks were running is therefore preserved.
+- Item 2 writes stream envelopes. Give `--attest 2` a different `-o`.
+  With `--skip-local-only`, name the committed stream envelope whose checks
+  you want to carry. Both modes exit `1` on a record-format destination.
+- `--attest 9 --update-tool-pin --output ENVELOPE` exits `2` and leaves
+  the inventory and envelope intact. Run the pin update without `--output`,
+  then re-attest with `--records <path> --output ENVELOPE`.
+
+A plain refresh can write to a new path or replace a classic envelope or
+malformed JSON. If the existing destination cannot be read, the refresh
+exits `1` and reports its path. To deliberately switch back to classic
+format, remove the old envelope and its records file before re-attesting.
 
 On a `--records` run, a `takes_candidate` command is handed the envelope
 that gets committed as its candidate, and `$KLT_ATTEST_CANDIDATE_RECORDS`
@@ -5998,7 +6004,7 @@ directory only your own runs write to. Reuse across hosts, checkouts or
 
 | Mode | `0` | `1` | `2` | `3` |
 | ---- | --- | --- | --- | --- |
-| `--attest` | `status: "pass"` (written to `-o` if given and changed) | malformed/unreadable inventory, inventory outside a repository, or a flag conflict; `-o` naming a record-format envelope without `--records` (issue #11724, nothing written); error envelope, nothing on stdout | usage error (e.g. `--attest 2`) from argparse | `status: "fail"`: a check failed; the envelope is printed, nothing is written |
+| `--attest` | `status: "pass"` (written to `-o` if given and changed) | malformed or unreadable inventory, inventory outside a repository, flag conflict, unreadable output, or refresh over a record-format envelope without `--records` (plain or `--skip-local-only`, issue #11724). The error envelope goes to stderr | usage error, including `--update-tool-pin --output` over a record-format envelope | `status: "fail"`: a check failed; the envelope is printed, nothing is written |
 | `--attest --check` | `status: "match"` and `fresh_status: "pass"` | as above, plus a missing/unparseable committed envelope or one without `"kind": "generic"` and an `attestation` block | as above | `status: "drifted"`, or a faithfully reproduced `fresh_status: "fail"` |
 | `--record-run` | the command exited `0`; its result is on record (`recorded: true`) | nothing ran: `$KLT_SIGNOFF_ATTEST_LEDGER` unset, or the checkout or its `HEAD` could not be identified (not inside a git repository) | a flag conflict, no command after `--`, or a `--cwd`/`--timeout-s` an inventory would refuse | the command failed, timed out or could not launch; recorded as that. A launch whose result then cannot be recorded keeps its own code (`0` or `3`) and reports `recorded: false` with a `record_error`, plus a warning on stderr |
 

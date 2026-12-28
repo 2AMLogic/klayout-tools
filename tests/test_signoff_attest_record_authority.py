@@ -8,8 +8,10 @@ envelope into a classic one, leaving its records file orphaned.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -19,6 +21,7 @@ from helpers.signoff_item9 import OK_ARGV, PINS, make_inventory, make_repo
 from helpers.signoff_record_git import commit_all as _commit
 from helpers.signoff_record_git import git as _git
 from helpers.signoff_record_git import init_repo
+from klayout_tools import signoff_attest
 from klayout_tools import signoff_records as rec
 from klayout_tools.cli import main
 from klayout_tools.signoff_characterization import (
@@ -226,9 +229,12 @@ def _records_pair(tmp_path, monkeypatch, *, cold_start=None):
     return repo, args, records, envelope, inventory
 
 
-@pytest.mark.parametrize("flag", ["--update-tool-pin", "--skip-local-only", None])
+@pytest.mark.parametrize(
+    ("flag", "exit_code"),
+    [("--update-tool-pin", 2), ("--skip-local-only", 1), (None, 1)],
+)
 def test_a_refresh_never_turns_a_records_envelope_classic(
-    tmp_path, capsys, monkeypatch, flag
+    tmp_path, capsys, monkeypatch, flag, exit_code
 ):
     """``None`` is the plain re-attest (issue #11724): the pre-#5945 refresh
     command, which used to write a classic envelope over the pair."""
@@ -238,10 +244,79 @@ def test_a_refresh_never_turns_a_records_envelope_classic(
     capsys.readouterr()
     refresh = [flag] if flag else []
 
-    assert main([*args, *refresh, "-o", str(envelope)]) != 0
+    assert main([*args, *refresh, "-o", str(envelope)]) == exit_code
 
     err = capsys.readouterr().err
     assert "record format" in err and str(envelope) in err
+    assert [path.read_bytes() for path in files] == before
+
+
+@pytest.mark.parametrize(
+    ("flag", "exit_code"),
+    [(None, 1), ("--skip-local-only", 1), ("--update-tool-pin", 2)],
+)
+def test_records_published_during_a_classic_refresh_survive(
+    tmp_path, monkeypatch, capsys, flag, exit_code
+):
+    _repo, args, records, envelope, inventory = _records_pair(tmp_path, monkeypatch)
+    files = (envelope, records, inventory)
+    expected = [path.read_bytes() for path in files]
+    envelope.unlink()
+    records.unlink()
+    assert main([*args, "-o", str(envelope)]) == 0
+    assert _committed(envelope)["kind"] == "generic"
+
+    # Let a real --records invocation finish after the classic run's initial
+    # format check, while that run is preparing its inventory commands.
+    new_runner = signoff_attest.new_command_runner
+
+    def publish_before_checks_finish():
+        monkeypatch.setattr(signoff_attest, "new_command_runner", new_runner)
+        with monkeypatch.context() as publisher:
+            _set_version(publisher, "0.9.0")
+            assert main([*args, "--records", str(records), "-o", str(envelope)]) == 0
+        assert [path.read_bytes() for path in files] == expected
+        capsys.readouterr()
+        return new_runner()
+
+    monkeypatch.setattr(
+        signoff_attest, "new_command_runner", publish_before_checks_finish
+    )
+    if flag == "--update-tool-pin":
+        _set_version(monkeypatch, "0.9.1")  # Also protect the pending inventory edit.
+    refresh = [flag] if flag else []
+    assert main([*args, *refresh, "-o", str(envelope)]) == exit_code
+
+    result = capsys.readouterr()
+    assert not result.out
+    assert "record format" in result.err and str(envelope) in result.err
+    assert [path.read_bytes() for path in files] == expected
+
+
+def test_unreadable_output_is_refused_before_any_inventory_command(
+    tmp_path, monkeypatch, capsys
+):
+    marker = tmp_path / "ran"
+    command = [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
+    _repo, args, records, envelope, inventory = _records_pair(
+        tmp_path, monkeypatch, cold_start={"argv": command}
+    )
+    marker.unlink()
+    files = (envelope, records, inventory)
+    before = [path.read_bytes() for path in files]
+    envelope.chmod(0o200)
+    try:
+        if os.access(envelope, os.R_OK):
+            pytest.skip("requires an owner that cannot read a write-only file")
+        capsys.readouterr()
+        assert main([*args, "-o", str(envelope), "--format", "json"]) == 1
+        result = capsys.readouterr()
+        assert not result.out
+        message = json.loads(result.err)["error"]["message"]
+        assert str(envelope) in message and "read" in message
+        assert not marker.exists()
+    finally:
+        envelope.chmod(0o600)
     assert [path.read_bytes() for path in files] == before
 
 
@@ -280,8 +355,9 @@ def test_the_plain_refresh_refusal_comes_before_any_inventory_command_runs(
     assert _committed(envelope)["kind"] == "generic-records"
 
 
+@pytest.mark.parametrize("carry", [False, True])
 def test_the_stream_item_is_refused_too_and_not_sent_to_records(
-    tmp_path, capsys, monkeypatch
+    tmp_path, capsys, monkeypatch, carry
 ):
     """Item 2 writes no record format, so over a records envelope it cannot
     renew the pair; its refusal offers the way out, not ``--records``."""
@@ -291,13 +367,19 @@ def test_the_stream_item_is_refused_too_and_not_sent_to_records(
     before = records.read_bytes(), envelope.read_bytes()
     capsys.readouterr()
 
+    flags = ["--skip-local-only"] if carry else []
     assert (
-        main(["signoff", "--attest", "2", "--input", stream, "-o", str(envelope)]) == 1
+        main(
+            ["signoff", "--attest", "2", "--input", stream, "-o", str(envelope), *flags]
+        )
+        == 1
     )
 
     err = capsys.readouterr().err
     assert "record format" in err and str(envelope) in err
     assert "--records" not in err
+    if carry:
+        assert "committed stream envelope" in err
     assert (records.read_bytes(), envelope.read_bytes()) == before
 
 
@@ -336,6 +418,21 @@ def test_a_plain_reattest_still_writes_to_anything_but_a_records_envelope(
     assert main([*args, "-o", str(output)]) == 0
 
     assert _committed(output)["kind"] == "generic"
+
+
+def test_a_gzip_records_envelope_can_be_checked_but_not_downgraded(
+    tmp_path, capsys, monkeypatch
+):
+    _repo, args, records, envelope, _inventory = _records_pair(tmp_path, monkeypatch)
+    envelope.write_bytes(gzip.compress(envelope.read_bytes()))
+    before = envelope.read_bytes(), records.read_bytes()
+    assert main([*args, "--check", str(envelope)]) == 0
+    capsys.readouterr()
+
+    assert main([*args, "-o", str(envelope)]) == 1
+
+    assert "record format" in capsys.readouterr().err
+    assert (envelope.read_bytes(), records.read_bytes()) == before
 
 
 def test_records_renews_the_pair_and_check_still_reads_it(tmp_path, monkeypatch):

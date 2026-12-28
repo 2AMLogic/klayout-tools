@@ -12,6 +12,7 @@ from __future__ import annotations
 import fnmatch
 import os
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from typing import Any
 
 from . import signoff_attest_retry as retry
@@ -33,8 +34,8 @@ from .signoff_attest_drift import SKIPPED_CHECK_KEYS
 from .signoff_attest_glob import _inventory_globs
 from .signoff_attest_stream import build_stream_attestation, check_stream_attestation
 from .signoff_attest_text import documented_suffix
-from .signoff_input_set import file_uses_record_format, uses_record_format
-from .signoff_publish import publish_together
+from .signoff_input_set import uses_record_format
+from .signoff_publish import lock_publication_directories, publish_together
 
 
 def add_skip_local_only_argument(parser: Any) -> None:
@@ -143,13 +144,20 @@ def _skip_local_only_problem(args: Any) -> str | None:
 
 
 def attest_carrying(
-    output: str, build: Callable[..., dict[str, Any]]
+    output: str,
+    build: Callable[..., dict[str, Any]],
+    *,
+    classic_item: int | None = None,
 ) -> dict[str, Any]:
     """Run ``build(committed_checks=...)`` with ``output``'s committed checks,
     then strip the transient ``skipped`` marker from the checks (so the written
     envelope carries no drift against a later ``--check``) and list the skipped
     checks under ``skipped_checks`` (the ``--check`` shape)."""
     committed = _load_committed_attestation(output)
+    if classic_item is not None and uses_record_format(committed):
+        raise AttestationError(
+            _classic_over_records_message(output, classic_item, carry=True)
+        )
     checks = (committed.get("attestation") or {}).get("checks")
     if not isinstance(checks, list):
         raise AttestationError(f"committed envelope '{output}' has no checks list")
@@ -175,34 +183,24 @@ def skip_lines(result: Mapping[str, Any], label: Callable[[Any], str]) -> list[s
     return lines
 
 
-def _classic_over_records_problem(args: Any) -> str | None:
-    """Why this ``--attest`` would write a classic envelope over the
-    record-format one ``--output`` names, else ``None``: a refresh without
-    ``--records`` orphans the records file, and no grade says so -- both kinds
-    read ``met`` (issue #11724). Judged before any inventory command runs.
-    ``--skip-local-only`` loads ``--output`` anyway, so a missing or unparseable
-    one is refused there as ever (issue #5945); on the plain path it is left to
-    the write, as it was. Item 2 takes no ``--records``, so it is not told to
-    pass one."""
-    output = getattr(args, "output", None)
-    if not output or getattr(args, "records", None) is not None:
-        return None
-    if getattr(args, "skip_local_only", False):
-        if uses_record_format(_load_committed_attestation(output)):
-            return (
-                f"--output '{output}' is in record format; refreshing it "
-                "without --records would orphan its records file -- pass "
-                "--records <file>. Nothing was written"
-            )
-        return None
-    if not file_uses_record_format(output):
-        return None
-    if args.attest == STREAM_ATTESTABLE_ITEM:
+def _classic_over_records_message(output: str, item: int, *, carry: bool) -> str:
+    """Name a remedy this item and refresh mode can actually use."""
+    if item == STREAM_ATTESTABLE_ITEM:
+        remedy = (
+            "name the committed stream envelope to refresh as --output"
+            if carry
+            else "name a new --output, or remove the old envelope to write over it"
+        )
         return (
             f"--output '{output}' is in record format, and --attest 2 writes "
-            "a classic envelope that would orphan its records file -- name a "
-            "new --output, or remove the old envelope to write over it. "
+            f"a classic envelope that would orphan its records file -- {remedy}. "
             "Nothing was written"
+        )
+    if carry:
+        return (
+            f"--output '{output}' is in record format; refreshing it "
+            "without --records would orphan its records file -- pass "
+            "--records <file>. Nothing was written"
         )
     return (
         f"--output '{output}' is in record format; re-attesting it without "
@@ -223,14 +221,22 @@ def compute_attestation(
     outcomes from ``--output``. A write whose ``--output`` is in record format
     is refused without ``--records``, before any command runs. The flag
     combination was validated by the CLI."""
-    if committed is None:
-        problem = _classic_over_records_problem(args)
-        if problem is not None:
-            raise AttestationError(problem)
+    records = getattr(args, "records", None)
     if getattr(args, "skip_local_only", False):
         return attest_carrying(
             args.output,
             lambda **kw: _compute(args, inventory, stream, None, **kw),
+            classic_item=args.attest if records is None else None,
+        )
+    output = getattr(args, "output", None)
+    if (
+        committed is None
+        and output
+        and records is None
+        and signoff_records_guard.file_uses_record_format(output)
+    ):
+        raise AttestationError(
+            _classic_over_records_message(output, args.attest, carry=False)
         )
     return _compute(args, inventory, stream, committed)
 
@@ -299,7 +305,11 @@ def destination_glob_problem(
 
 
 def write_result(
-    result: Mapping[str, Any], output: str, records_file: str | None
+    result: Mapping[str, Any],
+    output: str,
+    records_file: str | None,
+    *,
+    carry: bool = False,
 ) -> str | None:
     """Write a passing ``--attest`` result: the envelope to ``output`` (only
     if its bytes changed) and, in record format, the per-file lines to
@@ -311,7 +321,14 @@ def write_result(
     envelope = {k: v for k, v in result.items() if k != "skipped_checks"}
     try:
         if records_file is None:
-            write_attestation(envelope, output)
+            # A records publisher may have finished while inventory commands ran.
+            with ExitStack() as locks:
+                lock_publication_directories(locks, [output])
+                if signoff_records_guard.file_uses_record_format(output):
+                    return _classic_over_records_message(
+                        output, envelope["t1_item"], carry=carry
+                    )
+                write_attestation(envelope, output)
             return None
         problem = signoff_records_guard.overlap_problem(
             envelope, records_file, output
@@ -328,8 +345,9 @@ def write_result(
             ],
             lambda: signoff_records_guard.ownership_problem(records_file, owner),
         )
+    except AttestationError as exc:
+        return str(exc)
     except OSError as exc:
         named = f"'{exc.filename or output}'"
         where = named if records_file is not None else f"--output '{output}'"
         return f"could not write {where}: {exc}"
-    return None

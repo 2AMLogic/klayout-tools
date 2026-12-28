@@ -215,7 +215,9 @@ def _run_attest(
         and output
         and not getattr(args, "update_tool_pin", False)
     ):
-        problem = write_result(result, output, getattr(args, "records", None))
+        problem = write_result(
+            result, output, getattr(args, "records", None), carry=args.skip_local_only
+        )
         if problem is not None:
             return emit_error("signoff", problem, args.format)
     attach_live_fields(result)

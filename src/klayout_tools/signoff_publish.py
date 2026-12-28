@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import secrets
 import stat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -46,12 +46,12 @@ def _stage(files: ExitStack, target: Path, data: bytes) -> Path:
     return staged
 
 
-def _lock_directories(files: ExitStack, artifacts: Sequence[tuple[str, bytes]]) -> None:
+def lock_publication_directories(files: ExitStack, paths: Iterable[str]) -> None:
     """Hold an exclusive lock on every destination's directory until ``files``
     closes. Directories are taken in inode order, so two publishers cannot
     deadlock, and once each, however they are spelled."""
     directories: dict[tuple[int, int], tuple[int, str]] = {}
-    for path, _ in artifacts:
+    for path in paths:
         try:
             parent = Path(os.path.realpath(path)).parent
             parent.mkdir(parents=True, exist_ok=True)
@@ -84,7 +84,7 @@ def publish_together(
     other publisher can change its answer; a reason it returns is returned
     here with nothing written. Raises ``OSError`` naming the path as given."""
     with ExitStack() as files:
-        _lock_directories(files, artifacts)
+        lock_publication_directories(files, (path for path, _ in artifacts))
         problem = None if refusal is None else refusal()
         if problem is not None:
             return problem

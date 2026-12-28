@@ -1,14 +1,37 @@
-"""What ``klt signoff --attest --records`` may overwrite (issue #5945): never a
-file it attests, and never another audit's records. The format is
-:mod:`.signoff_records`."""
+"""Destination checks for classic and record-format attestation writers."""
 
 from __future__ import annotations
 
+import gzip
+import json
 import os
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
+from ._jsongz import GZIP_MAGIC, READ_ERRORS
+from .signoff_base import AttestationError
+from .signoff_input_set import uses_record_format
 from .signoff_records import records_owner
+
+
+def file_uses_record_format(path: str | os.PathLike[str]) -> bool:
+    """Recognize the destination like a committed envelope, including gzip.
+    Absent or unparseable content can be replaced. If the file cannot be
+    read, its format is unknown and a classic writer must stop."""
+    try:
+        data = Path(path).read_bytes()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise AttestationError(f"could not read --output '{path}': {exc}") from exc
+    try:
+        if data.startswith(GZIP_MAGIC):
+            data = gzip.decompress(data)
+        envelope = json.loads(data)
+    except READ_ERRORS + (ValueError, RecursionError):
+        return False
+    return isinstance(envelope, dict) and uses_record_format(envelope)
 
 
 def overlap_problem(

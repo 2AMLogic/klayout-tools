@@ -14,7 +14,8 @@ from . import signoff_attest
 from .output_lock import OutputLockError, hold_output_dir
 from .signoff_attest_carry import attest_carrying
 from .signoff_base import SignoffError
-from .signoff_input_set import file_uses_record_format
+from .signoff_publish import lock_publication_directories
+from .signoff_records_guard import file_uses_record_format
 
 
 class ToolPinUsageError(SignoffError):
@@ -87,6 +88,17 @@ def _stage(files: ExitStack, target: Path, data: bytes) -> Path:
     return staged
 
 
+def _check_output_format(output: str | Path) -> None:
+    if file_uses_record_format(output):
+        raise ToolPinUsageError(
+            f"--update-tool-pin writes a classic envelope, and --output "
+            f"'{output}' is in record format: its records file would "
+            "be orphaned. Nothing was written -- run --update-tool-pin "
+            "without --output, then --attest 9 --records <file> --output "
+            "<envelope>"
+        )
+
+
 def _publish(
     inventory: Path,
     original: bytes,
@@ -97,6 +109,8 @@ def _publish(
     with ExitStack() as files:
         envelope_file = None
         if output:
+            lock_publication_directories(files, [str(output)])
+            _check_output_format(output)
             envelope = {
                 key: value for key, value in result.items() if key != "skipped_checks"
             }
@@ -140,14 +154,8 @@ def update_tool_pin(args: Any, inventory_path: str) -> dict[str, Any]:
         with ExitStack() as locks:
             for target in sorted(targets):
                 locks.enter_context(hold_output_dir(target))
-            if output and file_uses_record_format(output):
-                raise ToolPinUsageError(
-                    f"--update-tool-pin writes a classic envelope, and --output "
-                    f"'{args.output}' is in record format: its records file would "
-                    "be orphaned. Nothing was written -- run --update-tool-pin "
-                    "without --output, then --attest 9 --records <file> --output "
-                    "<envelope>"
-                )
+            if output:
+                _check_output_format(args.output)
             original = inventory.read_bytes()
             version = signoff_attest.build_version()
             updated, old = _prepare(original, version)
