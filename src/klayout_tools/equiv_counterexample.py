@@ -30,6 +30,7 @@ from ._yosys_error_messages import yosys_error_message
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import _equiv_make_options, yosys_signal_name
+from .equiv_paths import engine_run_kwargs
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_reset_start import (
     RESET_CYCLES,
@@ -197,7 +198,12 @@ def run_stage2(
         clock_names=clock_names,
     )
 
-    stage2 = run_yosys(script2_path, effective_timeout_s, yosys_binary)
+    stage2 = run_yosys(
+        script2_path,
+        effective_timeout_s,
+        yosys_binary,
+        **engine_run_kwargs(encfile),
+    )
     _write_yosys_log(log2_path, stage2)
 
     total_elapsed_s = round(total_elapsed_s + stage2.elapsed_s, 3)

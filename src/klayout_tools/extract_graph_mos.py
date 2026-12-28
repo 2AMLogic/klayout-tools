@@ -10,7 +10,7 @@ from ._time_budget import checked
 from .pdk_models import MOS_FLAVOUR_PROPERTY
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     import klayout.db as kdb
 
@@ -148,8 +148,14 @@ def mos_graph_inputs(
     layers: MosLayers | None,
     contacts: kdb.Region | None,
     dbu: float,
+    *,
+    select: Callable[[kdb.NetTerminalRef], bool] | None = None,
 ) -> tuple[list[GraphRole], list[DevicePort]]:
-    """Build zero-sheet diffusion roles and ports at their extracted device faces."""
+    """Build zero-sheet diffusion roles and ports at their extracted device faces.
+
+    ``select`` keeps only the terminals it accepts: a declared port tying
+    a few of the net's device terminals gets their diffusion, and no other
+    terminal's (issue #10676)."""
     import klayout.db as kdb
 
     if layers is None or contacts is None or contacts.is_empty():
@@ -157,6 +163,8 @@ def mos_graph_inputs(
     diffusion = {role: kdb.Region() for role in MOS_SD_ROLES}
     ports: list[DevicePort] = []
     for group in _mos_contacts(l2n, net, layers, contacts.merged()):
+        if select is not None and not select(group.terminal):
+            continue
         diffusion[group.role].insert(group.diffusion)
         port = device_face_port(group.role, group.faces, dbu, group.cut_patches)
         if port is not None:

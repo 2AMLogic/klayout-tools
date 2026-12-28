@@ -27,6 +27,7 @@ from klayout_tools.drc_check_kinds import (
     _BOUNDARY_CHECKS,
     _COMP_COVERAGE_CHECKS,
     _DENSITY_CHECKS,
+    _NO_OVERLAP_CHECKS,
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
@@ -386,6 +387,7 @@ def test_selection_vacuous_checks_is_every_dispatched_kind_but_the_two_carve_out
         | _DENSITY_CHECKS
         | _BOUNDARY_CHECKS
         | _ANTENNA_CHECKS
+        | _NO_OVERLAP_CHECKS
         | _COMP_COVERAGE_CHECKS
         | _TAP_DISTANCE_CHECKS
         | {"net_space"}

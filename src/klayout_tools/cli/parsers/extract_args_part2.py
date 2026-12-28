@@ -85,7 +85,7 @@ def add_extract_args_part2(
         dest="resistance_ports",
         action="append",
         default=None,
-        metavar="name=ID,net=NET,layer=ROLE,box=X0:Y0:X1:Y1|edge=SIDE",
+        metavar="name=ID,net=NET,layer=ROLE,box=X0:Y0:X1:Y1|edge=SIDE|terminals=DEV.TERM[+...]",
         help=(
             "declare a measurement port for --resistance-graph (issue "
             "#10675); repeatable, at least two per net. NET is spelled as in "
@@ -94,12 +94,16 @@ def add_extract_args_part2(
             "micrometres in the top cell's frame, and all of the net's "
             "metal inside it is one port. SIDE is left, right, bottom or "
             "top: the net's metal that ends on that side of the bounding "
-            "box of the cell's drawn metal. On that net the declared ports "
-            "replace the graph's own terminals, and `terminals` and "
-            "`pair_resistance_ohm` follow the order given. A port that "
-            "touches none of the net's metal is an `unattached_port` "
-            "diagnostic. Requires --resistance-graph. See "
-            "docs/cli/extract.md's '--resistance-port' section."
+            "box of the cell's drawn metal. In place of layer, box and "
+            "edge, `terminals=` ties same-net MOS source or drain terminals "
+            "(`$1.S+$2.D`, as `parasitics.nets[].terminals[]` names them, "
+            "issue #10676) into one port through their own contacts. On "
+            "that net the declared ports replace the graph's own "
+            "terminals, and `terminals` and `pair_resistance_ohm` follow "
+            "the order given. A port that touches none of the net's metal "
+            "is an `unattached_port` diagnostic. Requires "
+            "--resistance-graph. See docs/cli/extract.md's "
+            "'--resistance-port' section."
         ),
     )
     add_shared_arg(

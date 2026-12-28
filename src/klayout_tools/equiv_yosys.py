@@ -9,7 +9,7 @@ directly instead of back through the ``equiv`` facade, which is what broke the
 ``equiv`` <-> ``equiv_sequential`` import cycle. Behaviour and JSON output are
 unchanged; ``equiv.py`` re-exports every name moved here.
 
-Its only imports from the ``equiv`` group are two leaves: errors and flatten.
+Within the ``equiv`` group it imports the error, flatten and path helpers.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from ._verilog_params import (
     equiv_stub_lines,
     yosys_filename,
 )
+from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 
@@ -266,7 +267,9 @@ def _side_prep_lines(
         if not extra_opt:
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
         cut = side["opaque_cut"]
-        lines = [f"read_rtlil {cut.design if coalesce else cut.stored}"]
+        lines = [
+            f"read_rtlil {yosys_path_token(cut.design if coalesce else cut.stored)}"
+        ]
     else:
         lines = _side_read_lines(side)
         # Module-qualified overrides defer elaboration until hierarchy (#9770).
@@ -328,7 +331,7 @@ def _write_script(
         "select -assert-none "
         + " ".join(f"gold/t:{glob} gate/t:{glob}" for glob in _SEQUENTIAL_CELL_GLOBS)
     )
-    lines.append(f"write_verilog -noattr {netlist_path}")
+    lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
     lines.append("miter -equiv -make_assert -make_outputs -flatten gold gate miter")
     lines.append("flatten miter")
     lines.append("hierarchy -top miter")

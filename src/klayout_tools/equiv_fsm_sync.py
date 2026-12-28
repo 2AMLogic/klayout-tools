@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from ._yosys_script import yosys_path_token
 from .equiv_fsm_design import (
     MODULE,
     STATES,
@@ -210,7 +211,7 @@ def search_lines(json_path: str, plan: ProofPlan) -> list[str]:
     """The search: one ``sat`` model query per candidate and number of edges,
     asking for a start the hold leaves undefined."""
 
-    lines = [f"read_json {json_path}", "clk2fflogic"]
+    lines = [f"read_json {yosys_path_token(json_path)}", "clk2fflogic"]
     for edges, alias, level, _ in search_queries(plan):
         lines.append(
             f"sat -seq {2 * edges} -set-init-undef -enable_undef -set-def-inputs"

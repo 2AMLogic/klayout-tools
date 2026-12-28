@@ -66,6 +66,7 @@ from .sim_engine_version import (
     version_satisfies_pin,
 )
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 #: Per-unit diagnostics of an off-host job that ended without a usable report.
 #: A corner report and a deck-list report both use them, so one reading of
@@ -274,6 +275,8 @@ def settle_deck_engine_version_pin(
             f"{ENGINE_VERSION_UNREPORTED_CODE} for a missing version alone"
         )
         return
+    # Collected or verified records: a refusal now replaces the reports (#11288).
+    enable_error_report()
     try:
         _check_deck_report_versions(pin, backend, report)
     except SimError as exc:
