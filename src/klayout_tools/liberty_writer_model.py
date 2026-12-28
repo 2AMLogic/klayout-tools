@@ -220,9 +220,6 @@ class Cell:
     #: ``klt liberty check --check-area`` compares a LEF ``MACRO``'s ``SIZE``
     #: (width x height) against. ``None`` omits the attribute.
     area: float | None = None
-    #: ``cell_footprint``: a string identifying the cell's physical layout
-    #: (its source layout cell or generator). ``None`` omits the attribute.
-    footprint: str | None = None
     #: ``cell_leakage_power`` in the library's ``leakage_power_unit``;
     #: omitted from the file when ``None`` (never fabricated as ``0``).
     cell_leakage_power: float | None = None
@@ -230,6 +227,9 @@ class Cell:
     #: The ``ff``/``latch`` state group of a sequential cell; ``None`` for a
     #: combinational cell (and for one whose state cannot be described).
     state: StateGroup | None = None
+    #: ``cell_footprint``: a string identifying the cell's physical layout
+    #: (its source layout cell or generator). ``None`` omits the attribute.
+    footprint: str | None = None
 
 
 @dataclass(frozen=True)

@@ -22,6 +22,7 @@ from klayout_tools import characterize, characterize_attributes, liberty_writer
 from klayout_tools.cli import main
 
 BAD_AREAS = [
+    pytest.param(None, id="null"),
     pytest.param("6.6", id="string"),
     pytest.param(True, id="true"),
     pytest.param(False, id="false"),
@@ -35,6 +36,7 @@ BAD_AREAS = [
 ]
 
 BAD_FOOTPRINTS = [
+    pytest.param(None, id="null"),
     pytest.param("", id="empty"),
     pytest.param("   ", id="blank"),
     pytest.param(1, id="number"),
@@ -126,10 +128,6 @@ def test_resolve_returns_each_attribute_as_given_or_none_when_omitted():
     error_cls = characterize.CharacterizeError
     resolve = characterize_attributes.resolve
     assert resolve({}, "request.cell", error_cls) == (None, None)
-    assert resolve({"area": None, "footprint": None}, "request.cell", error_cls) == (
-        None,
-        None,
-    )
     assert resolve({"area": 6.6}, "request.cell", error_cls) == (6.6, None)
     assert resolve({"footprint": "inv_1"}, "request.cell", error_cls) == (
         None,
@@ -185,7 +183,7 @@ def test_run_refuses_a_bad_footprint_before_any_simulation(tmp_path, bad):
     _refused(tmp_path, _request(tmp_path, cell), r"request\.cell\.footprint")
 
 
-@pytest.mark.parametrize("bad", ["6.6", -1.0, True, float("nan")])
+@pytest.mark.parametrize("bad", [None, "6.6", -1.0, True, float("nan")])
 def test_run_names_the_batch_entry_whose_area_is_bad(tmp_path, bad):
     """The first cell is fine; the second is not. Every cell is resolved
     before any is simulated, so the refusal names ``cells[1]`` and the good
@@ -200,10 +198,11 @@ def test_run_names_the_batch_entry_whose_area_is_bad(tmp_path, bad):
     )
 
 
-def test_run_names_the_batch_entry_whose_footprint_is_bad(tmp_path):
+@pytest.mark.parametrize("bad", [None, ""])
+def test_run_names_the_batch_entry_whose_footprint_is_bad(tmp_path, bad):
     good, bad_cell = _inv_cell(tmp_path), _nand2_cell(tmp_path)
     good["footprint"] = "inv_1"
-    bad_cell["footprint"] = ""
+    bad_cell["footprint"] = bad
     _refused(
         tmp_path,
         _batch_request(tmp_path, good, bad_cell),
@@ -285,7 +284,7 @@ def _table() -> liberty_writer.Table2D:
     return liberty_writer.Table2D((0.01, 0.02), (0.005, 0.01), ((0.1, 0.2), (0.3, 0.4)))
 
 
-def _pin_cell(**attributes) -> liberty_writer.Library:
+def _pin_cell(*args, **attributes) -> liberty_writer.Library:
     arc = liberty_writer.TimingArc(
         related_pin="A",
         timing_sense="negative_unate",
@@ -301,7 +300,7 @@ def _pin_cell(**attributes) -> liberty_writer.Library:
     return liberty_writer.Library(
         name="unit_lib",
         operating_conditions=liberty_writer.OperatingConditions("tt", 1.0, 25.0, 1.8),
-        cells=(liberty_writer.Cell("inv_demo", pins, **attributes),),
+        cells=(liberty_writer.Cell("inv_demo", pins, *args, **attributes),),
     )
 
 
@@ -309,6 +308,15 @@ def _cell_lines(library: liberty_writer.Library) -> list[str]:
     text = liberty_writer.render_library(library)
     start = text.index("  cell (inv_demo) {")
     return text[start:].splitlines()[:-1]
+
+
+def test_positional_cell_leakage_power_still_renders():
+    lines = _cell_lines(_pin_cell(1.0, 0.5))
+    assert lines[:3] == [
+        "  cell (inv_demo) {",
+        "    area : 1;",
+        "    cell_leakage_power : 0.5;",
+    ]
 
 
 @pytest.mark.parametrize("area", [None, 3.6])

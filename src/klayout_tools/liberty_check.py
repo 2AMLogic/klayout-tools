@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import math
 import os
+from decimal import Decimal
 from typing import Any
 
+from ._jsonnum import is_finite_number
 from .lef_header import read_lef_header
 from .liberty_check_tables import PIN_KINDS, Findings, Where, check_tables, finding
 from .liberty_parse import (
@@ -58,6 +60,10 @@ _TIMING_HOSTS = PIN_KINDS - {"pg_pin"}
 _MEMBER_HOSTS = frozenset({"bus", "bundle"})
 
 
+class LibertyCheckError(ValueError):
+    """Invalid options for a Liberty check."""
+
+
 def check_liberty(
     paths: list[str], *, lef: str | None = None, area_tolerance: float | None = None
 ) -> dict[str, Any]:
@@ -71,8 +77,15 @@ def check_liberty(
     a relative ``area_tolerance`` of the LEF area; opt-in, because a stock PDK
     library can disagree with its own LEF. Raises :class:`OSError` if the LEF
     cannot be read -- that is the one input every file shares, so there is no
-    report to make.
+    report to make. Raises :class:`LibertyCheckError` for a negative or
+    non-finite tolerance.
     """
+    if area_tolerance is not None and (
+        not is_finite_number(area_tolerance) or area_tolerance < 0
+    ):
+        raise LibertyCheckError(
+            "--area-tolerance must be a finite, non-negative fraction of the LEF area"
+        )
     macros = read_lef_header(lef)["macros"] if lef is not None else None
     files: list[dict[str, Any]] = []
     findings: Findings = []
@@ -416,32 +429,46 @@ def _area_check(
     Liberty states no area unit; the comparison holds when ``area`` is in
     square micrometres, as a LEF ``SIZE`` is. A side that is missing -- a
     cell with no ``area``, one that is not a finite number, a MACRO with no
-    ``SIZE`` or a zero one, which leaves a relative tolerance no reference
-    to scale by -- is recorded as ``None`` and is never a match.
+    ``SIZE`` or one whose product is zero or non-finite -- is recorded as
+    ``None`` and is never a match.
     """
     liberty_area = _finite_number(cell.attributes.get("area"))
     width, height = macro["width_um"], macro["height_um"]
-    lef_area = width * height if width and height else None
-    if liberty_area is not None and lef_area is not None:
-        difference = (liberty_area - lef_area) / lef_area
-        if abs(difference) > tolerance:
-            message = (
-                f"{where.label}: area {liberty_area:g} differs from LEF MACRO "
-                f"'{macro['name']}' SIZE {width:g} x {height:g} = {lef_area:g} um^2 "
-                f"by {difference:+.2%} (tolerance {tolerance:.2%})"
-            )
-            findings.append(
-                finding(
-                    "lef_area_mismatch",
-                    message,
-                    path,
-                    where,
-                    lef=lef,
-                    liberty_area=liberty_area,
-                    lef_area=lef_area,
-                )
-            )
-    return {"liberty": liberty_area, "lef": lef_area}
+    record = {"liberty": liberty_area, "lef": None}
+    if not width or not height:
+        return record
+
+    # Use the decimal values of the parsed dimensions and area so the
+    # inclusive tolerance boundary survives multiplication and subtraction.
+    size = Decimal(str(width)) * Decimal(str(height))
+    lef_area = float(size)
+    if not lef_area or not math.isfinite(lef_area):
+        return record
+    record["lef"] = lef_area
+    if liberty_area is None:
+        return record
+
+    delta = Decimal(str(liberty_area)) - size
+    if abs(delta) <= abs(size) * Decimal(str(tolerance)):
+        return record
+
+    message = (
+        f"{where.label}: area {liberty_area:g} differs from LEF MACRO "
+        f"'{macro['name']}' SIZE {width:g} x {height:g} = {lef_area:g} um^2 "
+        f"by {delta / size:+.2%} (tolerance {tolerance:.2%})"
+    )
+    findings.append(
+        finding(
+            "lef_area_mismatch",
+            message,
+            path,
+            where,
+            lef=lef,
+            liberty_area=liberty_area,
+            lef_area=lef_area,
+        )
+    )
+    return record
 
 
 def _finite_number(declared: str | None) -> float | None:

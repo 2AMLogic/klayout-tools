@@ -38,13 +38,13 @@ def resolve(
     the field.
     """
     area = spec.get("area")
-    if area is not None and (not is_finite_number(area) or area < 0):
+    if "area" in spec and (not is_finite_number(area) or area < 0):
         raise error_cls(
             f"{where}.area must be a finite, non-negative number (got {area!r}); "
             "it is written as the cell's Liberty `area`, in square micrometres"
         )
     footprint = spec.get("footprint")
-    if footprint is not None and (
+    if "footprint" in spec and (
         not isinstance(footprint, str) or not footprint.strip()
     ):
         raise error_cls(

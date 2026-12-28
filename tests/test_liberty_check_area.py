@@ -53,9 +53,11 @@ def _library_with_area(area: str | None) -> str:
     return text.replace(line, "" if area is None else f"    area : {area};\n")
 
 
-def _run(capsys, tmp_path, area: str | None = "1.0", *options: str):
+def _run(
+    capsys, tmp_path, area: str | None = "1.0", *options: str, size=("1.38", "2.72")
+):
     lib = write(tmp_path, "inv.lib", _library_with_area(area))
-    lef = _size_lef(tmp_path)
+    lef = _size_lef(tmp_path, size)
     code, out, err = check(
         capsys,
         str(lib),
@@ -147,6 +149,27 @@ def test_check_area_tolerance_is_a_fraction_of_the_lef_area(
 
 
 @pytest.mark.parametrize(
+    ("size", "area", "tolerance", "expected"),
+    [
+        (("1", "1"), "0.99", "0.01", 0),
+        (("1", "1"), "1.01", "0.01", 0),
+        (("1", "1"), "0.9899999999999999", "0.01", 1),
+        (("1", "1"), "1.0100000000000002", "0.01", 1),
+        (("0.1", "0.1"), "0.01", "0", 0),
+        (("0.1", "0.1"), "0.010000000000000002", "0", 1),
+    ],
+)
+def test_area_tolerance_includes_the_decimal_boundary(
+    tmp_path, capsys, offline, size, area, tolerance, expected
+):
+    code, report, err, _, _ = _run(
+        capsys, tmp_path, area, "--area-tolerance", tolerance, size=size
+    )
+    assert (code, err) == (expected, "")
+    assert report["finding_count"] == expected
+
+
+@pytest.mark.parametrize(
     "declared", [None, '"abc"', "NaN"], ids=["absent", "text", "nan"]
 )
 def test_check_area_is_no_match_when_the_liberty_cell_has_no_usable_area(
@@ -162,16 +185,16 @@ def test_check_area_is_no_match_when_the_liberty_cell_has_no_usable_area(
     }
 
 
-@pytest.mark.parametrize("size", [None, ("0", "2.72")], ids=["no-size", "zero-size"])
+@pytest.mark.parametrize(
+    "size",
+    [None, ("0", "2.72"), ("1e-200", "1e-200"), ("1e200", "1e200")],
+    ids=["no-size", "zero-size", "underflow", "overflow"],
+)
 def test_check_area_is_no_match_when_the_macro_has_no_usable_size(
     tmp_path, capsys, offline, size
 ):
-    lib = write(tmp_path, "inv.lib", library("inv"))
-    lef = _size_lef(tmp_path, size=size)
-    code, out, _ = check(
-        capsys, str(lib), "--lef", str(lef), "--check-area", "--format", "json"
-    )
-    report = json.loads(out)
+    code, report, _, _, _ = _run(capsys, tmp_path, size=size)
+    json.dumps(report, allow_nan=False)
     assert (code, report["findings"]) == (0, [])
     assert report["files"][0]["cells"][0]["lef"]["area"] == {
         "liberty": 1.0,
@@ -251,10 +274,16 @@ def test_area_tolerance_without_check_area_is_an_error(tmp_path, capsys, offline
     assert error["message"] == "--area-tolerance requires --check-area"
 
 
-@pytest.mark.parametrize("bad", ["-0.1", "nan"])
-def test_a_negative_or_nan_area_tolerance_is_an_error(tmp_path, capsys, offline, bad):
-    """NaN fails every comparison, so an unchecked ``< 0`` guard would let it
-    through and make every difference look within tolerance."""
+@pytest.mark.parametrize("bad", [-0.1, float("nan"), float("inf"), float("-inf")])
+def test_library_api_rejects_invalid_tolerance(tmp_path, offline, bad):
+    lib = write(tmp_path, "inv.lib", library("inv"))
+    lef = _size_lef(tmp_path)
+    with pytest.raises(ValueError, match="finite, non-negative"):
+        check_liberty([str(lib)], lef=str(lef), area_tolerance=bad)
+
+
+@pytest.mark.parametrize("bad", ["-0.1", "nan", "inf", "1e999"])
+def test_invalid_area_tolerance_is_a_cli_error(tmp_path, capsys, offline, bad):
     lib = write(tmp_path, "inv.lib", library("inv"))
     lef = _size_lef(tmp_path)
     code, out, err = check(
@@ -271,5 +300,5 @@ def test_a_negative_or_nan_area_tolerance_is_an_error(tmp_path, capsys, offline,
     assert code == 1 and out == ""
     error = json.loads(err)["error"]
     assert error["message"] == (
-        "--area-tolerance must be a non-negative fraction of the LEF area"
+        "--area-tolerance must be a finite, non-negative fraction of the LEF area"
     )
