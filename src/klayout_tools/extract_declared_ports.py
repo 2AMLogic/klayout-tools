@@ -36,6 +36,7 @@ from .extract_declared_port_terminals import (
     declared_ties,
     device_terminal_owners,
     parse_terminals,
+    require_reported_terminals,
     tied_device_ports,
 )
 from .extract_graph_ports import ResistanceGraphCollector, _graph_landings_and_ports
@@ -242,8 +243,7 @@ def require_measured_nets(
     ports: Sequence[ResistancePort],
     parasitic_nets: tuple[list[dict[str, Any]], Any, Any] | None,
 ) -> None:
-    """Refuse a port on a net the parasitics pass did not report: there is no
-    ``parasitics.nets[]`` entry that could carry the port's diagnostic."""
+    """Require a measured net for each port and an attachment for each selection."""
     ground = parasitic_nets[0] if parasitic_nets is not None else []
     measured = {spice_safe_net_name(entry["net"]) for entry in ground}
     for port in ports:
@@ -258,6 +258,7 @@ def require_measured_nets(
                 "substrate net and nets left out by --parasitics-net are not "
                 "measured"
             )
+    require_reported_terminals(ports, ground)
 
 
 def _over_terminal_cap(

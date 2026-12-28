@@ -11194,7 +11194,9 @@ contacts and all diffusion left out, as the MOS paragraph above says.
   selection is never dropped from a tie without a word.
 - When several separate nets share the name, each ties the selections on its
   own metal. A port that finds none on a net keeps its place with `null`
-  pairs and an `unattached_port` diagnostic, like a box that misses.
+  pairs and an `unattached_port` diagnostic, like a box that misses. If a
+  selected terminal attaches on none of the measured islands, extraction
+  exits 1 and names the port and terminal.
 
 A request document carries the members as strings or objects:
 `{"name": "row", "net": "RAIL", "terminals": ["$1.S", {"device": "$2", "terminal": "S"}]}`.

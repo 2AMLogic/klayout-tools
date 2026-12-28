@@ -12,11 +12,15 @@ import klayout.db as kdb
 import pytest
 
 from _extract_resistance_port_terminals_support import (
+    CO,
+    M1,
     RAIL,
+    _fet,
     _group,
     _row,
     _shorted_circuit,
     _tie,
+    _write,
 )
 from klayout_tools.cli import main
 from klayout_tools.extract import ExtractError
@@ -131,6 +135,40 @@ def test_a_selection_without_contacted_diffusion_is_refused_not_dropped():
     ):
         tied_device_ports(None, net, None, None, 0.001, ports, {member: net.cluster_id})
     assert tied_device_ports(None, net, None, None, 0.001, ports, {}) == ([], {})
+
+
+def test_terminal_on_unmeasured_same_named_island_fails_the_cli(tmp_path, capsys):
+    shapes, labels = [], []
+    _fet(shapes, labels, 0, 1)
+    # Leave the source uncontacted. Name the drain after the anonymous source
+    # so only one of the two clusters with that reported name has a graph.
+    shapes = [
+        (layer, box) for layer, box in shapes if layer not in (CO, M1) or box[2] >= 0.5
+    ]
+    labels = [
+        (layer, "$3" if name == "D1" else name, x, y) for layer, name, x, y in labels
+    ]
+    path = _write(tmp_path / "no-source.gds", "TOP", shapes, labels)
+    result = main(
+        [
+            "extract",
+            path,
+            "--deck",
+            "gf180mcu",
+            "--parasitics",
+            "--resistance-graph",
+            "--resistance-port",
+            r"name=end,net=\$3,layer=metal0,box=1.05:0.39:1.27:0.61",
+            "--resistance-port",
+            r"name=both,net=\$3,terminals=$1.S+$1.D",
+            "--format",
+            "json",
+        ]
+    )
+    assert result == 1
+    captured = capsys.readouterr()
+    message = json.loads(captured.out or captured.err)["error"]["message"]
+    assert "'both': device '$1' terminal 'S' has no contacted" in message
 
 
 def test_a_refused_selection_fails_the_cli_with_its_name(tmp_path, capsys):

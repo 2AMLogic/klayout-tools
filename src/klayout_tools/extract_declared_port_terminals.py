@@ -294,3 +294,29 @@ def declared_ties(
         attached.append(tied[0])
         electrode_of[port.name] = port.name
     return attached, electrode_of, declared, missed
+
+
+def require_reported_terminals(
+    ports: Sequence[ResistancePort], ground: Sequence[dict[str, Any]]
+) -> None:
+    """Each selected member must appear on at least one island for its port."""
+    requested = [
+        (port.name, member) for port in ports for member in port.terminals or ()
+    ]
+    if not requested:
+        return
+    # A cluster with no measured geometry never reaches tied_device_ports.
+    # Union the attachments by port (names are unique across the request).
+    attached = {
+        (declaration["name"], DeviceTerminal(**member))
+        for entry in ground
+        for declaration in entry["resistance_graph"].get("declared_ports", ())
+        for member in declaration.get("terminals", ())
+    }
+    for name, member in requested:
+        if (name, member) not in attached:
+            raise ExtractError(
+                f"{FLAG} {name!r}: device {member.device!r} terminal "
+                f"{member.terminal!r} has no contacted source or drain diffusion "
+                "on any measured island of the net for the port to attach to"
+            )
