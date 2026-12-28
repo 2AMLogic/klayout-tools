@@ -9221,7 +9221,24 @@ reports retention problems in its `engine_logs` entry.
 The runner retains raw captured bytes after the process returns. Diagnostic
 parsers decode UTF-8 with replacement for invalid bytes; the retained logs
 keep those bytes and original line endings intact. Launch
-failures retain empty streams and a `launch_failed` metadata record. The
+failures retain empty streams and a `launch_failed` metadata record. That
+includes a script path holding whitespace or a Tcl metacharacter (`;`, `$`,
+`[`, `\`; issue #11679): OpenROAD splices its script argument into Tcl
+source instead of opening it as a file, so rather than let the engine fail
+on it with `wrong # args: should be "sta::include_file filename echo
+verbose"`, `klt` refuses before launching anything, with `could not launch
+openroad: the script path '<path>' contains ' ', which OpenROAD
+re-evaluates as Tcl in its script argument; keep the run's files in a
+directory whose path has no whitespace or Tcl metacharacters ...`. Keep
+`.klt/place-and-route/` (or the request's `outputs.dir`) under a path free
+of those characters; the request's own inputs may stay where they are. A
+script `klt` names itself is never refused: a `hdl_toplevel` holding a
+metacharacter (a Yosys `$paramod\...` escaped identifier) or `%` is
+percent-encoded in `pnr_<top>_<stage>.tcl` and the route-SPEF, corner, ECO and
+macro-model scripts (`$` as `%24`, `\` as `%5C`, `%` as `%25`). The corner,
+ECO and macro-model sessions name their other per-session files after the same
+encoded spelling; the stage netlists, checkpoints and DEF keep the caller's.
+The
 driver waits at most one second at a time so it can handle Ctrl-C, SIGTERM
 or SIGHUP during a stage (#9715). When a configured `stage_timeout_s`
 expires, the driver stops the engine process group and cleans up its recorded
