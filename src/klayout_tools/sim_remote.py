@@ -1043,14 +1043,10 @@ def _default_remote_run_timeout_s(
 def _rewrite_remote_artifact_paths(
     corners: list[dict[str, Any]], *, remote_root: str, local_root: str
 ) -> None:
-    """Rewrite each corner's ``artifacts.*`` and ``passes[].raw`` paths from
-    the remote host (where the pulled report was generated) to the local path
-    :func:`remote_transport.pull_artifacts` just copied them to.
+    """Point a corner's ``artifacts.*`` and ``passes[].raw`` paths at the
+    caller's copies from :func:`remote_transport.pull_artifacts`.
 
-    The response's ``artifacts`` block always describes paths on the caller's
-    own machine (local, local-parallel and remote alike), so a raw remote
-    path would be meaningless there. Only path-valued entries are rewritten;
-    non-path metadata (``raw_bytes``, issue #5622) passes through untouched.
+    Only path strings are rewritten. Metadata such as ``raw_bytes`` is kept.
     """
     for corner in corners:
         artifacts = corner.get("artifacts") or {}
