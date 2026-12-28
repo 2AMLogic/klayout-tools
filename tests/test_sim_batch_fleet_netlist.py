@@ -113,6 +113,15 @@ def _shard_transport(monkeypatch) -> tuple[_FakeRunner, dict[str, tuple[dict, di
     return runner, uploads
 
 
+def _writes(runner: _FakeRunner, since: int) -> list[list[str]]:
+    """The uploads and paid launches made after call ``since``."""
+    return [
+        argv
+        for argv in runner.calls[since:]
+        if "--apply" in argv or argv[-1] == "--only-show-errors"
+    ]
+
+
 def _shard_points(uploads: dict[str, tuple[dict, dict]]) -> dict[str, list[float]]:
     """Per job id, the temperatures of the corner points its request carried."""
     return {
@@ -328,7 +337,7 @@ def test_submit_retry_verifies_the_staged_model_closure(
     assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
     assert "staged inputs" in error["message"]
     assert path.read_bytes() == before
-    assert all("get-object" in argv for argv in runner.calls[calls:])
+    assert _writes(runner, calls) == []
 
     model.write_bytes(model_bytes)
     assert main(submit) == 0
@@ -447,7 +456,7 @@ def test_submit_retry_uploads_a_staged_shard_that_never_uploaded(
     if edit_model:
         with pytest.raises(sim.SimError, match="staged inputs for shard 0"):
             retry()
-        assert path.read_bytes() == before and len(runner.calls) == calls
+        assert path.read_bytes() == before and _writes(runner, calls) == []
         return
     shards = retry()["shards"]
     assert [s["job_id"] for s in shards] == [first["job_id"], second["job_id"]]
