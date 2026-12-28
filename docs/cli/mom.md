@@ -1084,9 +1084,11 @@ model is `native/mom/src/two_port.rs`.
   `stackup` (no shunt, no return path); no `conductivity_S_per_m` on the
   winding (no DC resistance, so no Q); a `position_um` on a terminal port;
   a port count other than two; a non-positive `reference_impedance_ohm`; a
-  winding drawn with polygon outlines (its shunt would be charged on each
-  outline's bounding box while its series path reads the outline — draw it
-  as boxes); and a winding beside other conductors.
+  `frequencies_hz` list that is not strictly ascending (the Q peak and the
+  SRF are read between neighbouring samples); a winding drawn with polygon
+  outlines (its shunt would be charged on each outline's bounding box while
+  its series path reads the outline — draw it as boxes); and a winding beside
+  other conductors.
 - **What it omits.** No skin effect (`R_dc` only), no distributed
   treatment along the path (the shunt is lumped at the two ends), no
   turn-to-turn capacitance beyond what the panel solve gives the winding

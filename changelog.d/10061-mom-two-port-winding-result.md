@@ -15,5 +15,6 @@
   and sweep coverage; data lines and existing fields are unchanged. A
   winding without `ports` keeps its series-only sweep; the model refuses,
   naming the condition, a winding without dielectric layers or
-  `conductivity_S_per_m`, a `position_um` on a terminal port, and a winding
-  drawn with polygon outlines.
+  `conductivity_S_per_m`, a `position_um` on a terminal port, a
+  `frequencies_hz` list that is not strictly ascending, and a winding drawn
+  with polygon outlines.

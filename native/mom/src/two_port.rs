@@ -187,7 +187,8 @@ fn reference_impedance(port: &PortRequest, number: usize) -> Result<f64, String>
 /// Errors (surfaced to Python as `ValueError`) name the condition the
 /// request fails: no `dielectric_stack`, no `conductivity_s_per_m`, a
 /// polygon-drawn winding, a port count other than two, a `position_um` on a
-/// terminal port, or an invalid reference impedance.
+/// terminal port, an invalid reference impedance, or a sweep that is not
+/// strictly ascending.
 pub(crate) fn attach(
     points: &mut [FullWavePoint],
     conductors: &[ConductorRequest],
@@ -253,6 +254,18 @@ pub(crate) fn attach(
         return Err(format!(
             "conductor {:?}: conductivity_s_per_m must be positive, got {sigma}",
             conductor.name
+        ));
+    }
+    // `summarize` reads neighbouring samples as neighbouring frequencies.
+    if let Some(pair) = points
+        .windows(2)
+        .find(|pair| pair[1].frequency_hz <= pair[0].frequency_hz)
+    {
+        return Err(format!(
+            "the two-port winding model needs frequencies_hz in strictly ascending order \
+             (got {} after {}): its Q peak and self-resonance are read between neighbouring \
+             samples",
+            pair[1].frequency_hz, pair[0].frequency_hz
         ));
     }
     let path = layout.conductors[0]

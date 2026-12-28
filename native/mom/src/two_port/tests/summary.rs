@@ -3,7 +3,7 @@ use super::*;
 /// The validation U over the `1e4 S/m` wafer, coarse enough to solve in a
 /// test: 30 um cells (11 of them), 8 um panels, six log-spaced frequencies
 /// over 1..300 GHz -- 1, 3.1, 9.8, 31, 97 and 300 GHz, which bracket the Q
-/// peak near 30 GHz and the reactance crossing above 100 GHz. The axis-
+/// peak near 10 GHz and the reactance crossing near 90 GHz. The axis-
 /// aligned U repeats most cell separations, so the eddy kernel is integrated
 /// a few dozen times per frequency; a spiral's all differ, and
 /// `tests/test_mom_winding_two_port.py` sweeps one through `klt mom` instead.

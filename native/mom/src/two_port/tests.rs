@@ -232,6 +232,24 @@ fn unrepresentable_requests_name_the_condition() {
             ]),
             "port 2's reference_impedance_ohm must be positive",
         ),
+        (
+            strings(&[
+                &winding_json(Some(5.8e7)),
+                LOSSLESS_STACK,
+                PORTS,
+                "\"frequencies_hz\": [2.0e9, 1.0e9]",
+            ]),
+            "strictly ascending order (got 1000000000 after 2000000000)",
+        ),
+        (
+            strings(&[
+                &winding_json(Some(5.8e7)),
+                LOSSLESS_STACK,
+                PORTS,
+                "\"frequencies_hz\": [1.0e9, 1.0e9]",
+            ]),
+            "strictly ascending order",
+        ),
     ];
     for (parts, expected) in &cases {
         let err = solve(parts, COARSE_PANEL_UM).unwrap_err();
