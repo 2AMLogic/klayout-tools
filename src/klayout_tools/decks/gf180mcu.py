@@ -527,6 +527,7 @@ from .gf180mcu_metal import metal_rules
 from .gf180mcu_metaltop import VARIANT_RULES, deck_for_variant  # noqa: F401  (`decks.get_deck` hooks, #10758)
 from .gf180mcu_mim import mim_rules
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
+from .gf180mcu_poly_res import poly_res_rules
 from .gf180mcu_provenance import (
     _df13_provenance,
     _gf180mcu_klayout_deck_provenance,
@@ -547,6 +548,7 @@ DRC_RULE_SOURCES = (
     "gf180mcu_metal",
     "gf180mcu_metaltop",
     "gf180mcu_mim",
+    "gf180mcu_poly_res",
     "gf180mcu_provenance",
     "gf180mcu_sab",
     "gf180mcu_unsalicided_resistors",
@@ -1822,12 +1824,10 @@ def _offgrid_rules() -> list[DrcRule]:
 
 DECK += _offgrid_rules()
 
-# ---------------------------------------------------------------------------
-# Salicide-block (`SB.*`) rules -- `rule_decks/sab.rb` (issues #3001, #9059)
-# ---------------------------------------------------------------------------
-#
-# Transcribed, not transcribed and the reason each: `gf180mcu_sab.py`.
+# `SB.*` (`sab.rb`, #3001/#9059) and `HRES.*` (`hres.rb`, #11185). What is not
+# transcribed, and why, is in each module.
 DECK += sab_rules(_gf180mcu_klayout_deck_provenance)
+DECK += poly_res_rules(_gf180mcu_klayout_deck_provenance)
 
 # ---------------------------------------------------------------------------
 # ESD implant (`ESD.*`) and guard-ring marker (`GR.*`) rules -- `esd.rb`,

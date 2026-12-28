@@ -45,6 +45,7 @@ from typing import Any
 from .decks import DerivedLayer
 from .drc_check_kinds import _GRID_CHECKS
 from .drc_operand_spec import OperandSpec
+from .drc_poly_res import PolyResSpec
 
 #: ``(source_cell, source_path)`` -- both ``None`` when unattributed.
 Attribution = tuple[str | None, list[str] | None]
@@ -239,7 +240,7 @@ def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
     """
     derived = rule.derived_layer
     operand = rule.region_spec
-    if isinstance(operand, OperandSpec):
+    if isinstance(operand, (OperandSpec, PolyResSpec)):
         layers = set(operand.geometry_layers())
     elif derived is None or derived.mode == "scope_other":
         layers = {rule.layer}

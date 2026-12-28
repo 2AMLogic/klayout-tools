@@ -40,6 +40,8 @@ from test_sg13g2_deck import (
 #: meant to resolve against. Overridable so a host that keeps its install
 #: elsewhere can still run the load check below; same env var and default
 #: `tests/test_seal_ring_rules.py` already uses for this PDK.
+# Test for it with os.path, not Path: before Python 3.14 Path.is_file() raises
+# PermissionError where /home/ubuntu exists but belongs to another user.
 _IHP_NGSPICE_DIODES_LIB = (
     Path(os.environ.get("IHP_SG13G2_PDK", "/home/ubuntu/share/pdk/ihp-sg13g2"))
     / "libs.tech/ngspice/models/diodes.lib"
@@ -149,7 +151,7 @@ def test_without_pdk_antenna_diodes_keep_their_bare_d_card(tmp_path: Path):
 
 
 @pytest.mark.skipif(
-    not HAVE_NGSPICE or not _IHP_NGSPICE_DIODES_LIB.is_file(),
+    not HAVE_NGSPICE or not os.path.isfile(_IHP_NGSPICE_DIODES_LIB),
     reason="needs ngspice and a real IHP-Open-PDK install ($IHP_SG13G2_PDK)",
 )
 def test_pdk_resolved_antenna_diode_cards_load_in_ngspice(tmp_path: Path):

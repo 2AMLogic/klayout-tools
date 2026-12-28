@@ -18,8 +18,9 @@ lives in :mod:`.signoff_pex_boundary_paths`.
 
 A ``pex`` envelope's schematic-side content identities are enumerated by
 :func:`klayout_tools.pex_report_check.pex_schematic_inputs`, the reader
-``klt pex --check`` (issue #10806) and item 7's ``_verify_pex_schematic_inputs``
-(:mod:`.signoff`) share; it lives with the verb that writes them.
+``klt pex --check`` (issue #10806) and item 7's
+:func:`.signoff_pex_inputs._verify_pex_schematic_inputs` share; it lives
+with the verb that writes them.
 """
 
 from __future__ import annotations

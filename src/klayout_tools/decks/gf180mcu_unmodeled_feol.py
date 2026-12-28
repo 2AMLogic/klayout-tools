@@ -162,23 +162,6 @@ UNMODELED_FEOL_RULES: dict[str, tuple[str, ...]] = {
         "NAT.8",
         "NAT.9",
     ),
-    # `hres.rb`: the high-sheet Pplus unsalicided Poly2 resistor rules.
-    # The deck recognises the device (`gf180mcu_unsalicided_resistors.py`)
-    # but transcribes none of its `HRES.*` DRC rules.
-    "hres.rb": (
-        "HRES.1",
-        "HRES.10",
-        "HRES.12a",
-        "HRES.12b",
-        "HRES.2",
-        "HRES.3",
-        "HRES.4",
-        "HRES.5",
-        "HRES.6",
-        "HRES.7",
-        "HRES.8",
-        "HRES.9",
-    ),
     # `lres.rb`: the Nplus unsalicided Poly2 resistor rules (`LRES.*`).
     "lres.rb": (
         "LRES.1",

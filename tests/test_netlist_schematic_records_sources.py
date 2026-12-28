@@ -1,7 +1,7 @@
 """Which sources the gates of ``klt netlist`` read as schematics and which
 they take for generator programs (issue #10588).
 
-:func:`klayout_tools.netlist_schematic_records.sources` is the one collector
+:func:`klayout_tools.netlist_sources.sources` is the one collector
 for the five gates that read the schematics. Measured on xschem 3.4.7: it
 runs a program for a subcircuit only when the ``schematic=`` attribute names
 it with arguments, ``schematic=gen.py(1)``, and then writes ``* expanding
@@ -32,11 +32,11 @@ from klayout_tools.netlist_dropped_wires import (
     check_no_dropped_wire,
 )
 from klayout_tools.netlist_record_braces import check_no_record_without_braces
-from klayout_tools.netlist_schematic_records import schematics, sources
 from klayout_tools.netlist_short_records import (
     _REPORTS,
     check_no_short_record,
 )
+from klayout_tools.netlist_sources import schematics, sources
 
 HEADER = "v {xschem version=3.4.7 file_version=1.2}\nG {}\nK {}\nV {}\nS {}\nE {}\n"
 R1 = "C {devices/res.sym} 0 0 0 0 {name=R1 value=1k m=1}"
