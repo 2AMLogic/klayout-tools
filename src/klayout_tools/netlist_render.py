@@ -57,7 +57,7 @@ from pathlib import Path
 from typing import Any
 
 from ._provenance import content_hash_bytes
-from .netlist import _pdk_consistency, _resolve_symbol_path
+from .netlist import _pdk_consistency
 from .netlist_diagnostics import diagnostics_block
 from .netlist_export import NetlistError, _fresh_files, _validate_schematic
 from .netlist_pdk import _pdk_xschem_env, _with_writable_home
@@ -68,6 +68,7 @@ from .netlist_render_sheet import (
     require_rcfiles_loaded,
     sheet_env,
 )
+from .netlist_search_path import resolve_symbol_path
 from .netlist_xschem import (
     DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S,
 )
@@ -353,7 +354,7 @@ def run_render(
     writes nothing to ``output``.
     """
     _validate_render_inputs(schematic, output, timeout_s, rcfile)
-    resolved_symbol_path = _resolve_symbol_path(symbol_path)
+    resolved_symbol_path = resolve_symbol_path(symbol_path)
     pdk_block = _pdk_consistency(rcfile, pdk, pdk_root)
 
     work_dir = tempfile.mkdtemp(prefix="klt-netlist-render-")

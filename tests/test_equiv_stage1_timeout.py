@@ -187,9 +187,9 @@ def test_stage1_timeout_then_a_spent_transition_budget_still_reports(
 
     real_plan = equiv_transition.plan
 
-    def slow_plan(document):
+    def slow_plan(document, sharing=None):
         frozen_transition_clock.advance(100.0)
-        return real_plan(document)
+        return real_plan(document, sharing)
 
     monkeypatch.setattr(equiv_transition, "plan", slow_plan)
     fake = _FakeYosys("", kill_stage1=True)

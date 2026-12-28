@@ -24,9 +24,9 @@ netlist directory (issue #10777); they live in
 
 One gate reads the schematics instead, because the export carries no trace
 of the failure: :func:`check_no_empty_symbol_reference` (issue #10545). It
-takes the schematics and their records from
-:mod:`klayout_tools.netlist_schematic_records`, which reads them for every
-such gate of ``klt netlist``.
+takes the schematics from :mod:`klayout_tools.netlist_sources` and their
+records from :mod:`klayout_tools.netlist_schematic_records`, as every such
+gate of ``klt netlist`` does.
 
 Kept out of :mod:`klayout_tools.netlist` to hold that file at its size
 ceiling. :class:`NetlistError` is imported at top level from
@@ -50,10 +50,10 @@ from .netlist_schematic_records import (
     attributes_end,
     line_number,
     records,
-    schematics,
     shown,
 )
 from .netlist_search_path import search_path_note
+from .netlist_sources import schematics
 
 #: ``error.code`` of the ``--erc`` gate.
 ERC_FINDINGS_CODE = "erc_findings"
@@ -357,9 +357,9 @@ def check_no_empty_symbol_reference(
     So this reads the schematics: ``schematic``, and each one that the
     exported decks (``decks``, file names in ``work_dir``) name in a
     ``** sch_path:`` comment, which xschem writes above a subcircuit it
-    expands. They are collected and read by
-    :mod:`klayout_tools.netlist_schematic_records`, as every gate of ``klt
-    netlist`` reads them: generator programs and unreadable paths are
+    expands. They are collected by
+    :mod:`klayout_tools.netlist_sources`, as for every gate of ``klt
+    netlist``: generator programs and unreadable paths are
     skipped, and the decks do not contain the schematic text that a
     generator emitted.
     """

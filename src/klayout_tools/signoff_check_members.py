@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from ._digest import sha256_file
 from .signoff_artifact import _REASONS, input_artifact_value
@@ -40,6 +40,7 @@ from .signoff_justified_gap import (
     _REASON_STRUCTURAL_ARTIFACT_STALE,
     _REASON_STRUCTURAL_ARTIFACT_UNREADABLE,
 )
+from .signoff_pex_inputs import PEX_LAYOUT_VERIFIED
 from .signoff_records_index import REASONS as _RECORDS_REASONS
 from .signoff_unmet_reasons import (
     _REASON_STALE_EVIDENCE,
@@ -68,6 +69,13 @@ _ITEM_FIELD = re.compile(r"items\.(\d+)(?:\.|\Z)")
 _VERIFICATION_FIELD = re.compile(
     r"\.(?:input_verified|pex_inputs|fv_inputs|sim_closure)(?:\.|\Z)"
 )
+#: A drifted layout verdict of one ``pex`` citation (issue #11577), at the only
+#: paths that carry it: the item index, the citation's slot, its list position.
+#: It speaks for that citation's layout alone, not for the item's other files.
+_LAYOUT_FIELD = re.compile(
+    r"items\.(\d+)\.(citation|citations\.(\d+)|detail\.cited_evidence)"
+    r"\.pex_layout_verified\Z"
+)
 
 #: Spec-row artifact refusals, whose item ``detail.file`` names the artifact.
 _DECLARED_ARTIFACT_REASONS = {
@@ -79,6 +87,8 @@ _DECLARED_ARTIFACT_REASONS = {
 
 #: ``(path, status, role)`` of one bound file that did not verify.
 _File = tuple[str, str, str | None]
+
+_Member = TypeVar("_Member")
 
 
 @dataclass(frozen=True)
@@ -97,11 +107,16 @@ class Findings:
 
     repo_root: str | Path | None
     entries: list[_Finding] = field(default_factory=list)
+    #: A ``pex`` citation's own unverified layout, by ``(row, block, member
+    #: position)`` -- kept apart so a layout verdict names nothing else. Not by
+    #: file or command: two members may share both (a ``pointer``, a ``cwd``).
+    layouts: dict[tuple[Any, ...], list[_File]] = field(default_factory=dict)
 
 
 _ACTIVE: ContextVar[Findings | None] = ContextVar("signoff_findings", default=None)
 _ROW: ContextVar[tuple[int, str] | None] = ContextVar("signoff_row", default=None)
 _BLOCK: ContextVar[str | None] = ContextVar("signoff_block", default=None)
+_MEMBER: ContextVar[int] = ContextVar("signoff_member", default=0)
 
 
 @contextlib.contextmanager
@@ -129,6 +144,14 @@ def row(item_id: int, partition: str) -> contextlib.AbstractContextManager[None]
 def sub_block(name: str) -> contextlib.AbstractContextManager[None]:
     """Scope the grading of one ``composed_of`` sub-block."""
     return _scoped(_BLOCK, name)
+
+
+def each_member(members: Iterable[_Member]) -> Iterator[_Member]:
+    """Yield each member of a list-form entry, scoping its position while the
+    caller grades it (a single-form entry is position 0)."""
+    for position, member in enumerate(members):
+        with _scoped(_MEMBER, position):
+            yield member
 
 
 def _add(when: str, files: Iterable[_File]) -> None:
@@ -171,11 +194,20 @@ def _primary_file(
         return
     recorded = resolution.get("content_hash")
     value = input_artifact_value(resolution["kind"], resolution["envelope"])
+    label = _label(value)
     if (
         resolution.get("content_hash_basis") is not None
         or not isinstance(recorded, str)
-        or _label(value) is None
+        or label is None
     ):
+        return
+    if resolution["kind"] == "pex":
+        # Not read again: attribution states the verdict grading recorded, so
+        # the two cannot contradict each other (issue #11577).
+        key = PEX_LAYOUT_VERIFIED if resolution.get("pex_inputs") else "input_verified"
+        if (verdict := resolution.get(key)) is not True:
+            status = _STALE if verdict is False else _UNVERIFIABLE
+            yield label, status, None
         return
     yield from _listed(
         verify_generic_input_set(
@@ -242,6 +274,9 @@ def resolved(resolution: Mapping[str, Any]) -> None:
     _add(_MOVED, _resolution_files(resolution, findings.repo_root))
     _add(_MOVED, _member_files(resolution))
     _add(_PIN, _pin_file(resolution))
+    if resolution.get("kind") == "pex":
+        key = (_ROW.get(), _BLOCK.get(), _MEMBER.get())
+        findings.layouts[key] = list(_primary_file(resolution, findings.repo_root))
 
 
 def _refused(
@@ -358,36 +393,81 @@ def _item_files(
         yield detail["file"], status, detail.get("document"), None
 
 
+def _member_position(item: Mapping[str, Any], slot: str, listed: str | None) -> int:
+    """The position of the member a :data:`_LAYOUT_FIELD` slot cites."""
+    if listed is not None:
+        return int(listed)
+    if slot == "citation":
+        return 0
+    graded = item.get("citations_graded") or ()  # cited_evidence: first not `met`
+    return next((i for i, row in enumerate(graded) if row.get("status") != "met"), 0)
+
+
+def _layout_moves(
+    result: Mapping[str, Any],
+) -> tuple[list[tuple[int, int]], set[str]]:
+    """``(item index, member position)`` of each drifted layout verdict, and
+    the drift paths that only restate one: its own field and the
+    ``input_verified`` it folds into, on that citation and on its
+    ``citations_graded[]`` row."""
+    moves: list[tuple[int, int]] = []
+    restated: set[str] = set()
+    for entry in result["drift"]:
+        if not (matched := _LAYOUT_FIELD.match(entry["field"])):
+            continue
+        index, slot = int(matched[1]), matched[2]
+        item = result["fresh"]["items"][index]
+        position = _member_position(item, slot, matched[3])
+        moves.append((index, position))
+        restated.add(entry["field"])
+        restated.add(f"items.{index}.{slot}.input_verified")
+        restated.add(f"items.{index}.citations_graded.{position}.input_verified")
+    return moves, restated
+
+
 def annotate(result: dict[str, Any], findings: Findings) -> None:
     """Add ``drift_files[]`` to a ``--check`` response, in place, when a bound
     file is behind a drifted item; ``result`` is otherwise unchanged."""
     fresh = result["fresh"]
+    moves, restated = _layout_moves(result)
     drifted: dict[int, bool] = {}
     for entry in result["drift"]:
+        if entry["field"] in restated:
+            continue
         if matched := _ITEM_FIELD.match(entry["field"]):
             index = int(matched.group(1))
             verification = _VERIFICATION_FIELD.search(entry["field"]) is not None
             drifted[index] = drifted.get(index, False) or verification
-    files: dict[tuple[int, str, str, str | None], dict[str, Any]] = {}
-    for index, moved in sorted(drifted.items()):
-        if index >= len(fresh["items"]):
-            continue
+    behind = [
+        (index, found)
+        for index, moved in sorted(drifted.items())
+        if index < len(fresh["items"])
+        for found in _item_files(fresh["items"][index], fresh["kind"], findings, moved)
+    ]
+    for index, position in moves:
         item = fresh["items"][index]
-        for path, status, role, block in _item_files(
-            item, fresh["kind"], findings, moved
-        ):
-            files.setdefault(
-                (index, path, status, block),
-                {
-                    "field": f"items.{index}",
-                    "item": item.get("id"),
-                    "partition": item.get("partition"),
-                    "path": path,
-                    "status": status,
-                    **({"role": role} if role else {}),
-                    **({"block": block} if block else {}),
-                },
+        graded_row = (item.get("id"), item.get("partition") or fresh["kind"])
+        behind.extend(
+            (index, (path, status, role, None))
+            for path, status, role in findings.layouts.get(
+                (graded_row, None, position), ()
             )
+        )
+    files: dict[tuple[int, str, str, str | None], dict[str, Any]] = {}
+    for index, (path, status, role, block) in sorted(behind, key=lambda b: b[0]):
+        item = fresh["items"][index]
+        files.setdefault(
+            (index, path, status, block),
+            {
+                "field": f"items.{index}",
+                "item": item.get("id"),
+                "partition": item.get("partition"),
+                "path": path,
+                "status": status,
+                **({"role": role} if role else {}),
+                **({"block": block} if block else {}),
+            },
+        )
     if files:
         result["drift_files"] = list(files.values())
         result["fresh"] = result.pop("fresh")

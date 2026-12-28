@@ -87,6 +87,16 @@ ASYNC_KINDS = ("recovery", "removal")
 #: ``klt`` deck is affected.
 PROBE_ABSTOL = "1e-10"
 
+#: What a probe deck's TRIG/TARG card declares as ``on_unreached`` (issue
+#: #11627). ngspice answers a probe that never captures with ``out of
+#: interval`` -- most of a bracket deck's probes, by construction -- and a
+#: deck whose operating point needs a DC homotopy narrates ``singular
+#: matrix`` / ``... stepping failed`` on its way to a completed run beside
+#: them. ``klt sim`` forgives that narration only when no measurement is an
+#: ``error``, so the miss must grade ``not_reached`` (an ``info`` note, value
+#: ``None``) rather than ``error`` for the corner to be read back at all.
+PROBE_ON_UNREACHED = "null"
+
 
 def _schedule(settle: float, max_ramp: float, window: tuple[float, float]):
     pulse_w = max_ramp + settle
@@ -123,7 +133,8 @@ def build_deck(
     edge, which is its opposite. A flop probe gets one card (``c<k>_d``, its
     clock-to-output delay); a latch probe gets two (``c<k>_d``, its
     transparent data-to-output delay, and ``c<k>_h``, the output level held
-    after the enable closed).
+    after the enable closed). Each delay card opts its uncaptured answer in
+    with ``on_unreached: "null"`` (:data:`PROBE_ON_UNREACHED`).
     """
     max_ramp = max(ramps_ns)
     prime, pulse_w, t_early, t_clk, stop = _schedule(settle_ns, max_ramp, window_ns)
@@ -241,6 +252,7 @@ def build_deck(
                         f"TARG v({out_node}) VAL={out_val} {out_dir}=1"
                     ),
                     "unit": "s",
+                    "on_unreached": PROBE_ON_UNREACHED,
                 }
             )
             measurements.append(
@@ -270,6 +282,7 @@ def build_deck(
                     f"TARG v({out_node}) VAL={out_val} {out_dir}=1 {td}"
                 ),
                 "unit": "s",
+                "on_unreached": PROBE_ON_UNREACHED,
             }
         )
     return "\n".join(lines) + "\n", measurements, stop
