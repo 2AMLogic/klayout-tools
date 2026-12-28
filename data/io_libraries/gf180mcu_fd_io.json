@@ -1,0 +1,177 @@
+{
+  "schema": "klt.io_library/1",
+  "name": "gf180mcu_fd_io",
+  "pdk": {"variant": "gf180mcuD"},
+  "source": {"kind": "pdk_library", "library": "gf180mcu_fd_io"},
+  "rail_roles": {
+    "DVDD": "power",
+    "DVSS": "ground",
+    "VDD": "power",
+    "VSS": "ground"
+  },
+  "bond_landing": {"layer": "Metal5", "min_side_um": 40},
+  "pad_label": [81, 10],
+  "core_label": [36, 10],
+  "unused_cell": "gf180mcu_fd_io__asig_5p0",
+  "filler_policy": {
+    "order": [
+      "gf180mcu_fd_io__fill10",
+      "gf180mcu_fd_io__fill5",
+      "gf180mcu_fd_io__fill1",
+      "gf180mcu_fd_io__fillnc"
+    ]
+  },
+  "cells": [
+    {
+      "name": "gf180mcu_fd_io__in_c",
+      "role": "signal_in",
+      "pad_terminal": "PAD",
+      "core_terminals": ["PU", "PD", "Y"],
+      "modes": {
+        "signal_in": {"data_terminal": "Y", "ties": {"PU": "0", "PD": "0"}}
+      },
+      "esd": {
+        "structures": ["comp018green_esd_cdm", "pmos_6p0_esd_40"],
+        "rating": null
+      }
+    },
+    {
+      "name": "gf180mcu_fd_io__in_s",
+      "role": "signal_in",
+      "pad_terminal": "PAD",
+      "core_terminals": ["PU", "PD", "Y"],
+      "modes": {
+        "signal_in": {"data_terminal": "Y", "ties": {"PU": "0", "PD": "0"}}
+      },
+      "esd": {
+        "structures": ["comp018green_esd_cdm", "pmos_6p0_esd_40"],
+        "rating": null
+      }
+    },
+    {
+      "name": "gf180mcu_fd_io__bi_t",
+      "role": "signal_bidir",
+      "pad_terminal": "PAD",
+      "core_terminals": ["A", "Y", "CS", "SL", "IE", "OE", "PU", "PD", "PDRV0", "PDRV1"],
+      "modes": {
+        "signal_out": {
+          "data_terminal": "A",
+          "ties": {"OE": "1", "IE": "0", "CS": "0", "SL": "0", "PU": "0", "PD": "0", "PDRV0": "0", "PDRV1": "0"}
+        },
+        "signal_bidir": {
+          "data_terminal": "A",
+          "ties": {"IE": "1", "CS": "0", "SL": "0", "PU": "0", "PD": "0", "PDRV0": "0", "PDRV1": "0"}
+        }
+      },
+      "pad_current": {"value": 16, "source": "liberty", "corner": "tt_025C_3v30"},
+      "esd": {
+        "structures": ["comp018green_esd_cdm", "pmos_6p0_esd_40"],
+        "rating": null
+      }
+    },
+    {
+      "name": "gf180mcu_fd_io__bi_24t",
+      "role": "signal_bidir",
+      "pad_terminal": "PAD",
+      "core_terminals": ["A", "Y", "CS", "SL", "IE", "OE", "PU", "PD"],
+      "modes": {
+        "signal_out": {
+          "data_terminal": "A",
+          "ties": {"OE": "1", "IE": "0", "CS": "0", "SL": "0", "PU": "0", "PD": "0"}
+        },
+        "signal_bidir": {
+          "data_terminal": "A",
+          "ties": {"IE": "1", "CS": "0", "SL": "0", "PU": "0", "PD": "0"}
+        }
+      },
+      "pad_current": {"value": 24, "source": "liberty", "corner": "tt_025C_3v30"},
+      "esd": {
+        "structures": ["comp018green_esd_cdm", "pmos_6p0_esd"],
+        "rating": null
+      }
+    },
+    {
+      "name": "gf180mcu_fd_io__asig_5p0",
+      "role": "analog",
+      "pad_terminal": "ASIG5V",
+      "core_terminals": ["ASIG5V"],
+      "modes": {
+        "analog": {"data_terminal": "ASIG5V"}
+      },
+      "esd": {
+        "structures": ["comp018green_esd_hbm"],
+        "rating": null
+      }
+    },
+    {
+      "name": "gf180mcu_fd_io__dvdd",
+      "role": "power",
+      "pad_terminal": "DVDD",
+      "feeds": "DVDD",
+      "joins": ["DVDD", "VDD"],
+      "esd": {
+        "structures": ["comp018green_esd_clamp_v5p0_DVDD", "comp018green_esd_rc_v5p0"],
+        "rating": null
+      }
+    },
+    {
+      "name": "gf180mcu_fd_io__dvss",
+      "role": "ground",
+      "pad_terminal": "DVSS",
+      "feeds": "DVSS",
+      "joins": ["DVSS", "VSS"],
+      "esd": {
+        "structures": ["comp018green_esd_clamp_v5p0_DVSS", "comp018green_esd_rc_v5p0"],
+        "rating": null
+      }
+    },
+    {
+      "name": "gf180mcu_fd_io__cor",
+      "role": "corner",
+      "esd": {
+        "structures": [
+          "ESD_CLAMP_COR",
+          "comp018green_esd_clamp_v5p0_1",
+          "comp018green_esd_clamp_v5p0_2",
+          "comp018green_esd_rc_v5p0",
+          "comp018green_esd_rc_v5p0_1"
+        ],
+        "rating": null
+      }
+    },
+    {
+      "name": "gf180mcu_fd_io__fill10",
+      "role": "filler",
+      "esd": {"structures": []}
+    },
+    {
+      "name": "gf180mcu_fd_io__fill5",
+      "role": "filler",
+      "esd": {"structures": []}
+    },
+    {
+      "name": "gf180mcu_fd_io__fill1",
+      "role": "filler",
+      "esd": {"structures": []}
+    },
+    {
+      "name": "gf180mcu_fd_io__fillnc",
+      "role": "filler",
+      "esd": {"structures": []}
+    },
+    {
+      "name": "gf180mcu_fd_io__brk5",
+      "role": "breaker",
+      "breaks": ["DVDD", "DVSS", "VDD"],
+      "keeps": ["VSS"],
+      "esd": {"structures": []}
+    },
+    {
+      "name": "gf180mcu_fd_io__brk2",
+      "role": "breaker",
+      "breaks": ["DVDD", "DVSS", "VDD"],
+      "keeps": ["VSS"],
+      "esd": {"structures": []}
+    }
+  ]
+}
