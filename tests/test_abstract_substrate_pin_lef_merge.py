@@ -414,7 +414,7 @@ def test_isolated_substrate_global_warning_not_fired_without_lef(tmp_path):
 
 def test_isolated_substrate_global_warning_tolerates_a_missing_substrate_net():
     """Unit-tested directly for the ``net is None`` guard: substrate-role
-    pins recorded, but the deck's synthesized substrate global absent from
+    bindings recorded, but the deck's synthesized substrate global absent from
     the emitted netlist's top circuit -- the warning stays silent rather
     than raising. Unreachable through ``_wire_abstract_cells`` today (the
     binding always creates the net it binds to), so no drawn layout can
@@ -429,7 +429,6 @@ def test_isolated_substrate_global_warning_tolerates_a_missing_substrate_net():
     entries = isolated_substrate_global_warning(
         _NoSubstrateNetCircuit(),
         SimpleNamespace(substrate_net="vsubs"),
-        {"SC_BUF": {"VNB"}},
-        [{"cell": "SC_BUF", "instance_count": 2}],
+        {("SC_BUF", 0, "VNB"), ("SC_BUF", 1, "VNB")},
     )
     assert entries == []

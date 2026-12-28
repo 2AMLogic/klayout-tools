@@ -34,7 +34,7 @@ def enclosed_candidates(
     top_cell: Any,
     groups: Sequence[EnclosureGroup],
     cands: list[Any],
-    placed: dict[tuple[int, int], Any],
+    placed: dict[tuple[int, int], list[Any]],
     dbu: float,
 ) -> list[Any]:
     """``cands`` that lie inside every group by its margin, in the order given.
@@ -51,7 +51,7 @@ def enclosed_candidates(
     for group in groups:
         if not cands:
             break
-        polygons = [polygon.dup() for polygon in placed[group.fill_layer].each()]
+        polygons = [kdb.Polygon(box) for box in placed[group.fill_layer]]
         for lay in (group.fill_layer, *group.drawn_layers):
             polygons += _drawn_polygons(kdb, layout, top_cell, lay)
         margin = Fraction(str(group.margin_um)) / unit
