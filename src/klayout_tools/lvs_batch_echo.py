@@ -199,9 +199,10 @@ def net_correspondence_rows(report: Mapping[str, Any]) -> list[dict[str, Any]] |
 def _correspondence_problems(report: dict[str, Any], omitted: bool) -> list[str]:
     """Check the collected rows and count against the staged omission mode.
 
-    Batch supports only the klayout engine, whose matched-net tally counts
-    the same pairs as the full correspondence array. Legacy reports have
-    already been upgraded and must satisfy the same invariant.
+    Batch supports only the klayout engine. Its matched-net tally counts every
+    pairing, while the report builder keeps one row per (circuit scope, layout
+    name, reference name), so the row count is at most that tally, and zero
+    only when the tally is. Upgraded legacy reports are held to the same.
     """
     rows = net_correspondence_rows(report)
     if rows is None:
@@ -216,7 +217,7 @@ def _correspondence_problems(report: dict[str, Any], omitted: bool) -> list[str]
     if not omitted and count != len(rows):
         return [f"net_correspondence_count is {count}, but there are {len(rows)} rows"]
     matched = get_path(report, ("counts", "nets", "matched"))
-    if type(matched) is not int or count != matched:
+    if type(matched) is not int or count > matched or (matched > 0 and count == 0):
         return [
             f"net_correspondence_count is {count}, "
             f"but counts.nets.matched is {matched!r}"

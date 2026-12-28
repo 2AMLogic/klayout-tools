@@ -17,15 +17,23 @@ Shares the executing ``repo`` / ``fake`` fixtures of ``tests/test_lvs_batch.py``
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from klayout_tools import lvs_batch as lb
+from lvs_batch_support import git
 from test_lvs_batch import _batch, _matches_local, _run
 from test_lvs_batch import fake as fake
 from test_lvs_batch import repo as repo
 from test_lvs_batch_binding import _answer_with
 from test_lvs_batch_inputs import _tamper
 from test_lvs_batch_refusals import _batch_inline, _doc_with, _variant
+from test_lvs_same_nets_position_selector import (
+    _AREAS,
+    _four_instance_gds,
+    _reference_spice,
+)
 
 
 def _genuine_report_of(repo, fake, capsys, doc: str) -> str:
@@ -245,6 +253,55 @@ def test_report_without_the_compaction_echo_is_refused(
     assert not out.exists()
 
 
+def _colliding_names_request(repo) -> str:
+    """Two repeated layout labels ``D[0]`` paired with reference nets ``D.0``
+    and ``D_0``, which both print as ``D_0``: two pairings, one row."""
+    _four_instance_gds(repo / "layout" / "four.gds")
+    pins = {("D", 0): "D.0", ("D", 1): "D_0"}
+    (repo / "four.spice").write_text(
+        _reference_spice(pins=pins, areas=_AREAS, extra="Xdig D2 digital")
+    )
+    (repo / "digital.v").write_text("module digital(a); input a; endmodule\n")
+    document = {
+        "layout": {"file": "layout/four.gds", "deck": "sky130", "top": "TOP"},
+        "reference": {
+            "netlist": "four.spice",
+            "top": "TOP",
+            "gate_level_verilog": ["digital.v"],
+            "pin_order_files": ["mylib.spice"],
+        },
+    }
+    path = repo / "lvs-four.json"
+    path.write_text(json.dumps(document))
+    git(repo, "add", "-A", "layout/four.gds", "four.spice", "digital.v", path.name)
+    git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "four")
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    ("extra", "edit"),
+    [([], None), (["--omit-net-correspondence"], None), ([], _pre_11147)],
+    ids=["full", "compact", "older-runner"],
+)
+def test_pairings_sharing_one_row_collect(repo, fake, capsys, extra, edit) -> None:
+    """The matched tally counts pairings, the list one row per printed name
+    pair, so a genuine report's count can be below ``counts.nets.matched``."""
+    doc = _colliding_names_request(repo)
+    local_rc, local = _run(capsys, ["lvs", doc, "--format", "json", *extra])
+    assert local_rc == 0, local
+    matched = local["counts"]["nets"]["matched"]
+    assert local["net_correspondence_count"] == matched - 1
+
+    if edit is not None:
+        _tamper(fake, edit)
+    rc, report = _run(capsys, _batch_inline(doc, *extra))
+
+    assert rc == 0, report
+    assert report["counts"]["nets"]["matched"] == matched
+    assert report["net_correspondence_count"] == matched - 1
+    assert len(report["net_correspondence"]) == (0 if extra else matched - 1)
+
+
 @pytest.mark.parametrize("extra", [[], ["--omit-net-correspondence"]])
 @pytest.mark.parametrize(
     ("edit", "field"),
@@ -318,6 +375,21 @@ def test_malformed_compaction_metadata_is_refused(
         ),
         (
             ["--omit-net-correspondence"],
+            lambda r: r.update(
+                net_correspondence_count=r["counts"]["nets"]["matched"] + 1
+            ),
+            "but counts.nets.matched is",
+        ),
+        (
+            [],
+            lambda r: (
+                r["net_correspondence"].append(r["net_correspondence"][0]),
+                r.update(net_correspondence_count=len(r["net_correspondence"])),
+            ),
+            "but counts.nets.matched is",
+        ),
+        (
+            ["--omit-net-correspondence"],
             lambda r: r["counts"]["nets"].pop("matched"),
             "but counts.nets.matched is None",
         ),
@@ -331,6 +403,8 @@ def test_malformed_compaction_metadata_is_refused(
         "malformed-row",
         "compact-with-rows",
         "compact-false-zero-count",
+        "compact-count-above-matched",
+        "full-rows-above-matched",
         "missing-matched-tally",
     ],
 )
