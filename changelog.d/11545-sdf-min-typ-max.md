@@ -1,13 +1,7 @@
-- docs: `docs/cli/place-and-route.md`'s "SDF export" section now has an
-  "SDF `min:typ:max` members" subsection (#11545) stating, against the
-  pinned build's OpenSTA source and a live run, what the three members of a
-  `post_route_sdf` triplet are: `min` and `max` are the arc's delay at the
-  session's early and late analysis points and `typ` their arithmetic mean,
-  never a Liberty `typ` column. It says which request inputs reach them (the
-  liberty corner, the SPEF parasitics through each driver's load, and the
-  clock mode; no derate, operating-condition or boundary-load setting is
-  applied, and the clock period does not reach the delay tables), that
-  distinct members on a timing check are the normal output for a
-  single-corner Liberty wherever early and late slews differ, and that
-  **v0.10.11** (#10681) is the release from which the post-route SDF of a
-  design with a clock tree differs. No behaviour change.
+- docs: Explain `post_route_sdf` triplets in the place-and-route SDF export
+  guide (#11545). `min` and `max` come from the early and late analysis points,
+  and `typ` is their arithmetic mean before rounding. A single corner can
+  still yield distinct members, for example when a timing check evaluates
+  different slews or a driver sees different early and late loads. The guide
+  describes which inputs affect the values and how propagated clocks since
+  **v0.10.11** (#10681) can change an export for a design with a clock tree.

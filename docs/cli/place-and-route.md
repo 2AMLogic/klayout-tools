@@ -4907,12 +4907,12 @@ recently for the subsection below.
 
 #### SDF `min:typ:max` members (issue #11545)
 
-Every delay in the file is a triplet — each `IOPATH` edge, every
-`TIMINGCHECK` entry (`SETUP`, `HOLD`, `RECOVERY`, `REMOVAL`, `WIDTH`) and each
-`INTERCONNECT` — and the three members are **not** three Liberty corners. Each
-statement below says how it was checked. **Source** is the writer's own code
-in the pinned build: OpenSTA `509913b1`, the `src/sta` submodule of OpenROAD
-`26Q3-1510-g6cb3f2b704` (`sdf/SdfWriter.cc` unless another file is named).
+`IOPATH`, `TIMINGCHECK` and `INTERCONNECT` values are triplets from one
+analysis corner. **Source** refers to OpenSTA `509913b1`, the `src/sta`
+submodule of OpenROAD `26Q3-1510-g6cb3f2b704` (`sdf/SdfWriter.cc` unless
+another file is named).
+[Pinned OpenSTA source](https://github.com/The-OpenROAD-Project/OpenSTA/tree/509913b1398b36eda23caa1f1f380167465dceee)
+
 **Measured** is a live session on that build on 2026-12-27. The *ring* is the
 120-flop sky130 design of "[Clock mode](#clock-mode-clock_mode-issue-10681)"
 above, run through `route` with `post_route_spef: true` and
@@ -4920,111 +4920,97 @@ above, run through `route` with `post_route_spef: true` and
 probe sessions re-run its `post_route_spef` Tcl by hand over the same ODB and
 SPEF.
 
-- **`min` is the arc's delay at the session's early analysis point and `max`
-  the same arc at its late one** (source: `writeArcDelays`, `writeCheck` and
-  `writeWidthCheck` each read `graph_->arcDelay(edge, arc, …)` once with the
-  scene's `min` dcalc index and once with its `max`). A member is a
-  timing-graph delay in the file's unit, printed to three decimals — the
-  delay the same session's slacks were taken with, early on the hold side and
-  late on the setup side.
-- **`typ` is their arithmetic mean, `(min + max) / 2` of the unrounded
-  values** (source: `writeSdfTriple`). No Liberty `typ` column is read; a
-  single-corner Liberty has none to read. Measured: `typ` equals the mean of
-  `min` and `max` to three decimals in all 1,307 ring triplets. Because the
-  unrounded mean is what gets formatted, it can sit one unit in the last
-  place off the mean of the *printed* members: one of the 45 triplets of the
-  5-cell netlist below, `(0.034:0.035:0.035)`. A `PERIOD` check writes one
-  value three times (`writeSdfTriple(min_period, min_period)`), and the
-  header's `VOLTAGE` / `PROCESS` / `TEMPERATURE` `min::max` pairs are the
-  liberty's `default_operating_conditions` at the early and the late analysis
-  point — one liberty, so the same number twice (`1.800::1.800`,
-  `25.000::25.000`; source: `writeHeader`).
-- **With a single-corner Liberty the two analysis points read the same
-  tables, so `min` and `max` differ only through the slews each is evaluated
-  at** (source: the session does one standard-cell `read_liberty`, and
-  `Scene::dcalcAnalysisPtIndex` gives every scene an early and a late
-  point). Those slews are equal until a pin is driven by several timing arcs
-  with the same output transition — a multi-input gate's output, which each
-  input drives through its own table — where OpenSTA keeps the smallest of
-  the arcs' output slews for the early point and the largest for the late one
-  (source: `GraphDelayCalc::annotateDelaySlew`, `annotateLoadDelays`), and
-  the difference propagates downstream. So
-  **distinct members are the normal output of a single-corner file wherever
-  the early and late slews at the arc's pins differ, and three equal members
-  wherever they do not**; the clock mode plays no part in that rule.
-  Measured on a 5-cell sky130 netlist (`dfrtp`, `dfxtp`, `nand2`, `inv`,
-  `dfxtp`; no clock tree): the `nand2`'s own `IOPATH`s and the first flop's
-  `CLK → Q`, `REMOVAL` and `RECOVERY` stay `(x:x:x)`, the inverter behind it
-  is `(0.034:0.035:0.035) (0.027:0.028:0.029)`, and the last flop's
-  `SETUP (negedge D)` is `(0.108:0.109:0.109)` while its `HOLD`s and
-  `SETUP (posedge D)` stay `(x:x:x)`. In the ring — flops, the tree's
-  single-input buffers and inverters and one delay cell, one arc per output
-  transition everywhere — every `IOPATH` (306), `SETUP` (242), `HOLD` (242)
-  and `WIDTH` (242) triplet has three equal members with the clock propagated.
-- **A `TIMINGCHECK` is the liberty's constraint table at two slews**: the
-  data pin's slew at that analysis point, and the clock pin's slew picked by
-  the analysis type (source: `GraphDelayCalc::findCheckEdgeDelays`,
-  `checkEdgeClkSlew`). The session sets no operating conditions, so OpenSTA's
-  default analysis type holds — `on_chip_variation`, measured with
-  `sta::operating_condition_analysis_type` in the `post_route_spef` session —
-  and under it a check takes its clock slew from the *opposite* side:
-  `SETUP` and `RECOVERY` (the late member's side) from the early clock slew,
-  `HOLD` and `REMOVAL` from the late clock slew (source:
-  `Scene::checkClkSlewMinMax`). With an ideal clock that clock slew is the
-  clock's own — 0 here, since the session sets no input transition on the
-  clock port — so only the data slew can split a check. With a propagated
-  clock it is the CLK pin's computed slew at each analysis point instead: the
-  one thing #10681 changed in this file.
+- **`min` and `max` are the arc's timing-graph values at the early and late
+  analysis points, respectively.** `writeArcDelays`, `writeCheck` and
+  `writeTimingChecks` read both indices for `IOPATH` and `INTERCONNECT` arcs,
+  setup/hold/recovery/removal checks, and `WIDTH` checks, respectively. A
+  `PERIOD` check repeats the
+  Liberty minimum-period constraint in all three members (`writePeriodCheck`).
+- **`typ` is `(min + max) / 2` of the unrounded graph values.** OpenSTA
+  computes it in `writeSdfTriple` and defaults to three decimal places in
+  the writer's native `TIMESCALE` (`sdf/Sdf.tcl`, `writeSdfDelay`). The
+  midpoint of the printed endpoints can differ from the printed `typ`, as in
+  the measured sky130 triplet `(0.034:0.035:0.035)` below. When
+  `post_route_sdf_time_unit` changes the unit, klt scales each member as
+  written. For example, `44.373` in the checked-in ASAP7 export at `1ps`
+  becomes `0.044373` at `1ns`.
+- **Distinct members are possible at a single corner, even with an ideal
+  clock.** For example, at a multi-input gate OpenSTA merges output slews for
+  the same transition, keeping the smallest at the early point and the
+  largest at the late point (`GraphDelayCalc::annotateDelaySlew`). Different
+  slews can then produce different delays or check values downstream.
+  Driver load can also differ at equal input slew. The ASAP7 TT Liberty's
+  `BUFx10_ASAP7_75t_R` input `A` has a `rise_capacitance_range` of
+  `(0.904988, 1.20694)` fF, and OpenSTA selects the endpoint for each analysis
+  point (`LibertyReader::readCapacitance`, `Sdc::portCapacitance`). Equality
+  can occur at different slews. For example, the `toy_reg` Liberty fixture's
+  setup table returns 0.2 ns at both ends of its slew range. Rounding can also
+  hide a difference. In a measured 5-cell sky130 netlist with no clock tree,
+  the inverter driven by `nand2` had `IOPATH` triplets `(0.034:0.035:0.035)`
+  and `(0.027:0.028:0.029)`, and the last flop's `SETUP (negedge D)` was
+  `(0.108:0.109:0.109)`. The ring with propagated clocks had equal members
+  in all its `IOPATH`, `SETUP`, `HOLD` and `WIDTH` triplets.
+- **`SETUP`, `HOLD`, `RECOVERY` and `REMOVAL` each evaluate both analysis
+  points.** In the measured session's analysis mode, `on_chip_variation`
+  (OpenSTA's default), `min` uses **early constrained-pin slew and late clock
+  slew**, and `max` uses **late constrained-pin slew and early clock slew**
+  (`GraphDelayCalc::findCheckEdgeDelays`, `Scene::checkClkSlewMinMax`). For an
+  ideal clock the slew comes from the clock's transition, which defaults to
+  zero here and can be set in OpenSTA with `set_clock_transition`
+  (`Clock::slew`, `sdc/Sdc.tcl`). For a propagated clock OpenSTA uses the
+  computed slew at the CLK pin. For each conditional (`COND`) or plain
+  check, `writeCheck` reads the graph values for that check's own arc. A
+  matching conditional and plain pair can therefore have equal or different
+  triplets.
 
-**Which inputs reach the values.** The liberty corner (`request.pdk.corner`,
-the only liberty this session reads — the sweep's other corners are a
-separate session and are never written), the routed parasitics (`read_spef`
-sets each driver's load, the delay tables' second input, and so the slews
-the tables produce: measured, `g10`'s `IOPATH CLK Q` is `(0.301:0.301:0.301)`
-without the SPEF and `(0.314:0.314:0.314)` with it), and the clock mode. The
-net's own RC delay is *not* in the file: all 275 `INTERCONNECT` triplets of
-the ring are `(0.000:0.000:0.000)`, the wire arcs' delay being zero in this
-session at seven digits — the "all-zero `INTERCONNECT`" of the report behind
-this issue. What does not reach them: the session emits no `set_timing_derate`,
-`set_operating_conditions`, `define_corner`, `set_input_transition`,
-`set_load` or `set_clock_uncertainty`
-(`place_and_route_sta._spef_sta_script_lines`), so no derate, no
-operating-condition shift and no boundary load or drive is applied — the
-header's voltage and temperature are the liberty file's own. The clock period
-does not reach the delay tables either: measured, re-running the session over
-the same ODB and SPEF with `create_clock -period 1.0` instead of `2.0` wrote
-a file byte-identical but for `(DATE …)`. Period and I/O delays do shape the
-design the file describes — `cts`, repair and the router run against them —
-so a different period generally yields a different DEF and SPEF; that is the
-design changing, not the writer. The same writer and member rules apply to
-the SDF [`klt sta`](sta.md#post-route-sdf-per-corner-sdf-issue-2886) writes
-per corner, except that its session can also carry `constraints.timing_derate`,
-an input transition or a driving cell, which this one never does.
+**Which inputs reach the values.** The session uses one corner,
+`request.pdk.corner`. It reads the standard-cell Liberty and any supplied
+macro Liberties for that corner (`place_and_route_sta._spef_sta_script_lines`).
+OpenSTA takes the header's `VOLTAGE`, `PROCESS` and `TEMPERATURE` pairs from
+the first Liberty at each analysis point when both have default operating
+conditions (`writeHeader`). The routed SPEF contributes to driver loads and
+thus can change cell delays and slews. In the measured ring, `g10`'s
+`IOPATH CLK Q` was `(0.301:0.301:0.301)` without SPEF and
+`(0.314:0.314:0.314)` with it. `INTERCONNECT` carries each wire edge's computed
+delay (`writeInterconnectFromPin`). All 275 wire edges in this extraction
+had zero delay at seven printed decimal places. Clock mode selects which
+slews reach clock-driven arcs and checks as described above.
+
+The generated Tcl omits `set_timing_derate`, `set_operating_conditions`,
+`set_input_transition`, `set_driving_cell`, `set_load`, `set_clock_transition`
+and `set_clock_uncertainty`. The post-route session therefore applies no
+derating, operating-condition override, boundary drive or load override, or
+clock uncertainty. Clock period constrains timing paths, while the SDF writer
+reads the graph delays and library constraints. In the measured session,
+changing the period from 2 ns to 1 ns over the same ODB and SPEF changed only
+the `(DATE …)` header. Changing period or I/O delays upstream can affect CTS,
+repair and routing and yield different DEF and SPEF inputs. The same writer
+and member rules apply to the per-corner SDF from
+[`klt sta`](sta.md#post-route-sdf-per-corner-sdf-issue-2886), whose session
+also accepts `constraints.timing_derate`, an input transition or a driving
+cell.
 
 **What moved between 0.10.0 and 0.10.12, and how much of it is #10681.** From
-**v0.10.11** (#10681, commit `e4d555413`; not in v0.10.10) the
+**v0.10.11** (#10681, commit `e4d555413`) the
 `post_route_spef` session times a design whose `cts` built a tree with
-propagated clocks, so its SDF differs from one written at v0.10.10 or earlier
-over the same netlist, DEF and SPEF: every register `CLK → Q` arc on that
-clock is looked up at the slew the tree delivers instead of an ideal 0, and
-so is every check on it. The report behind this issue measured 4,183 `IOPATH`
-and 2,640 `TIMINGCHECK` entries moving (a tree flop's `CLK → QN` +8.8 ps at
-typ) and reproduced **both** files exactly with `klt sta` on the same DEF and
-SPEF, toggling only `constraints.propagated_clock`. Distinct members on a
-timing check are not by themselves that change, and a `(x:x:x)` triplet is
-not the single-corner ideal: by the rule above, 3,798 of that design's 6,652
-timing-check triplets already had distinct members at 0.10.0 (2,854 were
-`(x:x:x)`; 1,542 are with propagated clocks). What #10681 added is the clock
-pin's slew as a second input that can differ early from late: in that design
-a tree flop's CLK pin saw 0.0237 ns early and 0.0310 ns late, which moved its
-`CLK → Q` and its checks and split their members. A tree alone does not do
-that. In the ring the tree delivers the same 0.0802 ns slew early and late at
-every register CLK pin, and seeding 0.024 ns early and 0.0310 ns late at the
-clock port leaves them equal (measured; the SDF is then identical under
-`on_chip_variation`, `single` and `bc_wc`). So what made that design's tree
-flops differ early from late was not reproduced here and is not attributed to
-#10681. The values are what the writer intends; none of this is a `write_sdf`
-bug.
+propagated clocks. `CLK → Q` arcs and setup, hold, recovery and removal
+checks on that tree use its computed clock slew. This can change the SDF
+over the same netlist, DEF and SPEF. In the filer's `klt sta` replay at the TT
+corner, toggling only `constraints.propagated_clock` matched all 23,012
+compared `IOPATH` and `TIMINGCHECK` entries to each respective original
+export (ideal for 0.10.0, propagated for 0.10.12). The comparison excluded
+`INTERCONNECT` because the order differed. Between the two modes, 4,183
+`IOPATH` and 2,640 `TIMINGCHECK` entries changed, including a tree flop's
+`CLK → QN` rising `typ` by +8.8 ps.
+[Filer's comparison and method](https://github.com/2AMLogic/klayout-tools/issues/11545#issuecomment-8128866094)
+
+In that design 3,798 of 6,652 timing-check triplets already had distinct
+members with ideal clocks. A propagated tree flop saw 0.0237 ns early and
+0.0310 ns late at CLK, so those two slews contributed to its triplets.
+The ring measurement found 0.0802 ns on both sides at every register CLK
+pin, even after seeding differing input transitions at the clock port. The
+replay attributes the changed entries to using the computed clock slews.
+What caused the filer's early and late tree slews to differ remains open.
 
 ### Measured fidelity ladder (`gcd` / `modexp` / `mult8`, sky130A, `seed: 1`)
 
