@@ -1,39 +1,23 @@
-"""What a map-based ``"yosys-sequential"`` proof needs beyond the induction
-(issue #10176): a faithful re-encoding and a corresponding start.
+"""A mapped sequential proof needs faithful re-encoding and a corresponding
+start in addition to induction (issue #10176).
 
-``equiv_induct`` proves a step, and under ``request.fsm_encoding`` it proves
-it about a gate whose logic reads a *re-encoded* copy of its state register.
-Neither is enough on its own for ``"equivalent"``:
+1. Analyze the same pairs as stage 1 with ``equiv_make -make_assert -encfile``
+   and its blacklist; export JSON for :mod:`klayout_tools.equiv_fsm_design`.
+2. Prove that each defined bit of the decoded and re-encoded register equals
+   the gate's own bit (``sat -prove-x``). Unmapped codes re-encode to ``x``;
+   the induction's ``-undef`` treats them as proving nothing.
+3. Using ``clk2fflogic``, establish correspondence for one step more than
+   the induction depth. Inputs are defined Boolean values, registers are
+   undefined except for declared initial values, and the gold's external
+   reset inputs are held active for the start. Prove any other resets are
+   implied by those inputs. For synchronous resets (#10270), search for a
+   window of ticking clocks under reset. Query for a defined start and rule
+   out any undefined start, excluding vacuous proofs and starts defined for
+   only some inputs. After that start, induction covers every input.
 
-1. **Analyze.** Stage 1's own preparation of both sides, then
-   ``equiv_make -make_assert -encfile`` (with stage 1's ``-blacklist``, so
-   the same pairs are compared) into one module and a Yosys JSON export,
-   read by :mod:`klayout_tools.equiv_fsm_design`.
-2. **The substitution.** For every value of the gate register, each defined
-   bit of the decoded and re-encoded value equals the register's own
-   (``sat -prove-x``; a value the map does not list re-encodes to ``x``,
-   which the induction's ``-undef`` already treats as proving nothing). A
-   map that fails this let the induction evaluate the gate's logic on a
-   state the netlist is not in.
-3. **The start.** ``clk2fflogic``, every register undefined unless it
-   declares an initial value, every input a defined Boolean, and every pair
-   compared for one step more than the induction depth: with the gold
-   design's external reset inputs held active when the pair has an
-   asynchronous reset, else from the declared initial values. No other net
-   is held: the gate's own resets, and any computed by logic, must be proven
-   active from those inputs alone. A model query first shows that a start
-   exists with the mapped registers defined, and a second that none exists
-   with one undefined, so the proof holds neither on ``x === x`` nor by
-   contradiction nor on a register defined only for some inputs. A
-   **synchronous reset** (issue #10270, :mod:`klayout_tools.equiv_fsm_sync`)
-   is held, through a window of ticking clocks that a search finds for it,
-   only up to that start; the induction covers every input after it.
-
-A proof that fails or cannot be established is never ``"equivalent"``: a map
-that re-encoded no register, a reset the gold's external inputs do not imply,
-no reset and no initial value to anchor the start, a flip-flop type whose
-reset is not read, a reset that does not reach the mapped registers,
-constraints that contradict, a timeout or a Yosys error.
+An absent, unfaithful or unanchored mapping, a reset that does not reach the
+mapped registers, contradictory constraints, unsupported state, timeout or
+Yosys failure cannot establish equivalence.
 """
 
 from __future__ import annotations
@@ -46,10 +30,12 @@ from typing import TYPE_CHECKING, Any
 
 from . import equiv_fsm_sync
 from ._yosys_error_messages import yosys_error_message
+from ._yosys_script import yosys_path_token
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
 from .equiv_fsm_design import MAP_MODULE, MODULE, STATES, ProofPlan, plan_proof
 from .equiv_fsm_encoding import _equiv_make_options
+from .equiv_paths import engine_run_kwargs
 from .equiv_transition_budget import Budget
 from .equiv_yosys import (
     _SAT_MODEL_RE,
@@ -62,8 +48,7 @@ from .equiv_yosys import (
 if TYPE_CHECKING:
     from .equiv_seq_stage1 import _SequentialReportContext
 
-#: Artifact file names, all under the request's ``.klt/equiv/`` directory:
-#: a Yosys run reads ``<stem>.ys`` and leaves ``<stem>.log``.
+#: A Yosys run reads ``<stem>.ys`` and leaves ``<stem>.log`` in its run directory.
 ANALYSIS = "equiv_seq_reset_analysis"
 ANALYSIS_SCRIPT = f"{ANALYSIS}.ys"
 ANALYSIS_LOG = f"{ANALYSIS}.log"
@@ -153,7 +138,7 @@ def _analysis_lines(
     )
     options = _equiv_make_options(blacklist_path, report_ctx.encfile)
     lines.append(f"equiv_make -make_assert{options} gold gate {MODULE}")
-    lines += [f"hierarchy -top {MODULE}", f"write_json {json_path}"]
+    lines += [f"hierarchy -top {MODULE}", f"write_json {yosys_path_token(json_path)}"]
     return lines
 
 
@@ -202,7 +187,7 @@ def _proof_lines(
         [f"{start} -prove-skip 1{active} {timeout} {MODULE}"] if active else []
     )
     return [
-        f"read_json {json_path}",
+        f"read_json {yosys_path_token(json_path)}",
         f"sat -enable_undef -set-def-inputs {faithful} {timeout} {MAP_MODULE}",
         "clk2fflogic",
         *implication,
@@ -271,6 +256,8 @@ def _run(
     budget: Budget,
     what: str,
     paths: dict[str, str | None] | None = None,
+    *,
+    option_path: str | None = None,
 ) -> tuple[str, str | None]:
     """Write ``lines`` to ``<output_dir>/<stem>.ys`` and run Yosys on it, one
     budgeted run of the ``what`` stage leaving ``<stem>.log`` beside it:
@@ -291,7 +278,12 @@ def _run(
         return "", expired
     remaining = budget.remaining
     try:
-        result = report_ctx.run_yosys(script, remaining, report_ctx.yosys_binary)
+        result = report_ctx.run_yosys(
+            script,
+            remaining,
+            report_ctx.yosys_binary,
+            **engine_run_kwargs(option_path),
+        )
     except EquivError as exc:
         budget.spent("launching Yosys")
         return "", str(exc)
@@ -327,7 +319,15 @@ def _analyze(
     except (OSError, EquivError) as exc:
         budget.spent("writing the analysis script")
         return "inconclusive", None, f"could not write the analysis script ({exc})"
-    stdout, failure = _run(report_ctx, output_dir, ANALYSIS, lines, budget, "analysis")
+    stdout, failure = _run(
+        report_ctx,
+        output_dir,
+        ANALYSIS,
+        lines,
+        budget,
+        "analysis",
+        option_path=blacklist_path or report_ctx.encfile,
+    )
     if failure is not None:
         return "inconclusive", None, f"the analysis {failure}"
     return _plan_analysis(design, signals, stdout, paths, budget)

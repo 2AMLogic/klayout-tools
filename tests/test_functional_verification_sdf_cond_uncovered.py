@@ -64,45 +64,6 @@ def test_a_commented_out_cell_block_is_not_a_second_block(tmp_path):
     assert [record["instance"] for record in step.carried] == ["u"]
 
 
-@pytest.mark.parametrize(
-    "second",
-    [
-        _four("u_blk\\/_1_"),
-        _cell("u_blk\\/_1_ /* again */", "(IOPATH A Y (1) (1))"),
-        _cell("u_blk\\/_1_", "(IOPATH A Y (1) (1))"),
-    ],
-    ids=["same-entries", "comment", "bare-only"],
-)
-def test_an_escaped_instance_named_by_two_cell_blocks_is_not_retyped(tmp_path, second):
-    # Two wrapper modules of one name would be a hard Icarus build error, so
-    # the block count must see through the SDF's escapes (issue #11653).
-    top = _TOP.replace("cellx u (", "cellx \\u_blk/_1_ (")
-    record = _uncovered(
-        tmp_path, _sdf(_four("u_blk\\/_1_"), second), _sources(tmp_path, top=top)
-    )
-    assert record == {
-        "instance": "u_blk\\/_1_",
-        "celltype": "cellx",
-        "reason": "2 CELL blocks name this instance, and the wrapper carries the "
-        "delays of one block only",
-    }
-
-
-def test_a_plain_and_an_escaped_spelling_of_one_instance_are_two_blocks(tmp_path):
-    top = _TOP.replace("cellx u (", "cellx u$1 (")
-    record = _uncovered(
-        tmp_path,
-        _sdf(_four("u\\$1"), _cell("u$1", "(IOPATH A Y (1) (1))")),
-        _sources(tmp_path, top=top),
-    )
-    assert record == {
-        "instance": "u\\$1",
-        "celltype": "cellx",
-        "reason": "2 CELL blocks name this instance, and the wrapper carries the "
-        "delays of one block only",
-    }
-
-
 def test_two_instances_spelling_one_wrapper_name_are_not_both_wrapped(tmp_path):
     top = _TOP.replace(
         "  cellx u (.A(a), .B(b), .Y(y));",
@@ -347,6 +308,38 @@ def test_the_uncovered_records_name_the_instance_and_cell(tmp_path):
         }
     ]
     assert step.carried[0]["instance"] == "v"
+
+
+def test_a_repeated_uncovered_record_is_kept_once_in_first_occurrence_order(
+    tmp_path,
+):
+    sdf = _sdf(
+        _four("u"),
+        _cell("v", _four_entries_text(), kind="INCREMENT"),
+        _four("u"),
+        _cell("w", _four_entries_text(), celltype="a.b"),
+    )
+    step = _apply(tmp_path, sdf, _sources(tmp_path))
+    assert step.carried == [] and not (tmp_path / "out").exists()
+    assert step.uncovered == [
+        {
+            "instance": "u",
+            "celltype": "cellx",
+            "reason": "2 CELL blocks name this instance, and the wrapper carries "
+            "the delays of one block only",
+        },
+        {
+            "instance": "v",
+            "celltype": "cellx",
+            "reason": "its CELL holds an entry the wrapper does not carry (CONDELSE, "
+            "INCREMENT or a non-IOPATH delay entry)",
+        },
+        {
+            "instance": "w",
+            "celltype": "a.b",
+            "reason": "its CELLTYPE 'a.b' is not a plain identifier",
+        },
+    ]
 
 
 def test_the_refusal_names_the_instances_the_wrapper_left(tmp_path):

@@ -278,3 +278,46 @@ def test_a_second_block_is_counted_however_its_keywords_are_spelled(tmp_path, ke
         "2 CELL blocks name this instance, and the wrapper carries the delays "
         "of one block only"
     ]
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        _four("u_blk\\/_1_"),
+        _cell("u_blk\\/_1_ /* again */", "(IOPATH A Y (1) (1))"),
+        _cell("u_blk\\/_1_", "(IOPATH A Y (1) (1))"),
+    ],
+    ids=["same-entries", "comment", "bare-only"],
+)
+def test_an_escaped_instance_named_by_two_cell_blocks_is_not_retyped(tmp_path, second):
+    # Two wrapper modules of one name would be a hard Icarus build error, so
+    # the block count must see through the SDF's escapes (issue #11653).
+    top = _TOP.replace("cellx u (", "cellx \\u_blk/_1_ (")
+    step = _apply(
+        tmp_path, _sdf(_four("u_blk\\/_1_"), second), _sources(tmp_path, top=top)
+    )
+    assert step.carried == []
+    [record] = step.uncovered
+    assert record == {
+        "instance": "u_blk\\/_1_",
+        "celltype": "cellx",
+        "reason": "2 CELL blocks name this instance, and the wrapper carries the "
+        "delays of one block only",
+    }
+
+
+def test_a_plain_and_an_escaped_spelling_of_one_instance_are_two_blocks(tmp_path):
+    top = _TOP.replace("cellx u (", "cellx u$1 (")
+    step = _apply(
+        tmp_path,
+        _sdf(_four("u\\$1"), _cell("u$1", "(IOPATH A Y (1) (1))")),
+        _sources(tmp_path, top=top),
+    )
+    assert step.carried == []
+    [record] = step.uncovered
+    assert record == {
+        "instance": "u\\$1",
+        "celltype": "cellx",
+        "reason": "2 CELL blocks name this instance, and the wrapper carries the "
+        "delays of one block only",
+    }

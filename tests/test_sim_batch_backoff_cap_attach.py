@@ -1,0 +1,103 @@
+"""Collecting a ``--submit-only`` run under ``batch.capacity_backoff_cap_s``
+(issue #11352): the cap is part of ``request_sha256``, and a ``batch`` block
+holding only the wait may be omitted on ``--attach``."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim
+from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_shards as sbs
+from klayout_tools.sim_checkpoint_file import INIT_KEYED
+from test_sim_batch import (
+    _batch_request,
+    _FakeRunner,
+    _install_fake_batch_transport,
+    _sim_report,
+    _split_runner,
+    _status,
+    _write_body,
+    _write_request,
+)
+
+
+@pytest.mark.parametrize("legacy_map", [False, True], ids=["current", "legacy"])
+def test_attach_collects_both_shards_after_omitting_wait_only_batch(
+    tmp_path, monkeypatch, legacy_map
+):
+    runner, sizes = _split_runner(monkeypatch)
+    request = _batch_request(
+        tmp_path, remote={"hosts": 2}, corners={"temperature_c": [25, 27]}
+    )
+    fleet = request.pop("batch")
+    monkeypatch.setenv(sb.PROVISION_SCRIPT_ENV, fleet["provision_script_path"])
+    monkeypatch.setenv(sb.BUCKET_ENV, fleet["bucket"])
+    _write_body(tmp_path)
+    path = _write_request(tmp_path, {**request, "batch": {"capacity_wait_s": 600}})
+    artifacts = str(tmp_path / "out")
+    submitted = sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
+    assert sizes == [1, 1]
+    job_ids = [shard["job_id"] for shard in submitted["shards"]]
+    map_path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    if legacy_map:
+        # Older maps kept the empty block and used the digest to vouch for
+        # init lines before the fingerprint included them.
+        document = json.loads(map_path.read_text())
+        del document[INIT_KEYED]
+        document["request_sha256"] = sbs.legacy_request_sha256({**request, "batch": {}})
+        map_path.write_text(json.dumps(document))
+
+    _write_request(tmp_path, request)
+    runner.calls.clear()
+    report = sim.run_sim(
+        str(path), artifacts_dir=artifacts, attach_job_id=str(map_path)
+    )
+
+    assert report["environment"]["remote"]["job_ids"] == job_ids
+    assert [corner["status"] for corner in report["corners"]] == ["pass", "pass"]
+    assert not runner.argvs_matching("launch")
+
+
+@pytest.mark.parametrize("hosts", [1, 2])
+def test_attach_after_upgrade_with_unchanged_request(tmp_path, monkeypatch, hosts):
+    """A client before #11352 accepted the cap as an unknown key and hashed it.
+    Every reader of a recorded digest compares against what this client
+    computes, so the two must be the same value (issue #11352)."""
+    if hosts == 1:
+        runner = _FakeRunner()
+        _install_fake_batch_transport(monkeypatch, runner=runner)
+        runner.default = fake_completed(_status("done"))
+        runner.outputs = {"report.json": _sim_report(["tt_1.800_25", "tt_1.800_27"])}
+    else:
+        runner, _ = _split_runner(monkeypatch)
+    request = _batch_request(
+        tmp_path, remote={"hosts": hosts}, corners={"temperature_c": [25, 27]}
+    )
+    request["batch"].update(capacity_wait_s=1800, capacity_backoff_cap_s=60)
+    _write_body(tmp_path)
+    path = _write_request(tmp_path, request)
+    artifacts = str(tmp_path / "out")
+    submitted = sim.run_sim(str(path), artifacts_dir=artifacts, submit_only=True)
+
+    # The earlier writer's digest, spelled out: only the wait left out.
+    batch = {k: v for k, v in request["batch"].items() if k != "capacity_wait_s"}
+    earlier = json.dumps(
+        {**request, "batch": batch}, sort_keys=True, separators=(",", ":")
+    )
+    assert submitted["request_sha256"] == hashlib.sha256(earlier.encode()).hexdigest()
+    target = submitted["job_id" if hosts == 1 else "manifest_path"]
+    runner.calls.clear()
+    report = sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=target)
+    assert [corner["status"] for corner in report["corners"]] == ["pass", "pass"]
+    assert not runner.argvs_matching("launch")
+
+    changed = {**request, "analysis": {"kind": "tran", "args": "1n 2u"}}
+    _write_request(tmp_path, changed)
+    with pytest.raises(sim.SimError) as error:
+        sim.run_sim(str(path), artifacts_dir=artifacts, attach_job_id=target)
+    assert error.value.code == "resume_fingerprint_mismatch"

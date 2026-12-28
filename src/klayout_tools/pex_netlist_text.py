@@ -25,7 +25,7 @@ from typing import Any, Generic, TypeVar
 from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
 from ._spice_tokens import spice_nodes, split_card_assignments, split_spice_tokens
 from ._text import read_text as _read_text
-from .op_sanity import INCLUDE_CARD_RE, IncludeState, expand_includes
+from .op_sanity_includes import INCLUDE_CARD_RE, IncludeState, expand_includes
 from .pex_asap7 import DEVICE_MODEL_CARD_PREFIXES
 
 #: A ``.subckt`` header line -- ``group("body")`` is everything after the
