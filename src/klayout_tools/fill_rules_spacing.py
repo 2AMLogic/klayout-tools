@@ -15,12 +15,15 @@ Neighbour geometry does not contribute to the entry's density.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
+from fractions import Fraction
+from math import ceil
 from typing import Any
 
 from .fill import _layer_region
-from .fill_rules_enclosure import _drawn_polygons
+from .fill_rules_enclosure import _drawn_polygons, _within, dbu_units
 from .fill_rules_exact import clear_of
 from .fill_rules_file import FillRule
+from .fill_rules_union import ExactUnion
 
 
 def free_area(
@@ -67,14 +70,15 @@ def slope_filter(
     layout: Any,
     top_cell: Any,
     rule: FillRule,
-    area: Any,
+    outline: Sequence[Any],
     file_rules: Sequence[FillRule],
     dbu: float,
 ) -> Callable[[list[Any]], list[Any]]:
     """A filter for the sites :func:`free_area` yields: those that do keep
-    ``rule``'s distances from the sloped edges as drawn, and do not cross a
-    sloped edge of ``area``. The free area itself has those edges rounded to
-    the dbu. Fill placed in this run is rectangles, so needs no such test."""
+    ``rule``'s distances from the sloped edges as drawn, and lie inside a
+    sloped boundary ``outline`` as drawn. The free area itself has those edges
+    rounded to the dbu. Exclusion boxes and the fill placed in this run are
+    rectangles, so need no such test."""
     groups = []
     for lay, spacing in _keep_outs(rule, file_rules):
         sloped = [
@@ -83,11 +87,14 @@ def slope_filter(
             if not polygon.is_rectilinear()
         ]
         if sloped:
-            groups.append((sloped, round(spacing / dbu)))
-    limit = [p.dup() for p in area.each_merged() if not p.is_rectilinear()]
+            groups.append((sloped, dbu_units(spacing, dbu)))
+    boundary = None
+    if any(not polygon.is_rectilinear() for polygon in outline):
+        boundary = ExactUnion(kdb, outline)
 
     def clear(sites: list[Any]) -> list[Any]:
-        sites = clear_of(kdb, limit, 0, sites, solid=False)
+        if boundary is not None:
+            sites = _within(kdb, boundary, Fraction(0), sites)
         for sloped, margin in groups:
             sites = clear_of(kdb, sloped, margin, sites)
         return sites
@@ -127,9 +134,10 @@ def spacing_report(rule: FillRule) -> dict[str, dict[str, float]]:
 
 def _sized(region: Any, spacing_um: float, dbu: float) -> Any:
     """``region`` grown by ``spacing_um`` on every side (square corners):
-    what fill keeps out of. A spacing of zero leaves it as it is, so fill
-    may touch."""
-    spacing_dbu = round(spacing_um / dbu)
+    what fill keeps out of. A distance that is not a whole number of database
+    units is rounded up, so that it is kept in full. A spacing of zero leaves
+    the region as it is, so fill may touch."""
+    spacing_dbu = ceil(dbu_units(spacing_um, dbu))
     return region.sized(spacing_dbu) if spacing_dbu else region
 
 

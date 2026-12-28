@@ -42,21 +42,25 @@ def enclosed_candidates(
     ``placed`` is the fill placed earlier in this run, by fill layer. An empty
     union keeps nothing.
     """
-    # GDS readback can shift a nominal decimal DBU by one float step.
-    nominal_dbu = float(f"{dbu:.15g}")
-    if nextafter(dbu, nominal_dbu) == nominal_dbu:
-        dbu = nominal_dbu
-    unit = Fraction(str(dbu))
-
     for group in groups:
         if not cands:
             break
         polygons = [kdb.Polygon(box) for box in placed[group.fill_layer]]
         for lay in (group.fill_layer, *group.drawn_layers):
             polygons += _drawn_polygons(kdb, layout, top_cell, lay)
-        margin = Fraction(str(group.margin_um)) / unit
+        margin = dbu_units(group.margin_um, dbu)
         cands = _within(kdb, ExactUnion(kdb, polygons), margin, cands)
     return cands
+
+
+def dbu_units(value_um: float, dbu: float) -> Fraction:
+    """``value_um`` in database units, exactly as the two are written: it need
+    not be a whole number of them."""
+    # GDS readback can shift a nominal decimal DBU by one float step.
+    nominal_dbu = float(f"{dbu:.15g}")
+    if nextafter(dbu, nominal_dbu) == nominal_dbu:
+        dbu = nominal_dbu
+    return Fraction(str(value_um)) / Fraction(str(dbu))
 
 
 def _drawn_polygons(

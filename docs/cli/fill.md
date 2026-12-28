@@ -122,8 +122,9 @@ given. A small file:
   size does.
 - Beside a sloped edge, a rectangle's clearance is decided exactly from the
   shapes as drawn: it does not cross the edge, and it keeps `spacing_um`, a
-  marker's distance and a `spacing_to` distance by Euclidean measure. This
-  holds for one size or several.
+  marker's distance and a `spacing_to` distance by Euclidean measure. A
+  sloped `prBoundary` holds every rectangle inside its drawn edges, with or
+  without `--exclude` boxes. This holds for one size or several.
 - `grid_um` puts the rectangles on a lattice counted from the layout origin:
   each sits at `i*x, j*y`, so it lines up with a regular gate or fin pattern.
   Each pitch must fit every listed rectangle plus its gap on that axis. The
@@ -150,8 +151,10 @@ given. A small file:
 ### Keep-out distances and neighbour spacing
 
 Each distance is measured from the edges of the shapes it names, with square
-corners, and a fill rectangle may sit exactly at the distance. What counts
-for each:
+corners, and a fill rectangle may sit exactly at the distance. A distance
+that is not a whole number of database units is never rounded down: it is
+rounded up to the next unit (beside a sloped edge too, where the exact test
+then confirms the distance asked for). What counts for each:
 
 - `spacing_um`: the entry's own drawing layer, and the fill already on its
   fill layer (on both, when it names [two](#two-fill-layers)).
@@ -289,9 +292,10 @@ With `min_density` a window is filled until it reaches the minimum; with
 `max_density` never past the maximum; with neither, every free tile is used.
 A tile that crosses a window edge counts its clipped area in **every** window
 it overlaps, so a maximum is never exceeded by added fill, whatever the tile
-size. Areas are not rounded to whole database units: half a square unit of a
-sloped shape counts, and a window side cuts it where it crosses (a sloped
-boundary's own cut is rounded to the unit). A window already above the maximum
+size. Drawn areas are taken from the shapes as drawn, without rounding to
+database units: half a square unit of a sloped shape counts, and overlapping
+shapes, window sides and a sloped boundary cut it exactly where they cross.
+A window already above the maximum
 from its drawn shapes gets no fill
 and is reported. After filling, each window still below the minimum, or above
 the maximum, is listed in that layer's `misses`: by window, and with the

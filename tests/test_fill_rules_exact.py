@@ -92,9 +92,9 @@ def test_a_window_side_cuts_a_sloped_shape_exactly(tmp_path):
 def test_a_hole_in_a_sloped_shape_is_not_counted():
     outer = kdb.Polygon([kdb.Point(*p) for p in [(0, 0), (10, 0), (10, 9), (0, 10)]])
     outer.insert_hole([kdb.Point(*p) for p in [(2, 2), (6, 2), (6, 6), (2, 6)]])
-    windows = [kdb.Region(kdb.Box(0, 0, 5, 10)), kdb.Region(kdb.Box(5, 0, 10, 10))]
+    windows = [kdb.Box(0, 0, 5, 10), kdb.Box(5, 0, 10, 10)]
 
-    areas = covered_areas(kdb, kdb.Region(outer), windows)
+    areas = covered_areas(kdb, [outer], [kdb.Polygon(kdb.Box(0, 0, 10, 10))], windows)
 
     # Under the edge y = 10 - x/10: 48.75 and 46.25, less the hole's 12 and 4.
     assert areas == [36.75, 42.25]
@@ -140,3 +140,77 @@ def test_each_distance_is_kept_from_a_sloped_edge_as_drawn(tmp_path, layer, over
             or x0 >= 18
             or y0 >= 28
         )
+
+
+def test_the_density_cap_counts_a_union_from_the_contours_as_drawn(tmp_path):
+    """The triangle's long side leaves the rectangle at y = 8.2: the drawing
+    covers 6 + 1.8 of the 100, so a 1 x 1 fallback after fourteen 2 x 2 tiles
+    would make 64.8, past the cap of 64.5."""
+    src = _whole_um(
+        tmp_path,
+        [(FIN, [(5, 7), (10, 7), (5, 9)]), (FIN, [(5, 7), (7, 7), (7, 10), (5, 10)])],
+    )
+    path = rules(tmp_path, entry(fill_size_um=[[2, 2], [1, 1]], max_density=0.645))
+    out = tmp_path / "out.gds"
+
+    report = run(src, path, out, extent_um=(0, 0, 10, 10), window_um=10)
+
+    e = report["layers"][0]
+    tiles = _boxes(out, FIN_FILL)
+    assert [(x1 - x0, y1 - y0) for x0, y0, x1, y1 in tiles] == [(2, 2)] * 14
+    assert e["density_before"]["max"] == 0.078
+    assert e["density_after"]["max"] == 0.638
+
+
+def test_a_sloped_boundary_holds_every_tile_beside_an_exclusion_box(tmp_path):
+    """The boundary is 3x + 10y <= 30. The exclusion box's right side crosses
+    it at y = 1.8, where the 2 x 1 tile fits and the 1 x 1 one at (6, 0) does
+    not: its upper right corner gives 31."""
+    src = _whole_um(tmp_path, [(PRB, [(0, 0), (10, 0), (0, 3)])])
+    path = rules(tmp_path, entry(fill_size_um=[[2, 1], [1, 1]]))
+    out = tmp_path / "out.gds"
+
+    run(
+        src,
+        path,
+        out,
+        boundary="prBoundary",
+        extent_um=None,
+        exclude_um=[(0, 0, 4, 3)],
+        window_um=10,
+    )
+
+    assert _boxes(out, FIN_FILL) == [(4, 0, 6, 1)]
+
+
+@pytest.mark.parametrize(
+    "layer, overrides",
+    [
+        (FIN, {"spacing_um": 1.45}),
+        (GATE, {"spacing_to": {"20/0": 1.45}}),
+        (NO_FILL, {"exclude_layers": [{"layer": list(NO_FILL), "spacing_um": 1.45}]}),
+    ],
+)
+@pytest.mark.parametrize(
+    "shape",
+    [[(0, 0), (8, 0), (0, 8)], [(0, 0), (8, 0), (8, 8), (0, 8)]],
+    ids=["sloped", "rectilinear"],
+)
+def test_a_fractional_distance_is_kept_in_full(tmp_path, layer, overrides, shape):
+    """1.45 database units: more than the sqrt(2) from (5, 5) to the sloped
+    side, and more than the 1 it would round to beside the square's."""
+    src = _whole_um(tmp_path, [(layer, shape)])
+    path = rules(tmp_path, entry(fill_size_um=[[3, 3], [1, 1]], **overrides))
+    out = tmp_path / "out.gds"
+
+    run(src, path, out, extent_um=(0, 0, 12, 12), window_um=12)
+
+    tiles = _boxes(out, FIN_FILL)
+    assert tiles
+    for x0, y0, _x1, _y1 in tiles:
+        if len(shape) == 3:
+            assert (x0 + y0 > 8 and (x0 + y0 - 8) ** 2 >= 2 * 1.45**2) or (
+                x0 >= 10 or y0 >= 10
+            )
+        else:
+            assert max(x0 - 8, 0) ** 2 + max(y0 - 8, 0) ** 2 >= 1.45**2

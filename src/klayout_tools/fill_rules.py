@@ -54,6 +54,7 @@ from typing import Any
 from ._layout import bbox_um_dict
 from .fill import (
     DEFAULT_WINDOW_UM,
+    PR_BOUNDARY,
     FillError,
     _density_stats_of,
     _exclusion_region,
@@ -64,11 +65,12 @@ from .fill import (
     _windows,
     _write_fill,
 )
-from .fill_rules_enclosure import enclosed_candidates
-from .fill_rules_exact import covered_areas, twice_area
+from .fill_rules_enclosure import _drawn_polygons, enclosed_candidates
+from .fill_rules_exact import covered_areas
 from .fill_rules_file import FillRule, fill_order, load_fill_rules
 from .fill_rules_sizes import select_sizes
 from .fill_rules_spacing import free_area, slope_filter, spacing_report
+from .fill_rules_union import areas_in
 
 #: A window counts as at a density limit while it is within this of it, so a
 #: limit that is exactly met is neither refused nor reported as missed.
@@ -149,7 +151,13 @@ def run_fill_rules(
     if window_dbu <= 0:
         raise FillError("--window too small to represent at this dbu")
     excluded = _exclusion_region(kdb, exclude_um, dbu)
-    tiling = _Tiling(kdb, bounds, window_dbu)
+    # The boundary as drawn: merging sloped shapes into ``bounds`` rounds them.
+    outline = (
+        _drawn_polygons(kdb, layout, top_cell, PR_BOUNDARY)
+        if boundary is not None
+        else [polygon.dup() for polygon in bounds.each()]
+    )
+    tiling = _Tiling(kdb, bounds, window_dbu, outline)
 
     placed: dict[tuple[int, int], list[Any]] = {}
     reports: dict[tuple[int, int], dict[str, Any]] = {}
@@ -222,19 +230,23 @@ class _Tiling:
     """The density windows over a boundary, each clipped to it, and the
     regular lattice (``fill._windows``) they tile."""
 
-    def __init__(self, kdb: Any, bounds: Any, window_dbu: int) -> None:
+    def __init__(
+        self, kdb: Any, bounds: Any, window_dbu: int, outline: list[Any]
+    ) -> None:
         self.kdb = kdb
         self.window_dbu = window_dbu
         self.windows = _windows(kdb, bounds, window_dbu)
-        self.regions = [kdb.Region(win) & bounds for win in self.windows]
-        self.areas: list[float] = [twice_area(r) / 2 for r in self.regions]
+        self.outline = outline
+        self.areas: list[float] = [
+            float(area) for area in areas_in(kdb, outline, self.windows)
+        ]
         box = bounds.bbox()
         self.origin = (box.left, box.bottom)
         self.columns = -(-(box.right - box.left) // window_dbu)
 
-    def covered(self, region: Any) -> list[float]:
-        """``region``'s area inside each window, in dbu^2."""
-        return covered_areas(self.kdb, region, self.regions)
+    def covered(self, polygons: list[Any]) -> list[float]:
+        """The area ``polygons`` cover of each window, in dbu^2."""
+        return covered_areas(self.kdb, polygons, self.outline, self.windows)
 
     def overlapped(self, tile: Any) -> list[tuple[int, float]]:
         """(window index, the tile's area inside it) for every window the tile
@@ -286,9 +298,14 @@ def _fill_rule(
     drawn.merge()
     free = free_area(kdb, layout, top_cell, rule, drawn, area, file_rules, placed, dbu)
 
-    before = tiling.covered(drawn)
+    shapes = [
+        polygon
+        for lay in (rule.layer, *rule.fill_layers)
+        for polygon in _drawn_polygons(kdb, layout, top_cell, lay)
+    ]
+    before = tiling.covered(shapes)
     floors, caps = _limits(rule, tiling.areas)
-    clear = slope_filter(kdb, layout, top_cell, rule, area, file_rules, dbu)
+    clear = slope_filter(kdb, layout, top_cell, rule, tiling.outline, file_rules, dbu)
     split, used, covered = select_sizes(
         kdb,
         rule,
