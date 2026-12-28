@@ -240,8 +240,9 @@ from .lvs_combine import (
 from .lvs_combine_lineage import FoldLineage
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_composite_reference import read_netlist
-from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
+from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind, _warning_absent
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
+from .lvs_deck_drift import mark_deck_only_drift
 from .lvs_deck_module import _DECK_FILE_GIVEN_KEY as _DECK_FILE_GIVEN_KEY
 from .lvs_deck_module import (
     layout_deck_hash_checks,
@@ -1610,14 +1611,13 @@ def check_lvs_report(
     skip_external_pin_order: bool = False,
 ) -> dict[str, Any]:
     """Verify a committed ``klt lvs --format json`` report without re-running
-    the compare engine (``klt lvs --check``, issue #1106).
-
-    Re-hashes ``layout``/``reference`` against ``environment.*_sha256``,
-    ``provenance.pin_order_sources[]`` digests/includes (#8306), ``provenance.deck``,
-    ``provenance.extraction_deck`` (#11045) or ``provenance.runset``, and
-    ``environment.*_netlist_closure`` (#8424, #9551).
+    the compare engine (``klt lvs --check``, issue #1106). Re-hashes ``layout``
+    and ``reference`` against ``environment.*_sha256``, the pin-order digests and
+    includes (#8306), ``provenance.deck``/``provenance.extraction_deck`` (#11045)
+    or ``provenance.runset``, and ``environment.*_netlist_closure`` (#8424, #9551).
     ``--layout`` (#2699), ``--reference`` (#5845) and the #9886 pin-order options
-    override or waive recorded inputs. Raises :class:`LvsError` for a missing or
+    override or waive recorded inputs. Curated-deck drift alone is marked
+    ``deck_only_drift`` (#11456). Raises :class:`LvsError` for a missing or
     unparseable report or bad override; ``advisories`` (#1373) never affects ``status``.
     """
     committed = _load_committed_report(report_path, LvsError)
@@ -1664,7 +1664,7 @@ def check_lvs_report(
     overrides = layout_path, reference_path
     result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
-    return result
+    return mark_deck_only_drift(result, committed)
 
 
 def _strict_top_level_pin_count_replay_options(
@@ -4456,9 +4456,9 @@ def _device_parameter_coverage(
       report stops implying the geometry was checked;
     * the machine-checkable ``device_parameter_coverage`` block, built from
       the same per-parameter determination so the two renderings cannot
-      disagree on a class both cover (the same
-      one-source-of-truth discipline ``body_verification``/
-      ``device.body_unverified`` follow, issue #1983).
+      disagree on a class both cover (the ``body_verification`` discipline,
+      issue #1983) -- plus, for a class with *secondary* parameters but no
+      warning, ``warning_absent_reason`` (issue #11267, ``_warning_absent``).
 
     **The gap.** ``kdb.DeviceClassResistor`` declares ``R``, ``L``, ``W``,
     ``A``, ``P`` and marks only ``R`` primary; ``kdb.DeviceClassCapacitor``
@@ -4477,9 +4477,8 @@ def _device_parameter_coverage(
     *primary* ``W`` by the time this runs and is correctly reported as
     comparing it.
 
-    **Never duplicates another disclosure.** A parameter in
-    any of the three exclusion sets already has a ``device.placeholder_value``
-    or ``device.parameter_excluded`` disclosure. Coverage records its source.
+    **Never duplicates another disclosure.** A parameter in any of the three
+    exclusion sets already has its own entry; coverage records its source.
 
     ``compare_scoped_narrowed`` is :func:`apply_compare_parameters`'
     *narrowed* set, not its full excluded set (issue #2654): a parameter that
@@ -4540,6 +4539,7 @@ def _device_parameter_coverage(
                 "reference_devices": reference_entry[1] if reference_entry else 0,
                 "compared": compared,
                 "not_compared": not_compared,
+                **_warning_absent(kind, compared, secondary, warns),
             }
         )
 

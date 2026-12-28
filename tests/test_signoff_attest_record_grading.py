@@ -120,7 +120,12 @@ def test_renaming_a_record_within_a_glob_reports_both_names(tmp_path, capsys):
     row = _graded(repo, envelope, 10)
     assert _verdict(row) == ("unmet", "stale_evidence")
     missing, added = row["detail"]["artifact_binding"]["members"]
-    assert (missing["path"], missing["status"]) == ("records/a.md", "unverifiable")
+    assert (missing["path"], missing["status"], missing["reason"]) == (
+        "records/a.md",
+        "unverifiable",
+        "untracked",
+    )
+    assert "klt signoff --attest" in row["detail"]["hint"]
     assert (added["path"], added["reason"]) == (
         "records/new.md",
         "unattested_glob_match",
@@ -203,6 +208,11 @@ def test_each_mutation_has_the_verdict_the_parity_test_compares(
     graded = _graded(repo, envelope, 1)
 
     assert _verdict(graded) == _EXPECTED[mutation]
+    if mutation == "delete":
+        members = graded["detail"]["artifact_binding"]["members"]
+        [missing] = [member for member in members if member["status"] == "unverifiable"]
+        assert (missing["path"]["path"], missing["reason"]) == (_SOURCE[1], "not_found")
+        assert "restore" in graded["detail"]["hint"]
     if mutation == "edit":
         stale = graded["detail"]["artifact_binding"]["members"]
         assert [

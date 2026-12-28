@@ -298,6 +298,39 @@ def input_hash_check(
     return check
 
 
+#: Issue #11243: the layout equivalent of ``supply --netlist FILE``.
+_POSITIONAL_INPUT_REASON = (
+    "Could not locate the layout from the report. "
+    "To verify this hash, supply the layout as the positional <file> beside --check."
+)
+
+
+def positional_input_hash_check(
+    field: str,
+    expected: str | None,
+    echoed: Any,
+    report_path: str,
+    *,
+    override: str | None = None,
+    hasher: Callable[[str | None], str | None] = sha256_file,
+) -> dict[str, Any]:
+    """One :func:`~klayout_tools._report_verify.hash_check` entry for an input
+    the verb also accepts as a positional argument beside ``--check``
+    (``klt extract``'s ``<file>``, issue #2699), with a ``reason`` when the
+    report alone cannot locate that input (issue #11243).
+
+    The hasher returns ``None`` for both an unresolved path and a path to a
+    moved file. With a recorded hash and no override, that makes the row
+    ``unverifiable`` and the text heading prints the hint (issue #10946).
+    """
+    path = resolve_committed_path(echoed, report_path=report_path, override=override)
+    actual = hasher(path)
+    check = hash_check(field, expected, actual)
+    if expected is not None and actual is None and override is None:
+        check["reason"] = _POSITIONAL_INPUT_REASON
+    return check
+
+
 def deck_not_found_entry(
     recorded: str, name: Any, *, override: bool = False, resolved: str | None = None
 ) -> dict[str, Any]:

@@ -227,18 +227,29 @@ def test_more_than_twenty_records_are_counted_not_listed(tmp_path):
 
 @pytest.mark.parametrize("records, lines", _RECORDS.values(), ids=list(_RECORDS))
 def test_scan_names_the_wires_xschem_drops(records, lines):
-    found = _incomplete_wire_records(_HEADER + records)
+    found = _incomplete_wire_records((_HEADER + records).encode())
 
     assert [line for line, _ in found] == lines
 
 
 def test_a_record_is_the_text_xschem_discarded_on_one_line():
     swallowed = f"N 0 30 100\n{_RESISTORS}"
-    [(_, record)] = _incomplete_wire_records(swallowed)
+    [(_, record)] = _incomplete_wire_records(swallowed.encode())
     assert record == " ".join(swallowed.splitlines()[:2])
 
-    [(_, record)] = _incomplete_wire_records(f"N 0 {{lab={'x' * 400}}}\n")
+    [(_, record)] = _incomplete_wire_records(f"N 0 {{lab={'x' * 400}}}\n".encode())
     assert record == f"N 0 {{lab={'x' * 400}"[:200]
+
+
+def test_a_line_ended_by_a_carriage_return_alone_is_a_line():
+    """A line ending is a line ending to xschem (issue #10588). The private
+    reader this gate kept missed the wire with carriage returns alone and
+    found it with CRLF; the shared reader finds both."""
+    version = b"v {xschem version=3.4.7 file_version=1.2}"
+    for ending in (b"\r", b"\r\n", b"\n"):
+        records = version + ending + b"N 1 2 {}" + ending + b"N 1 2 3 4 {}" + ending
+
+        assert _incomplete_wire_records(records) == [(2, "N 1 2 {}")]
 
 
 # --------------------------------------------------------------------------- #

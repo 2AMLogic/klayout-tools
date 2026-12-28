@@ -484,7 +484,10 @@ def write_layout(layout: kdb.Layout, path: str, error_cls: type[Exception]) -> N
     wants the geometry it just built, reproducibly.
 
     Raises ``error_cls`` (constructed with a single message string) if the
-    write fails (e.g. an unwritable path or unrecognised format)."""
+    write fails (e.g. an unwritable path or unrecognised format), or if the
+    stream cannot carry what ``layout`` holds: its database unit, or, for
+    OASIS, a cell's coordinate span
+    (:func:`~klayout_tools._c_stdout.write_stream`, issue #10539)."""
     import klayout.db as kdb  # lazy, matching load_layout()
 
     options = kdb.SaveLayoutOptions()

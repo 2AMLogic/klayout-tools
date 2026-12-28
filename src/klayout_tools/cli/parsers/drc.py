@@ -285,6 +285,22 @@ def add_drc_parser(
             "error (exit 1) otherwise"
         ),
     )
+    drc_parser.add_argument(
+        "--print-deck-hash",
+        dest="print_deck_hash",
+        action="store_true",
+        help=(
+            "print the deck this request resolves -- name, content_hash and "
+            "released, as `klt deck hash` reports for a built-in deck -- "
+            "instead of running DRC (issue #11421). The positional is the "
+            "request (a document, or a layout plus flags) exactly as a run "
+            "takes it; every other field is ignored and the layout is not "
+            "read. For --engine klayout this is how the PDK-native deck the "
+            "--pdk/--deck/--deck-file/--deck-var set selects is hashed. Not "
+            "with --check/--rerun/--list-rules/--list-rule-categories or "
+            "--engine both. See docs/cli/drc.md, 'Deck-pin assertion'"
+        ),
+    )
     # Issues #2768/#5444: the two listing input modes beside `file` and
     # `--check` -- neither reads a layout, so argparse itself rejects
     # combining them with either (or with each other).
