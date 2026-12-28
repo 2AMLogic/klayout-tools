@@ -361,14 +361,17 @@ def _print_attestation_check_text(result: dict) -> None:
     """The drift render, then the lines ``--check`` composes itself. A carried
     ``local_only`` check brings the committed envelope's own strings, so each
     composed row is fitted by :func:`escaped` (issue #10263); ``result`` keeps
-    the recorded values, which the pin remedy's commands are built from."""
+    the recorded values, which the pin remedy's commands are built from.
+    Besides every failing check, a passing one that printed a warning is
+    shown too, with its warning rows (issue #10799): the command's own
+    output is captured, so this is the only place the warning is reported."""
     render_rerun_drift(result)  # Fits its own values.
     _say(f"fresh_status: {result['fresh_status']}")
     _say(build_drift_line(result))
     for line in note_lines(result):
         _say(escaped(line))
     for check in result["fresh"]["attestation"]["checks"]:
-        if not check["passed"]:
+        if not check["passed"] or check.get("warnings"):
             _say(_attestation_check_line(check, escaped))
     for line in skip_lines(result, check_label):
         _say(escaped(line))

@@ -1,8 +1,9 @@
 """`klt pex --submit-only/--attach --hosts N` (issue #5292): every leg is
 sharded on submit and every leg's shard map is collected on attach. A leg
 that fails, loses shards or leaves units unrun keeps every map for the next
-attach (#10804); one with only ordinary simulation errors does not (#10812).
-The withheld-results case lives in `test_pex_attach_pdk_stamp.py`."""
+attach (#10804) and is listed in ``unfinished[]`` when its work can still be
+collected (#10811); one with only ordinary simulation errors does neither
+(#10812). The withheld-results case lives in `test_pex_attach_pdk_stamp.py`."""
 
 # ruff: noqa: F401, F811
 from __future__ import annotations
@@ -358,17 +359,32 @@ def _fake_fleet(monkeypatch, state_of, *, worker_environment=None):
 
 
 @pytest.mark.parametrize(
-    ("device_only_leg", "unfinished_job", "state", "batch", "code"),
+    ("device_only_leg", "unfinished_job", "state", "batch", "code", "side"),
     [
-        (False, 2, "running", {"poll_timeout_s": 0.0}, "batch_poll_timeout"),
+        (
+            False,
+            2,
+            "running",
+            {"poll_timeout_s": 0.0},
+            "batch_poll_timeout",
+            "extracted",
+        ),
         (
             False,
             2,
             "interrupted",
             {"interrupted_grace_s": 1e-9},
             "batch_job_interrupted",
+            "extracted",
         ),
-        (True, 4, "running", {"poll_timeout_s": 0.0}, "batch_poll_timeout"),
+        (
+            True,
+            4,
+            "running",
+            {"poll_timeout_s": 0.0},
+            "batch_poll_timeout",
+            "device-only",
+        ),
     ],
     ids=["extracted-poll-timeout", "extracted-interrupted", "device-only-poll-timeout"],
 )
@@ -381,20 +397,26 @@ def test_attach_keeps_shard_maps_when_a_shard_is_still_unfinished(
     state,
     batch,
     code,
+    side,
 ):
     """Issue #10804: a sharded leg whose shard is still running at the poll
     timeout, or stuck after a Spot interruption, does not raise and reports no
     lost shard -- the real ``run_sim`` returns error corners for it. Every map
-    is kept, and the next attach collects without submitting again."""
+    is kept, and the next attach collects without submitting again. Issue
+    #10811: the leg is listed in ``unfinished[]`` with exactly the corners
+    that job still holds."""
     state_of: dict[str, str] = {}
     runner, job_ids = _fake_fleet(monkeypatch, state_of)
     codes: list[str] = []
+    coded: list[str] = []
     real_run_sim = pex_module.run_sim
 
     def _spy(*args, **kwargs):
         report = real_run_sim(*args, **kwargs)
         for corner in report.get("corners", []):
-            codes.extend(item["code"] for item in corner["diagnostics"])
+            for item in corner["diagnostics"]:
+                codes.append(item["code"])
+                coded.append(corner["corner_id"])
         return report
 
     monkeypatch.setattr(pex_module, "run_sim", _spy)
@@ -417,13 +439,20 @@ def test_attach_keeps_shard_maps_when_a_shard_is_still_unfinished(
     report = run_pex(resistor_layout, [request], "sky130", **common)
 
     assert codes == [code]
-    assert report["unfinished"] == []
+    (leg,) = report["unfinished"]
+    assert leg["side"] == side
+    assert leg["corner_ids"] == coded
+    assert (leg["resumable"], leg["shard_map"]) == (
+        True,
+        next(entry["attach"] for entry in submitted["legs"] if entry["side"] == side),
+    )
     assert report["backend_failure"] is None
     assert all(os.path.exists(path) for path in maps)
 
     state_of.clear()
     report = run_pex(resistor_layout, [request], "sky130", **common)
 
+    assert report["unfinished"] == []
     assert all(row["status"] != "error" for row in report["delta"])
     assert len(runner.argvs_matching("launch", "--apply")) == launches
     assert not any(os.path.exists(path) for path in maps)

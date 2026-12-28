@@ -923,6 +923,9 @@ draws that the spec never declared" below.
     `degenerate_tap_declaration`. On the ASAP7 tap cell, that reason applies
     to both M1 and LISD when layer 12/0 covers the entire well. Only the M1
     record lists `"tap-site contact with connect_to 'M1'"`.
+     When the rail does not cross the tap, name the conductor that lands on
+     the cut instead and add `through`: see "A tap that reaches the rail
+     through two cuts" below for the ASAP7 `connect_to: "LISD"` form.
   - `through` (optional string) names a `vias[]` entry whose `between`
     includes `connect_to`. For example, a tie with `"connect_to": "met1"`
     and `"through": "cont"` reaches Metal1 only through a drawn `cont` cut
@@ -930,7 +933,10 @@ draws that the spec never declared" below.
     elsewhere without joining it. With no such cut the tap is electrically
     untied. Omitting `through` connects this tie to overlapping `connect_to`
     geometry directly — the right form when the role genuinely touches the
-    tap layer itself, as for a tap already narrowed to its contact.
+    tap layer itself, as for a tap already narrowed to its contact. A cut
+    that joins the tap to a local interconnect rather than to a metal is the
+    same form with the interconnect as `connect_to` ("A tap that reaches the
+    rail through two cuts" below).
   - **A diffusion tap that reaches `connect_to` through a cut must declare
     `through`** (issue #10103). Every `ties[]` entry is graded on one shared
     tie extraction ("Well/tap connectivity" below), so an omitted `through`
@@ -2567,6 +2573,98 @@ What an anchor is worth:
   labelled islands, see above), and the substrate-body report still
   attributes a tie by its label (#9068).
 
+#### A tap that reaches the rail through two cuts (ASAP7, issue #11571)
+
+`through` names one cut between the tap and `connect_to`. ASAP7's diffusion
+tie needs two before it reaches the rail: `ACTIVE` (11/0) → `SDT` (88/0) →
+`LISD` (17/0) → `V0` (18/0) → `M1` (19/0), with `SDT` the source/drain
+contact and `LISD` the local interconnect it lands on. The `ACTIVE` may stop
+short of the M1 rail — `LISD` runs from the diffusion to under the rail,
+where the `V0` lands — so no `11/0` shape need overlap any `19/0` shape.
+
+That breaks the obvious declaration. Without `through` the join is
+**plan-view overlap** between the tap sites and the `connect_to` conductor,
+so `{"tap_layer": "11/0", "connect_to": "M1"}` has nothing to join: every
+well reports `erc.missing_tie`, and each tie is skipped as
+`degenerate_connect_target` with `missing` naming the M1 contact. A
+`through` on that entry cannot repair it: `through` must name a `vias[]`
+entry whose `between` includes `connect_to`, so it can only be `V0`
+there — a cut that lands on `LISD`, never on the `ACTIVE` — and every
+well still reports `erc.missing_tie`.
+
+Name the conductor the cut actually lands on, and let the ordinary
+`stackup`/`vias` graph carry the rest. The tie extraction is that graph
+plus the tap sites, so a tap joined to `LISD` through `SDT` reaches `M1`
+through `V0` like any other `LISD` shape:
+
+```json
+{
+  "common_native_substrate": true,
+  "stackup": [
+    {"name": "Gate", "layer": "7/0", "role": "gate"},
+    {"name": "LISD", "layer": "17/0"},
+    {"name": "M1", "layer": "19/0", "label_layer": "19/251"}
+  ],
+  "vias": [
+    {"name": "SDT", "layer": "88/0", "between": ["Gate", "LISD"]},
+    {"name": "V0", "layer": "18/0", "between": ["LISD", "M1"]}
+  ],
+  "nets": [{"name": "VDD", "kind": "supply"}, {"name": "VSS", "kind": "supply"}],
+  "ties": [
+    {"name": "nwell_vdd", "well_layer": "1/0", "tap_layer": "11/0",
+     "tap_requires": ["12/0"], "connect_to": "LISD", "through": "SDT",
+     "net": "VDD"},
+    {"name": "psub_vss", "well_layer": null,
+     "well_boxes": [[0.0, 0.025, 0.25, 0.075]], "tap_layer": "11/0",
+     "tap_requires": ["13/0"], "connect_to": "LISD", "through": "SDT",
+     "net": "VSS"}
+  ]
+}
+```
+
+- **`connect_to` is `LISD`, `through` is `SDT`.** `SDT` joins `ACTIVE` to
+  `LISD`; `LISD` reaches `M1` through `V0`, which the tie inherits rather
+  than declares.
+- **`through` is required.** `LISD` is drawn over the tap's `ACTIVE`, so a
+  through-less `connect_to: "LISD"` is welded by overlap and passes with
+  every `SDT` cut deleted — the issue #10103 weld above. With `through`, a
+  deleted cut is an ordinary `erc.missing_tie`.
+- **`tap_requires` names the implant, not `88/0`.** The n-well tie is the
+  n+ `ntap`, so it requires `NSELECT` (`12/0`); the substrate tie is the p+
+  `ptap`, so it requires `PSELECT` (`13/0`). These are the implants `klt gen
+  asap7_tap` draws. Swapping them grades the opposite-polarity diffusion
+  instead of the tap, so the verdict says nothing about the tap (on the test
+  layout, a correctly tied block reports `erc.missing_tie`). The tap site is
+  `tap_layer ∩ tap_requires`. Intersecting `SDT` into it would empty the
+  site once the cut is deleted, and the finding would say "no tap contact
+  drawn" instead of "not connected".
+- **Why `SDT` names `Gate`.** `vias[].between` must name two *distinct*
+  `stackup` roles (`["LISD", "LISD"]` is a spec error), and a cut between
+  `ACTIVE` and `LISD` has only one. `Gate` is there to satisfy that shape,
+  and the pairing is a real join in the primary graph: wherever an `SDT`
+  shape overlaps both named roles, they are welded. `Gate` is the safe
+  second role because the DRM spaces `SDT` from the gate (`SDT.GATE.S.2`),
+  so a legal layout never draws that overlap. Do not pair `SDT` with `M1`
+  or an upper metal: a rail crossing a tap in plan view would then join
+  `LISD` with no `V0` drawn.
+
+`well_boxes` and `common_native_substrate` settle the substrate side of the
+report for a block that draws no well around its NMOS (`well_complement_of`
+naming the drawn n-wells is the other form); they are not part of the
+contact stack. The box in the example is the test layout's `VSS` row, not a
+value to copy: give your own block's substrate tie region as `[left, bottom,
+right, top]` in µm.
+
+`tests/test_erc_asap7_tie_stack.py` pins the outcomes on a synthetic
+two-rail layout whose `ACTIVE` stops 18 nm short of the rail:
+
+| Declaration | Stream | Result |
+| --- | --- | --- |
+| Above | `SDT` drawn | `erc_status: clean`; both ties in `erc_coverage.checked` |
+| Above | every `SDT` cut deleted | `erc.missing_tie` on `nwell_vdd` and `psub_vss`; both still `checked` |
+| `through` omitted | every `SDT` cut deleted | `erc_status: clean` — the `LISD` overlap hides the missing cut |
+| `connect_to: "M1"`, no `through` | `SDT` drawn | `erc.missing_tie` on both ties, both skipped `degenerate_connect_target` |
+
 ### Device bodies are not wires (`devices[]`, issue #2183)
 
 A conductor role carries *geometry*, and the model above has no way to tell
@@ -2655,7 +2753,9 @@ heuristics:
   subtracted region is `body & marker`, narrowed by `requires` (every layer
   must also cover it) and `excludes` (each subtracted) — the *same* region
   `klt extract`'s own resistor recognition computes, not a second,
-  potentially drifting derivation.
+  potentially drifting derivation. When the entry declares
+  `terminal_enclosure_um`, the terminal-enclosure band around that body is
+  severed as well — see "Terminal-enclosure bands" below.
 - **`CapacitorDevice`** — two independent conducting-body layers, each
   checked separately:
   - `top_plate` (e.g. gf180mcu's `FuseTop`) — the recognised top-plate
@@ -2678,6 +2778,44 @@ heuristics:
 Only `ResistorDevice`/`CapacitorDevice` are matched today — `BipolarDevice`/
 `DiodeDevice`/`MomCapacitorDevice` are a candidate follow-on, not a silent
 omission.
+
+**Terminal-enclosure bands (issue #11508).** Subtracting the body alone is
+not enough for a resistor an enclosure rule makes you draw with conductor
+past its marker. gf180mcu's SB.10 (`poly2.enclosing.sab.1`) requires 220 nm
+of Poly2 beyond SAB, so every `ppolyf_u`/`ppolyf_u_1k` body is wrapped in an
+unmarked Poly2 band — and that band touches *both* leads. A connectivity
+model that cut only the body read the band as a wire from one terminal to
+the other: a gate net reaching one terminal walked through to the other
+terminal's net, the two merged into one `gates[]` entry with one summed
+Poly2 area, and a resistor spanning two supplies raised a false
+`erc.supply_short` — while `klt extract` reported the same device as a
+two-terminal resistor and `klt lvs` matched. A layout the foundry *requires*
+you to draw must not change which gates `klt erc` counts as distinct.
+
+`klt extract` already severs those band flanks (#5889), keeping the band
+only within one enclosure width of conductor leaving it — the crossing
+leads, and a genuine short drawn past the body. Under `--deck`, `klt erc`
+now applies **the same function** (`sever_terminal_enclosure_bands`) to the
+same conductor, after every body on the role has been removed, so the two
+verbs agree on what a terminal is:
+
+- the band flanks leave the role's conductor and reach both the net graph
+  and the `ties[]` graph, exactly like the bodies do;
+- the leads crossing the band stay connected to their terminal, so two
+  resistors in series on one Poly2 bar keep their shared middle node joined
+  to both and distinct from the outer nodes;
+- a real wire bypassing the resistor is still a short, and still reported.
+
+What `provenance.devices[].body_area_um2` counts is unchanged: the
+recognised **body** (`body & marker` narrowed by `requires`/`excludes`) —
+never the severed band. The band is one per-layer result shared by every
+resistor on the role (each flank is judged against the conductor all the
+bodies left behind), so it cannot be attributed to one entry; `0.0` keeps
+meaning "this deck device carved nothing". A hand-declared `devices[]` entry
+has no enclosure value and still wins for its role, so for a role it covers
+the deck's band is **not** severed — the declared carve-out behaves exactly
+as before this issue, and a layout relying on it alone still reads the band
+as wire. Without `--deck` nothing changes either.
 
 **Visibility, both ways.** A deck device whose conducting-body layer matches
 no declared role is still listed in `provenance.devices` (`"on": null`)
@@ -4472,7 +4610,7 @@ forward regardless (a `diode_insertion` remedy):
 | `ties_disclosure` | object \| null | (issues #2234, #2247, #2541) The spec's top-level `ties_disclosure`, echoed verbatim (`{"reason": <string>}`, plus `"kind": "unexpressible"\|"tool_limitation"` and `"undeclared_classes": [<string>, …]` when the spec declared them); `null` when the spec did not declare one. Prose for a human reader — the machine-readable channel is `erc_coverage`, which carries one `inapplicable` entry per disclosed class. See "A tie with no distinguishing marker layer at all", "When the obstacle is the build, not the stream", and "Disclosing one class while declaring another" above. |
 | `status`         | string          | (issue #1968; `"clean_partial"` added by #2115) `"violations"` if any connectivity/antenna finding exists; otherwise, per the [common rollup rule](../coverage-contract.md) (#2109) applied to `coverage`: `"not_checked"` if no antenna level was graded (known zero checked work), `"clean_partial"` if every graded level passed but some requested antenna work was skipped (e.g. a full sky130 stack whose met3-5 roles have no antenna-ratio limit), else `"clean"`. A roll-up of both independent violation signals this envelope carries, mirroring `klt drc`'s own `"clean"`/`"violations"` split. This is what `klt signoff` reads as this command's pass/fail verdict — `"clean_partial"` is not signoff's unconditional pass. |
 | `provenance`     | object          | (issue #1968) The shared reproducibility block — see [`docs/json-contract.md`](../json-contract.md)'s "Shared `provenance` block". `provenance.input.content_hash` is `<file>`'s own hash; `provenance.pdk` is populated (`{"name": <pdk>, "source": "built-in", "version": null}`) only when `--pdk` was given, `null` otherwise — see that section's `klt erc` exception note on why `source`/`version` differ from every other verb's PDK-resolution-backed `provenance.pdk`. `provenance.deck` (issue #2204) is populated the same `{name, content_hash, released}` way every other `--deck`-taking verb populates it, only when `--deck` was given; `null` otherwise (and always `null` before issue #2204, since `klt erc` applied no rule/model deck at all until then). `provenance.spec.content_hash` (issue #2036) is `<spec>`'s own hash, in the same `sha256:`-prefixed form — the extra key `klt erc` carries because its verdict depends on two inputs, not one, and a report pinning only the layout can't be re-verified against the declarations it was actually run with. |
-| `provenance.devices` | array\<object\> | (issue #2183) One entry per `devices[]` declaration, in spec order — `{"name", "body_layer", "on", "body_area_um2"}`, where `body_area_um2` is the area this declaration **actually** subtracted from `on`'s conductor region — `area(marker ∩ on's own drawn region)`, **not** the marker layer's own area (issue #2226), since a device-body marker is conventionally drawn with enclosure past the conductor it marks. `0.0` therefore means this declaration changed nothing at all: its marker layer carries no geometry in this layout, is drawn on a different datatype, or does not touch the role it was declared `on` (that last case also warns on stderr). `[]` when the spec declares no `devices` and no `--deck` was selected. A carve-out changes which nets exist, and therefore which `erc.supply_short`/`erc.unconnected_net` findings are possible, so it has to be readable from the report rather than only from the spec. When `--deck` selects a curated deck (issue #2204), every entry — hand-declared and deck-detected alike — additionally carries `source` (`"declared"` \| `"deck"`) and `superseded_by` (`string` \| `null`, the hand-declared device name that pre-empted a deck-detected match for the same role); the deck's own matches are appended after the spec's declared entries, and a deck match whose conducting-body layer names no declared role appears with `"on": null`. Both keys are omitted entirely when `--deck` was not given — see "Deck-driven device-marker auto-detection" above. |
+| `provenance.devices` | array\<object\> | (issue #2183) One entry per `devices[]` declaration, in spec order — `{"name", "body_layer", "on", "body_area_um2"}`, where `body_area_um2` is the area this declaration **actually** subtracted from `on`'s conductor region — `area(marker ∩ on's own drawn region)`, **not** the marker layer's own area (issue #2226), since a device-body marker is conventionally drawn with enclosure past the conductor it marks. `0.0` therefore means this declaration changed nothing at all: its marker layer carries no geometry in this layout, is drawn on a different datatype, or does not touch the role it was declared `on` (that last case also warns on stderr). `[]` when the spec declares no `devices` and no `--deck` was selected. A carve-out changes which nets exist, and therefore which `erc.supply_short`/`erc.unconnected_net` findings are possible, so it has to be readable from the report rather than only from the spec. When `--deck` selects a curated deck (issue #2204), every entry — hand-declared and deck-detected alike — additionally carries `source` (`"declared"` \| `"deck"`) and `superseded_by` (`string` \| `null`, the hand-declared device name that pre-empted a deck-detected match for the same role); the deck's own matches are appended after the spec's declared entries, and a deck match whose conducting-body layer names no declared role appears with `"on": null`. For a deck-detected entry `body_area_um2` is the recognised body's own area (`body & marker`, narrowed by `requires`/`excludes`) and never the severed terminal-enclosure band — a per-layer result shared by every resistor on the role, which changes connectivity but is not attributable to one entry (issue #11508; see "Terminal-enclosure bands" above). Both keys are omitted entirely when `--deck` was not given — see "Deck-driven device-marker auto-detection" above. |
 | `provenance.net_exclusions` | array\<object\> | (issue #2524) One entry per `nets[]` entry that declared `unlabelled_allowed_boxes`, in spec order — `{"net", "boxes", "excluded_islands", "excluded_area_um2"}`, where `boxes` echoes the declaration verbatim (micrometre `[left, bottom, right, top]`) and the two `excluded_*` values are what it **actually** removed from the unlabelled remainder `erc.unlabelled_conductor` is graded on. `[]` when no declared net asked for one. The same auditability contract `provenance.devices` establishes one level down: a declaration that *suppresses a finding* has to be readable from the report, or two runs of the same layout disagree about `erc.unlabelled_conductor` with nothing in either payload to say why. `excluded_islands: 0` with a non-zero `excluded_area_um2` is the per-island rule working as intended (a box that bit into an island without covering it); both zero means the declaration changed nothing at all — a box over empty space, a mis-transcribed coordinate — distinguishable from one that bit, exactly as `provenance.devices[].body_area_um2 == 0.0` is. |
 | `provenance.label_layers` | array\<object\> | (issue #2415) One entry per `stackup` role that declares a `label_layer`, in stackup order — `{"name", "label_layer", "label_text_count"}`, where `name` is the role name, `label_layer` the normalized `"<layer>/<datatype>"` string, and `label_text_count` a non-negative integer: the number of text objects on that layer in the analysed top-cell hierarchy, before any conductor-overlap filtering — the same collection the label is registered onto the connectivity graph from. It counts **occurrences**, not unique strings: a label drawn twice, or a labelled child cell instantiated three times, counts each copy. Roles with no `label_layer` produce no entry; `[]` when no role declares one. Two roles sharing one label layer each keep their own entry (with the same count). Measured once on the primary connectivity graph, so declaring `ties[]` never duplicates entries, and a `--findings-only` run reports the same array as a full one. `0` is exactly the condition the stderr warning names (issue #2401): no text was present — which usually means a mis-transcribed layer/datatype, but does not prove it. A positive count does **not** establish that the labels touch the intended conductor. This is evidence, not a finding: it changes no `erc_findings`, `status`, coverage or exit code. Reports predating issue #2415 lack the key; read its absence as "this evidence was not recorded", **not** as `[]`. |
 
