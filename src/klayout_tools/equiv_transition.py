@@ -69,6 +69,7 @@ from functools import partial
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
+from ._yosys_script import yosys_path_token
 from .equiv_elaboration import paired_design_lines
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
@@ -106,11 +107,6 @@ PROOF_SCRIPT = "equiv_seq_transition.ys"
 PROOF_LOG = "equiv_seq_transition.log"
 
 
-# --------------------------------------------------------------------------- #
-# Yosys scripts
-# --------------------------------------------------------------------------- #
-
-
 def _write_lines(path: str, lines: list[str]) -> None:
     with open(path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
@@ -137,8 +133,8 @@ def _write_analysis_script(
         gold, gate, port_map, elaborated_path, coalesce=coalesce
     )
     if not coalesce:
-        lines.append(f"write_json {unmapped_path(json_path)}")
-    lines += ["simplemap", "check -assert", f"write_json {json_path}"]
+        lines.append(f"write_json {yosys_path_token(unmapped_path(json_path))}")
+    lines += ["simplemap", "check -assert", f"write_json {yosys_path_token(json_path)}"]
     _write_lines(path, lines)
 
 
@@ -152,7 +148,7 @@ def _write_proof_script(
     combinational cells across the sides first, assertions excepted: without
     ``opt -noff`` nothing has, and a wide operator then dominates the run."""
 
-    lines = [f"read_json {miter_path}"]
+    lines = [f"read_json {yosys_path_token(miter_path)}"]
     if merge_cells:
         lines.append("opt_merge * t:$assert %d")
     lines.append(
@@ -193,15 +189,16 @@ def _analyze(
     run_yosys: Callable[..., Any],
     budget: Budget,
     elaborated_path: str | None,
+    stored_path: str | None,
     stored: bool = False,
 ) -> _Outcome:
     """Run the analysis script and load its design export:
     ``("planned", document, elapsed)`` or ``(status, reason, elapsed)``.
     The design JSON load is charged against ``budget`` as it ends.
-    ``stored`` exports the registers before ``opt -noff``, which a common
-    pre-elaborated design (``elaborated_path``) no longer holds."""
+    ``stored`` exports the registers before ``opt -noff``, using the stored
+    RTLIL when elaboration prepared one."""
 
-    if stored and elaborated_path is not None:
+    if stored and stored_path is None and elaborated_path is not None:
         reason = "a pre-elaborated design no longer holds them"
         return "unsupported", reason, budget.elapsed
     script_name, log_name, json_name = (
@@ -218,7 +215,7 @@ def _analyze(
             gate=gate,
             port_map=port_map,
             json_path=json_path,
-            elaborated_path=elaborated_path,
+            elaborated_path=stored_path if stored else elaborated_path,
             coalesce=not stored,
         )
     except OSError as exc:
@@ -444,6 +441,7 @@ def run_transition_check(
     yosys_binary: str,
     run_yosys: Callable[..., Any] = _run_yosys_subprocess,
     elaborated_path: str | None = None,
+    stored_path: str | None = None,
 ) -> TransitionOutcome:
     """Run the register-transition correspondence proof for one pair; never
     raises, since every failure is an outcome the caller falls back from.
@@ -473,6 +471,7 @@ def run_transition_check(
         run_yosys=run_yosys,
         budget=budget,
         elaborated_path=elaborated_path,
+        stored_path=stored_path,
     )
     status, document, elapsed = analyze()
     if status != "planned":

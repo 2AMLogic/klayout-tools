@@ -44,7 +44,7 @@ from .pdk_families import pdk_variant_family
 from .sim_corner_point import CornerPoint
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
-from .sim_mismatch_declarations import library_sections
+from .sim_mismatch_declarations import corner_sections
 
 REQUEST_KEY = "mismatch_sensitivity"
 
@@ -274,7 +274,7 @@ def prepare(
         explicit_points=explicit_points,
     )
     measurement, unit, rows = _validate(spec, measurements_spec)
-    points, models_lib_ref, resolve = library_context
+    points, models_lib_ref, resolve, param_file_ref = library_context
     roots = sim_staging.host_resolved_roots(request)
     try:
         closure = sim_subckt_override.read_closure(netlist_path, roots)
@@ -283,11 +283,10 @@ def prepare(
             name: rewrite.split_instance(hit[3])[1].lower()
             for name, hit in located.items()
         }
-        sources: list[tuple[str, str | None]] = [
-            *library_sections(points, resolve(models_lib_ref), resolve),
-            (netlist_path, None),
-        ]
-        definitions = model.read_wrappers(sources, set(devices.values()))
+        decks = corner_sections(points, resolve(models_lib_ref), resolve)
+        definitions = model.read_wrappers(
+            netlist_path, resolve(param_file_ref), decks, set(devices.values())
+        )
         for name, device in devices.items():
             if device not in definitions:
                 raise SimError(

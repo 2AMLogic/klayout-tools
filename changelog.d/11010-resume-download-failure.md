@@ -14,6 +14,7 @@
   (`batch_report_invalid`) is still replaced, now by one new job carrying its
   outstanding units when the host and job size limits allow it; before, a
   collected sibling freed a second host and the units were split across two
-  new jobs. If transport errors prevent
+  new jobs. That replacement's `fleet[]` entry reports `resumed: false`, on a
+  single host too. If transport errors prevent
   every download, the map retains all job IDs and no new jobs launch. The
   report now gives each held unit a `lost_shard` diagnostic.

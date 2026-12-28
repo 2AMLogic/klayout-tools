@@ -205,6 +205,7 @@ def _apply_sdf_cond_wrapper(
     models: dict[str, _Model] = {}
     plans: list[tuple[_Plan, tuple[int, int, int]]] = []
     uncovered: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
     for cell in cells:
         try:
             if isinstance(ready, str):
@@ -223,13 +224,12 @@ def _apply_sdf_cond_wrapper(
             # Two cell/instance pairs can spell one wrapper name.
             declared.add(plan.wrapper)
         except _Uncovered as exc:
-            record = {
-                "instance": cell.instance,
-                "celltype": cell.celltype,
-                "reason": str(exc),
-            }
-            if record not in uncovered:
-                uncovered.append(record)
+            instance, celltype, reason = cell.instance, cell.celltype, str(exc)
+            if (instance, celltype, reason) not in seen:
+                seen.add((instance, celltype, reason))
+                uncovered.append(
+                    {"instance": instance, "celltype": celltype, "reason": reason}
+                )
     if not plans:
         return _Step(sdf_path, sources, [], uncovered)
     os.makedirs(output_dir, exist_ok=True)
@@ -325,14 +325,13 @@ def _rewrite_source(
 ) -> str:
     """A build-dir copy of source ``pairs[index]`` with each located
     module-type token replaced by its wrapper's name; the caller's file is
-    untouched."""
+    untouched. The copy is joined once from the sorted edits
+    (:func:`_edited`), never rebuilt per edit."""
     _, path, raw = pairs[index]
-    for start, end, wrapper in sorted(edits, reverse=True):
-        raw = raw[:start] + wrapper + raw[end:]
     copy_dir = os.path.join(copy_root, str(pairs[index][0]))
     os.makedirs(copy_dir, exist_ok=True)
     copy_path = os.path.join(copy_dir, os.path.basename(path))
-    _write(copy_path, raw)
+    _write(copy_path, _edited(raw, edits))
     return copy_path
 
 

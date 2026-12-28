@@ -14,6 +14,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from ._yosys_script import literal_path_problem, yosys_path_token
+
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 #: A ``parameters`` key: ``PARAM`` (top module) or ``module.PARAM`` (issue
 #: #4698: a parameter of another module).
@@ -144,7 +146,7 @@ def yosys_filename(path: object) -> str:
     delimiter is quoted.
     """
     text = re.sub(r"([\\*?\[])", r"\\\1", str(path))
-    return f'"{text}"' if re.search(r"[\s;#]", text) else text
+    return yosys_path_token(text)
 
 
 def engine_liberty_target(path: str) -> str:
@@ -153,16 +155,9 @@ def engine_liberty_target(path: str) -> str:
     safely in a Yosys script, else ``path``."""
     resolved = os.path.realpath(path)
 
-    # POSIX can return undecodable filename bytes as surrogate characters.
-    # Keep the link name when the UTF-8 script cannot represent its target.
-    try:
-        resolved.encode("utf-8")
-    except UnicodeEncodeError:
-        return path
-
-    # Preserve the supplied link if its target cannot be quoted safely.
-    # Native Yosys can still follow the link, and sandbox failures get a hint.
-    if re.search(r'["\r\n*?\[\]\\]', resolved):
+    # Keep the link when its target would require pattern escapes or cannot
+    # be represented in the script. The snapshot copies the file it names.
+    if "]" in resolved or literal_path_problem(resolved):
         return path
     return resolved
 
