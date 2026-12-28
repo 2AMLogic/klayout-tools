@@ -277,6 +277,8 @@ def write_port_network_deck(
     ``sha256`` are ``None``."""
     if path is None:
         return None
+    # parasitic_nets is set here: the flag requires --resistance-port, which
+    # requires --resistance-graph, which requires --parasitics.
     subcircuits = port_network_subcircuits(
         parasitic_nets[0], ports, [circuit.name for circuit in netlist.each_circuit()]
     )
