@@ -1692,26 +1692,37 @@ corner job's or `null`), read from the collected worker report -- for a
 failed job that left a usable one too. A split report keeps each shard's own
 `threads_per_worker` and `ngspice_init` beside its `unit_ids` on every
 `environment.remote.shards[]` entry, on `--attach` as well, and carries
-neither at the top level: one shard pins where another does not. Missing
-evidence stays `null` -- an older runner, a job whose units are reported from
-their completion records, a shard that collected nothing -- and the client's
-own request is never the fallback. An explicit `options.threads_per_worker`
-on a deck list is a required runner feature (issue #11400,
+neither at the top level: one shard pins where another does not. When a job
+is killed or fails before publishing a report (`batch_job_timeout`,
+`batch_job_failed`), the client recovers both fields from the `launch` block
+of its pool record ([#11552](https://github.com/2AMLogic/klayout-tools/issues/11552),
+below). These are the same values the report would have carried, even when
+no unit finished, in a blocking run, on `--attach`, and for each shard. A
+collected report takes precedence over the record. Each field stays `null`
+when the worker evidence for it is missing or malformed. Without a report,
+the evidence is missing if the runner predates the launch block, the record
+names another run's units, or the job's outputs were never collected. The
+client's request is never used as evidence.
+
+An explicit `options.threads_per_worker` on a deck list is a required runner
+feature (issue #11400,
 `decks[] options.threads_per_worker`, runner `0.10.8` or newer): a runner
 that predates it drops the pin, so the submit is refused before launch under
 `runner_version_check: "enforce"`, and under `warn` the report's
 `environment.remote.runner_request_features` reads `status: "unsupported"`
 with the row in `missing` while `worker_environment.threads_per_worker` stays
-`null`. The fields describe the launch configuration; a caller init line or a
-netlist `.control` command can override
-the pin afterwards. Additive fields only; no `schema_version` bump.
+`null`. The fields describe the launch configuration. A caller init line or
+a netlist `.control` command can override the pin afterwards. The fields
+are additive and keep the same `schema_version`.
 
 **Deck-list pool width (issue #10710).** A `mode: "decks"` report's
 `environment.max_workers` is the pool the worker ran, read from the worker's
 own report or -- for a `batch` job killed before it published one
 (`batch_job_timeout`, `batch_job_failed`) -- recovered from the pool record
 (`pool.json` in the job's output root) the worker wrote before its first unit, which also
-restores `mem_per_worker_mb` and `memory_cap` when the memory cap applied. A
+restores `mem_per_worker_mb` and `memory_cap` when the memory cap applied, and
+whose `launch` block restores the thread-pin provenance above
+([#11552](https://github.com/2AMLogic/klayout-tools/issues/11552)). A
 runner image predating the record leaves `max_workers` `null`: unknown, never
 taken from the request. A recovered width is compared with an explicit
 `options.max_workers` exactly as a collected one is, so such a report can
