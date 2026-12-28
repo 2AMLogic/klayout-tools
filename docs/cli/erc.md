@@ -118,11 +118,14 @@ klt erc --check erc.json --format json
 ```
 
 Generation writes the spec itself. It uses the Sky130 extraction deck's
-gate, active, li1–met5, label and cut layers. The n-well check requires
-a dedicated tap connected through a drawn licon1 cut to li1 and the power
-net. The response must identify the HD library, its tap master, a resolved
-Sky130 layer map and supported strap layers. Macro grids are outside this
-profile.
+gate, active, li1–met5, label and cut layers. Each `ties[]` entry requires
+a dedicated tap connected through a drawn licon1 cut to li1 and its
+declared net: the n-well tie (`nwell_tap`, `well_layer` `64/20`) to the
+power net, and beside it the substrate tie (`substrate_tap`,
+`well_layer: null` with `well_complement_of` naming that same n-well
+layer, issue #11661) to the ground net. The response must identify the HD
+library, its tap master, a resolved Sky130 layer map and supported strap
+layers. Macro grids are outside this profile.
 
 For renamed supplies, `power.library_rail_labels` records which configured
 nets the applied global-connect rules tie to VPWR and VGND. The generator
@@ -131,11 +134,34 @@ both supplies already have their native names. If the mapping is missing
 for renamed supplies, rerun P&R or write and verify the aliases in your
 spec. A custom pin regex with ambiguous matches requires an explicit spec.
 
-Add any design-specific substrate regions, fill exclusions and exclusive
-layer ownership assertions after inspecting the block. Signal routing can
-share a strap layer. The generated n-well declaration does not cover the
-substrate. Read the layout run's `erc_findings` and `erc_coverage` to see
-which physical checks ran.
+The generated substrate tie assumes a bulk p-substrate: its region is the
+**selected** top cell's bounding box minus the drawn n-well, so it follows
+the routed rows with no design-specific input, and the two entries together
+are the well and substrate ties T1 item 11 of the design-evidence checklist
+reads (`docs/design-evidence-tiers.md`). Do not append your own substrate
+tie to a generated spec; drop that step, the second `ties[]` entry already
+covers it. Run ERC on the whole routed block rather than on a single row:
+the complement is clipped to the selected cell's extent, so a row whose
+supply rail overhangs its n-well reports an untapped strip that the
+block-level run does not — see [A row boundary that clips the substrate
+complement (issue #9176)](#a-row-boundary-that-clips-the-substrate-complement-issue-9176).
+
+Add any fill exclusions and exclusive layer ownership assertions after
+inspecting the block. Signal routing can share a strap layer. Read the
+layout run's `erc_findings` and `erc_coverage` to see which physical
+checks ran: with both taps intact, `erc_coverage.checked` names
+`erc.missing_tie:["nwell_tap"]` and `erc.missing_tie:["substrate_tap"]`,
+and `checked_by_well_assertion` the substrate tie; a missing tap or
+licon1 cut on one side reports `erc.missing_tie` for that tie alone.
+
+The generator declares a `label_layer` on all seven conductor levels
+without reading the layout. A level the block leaves without text — `poly`,
+or a strap metal no label sits on — prints the advisory stderr warning of
+issue #2401 ("declares `label_layer`, but that layer carries no text"). It
+changes no `erc_findings`, `status` or exit code, and
+`provenance.label_layers[].label_text_count` records `0` for exactly those
+levels; confirm that every level you expect to carry supply labels does
+before dismissing it.
 
 ## Phase scope: what `klt erc` is, and what has shipped so far
 

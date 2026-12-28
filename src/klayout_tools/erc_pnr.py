@@ -150,6 +150,8 @@ def supply_spec_from_pnr(response: Any) -> dict[str, Any]:
             _CUTS, cuts, _LEVELS[:-1], _LEVELS[1:], strict=True
         )
     ]
+    nwell = _layer(_DECK.nwell)
+    tap = _layer(_DECK.tap)
     return {
         "stackup": stackup,
         "vias": vias,
@@ -157,12 +159,22 @@ def supply_spec_from_pnr(response: Any) -> dict[str, Any]:
         "ties": [
             {
                 "name": "nwell_tap",
-                "well_layer": _layer(_DECK.nwell),
-                "tap_layer": _layer(_DECK.tap),
+                "well_layer": nwell,
+                "tap_layer": tap,
                 "tap_is_dedicated": True,
                 "connect_to": "li1",
                 "through": "licon1",
                 "net": power["power_net"],
-            }
+            },
+            {
+                "name": "substrate_tap",
+                "well_layer": None,
+                "well_complement_of": nwell,
+                "tap_layer": tap,
+                "tap_is_dedicated": True,
+                "connect_to": "li1",
+                "through": "licon1",
+                "net": power["ground_net"],
+            },
         ],
     }
