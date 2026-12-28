@@ -1709,6 +1709,7 @@
         "klayout_tools.signoff_drc_waiver",
         "klayout_tools.signoff_envelopes",
         "klayout_tools.signoff_evidence_pin",
+        "klayout_tools.signoff_exit_status",
         "klayout_tools.signoff_fleet",
         "klayout_tools.signoff_fleet_check",
         "klayout_tools.signoff_fleet_reduction",
