@@ -71,6 +71,7 @@ from . import (
     sim_decks_pool_width,
     sim_decks_recovery,
     sim_decks_resume,
+    sim_decks_thread_pin,
 )
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
@@ -274,7 +275,9 @@ def recover_failed(
             # The worker's launch configuration is read from its deck report
             # (issue #9908); a job that left none keeps it unknown.
             environment.update(
-                sim_batch._read_job_identity(collected, worker_request, report=report)
+                sim_decks_thread_pin.job_identity(
+                    collected, worker_request, report=report
+                )
             )
             if report is not None:
                 sim_decks._install_unit_trees(
@@ -472,7 +475,7 @@ def collect(
             report = read_report(collected)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
-                **sim_batch._read_job_identity(collected, grading, report=report),
+                **sim_decks_thread_pin.job_identity(collected, grading, report=report),
                 **sim_batch.capacity_wait_field(config, capacity_wait),
             }
             sim_decks._install_unit_trees(

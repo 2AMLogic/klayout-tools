@@ -1606,9 +1606,46 @@ On the `batch` backend an explicit deck-list pin needs a fleet runner
 `>= 0.10.8` ([#11400](https://github.com/2AMLogic/klayout-tools/issues/11400)):
 a `0.10.0` worker predates #9908 and runs the decks unpinned, so the submit is
 refused before launch under the default `runner_version_check: "enforce"` and
-reported `runner_request_features.status: "unsupported"` under `warn`. The
-implicit pool pin is resolved on the executing host and needs no runner
-feature. See "Request features and minimum runner version".
+reported `runner_request_features.status: "unsupported"` under `warn`. See
+"Request features and minimum runner version".
+
+**The implicit pool pin on an older runner**
+([#11748](https://github.com/2AMLogic/klayout-tools/issues/11748)). The pin is
+resolved on the executing host, so a runner older than `0.10.8` does not have
+it and every unit would run on ngspice's default thread team. On `batch`, klt
+supplies it instead when a job holds two or more decks, `options.max_workers`
+is not `1`, and neither `options.threads_per_worker` nor a `num_threads` line
+in `options.ngspice_init` is set. The job command reads the runner's version on
+the instance and, on an older one, puts `set num_threads=1` ahead of
+`options.ngspice_init` in the request the instance runs. A `0.10.8` or newer
+runner is untouched. The submitted request, its files and the `--resume` keys
+do not change. `environment.remote.deck_thread_pin` then reads
+`{"status": "forwarded", "reason": null}`; a `0.10.0`-`0.10.7` runner records
+no launch configuration, so `worker_environment.threads_per_worker` and
+`ngspice_init` stay `null`.
+
+klt cannot supply the pin in two cases:
+
+- a unit stages its own `.spiceinit` (the runner refuses that beside
+  `options.ngspice_init`, and klt does not edit a submitted file). If every
+  unit stages one that sets `num_threads`, the decks are already pinned and
+  nothing is reported;
+- the runner predates `0.10.0`, which drops `options.ngspice_init` on a deck
+  list. Only `runner_version_check: "warn"` reaches such a runner; `enforce`
+  refuses it at the version gate.
+
+Then, under `enforce`, the submit and `--dry-run` are refused with
+`batch_runner_feature_unsupported` when the published image is known to
+predate the pin, and a runner learned only on the instance makes the job exit
+`87` before any simulation (`deck_thread_pin.status: "refused"`). Under `warn`
+the job runs: klt prints a warning, the report carries the
+`batch_runner_request_feature_predated` diagnostic naming
+`decks[] implicit thread pin`, `runner_request_features` reads
+`status: "unsupported"` with that name in `missing`, and `deck_thread_pin`
+reads `status: "unpinned"` with `reason` `staged_spiceinit`,
+`runner_lacks_ngspice_init` or `pin_step_failed` (the instance could not apply
+it; under `enforce` that fails the job instead). A split run keeps each job's
+fields under `remote.shards[].remote`.
 
 With `engine: "xyce"`, klt still validates `options.threads_per_worker`.
 It leaves the process’s `OMP_NUM_THREADS` setting alone and writes no
@@ -5471,10 +5508,13 @@ learned only on the instance is refused by the job's own feature gate before
 `klt sim` runs; under `warn` the job runs and the report reads
 `runner_request_features.status: "unsupported"` with the row in `missing`,
 while `worker_environment.threads_per_worker` stays `null`. With the option
-unset there is no explicit-pin requirement: the implicit `set num_threads=1`
-a deck pool resolves on the executing host needs no runner feature. To reach
-an older runner, put `set num_threads=<N>` in `options.ngspice_init` (floor
-`0.10.0`) or in a `.spiceinit` input of each deck.
+unset there is no explicit-pin requirement, but the implicit `set num_threads=1`
+of a deck pool is also absent before `0.10.8`: klt forwards it through
+`options.ngspice_init` on the instance, or says it could not
+([#11748](https://github.com/2AMLogic/klayout-tools/issues/11748), "Threads per
+worker"). To set a count other than 1 on an older runner, put
+`set num_threads=<N>` in `options.ngspice_init` (floor `0.10.0`) or in a
+`.spiceinit` input of each deck.
 
 **Recording is a second, higher floor**
 ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)). Applying the
@@ -6953,7 +6993,7 @@ in the deck path), exactly as corner jobs do.
 | `options.timeout_s` | number | Default per-unit timeout (see `decks[].timeout_s`); positive and finite. |
 | `options.max_workers` | integer | Worker-pool size for `local-parallel`; overridable with `--max-workers`, capped by `$KLT_SIM_MAX_WORKERS`, same as corners. |
 | `options.mem_per_worker_mb` | number | Per-worker memory footprint in MiB (positive). Lowers the `local-parallel` pool to what the running host's available memory fits, same as corners (see "Memory cap"); forwarded in the worker request for `remote`/`batch`. An invalid value is an application error (exit 1) before any upload or launch. |
-| `options.threads_per_worker` | integer | Same meaning and rule as corners ("Threads per worker"): a positive integer pins every unit through `set num_threads=<N>`, the first line of the `.spiceinit` klt writes in each unit's directory, a one-deck request included. Unset, units that would share the host — the pool resolved on the executing host can run more than one of the job's pending decks at once — get `set num_threads=1`; a lone worker keeps the ambient settings. Forwarded in the worker request for `remote`/`batch`, so the pin resolves where the decks run. An invalid value is an application error (exit 1) before any upload or launch. A `batch` deck list carrying the option needs a fleet runner `>= 0.10.8` ([#11400](https://github.com/2AMLogic/klayout-tools/issues/11400)): a runner that predates it drops the pin, so under the default `runner_version_check: "enforce"` the submit (and `--dry-run`) is refused before launch when the published image is known to be older, a runner learned only on the instance is refused by the job's own feature gate before `klt sim` runs, and under `warn` the report reads `runner_request_features.status: "unsupported"` with `worker_environment.threads_per_worker: null`. With the option unset no pin feature is required. To reach an older runner, put `set num_threads=<N>` in `options.ngspice_init` instead. |
+| `options.threads_per_worker` | integer | Same meaning and rule as corners ("Threads per worker"): a positive integer pins every unit through `set num_threads=<N>`, the first line of the `.spiceinit` klt writes in each unit's directory, a one-deck request included. Unset, units that would share the host — the pool resolved on the executing host can run more than one of the job's pending decks at once — get `set num_threads=1`; a lone worker keeps the ambient settings. Forwarded in the worker request for `remote`/`batch`, so the pin resolves where the decks run. An invalid value is an application error (exit 1) before any upload or launch. A `batch` deck list carrying the option needs a fleet runner `>= 0.10.8` ([#11400](https://github.com/2AMLogic/klayout-tools/issues/11400)): a runner that predates it drops the pin, so under the default `runner_version_check: "enforce"` the submit (and `--dry-run`) is refused before launch when the published image is known to be older, a runner learned only on the instance is refused by the job's own feature gate before `klt sim` runs, and under `warn` the report reads `runner_request_features.status: "unsupported"` with `worker_environment.threads_per_worker: null`. With the option unset no pin feature is required: on a `batch` runner that predates the implicit pin klt forwards `set num_threads=1` itself, or refuses or reports the decks as unpinned ([#11748](https://github.com/2AMLogic/klayout-tools/issues/11748), "Threads per worker"). To set a count on an older runner, put `set num_threads=<N>` in `options.ngspice_init` instead. |
 | `options.ngspice_binary` | string | Same resolution rules as corners (issue #2423). Interpreted on the *executing* host. |
 | `options.ngspice_init` | array\<string\> | Same meaning as corners (issue #2520): each string becomes one line of the `.spiceinit` written into every unit's own directory before `ngspice -b` runs there (issue #5738), on every backend. Replaces the executing host's `$HOME/.spiceinit` — lines must be complete. A unit staging its own `.spiceinit` while this is set is rejected by name (with the option unset the staged file is kept, after the thread pin when one is in effect). A `batch` deck list carrying the option needs a fleet runner `>= 0.10.0` (issue #9024): a runner that predates it drops the lines, so under the default `runner_version_check: "enforce"` the submit (and `--dry-run`) is refused before launch when the published image is known to be older, and a runner learned only after the run is reported `runner_request_features.status: "unsupported"`. A runner that meets that floor but predates the `0.10.8` recording floor applies the lines yet records no `ngspice_init` provenance ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): `klt sim` warns before launch and the report carries `batch_deck_ngspice_init_unrecorded` -- a warning, never a refusal. |
 | `remote.*` / `batch.*` | object | The same backend blocks corner requests carry; only read for the matching backend. `remote.hosts` sharding is refused for deck requests — one off-host job runs the whole list across its own worker pool. |
