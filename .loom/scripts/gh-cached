@@ -26,6 +26,16 @@ Environment:
     GH_CACHE_DEBUG     Set to "1" for debug logging to stderr
     LOOM_GH_BIN        The `gh` binary to execute (default: `gh` from PATH),
                         for parity with loom-daemon's own LOOM_GH_BIN.
+    LOOM_GH_TIMEOUT_S  Per-invocation bound in seconds on the real `gh` call
+                        (default: 120; `0` disables the bound, restoring the
+                        unbounded pre-#13930 behavior; a non-numeric or
+                        negative value falls back to the default). A timed-out
+                        invocation that is positively classified as a READ is
+                        retried once after ~2s; everything else — mutations
+                        and any unrecognized shape alike — is never retried
+                        (a timed-out write may have landed). Final expiry
+                        exits 124 (timeout(1) parity) with a distinguishable
+                        stderr diagnostic — never an unbounded hang (#13930).
     GH_CACHE_OUTCOME_LOG  Optional path; each invocation appends one JSON
                         record carrying `x-loom-cache: hit|miss|revalidated|
                         bypass` so downstream views can tell client-cache
@@ -96,6 +106,13 @@ MAX_CACHE_SIZE = int(os.environ.get("GH_CACHE_MAX_SIZE", "256"))
 CACHE_DISABLED = os.environ.get("GH_CACHE_DISABLE", "") == "1"
 DEBUG = os.environ.get("GH_CACHE_DEBUG", "") == "1"
 
+# Per-invocation bound on the real `gh` call (#13930): a stalled gh (network
+# black hole, credential-helper hang, host under heavy gh contention) must
+# fail fast instead of hanging the calling role step indefinitely.
+DEFAULT_GH_TIMEOUT_S = 120.0
+GH_TIMEOUT_RETRY_BACKOFF_S = 2.0   # one bounded retry, READS only
+EXIT_GH_TIMEOUT = 124              # timeout(1) parity
+
 # TTL overrides by command type (seconds).
 #
 # These are the hot polling shapes the sweep/judge/champion skills route through
@@ -112,10 +129,15 @@ TTL_BY_COMMAND = {
     ("api",):            DEFAULT_TTL,
 }
 
-# Commands that are read-only and safe to cache
+# Commands that are read-only: the subcommand allow-list is_read_invocation
+# and parse_gh_args share. Anything else is NOT a read, so it is neither
+# cached nor retried after a timeout (#16049).
 CACHEABLE_SUBCOMMANDS = frozenset({"view", "list", "search", "status"})
 
-# Commands that mutate state — bypass cache and invalidate
+# Commands whose SUCCESSFUL completion invalidates cached reads of the
+# resource (main()). Not the cache/retry decision: that is the read
+# allow-list above, so a subcommand missing from this set is still never
+# treated as a read.
 MUTATION_SUBCOMMANDS = frozenset({
     "edit", "create", "delete", "close", "reopen",
     "merge", "review", "comment", "label",
@@ -362,22 +384,10 @@ def parse_gh_args(args: list[str]) -> dict:
     if resource_type in PASSTHROUGH_COMMANDS:
         return result
 
-    # Special case: `gh api` — cache GET requests
+    # Special case: `gh api` — cache GET-shaped requests only
     if resource_type == "api":
         result["subcommand"] = "api"
-        # Check for method flags that indicate mutation
-        is_mutation = False
-        for i, arg in enumerate(args):
-            if arg in ("-X", "--method") and i + 1 < len(args):
-                method = args[i + 1].upper()
-                if method != "GET":
-                    is_mutation = True
-                    break
-            if arg == "-f" or arg == "--field":
-                # POST with fields
-                is_mutation = True
-                break
-        if not is_mutation:
+        if is_read_invocation(args):
             result["cacheable"] = True
             result["ttl"] = TTL_BY_COMMAND.get(("api",), DEFAULT_TTL)
         return result
@@ -399,25 +409,118 @@ def parse_gh_args(args: list[str]) -> dict:
     ttl_key = (resource_type, subcommand)
     result["ttl"] = TTL_BY_COMMAND.get(ttl_key, DEFAULT_TTL)
 
-    # Determine cacheability
-    if subcommand in CACHEABLE_SUBCOMMANDS:
+    # Determine cacheability: the SAME allow-list that decides the timeout
+    # retry (is_read_invocation, run_gh). What is not positively a read is
+    # never cached, so no write shape can be served from the cache.
+    if is_read_invocation(args):
         result["cacheable"] = True
-    elif subcommand in MUTATION_SUBCOMMANDS:
-        result["cacheable"] = False
 
     return result
 
 
 # ─── Main ────────────────────────────────────────────────────────────────────
 
+def resolve_gh_timeout_s() -> float | None:
+    """Resolve the per-invocation bound on the real `gh` call (#13930).
+
+    LOOM_GH_TIMEOUT_S overrides the 120s default; `0` disables the bound
+    entirely (the pre-#13930 unbounded behavior). A non-numeric or negative
+    value falls back to the default rather than silently disabling it."""
+    raw = os.environ.get("LOOM_GH_TIMEOUT_S", "").strip()
+    if not raw:
+        return DEFAULT_GH_TIMEOUT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_GH_TIMEOUT_S
+    if value < 0:
+        return DEFAULT_GH_TIMEOUT_S
+    if value == 0:
+        return None
+    return value
+
+
+def api_is_read(args: list[str]) -> bool:
+    """`gh api` is a read only when nothing on its argv can carry a write.
+
+    Not a read: a method flag other than GET in either form — separated
+    (`-X POST`, `--method POST`) or joined (`-XPOST`, `--method=POST`) — any
+    field flag (literal `-f`/`--raw-field`, typed `-F`/`--field`, #14011) in
+    every spelling gh accepts, separated (`-f k=v`), joined (`--field=k=v`) or
+    shorthand-joined (`-fk=v`, `-Fk=@-`; #16059), an `--input` body, or a
+    method flag with no value. Either flag is still seen when bundled behind
+    the boolean `-i` (`-iXPOST`, `-ifbody=x`; #16061). Real `gh` switches to
+    POST when fields or `--input` are present even without a method flag."""
+    for i, arg in enumerate(args):
+        while arg.startswith("-i") and len(arg) > 2:
+            arg = "-" + arg[2:]
+        if arg in ("-X", "--method"):
+            if i + 1 >= len(args) or args[i + 1].upper() != "GET":
+                return False
+        elif arg.startswith("--method="):
+            if arg[len("--method="):].upper() != "GET":
+                return False
+        elif arg.startswith("-X"):
+            if arg[2:].upper() != "GET":
+                return False
+        if arg.split("=", 1)[0] in ("-f", "--field", "-F", "--raw-field", "--input") or arg.startswith(("-f", "-F")):
+            return False
+    return True
+
+
+def is_read_invocation(args: list[str]) -> bool:
+    """True only when this invocation is positively classified as a read.
+
+    An allow-list, deliberately: anything not recognised is NOT a read, so
+    it is neither cached nor retried after a timeout (#13930, #16049). The
+    deny-list this replaced enumerated the known write shapes, and every
+    shape it did not know — `gh api --method=POST`, `--input`, `workflow
+    run`, `pr ready`, … — was silently treated as a read, so a timed-out
+    one was retried and could land twice.
+
+      * `gh api`: a read only per api_is_read.
+      * anything else: a read only when the subcommand is in
+        CACHEABLE_SUBCOMMANDS. Which top-level command it sits under does
+        not matter here; the PASSTHROUGH_COMMANDS carve-out applies to
+        cacheability only (parse_gh_args) — `gh repo view` is a read, so it
+        is retried, but it is never cached.
+    """
+    if not args:
+        return False
+    if args[0] == "api":
+        return api_is_read(args)
+    return len(args) > 1 and args[1] in CACHEABLE_SUBCOMMANDS
+
+
 def run_gh(args: list[str]) -> tuple[str, str, int]:
-    """Execute the real gh command and return (stdout, stderr, returncode)."""
-    proc = subprocess.run(
-        [os.environ.get("LOOM_GH_BIN") or "gh"] + args,
-        capture_output=True,
-        text=True,
-    )
-    return proc.stdout, proc.stderr, proc.returncode
+    """Execute the real gh command and return (stdout, stderr, returncode).
+
+    Bounded (#13930): every attempt gets LOOM_GH_TIMEOUT_S seconds (default
+    120; `0` disables the bound). A timed-out read — positively classified
+    by is_read_invocation — is retried once after a short backoff; nothing
+    else is, mutations and unrecognized shapes alike. Final expiry surfaces a
+    distinguishable one-line diagnostic on stderr and returns rc 124
+    (timeout(1) parity) with no partial stdout, so callers' existing
+    rc != 0 handling applies unchanged (failed reads are never cached)."""
+    timeout = resolve_gh_timeout_s()
+    attempts = 2 if is_read_invocation(args) else 1
+    cmd = [os.environ.get("LOOM_GH_BIN") or "gh"] + args
+    # The diagnostic names only the identifying argv prefix — full argv can
+    # carry bodies and tokens.
+    label = " ".join(args[:2]) if len(args) > 1 else (" ".join(args) if args else "")
+    for attempt in range(1, attempts + 1):
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            return proc.stdout, proc.stderr, proc.returncode
+        except subprocess.TimeoutExpired:
+            if attempt < attempts:
+                debug(f"gh timed out after {timeout:g}s (attempt {attempt}/{attempts}); retrying")
+                time.sleep(GH_TIMEOUT_RETRY_BACKOFF_S)
+                continue
+            diagnostic = (f"gh-cached: gh timed out after {timeout:g}s "
+                          f"(attempts={attempts}): gh {label}")
+            return "", diagnostic, EXIT_GH_TIMEOUT
+    return "", "gh-cached: exhausted attempts", EXIT_GH_TIMEOUT  # unreachable
 
 
 # ─── ETag/REST cached listing (#5056) ────────────────────────────────────────
@@ -464,8 +567,10 @@ def try_etag_list(resource_type: str, args: list[str]) -> tuple[str, int] | None
     rest = args[2:]
     cmd = [daemon, "forge", resource_type, "list", "--cached", *rest]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-    except OSError:
+        # Same #13930 bound as the real `gh` call: a hung daemon subprocess
+        # falls through to plain `gh` instead of hanging the step.
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=resolve_gh_timeout_s())
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode == 0:
         return proc.stdout, 0
@@ -496,8 +601,9 @@ def try_etag_view(resource_type: str, args: list[str]) -> tuple[str, int] | None
     # args == [resource_type, "view", <rest…>]; forward everything after "view".
     cmd = [daemon, "forge", resource_type, "view", "--cached", *args[2:]]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-    except OSError:
+        # Same #13930 bound as the real `gh` call (see try_etag_list).
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=resolve_gh_timeout_s())
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode == 0:
         return proc.stdout, 0
@@ -523,8 +629,8 @@ def invalidate_etag_views(resource_id: str | None) -> None:
     if number:
         cmd.append(number)
     try:
-        subprocess.run(cmd, capture_output=True, text=True)
-    except OSError:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=resolve_gh_timeout_s())
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
 

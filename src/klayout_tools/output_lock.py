@@ -1,4 +1,5 @@
-"""Advisory output-directory ownership for ``klt pex`` / ``sim`` / ``place-and-route``.
+"""Advisory output-directory ownership for ``klt pex``, ``sim``,
+``place-and-route`` and ``sta``.
 
 Issue #2770. With several agents driving ``klt`` at once, two runs pointed at
 the same persistent artifact root can interleave writes and leave mixed
@@ -23,10 +24,12 @@ Design (clean-room; no third-party lock code was consulted):
   part of the exclusion policy. The registry is ``$KLT_LOCK_DIR`` when set,
   else ``/tmp/klt-locks-<uid>``. Processes only exclude each other when they
   resolve the same registry directory on the same host.
-* **Identity is the canonical path.** Relative paths, ``..`` and symlink
-  aliases are resolved with :func:`os.path.realpath` before hashing, so every
-  alias contends on the same lock. (Case-insensitive filesystems are not
-  folded: two spellings that differ only in case are distinct identities.)
+* **Identity is the canonical path.** Relative paths, ``..`` and symlinks are
+  resolved before hashing, and existing components use their on-disk spelling
+  when it is readable. When macOS reports case-insensitive lookup, an additional
+  lock uses Unicode-normalized, case-folded components, including any missing
+  tail. The ordinary keys remain compatible with older runs using the same
+  canonical spelling.
 * **Ancestor/descendant policy.** Owning a root takes an *exclusive* lock on
   that root's lock file and a *shared* lock on the lock file of every
   ancestor directory. Hence: two runs on the same root exclude each other; a
@@ -39,14 +42,10 @@ Design (clean-room; no third-party lock code was consulted):
   makes on ``<outdir>/<testbench>/schematic|extracted`` without
   self-contention. A thread that owns a *descendant* and then asks for an
   *ancestor* is refused like any other contender; acquire outermost first.
-* **Scope.** Cooperating ``klt`` writers on one host sharing one registry
-  directory, on a filesystem where ``flock`` works. Arbitrary other tools and
-  distributed remote writers are not covered, and no cross-host lock service
-  exists. Where ``fcntl.flock`` is unavailable (Windows) or the registry
-  cannot provide locking, :class:`OutputLockUnavailableError` is raised
-  rather than silently running unprotected. The lock file descriptors are
-  close-on-exec, but a ``fork()`` without ``exec`` shares them: forked
-  workers that outlive a killed owner keep the lock until they exit.
+* **Scope.** Cooperating writers on one host must share a registry supporting
+  ``flock``. An unavailable lock raises :class:`OutputLockUnavailableError`.
+  Descriptors are close-on-exec. Forked workers sharing the descriptors keep
+  the lock until they close them or exit.
 """
 
 from __future__ import annotations
@@ -58,9 +57,14 @@ import functools
 import hashlib
 import json
 import os
+import sys
 import threading
+import unicodedata
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
+
+from ._jsonnum import is_int
 
 try:  # pragma: no cover - exercised implicitly per platform
     import fcntl
@@ -85,6 +89,7 @@ CODE_UNAVAILABLE = "outdir_lock_unavailable"
 
 _METADATA_VERSION = 1
 _METADATA_READ_LIMIT = 4096
+_PC_CASE_SENSITIVE = 11 if sys.platform == "darwin" else None  # Darwin <unistd.h>
 
 
 class OutputLockError(Exception):
@@ -96,12 +101,12 @@ class OutputLockError(Exception):
 class OutputDirLockedError(OutputLockError):
     """Another cooperating run owns the output directory (or a related one).
 
-    ``directory`` is the canonical directory this run asked for;
-    ``locked_directory`` the directory whose lock actually refused it (an
-    ancestor, or the same directory). ``owner_pid`` / ``owner_acquired_at``
-    are best-effort diagnostics and ``None`` when the owner record is
-    missing, malformed, not yet written, or the blocker holds only a shared
-    (descendant) claim and so wrote none.
+    ``directory`` is the canonical directory this run asked for and
+    ``locked_directory`` the one whose lock refused it (itself or an
+    ancestor). ``owner_pid`` / ``owner_acquired_at`` are best-effort, ``None``
+    when the owner record is missing, malformed or not yet written, or the
+    blocker holds only a shared (descendant) claim. ``hint`` is a command's
+    remedy for ``directory`` being shared, kept for ``relation == "same"``.
     """
 
     code = CODE_LOCKED
@@ -114,12 +119,14 @@ class OutputDirLockedError(OutputLockError):
         owner_pid: int | None = None,
         owner_acquired_at: str | None = None,
         relation: str = "same",
+        hint: str | None = None,
     ) -> None:
         self.directory = directory
         self.locked_directory = locked_directory or directory
         self.owner_pid = owner_pid
         self.owner_acquired_at = owner_acquired_at
         self.relation = relation
+        self.hint = hint
         super().__init__(self._message())
 
     def _message(self) -> str:
@@ -140,7 +147,8 @@ class OutputDirLockedError(OutputLockError):
             who = f" (pid {self.owner_pid}{when})"
         else:
             who = " (owner unknown)"
-        return f"{where}{who}; wait for it to finish and retry"
+        advice = f", or {self.hint}" if self.hint else ""
+        return f"{where}{who}; wait for it to finish and retry{advice}"
 
 
 class OutputLockUnavailableError(OutputLockError):
@@ -149,13 +157,91 @@ class OutputLockUnavailableError(OutputLockError):
     code = CODE_UNAVAILABLE
 
 
-def canonical_dir(path: str | os.PathLike[str]) -> str:
-    """Return the identity of ``path``: absolute, ``..``/symlinks resolved.
+def _same_entry(path: Path, target: os.stat_result) -> bool:
+    try:
+        return os.path.samestat(os.lstat(path), target)
+    except FileNotFoundError:
+        return False
 
-    Works for a directory that does not exist yet (the unresolvable tail is
-    kept verbatim), so ownership can be taken before the first ``mkdir``.
-    """
-    return os.path.realpath(os.path.abspath(os.fspath(path)))
+
+def _stored_name(parent: Path, name: str, target: os.stat_result) -> str:
+    # On a case-sensitive filesystem the usual ASCII path needs no listing.
+    if name.isascii():
+        other = name.swapcase()
+        if other == name or not _same_entry(parent / other, target):
+            return name
+
+    try:
+        names = os.listdir(parent)
+    except PermissionError:
+        # Search permission lets the caller address the entry by this name.
+        # The additional alias lock still covers it on a detected volume.
+        return name
+    if name in names:
+        return name
+    # lstat excludes symlinks to this directory. Require a unique match so
+    # two mount points exposing the same inode cannot give us an arbitrary key.
+    matches = [stored for stored in names if _same_entry(parent / stored, target)]
+    if len(matches) == 1:
+        return matches[0]
+    raise OutputLockUnavailableError(
+        f"cannot determine the stored name of '{parent / name}'"
+    )
+
+
+def canonical_dir(path: str | os.PathLike[str]) -> str:
+    """Resolve aliases of readable existing components and preserve the missing tail."""
+    resolved = Path(os.path.realpath(os.path.abspath(path)))
+    parent = Path(resolved.anchor)
+    try:
+        for index, name in enumerate(resolved.parts[1:], start=1):
+            try:
+                target = os.lstat(parent / name)
+            except (FileNotFoundError, NotADirectoryError):
+                return str(parent.joinpath(*resolved.parts[index:]))
+            parent /= _stored_name(parent, name, target)
+    except OSError as exc:
+        raise OutputLockUnavailableError(
+            f"cannot identify output directory '{path}': {exc}"
+        ) from exc
+    return str(parent)
+
+
+def _case_insensitive(parent: Path, conf: int, inherited: bool) -> bool:
+    try:
+        return os.pathconf(parent, conf) == 0
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        # A missing suffix uses the last known directory's lookup rules.
+        return inherited
+    except OSError as exc:
+        if exc.errno in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+            return False
+        raise OutputLockUnavailableError(
+            f"cannot determine case sensitivity of '{parent}': {exc}"
+        ) from exc
+
+
+def _case_alias_key(canonical: str) -> str | None:
+    conf = _PC_CASE_SENSITIVE
+    if conf is None:
+        return None
+
+    path = Path(canonical)
+    parent = Path(path.anchor)
+    parts = [path.anchor]
+    insensitive = has_aliases = False
+    for name in path.parts[1:]:
+        # A mount's name follows its parent's lookup rules. Its children use
+        # the mounted filesystem's rules, so do not fold the entire path.
+        insensitive = _case_insensitive(parent, conf, insensitive)
+        if insensitive:
+            folded = unicodedata.normalize("NFD", name).casefold()
+            parts.append(unicodedata.normalize("NFC", folded))
+            has_aliases = True
+        else:
+            parts.append(name)
+        parent /= name
+    return os.path.join(*parts) if has_aliases else None
 
 
 def _registry_dir() -> str:
@@ -195,19 +281,24 @@ def _ancestors(canonical: str) -> list[str]:
 _local = threading.local()
 
 
-def _held_roots() -> list[str]:
-    roots = getattr(_local, "roots", None)
-    if roots is None:
-        roots = []
-        _local.roots = roots
-    return roots
+def _held_roots() -> list[tuple[str, str | None]]:
+    return _local.__dict__.setdefault("roots", [])
 
 
-def _covered(canonical: str) -> bool:
-    for held in _held_roots():
-        if canonical == held or canonical.startswith(held.rstrip(os.sep) + os.sep):
-            return True
-    return False
+def _is_within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _covered(canonical: str, alias: str | None) -> bool:
+    return any(
+        _is_within(canonical, held)
+        or (
+            alias is not None
+            and held_alias is not None
+            and _is_within(alias, held_alias)
+        )
+        for held, held_alias in _held_roots()
+    )
 
 
 def _inherited(canonical: str) -> bool:
@@ -215,16 +306,16 @@ def _inherited(canonical: str) -> bool:
     root = os.environ.get(INHERIT_ENV)
     if not root or not os.path.isabs(root):
         return False
-    root = canonical_dir(root)
-    return canonical == root or canonical.startswith(root.rstrip(os.sep) + os.sep)
+    return _is_within(canonical, canonical_dir(root))
 
 
-def _open_lock_file(registry: str, canonical: str) -> int:
+def _open_lock_file(registry: str, canonical: str, alias: str | None) -> int:
+    # NUL cannot occur in an ordinary path, so alias keys have their own
+    # namespace while ordinary lock filenames remain byte-for-byte compatible.
+    key = canonical if alias is None else "\0" + alias
     try:
         os.makedirs(registry, mode=0o700, exist_ok=True)
-        return os.open(
-            _lock_file_for(registry, canonical), os.O_RDWR | os.O_CREAT, 0o600
-        )
+        return os.open(_lock_file_for(registry, key), os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as exc:
         raise OutputLockUnavailableError(
             f"cannot open output-directory lock file for '{canonical}' in "
@@ -255,7 +346,7 @@ def _read_owner(fd: int) -> tuple[int | None, str | None]:
         data = json.loads(raw.decode("utf-8"))
         pid = data.get("pid")
         acquired = data.get("acquired_at")
-        if not isinstance(pid, int) or isinstance(pid, bool):
+        if not is_int(pid):
             pid = None
         if not isinstance(acquired, str):
             acquired = None
@@ -280,7 +371,7 @@ def _write_owner(fd: int, canonical: str) -> None:
 
 
 def _contention_error(
-    fd: int, canonical: str, locked: str, relation: str
+    fd: int, canonical: str, locked: str, relation: str, hint: str | None
 ) -> OutputDirLockedError:
     """Build the error for a refused ``locked`` lock file open as ``fd``.
 
@@ -310,23 +401,54 @@ def _contention_error(
         owner_pid=pid,
         owner_acquired_at=acquired,
         relation=relation,
+        hint=hint if relation == "same" else None,
     )
 
 
+def _lock_chain(canonical: str, alias: str | None) -> list[tuple[str, str | None]]:
+    paths = [*_ancestors(canonical), canonical]
+    keys = [*_ancestors(alias), alias] if alias is not None else [None] * len(paths)
+    return list(zip(paths, keys, strict=True))
+
+
+def _acquire_claims(
+    locks: contextlib.ExitStack,
+    registry: str,
+    canonical: str,
+    claims: list[tuple[str, str | None]],
+    hint: str | None,
+) -> None:
+    assert fcntl is not None
+    for directory, alias_key in claims:
+        fd = _open_lock_file(registry, directory, alias_key)
+        locks.callback(os.close, fd)
+        is_root = directory == canonical
+        op = fcntl.LOCK_EX if is_root else fcntl.LOCK_SH
+        if not _try_flock(fd, op, directory):
+            relation = "same" if is_root else "ancestor"
+            raise _contention_error(fd, canonical, directory, relation, hint)
+        if is_root:
+            _write_owner(fd, canonical)
+
+
 @contextlib.contextmanager
-def hold_output_dir(path: str | os.PathLike[str]) -> Iterator[str]:
+def hold_output_dir(
+    path: str | os.PathLike[str],
+    *,
+    independent_writer: bool = False,
+    hint: str | None = None,
+) -> Iterator[str]:
     """Own the artifact root ``path`` for the duration of the ``with`` block.
 
-    Yields the canonical directory. Raises :class:`OutputDirLockedError` at
-    once (never blocks) if another run owns it, an ancestor, or a
-    descendant, and :class:`OutputLockUnavailableError` if ownership cannot
-    be provided at all. Nothing under ``path`` is created or modified.
-    Re-entrant per thread: a thread already owning ``path`` or one of its
-    ancestors gets a no-op, as is a child process whose parent exported
-    ``$KLT_OUTDIR_LOCK_INHERIT`` for ``path`` or one of its ancestors (#3291).
+    Refuse an overlapping owner immediately. Thread-local and PEX-delegated
+    ancestor ownership permits re-entry. An independent writer also takes an
+    exclusive claim on this exact root, even under an inherited ancestor.
+    No files under the root are created or modified.
     """
     canonical = canonical_dir(path)
-    if _covered(canonical) or _inherited(canonical):
+    alias = _case_alias_key(canonical)
+    covered = _covered(canonical, alias) or _inherited(canonical)
+    if covered and not independent_writer:
         yield canonical
         return
     if fcntl is None:
@@ -336,35 +458,22 @@ def hold_output_dir(path: str | os.PathLike[str]) -> Iterator[str]:
         )
 
     registry = _registry_dir()
-    fds: list[int] = []
-    try:
-        # Outermost ancestor first: shared claims that make an enclosing
-        # run's exclusive lock (and ours, if one exists) conflict.
-        for ancestor in _ancestors(canonical):
-            fd = _open_lock_file(registry, ancestor)
-            fds.append(fd)
-            if not _try_flock(fd, fcntl.LOCK_SH, ancestor):
-                raise _contention_error(fd, canonical, ancestor, "ancestor")
-        fd = _open_lock_file(registry, canonical)
-        fds.append(fd)
-        if not _try_flock(fd, fcntl.LOCK_EX, canonical):
-            raise _contention_error(fd, canonical, canonical, "same")
-        _write_owner(fd, canonical)
-    except BaseException:
-        for held in fds:
-            os.close(held)
-        raise
-
-    roots = _held_roots()
-    roots.append(canonical)
-    try:
-        yield canonical
-    finally:
-        roots.remove(canonical)
-        # Closing releases the flock; the files are intentionally left in
-        # place (unlinking would let two processes lock different inodes).
-        for held in fds:
-            os.close(held)
+    # Closing releases the flocks; the registry files remain in place.
+    with contextlib.ExitStack() as locks:
+        claims = [] if covered else _lock_chain(canonical, None)
+        if not covered and alias is not None:
+            claims.extend(_lock_chain(canonical, alias))
+        if independent_writer:
+            # An exact-root claim outside both the path and case-alias namespaces.
+            claims.append((canonical, "\0writer\0" + (alias or canonical)))
+        _acquire_claims(locks, registry, canonical, claims, hint)
+        roots = _held_roots()
+        claim = (canonical, alias)
+        roots.append(claim)
+        try:
+            yield canonical
+        finally:
+            roots.remove(claim)
 
 
 def owns_run(fn: Any) -> Any:

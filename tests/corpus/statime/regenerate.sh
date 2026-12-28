@@ -6,8 +6,7 @@
 #
 # Requires, on the host:
 #   - yosys (real Yosys, not a WASI-sandboxed build -- see the `PATH`
-#     override below, adapted from tests/corpus/legalize/regenerate.sh's
-#     own note)
+#     override below)
 #   - a real, volare-fetched `sky130A` PDK install (`~/.volare/sky130A` or
 #     any install `klt pdk find --pdk sky130A` resolves)
 #
@@ -49,10 +48,10 @@ for DESIGN in gcd mult8 modexp; do
 JSON
 
   echo "==> klt synthesize $DESIGN (real Yosys, on host)"
-  # Same YoWASP-sandbox note as tests/corpus/legalize/regenerate.sh: prepend
-  # /usr/bin so a native `yosys` build (not a WASI-sandboxed one whose
-  # preopens reject synthesize.py's absolute /tmp script paths) is used, if
-  # present. Harmless when the host only has one `yosys` already.
+  # YoWASP-sandbox note: prepend /usr/bin so a native `yosys` build (not a
+  # WASI-sandboxed one whose preopens reject synthesize.py's absolute /tmp
+  # script paths) is used, if present. Harmless when the host only has one
+  # `yosys` already.
   ( cd "$SCRATCH" && PATH="/usr/bin:$PATH" PDK=sky130A uv --project "$REPO_ROOT" run klt synthesize \
       "$SCRATCH/${DESIGN}_synth_request.json" --format json )
 

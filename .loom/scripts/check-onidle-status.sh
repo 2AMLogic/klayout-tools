@@ -35,10 +35,30 @@
 #       mode this script exists to catch
 #
 # This is a read-only diagnostic — it never mutates config or logs.
+#
+# OPERATOR-MANUAL TOOL, and deliberately not a stub over a `loom-daemon`
+# subcommand (#17622). No subcommand does this today, and the check is a `jq`
+# read of the config plus a `grep` of the daemon's log: it asks whether the
+# daemon did what it was configured to do, so it is kept readable from outside
+# the binary it is checking. `.loom/docs/shell-language-policy.md` asks for NEW
+# logic in Rust and is not a rewrite mandate. If this is ever ported, keep the
+# flags, the JSON shape and exit codes 0-3 above.
 
 set -euo pipefail
 
+# Usage record (#17622): this is an operator-manual tool with no in-repo
+# caller, so each run leaves one line in a host-local journal through
+# `loom-daemon script-invocation record`. Best-effort and silent: with no
+# daemon, an older one or an unwritable journal, this script's output and exit
+# code are the same.
+# shellcheck source=lib/script-helper.sh
+if source "$(dirname "${BASH_SOURCE[0]}")/lib/script-helper.sh" 2>/dev/null; then
+    loom_record_script_invocation "check-onidle-status.sh" >/dev/null 2>&1 || true
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -124,7 +144,7 @@ if ! command -v jq &>/dev/null; then
 fi
 
 if [[ -z "$ROOT" ]]; then
-    ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+    ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 fi
 ROOT="$(cd "$ROOT" && pwd)"
 

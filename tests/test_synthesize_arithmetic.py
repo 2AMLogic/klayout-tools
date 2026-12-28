@@ -201,43 +201,33 @@ def test_selection_returns_none_when_every_candidate_is_disqualified():
 # --------------------------------------------------------------------------- #
 
 
-def test_measurement_prefers_the_native_sta_worst_path():
+@pytest.mark.parametrize(
+    ("sta", "abc_delay_ps", "delay_ns", "source", "meets"),
+    [
+        ({"worst_path": {"delay_ns": 4.0}}, 9000.0, 4.0, "sta", True),
+        (None, 9000.0, 9.0, "abc_stime", False),
+        (None, None, None, None, None),
+    ],
+)
+def test_measurement_uses_the_selected_delay_source(
+    sta, abc_delay_ps, delay_ns, source, meets
+):
+    scope = {"scope": "region_local", "scope_note": "Scope note from ABC timing."}
     measurement = _candidate_measurement(
         instance_count=10,
         area_um2=1.5,
-        sta={"worst_path": {"delay_ns": 4.0}},
-        abc_timing={"critical_path_ps": 9000.0},
+        sta=sta,
+        abc_timing={"critical_path_ps": abc_delay_ps, **scope},
         target_period_ns=5.0,
     )
-    assert measurement["delay_ns"] == 4.0
-    assert measurement["delay_source"] == "sta"
-    assert measurement["meets_constraint"] is True
-
-
-def test_measurement_falls_back_to_abc_stime():
-    measurement = _candidate_measurement(
-        instance_count=10,
-        area_um2=1.5,
-        sta=None,
-        abc_timing={"critical_path_ps": 9000.0},
-        target_period_ns=5.0,
-    )
-    assert measurement["delay_ns"] == 9.0
-    assert measurement["delay_source"] == "abc_stime"
-    assert measurement["meets_constraint"] is False
-
-
-def test_measurement_never_fabricates_a_delay():
-    measurement = _candidate_measurement(
-        instance_count=10,
-        area_um2=1.5,
-        sta=None,
-        abc_timing=None,
-        target_period_ns=5.0,
-    )
-    assert measurement["delay_ns"] is None
-    assert measurement["delay_source"] is None
-    assert measurement["meets_constraint"] is None
+    assert measurement == {
+        "instance_count": 10,
+        "area_um2": 1.5,
+        "delay_ns": delay_ns,
+        "delay_source": source,
+        "meets_constraint": meets,
+        **(scope if source == "abc_stime" else {}),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -320,12 +310,12 @@ def _script_lines(tmp_path, **kwargs):
 
 def test_script_is_unchanged_without_the_arithmetic_field(tmp_path):
     lines = _script_lines(tmp_path)
-    assert lines[:4] == [
-        "read_liberty -lib /abs/lib.lib",
-        "read_verilog /abs/design.v",
-        "hierarchy -check -top top",
-        "synth -top top",
-    ]
+    assert "\n".join(lines[:7]) == (
+        "read_liberty -lib /abs/lib.lib\nread_verilog -nowb /abs/design.v\n"
+        "setattr -mod -unset whitebox =A:whitebox\nhierarchy -check -top top\nproc\n"
+        "setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i\n"
+        "synth -top top -encfile /abs/top_fsm.enc"
+    )
     assert not any("techmap -map" in line for line in lines)
 
 
@@ -344,7 +334,7 @@ def test_adder_techmap_runs_between_hierarchy_and_synth(tmp_path):
         "techmap -map /abs/add_techmap.v"
     )
     assert lines.index("techmap -map /abs/add_techmap.v") < lines.index(
-        "synth -top top"
+        "synth -top top -encfile /abs/top_fsm.enc"
     )
 
 

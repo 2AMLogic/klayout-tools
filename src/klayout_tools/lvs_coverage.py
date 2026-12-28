@@ -1,16 +1,32 @@
-"""``device_parameter_coverage`` device-kind classification for ``klt lvs``
-(issues #2461/#5653).
+"""Device dimension diagnostics and coverage classification for ``klt lvs``
+(issues #2461/#5653/#11267).
 
 Which device-class families participate in the ``device_parameter_coverage``
-block, and which of those additionally raise the
-``device.geometry_not_compared`` warning. Split out of ``lvs.py`` (the same
-decomposition as ``lvs_combine.py``); the names are re-imported there, so
+block, which of those additionally raise the
+``device.geometry_not_compared`` warning, and -- issue #11267 -- the prose a
+family that does *not* raise it carries on its entry in place of the
+warning. Split out of ``lvs.py`` (the same decomposition as
+``lvs_combine.py``); the names are re-imported there, so
 ``klayout_tools.lvs`` keeps exposing them.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
+
+from .lvs_base import CATEGORY_DEVICE_IMPLAUSIBLE_DIMENSIONS
+from .lvs_mismatch import _mismatch
+
+if TYPE_CHECKING:
+    import klayout.db as kdb
+
+#: A parsed W or L at or above this (10 cm, above any reticle or die) is
+#: implausible and reported per device. The smallest sky130 and gf180mcu
+#: dimension (about 0.13 um) mis-scaled by 1e6 -- a library's ``w=130000u``
+#: read as absolute SI, issue #9069 -- lands at 1.3e5 um, under the former
+#: one-metre threshold, and was silent.
+_IMPLAUSIBLE_DIMENSION_UM = 100_000
 
 #: Issue #2461: the device-class families whose *geometry* sits entirely
 #: outside a default compare, keyed by the `klayout.db` class name (resolved
@@ -67,3 +83,118 @@ def _coverage_kind(device_class: Any, kdb_module: Any) -> str | None:
         if klayout_class is not None and isinstance(device_class, klayout_class):
             return kind
     return None
+
+
+#: Issue #11267: the ``device_parameter_coverage[]`` key carrying the prose a
+#: coverage-only kind's ``"secondary"`` parameters get in place of the
+#: ``device.geometry_not_compared`` warning. Added by :func:`_warning_absent`
+#: only when there is something to explain, so the key's absence keeps
+#: meaning "every exclusion of this class is disclosed by its own entry".
+WARNING_ABSENT_REASON = "warning_absent_reason"
+
+
+def _warning_absent(
+    kind: str, compared: list[str], secondary: list[str], warns: bool
+) -> dict[str, str]:
+    """``{WARNING_ABSENT_REASON: <text>}`` to spread into one coverage entry
+    (issue #11267), or ``{}`` when there is nothing to explain: the class
+    raises the ``device.geometry_not_compared`` warning itself
+    (``warns``, a resistor/capacitor) or has no ``"secondary"`` parameter.
+
+    The text is what that warning says about *its* classes -- the
+    ``secondary`` parameters took no part in the compare and each is NOT
+    verified -- plus what the warning never needs to say, being itself the
+    answer: why no ``mismatches[]`` entry is raised for them (the #2461/#5653
+    decision, keyed on the class kind rather than on what this run compared).
+
+    The sentence about this run's scope is built from ``compared``, so a
+    class narrowed by ``options.compare_parameters`` is described as it was
+    compared: with ``compared == ["W"]`` the text never claims ``L`` took
+    part. It deliberately gives no "name them in ``compare_parameters``"
+    advice (the warning does): under ``reference.form: "subckt-call"`` the
+    conversion ignores a MOS card's ``ad``/``as``/``pd``/``ps``, so naming
+    ``AS``/``AD``/``PS``/``PD`` cannot verify them against the schematic.
+    """
+    if warns or not secondary:
+        return {}
+    if compared:
+        scope = f"The compared parameter(s) in this run were {compared}."
+    else:
+        scope = "No parameter of this class was compared in this run."
+    text = (
+        f"The {sorted(secondary)} parameter(s) of this {kind} class are *secondary* "
+        "-- KLayout declares them non-primary and kdb.NetlistComparer compares "
+        "primary parameters only -- so none of them took part in this compare "
+        "and each is NOT verified: they could differ between the two sides by "
+        "any amount and this run would still report 'match'. No "
+        "device.geometry_not_compared entry is raised for them. That warning "
+        "is reserved for resistor and capacitor classes, whose whole geometry "
+        "sits outside a default compare; a MOS class's L/W are primary and "
+        "compared by default, so a warning here would land on essentially "
+        f"every klt lvs run. {scope} Only this block names these secondary "
+        "parameters: mismatches[] and category_counts carry nothing about "
+        "them, so a gate that must reject an unverified parameter has to read "
+        "not_compared (see docs/cli/lvs.md, 'device.geometry_not_compared')."
+    )
+    return {WARNING_ABSENT_REASON: text}
+
+
+def _implausible_dimensions(
+    netlist: kdb.Netlist, circuits: Iterable[kdb.Circuit], side: str
+) -> list[dict[str, Any]]:
+    """Flag implausible-scale W/L on individual devices in the original
+    hierarchy."""
+    # KLayout and the custom MoM reader both expose W/L in micrometres.
+    # Cache parameter IDs once per class for large transistor netlists,
+    # keyed on the class name: a copied `DeviceClass` (a `Netlist.dup()`
+    # clone, the extractor's) reports an indeterminate `id()`, so two
+    # classes of one netlist can share one and the later would overwrite
+    # the earlier's entry (issue #9470). Names are unique per netlist.
+    parameters = {
+        dc.name: [
+            (p.name, p.id()) for p in dc.parameter_definitions() if p.name in ("W", "L")
+        ]
+        for dc in netlist.each_device_class()
+    }
+    if not any(parameters.values()):
+        return []
+    findings = []
+    for circuit in circuits:
+        for device in circuit.each_device():
+            dc = device.device_class()
+            dimensions = {
+                name: value
+                for name, index in parameters[dc.name]
+                if (value := device.parameter(index)) >= _IMPLAUSIBLE_DIMENSION_UM
+            }
+            if dimensions:
+                device_name = device.expanded_name()
+                measured = ", ".join(
+                    f"{name}={value:g} µm" for name, value in dimensions.items()
+                )
+                findings.append(
+                    _mismatch(
+                        CATEGORY_DEVICE_IMPLAUSIBLE_DIMENSIONS,
+                        "warning",
+                        f"{side} device {circuit.name}/{device_name} ({dc.name}) "
+                        f"has {measured}. "
+                        "Check SPICE length suffixes (for example, 40U for 40 µm)."
+                        + (
+                            " A suffixed literal is read as absolute SI (420000u "
+                            "is 420000 µm, not 0.42 µm); under reference.form "
+                            '"subckt-call" a library written for an ambient \'.option '
+                            "scale=1.0u' needs that line in the reference netlist."
+                            if side == "reference"
+                            else ""
+                        ),
+                        side,
+                        device={
+                            "layout": None,
+                            "reference": None,
+                            side: device_name,
+                            "class": dc.name,
+                        },
+                        details={"circuit": circuit.name, "dimensions_um": dimensions},
+                    )
+                )
+    return findings

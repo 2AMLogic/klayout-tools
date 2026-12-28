@@ -13,7 +13,7 @@
 # but nothing analogous gated the plan-body regeneration itself.
 #
 # The #5890 fix added a time-based debounce: `update_work_plan()` only writes
-# a rewritten body once at least `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 3600)
+# a rewritten body once at least `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 86400)
 # have elapsed since the most recently MERGED docs-maintenance PR, using the
 # forge's own merged-PR history as the durable, side-car-free anchor (reusing
 # `GUIDE_DOCS_PR_EXCLUDE`, the same "is this a docs-maintenance PR" predicate
@@ -39,7 +39,7 @@
 #      AND additionally filters merged PRs down to ones whose `files` include
 #      `WORK_PLAN.md` (#5929).
 #   2. guide.md's `update_work_plan()` gates the write behind
-#      `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 3600) since that write.
+#      `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 86400) since that write.
 #   3. THE REGRESSION, executed rather than grepped: a reconstruction of the
 #      debounce arithmetic, run against fixture timelines —
 #        a. zero label churn (new_body == old_body) still produces zero
@@ -65,15 +65,15 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
+# guide.md is shipped (installed at .claude/commands/loom/guide-documents.md), so
 # resolve it the way each layout actually lays it out: the installed path
 # first (consumer repos, and Loom's own dogfooded checkout), falling back
 # to the defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -102,8 +102,8 @@ assert_grep 'index\(\\"WORK_PLAN\.md\\"\)' "$GUIDE_MD" \
     "last_work_plan_write_epoch() additionally filters merged PRs to ones whose files include WORK_PLAN.md (#5929)"
 assert_grep 'LOOM_WORK_PLAN_DEBOUNCE_SECS:-\$\(jq -r' "$GUIDE_MD" \
     "update_work_plan() reads LOOM_WORK_PLAN_DEBOUNCE_SECS, falling back to a config read (#6327)"
-assert_grep 'guide\.docsMaintenance\.workPlanDebounceSecs // 3600' "$GUIDE_MD" \
-    "update_work_plan() reads guide.docsMaintenance.workPlanDebounceSecs from .loom/config.json with a 3600s (1h) default (#6327)"
+assert_grep 'guide\.docsMaintenance\.workPlanDebounceSecs // 86400' "$GUIDE_MD" \
+    "update_work_plan() reads guide.docsMaintenance.workPlanDebounceSecs from .loom/config.json with an 86400s (24h) default (#6327)"
 assert_grep 'update_work_plan\(\) \{' "$GUIDE_MD" \
     "update_work_plan() is defined"
 
@@ -116,14 +116,12 @@ else
     pass "last_docs_pr_merged_epoch() (the pre-#5929 function) is no longer defined"
 fi
 
-# update_work_plan() must call last_work_plan_write_epoch() AFTER the
-# new_body == old_body check (the debounce must never suppress the
-# "nothing changed" fast path, only genuine diffs).
+# A render that would leave the committed region current bypasses debounce.
 UWP_BODY="$(awk '/^update_work_plan\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_MD")"
-if [[ "$UWP_BODY" == *'new_body" = "$old_body"'*'last_work_plan_write_epoch'* ]]; then
-    pass "the no-change fast path (new_body == old_body) is checked BEFORE the debounce"
+if [[ "$UWP_BODY" == *'splice_plan_body "$spliced_region" --check'*'"$splice_result" = current'*'last_merged_epoch="$(last_work_plan_write_epoch)"'* ]]; then
+    pass "the Git-aware current check precedes debounce"
 else
-    fail "expected the no-change check to precede the debounce call inside update_work_plan()"
+    fail "expected the current check to precede the debounce call inside update_work_plan()"
 fi
 if [[ "$UWP_BODY" == *'last_work_plan_write_epoch'* ]]; then
     pass "update_work_plan() calls last_work_plan_write_epoch()"
@@ -185,7 +183,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # Test 1c (#6327): config-key precedence for the debounce window -- env var
-# (if set) always wins; config value used when env var unset; hardcoded 3600
+# (if set) always wins; config value used when env var unset; hardcoded 86400
 # default when neither is present. Mirrors
 # test-guide-work-log-debounce.sh's Test 2b, but for WORK_PLAN. Extracts the
 # EXACT assignment + fallback lines from guide.md and evals them in a
@@ -221,15 +219,15 @@ else
 
     rm -f "$SANDBOX/.loom/config.json"
     RESULT="$(run_debounce_line "")"
-    assert_eq "$RESULT" "3600" \
-        "no guide.docsMaintenance block at all falls back to the hardcoded 3600s default"
+    assert_eq "$RESULT" "86400" \
+        "no guide.docsMaintenance block at all falls back to the hardcoded 86400s default"
 
     cat > "$SANDBOX/.loom/config.json" <<'JSON'
 {"guide": {"docsMaintenance": {"workPlanDebounceSecs": 7200}}}
 JSON
     RESULT="$(run_debounce_line "")"
     assert_eq "$RESULT" "7200" \
-        "guide.docsMaintenance.workPlanDebounceSecs in .loom/config.json overrides the 3600s default"
+        "guide.docsMaintenance.workPlanDebounceSecs in .loom/config.json overrides the 86400s default"
 
     RESULT="$(run_debounce_line "1200")"
     assert_eq "$RESULT" "1200" \
@@ -243,6 +241,48 @@ JSON
     trap - EXIT
     cleanup_sandbox_wp
 fi
+
+# ---------------------------------------------------------------------------
+# Test 1d: the shipped gate, executed. A tick that already wrote WORK_LOG.md
+# files a docs PR anyway, so a changed plan rides along inside the window.
+# ---------------------------------------------------------------------------
+echo ""
+echo "Test 1d: a changed plan publishes with a pending WORK_LOG.md write"
+
+PLAN_GATE="$(printf '%s\n' "$UWP_BODY" | awk '
+    /^  local debounce_secs last_merged_epoch now_epoch elapsed$/ { on = 1 }
+    on { print }
+    on && /^  fi$/ { exit }
+')"
+RIDE_WT="$(mktemp -d)"
+trap 'rm -rf "$RIDE_WT"' EXIT
+git -C "$RIDE_WT" init -q
+printf 'log\n' > "$RIDE_WT/WORK_LOG.md"
+printf 'plan\n' > "$RIDE_WT/WORK_PLAN.md"
+git -C "$RIDE_WT" add -A
+git -C "$RIDE_WT" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm init
+
+# The variables and stubs are consumed by the extracted gate.
+# shellcheck disable=SC2034,SC2317,SC2329
+run_plan_gate() (
+    DOCS_WT="$1"
+    LOOM_WORK_PLAN_DEBOUNCE_SECS=86400
+    LOOM_WORK_PLAN_DEBOUNCE_NOW="$2"
+    last_work_plan_write_epoch() { printf '1000000\n'; }
+    record_work_plan_receipt() { :; }
+    plan_gate() { eval "$PLAN_GATE"; }
+    if plan_gate >/dev/null; then echo "WRITE"; else echo "SUPPRESS"; fi
+)
+
+assert_eq "$(run_plan_gate "$RIDE_WT" 1000300)" "SUPPRESS" "inside the window with WORK_LOG.md untouched, the plan waits"
+assert_eq "$(run_plan_gate "$RIDE_WT" 1086400)" "WRITE" "the plan still publishes alone once the window elapses"
+printf 'plan 2\n' > "$RIDE_WT/WORK_PLAN.md"
+assert_eq "$(run_plan_gate "$RIDE_WT" 1000300)" "SUPPRESS" "a dirty WORK_PLAN.md does not count as a pending WORK_LOG.md write"
+printf 'log 2\n' > "$RIDE_WT/WORK_LOG.md"
+assert_eq "$(run_plan_gate "$RIDE_WT" 1000300)" "WRITE" "a pending WORK_LOG.md write carries the plan inside the window"
+assert_eq "$(run_plan_gate "$RIDE_WT/absent" 1000300)" "SUPPRESS" "a git failure is not read as a pending write"
+rm -rf "$RIDE_WT"
+trap - EXIT
 
 # ---------------------------------------------------------------------------
 # Reconstruct the debounce arithmetic exactly as update_work_plan() performs
@@ -268,6 +308,7 @@ work_plan_decision() {
     echo "WRITE"
 }
 
+# Fixture value, not the shipped default (Test 1c covers that).
 DEBOUNCE=3600
 
 # ---------------------------------------------------------------------------

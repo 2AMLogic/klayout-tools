@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Builder: Worktree Workflows
 
 This document covers git worktree management for the Builder role. For the core builder workflow, see `builder.md`.
@@ -8,15 +11,15 @@ When working on issues, you should **create worktrees on-demand** to isolate you
 
 ### IMPORTANT: Use the Worktree Helper Script
 
-**Always use `./.loom/scripts/worktree.sh <issue-number>` to create worktrees.** This helper script ensures:
-- Correct path (`.loom/worktrees/issue-{number}`)
+**Always use `./.loom/scripts/worktree.sh <issue-number> --require-ownership` to create worktrees.** On any refusal, stop this attempt; never retry without the flag or add `--force-claim` to bypass ownership. This helper script ensures:
+- Correct path (`$WORKTREE_ROOT_DIR/issue-{number}`; worktree root default `.loom/worktrees`, or the `LOOM_WORKTREE_ROOT` / `worktree.root` override)
 - Prevents nested worktrees
 - Consistent branch naming
 - Sandbox compatibility
 
 ```bash
 # CORRECT - Use the helper script
-./.loom/scripts/worktree.sh 84
+./.loom/scripts/worktree.sh 84 --require-ownership || exit 1
 
 # WRONG - Don't use git worktree directly
 git worktree add .loom/worktrees/issue-84 -b feature/issue-84 main
@@ -25,8 +28,8 @@ git worktree add .loom/worktrees/issue-84 -b feature/issue-84 main
 ### Why This Matters
 
 1. **Prevents Nested Worktrees**: Helper detects if you're already in a worktree and prevents double-nesting
-2. **Sandbox-Compatible**: Worktrees inside `.loom/worktrees/` stay within workspace
-3. **Gitignored**: `.loom/worktrees/` is already gitignored
+2. **Sandbox-Compatible**: Worktrees under the worktree root (default `.loom/worktrees/`) stay within workspace
+3. **Gitignored**: the default `.loom/worktrees/` is already gitignored
 4. **Consistent Naming**: `issue-{number}` naming matches GitHub issues
 5. **Safety Checks**: Validates issue numbers, checks for existing directories
 
@@ -37,13 +40,16 @@ git worktree add .loom/worktrees/issue-84 -b feature/issue-84 main
 gh issue edit 84 --remove-label "loom:issue" --add-label "loom:building"
 
 # 2. Create worktree using helper
-./.loom/scripts/worktree.sh 84
-# -> Creates: .loom/worktrees/issue-84
+./.loom/scripts/worktree.sh 84 --require-ownership || exit 1
+# -> Creates: .loom/worktrees/issue-84   (default root; an override places it under <worktree-root>/issue-84)
 # -> Branch: feature/issue-84
 
-# 3. Capture the worktree ABSOLUTE path ONCE (see warning below)
-WORKTREE_ABS="$(cd .loom/worktrees/issue-84 && pwd)"
-# -> e.g. /Users/you/repo/.loom/worktrees/issue-84
+# 3. Capture the worktree ABSOLUTE path ONCE (see warning below) — resolve the
+#    worktree root the way worktree.sh placed it, in the same shell invocation
+source ./.loom/scripts/lib/worktree-root.sh || exit 1
+WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
+WORKTREE_ABS="$(cd "$WORKTREE_ROOT_DIR/issue-84" && pwd)"
+# -> e.g. /Users/you/repo/.loom/worktrees/issue-84 under the default root
 
 # 3a. Assert it's really a managed worktree BEFORE any edit — the same two
 #     checks guard-worktree-paths.sh applies to every Edit/Write/Bash write
@@ -79,9 +85,12 @@ silently contaminating main (#3513, recurrence of #2802).
 
 **Do this instead:**
 
-1. Capture the worktree's absolute path **once**, right after creating it:
+1. Capture the worktree's absolute path **once**, right after creating it —
+   resolve the worktree root and `cd` in the same shell invocation:
    ```bash
-   WORKTREE_ABS="$(cd .loom/worktrees/issue-N && pwd)"
+   source ./.loom/scripts/lib/worktree-root.sh || exit 1
+   WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
+   WORKTREE_ABS="$(cd "$WORKTREE_ROOT_DIR/issue-N" && pwd)"
    ```
 2. Use absolute paths for **every** file-mutating operation thereafter:
    - **Write / Edit tools** — pass the full path `"$WORKTREE_ABS/path/to/file"`.
@@ -111,12 +120,12 @@ The worktree helper script prevents common errors:
 
 ```bash
 # If you're already in a worktree
-./.loom/scripts/worktree.sh 84
+./.loom/scripts/worktree.sh 84 --require-ownership || exit 1
 # -> ERROR: You are already in a worktree!
 # -> Instructions to return to main before creating new worktree
 
 # If directory already exists
-./.loom/scripts/worktree.sh 84
+./.loom/scripts/worktree.sh 84 --require-ownership || exit 1
 # -> Checks if it's a valid worktree or needs cleanup
 ```
 
@@ -128,6 +137,51 @@ The worktree helper script prevents common errors:
 - **CREATE worktree**: When claiming an issue and starting implementation
 
 This on-demand approach prevents worktree clutter and reduces resource usage.
+
+## Shelving work and recovering edits
+
+Linked worktrees share `refs/stash`. Two Builders using raw `git stash` can
+pop or drop each other's edits (#4821).
+
+- **Save a patch.** Run `./.loom/scripts/worktree.sh snapshot <issue-number>`.
+  It writes staged and unstaged tracked changes to
+  `<worktree-root>/.snapshots/issue-<N>-<timestamp>.patch` and leaves your
+  edits in place. Add `--include-untracked` to capture new text files too.
+  A `Binary files … differ` line contains no bytes for `git apply` to restore.
+  Keep a separate, verified copy of each such file before removing the worktree.
+- **Compare against a clean baseline.** Run
+  `./.loom/scripts/worktree.sh stash-push <issue-number>`. It saves tracked
+  edits under `refs/loom/stash-baseline/issue-<N>` and resets that worktree
+  to HEAD. Add `--include-untracked` to move new files aside too. Run the
+  baseline check in the issue worktree, then run
+  `./.loom/scripts/worktree.sh stash-pop <issue-number>` to restore the edits
+  and any files moved aside, even if the check failed (#5217).
+- **Compare against a baseline in the main checkout.** Use
+  `./.loom/scripts/worktree.sh stash-push main` and
+  `./.loom/scripts/worktree.sh stash-pop main`. This pair uses
+  `refs/loom/stash-baseline/main` and leaves the shared stack alone (#6076).
+
+Inside a managed worktree with a second managed worktree active, the guard
+denies raw stash creation (`git stash`, `git stash push`, `git stash save`)
+before anything changes. Its message gives the helper commands for your issue.
+Raw `git stash pop`, `drop`, and `clear` ask for confirmation when the stack
+is at risk, including in main. A headless Builder cannot answer that prompt (#5754).
+
+### Replay quarantined edits
+
+`check-main-clean.sh --quarantine` uses the shared stash to rescue edits from
+the main checkout. On exit 4, use the **commit SHA** printed on the
+`Rescue ref` line so another stash cannot change which edits you replay.
+Inspect the paths. If they all belong to the issue, apply the patch in its
+worktree.
+
+```bash
+git -C "<MAIN_ROOT>" stash show --include-untracked --name-status "<rescue-sha>"
+git -C "<MAIN_ROOT>" stash show --include-untracked --binary -p "<rescue-sha>" |
+  git -C "<WORKTREE_ABS>" apply -
+```
+
+A raw `git stash pop` in main would put the edits back in the checkout you just cleaned.
 
 ## Handling Merge Conflicts in Worktrees
 
@@ -171,13 +225,15 @@ if [ "$BRANCH_UPDATE" = rebase ]; then git push "$LEASE" origin "HEAD:$BRANCH"; 
 If conflicts are too complex or main has changed significantly:
 
 ```bash
-git diff HEAD > ~/my-changes.patch            # 1. optional: save your work as a patch
+git diff --binary HEAD > ~/my-changes.patch   # 1. save tracked changes (copy untracked files separately)
 cd /path/to/main/repo                         # 2. back to the main repository
-git worktree remove .loom/worktrees/issue-XX --force   # 3. remove the stale worktree
+source ./.loom/scripts/lib/worktree-root.sh || exit 1   # resolve the worktree root (default .loom/worktrees)
+WORKTREE_ROOT_DIR=$(loom_worktree_root "$(pwd -P)") || exit 1
+git worktree remove "$WORKTREE_ROOT_DIR/issue-XX" --force   # 3. remove the stale worktree
 git branch -D feature/issue-XX                # 4. delete the old branch
 git fetch origin main                         # 5. fetch latest main
-./.loom/scripts/worktree.sh XX                # 6. fresh worktree from updated main
-cd .loom/worktrees/issue-XX                   # 7. re-apply: cherry-pick, patch, or reimplement
+./.loom/scripts/worktree.sh XX --require-ownership || exit 1 # 6. fresh worktree from updated main
+cd "$WORKTREE_ROOT_DIR/issue-XX"              # 7. re-apply: cherry-pick, patch, or reimplement
 ```
 
 **When to use this approach:**
@@ -202,22 +258,6 @@ cd .loom/worktrees/issue-XX                   # 7. re-apply: cherry-pick, patch,
 - Always use `./.loom/scripts/worktree.sh` to create branches
 - Prevents nested worktree issues
 
-**Don't use `git stash` for ad-hoc WIP handling in a worktree**
-- Stash (`refs/stash`) is **shared across every linked worktree**: parallel
-  builders can pop each other's WIP, silently swapping or overwriting it
-  (kicad-tools PRs #4524/#4526).
-- Use `./.loom/scripts/worktree.sh snapshot <issue-number>` instead — a patch
-  under `<worktree-root>/.snapshots/issue-<N>-<timestamp>.patch`, scoped to
-  your worktree.
-- For a "clean baseline vs. my diff" comparison — temporarily clearing your
-  fix to re-run a lint/test baseline, then restoring it — `snapshot` is *not*
-  enough (it captures a patch but does not reset the working tree). Use
-  `./.loom/scripts/worktree.sh stash-push <issue-number>`, run the baseline
-  check, then `./.loom/scripts/worktree.sh stash-pop <issue-number>` (#5217).
-  It anchors your WIP to a **per-issue** ref
-  (`refs/loom/stash-baseline/issue-<N>`), never `refs/stash`, so no concurrent
-  builder's stash can land between your push and pop.
-
 **Don't leave a detached process running after your session ends**
 - It outlives the sweep, holds files open in a worktree that is auto-removed on
   merge, and loads the host with work no owner can be found for.
@@ -225,7 +265,7 @@ cd .loom/worktrees/issue-XX                   # 7. re-apply: cherry-pick, patch,
   one-shot script every time it exits, forever (#8478: 25 orphaned `ngspice`,
   load 58, 12h of suppressed dispatch).
 - Long compute → the repo's batch backend, or scoped to fit the session, or
-  `loom:blocked` naming the compute gap: `.loom/docs/long-running-compute.md`.
+  the recorded capability or transient-capacity wait described in `builder.md` and `.loom/docs/long-running-compute.md`.
 
 **Never `git push --force`, and never a bare `--force-with-lease`**
 - A bare lease trusts `refs/remotes/origin/<branch>`, shared by every worktree: a sibling's fetch makes it silently overwrite their push (#9487). Pin it (`loom-daemon push-lease pin-flag`)
@@ -243,152 +283,46 @@ To minimize conflicts in the first place:
 
 ## Claiming Workflow (Parallel Mode)
 
-When working with parallel agents (multiple Builders running simultaneously), use the atomic claiming system to prevent race conditions.
+A queue scan and a parallel dispatch use the same [claim guard and issue lease](builder.md#argument-handling). A losing manual queue scan can select the next eligible candidate. A numbered dispatch reports its refusal and ends. Before taking additional queue work, honor any stop signal from your coordinator (`signal.sh check "$AGENT_ID"`).
 
-### Why Use Atomic Claims?
+## Installed Loom files
 
-**The Problem with Labels Alone:**
-- Two Builders see `loom:issue` at the same time
-- Both try to claim by adding `loom:building`
-- Race condition: both may succeed, causing duplicate work
+### Never run `resync-installed.sh` against main; mirror inside your worktree (#4563, #11291)
 
-**The Solution:**
-- Use `loom-claim` for atomic file-based locking
-- Label change is still needed (for visibility), but loom-claim prevents races
-- First Builder to claim wins; others move to next issue
+**Do not run `./.loom/scripts/resync-installed.sh` bare or with `--allow-worktree`
+mid-issue**: it resolves installed `.loom/` against the **primary** checkout, so
+from the issue worktree (`$WORKTREE_ROOT_DIR/issue-<N>`; root default
+`.loom/worktrees`) it writes into **main** (invisible in your
+`git status`; `check-main-clean.sh` quarantines it). A refusal (exit `1`) means
+stop. `--output` does not help either: it stages a copy of the *primary's*
+`defaults/`, not your unmerged edits.
 
-> `loom-claim` is a PATH shim over `loom-daemon claim` (issue #4275 ported the
-> implementation from Python to native Rust). The command name, positional
-> grammar and exit codes below are unchanged, and the shim needs no pip install
-> — it is provisioned next to the `loom-daemon` binary. The `command -v
-> loom-claim` degradation guard below still applies unchanged.
+In `2AMLogic/loom` the installed mirrors are tracked and CI requires them current
+before merge (`check-hooks-defaults-parity.sh`, `check-dangling-links.sh`). So when your diff touches one, update it by hand
+**inside your worktree** (paths via `$WORKTREE_ABS`):
 
-### Claiming Workflow
+- `defaults/hooks/X.sh` -> `cp -p defaults/hooks/X.sh .loom/hooks/X.sh`
+- new `defaults/docs/X.md` -> `ln -s ../../defaults/docs/X.md .loom/docs/X.md`
+- roles, scripts: `.loom/roles`, `.loom/scripts` are directory symlinks; nothing to do
+- skill copies: `loom-daemon generate-agent-skills`
 
-**1. Check for stop signals before claiming new work:**
+Then run the parity scripts above. Consumer repos: next section.
 
-```bash
-# Check if stop signal exists (graceful shutdown)
-if ./.loom/scripts/signal.sh check "$AGENT_ID"; then
-  echo "Stop signal received, completing current work and exiting"
-  exit 0
-fi
-```
+### Never fix an installed Loom file in place (consumer repos)
 
-**2. Attempt atomic claim before label change:**
+Outside `2AMLogic/loom` itself, `.loom/hooks|scripts|roles|docs|bin/` and
+`.claude/commands/loom/` are resync-refreshed copies of Loom's `defaults/`. An
+in-place fix there is reverted by the next resync — or, if you *added* the file,
+orphaned with no upstream counterpart — silently, after your PR merges. Only two
+dispositions are valid:
 
-```bash
-# Try to claim atomically (prevents race conditions)
-if loom-claim claim "$ISSUE_NUMBER" "$AGENT_ID"; then
-  # Claim succeeded - now update labels for visibility
-  gh issue edit "$ISSUE_NUMBER" --remove-label "loom:issue" --add-label "loom:building"
-  echo "Claimed issue #$ISSUE_NUMBER"
-else
-  # Another agent claimed it first
-  echo "Issue #$ISSUE_NUMBER already claimed, trying next issue"
-  continue  # In a loop, move to next issue
-fi
-```
+1. **Upstream it** — PR `2AMLogic/loom`'s `defaults/<same relative path>`; the
+   fix returns via the normal `chore: resync installed Loom surfaces` commit.
+2. **Pin it** — add the path to that repo's `.loom/resync-ignore`, with a comment
+   saying why and which upstream PR retires the pin if it is temporary.
 
-**3. Extend claim for long-running work:**
-
-```bash
-# If work takes longer than 30 minutes, extend the claim
-loom-claim extend "$ISSUE_NUMBER" "$AGENT_ID" 3600  # Extend by 1 hour
-```
-
-**4. Release claim on completion or abandonment:**
-
-```bash
-# When PR is created or work is blocked, release the claim
-loom-claim release "$ISSUE_NUMBER" "$AGENT_ID"
-```
-
-### Full Parallel Mode Example
-
-```bash
-#!/bin/bash
-AGENT_ID="${AGENT_ID:-builder-$$}"
-
-while true; do
-  # Check for stop signal
-  if ./.loom/scripts/signal.sh check "$AGENT_ID"; then
-    echo "Stop signal received, exiting"
-    exit 0
-  fi
-
-  # Find available issues
-  EXCL="$(./.loom/scripts/skip-labels.sh --jq-not)"
-  ISSUES=$(gh issue list --label="loom:issue" --state=open --limit 500 --json number,labels --jq ".[] | select($EXCL) | .number")
-
-  for ISSUE_NUMBER in $ISSUES; do
-    # Try atomic claim
-    if loom-claim claim "$ISSUE_NUMBER" "$AGENT_ID" 1800; then
-      # Claim succeeded
-      gh issue edit "$ISSUE_NUMBER" --remove-label "loom:issue" --add-label "loom:building"
-
-      # Create worktree and do work
-      ./.loom/scripts/worktree.sh "$ISSUE_NUMBER"
-      cd ".loom/worktrees/issue-$ISSUE_NUMBER"
-
-      # ... implement feature ...
-      # ... run tests ...
-      # ... create PR ...
-
-      # Release claim (PR will handle the rest)
-      loom-claim release "$ISSUE_NUMBER" "$AGENT_ID"
-
-      break  # Move to next iteration
-    fi
-  done
-
-  # No issues available, wait before retrying
-  sleep 60
-done
-```
-
-### Claim Commands Reference
-
-| Command | Purpose |
-|---------|---------|
-| `loom-claim claim <issue> [agent-id] [ttl]` | Atomically claim an issue (default TTL: 30 min) |
-| `loom-claim extend <issue> <agent-id> [seconds]` | Extend claim TTL for long work |
-| `loom-claim release <issue> [agent-id]` | Release claim when done |
-| `loom-claim check <issue>` | Check if issue is claimed |
-| `loom-claim list` | List all active claims |
-| `loom-claim cleanup` | Remove expired claims |
-
-### Signal Commands Reference
-
-| Command | Purpose |
-|---------|---------|
-| `signal.sh stop <agent-id\|all>` | Send stop signal |
-| `signal.sh check <agent-id>` | Check for stop signal (exit 0 if signal exists) |
-| `signal.sh clear <agent-id\|all>` | Clear stop signal |
-
-### When to Use Parallel Mode
-
-**Use atomic claiming when:**
-- Multiple Builder agents run simultaneously (Daemon Mode dispatching parallel sweeps)
-- Risk of two agents picking the same issue
-- Need graceful shutdown capability
-
-**Skip atomic claiming when:**
-- Single Builder in Manual Orchestration Mode
-- Human directly assigns issues
-- Testing/debugging workflows
-
-### Graceful Degradation
-
-If `loom-claim` or `signal.sh` don't exist (older installations), fall back to label-only claiming:
-
-```bash
-# Check if claiming system exists
-if command -v loom-claim &>/dev/null; then
-  # Use atomic claiming
-  loom-claim claim "$ISSUE_NUMBER" "$AGENT_ID" || continue
-fi
-
-# Always update labels (works with or without claiming system)
-gh issue edit "$ISSUE_NUMBER" --remove-label "loom:issue" --add-label "loom:building"
-```
+**The tell is a fix you are re-applying because a resync reverted it.** Meeting
+that a second time means only upstreaming or pinning will make it stick — change
+strategy, do not repeat the edit. Adding a file under those prefixes needs the
+same decision made explicitly, not by default. Full rule:
+`.loom/docs/repo-owned-files.md`.

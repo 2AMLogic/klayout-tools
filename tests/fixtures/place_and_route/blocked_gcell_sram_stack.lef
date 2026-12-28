@@ -1,0 +1,540 @@
+# Issue #10149 fixture: the sky130 OpenRAM SRAM structure that survives the
+# #10002 detour, reduced to its routing-relevant geometry. Footprint and pin
+# coordinates match sky130_sram_4kbyte_1rw1r_32x1024_8 (sky130-npu, 699.89 x
+# 677.565 um): met1-met4 obstructed over the interior, no met5 obstruction,
+# and 0.38 um met4 pin squares on the south (din0) and north (dout1) edges.
+# Generated geometry, not a real library cell: no GDS view, no liberty.
+VERSION 5.7 ;
+UNITS
+  DATABASE MICRONS 1000 ;
+END UNITS
+MANUFACTURINGGRID 0.005 ;
+MACRO blocked_gcell_sram
+  CLASS BLOCK ;
+  FOREIGN blocked_gcell_sram 0 0 ;
+  SIZE 699.89 BY 677.565 ;
+  SYMMETRY X Y R90 ;
+  PIN din0[0]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 116.54 0.000 116.92 0.380 ;
+    END
+  END din0[0]
+  PIN din0[1]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 122.38 0.000 122.76 0.380 ;
+    END
+  END din0[1]
+  PIN din0[2]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 128.22 0.000 128.60 0.380 ;
+    END
+  END din0[2]
+  PIN din0[3]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 134.06 0.000 134.44 0.380 ;
+    END
+  END din0[3]
+  PIN din0[4]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 139.90 0.000 140.28 0.380 ;
+    END
+  END din0[4]
+  PIN din0[5]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 145.74 0.000 146.12 0.380 ;
+    END
+  END din0[5]
+  PIN din0[6]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 151.58 0.000 151.96 0.380 ;
+    END
+  END din0[6]
+  PIN din0[7]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 157.42 0.000 157.80 0.380 ;
+    END
+  END din0[7]
+  PIN din0[8]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 163.26 0.000 163.64 0.380 ;
+    END
+  END din0[8]
+  PIN din0[9]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 169.10 0.000 169.48 0.380 ;
+    END
+  END din0[9]
+  PIN din0[10]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 174.94 0.000 175.32 0.380 ;
+    END
+  END din0[10]
+  PIN din0[11]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 180.78 0.000 181.16 0.380 ;
+    END
+  END din0[11]
+  PIN din0[12]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 186.62 0.000 187.00 0.380 ;
+    END
+  END din0[12]
+  PIN din0[13]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 192.46 0.000 192.84 0.380 ;
+    END
+  END din0[13]
+  PIN din0[14]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 198.30 0.000 198.68 0.380 ;
+    END
+  END din0[14]
+  PIN din0[15]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 204.14 0.000 204.52 0.380 ;
+    END
+  END din0[15]
+  PIN din0[16]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 209.98 0.000 210.36 0.380 ;
+    END
+  END din0[16]
+  PIN din0[17]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 215.82 0.000 216.20 0.380 ;
+    END
+  END din0[17]
+  PIN din0[18]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 221.66 0.000 222.04 0.380 ;
+    END
+  END din0[18]
+  PIN din0[19]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 227.50 0.000 227.88 0.380 ;
+    END
+  END din0[19]
+  PIN din0[20]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 233.34 0.000 233.72 0.380 ;
+    END
+  END din0[20]
+  PIN din0[21]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 239.18 0.000 239.56 0.380 ;
+    END
+  END din0[21]
+  PIN din0[22]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 245.02 0.000 245.40 0.380 ;
+    END
+  END din0[22]
+  PIN din0[23]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 250.86 0.000 251.24 0.380 ;
+    END
+  END din0[23]
+  PIN din0[24]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 256.70 0.000 257.08 0.380 ;
+    END
+  END din0[24]
+  PIN din0[25]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 262.54 0.000 262.92 0.380 ;
+    END
+  END din0[25]
+  PIN din0[26]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 268.38 0.000 268.76 0.380 ;
+    END
+  END din0[26]
+  PIN din0[27]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 274.22 0.000 274.60 0.380 ;
+    END
+  END din0[27]
+  PIN din0[28]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 280.06 0.000 280.44 0.380 ;
+    END
+  END din0[28]
+  PIN din0[29]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 285.90 0.000 286.28 0.380 ;
+    END
+  END din0[29]
+  PIN din0[30]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 291.74 0.000 292.12 0.380 ;
+    END
+  END din0[30]
+  PIN din0[31]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 297.58 0.000 297.96 0.380 ;
+    END
+  END din0[31]
+  PIN dout1[0]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 151.19 677.185 151.57 677.565 ;
+    END
+  END dout1[0]
+  PIN dout1[1]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 163.67 677.185 164.05 677.565 ;
+    END
+  END dout1[1]
+  PIN dout1[2]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 176.15 677.185 176.53 677.565 ;
+    END
+  END dout1[2]
+  PIN dout1[3]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 188.63 677.185 189.01 677.565 ;
+    END
+  END dout1[3]
+  PIN dout1[4]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 201.11 677.185 201.49 677.565 ;
+    END
+  END dout1[4]
+  PIN dout1[5]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 213.59 677.185 213.97 677.565 ;
+    END
+  END dout1[5]
+  PIN dout1[6]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 226.07 677.185 226.45 677.565 ;
+    END
+  END dout1[6]
+  PIN dout1[7]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 238.55 677.185 238.93 677.565 ;
+    END
+  END dout1[7]
+  PIN dout1[8]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 251.03 677.185 251.41 677.565 ;
+    END
+  END dout1[8]
+  PIN dout1[9]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 263.51 677.185 263.89 677.565 ;
+    END
+  END dout1[9]
+  PIN dout1[10]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 275.99 677.185 276.37 677.565 ;
+    END
+  END dout1[10]
+  PIN dout1[11]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 288.47 677.185 288.85 677.565 ;
+    END
+  END dout1[11]
+  PIN dout1[12]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 300.95 677.185 301.33 677.565 ;
+    END
+  END dout1[12]
+  PIN dout1[13]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 313.43 677.185 313.81 677.565 ;
+    END
+  END dout1[13]
+  PIN dout1[14]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 325.91 677.185 326.29 677.565 ;
+    END
+  END dout1[14]
+  PIN dout1[15]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 338.39 677.185 338.77 677.565 ;
+    END
+  END dout1[15]
+  PIN dout1[16]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 350.87 677.185 351.25 677.565 ;
+    END
+  END dout1[16]
+  PIN dout1[17]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 363.35 677.185 363.73 677.565 ;
+    END
+  END dout1[17]
+  PIN dout1[18]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 375.83 677.185 376.21 677.565 ;
+    END
+  END dout1[18]
+  PIN dout1[19]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 388.31 677.185 388.69 677.565 ;
+    END
+  END dout1[19]
+  PIN dout1[20]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 400.79 677.185 401.17 677.565 ;
+    END
+  END dout1[20]
+  PIN dout1[21]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 413.27 677.185 413.65 677.565 ;
+    END
+  END dout1[21]
+  PIN dout1[22]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 425.75 677.185 426.13 677.565 ;
+    END
+  END dout1[22]
+  PIN dout1[23]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 438.23 677.185 438.61 677.565 ;
+    END
+  END dout1[23]
+  PIN dout1[24]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 450.71 677.185 451.09 677.565 ;
+    END
+  END dout1[24]
+  PIN dout1[25]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 463.19 677.185 463.57 677.565 ;
+    END
+  END dout1[25]
+  PIN dout1[26]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 475.67 677.185 476.05 677.565 ;
+    END
+  END dout1[26]
+  PIN dout1[27]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 488.15 677.185 488.53 677.565 ;
+    END
+  END dout1[27]
+  PIN dout1[28]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 500.63 677.185 501.01 677.565 ;
+    END
+  END dout1[28]
+  PIN dout1[29]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 513.11 677.185 513.49 677.565 ;
+    END
+  END dout1[29]
+  PIN dout1[30]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 525.59 677.185 525.97 677.565 ;
+    END
+  END dout1[30]
+  PIN dout1[31]
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER met4 ;
+        RECT 538.07 677.185 538.45 677.565 ;
+    END
+  END dout1[31]
+  OBS
+    LAYER met1 ;
+      RECT 0.62 0.62 699.27 676.945 ;
+    LAYER met2 ;
+      RECT 0.62 0.62 699.27 676.945 ;
+    LAYER met3 ;
+      RECT 0.62 0.62 699.27 676.945 ;
+    LAYER met4 ;
+      RECT 0.62 0.62 699.27 676.945 ;
+  END
+END blocked_gcell_sram
+END LIBRARY

@@ -1,0 +1,1 @@
+- PEX now connects a MOS drain and gate on a shared GF180 gate bus to their own legs in the reduced resistance network (#8924).

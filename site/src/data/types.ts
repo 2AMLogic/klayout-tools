@@ -245,10 +245,10 @@ export interface LayoutSource {
    *  HEAD` after checkout) -- always a full 40-char sha, never a branch
    *  name, so it stays meaningful after the source repo moves on. */
   ref: string;
-  /** Path within the source repo this block corresponds to, relative to
-   *  its root. Currently always `"."` -- every canary repo is one block --
-   *  reserved for a future monorepo-style source. */
+  /** Repo-relative stream path, or "." when there is no layout stream. */
   path: string;
+  /** Repo-relative component whose current run contained no usable stream. */
+  component?: string;
 }
 
 /**
@@ -280,6 +280,17 @@ export interface Layout {
   pdk?: string;
   /** The layout file used, relative to the block dir. Omitted when `no_artifacts`. */
   layout_file?: string;
+  /**
+   * Size in bytes of the staged `layout_file` (issue #11073). NOT part of
+   * the `klt layout-metrics` contract -- like `em_export_file` below, it is
+   * measured at build time by `loadLayouts.ts` from
+   * `blocks/<slug>/output/<layout_file>`, the exact file
+   * `copy-renders.mjs` stages. `DetailPage.tsx` loads the inline workbench
+   * on arrival only at or below `INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES`;
+   * above it, and whenever this field is omitted (stream size unknown),
+   * the stream is fetched only on the visitor's click.
+   */
+  layout_file_bytes?: number;
   /** From `klt layers` — number of distinct (layer, datatype) pairs. */
   layer_count?: number;
   /** From `klt cells` — total cell count in the hierarchy. */
@@ -333,4 +344,10 @@ export interface Layout {
    * "Schematic" section. See `LayoutSchematic`.
    */
   schematic?: LayoutSchematic;
+  /**
+   * Optional per-block 3D FEM/electrostatic coupling export filename
+   * (`<slug>.em-export.json`, relative to `blocks/<slug>/output/`), detected
+   * at build time by `loadLayouts.ts` and staged by `copy-renders.mjs`.
+   */
+  em_export_file?: string;
 }

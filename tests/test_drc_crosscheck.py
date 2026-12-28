@@ -38,6 +38,7 @@ def _report(
     layout_hash=HASH,
     pdk="sky130A",
     known=True,
+    klayout_version="0.30",
 ):
     """A report with the fields the cross-check reads. ``known=False`` models
     a native run whose coverage is unmeasured (`coverage_unknown`, exit 4)."""
@@ -62,7 +63,7 @@ def _report(
         "coverage": coverage,
         "provenance": {
             "klt_version": "1",
-            "klayout_version": "0.30",
+            "klayout_version": klayout_version,
             "pdk": {"name": pdk, "source": "s", "version": "v"},
             "deck": {"name": engine, "content_hash": HASH},
             "input": {"content_hash": layout_hash, "role": "layout"},
@@ -70,17 +71,19 @@ def _report(
     }
 
 
-def _run(monkeypatch, curated, native, mapping=MAPPING):
+def _run(monkeypatch, curated, native, mapping=MAPPING, deck="sky130"):
     monkeypatch.setattr(cc, "run_drc", lambda *a, **k: curated)
     if isinstance(native, Exception):
 
         def boom(*a, **k):
             raise native
 
-        monkeypatch.setattr(cc, "run_drc_klayout_engine", boom)
+        monkeypatch.setattr(cc, "run_drc_klayout_engine_repeated", boom)
     else:
-        monkeypatch.setattr(cc, "run_drc_klayout_engine", lambda *a, **k: native)
-    return cc.run_drc_crosscheck("x.gds", "sky130", "native.drc", rule_mapping=mapping)
+        monkeypatch.setattr(
+            cc, "run_drc_klayout_engine_repeated", lambda *a, **k: native
+        )
+    return cc.run_drc_crosscheck("x.gds", deck, "native.drc", rule_mapping=mapping)
 
 
 def _covered(**kw):
@@ -183,6 +186,7 @@ def test_empty_mapping_is_not_comparable_never_agree(monkeypatch):
     "exc, state",
     [
         (DrcError("no klayout", code=CODE_KLAYOUT_UNAVAILABLE), "native_unavailable"),
+        (DrcError("missing host command"), "native_unavailable"),
         (DrcError("deck exploded"), "engine_failed"),
     ],
 )
@@ -256,6 +260,25 @@ def test_identity_block_records_shared_inputs(monkeypatch):
     assert ident["pdk"]["name"] == "sky130A"
     assert ident["curated_deck"]["content_hash"] == HASH
     assert ident["native_deck"]["content_hash"] == HASH
+
+
+def test_identity_reports_curated_and_native_klayout_versions_distinctly(monkeypatch):
+    # The curated engine is the pip wheel; the native engine is the standalone
+    # binary, which can report a different `-v` version (#5660, #6282).
+    c_kw, n_kw = _covered()
+    curated = _report(engine="curated", klayout_version="0.30.10", **c_kw)
+    native = _report(engine="native", klayout_version="0.30.12", **n_kw)
+    ident = _run(monkeypatch, curated, native)["identity"]
+    assert ident["klayout_version"] == "0.30.10"
+    assert ident["native_klayout_version"] == "0.30.12"
+
+
+def test_identity_native_klayout_version_absent_is_null(monkeypatch):
+    c_kw, n_kw = _covered()
+    native = _report(engine="native", **n_kw)
+    del native["provenance"]["klayout_version"]
+    out = _run(monkeypatch, _report(engine="curated", **c_kw), native)
+    assert out["identity"]["native_klayout_version"] is None
 
 
 def test_cli_engine_both_rejects_rules(tmp_path, capsys):
@@ -354,6 +377,7 @@ def test_crosscheck_envelope_validates_with_real_reports(tmp_path, monkeypatch):
     import klayout_tools.drc_klayout_engine as engine_module
     from helpers.subprocess_fakes import fake_completed
 
+    monkeypatch.delenv("KLT_KLAYOUT_BINARY", raising=False)
     real_run = subprocess.run
 
     def fake_run(cmd, *args, **kw):
@@ -374,9 +398,17 @@ def test_crosscheck_envelope_validates_with_real_reports(tmp_path, monkeypatch):
         str(deck),
         native_kwargs={"allow_missing_host_tools": True},
     )
-    assert out["reports"]["native"]["engine"] == "klayout"
-    # Real decks and no mapping group: never an agreement.
+    native = out["reports"]["native"]
+    assert native["engine"] == "klayout"
+    # Issue #8133: the embedded native verdict says which input selected the
+    # application (`path`: no flag, no variable); the curated report omits it.
+    assert native["provenance"]["klayout_binary_source"] == "path"
+    assert "klayout_binary_source" not in out["reports"]["curated"]["provenance"]
+    # Real decks and no sky130 mapping group: never an agreement, and the
+    # reason names the empty mapping (schema-validated below with `reason`
+    # present, issue #5720).
     assert out["comparison"]["state"] == "not_comparable"
+    assert out["comparison"]["reason"] == cc.REASON_MAPPING_EMPTY
     _schema_validator().validate(out)
 
 

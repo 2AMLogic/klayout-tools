@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Shared Cargo Target Dir: Isolation Recipe (#8457)
 
 **Load when**: you are about to run (or just ran) a local `cargo build`/`cargo
@@ -41,26 +44,56 @@ Decide once, before your first verdict-bearing build:
    ```
 
    Nobody else builds there, and it is removed with the worktree.
-3. **Never create one anywhere else.** No `mktemp -d`, nothing under `/tmp`,
-   `$TMPDIR`, `~`, `~/.cache`, or `<repo>/.loom/target-*`. Nothing owns those
-   paths, so a failed or interrupted run leaks the whole build: 85 GB of
-   `.loom/target-*` on one fleet host and 45 GB of `/tmp/cargo-target-*` on
-   another (#8370). **Enforced** (#11582): the `loom:cargo-target-dir` guard
-   (`guard-hooks.md`) denies such a build and names the dir to use instead.
+3. **Only if the build must live outside the repo** — the operator's build
+   policy puts it on another volume (which is also where `guards.scratchRoot` /
+   `LOOM_GUARD_SCRATCH_ROOT` then point the scratch root), or a multi-GB tree
+   must not ride on worktree removal — create one the guard can prove you own,
+   and never name a path of your own choosing:
+
+   ```bash
+   loom-daemon scratch dir cargo-target     # prints <scratch-root>/<session-id>/cargo-target
+   CARGO_TARGET_DIR='<printed path>' cargo test -p loom-daemon --test the_test_you_need
+   rm -rf '<printed path>'                 # once the build has exited
+   ```
+
+   Shell-quote the **printed** path in both commands so a path containing
+   spaces stays one argument. The rm-scope check requires a literal path
+   and fails closed on an unexpanded variable from the path root down. The
+   helper is idempotent, so agents sharing one session (a Judge and a Doctor
+   in the same sweep) each take their own name
+   (`cargo-target-judge`, `cargo-target-doctor`) and never share a dir. It
+   exits 1 and creates nothing without a `CLAUDE_CODE_SESSION_ID` (then fall
+   back to case 2), for a name that is not one path segment, or for an
+   unusable root — `loom-daemon guards status` shows the root and why.
+4. **Never create one anywhere else.** No `mktemp -d`, nothing under `/tmp`,
+   `$TMPDIR`, `~`, `~/.cache`, or `<repo>/.loom/target-*`, and no path of your
+   own on another volume (`/Volumes/…/agent-targets/<name>`): nothing owns
+   those paths, so a failed or interrupted run leaks the whole build — 85 GB of
+   `.loom/target-*` on one fleet host, 45 GB of `/tmp/cargo-target-*` on
+   another (#8370), and about 8 GB of hand-named dirs three agents could not
+   delete on 2026-12-03 (#16718). **Enforced** (#11582): the
+   `loom:cargo-target-dir` guard (`guard-hooks.md`) denies a build into the
+   unowned locations and names the dir to use instead — a case-3 dir is the
+   one thing under `~/.cache` it admits; a hand-named path on another volume
+   builds, and then the rm-scope guard refuses to delete it.
 
 A private dir means a full rebuild (3.5-11 GB, several minutes; sccache
 softens it). That is worth it, because a wrong verdict costs more than a
-rebuild. Only a result from one of the two dirs above is verdict-bearing.
+rebuild. Only a result from one of the dirs above is verdict-bearing.
 
 ## Cleanup
 
-There is none for you to do. A case-1 dir is removed at run end only on a
-role-runner tick (the daemon's periodic `/loom:<role>` dispatch), once the
-harness and its process group have exited. For a daemon sweep spawn or a
-manual `spawn-worker.sh` nothing waits on the run, so the daemon's orphan
-sweep collects the dir 3 h or more after its owner exits. A case-2 dir goes
-with the worktree. Do not background a build and end your run: it keeps the
-dir until the sweep. If
+A case-1 dir is removed at run end only on a role-runner tick (the daemon's
+periodic `/loom:<role>` dispatch), once the harness and its process group have
+exited. For a daemon sweep spawn or a manual `spawn-worker.sh` nothing waits on
+the run, so the daemon's orphan sweep collects the dir 3 h or more after its
+owner exits. A case-2 dir goes with the worktree. **A case-3 dir is yours to
+remove**: `rm -rf` its printed path once your build has exited and before you
+finish. Removal is proved per session, by the session id that session's own
+hooks carry, so each agent removes what **it** created: do not assume another
+agent in the same sweep — a subagent or its orchestrator — can remove it for
+you.
+Do not background a build and end your run: it keeps the dir until the sweep. If
 you find a leftover dir that an earlier
 run created under `/tmp` (from before this recipe), remove it by its literal
 printed path (`rm -rf /tmp/cargo-target-123`). The `rmScope` guard

@@ -1,0 +1,1 @@
+- `klt erc` accepts per-net conductor footprints on shared routing layers and locates missing metal and fragments unreachable from the net label (#9823).

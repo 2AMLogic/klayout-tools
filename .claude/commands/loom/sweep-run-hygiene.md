@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Sweep — Stop conditions, pre-wave advisory checks, working-set contract, coexistence
 
 > **Reference file for [`sweep.md`](sweep.md)**, the `/loom:sweep` dispatcher.
@@ -113,7 +116,7 @@ If the check warns, the operator should reconcile each listed stash into the iss
 ./.loom/scripts/check-stale-blocked.sh
 ```
 
-Advisory-only: always exits `0`, **must not block** the sweep, strictly **read-only** — it never adds, removes, or edits a label, and never comments. It enumerates every open `loom:blocked` issue (`gh issue list --label="loom:blocked" --state=open`) and re-runs `dep-recheck-fingerprint.sh`'s *existing* extraction per issue — the `## Dependencies` checklist matcher, the prose `Blocked by #N`/`Depends on #N`/`Requires #N`/`**Epic** #N` matcher over the body plus every non-bot comment, and the linked-closing-PR read — rather than adding a second parser over the same data. It reports to stderr: a **stale block** (the cited blocker has closed/merged — including a partially resolved set, per `operator-premise`'s own "any reference no longer OPEN" rule), an **undocumented block** (no parseable reference anywhere; a block whose justification cannot be checked is a defect whether or not the block is real), and **not evaluated** (a forge read that did not answer — its own category, never folded into stale or clear). Nothing found prints nothing to stderr and a one-line stdout confirmation, suppressible with `--quiet`.
+Advisory-only: always exits `0`, **must not block** the sweep, strictly **read-only** — it never adds, removes, or edits a label, and never comments. It enumerates every open `loom:blocked` issue (`gh issue list --label="loom:blocked" --state=open`) and re-runs `dep-recheck-fingerprint.sh`'s *existing* extraction per issue — the `## Dependencies` checklist matcher, the prose `Blocked by #N`/`Depends on #N`/`Requires #N`/`**Epic** #N` matcher over the body plus every non-bot comment (a `loom:epic-phase` issue's `**Epic** #N` is its parent, not a blocker, and is skipped there — #17442), and the linked-closing-PR read — rather than adding a second parser over the same data. It reports to stderr: a **stale block** (the cited blocker has closed/merged — including a partially resolved set, per `operator-premise`'s own "any reference no longer OPEN" rule), an **undocumented block** (no parseable reference anywhere; a block whose justification cannot be checked is a defect whether or not the block is real), and **not evaluated** (a forge read that did not answer — its own category, never folded into stale or clear). Nothing found prints nothing to stderr and a one-line stdout confirmation, suppressible with `--quiet`.
 
 If it warns, the operator (or a later Curator pass on that issue) should drop the label, record a machine-checkable `Blocked by #N`, or confirm the block. Acting is deliberately not this check's job — the two follow-ups that would act rather than report (enforcing a machine-checkable reason at apply time, re-checking the instant a blocker closes) are named out of scope on #8927.
 

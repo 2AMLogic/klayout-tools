@@ -80,12 +80,36 @@ D="${LOOM_TEST_STUB_DIR:?stub gh: LOOM_TEST_STUB_DIR not set}"
 LOG="$D/gh-calls.log"
 printf '%s\n' "$*" >>"$D/all-calls.log"
 
+# Answer the write-scope probe for this managed fixture only.
+if [[ "$*" == "api repos/owner/repo --jq .permissions // {}" ]]; then
+  echo '{"push":true}'
+  exit 0
+fi
+
 case "${1:-}:${2:-}" in
   pr:view)
     if [[ " $* " == *" closingIssuesReferences "* ]]; then
       cat "$D/pr-${3:-}.json" 2>/dev/null || echo '{}'
       exit 0
     fi
+    ;;
+  issue:edit)
+    # Persist the edits so the unpark's REST read-back sees the new labels.
+    echo "$*" >> "$LOG"
+    num="$3"
+    labels="$(cat "$D/issue-$num-live-labels.json")"
+    shift 3
+    while [[ $# -gt 1 ]]; do
+      case "$1" in
+        --add-label) labels="$(jq -c --arg name "$2" '. + [{name: $name}]' <<<"$labels")" ;;
+        --remove-label) labels="$(jq -c --arg name "$2" 'map(select(.name != $name))' <<<"$labels")" ;;
+        --repo) break ;;
+        *) exit 3 ;;
+      esac
+      shift 2
+    done
+    printf '%s\n' "$labels" >"$D/issue-$num-live-labels.json"
+    exit 0
     ;;
   issue:comment|pr:comment)
     entity="$1" num="${3:-}"
@@ -113,10 +137,10 @@ LABELS='(.labels // []) | map({name: (if type == "object" then .name else . end)
 
 if [[ "${1:-}" == "api" ]]; then
   shift
-  url="" query=""
+  url="" query="" include=false
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --include|-i) shift ;;
+      --include|-i) include=true; shift ;;
       -H|--hostname|--method|-X) shift 2 ;;
       -f|-F|--raw-field|--field) [[ "${2:-}" == query=* ]] && query="${2#query=}"; shift 2 ;;
       *) [[ -z "$url" ]] && url="$1"; shift ;;
@@ -161,6 +185,21 @@ if [[ "${1:-}" == "api" ]]; then
   fi
 
   path="${url%%\?*}"
+  # The additional reads at the write boundary are plain, uncached REST GETs.
+  if [[ "$include" == false && "$path" == repos/*/*/issues/[0-9]* &&
+        "${path##*/}" =~ ^[0-9]+$ ]]; then
+    n="${path##*/}"
+    f="$D/issue-$n.json"
+    if [[ -f "$f" ]] && jq -e --argjson n "$n" 'any(.[]; .number == $n)' "$D/issue-list.json" >/dev/null; then
+      labels="$D/issue-$n-live-labels.json"
+      if [[ ! -f "$labels" ]]; then
+        jq -c "[{name: \"loom:blocked\"}] + ($LABELS)" "$f" >"$labels"
+      fi
+      jq -c --argjson n "$n" --slurpfile labels "$labels" \
+        '{number: $n, state: "open", body, labels: $labels[0]}' "$f"
+      exit 0
+    fi
+  fi
   case "$path" in
     repos/*/*/issues)
       [[ "$url" == *"&page="* ]] && { http "200 OK" '[]'; exit 0; }
@@ -195,6 +234,10 @@ if [[ "${1:-}" == "api" ]]; then
       for kind in issue pr; do
         f="$D/$kind-$n.json"
         [[ -f "$f" ]] && jq -e 'has("state")' "$f" >/dev/null || continue
+        # A bare GET (no --include) returns plain JSON, like real `gh api`.
+        if [[ "$include" == false ]]; then
+          http() { printf '%s' "$2"; }
+        fi
         http "200 OK" "$(jq -c --arg k "$kind" \
           "{number, state: (if .state == \"OPEN\" then \"open\" else \"closed\" end),
             labels: ($LABELS)}
@@ -263,6 +306,11 @@ read_comment_body() { cat "$STUB_DIR/comment-body-issue-$1.txt" 2>/dev/null || t
 # `std::env::current_dir()` default (no --repo-root is passed by the shell
 # wrapper) resolves to a plain, harmless directory rather than this checkout.
 cd "$STUB_DIR"
+git init -q
+git remote add origin https://github.com/owner/repo.git
+mkdir -p .loom
+export LOOM_WRITE_SCOPE_CACHE_DIR="$STUB_DIR/write-scope"
+export XDG_STATE_HOME="$STUB_DIR/state"
 
 echo "Testing _notify_cleared_blockers behavior..."
 
@@ -472,6 +520,171 @@ FORGE_CLOSE_TARGETS="200"
 run_notify
 assert_contains "$(read_log)" "issue comment 208" \
   "A partially cleared block is still notified"
+
+# T12 (#17442): a `loom:epic-phase` child parked on the just-closed #200
+# opens its body with `**Epic**: #7`, the parent epic, which stays open until
+# every phase closes. The parent is not a blocker: the child is notified for
+# #200 alone, and the posted reason no longer reads `200:CLOSED, 7:OPEN`
+# (iapyx#8's live report).
+phase_child_fixture() { # <number> <park-record-line>
+  cat > "$STUB_DIR/issue-$1.json" <<EOF2
+{"body":"**Epic**: #7 — Conformance and differential infrastructure\n\nPart of epic #7. Phase 1, no blocking dependencies inside the epic.\n\n$2","comments":[],"closedByPullRequestsReferences":[],"labels":["loom:epic-phase"]}
+EOF2
+}
+reset_fixtures
+cat > "$STUB_DIR/issue-list.json" <<'EOF'
+[{"number":209,"title":"[Epic #7] Conformance runner"}]
+EOF
+cat > "$STUB_DIR/issue-200.json" <<'EOF'
+{"state":"CLOSED"}
+EOF
+cat > "$STUB_DIR/issue-7.json" <<'EOF'
+{"state":"OPEN"}
+EOF
+phase_child_fixture 209 '<!-- loom:park Blocked by: #200 by=builder -->'
+FORGE_CLOSE_TARGETS="200"
+run_notify
+assert_contains "$(read_log)" "issue comment 209" \
+  "An epic-phase child is notified for its park record's blocker"
+assert_contains "$(read_comment_body 209)" "<!-- loom:blocker-cleared:#200 -->" \
+  "The comment carries #200's marker"
+assert_contains "$(read_comment_body 209)" "200:CLOSED" \
+  "The posted reason names the cleared blocker"
+assert_not_contains "$(read_comment_body 209)" "7:OPEN" \
+  "The open parent epic is not listed as a cited blocker (#17442)"
+assert_not_contains "$(read_log)" "issue edit" \
+  "A builder's park is comment-only, as ever"
+assert_no_view "T12"
+
+# T13 (#17442): only the PARENT EPIC closed. No phase child cites it as a
+# blocker, so nothing is read for it and nobody is notified.
+reset_fixtures
+cat > "$STUB_DIR/issue-list.json" <<'EOF'
+[{"number":209,"title":"[Epic #7] Conformance runner"}]
+EOF
+cat > "$STUB_DIR/issue-7.json" <<'EOF'
+{"state":"CLOSED"}
+EOF
+cat > "$STUB_DIR/issue-200.json" <<'EOF'
+{"state":"OPEN"}
+EOF
+phase_child_fixture 209 '<!-- loom:park Blocked by: #200 by=builder -->'
+FORGE_CLOSE_TARGETS="7"
+run_notify
+assert_eq "" "$(read_log)" \
+  "A closing parent epic does not select its phase children"
+assert_no_view "T13"
+
+# T14 (#17442): the same child under a CURATOR park. With the parent no longer
+# counted, every cited blocker has resolved, so the park unparks to
+# loom:curated — before #17442 the open parent kept it unpark-ineligible.
+reset_fixtures
+cat > "$STUB_DIR/issue-list.json" <<'EOF'
+[{"number":210,"title":"[Epic #7] Curator park"}]
+EOF
+cat > "$STUB_DIR/issue-200.json" <<'EOF'
+{"state":"CLOSED"}
+EOF
+cat > "$STUB_DIR/issue-7.json" <<'EOF'
+{"state":"OPEN"}
+EOF
+phase_child_fixture 210 '<!-- loom:park Blocked by: #200 by=curator at=2026-09-20T00:00:00Z -->'
+FORGE_CLOSE_TARGETS="200"
+run_notify
+assert_contains "$(read_log)" \
+  $'issue edit 210 --add-label loom:curated --repo owner/repo\nissue edit 210 --remove-label loom:blocked --repo owner/repo' \
+  "A curator-parked phase child restores its stage label before clearing the hold"
+assert_contains "$(read_log)" "issue comment 210" \
+  "The unparked child is also notified"
+assert_contains "$(read_comment_body 210)" "Unparked" \
+  "The comment records the unpark"
+assert_not_contains "$(read_comment_body 210)" "7:OPEN" \
+  "The open parent epic is not listed as a cited blocker (#17442)"
+assert_no_view "T14"
+
+# T15 (#17441): the iapyx#34 shape. A Curator park on an issue that still
+# carries `loom:triage` — curation had not finished when it was parked. The
+# unpark removes `loom:blocked` and leaves `loom:triage` alone: no
+# `loom:curated` is added beside it, and the notice says the issue returned
+# to Curator.
+reset_fixtures
+cat > "$STUB_DIR/issue-list.json" <<'EOF'
+[{"number":211,"title":"Parked before curation finished"}]
+EOF
+cat > "$STUB_DIR/issue-200.json" <<'EOF'
+{"state":"CLOSED"}
+EOF
+cat > "$STUB_DIR/issue-211.json" <<'EOF'
+{"body":"<!-- loom:park Blocked by: #200 by=curator at=2026-12-15T07:00:00Z -->","comments":[],"closedByPullRequestsReferences":[],"labels":["loom:triage"]}
+EOF
+FORGE_CLOSE_TARGETS="200"
+run_notify
+assert_contains "$(read_log)" "issue edit 211 --remove-label loom:blocked --repo owner/repo" \
+  "A pre-curation park is unparked without adding loom:curated (#17441)"
+assert_not_contains "$(read_log)" "--add-label" \
+  "A pre-curation park is left on loom:triage: no loom:curated is added"
+assert_contains "$(read_log)" "issue comment 211" \
+  "The unparked issue is also notified"
+body="$(read_comment_body 211)"
+assert_contains "$body" "Unparked" "The comment records the unpark"
+assert_contains "$body" "has returned to Curator" \
+  "The notice says the issue returned to Curator"
+assert_not_contains "$body" "restored" \
+  "The notice claims no loom:curated restoration"
+assert_not_contains "$body" "loom:points" \
+  "The notice records no curation marker"
+assert_no_view "T15"
+
+# T16 (#17441): the two-label case. The parked issue carries `loom:curated`
+# beside `loom:triage` (a Champion send-back that had not finished).
+# `loom:triage` is the stage label that stays, so the edit also removes
+# `loom:curated` and the outstanding Curator pass can finish.
+reset_fixtures
+cat > "$STUB_DIR/issue-list.json" <<'EOF'
+[{"number":212,"title":"Sent back to Curator, then parked"}]
+EOF
+cat > "$STUB_DIR/issue-200.json" <<'EOF'
+{"state":"CLOSED"}
+EOF
+cat > "$STUB_DIR/issue-212.json" <<'EOF'
+{"body":"<!-- loom:park Blocked by: #200 by=curator at=2026-12-15T07:00:00Z -->","comments":[],"closedByPullRequestsReferences":[],"labels":["loom:triage","loom:curated"]}
+EOF
+FORGE_CLOSE_TARGETS="200"
+run_notify
+assert_contains "$(read_log)" \
+  $'issue edit 212 --remove-label loom:curated --repo owner/repo\nissue edit 212 --remove-label loom:blocked --repo owner/repo' \
+  "A two-label park is left on loom:triage alone (#17441)"
+assert_contains "$(read_log)" "issue comment 212" \
+  "The unparked issue is also notified"
+assert_contains "$(read_comment_body 212)" "has returned to Curator" \
+  "The notice says the issue returned to Curator"
+assert_no_view "T16"
+
+# T17 (#17441): the other destination is unchanged. A park on an issue that
+# was curated before it was parked, and still carries `loom:curated`: the
+# label is kept rather than asked for again, and the notice keeps the #13331
+# restoration wording.
+reset_fixtures
+cat > "$STUB_DIR/issue-list.json" <<'EOF'
+[{"number":213,"title":"Curated, then parked"}]
+EOF
+cat > "$STUB_DIR/issue-200.json" <<'EOF'
+{"state":"CLOSED"}
+EOF
+cat > "$STUB_DIR/issue-213.json" <<'EOF'
+{"body":"<!-- loom:park Blocked by: #200 by=curator at=2026-12-15T07:00:00Z -->\n\n<!-- loom:points=3 -->","comments":[],"closedByPullRequestsReferences":[],"labels":["loom:curated"]}
+EOF
+FORGE_CLOSE_TARGETS="200"
+run_notify
+assert_contains "$(read_log)" "issue edit 213 --remove-label loom:blocked --repo owner/repo" \
+  "An already-curated park keeps loom:curated without re-adding it"
+assert_contains "$(read_log)" "issue comment 213" \
+  "The unparked issue is also notified"
+assert_contains "$(read_comment_body 213)" '`loom:curated` restored' \
+  "The notice states the loom:curated restoration"
+assert_not_contains "$(read_comment_body 213)" "returned to Curator" \
+  "A curated park did not return to Curator"
+assert_no_view "T17"
 
 # --- Invariant guard: merge-pr.sh actually wires this pass in at the
 # confirmed-merge choke point, right after the loom:building cleanup ---

@@ -15,7 +15,7 @@ shaped and have no connectivity, so they cannot filter taps by net name;
 ``klt erc`` ``ties[]`` answers only "does this well island have a tap wired
 to net X" with no distance bound. This verb is the single-purpose geometric
 assertion for the distance question and reuses the ERC extraction helpers
-(``erc._match_net_clusters`` / ``_register_label_layer``) for the optional
+(``erc.match_net_clusters`` / ``register_label_layer``) for the optional
 net filter rather than a second extraction.
 
 Geometry and the error bound
@@ -48,9 +48,11 @@ import math
 import re
 from typing import Any
 
-from ._layout import bbox_um_dict, clip_box, load_layout, region, resolve_top_cell
-from ._paths import _load_request_json
+from ._layout import bbox_um_dict, load_layout, region, resolve_top_cell
+from ._paths import load_request_json, parse_layer_datatype
 from ._provenance import sha256_file
+from ._region_box import region_box
+from .build_identity import require_supported_klayout
 
 #: Stable rule ids -- never renumbered/repurposed once shipped.
 RULE_TOO_FAR = "tap_distance.too_far"
@@ -70,11 +72,11 @@ _LAYER_TOKEN = re.compile(r"\s*(\d+)\s*/\s*(\d+)\s*")
 
 
 class TapDistanceError(Exception):
-    """Raised when the check cannot even be attempted: a missing/unreadable
-    layout, a malformed layer expression, option or net spec, or an unknown
-    ``top`` cell. The CLI turns this into exit code 1. Distinct from the
-    ``"unsupported"`` status, which is a documented *verdict* about a rule
-    that parsed fine but could not be evaluated."""
+    """Raised when the check cannot be attempted: a missing/unreadable layout, a
+    malformed layer expression, option or net spec, an unknown ``top`` cell, or a
+    ``klayout`` module below the supported floor. Exit 1 at the CLI, unlike the
+    ``"unsupported"`` status: a *verdict* on a rule that parsed but could not be
+    evaluated."""
 
 
 def parse_layer_expr(raw: str, flag: str) -> list[tuple[str, tuple[int, int]]]:
@@ -123,16 +125,6 @@ def _expr_region(layout: Any, cell: Any, terms: list[tuple[str, tuple[int, int]]
     return result.merged()
 
 
-def _parse_layer(raw: Any, path: str, field: str) -> tuple[int, int]:
-    match = _LAYER_TOKEN.fullmatch(str(raw))
-    if match is None:
-        raise TapDistanceError(
-            f"--net-spec '{path}': {field} must be '<layer>/<datatype>' with "
-            f"integer layer/datatype (got {raw!r})"
-        )
-    return int(match.group(1)), int(match.group(2))
-
-
 def _parse_vias(
     spec: dict[str, Any], path: str, stackup_names: list[str]
 ) -> list[dict[str, Any]]:
@@ -160,7 +152,9 @@ def _parse_vias(
         vias.append(
             {
                 "name": name,
-                "layer": _parse_layer(entry["layer"], path, f"vias[{i}].layer"),
+                "layer": parse_layer_datatype(
+                    entry["layer"], path, f"vias[{i}].layer", TapDistanceError
+                ),
                 "between": (between[0], between[1]),
             }
         )
@@ -170,7 +164,7 @@ def _parse_vias(
 def _load_net_spec(path: str) -> dict[str, Any]:
     """Validate a ``--net-spec`` file: ``stackup`` (name/layer/label_layer),
     optional ``vias`` and ``tap_connect_to`` (a stackup name)."""
-    spec = _load_request_json(path, TapDistanceError)
+    spec = load_request_json(path, TapDistanceError)
     if not isinstance(spec, dict):
         raise TapDistanceError(f"--net-spec '{path}' must be a JSON object")
 
@@ -195,10 +189,14 @@ def _load_net_spec(path: str) -> dict[str, Any]:
         stackup.append(
             {
                 "name": name,
-                "layer": _parse_layer(entry["layer"], path, f"stackup[{i}].layer"),
+                "layer": parse_layer_datatype(
+                    entry["layer"], path, f"stackup[{i}].layer", TapDistanceError
+                ),
                 "label_layer": None
                 if label is None
-                else _parse_layer(label, path, f"stackup[{i}].label_layer"),
+                else parse_layer_datatype(
+                    label, path, f"stackup[{i}].label_layer", TapDistanceError
+                ),
             }
         )
     names = [s["name"] for s in stackup]
@@ -220,8 +218,9 @@ def _tied_taps(
     the ``spec`` stackup, and the requested names no net carried."""
     import klayout.db as kdb
 
-    from .erc import _match_net_clusters, _register_label_layer
+    from .erc import match_net_clusters, register_label_layer
 
+    require_supported_klayout(TapDistanceError)
     l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
     regions: dict[str, Any] = {}
     for entry in spec["stackup"]:
@@ -229,7 +228,7 @@ def _tied_taps(
         regions[entry["name"]] = conductor
         l2n.register(conductor, entry["name"])
         l2n.connect(conductor)
-        _register_label_layer(l2n, layout, top_cell, entry, conductor, None)
+        register_label_layer(l2n, layout, top_cell, entry, conductor, None)
     for via in spec["vias"]:
         via_region = region(layout, top_cell, via["layer"])
         l2n.register(via_region, via["name"])
@@ -253,7 +252,7 @@ def _tied_taps(
     tied = kdb.Region()
     missing: list[str] = []
     for name in nets:
-        clusters = _match_net_clusters(circuit, name)
+        clusters = match_net_clusters(circuit, name)
         if not clusters:
             missing.append(name)
         for net in clusters:
@@ -409,8 +408,7 @@ def _resolve_geometry(
 
     subject_region = _expr_region(layout, top_cell, terms["subject"])
     if region_um is not None:
-        window = kdb.Region(clip_box(kdb, region_um, layout.dbu))
-        subject_region = subject_region & window
+        subject_region &= region_box(kdb, region_um, layout.dbu, TapDistanceError)
     if subject_region.is_empty():
         detail = f"subject expression {base['subject']!r} resolves to no geometry"
         return _unsupported(base, "subject_empty", detail), None, None, []
@@ -507,25 +505,22 @@ def run_tap_distance(
     region_um: tuple[float, float, float, float] | None = None,
     top: str | None = None,
 ) -> dict[str, Any]:
-    """Assert every point of ``subject`` is within ``max_distance_um``
-    (Euclidean) of a qualifying tap.
+    """Check the Euclidean distance to a qualifying tap for every subject point
+    remaining after the optional ``region_um`` clip and ``island`` restriction.
+    The same ``max_distance_um`` applies throughout, including inside sky130's
+    ``areaid.ld`` (81/14) waiver marker (issue #10385).
 
     ``subject`` / ``taps`` / ``island`` are layer expressions (see
-    :func:`parse_layer_expr`). ``island``, when given, partitions the check:
-    each merged polygon of that region is an island, the subject is
-    restricted to it, and only taps that touch or overlap the island count
-    for it (taps are not clipped, so a tap straddling an island edge counts
-    for each island it touches). Subject outside every island is not
-    checked. ``tap_nets`` restricts taps to those wired to one of the named
-    nets through the ``net_spec`` connectivity (``{"stackup", "vias",
-    "tap_connect_to"}``); asking for a net filter without a ``net_spec`` is
-    reported ``"unsupported"``. ``region_um`` is an optional micrometre clip
-    window applied to the subject.
-
-    Status is ``"pass"``, ``"fail"``, or ``"unsupported"`` (a rule that could
-    not be evaluated -- empty/absent layer, unknown net, no extraction
-    available; never a pass). See ``docs/cli/tap-distance.md``.
-    """
+    :func:`parse_layer_expr`). ``island``, when given, partitions the check: each merged
+    polygon of that region is an island, the subject is restricted to it, and only taps
+    that touch or overlap the island count for it (taps are not clipped, so a tap
+    straddling an island edge counts for each island it touches). Subject outside every
+    island is not checked. ``tap_nets`` restricts taps to those wired to one of the
+    named nets through ``net_spec`` (``{"stackup", "vias", "tap_connect_to"}``); a net
+    filter without a ``net_spec`` is ``"unsupported"``. ``region_um`` is an optional
+    micrometre clip window on the subject. Status is ``"pass"``, ``"fail"`` or
+    ``"unsupported"`` (not evaluable: empty or absent layer, unknown net, no
+    extraction; never a pass). See docs/cli/tap-distance.md."""
     if not isinstance(max_distance_um, (int, float)) or max_distance_um <= 0:
         raise TapDistanceError("--max-distance-um must be a positive number")
     terms = {
@@ -553,6 +548,7 @@ def run_tap_distance(
         "tap_nets": nets,
         "net_spec": net_spec,
         "max_distance_um": float(max_distance_um),
+        "max_distance_scope": "all_subject_geometry",
         "region_um": list(region_um) if region_um else None,
         "dbu_um": dbu,
         "reason": None,

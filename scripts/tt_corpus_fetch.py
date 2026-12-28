@@ -163,8 +163,8 @@ class BlobCache:
         digest = None if refresh else self._urls.get(url)
         if digest is not None and self.blob_path(digest).is_file():
             return self.blob_path(digest).read_bytes(), digest, True
-        data = self._transport(url)
         self.network_requests += 1
+        data = self._transport(url)
         digest = hashlib.sha256(data).hexdigest()
         path = self.blob_path(digest)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -178,9 +178,7 @@ class BlobCache:
         return data, digest, False
 
 
-# --------------------------------------------------------------------------
 # Index walking
-# --------------------------------------------------------------------------
 
 # The live index has no per-project or top-level ``pdk`` field; the PDK is a
 # property of the shuttle. Tiny Tapeout names shuttles by process family:
@@ -216,16 +214,17 @@ def _owner_repo(repo_url: str) -> tuple[str, str] | None:
     return (match.group(1), match.group(2)) if match else None
 
 
+def project_identity(project: dict[str, Any]) -> str:
+    """Use the named macro or the shuttle address, including address zero."""
+    identity = project.get("macro") or project.get("address")
+    return str(identity) if identity is not None else ""
+
+
 def walk_index(
     index: dict[str, Any], *, shuttle: str, pdk: str | None = None
 ) -> list[dict[str, Any]]:
-    """Normalise an index document into one record per project.
-
-    A project's PDK is its own ``pdk`` field if present, else the index's
-    top-level ``pdk``, else the PDK implied by the shuttle id (the real index
-    has neither field); ``pdk=None`` disables filtering. Projects with no pinned commit
-    or a non-GitHub repo are kept but marked ``unfetchable`` so the manifest
-    says why they are absent, rather than dropping them silently.
+    """Normalise projects using project, index, then shuttle PDK precedence.
+    Keep unpinned or non-GitHub records and mark their unfetchable reason.
     """
     default_pdk = index.get("pdk") or shuttle_pdk(index.get("id") or shuttle)
     out: list[dict[str, Any]] = []
@@ -243,7 +242,7 @@ def walk_index(
             problem = f"repo is not a github.com URL: {repo!r}"
         out.append(
             {
-                "macro": project.get("macro") or project.get("address") or "",
+                "macro": project_identity(project),
                 "title": project.get("title", ""),
                 "repo": repo,
                 "commit": commit,

@@ -4,73 +4,88 @@ Split out of ``place_and_route.py`` (issue #3904, following #1808/#3699) as a
 self-contained subsystem: the near-pure ``*_lines(...) -> list[str]`` OpenROAD
 Tcl emitters and the per-stage script assembly (:func:`_stage_script_lines`).
 The orchestration (``run_place_and_route``) stays in ``place_and_route.py``,
-which re-exports every name here so
+which re-exports the still-referenced helpers so
 ``klayout_tools.place_and_route.<name>`` keeps resolving.
 """
 
 from __future__ import annotations
 
 import os
-import re
+from functools import partial
 from typing import Any
 
-from . import place_and_route_clock as _vclk
-from ._openroad_engine import _timing_violation_report_lines
+from ._dont_use import effective_patterns
+from ._openroad_engine import timing_violation_report_lines
+from ._sta_multicycle import multicycle_lines
+from ._tcl import tcl_literal as _tcl_literal
+from .place_and_route_antenna import antenna_check_lines, repair_antennas_call
+from .place_and_route_base import (
+    _GLOBAL_PLACEMENT_DENSITY,
+    _HOLD_VIOLATIONS_BEGIN,
+    _HOLD_VIOLATIONS_END,
+    _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
+    _MAX_CAPACITANCE_VIOLATIONS_END,
+    _MAX_TRANSITION_VIOLATIONS_BEGIN,
+    _MAX_TRANSITION_VIOLATIONS_END,
+    _SETUP_VIOLATIONS_BEGIN,
+    _SETUP_VIOLATIONS_END,
+    PlaceAndRouteError,
+)
+from .place_and_route_cell_libraries import (
+    _ANTENNA_DIODE_CELLS,
+    _CTS_BUFFER_CELLS,
+    _FILLER_CELLS,
+    _ROW_RAIL_STRAP,
+)
+from .place_and_route_cell_libraries import (
+    _tapcell_masters as _tapcell_masters,
+)
+from .place_and_route_clock import ClockConstraints
+from .place_and_route_clock import _clock_lines as _clock_lines
+from .place_and_route_clock import _io_delay_lines as _io_delay_lines
+from .place_and_route_detour import finish_detour_lines, reroute_detour_lines
+from .place_and_route_fence_audit import fence_audit_lines
+from .place_and_route_fences import placement_fence_lines
+from .place_and_route_groups import fixed_group_commands
+from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
-from .place_and_route_macro_halo import merge_macro_margins
-from .place_and_route_pins import pin_constraint_lines
+from .place_and_route_layers import (
+    RouteLayerSettings,
+    _lowest_strap_above,
+    _pdn_routing_stack,
+    _required_signal_layer_range,
+)
+from .place_and_route_macro_gaps import pin_net_dump_lines
+from .place_and_route_macro_halo import _filler_blockage_lines
+from .place_and_route_macro_halo import (
+    _macro_blockage_lines as _macro_blockage_lines,
+)
+from .place_and_route_macro_pg_pins import stub_lines
+from .place_and_route_macro_pin_tracks import pin_track_probe_lines
+from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
+from .place_and_route_pdn_script import (
+    _pdn_instances_arg,
+    _standard_cell_pdn_lines,
+)
+from .place_and_route_pin_access import PinAccessSettings
+from .place_and_route_power_supplies import global_connection_lines, supply_probe_lines
+from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
-from .place_and_route_request import PlaceAndRouteError
+from .place_and_route_row_cut_halo import (
+    _effective_row_cut_halo as _effective_row_cut_halo,
+)
+from .place_and_route_row_cut_halo import row_cut_halo_flags
+from .place_and_route_stage_root import route_guides_path
+from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
     resizer_pass_lines,
     run_is_unconstrained,
 )
 
-# The stage-script emitters below read the per-library tables and the
-# violation-marker sentinels that stay defined in `place_and_route.py` (the
-# orchestration and the STA/audit subsystems share them). They are imported
-# inside each function, at call time: `place_and_route` re-exports this module
-# at import, so a module-level `from .place_and_route import ...` here would be
-# circular -- the same lazy-import idiom `place_and_route_request.py` uses.
-
-
 # --------------------------------------------------------------------------- #
 # Tcl script generation
 # --------------------------------------------------------------------------- #
-
-
-def _write_script(script_path: str, lines: list[str]) -> None:
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise PlaceAndRouteError(
-            f"could not write place-and-route script '{script_path}': {exc}"
-        ) from exc
-
-
-# Pins command units to ns / pF so the unit-less constraint numbers below and
-# the metric procs read back are Liberty-``time_unit``-independent (#4089).
-_UNIT_PIN_LINE = "set_cmd_units -time ns -capacitance pF"
-
-
-def _clock_lines(clock_port: str | None, clock_period_ns: float | None) -> list[str]:
-    """``create_clock`` (OpenROAD's minimal SDC-equivalent input, contract
-    spike section 5's ``constraints`` field) -- must run only **after** the
-    design is linked (``link_design``, or a ``read_db`` that already
-    restored a linked network): ``create_clock``'s own ``[get_ports ...]``
-    lookup raises ``STA-1570 No network has been linked`` otherwise
-    (confirmed live for issue #425's own worked example -- see
-    :func:`_stage_script_lines`'s call sites, never before ``link_design``).
-    """
-    if clock_port is None:
-        return _vclk.virtual_clock_lines(clock_period_ns, _UNIT_PIN_LINE)  # issue #4913
-    return [
-        _UNIT_PIN_LINE,
-        f"create_clock -name {clock_port} -period {clock_period_ns} "
-        f"[get_ports {clock_port}]",
-    ]
 
 
 def _design_rule_constraint_lines(
@@ -104,79 +119,10 @@ def _design_rule_constraint_lines(
     return lines
 
 
-def _pdn_instances_arg(instance: str) -> str:
-    """Convert an OpenROAD db instance name to a `define_pdn_grid -instances`
-    argument (issue #4715; live-verified, see docs/cli/place-and-route.md).
-
-    `-instances` is a list of glob patterns, unlike `place_macro -macro_name`
-    (a literal db name). So the name is glob-escaped (a backslash before each
-    of `\\ [ ] * ?`), then every backslash is doubled for the list parse. A
-    db name `g\\[0\\]` therefore becomes six backslashes before each bracket.
-    Names without those characters are returned unchanged.
-    """
-    glob_escaped = re.sub(r"([\\\[\]*?])", r"\\\1", instance)
-    return glob_escaped.replace("\\", "\\\\")
-
-
-def _io_delay_lines(
-    clock_port: str | None,
-    input_delay_ns: float | None,
-    output_delay_ns: float | None,
-) -> list[str]:
-    """``set_input_delay``/``set_output_delay`` -- issue #1865's
-    ``request.constraints.input_delay_ns``/``.output_delay_ns``.
-
-    Without these, a design whose only timing paths run *input port ->
-    register* and *register -> output port* (a pipeline stage, a registered
-    interface adapter, an IO/boundary block, the first slice of any design
-    built bottom-up) has no constrained startpoint or endpoint at all: every
-    slack field in this command's response degrades to OpenSTA's own
-    unconstrained sentinel (``1e+39``), which is a *positive* number and so
-    reads to a naive pass/fail gate as "timing closed with enormous margin"
-    on a design that was never timed. ``create_clock`` alone -- the only
-    constraint surface this command had before #1865 -- is enough only for a
-    design whose paths are all register-to-register.
-
-    A scalar applies to *every* port on that side of the design, which is
-    the overwhelmingly common case for a boundary block (per-port maps are
-    deliberately out of scope here -- see the issue). The non-clock input
-    set is computed with the same plain-Tcl ``lsearch`` idiom
-    OpenROAD-flow-scripts' own ``constraint.sdc`` templates use, rather than
-    a ``remove_from_collection`` this repo has not verified against the
-    OpenSTA builds it targets: ``all_inputs`` includes the clock port
-    itself, and an arrival time on the clock port is not what a caller
-    asking for "input delay" means.
-
-    Mirrors :func:`_clock_lines`/:func:`_design_rule_constraint_lines`'s
-    shape exactly: threaded through the same call sites, emitted
-    immediately after them, and each field emits its own line(s) only when
-    given -- a request with neither field set produces Tcl byte-identical
-    to before this function existed. ``clock_port`` is never ``None`` when
-    either delay is set (:func:`_validate_constraints` rejects that
-    combination); with no port, the delays use the virtual clock (#4913).
-    """
-    if clock_port is None:
-        return _vclk.virtual_io_delay_lines(input_delay_ns, output_delay_ns)
-    lines: list[str] = []
-    if input_delay_ns is not None:
-        lines += [
-            f"set klt_clock_port [get_ports {clock_port}]",
-            "set klt_non_clock_inputs "
-            "[lsearch -inline -all -not -exact [all_inputs] $klt_clock_port]",
-            f"set_input_delay {input_delay_ns} -clock {clock_port} "
-            "$klt_non_clock_inputs",
-        ]
-    if output_delay_ns is not None:
-        lines.append(
-            f"set_output_delay {output_delay_ns} -clock {clock_port} [all_outputs]"
-        )
-    return lines
-
-
 def _floorplan_init_lines(floorplan: dict[str, Any]) -> list[str]:
     method = floorplan["method"]
     if method == "def":
-        return [f"read_def -floorplan_initialize {floorplan['def_path']}"]
+        return [f"read_def -floorplan_initialize {_tcl_literal(floorplan['def_path'])}"]
 
     if method == "utilization":
         args = [f"-utilization {floorplan['utilization_pct']}"]
@@ -236,7 +182,7 @@ def _violation_count_lines() -> list[str]:
     re-time).
 
     Delegates the check-family policy to
-    :func:`~klayout_tools._openroad_engine._timing_violation_report_lines`
+    :func:`~klayout_tools._openroad_engine.timing_violation_report_lines`
     (issue #2741): the setup side counts data setup + recovery + clock-gating
     setup and the hold side data hold + removal + clock-gating hold -- the
     same populations ``report_worst_slack_metric``/``report_tns_metric``
@@ -244,14 +190,8 @@ def _violation_count_lines() -> list[str]:
     with the WNS/TNS fields next to them. Unit: violating endpoints (one
     ``-format end`` row per endpoint per path group), not enumerated paths.
     """
-    from .place_and_route import (
-        _HOLD_VIOLATIONS_BEGIN,
-        _HOLD_VIOLATIONS_END,
-        _SETUP_VIOLATIONS_BEGIN,
-        _SETUP_VIOLATIONS_END,
-    )
 
-    return _timing_violation_report_lines(
+    return timing_violation_report_lines(
         setup_begin=_SETUP_VIOLATIONS_BEGIN,
         setup_end=_SETUP_VIOLATIONS_END,
         hold_begin=_HOLD_VIOLATIONS_BEGIN,
@@ -277,7 +217,7 @@ def _design_rule_check_lines(
     tool three steps later.
 
     Two separately-delimited ``report_check_types ... -violators`` blocks
-    (rather than one combined call) so :func:`_count_violations` can attribute
+    (rather than one combined call) so :func:`count_violations` can attribute
     a violation to the limit it actually broke -- the same marker convention
     :func:`_violation_count_lines` already uses to split its own
     ``-max_delay`` block from its ``-min_delay`` one, and counted by the same
@@ -320,15 +260,9 @@ def _design_rule_check_lines(
     pass gives a reader the other half of that comparison directly, instead
     of requiring a raw ``stdout.log`` read to recover it.
     """
-    from .place_and_route import (
-        _MAX_CAPACITANCE_VIOLATIONS_BEGIN,
-        _MAX_CAPACITANCE_VIOLATIONS_END,
-        _MAX_TRANSITION_VIOLATIONS_BEGIN,
-        _MAX_TRANSITION_VIOLATIONS_END,
-    )
 
     # `None` selects the module's original marker pair, resolved here rather
-    # than as a default argument (the constants are imported lazily above).
+    # than as a default argument (the constants are module-scope imports).
     if transition_begin is None:
         transition_begin = _MAX_TRANSITION_VIOLATIONS_BEGIN
     if transition_end is None:
@@ -348,93 +282,12 @@ def _design_rule_check_lines(
     ]
 
 
-def _antenna_check_lines() -> list[str]:
-    """``"route"`` stage only, run right after `repair_antennas`'s own
-    reroute -- reports the post-repair antenna-violation count via
-    `check_antennas`'s own stdout summary line ("Found N net violations."),
-    isolated the same `puts` marker way :func:`_violation_count_lines` isolates
-    the setup/hold blocks."""
-    from .place_and_route import (
-        _ANTENNA_VIOLATIONS_BEGIN,
-        _ANTENNA_VIOLATIONS_END,
-    )
-
-    return [
-        f'puts "{_ANTENNA_VIOLATIONS_BEGIN}"',
-        "check_antennas",
-        f'puts "{_ANTENNA_VIOLATIONS_END}"',
-    ]
-
-
-def _pdn_connect_spec(
-    power: dict[str, Any], lower_layer: str, upper_layer: str
-) -> dict[str, Any]:
-    """Returns the via-stack tuning actually applied to the
-    ``add_pdn_connect`` between ``lower_layer`` and ``upper_layer`` (issue
-    #1133): the caller's own ``power["connects"]`` entry for that pair when
-    one was given (already validated by :func:`_validate_power`), or the
-    default "no tuning" shape otherwise. Both :func:`_power_delivery_lines`
-    (Tcl generation) and the response's own ``power.connects`` echo (see
-    :func:`run_place_and_route`) build from this single lookup, so the two
-    can never drift apart."""
-    for connect in power.get("connects", []):
-        if tuple(connect["layers"]) == (lower_layer, upper_layer):
-            return connect
-    return {
-        "layers": [lower_layer, upper_layer],
-        "max_columns": None,
-        "ongrid": None,
-        "split_cuts": None,
-    }
-
-
-def _pdn_connects_applied(power: dict[str, Any]) -> list[dict[str, Any]]:
-    """The ``add_pdn_connect`` tuning actually applied for every consecutive
-    strap pair (issue #1133) -- one entry per pair, in the same order
-    :func:`_power_delivery_lines` emits them. Used to build the response's
-    ``power.connects`` echo."""
-    straps = power["straps"]
-    return [
-        _pdn_connect_spec(power, lower["layer"], upper["layer"])
-        for lower, upper in zip(straps, straps[1:], strict=False)
-    ]
-
-
-def _tapcell_masters(
-    cell_library: str, library: dict[str, Any] | None = None
-) -> tuple[str | None, str | None, int | float | None]:
-    """``(tapcell_master, endcap_master, distance_um)`` for this library's
-    ``request.power`` ``tapcell`` call -- all ``None`` for a library with no
-    tap/endcap masters (:data:`_NO_TAPCELL_LIBRARIES`, or an explicit
-    ``request.library.tapcell: null``, issue #4127), which gets no
-    ``tapcell`` line at all (issue #2441). A supplied ``request.library.
-    tapcell`` takes precedence over the built-in tables.
-
-    Only ever reached after the ``request.power`` validation has
-    established that the library is known, so the ``KeyError`` a third,
-    unverified library would raise here is unreachable -- deliberately a
-    hard failure rather than a silent all-``None`` that would look
-    identical to the verified no-tapcell case.
-    """
-    from .place_and_route import (
-        _NO_TAPCELL_LIBRARIES,
-        _TAPCELL_CELLS,
-    )
-
-    if library is not None and "tapcell" in library:
-        return library["tapcell"]
-    if cell_library in _NO_TAPCELL_LIBRARIES:
-        return None, None, None
-    return _TAPCELL_CELLS[cell_library]
-
-
 def _filler_masters(
     cell_library: str, library: dict[str, Any] | None = None
 ) -> tuple[str, ...]:
     """Filler masters: ``request.library.filler`` (issue #4127), else the
     built-in :data:`_FILLER_CELLS` entry (``KeyError`` if neither; callers
     run after the up-front validation)."""
-    from .place_and_route import _FILLER_CELLS
 
     if library is not None and "filler" in library:
         return library["filler"]
@@ -445,12 +298,15 @@ def _tapcell_lines(
     cell_library: str,
     distance_um: int | float | None = None,
     library: dict[str, Any] | None = None,
+    row_cut_halo: dict[str, Any] | None = None,
 ) -> list[str]:
     """The ``request.power`` ``tapcell`` Tcl for ``cell_library`` -- one
     line, or **none at all** for a library with no tap/endcap masters to
     place (issue #2441). ``-endcap_master`` is appended only for a library
     whose entry names one. ``distance_um`` (issue #3051) overrides the
-    table pitch; ``None`` keeps the table value.
+    table pitch; ``None`` keeps the table value. ``row_cut_halo`` (issue
+    #10203) appends ``-halo_width_x``/``-halo_width_y`` for each axis it
+    names -- the :func:`_effective_row_cut_halo` result.
     """
     tap_master, endcap_master, table_distance_um = _tapcell_masters(
         cell_library, library
@@ -462,6 +318,7 @@ def _tapcell_lines(
     call = f"tapcell -distance {distance_um} -tapcell_master {tap_master}"
     if endcap_master is not None:
         call += f" -endcap_master {endcap_master}"
+    call += row_cut_halo_flags(row_cut_halo)
     return [call]
 
 
@@ -501,6 +358,7 @@ def _power_delivery_lines(
     cell_library: str,
     library: dict[str, Any] | None = None,
     macros: list[dict[str, Any]] | None = None,
+    routing_stack: tuple[str, ...] = (),
 ) -> list[str]:
     """Tcl for the optional ``request.power`` PDN stage (issue #1091):
     ``tapcell`` well/substrate ties, ``add_global_connection``/
@@ -517,7 +375,10 @@ def _power_delivery_lines(
     ``define_pdn_grid -macro``/``add_pdn_connect`` pair for every macro that
     declared a ``halo`` -- see :func:`_macro_pdn_grid_lines`. ``None``/``[]``
     (every pre-#2635 caller, and any request whose macros declare no halo)
-    emits nothing extra and leaves this function's output byte-identical.
+    emits nothing extra and leaves this function's output byte-identical,
+    save for the ``tapcell`` line's row-cut halo (issue #10203): only a
+    request with macros applies one, by default just gf180mcu 9-track with
+    the library's own end cap (:func:`_effective_row_cut_halo`).
 
     The ``tapcell`` line is the one conditional piece: a ``cell_library``
     listed in :data:`_NO_TAPCELL_LIBRARIES` (issue #2441) ships no
@@ -525,206 +386,55 @@ def _power_delivery_lines(
     the sequence starts at ``add_global_connection``. Every other line below
     is identical either way.
 
-    Builds a single flat standard-cell PDN grid from ``power["straps"]``
-    (already validated/normalized by :func:`_validate_power`): one
-    ``add_pdn_stripe`` per strap (with ``-spacing`` when ``strap["spacing_um"]``
-    was given -- issue #1133), ``add_pdn_connect`` between each consecutive
-    pair (in the order the request lists them -- matching every real ORFS
-    platform's own pdn config, whose stripes are always listed bottom-to-top
-    with each pair connected to its immediate neighbor only; via-stack
-    tuning -- ``-max_columns``/``-ongrid``/``-split_cuts`` -- comes from
-    ``power["connects"]`` via :func:`_pdn_connect_spec` when the caller gave
-    a matching entry, issue #1133), and a ``define_pdn_grid -pins`` naming
-    the *last* (topmost) strap's own layer -- the layer a block-level
-    caller's own P/G pins land on. Macro-specific PDN grids
-    (``define_pdn_grid -macro``) are deliberately out of scope for this v1
-    -- see the module docstring.
-    """
-    from .place_and_route import _POWER_PIN_PATTERNS
+    The ``add_global_connection`` rules are the pin table's, then the
+    caller's ``power.global_connections[]`` (issue #10923); behind ``pdngen``
+    a probe counts the supply pins still without a net, and those on the
+    opposite rail. Both are
+    :mod:`klayout_tools.place_and_route_power_supplies`'s.
 
+    See :func:`_standard_cell_pdn_lines` for the standard-cell grid.
+    """
     power_net = power["power_net"]
     ground_net = power["ground_net"]
 
     # No `tapcell` line at all on a library that ships no tap/endcap cells
     # (issue #2441) -- everything below is unchanged for it, since nothing
     # in the global-connect/PDN sequence depends on `tapcell` having run.
+    # `macros` also decides the row-cut halo (issue #10203): a macro is
+    # what the cut is made around.
     lines: list[str] = _tapcell_lines(
-        cell_library, power.get("tapcell_distance_um"), library
+        cell_library,
+        power.get("tapcell_distance_um"),
+        library,
+        _effective_row_cut_halo(cell_library, library, macros or []),
     )
 
-    pin_patterns = (
-        library["power_pins"]
-        if library is not None and "power_pins" in library
-        else _POWER_PIN_PATTERNS[cell_library]
-    )
-    for net_role, pin_pattern, is_primary in pin_patterns:
-        net = power_net if net_role == "power" else ground_net
-        flag = ""
-        if is_primary:
-            flag = " -power" if net_role == "power" else " -ground"
-        lines.append(
-            f"add_global_connection -net {{{net}}} -inst_pattern {{.*}} "
-            f"-pin_pattern {{{pin_pattern}}}{flag}"
-        )
+    lines += global_connection_lines(power, cell_library, library)
     lines.append("global_connect")
     lines.append(
         f"set_voltage_domain -name {{CORE}} -power {{{power_net}}} "
         f"-ground {{{ground_net}}}"
     )
 
-    straps = power["straps"]
-    top_layer = straps[-1]["layer"]
-    lines.append(
-        f"define_pdn_grid -name {{grid}} -voltage_domains {{CORE}} "
-        f"-pins {{{top_layer}}}"
-    )
-    for strap in straps:
-        # Flag order (`-width` -> `-spacing` -> `-pitch` -> `-offset`)
-        # matches real platform PDN configs verbatim -- e.g. gf180's own
-        # `pdn_grid_strategy_9t_6M.cfg`: `add_pdn_stripe -layer {Metal4}
-        # -width {4.480} -spacing {0.56} -pitch {44.8} -offset {22.4}`
-        # (issue #1133).
-        stripe_call = (
-            f"add_pdn_stripe -grid {{grid}} -layer {{{strap['layer']}}} "
-            f"-width {{{strap['width_um']}}}"
-        )
-        if strap["spacing_um"] is not None:
-            stripe_call += f" -spacing {{{strap['spacing_um']}}}"
-        stripe_call += (
-            f" -pitch {{{strap['pitch_um']}}} -offset {{{strap['offset_um']}}}"
-        )
-        if strap["followpins"]:
-            stripe_call += " -followpins"
-        lines.append(stripe_call)
-    for lower, upper in zip(straps, straps[1:], strict=False):
-        connect_spec = _pdn_connect_spec(power, lower["layer"], upper["layer"])
-        connect_call = (
-            f"add_pdn_connect -grid {{grid}} "
-            f"-layers {{{lower['layer']} {upper['layer']}}}"
-        )
-        if connect_spec["max_columns"] is not None:
-            connect_call += f" -max_columns {{{connect_spec['max_columns']}}}"
-        if connect_spec["ongrid"]:
-            connect_call += f" -ongrid {{{' '.join(connect_spec['ongrid'])}}}"
-        if connect_spec["split_cuts"] is not None:
-            split_cuts = connect_spec["split_cuts"]
-            connect_call += (
-                f" -split_cuts {{{split_cuts['layer']} {split_cuts['width_um']}}}"
-            )
-        lines.append(connect_call)
+    lines += _standard_cell_pdn_lines(power)
     # Issue #2635: one macro PDN grid per halo'd macro, after the flat
-    # standard-cell grid is fully declared and before `pdngen` runs -- the
-    # same ordering every real ORFS `pdn.tcl` uses for its own "macro grids"
-    # section. Closes the "macro-specific PDN grids (`define_pdn_grid
-    # -macro`, with their own halo/orientation config)" exclusion this
-    # module's docstring has carried since issue #1091.
-    lines += _macro_pdn_grid_lines(macros or [], power)
-    lines.append("pdngen")
+    # standard-cell grid is fully declared and before `pdngen` runs, the
+    # ordering every real ORFS `pdn.tcl` uses for its "macro grids" section.
+    # Issue #11122's stubs start at the grid, so they follow `pdngen`.
+    lines += _macro_pdn_grid_lines(macros or [], power, routing_stack)
+    lines += ["pdngen", *stub_lines(macros or [])]
+    lines += supply_probe_lines(power)
     return lines
-
-
-#: ``request.macros[].orientation`` values that rotate the macro's own LEF
-#: ``SIZE`` by 90 degrees, so its placed footprint is ``height x width``
-#: rather than ``width x height`` -- what :func:`_macro_footprint` needs to
-#: get a halo blockage's rectangle right for a sideways-placed macro.
-_ROTATED_MACRO_ORIENTATIONS = frozenset({"R90", "R270", "MXR90", "MYR90"})
-
-
-def _macro_footprint(macro: dict[str, Any]) -> tuple[float, float, float, float]:
-    """The macro's placed footprint as ``(x1, y1, x2, y2)`` in microns.
-
-    ``x_um``/``y_um`` is the placed macro's **lower-left** corner -- live-
-    verified against OpenROAD 26Q3: ``place_macro -macro_name u_sram
-    -location {10 10} -orientation R0`` on a ``SIZE 20.0 BY 20.0`` macro
-    reports ``[INFO MPL-0035] Macro u_sram placed. Bounding box (10.000um,
-    10.000um), (30.000um, 30.000um)``. The width/height come from the
-    macro's own LEF ``SIZE``, swapped for the rotated orientations
-    (:data:`_ROTATED_MACRO_ORIENTATIONS`).
-    """
-    width = macro["width_um"]
-    height = macro["height_um"]
-    if macro["orientation"] in _ROTATED_MACRO_ORIENTATIONS:
-        width, height = height, width
-    return (
-        macro["x_um"],
-        macro["y_um"],
-        macro["x_um"] + width,
-        macro["y_um"] + height,
-    )
-
-
-def _macro_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
-    """``create_blockage`` Tcl for every macro that declared a ``halo``
-    (issue #2635) -- one hard placement blockage per macro, covering its own
-    footprint expanded by the halo.
-
-    This is the *placement* half of a macro halo, and the half that means
-    what a caller means by the word: standard cells (and therefore the
-    detailed placer's legalization) are kept out of the ring around the
-    macro, so the macro's own pins stay reachable and its edges do not end
-    up abutted by logic. ``create_blockage -region {x1 y1 x2 y2}`` takes
-    microns and was live-verified against OpenROAD 26Q3 on a real sky130A
-    floorplan with a placed macro.
-
-    Covering the macro's own footprint as well as the ring (rather than
-    emitting four thin ring rectangles) is deliberate: a blockage only
-    constrains *movable* instance placement, so overlapping the already-
-    fixed macro costs nothing and one rectangle is far easier to read in the
-    generated Tcl than four.
-
-    Raises :class:`PlaceAndRouteError` when the macro's LEF declared no
-    ``SIZE`` -- there is no footprint to expand, and silently skipping the
-    blockage would honor the halo in the response and not in the run.
-    """
-    lines: list[str] = []
-    for macro in macros:
-        margin = merge_macro_margins(macro["halo"], macro.get("keepout"))
-        if margin is None:
-            continue
-        if macro["width_um"] is None or macro["height_um"] is None:
-            raise PlaceAndRouteError(
-                f"request.macros[].halo/keepout for instance '{macro['instance']}' "
-                f"needs the macro's footprint, but its lef ({macro['lef']}) "
-                f"declares no SIZE for MACRO '{macro['cell_name']}'"
-            )
-        x1, y1, x2, y2 = _macro_footprint(macro)
-        lines.append(
-            f"create_blockage -region {{{x1 - margin['left']} {y1 - margin['bottom']} "
-            f"{x2 + margin['right']} {y2 + margin['top']}}}"
-        )
-    return lines
-
-
-def _layer_number(layer: str) -> int | None:
-    """Trailing integer of a metal layer name (``met3`` -> 3, ``Metal4`` -> 4),
-    or ``None`` when the name carries none."""
-    match = re.search(r"(\d+)$", layer)
-    return int(match.group(1)) if match else None
-
-
-def _lowest_strap_above(lower: str, strap_layers: list[str]) -> str | None:
-    """The lowest strap layer stacked above ``lower``, a macro P/G layer that
-    is not itself a strap layer (issue #4703): only the *upper* layer of
-    ``add_pdn_connect`` must carry a core strap. Layers are ordered by
-    trailing number; ``None`` when ``lower`` has no parseable number or no
-    strap lies above it."""
-    lower_n = _layer_number(lower)
-    if lower_n is None:
-        return None
-    candidates = [
-        (n, layer)
-        for layer in strap_layers
-        if (n := _layer_number(layer)) is not None and n > lower_n
-    ]
-    return min(candidates)[1] if candidates else None
 
 
 def _macro_pdn_grid_lines(
-    macros: list[dict[str, Any]], power: dict[str, Any]
+    macros: list[dict[str, Any]],
+    power: dict[str, Any],
+    routing_stack: tuple[str, ...] = (),
 ) -> list[str]:
     """``define_pdn_grid -macro``/``add_pdn_connect`` Tcl for every macro
     that declared a ``halo`` (issue #2635) -- the *power-delivery* half of a
-    macro halo.
+    macro halo. A ``pg_pin_stubs`` macro gets none (issue #11122).
 
     What the halo does here is tell ``pdngen`` to keep the flat
     standard-cell grid off the macro and its margin, and to connect the
@@ -739,17 +449,17 @@ def _macro_pdn_grid_lines(
 
     The connection's **lower** layer is the macro's own P/G ``PORT`` layer
     (one connection per distinct layer when supplies sit on several), read
-    from its LEF (:func:`_macro_power_ground_layers`) rather than asked
-    for in the request -- the LEF is the authority on it. The **upper**
+    from its LEF (``macro_pg_record``) rather than asked for in the
+    request -- the LEF is the authority on it. The **upper**
     layer is the next strap layer above it in ``power.straps`` (which every
     real platform config lists bottom-to-top, the same assumption the core
     grid's own consecutive-pair ``add_pdn_connect`` loop above already
     makes); a P/G layer that is not itself a strap layer connects to the
-    lowest strap above it by trailing layer number (issue #4703). When
-    neither can be established the request is **rejected with a named
-    error**, never silently degraded: a halo a caller asked for and
-    this function quietly skipped would be a wrong answer reported as a
-    right one.
+    lowest strap above it (issue #4703) in ``routing_stack``, the tech LEF's
+    routing layers bottom to top. When neither can be established the
+    request is **rejected with a named error**, never silently degraded: a
+    halo a caller asked for and this function quietly skipped would be a
+    wrong answer reported as a right one.
 
     ``-grid_over_boundary`` lets the core grid's straps continue over the
     macro's boundary (stopping only at the halo), matching ORFS's own macro
@@ -760,7 +470,7 @@ def _macro_pdn_grid_lines(
     lines: list[str] = []
     for macro in macros:
         halo = macro["halo"]
-        if halo is None:
+        if halo is None or macro.get("pg_pin_stubs"):
             continue
         pg_layers = macro["power_ground_layers"]
         if not pg_layers:
@@ -774,15 +484,16 @@ def _macro_pdn_grid_lines(
         connects: list[str] = []
         for lower in pg_layers:
             if lower not in strap_layers:
-                above = _lowest_strap_above(lower, strap_layers)
+                above = _lowest_strap_above(lower, strap_layers, routing_stack)
                 if above is None:
+                    order = ", ".join(routing_stack) or "none could be read"
                     raise PlaceAndRouteError(
                         f"request.macros[].halo for instance '{macro['instance']}' "
                         "needs a request.power strap *above* the macro's own P/G "
                         f"layer '{lower}' to connect up to, but "
                         "request.power.straps declares "
                         + ", ".join(strap_layers)
-                        + " (layers are ordered by their trailing number)"
+                        + f" (tech LEF routing layers, bottom to top: {order})"
                     )
                 connects.append(f"{lower} {above}")
                 continue
@@ -871,7 +582,6 @@ def _row_rail_lines(cell_library: str) -> list[str]:
     router obstruction they provide completely unaffected -- this fallback
     only ever needed the physical shapes, never a new logical port.
     """
-    from .place_and_route import _ROW_RAIL_STRAP
 
     layer, width_um, pitch_um, offset_um, power_pin, ground_pin = _ROW_RAIL_STRAP[
         cell_library
@@ -892,19 +602,12 @@ def _row_rail_lines(cell_library: str) -> list[str]:
     ]
 
 
-def _dont_use_lines(cell_library: str) -> list[str]:
-    """``set_dont_use`` lines for ``cell_library`` (issue #2378).
-
-    Reuses the same per-library table ``klt synthesize`` hands to ABC
-    (:data:`~klayout_tools.synthesize._ABC_DONT_USE_GLOBS`) so both commands
-    agree on the usable cell set. Each glob is brace-quoted (Tcl-safe: the
-    ``*``/``?``/``[]`` metacharacters reach OpenROAD's own pattern matcher
-    unexpanded). A library with no entry emits nothing.
-    """
-    from .synthesize import _ABC_DONT_USE_GLOBS
-
+def _dont_use_lines(
+    cell_library: str, library: dict[str, Any] | None = None
+) -> list[str]:
+    """Brace-quote the patterns so Tcl passes them unchanged to OpenROAD."""
     return [
-        f"set_dont_use {{{glob}}}" for glob in _ABC_DONT_USE_GLOBS.get(cell_library, ())
+        f"set_dont_use {{{glob}}}" for glob in effective_patterns(cell_library, library)
     ]
 
 
@@ -919,7 +622,6 @@ def _route_diode_cell(cell_library: str, library: dict[str, Any] | None) -> str 
         return None
     if library is not None and "antenna_diode" in library:
         return library["antenna_diode"][0]
-    from .place_and_route import _ANTENNA_DIODE_CELLS
 
     return _ANTENNA_DIODE_CELLS[cell_library][0]
 
@@ -930,28 +632,13 @@ def _repair_iterations(diode_cell: str | None, requested: int) -> int:
 
 
 def _global_placement_call(
-    density: float | None, default_density: float, seed: int
+    density: float | None, default_density: float, seed: int, *, unconstrained: bool
 ) -> str:
-    """The ``global_placement`` line; ``density=None`` uses ``default_density``
-    (issue #4716)."""
+    """Build the placement command using the requested or default density."""
     used = default_density if density is None else density
-    return (
-        f"global_placement -density {used} "
-        f"-routability_driven -timing_driven -random_seed {seed}"
-    )
-
-
-def _global_route_congestion_flags(
-    iterations: int | None, allow_congestion: bool
-) -> str:
-    """Opt-in ``global_route`` congestion flags, each omitted by default
-    (issue #4716). Returns a string with a leading space per flag, or ``""``."""
-    flags = ""
-    if iterations is not None:
-        flags += f" -congestion_iterations {iterations}"
-    if allow_congestion:
-        flags += " -allow_congestion"
-    return flags
+    timing = "" if unconstrained else " -timing_driven"
+    flags = f"-routability_driven{timing} -random_seed {seed}"
+    return f"global_placement -density {used} {flags}"
 
 
 def _stage_script_lines(
@@ -968,8 +655,9 @@ def _stage_script_lines(
     io_spec: dict[str, Any] | None,
     macros: list[dict[str, Any]],
     power: dict[str, Any] | None,
-    clock_port: str | None,
-    clock_period_ns: float | None,
+    clock_port: str | None = None,
+    clock_period_ns: float | None = None,
+    clocks: ClockConstraints | None = None,
     max_transition_ns: float | None,
     max_capacitance_pf: float | None,
     max_fanout: float | None,
@@ -984,21 +672,18 @@ def _stage_script_lines(
     placement_density: float | None = None,
     route_congestion_iterations: int | None = None,
     route_allow_congestion: bool = False,
+    route_layers: RouteLayerSettings | None = None,
+    route_pin_access: PinAccessSettings | None = None,
     library: dict[str, Any] | None = None,
     macro_liberty_paths: list[str] | None = None,
+    instance_groups: list[dict[str, Any]] | None = None,
+    multicycle: list[dict[str, Any]] | None = None,
+    timing_margins: TimingRepairMargins | None = None,
+    antenna_repair_ratio_margin: int = 0,
 ) -> list[str]:
     from ._power_activity import power_activity_lines
-    from .place_and_route import (
-        _CTS_BUFFER_CELLS,
-        _GLOBAL_PLACEMENT_DENSITY,
-        _ROUTING_LAYER_RANGE,
-        _ROW_RAIL_STRAP,
-    )
 
-    global_placement_call = _global_placement_call(
-        placement_density, _GLOBAL_PLACEMENT_DENSITY, seed
-    )
-
+    clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
     # Issue #2635: `request.macros[].lib`, resolved to this run's own
     # corner. Read immediately after the standard-cell `read_liberty` in
     # *every* stage (the floorplan stage's own load, and every later stage's
@@ -1006,42 +691,35 @@ def _stage_script_lines(
     # stages would make this verb's own `-metrics`/repair steps see a
     # different design than the floorplan did. Empty for every pre-#2635
     # request, leaving each stage script byte-identical.
-    macro_liberty_lines = [f"read_liberty {path}" for path in macro_liberty_paths or []]
+    macro_liberty_lines = [
+        f"read_liberty {_tcl_literal(path)}" for path in macro_liberty_paths or []
+    ]
+    # Issue #11303: a hard fence's record, binder and audit (else empty).
+    audit = fence_audit_lines(stage, instance_groups, output_dir, hdl_toplevel)
     if stage == "floorplan":
-        # `create_clock` (`_clock_lines`) must come after `link_design` --
-        # see that helper's own docstring; `read_liberty` itself is read
-        # ahead of the design load, matching ORFS's own `load.tcl` order
-        # (liberty -> LEF -> verilog -> link_design -> SDC/clock). Macro
-        # LEFs (issue #438) are read alongside the tech/cell LEF, before
-        # `read_verilog` -- `link_design` needs every macro's physical view
-        # already loaded to resolve the netlist's own macro instances.
-        lines = [f"read_liberty {liberty_path}"]
+        # ORFS's load order is Liberty, LEF, netlist, link, then clocks.
+        # Several fixed instances can share one physical master.
+        lines = [f"read_liberty {_tcl_literal(liberty_path)}"]
         lines += macro_liberty_lines
         lines += [
-            f"read_lef {tech_lef}",
-            f"read_lef {cell_lef}",
+            f"read_lef {_tcl_literal(tech_lef)}",
+            f"read_lef {_tcl_literal(cell_lef)}",
         ]
-        lines += [f"read_lef {macro['lef']}" for macro in macros]
+        macro_lefs = dict.fromkeys(macro["lef"] for macro in macros)
+        lines += [f"read_lef {_tcl_literal(path)}" for path in macro_lefs]
         lines += [
-            f"read_verilog {netlist_path}",
-            f"link_design {hdl_toplevel}",
+            f"read_verilog {_tcl_literal(netlist_path)}",
+            f"link_design {_tcl_literal(hdl_toplevel)}",
         ]
-        lines += _clock_lines(clock_port, clock_period_ns)
+        lines += clocks.declaration_lines()
         lines += _design_rule_constraint_lines(
             max_transition_ns, max_capacitance_pf, max_fanout
         )
-        lines += _io_delay_lines(clock_port, input_delay_ns, output_delay_ns)
+        lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
+        lines += multicycle_lines(multicycle, mode="validate")
         lines += _floorplan_init_lines(floorplan)
-        # `place_macro` fixes each declared hard-macro instance at its
-        # caller-given location -- must run after the floorplan's own die/
-        # core area is initialized (a location outside the die is invalid)
-        # and after `link_design` (the instance must already exist in the
-        # linked network). Never OpenROAD's automatic macro placer
-        # (`rtl_macro_placer`): a socket-driven macro's location is a
-        # caller decision, not something to optimize away. The instance is
-        # brace-quoted so a bracketed name is passed literally here; the
-        # `-instances` site re-escapes it for glob + list parsing (issues
-        # #4701, #4715).
+        # Fix the caller's macro locations after linking and floorplan initialization.
+        # Brace-quote literal names for the later glob/list site (#4701, #4715).
         lines += [
             f"place_macro -macro_name {{{macro['instance']}}} "
             f"-location {{{macro['x_um']} {macro['y_um']}}} "
@@ -1055,69 +733,71 @@ def _stage_script_lines(
         # placement step sees it.
         lines += _macro_blockage_lines(macros)
         lines += _make_tracks_lines(floorplan)
-        # `request.power` (issue #1091): tapcell + PDN Tcl, right after
-        # `place_macro`/`make_tracks` and before this stage's own
-        # `write_db` -- the same insertion point OpenROAD-flow-scripts
-        # itself uses (see this module's own docstring "Power delivery"
-        # section for the live-verified citation).
+        # Insert tap cells and build the PDN after rows, macros and tracks exist.
         if power is not None:
-            lines += _power_delivery_lines(power, cell_library, library, macros)
+            stack = _pdn_routing_stack(tech_lef)
+            lines += _power_delivery_lines(power, cell_library, library, macros, stack)
+        lines += placement_fence_lines(instance_groups) + audit.before_def
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
-        lines += [f"write_db {checkpoint_out}"]
-        return lines
-
+        lines += clocks.timing_inventory_lines()
+        lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
+        return lines + pin_track_probe_lines(macros)
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
-    # `read_db` already restores a linked network (built by the floorplan
-    # stage's own `link_design`), so `create_clock` may safely follow
-    # `read_liberty` directly here -- unlike the floorplan stage above.
-    lines = [f"read_db {checkpoint_in}", f"read_liberty {liberty_path}"]
+    # read_db restores the linked network before the clock constraints.
+    lines = [
+        f"read_db {_tcl_literal(checkpoint_in)}",  # issue #5708
+        f"read_liberty {_tcl_literal(liberty_path)}",
+    ]
     lines += macro_liberty_lines
     # Issue #2378: `set_dont_use` must come after liberty is loaded and before
-    # the first resizer-driven step (`global_placement -timing_driven`,
-    # `repair_*`, CTS, hold repair), and is re-emitted in every fresh OpenROAD
-    # process rather than relying on any checkpoint to carry it.
-    lines += _dont_use_lines(cell_library)
-    lines += _clock_lines(clock_port, clock_period_ns)
+    # the first resizer-driven step, and is re-emitted in each OpenROAD process.
+    lines += _dont_use_lines(cell_library, library)
+    lines += clocks.declaration_lines()
     lines += _design_rule_constraint_lines(
         max_transition_ns, max_capacitance_pf, max_fanout
     )
-    lines += _io_delay_lines(clock_port, input_delay_ns, output_delay_ns)
-    unconstrained = run_is_unconstrained(clock_port, clock_period_ns)
-
+    lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
+    lines += multicycle_lines(multicycle, mode="apply")
+    unconstrained = run_is_unconstrained(clocks.port, clocks.period_ns)
+    declarations, place_fixed, check_fixed = fixed_group_commands(instance_groups or [])
+    lines += declarations
+    lines += audit.declarations
     if stage == "place":
         assert io_spec is not None
-        lines += pin_constraint_lines(io_spec.get("pin_constraints", []))
+        lines += place_fixed
+        lines += place_pins_lines(io_spec, floorplan, netlist_path, hdl_toplevel)
         lines += [
-            f"place_pins -hor_layers {io_spec['layer_h']} "
-            f"-ver_layers {io_spec['layer_v']}",
             *_wire_rc_lines(io_spec, library),
-            global_placement_call,
+            _global_placement_call(
+                placement_density,
+                _GLOBAL_PLACEMENT_DENSITY,
+                seed,
+                unconstrained=unconstrained,
+            ),
             "estimate_parasitics -placement",
+            *resizer_pass_lines(unconstrained, timing_margins),
+            *audit.before_legalization,
+            "detailed_placement",
         ]
-        lines += resizer_pass_lines(unconstrained)
-        lines += ["detailed_placement"]
     elif stage == "cts":
         assert io_spec is not None
-        wire_rc = _wire_rc_lines(io_spec, library)
-        # Request validation guarantees clock_port or clock_period_ns here
-        # whenever `unconstrained` is false; the `route` branch below already
-        # resolves per-PDK tables on clockless runs, so `buf_cell`/`cts_clock`
-        # are safe to resolve eagerly (both unused when unconstrained).
         buf_cell = (
             library["cts_buffer"]
             if library is not None and "cts_buffer" in library
             else _CTS_BUFFER_CELLS[cell_library]
         )
-        cts_clock = clock_port if clock_port is not None else _vclk.VIRTUAL_CLOCK_NAME
         lines += cts_stage_lines(
-            unconstrained, buf_cell, cts_clock, wire_rc, output_dir, hdl_toplevel
+            unconstrained,
+            buf_cell,
+            clocks,
+            _wire_rc_lines(io_spec, library),
+            output_dir,
+            hdl_toplevel,
+            timing_margins,
+            fence=audit,
         )
     else:  # stage == "route"
-        routing_range = (
-            library["route_layers"]
-            if library is not None and "route_layers" in library
-            else _ROUTING_LAYER_RANGE[cell_library]
-        )
+        routing_range = _required_signal_layer_range(cell_library, library)
         # `library.antenna_diode: null` (issue #4274) states the library has
         # no antenna diode: no `repair_antennas` call and no reroute pass,
         # exactly the `max_antenna_repair_iterations: 0` path (initial
@@ -1125,24 +805,6 @@ def _stage_script_lines(
         diode_cell = _route_diode_cell(cell_library, library)
         max_antenna_repair_iterations = _repair_iterations(
             diode_cell, max_antenna_repair_iterations
-        )
-        # `-critical_nets_percentage` (issue #939, native-routing survey
-        # section 4.1; see this module's docstring, "Timing-driven global
-        # routing + bounded antenna-repair iteration") weights that
-        # percentage of worst-slack nets as timing-critical during
-        # congestion-removal. `0` (unset) is `global_route`'s own default.
-        # `-verbose` (#2994) prints the per-layer congestion table and
-        # `-congestion_report_file` (#5313) the per-GCell violation list the
-        # response's `congestion` block scrapes; routing results unchanged.
-        global_route_call = "global_route -verbose -congestion_report_file " + (
-            os.path.join(output_dir, f"{hdl_toplevel}_route_congestion.rpt")
-        )
-        if route_critical_nets_percentage:
-            global_route_call += (
-                f" -critical_nets_percentage {route_critical_nets_percentage}"
-            )
-        global_route_call += _global_route_congestion_flags(
-            route_congestion_iterations, route_allow_congestion
         )
         # Row-rail fallback (issue #1442): only when `request.power` was
         # *not* given -- a `request.power`-bearing run already got a real
@@ -1159,13 +821,21 @@ def _stage_script_lines(
         row_rail_active = power is None and cell_library in _ROW_RAIL_STRAP
         if row_rail_active:
             lines += _row_rail_lines(cell_library)
-        lines += [
-            f"set_routing_layers -signal {routing_range}",
-            global_route_call,
-        ]
-        lines += detailed_route_lines(
-            output_dir, hdl_toplevel, seed, 0, max_antenna_repair_iterations
+        lines += (route_layers or RouteLayerSettings()).script_lines(routing_range)
+        lines += pin_net_dump_lines(macros, output_dir, hdl_toplevel)  # issue #10486
+        lines += _global_route_lines(
+            output_dir,
+            hdl_toplevel,
+            route_critical_nets_percentage,
+            route_congestion_iterations,
+            route_allow_congestion,
         )
+        route_pass = partial(  # every pass: initial route and each reroute
+            detailed_route_lines,
+            final_pass=max_antenna_repair_iterations,
+            pin_access=route_pin_access,
+        )
+        lines += route_pass(output_dir, hdl_toplevel, seed, 0)
         # Post-route antenna repair (survey section 2.7/3.3): inserting a
         # diode instance on a violating net changes that net's routing,
         # so -- mirroring ORFS's own `flow/scripts/detail_route.tcl`,
@@ -1182,18 +852,18 @@ def _stage_script_lines(
         # the flow level instead, mirroring ORFS's own opt-in
         # `MAX_REPAIR_ANTENNAS_ITER_DRT` loop shape (unset, and therefore
         # inactive/single-pass, in ORFS's own default flow).
-        # `check_antennas` then reports the post-repair violation count
-        # unconditionally, exactly as ORFS's own flow does.
+        # Record each pass's candidates in the preceding route's metrics (#10015).
+        # Recheck detour guides before reporting final antenna violations (#10002).
+        margin = antenna_repair_ratio_margin
         for pass_index in range(1, max_antenna_repair_iterations + 1):
-            lines += [f"repair_antennas {diode_cell}"]
-            lines += detailed_route_lines(
-                output_dir,
-                hdl_toplevel,
-                seed,
-                pass_index,
-                max_antenna_repair_iterations,
-            )
-        lines += _antenna_check_lines()
+            assert diode_cell is not None  # no diode: zero passes
+            lines += [repair_antennas_call(diode_cell, margin), *reroute_detour_lines()]
+            lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
+        # Issue #11364: then the as-built guides `--eco` reads back with a DEF.
+        lines += finish_detour_lines(max_antenna_repair_iterations) + [
+            f"write_guides {_tcl_literal(route_guides_path(output_dir, hdl_toplevel))}"
+        ]
+        lines += antenna_check_lines(output_dir, hdl_toplevel)
         # Issue #2994: unrouted-net count, over the routing the antenna
         # check above just reported on.
         lines += routing_completeness_lines()
@@ -1210,8 +880,7 @@ def _stage_script_lines(
         # `flow/scripts/final_connect.tcl`, whose own comment states
         # exactly why: "Ensure all OR created (rsz/cts) instances are
         # connected". Fillers carry no signal nets, so this insertion point
-        # (before the parasitics re-estimate below) does not affect any
-        # signal-net RC.
+        # (before the parasitics re-estimate below) does not affect any signal-net RC.
         #
         # Issue #1442: `row_rail_active` runs this same `filler_placement`/
         # `global_connect` pair too, using the row-rail fallback's own
@@ -1229,27 +898,38 @@ def _stage_script_lines(
         # `nwell.width.1`/`nwell.space.1` violations open (the row gaps
         # this fallback deliberately does not fill), while row-rail +
         # `filler_placement` closes them (0 `klt drc` violations) with
-        # zero `klt extract` `merged_net_labels[]` power/signal shorts
-        # either way.
+        # zero `klt extract` `merged_net_labels[]` power/signal shorts either way.
+        #
+        # Issue #10894: the macro placement blockages are dropped for this
+        # one call and restored right after it (`_filler_blockage_lines`'s
+        # own docstring has the mechanism). `tapcell` places its end caps
+        # and tap cells without regard to a blockage, `filler_placement`
+        # honors it, so a row piece beside a keep-out carried its last
+        # sites empty -- one of them a single site between a tap cell and
+        # an end cap, 0.16 um between their implants under the stock
+        # gf180mcu deck. Fillers are physical-only, which is not what the
+        # blockage is there to keep out, and nothing movable is placed
+        # after this point.
         if power is not None or row_rail_active:
             filler_masters = " ".join(_filler_masters(cell_library, library))
+            lines += _filler_blockage_lines(macros)
             lines += [f"filler_placement {{{filler_masters}}}", "global_connect"]
+            lines += _macro_blockage_lines(macros)
         lines += ["estimate_parasitics -global_routing"]
-
-    # Issue #4914: global switching activity for `report_power_metric`
-    # (empty, so byte-identical, when `constraints.power_activity` is omitted).
+    lines += check_fixed
+    # Apply any requested switching activity before reporting power (#4914).
     lines += power_activity_lines(power_activity)
     lines += _metrics_report_lines(
         include_fmax=True,
         include_power=True,
         # A clock tree only exists from `"cts"` onward -- `"place"` runs
         # before `clock_tree_synthesis`, so `report_clock_skew_metric`
-        # there would report on an ideal (zero-latency) clock, not a real
-        # tree (#783).
+        # there would report on an ideal (zero-latency) clock, not a real tree (#783).
         include_clock_skew=stage in ("cts", "route"),
     )
+    lines += clocks.timing_inventory_lines()
     lines += _violation_count_lines()
-
+    lines += audit.before_def
     if stage == "route":
         def_path = os.path.join(output_dir, f"{hdl_toplevel}.def")
         verilog_path = os.path.join(output_dir, f"{hdl_toplevel}.v")
@@ -1314,7 +994,7 @@ def _stage_script_lines(
         # physical artifact to pair with. `verilog_path` therefore follows
         # `def_path`/`gds_path` exactly: populated at `"route"`, `null`
         # before it.
-        write_verilog_call = f"write_verilog {verilog_path}"
+        write_verilog_call = f"write_verilog {_tcl_literal(verilog_path)}"
         # `-remove_cells` (see above): also strips the row-rail fallback's
         # own `filler_placement` instances (issue #1442) -- that path never
         # inserts a tapcell/endcap (the fallback deliberately carries no
@@ -1332,28 +1012,10 @@ def _stage_script_lines(
         if physical_only_masters:
             removed = " ".join(physical_only_masters)
             write_verilog_call += f" -remove_cells {{{removed}}}"
-        lines += [f"write_def {def_path}", write_verilog_call]
+        lines += [f"write_def {_tcl_literal(def_path)}", write_verilog_call]
     elif stage == "place":
-        # A placement-only DEF, written as a side artifact alongside the
-        # `write_db` checkpoint below. Originally added purely so an
-        # out-of-band caller -- the FLUTE/RUDY-family congestion pre-check
-        # (`klayout_tools.congestion`, issue #785, Epic #700 Phase 1 §3.6)
-        # -- could read real post-placement cell/pin geometry via
-        # `klayout.db`'s DEF parser (mirroring `_merge_def_to_gds`'s own use
-        # of it) without needing the far more expensive `route` stage to
-        # have run first; #785 deliberately kept this path internal-only
-        # (not part of the public request/response contract). Issue #1826
-        # reverses that scoping decision: `run_place_and_route` now surfaces
-        # this same deterministic path as `unrouted_def_path` whenever
-        # `target_stage` is `"place"` itself -- see that function's own
-        # comment for why -- so a caller can get a pre-route, SDC-driven
-        # `klt sta` result (via `klt sta`'s own `geometry_source` request
-        # field) without a full route. The path itself
-        # (`<output_dir>/<hdl_toplevel>.place.def`) is unchanged, so any
-        # out-of-band caller that already located it directly (as #785
-        # intended) keeps working unmodified.
+        # Expose the placed DEF as unrouted_def_path for pre-route STA (#1826).
         place_def_path = os.path.join(output_dir, f"{hdl_toplevel}.place.def")
-        lines += [f"write_def {place_def_path}"]
-
-    lines += [f"write_db {checkpoint_out}"]
+        lines += [f"write_def {_tcl_literal(place_def_path)}"]  # issue #5708
+    lines += [f"write_db {_tcl_literal(checkpoint_out)}"]  # issue #5708
     return lines

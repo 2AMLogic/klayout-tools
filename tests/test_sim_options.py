@@ -3,7 +3,9 @@
 A tolerance ladder (`.options reltol` rungs) cannot be a `.control` loop --
 `.options` cannot be altered from the control language -- so the axis zips
 equal-length arrays of numbers by index, sits innermost (below `params`), and
-is emitted as one `.options` card per point in the generated deck. Sibling of
+is emitted as one `.options` card per point in the generated deck. Where that
+card sits, and what ngspice then runs with, is measured in
+`tests/test_sim_options_deck_order.py` (issue #11398). Sibling of
 `tests/test_sim_params.py`: unit tests need no simulator, the order
 measurement runs the real `ngspice -b` and skips without it.
 """
@@ -11,19 +13,18 @@ measurement runs the real `ngspice -b` and skips without it.
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
-from klayout_tools import op_sanity, sim, sim_remote
+from klayout_tools import op_sanity, sim, sim_remote, sim_xyce_refusals
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 
 def _expand(corners: dict, exclude: list | None = None) -> list[sim.CornerPoint]:
-    return sim._expand_corners(corners, exclude or [])
+    return sim.expand_corners(corners, exclude or [])
 
 
 # --------------------------------------------------------------------------- #
@@ -184,17 +185,12 @@ def test_unrun_corner_report_carries_options():
 
 def test_xyce_refuses_an_options_axis():
     with pytest.raises(sim.SimError, match="corners.options"):
-        sim._enforce_xyce_support_boundary(
+        sim_xyce_refusals.enforce_support_boundary(
             engine="xyce",
             backend="local",
             corners_spec={"options": {"reltol": [1e-3]}},
             monte_carlo_declared=False,
             fail_fast_probe=False,
-            osdi_preload_declared=False,
-            expr_measurements_declared=False,
-            save_mode_declared=False,
-            analysis_steps_declared=False,
-            crossings_declared=False,
         )
 
 
@@ -243,86 +239,9 @@ def test_op_sanity_refuses_an_options_axis():
 
 
 # --------------------------------------------------------------------------- #
-# Deck emission and the measured injection order
+# Through `klt sim`. Where the deck writer puts the `.options` cards is
+# measured in `tests/test_sim_options_deck_order.py` (issue #11398).
 # --------------------------------------------------------------------------- #
-
-
-def _write_deck(tmp_path: Path, point: sim.CornerPoint, **kwargs) -> list[str]:
-    deck = tmp_path / "deck.spice"
-    sim._write_corner_deck(
-        deck_path=str(deck),
-        netlist_path=str(tmp_path / "body.spice"),
-        models_lib=None,
-        point=point,
-        analysis={"kind": "op", "args": ""},
-        measurements_spec=[],
-        raw_path=None,
-        **kwargs,
-    )
-    return deck.read_text().splitlines()
-
-
-def test_decks_of_two_rungs_differ_only_by_the_options_card(tmp_path):
-    first, second = _expand({"options": {"reltol": [1e-3, 1e-4]}})
-    a = _write_deck(tmp_path, first)
-    b = _write_deck(tmp_path, second)
-    assert [x for x in a if x not in b] == [".options reltol=0.001"]
-    assert [x for x in b if x not in a] == [".options reltol=0.0001"]
-    assert len(a) == len(b)
-    # Ahead of the body include and of the control block.
-    assert a.index(".options reltol=0.001") < a.index(f".include {tmp_path}/body.spice")
-
-
-def test_deck_without_options_is_unchanged(tmp_path):
-    (point,) = _expand({})
-    assert not any(line.startswith(".options") for line in _write_deck(tmp_path, point))
-
-
-def test_options_card_precedes_request_level_ngspice_options(tmp_path):
-    (point,) = _expand({"options": {"reltol": [1e-4], "itl4": [100]}})
-    lines = _write_deck(tmp_path, point, ngspice_options={"reltol": 1e-2})
-    assert ".options itl4=100 reltol=0.0001" in lines
-    assert lines.index(".options itl4=100 reltol=0.0001") < lines.index(
-        ".options reltol=0.01"
-    )
-
-
-@_SKIP_NO_NGSPICE
-def test_real_ngspice_corner_card_wins_over_body_and_request_options(tmp_path):
-    """Measured, not assumed: ngspice honors the FIRST `.options` card that
-    sets a name, so the generated card (ahead of the `.include`) beats a
-    body-level `.options reltol=` and `options.ngspice_options`."""
-    (tmp_path / "body.spice").write_text("V1 in 0 1\nR1 in 0 1k\n.options reltol=0.5\n")
-    (point,) = _expand({"options": {"reltol": [1e-4]}})
-    lines = _write_deck(tmp_path, point, ngspice_options={"reltol": 0.25})
-    # Report the effective option from inside the run.
-    lines.insert(lines.index("quit"), "echo EFFECTIVE_RELTOL=$reltol")
-    deck = tmp_path / "probe.spice"
-    deck.write_text("\n".join(lines) + "\n")
-    out = subprocess.run(
-        ["ngspice", "-b", str(deck)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=tmp_path,
-    ).stdout
-    effective = [x for x in out.splitlines() if x.startswith("EFFECTIVE_RELTOL=")]
-    assert effective and float(effective[0].split("=", 1)[1]) == pytest.approx(1e-4)
-
-    # Control: without the corner axis the body-level card is the one in force.
-    (plain,) = _expand({})
-    base = _write_deck(tmp_path, plain, ngspice_options={"reltol": 0.25})
-    base.insert(base.index("quit"), "echo EFFECTIVE_RELTOL=$reltol")
-    deck.write_text("\n".join(base) + "\n")
-    out = subprocess.run(
-        ["ngspice", "-b", str(deck)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=tmp_path,
-    ).stdout
-    effective = [x for x in out.splitlines() if x.startswith("EFFECTIVE_RELTOL=")]
-    assert float(effective[0].split("=", 1)[1]) == pytest.approx(0.5)
 
 
 @_SKIP_NO_NGSPICE
@@ -350,3 +269,144 @@ def test_real_ngspice_run_sim_reports_each_rung(tmp_path):
         "default/novdd/27C/options:reltol=0.001",
         "default/novdd/27C/options:reltol=0.0001",
     ]
+
+
+# --------------------------------------------------------------------------- #
+# The `seed` rung (issue #9014): a client-owned sample-seed list on the axis
+# --------------------------------------------------------------------------- #
+
+
+def test_seed_axis_makes_one_corner_per_seed_with_integer_option_ids():
+    points = _expand({"options": {"seed": [101, 202, 303]}})
+    assert [p.corner_id for p in points] == [
+        "default/novdd/27C/options:seed=101",
+        "default/novdd/27C/options:seed=202",
+        "default/novdd/27C/options:seed=303",
+    ]
+    assert [p.options for p in points] == [{"seed": 101}, {"seed": 202}, {"seed": 303}]
+
+
+@pytest.mark.parametrize("seed", [1, 2147483647, 101.0])
+def test_seed_accepts_exactly_the_range_ngspice_honors(seed):
+    """Measured on ngspice-47: `.options seed=` is honored from 1 through
+    2147483647; `0`, a negative or a larger value is skipped with a warning
+    and the run stays on ngspice's default (unseeded) stream."""
+    (point,) = _expand({"options": {"seed": [seed]}})
+    assert point.options == {"seed": int(seed)}
+    assert point.corner_id == f"default/novdd/27C/options:seed={int(seed)}"
+
+
+@pytest.mark.parametrize("seed", [0, -1, 2147483648, 2**40, 1.5])
+def test_seed_outside_that_range_is_rejected(seed):
+    with pytest.raises(sim.SimError, match="1 through 2147483647") as raised:
+        _expand({"options": {"seed": [seed]}})
+    assert "corners.options.seed[0]" in str(raised.value)
+
+
+@pytest.mark.parametrize("seed", [True, "101", None])
+def test_seed_that_is_not_a_number_is_rejected(seed):
+    with pytest.raises(sim.SimError, match="finite number") as raised:
+        _expand({"options": {"seed": [seed]}})
+    assert "corners.options.seed[0]" in str(raised.value)
+
+
+def test_only_seed_demands_an_integer():
+    (point,) = _expand({"options": {"reltol": [1.5e-3], "itl4": [10.5]}})
+    assert point.options == {"itl4": 10.5, "reltol": 0.0015}
+
+
+def test_seed_zips_by_index_and_duplicate_seeds_are_refused():
+    points = _expand({"options": {"seed": [101, 202], "reltol": [1e-3, 1e-4]}})
+    assert [p.options for p in points] == [
+        {"reltol": 0.001, "seed": 101},
+        {"reltol": 0.0001, "seed": 202},
+    ]
+    assert points[0].corner_id == "default/novdd/27C/options:reltol=0.001,seed=101"
+    with pytest.raises(sim.SimError, match="row 'seed=101' twice"):
+        _expand({"options": {"seed": [101, 101]}})
+
+
+def test_exclude_options_can_drop_one_seed():
+    points = _expand({"options": {"seed": [101, 202]}}, [{"options": {"seed": 101}}])
+    assert [p.corner_id for p in points] == ["default/novdd/27C/options:seed=202"]
+
+
+def test_wire_revalidates_the_seed_range():
+    wire = sim._corner_points_to_wire(_expand({"options": {"seed": [101]}}))
+    assert wire[0]["options"] == {"seed": 101}
+    wire[0]["options"] = {"seed": 0}
+    with pytest.raises(
+        sim.SimError, match=r"request\._explicit_points\[\]\.options\.seed"
+    ):
+        sim._corner_points_from_wire(wire)
+
+
+_AGAUSS_BODY = "V1 in 0 1\nR1 in 0 {agauss(1k,100,3)}\n"
+
+
+def _request_with(tmp_path: Path, body: str | None = None, **extra) -> Path:
+    (tmp_path / "body.spice").write_text(body or "V1 in 0 1\nR1 in 0 1k\n")
+    request = {
+        "netlist": "body.spice",
+        "analysis": {"kind": "op", "args": ""},
+        "backend": "local",
+        **extra,
+    }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request))
+    return path
+
+
+def test_dry_run_lists_one_unit_per_seed(tmp_path):
+    request = _request_with(tmp_path, corners={"options": {"seed": [101, 202, 303]}})
+    report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "a"), dry_run=True)
+    assert report["unit_count"] == 3
+    assert [unit["corner_id"] for unit in report["units"]] == [
+        "default/novdd/27C/options:seed=101",
+        "default/novdd/27C/options:seed=202",
+        "default/novdd/27C/options:seed=303",
+    ]
+    assert not (tmp_path / "a").exists()
+
+
+@pytest.mark.parametrize("name", ["seed", "SEED"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_seed_axis_is_refused_with_monte_carlo_before_any_corner_runs(
+    tmp_path, name, dry_run
+):
+    request = _request_with(
+        tmp_path,
+        corners={"options": {name: [101, 202]}},
+        monte_carlo={"n": 2, "seed": 3, "vary": "both"},
+    )
+    with pytest.raises(sim.SimError, match=r"corners\.options\.seed.*monte_carlo"):
+        sim.run_sim(str(request), artifacts_dir=str(tmp_path / "a"), dry_run=dry_run)
+    assert not (tmp_path / "a").exists()
+
+
+def test_monte_carlo_expansion_refuses_only_a_swept_seed():
+    spec = {"n": 2, "seed": 3, "vary": "both"}
+    plain = _expand({"options": {"reltol": [1e-3]}})
+    assert len(sim._expand_monte_carlo(plain, spec)[0]) == 2
+    with pytest.raises(sim.SimError, match=r"corners\.options\.seed.*monte_carlo"):
+        sim._expand_monte_carlo(_expand({"options": {"seed": [101]}}), spec)
+
+
+@_SKIP_NO_NGSPICE
+def test_real_ngspice_swept_seed_pins_the_random_stream(tmp_path):
+    """Measured, not assumed: the swept card replays each corner's own
+    stream run after run, and two fixed seeds disagree for this fixture.
+    Unseeded draws are not compared: two of them may coincide (#10351)."""
+    measurement = [{"name": "i1", "expr": "i(v1)", "unit": "A"}]
+
+    def draws(name: str, **extra) -> list:
+        request = _request_with(
+            tmp_path, _AGAUSS_BODY, measurements=measurement, **extra
+        )
+        report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / name))
+        return [c["measurements"][0]["value"] for c in report["corners"]]
+
+    seeded = {"corners": {"options": {"seed": [1, 2]}}}
+    first = draws("a1", **seeded)
+    assert first == draws("a2", **seeded)
+    assert first[0] != first[1]

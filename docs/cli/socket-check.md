@@ -15,7 +15,19 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
 - `--socket` -- required. Path to a socket descriptor JSON file (see
   [Descriptor schema](#descriptor-schema) below). Not validated by argparse --
   a missing, unreadable, or malformed descriptor exits `1` with a clean error
-  rather than argparse's usage-error exit `2`.
+  rather than argparse's usage-error exit `2`. A numeric field carrying a
+  non-finite value (`Infinity`, `-Infinity` or `NaN`, which Python's JSON
+  reader accepts but strict JSON does not) is refused the same way, naming
+  the field (issue #8657). So is a `[layer, datatype]` pair whose layer
+  number or datatype lies outside `0..2147483647` (issue #10966; see
+  [Descriptor schema](#descriptor-schema)). So is a coordinate too large for
+  the layout (issue #10959): KLayout's coordinates are signed 32-bit integers, so once
+  divided by the layout's `dbu_um` every `outline` corner and each pin's `x`,
+  `y` and `tolerance_um` must lie within ±2147483646 database units
+  (±2147483.646 um at a 0.001 um database unit) -- the range that still
+  leaves room for the probe one database unit either side of a pin's
+  position. The error names the field and the range for that layout, and a
+  signal pin is refused exactly like a supply pin.
 - `--top` -- top cell to check when the stream has more than one; omit to
   check every top cell (today's default, unchanged). Every check is scoped
   to that cell's own hierarchy -- itself plus every cell it calls, directly
@@ -25,7 +37,8 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
 - `--require-power-ports` -- run the [`power_ports`](#power_ports) check
   even when the descriptor declares no `power_ports` object (issue #2839).
 - `--edge-band-um` -- the `power_ports` edge band in micrometres,
-  overriding the descriptor's `power_ports.edge_band_um`.
+  overriding the descriptor's `power_ports.edge_band_um`. Must be finite and
+  non-negative; `inf`, `-inf` and `nan` exit `1` with a clean error.
 - `--format` -- `text` (default, a human-readable summary) or `json`.
 
 ## Why this is a separate verb from `klt precheck`
@@ -91,10 +104,22 @@ A socket descriptor is a JSON document validated against
 - `outline` -- **required**. `{x0, y0, x1, y1}` in micrometres, the same
   coordinate space `pins[].x`/`pins[].y` use. `x1 > x0` and `y1 > y0` are
   enforced.
-- `pins` -- optional (default `[]`). Each entry: `name` (the expected label
-  text), `layer` (`[layer, datatype]` the label is expected on), `x`/`y`
-  (expected position, micrometres), and optionally `tolerance_um` (default
-  `0`, exact match), `width_um`/`height_um`, and `direction`/`use`.
+- `pins` -- optional (default `[]`). Each entry: `name` (the published pin
+  name -- and, unless `label` is given, the expected label text), `layer`
+  (`[layer, datatype]` the label is expected on), `x`/`y` (expected
+  position, micrometres), and optionally `tolerance_um` (default `0`, exact
+  match), `width_um`/`height_um`, and `direction`/`use`.
+
+  **`label`** (issue #8370) -- optional (`null` = absent): the physical text
+  drawn in the layout when it differs from the published `name`, for a block
+  whose internal labels (per-cell role names, say) are not its
+  integrator-facing contract. The `pins` check and the `power_ports` facts
+  match on `label` when it is given, else on `name`; diagnostics, the LEF
+  `PIN <name>` and `klt lef-abstract`'s report keep using `name`. Several
+  pins may share one `label` (one `ROLE_VDD` text at each of two supply
+  locations, published as `PORT0`/`PORT1`): each is told apart by its own
+  position and layer, which is why this is a per-pin field and not a
+  document-wide `label -> name` map.
 
   **`width_um`/`height_um`/`direction`/`use` are descriptive metadata only in
   this version** -- `klt socket-check` never checks any of them against
@@ -106,7 +131,36 @@ A socket descriptor is a JSON document validated against
   A pin may also name `metal_layer` (`[layer, datatype]`, issue #2839): the
   layer carrying its drawn conductor when that differs from the label
   `layer` (sky130 labels met1 on `68/5` over conductor on `68/20`). Used only
-  by the `power_ports` check; defaults to `layer`.
+  by the `power_ports` check, and then as the one conductor layer searched.
+  Optional: without it the conductor is looked up on `layer` first and, when
+  `layer` carries none under the label, on the other datatypes of the same
+  GDS layer number -- so a pin declared on a label-purpose datatype finds
+  its strap on the drawing datatype with no `metal_layer` at all (issue
+  #9154; see [`power_ports`](#power_ports)).
+
+  **`conductor_only`** (issue #10916) -- optional (`null` or `false` =
+  absent): `true` marks an entry that stands for drawn conductor, not a
+  label. A supply on a long rail needs a second `VDD` entry for
+  [`klt lef-abstract`](lef-abstract.md) to write that rail as a second
+  `PORT` of the `PIN`, and nothing is labelled at that landing; graded as a
+  label, the entry failed `pins` although `lef-abstract` drew it. Marked
+  `conductor_only`, the [`pins`](#pins) check requires the entry's exact
+  `(x, y)` to lie inside or on the edge of a merged conductor polygon. It
+  searches the same layers as a [`power_ports`](#power_ports) port's
+  conductor. An explicit `metal_layer` limits the search to that pair.
+  Otherwise it searches `layer` and the other datatypes of that GDS layer
+  number. [`klt lef-abstract`](lef-abstract.md#pins) tests individual
+  shapes and uses the PDK map, so its `geometry_source` can differ. The entry's
+  [`power_ports`](#power_ports-block) fact carries
+  `conductor_only: true` and waives only the label gate. The combination is
+  a descriptor error (exit `1`) unless `label` is absent or `null`,
+  `tolerance_um` is `0` or absent (`lef-abstract` matches the exact point),
+  `metal_layer` -- when given -- is on the same GDS layer number as `layer`
+  (`lef-abstract` never reads `metal_layer` and searches from `layer`, so a
+  conductor it can only reach through `metal_layer` would not be drawn), and
+  another entry of the same `name` is an ordinary labelled one, so every
+  published pin keeps one label check. `klt lef-abstract` does not read the
+  field: its LEF is byte-identical with and without it.
 - `reserved_layers` -- optional (default `[]`). A list of `[layer,
   datatype]` pairs forbidden to this block.
 - `budgets` -- optional (default `[]`). Arbitrary named numeric interface
@@ -117,6 +171,23 @@ A socket descriptor is a JSON document validated against
   `{edge_band_um?, edges?, allowed_layers?}`. Present (even `{}`) means
   "run it"; omitted or `null` leaves it skipped unless
   `--require-power-ports` is given.
+
+**Layer pairs.** Every `[layer, datatype]` pair in a descriptor --
+`pins[].layer`, `pins[].metal_layer`, `reserved_layers[]` and
+`power_ports.allowed_layers[]` -- names two integers in `0..2147483647`,
+whichever position each sits in. The upper bound is KLayout's signed 32-bit
+storage: the `power_ports` facts look a supply pin's layer up in the layout
+database, which cannot hold a larger number, and before issue #10966 that
+lookup ended in a Python traceback instead of a report. A negative value
+names no stream layer, and was merely never matched before the same fix made
+it a descriptor error. A pair outside the range now exits `1` with a clean
+error naming the field and the offending component, whatever the pin's
+`use` -- for example `socket descriptor 'pins[0].layer' must be a [layer,
+datatype] pair of integers in 0..2147483647 (got 3000000000 as its layer
+number)`. `2147483647` itself is accepted. The stream formats' own
+layer-number limits (GDSII `0..65535`, OASIS `0..2^32-1`) are not checked,
+and `klt lef-abstract`, which loads the same descriptor, refuses the same
+pairs.
 
 ## Scope: what is (and isn't) mechanically checked
 
@@ -151,7 +222,7 @@ derivation, lives in [`klt lef-abstract`'s own doc](lef-abstract.md#socket-descr
 | Socket descriptor field | LEF translation |
 | --- | --- |
 | `outline` | The macro's `ORIGIN 0 0` + `SIZE`. |
-| `pins[]` | One `PIN <name>` block each — `direction`/`use` from the descriptor when given, else a documented name-based heuristic; `PORT` geometry from real drawn metal at the pin's position, else a synthesized placeholder box (with `klt lef-abstract --no-layout`, always synthesized — the descriptor alone is sufficient input). |
+| `pins[]` | One `PIN <name>` per distinct published `name`, with one `PORT` for each entry that has port geometry. A pin's `label` is the layout text `socket-check` matches (issue #8370). For an unlabelled `conductor_only` landing (issue #10916), `socket-check` tests the exact point against merged conductor polygons, edges included, on its [candidate layers](#pins). In a layout-backed run, `lef-abstract` ignores the flag and tests individual shapes on the declared pair and pairs mapped to the resolved LEF layer. Read the entry's `geometry_source` to see how its `PORT` was built. See [Pins in the `lef-abstract` guide](lef-abstract.md#pins) for `DIRECTION`/`USE`, same-name entries, and how `--no-layout` synthesizes geometry from the descriptor alone. |
 | `reserved_layers[]` | **Not translated** — describes layers reserved *for the integrator*, the opposite of a macro's own `OBS`. |
 | `budgets[]` | **Not translated** — no LEF representation for an unverified interface budget. |
 | (everything else drawn, on a routing-type layer) | `OBS`, per LEF layer. |
@@ -170,17 +241,57 @@ by issue #2839; the first three keep their positions):
 
 Every declared pin has a text label somewhere in the layout matching its
 `name` verbatim, on its declared `layer`, within `tolerance_um` (per-axis,
-Chebyshev distance) of its declared `(x, y)`. Three distinct failure reasons,
+Chebyshev distance) of its declared `(x, y)`. The text matched is the pin's
+`label` when it declares one (issue #8370), else its `name`; a violation
+always names the pin by its published `name`. Three distinct failure reasons,
 checked in this priority order per pin:
 
 1. **`missing`** -- no text label anywhere in the layout matches the pin's
-   `name` at all.
-2. **`wrong_layer`** -- a label matching `name` exists, but not on the
-   declared `layer` (every matching label found is reported under `actual`,
+   text (`label`, else `name`) at all.
+2. **`wrong_layer`** -- a matching label exists, but not on the declared
+   `layer` (every matching label found is reported under `actual`,
    regardless of position).
-3. **`misplaced`** -- a label matching `name` exists on the declared `layer`,
-   but not within `tolerance_um` of the declared position (every matching
+3. **`misplaced`** -- a matching label exists on the declared `layer`, but
+   not within `tolerance_um` of the declared position (every matching
    label on the right layer is reported under `actual`).
+
+A **`conductor_only`** entry (issue #10916) passes when its exact `(x, y)`
+lies inside or on the edge of a polygon in the merged conductor geometry
+of a candidate layer. A miss produces one **`no_drawn_geometry`** violation.
+[`klt lef-abstract`](lef-abstract.md#pins) tests the same point against
+each placed shape individually. Both checks include polygon edges and
+require more than bounding-box containment. Their layer searches also differ
+(issue #11190).
+
+- `klt socket-check` reads no layer map. It searches `metal_layer` when
+  declared, else `layer` and then every other datatype of that GDS layer
+  number present in the layout, whatever its purpose and whether or not a
+  PDK layer map lists it.
+- `klt lef-abstract` ignores `metal_layer`. It resolves `layer` to a
+  routing LEF layer through the PDK's KLayout layer map -- through another
+  datatype of that GDS layer number when the declared pair is not in the
+  map -- then searches the declared pair (whether or not the map lists it)
+  followed by every GDS pair, on **any** layer number, that the map assigns
+  to that LEF layer. No other pair the map leaves out is searched.
+
+For a layout-backed `lef-abstract` run with a resolved routing layer and
+no explicit `metal_layer`, both verbs search the declared pair. Even on
+that pair, merging overlapping polygons can round an intersection to the
+database grid and move a sloping edge. A pin on the original edge can
+then fall outside the merged polygon.
+
+With no conductor at the point on the declared pair, a single rectangle
+containing the point on another pair illustrates the two layer searches.
+
+| Conductor at the point only on | `klt socket-check` `pins` | `klt lef-abstract` |
+| --- | --- | --- |
+| another datatype of the same GDS layer number that the layer map does not list | **passes** for that entry -- the PDK-free sibling search finds it | `geometry_source: "synthesized"`, with a `warnings[]` entry naming the layers it searched; the `PORT` is a placeholder, not that conductor |
+| a different GDS layer number that the layer map assigns to the same LEF layer | **fails** for that entry with `no_drawn_geometry` | `geometry_source: "drawn"` from that conductor |
+
+Read `pins` for containment in the merged conductor and `geometry_source`
+for what the LEF `PORT` was built from. If the entry's `layer` resolves to
+no routing LEF layer, `lef-abstract` reports `geometry_source: "none"`
+and omits the `PORT`.
 
 **Skipped when the descriptor declares no `pins`.**
 
@@ -207,9 +318,35 @@ port-accessibility amendment (2AMLogic/product#134, unratified). A
 declared, else [`klt lef-abstract`](lef-abstract.md)'s own name heuristic
 (`VDD`/`VPWR`/`VCC`/`VPB` -> `POWER`, `VSS`/`VGND`/`GND`/`VNB` -> `GROUND`),
 so this check and the emitted LEF never disagree about which pins are
-supplies. For each supply pin the port is the merged, connected drawn
-conductor on its `metal_layer` (else `layer`) that touches the declared
-position. The port is **edge-accessible** when, on at least one counted
+supplies. A supply pin's label is looked up by the [`pins`](#pins) check's
+own rule (`label`, else `name`; issue #8370), so a port published under a
+name other than its layout text is still found. An entry marked
+`conductor_only` (issue #10916) has no label: its port waives only the label
+gate (`label_found` stays `false` and `label_reason` is `null`), and still
+needs drawn conductor under its position to pass every gate after it. For
+each supply pin the port is the merged, connected drawn conductor that
+touches the declared position, looked up on the pin's `metal_layer` when it
+declares one, else on its `layer`.
+
+**Sibling-datatype fallback** (issue #9154). Without a `metal_layer`, and
+when `layer` carries no conductor at the position, the other datatypes of
+the same GDS layer number present in the layout are tried -- datatype 20
+first, then ascending, the preference `klt lef-abstract` gives a sibling
+datatype -- and the first whose conductor touches the position is the port.
+A PDK that splits a routing layer into a drawing datatype and a label
+datatype (gf180mcu `34/0` and `34/10`; sky130 `68/20` and `68/5`) therefore
+needs no `metal_layer` for a pin declared on the label datatype, and this
+verb agrees with [`klt lef-abstract`](lef-abstract.md), which finds the same
+strap through the PDK layer map. The fallback is PDK-free -- `klt
+socket-check` reads no layer map and cannot tell a drawing datatype from
+any other purpose -- so it is bounded by the label position, not by layer
+meaning: only a shape touching the declared position counts, the drawing
+datatype is the first tried, and a label with nothing but a pin- or
+blockage-purpose rectangle under it resolves to that rectangle. Read
+`metal_layer_source` to see which datatype supplied the port. An explicit
+`metal_layer` is never overridden, even when it is empty.
+
+The port is **edge-accessible** when, on at least one counted
 edge, its bounding box lies within `edge_band_um` of the outline (inclusive)
 **and** the approach channel -- the strip from the port to that edge, as
 wide as the port -- holds no other conductor on the same layer, so an
@@ -227,7 +364,7 @@ pin has that `use`.
 | --- | --- | --- |
 | `edge_band_um` | `0` | Max distance (um) from the port's shape to an outline edge. `0` = must touch the outline: the strictest, PDK-independent choice while the amendment's band is open (its draft proposes one minimum metal pitch). **Provisional.** |
 | `edges` | all four | Which edges count: `left`/`bottom`/`right`/`top`. |
-| `allowed_layers` | `null` | `[layer, datatype]` pairs the port may be on (matched against `metal_layer` or `layer`); `null` allows any. |
+| `allowed_layers` | `null` | `[layer, datatype]` pairs the port may be on (matched against `metal_layer` -- the layer the conductor was found on -- or the label `layer`); `null` allows any. |
 
 **Skipped unless requested** (descriptor `power_ports` object, or
 `--require-power-ports`), so no existing descriptor changes verdict. The
@@ -275,7 +412,8 @@ units), `klt socket-check` reports positions/bounding boxes in
     "ports": [
       {
         "name": "VDD", "use": "POWER", "use_source": "declared",
-        "layer": "67/20", "metal_layer": "67/20", "x_um": 1.0, "y_um": 1.0,
+        "layer": "67/20", "metal_layer": "67/20", "metal_layer_source": "label_layer",
+        "x_um": 1.0, "y_um": 1.0,
         "label_found": true, "label_reason": null, "geometry_source": "drawn",
         "bbox_um": { "x0": 0.0, "y0": 0.5, "x1": 2.0, "y1": 1.5 },
         "edge_distance_um": { "left": 0.0, "bottom": 0.5, "right": 8.0, "top": 8.5 },
@@ -315,10 +453,10 @@ units), `klt socket-check` reports positions/bounding boxes in
 
 | Field      | Type            | Description                                                                 |
 | ---------- | --------------- | ------------------------------------------------------------------------- |
-| `pin`      | string          | The declared pin's `name`.                                                 |
-| `reason`   | string          | `"missing"`, `"wrong_layer"`, or `"misplaced"` -- see [Checks](#checks) above. |
-| `expected` | object          | `{"layer", "x_um", "y_um", "tolerance_um"}` -- the descriptor's declared values. |
-| `actual`   | array\<object\> | `[]` for `"missing"`; otherwise every matching-name label found: `{"layer", "x_um", "y_um", "cell"}`, sorted by `(cell, layer, x_um, y_um)`. |
+| `pin`      | string          | The declared pin's published `name` -- never its `label` (issue #8370).   |
+| `reason`   | string          | `"missing"`, `"wrong_layer"`, `"misplaced"`, or `"no_drawn_geometry"` -- the last for a `conductor_only` entry whose point no drawn conductor contains (issue #10916). See [Checks](#checks) above. |
+| `expected` | object          | `{"layer", "x_um", "y_um", "tolerance_um"}` -- the descriptor's declared values; plus `"label"` only when the pin declares one (issue #8370): the text that was looked up; plus `"conductor_only": true` only for a `conductor_only` entry (issue #10916), for which no text was looked up. |
+| `actual`   | array\<object\> | `[]` for `"missing"` and `"no_drawn_geometry"`; otherwise every matching label found: `{"layer", "x_um", "y_um", "cell"}`, sorted by `(cell, layer, x_um, y_um)`. |
 
 #### `outline` violations
 
@@ -351,7 +489,7 @@ units), `klt socket-check` reports positions/bounding boxes in
 | `requested` | boolean | Whether the `power_ports` check ran. |
 | `parameters` | object | `{"edge_band_um", "edges", "allowed_layers" ("layer/datatype" strings or null), "provisional": true}` -- what the check graded with. |
 | `outline_um` | object | The descriptor's outline, echoed so a consumer can map ports into LEF macro-local coordinates. |
-| `ports` | array\<object\> | One entry per **supply** pin, sorted by `(name, x_um, y_um)`: `name`, `use`, `use_source` (`"declared"`/`"heuristic"`), `layer` and `metal_layer` (`"layer/datatype"`), `x_um`/`y_um` (declared position), `label_found` + `label_reason` (the `pins` check's own reason, or `null`), `geometry_source` (`"drawn"`, or `"none"` when no conductor touches the position), `bbox_um` (port bounding box, or `null`), `edge_distance_um` (`{"left","bottom","right","top"}`, distance from the port to each outline edge, negative when it crosses it; `null` without geometry), `channel_clear` (per edge, whether the approach channel is free of other same-layer conductor; `null` without geometry). Pure facts: no parameter is applied to them. |
+| `ports` | array\<object\> | One entry per **supply** pin, sorted by `(name, x_um, y_um)`: `name`, `use`, `use_source` (`"declared"`/`"heuristic"`), `layer` and `metal_layer` (`"layer/datatype"`; `metal_layer` is the layer the conductor was found on), `metal_layer_source` (`"declared"`: the pin's explicit `metal_layer`; `"label_layer"`: its `layer` -- also reported when no conductor was found; `"sibling_datatype"`: the [sibling-datatype fallback](#power_ports) hit, issue #9154), `x_um`/`y_um` (declared position), `label_found` + `label_reason` (the `pins` check's own reason, or `null`), `conductor_only` (`true`, present only on a `conductor_only` entry's port, issue #10916 -- its `label_found` is `false` and `label_reason` `null` because no label was looked up; a consumer re-grading the facts waives the label gate for such a port and no other), `geometry_source` (`"drawn"`, or `"none"` when no conductor touches the position), `bbox_um` (port bounding box, or `null`), `edge_distance_um` (`{"left","bottom","right","top"}`, distance from the port to each outline edge, negative when it crosses it; `null` without geometry), `channel_clear` (per edge, whether the approach channel is free of other same-layer conductor; `null` without geometry). Pure facts: no parameter is applied to them. |
 
 ### `budgets[]` entries
 
@@ -368,7 +506,7 @@ units), `klt socket-check` reports positions/bounding boxes in
 | Code | Meaning                                                     |
 | ---- | ------------------------------------------------------------ |
 | `0`  | Ran successfully -- every check passed or was skipped, none failed. |
-| `1`  | Failed to run -- bad layout file, `--top` names a cell absent from the stream, or a missing/unreadable/malformed `--socket` descriptor. |
+| `1`  | Failed to run -- bad layout file, `--top` names a cell absent from the stream, or a missing/unreadable/malformed `--socket` descriptor (a non-finite number or a coordinate beyond the layout's coordinate range included). |
 | `2`  | Usage error (missing argument, bad `--format` value) -- from argparse. |
 | `3`  | Ran successfully, at least one check failed.                 |
 
@@ -387,4 +525,10 @@ is written to stdout. No Python traceback is printed.
 
   ```json
   { "schema_version": 1, "error": { "command": "socket-check", "message": "file not found: socket.json" } }
+  ```
+
+  A coordinate beyond the range reads, for example:
+
+  ```json
+  { "schema_version": 1, "error": { "command": "socket-check", "message": "socket descriptor 'pins[0].x' must lie within -2147483.646..2147483.646 um for this layout's 0.001 um database unit (got 1e+300)" } }
   ```

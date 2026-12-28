@@ -1,17 +1,6 @@
 """Shared native-extension loader used across the ``klt`` verb modules.
 
-``yield_sensitivity.py``, ``yield_analysis.py``, ``congestion.py``,
-``mom.py``, and ``sta.py`` each defined their own near-identical
-``_load_native()`` -- a ``try: import klt_<x>_native / except ImportError:
-raise <X>Error(...)`` shape, differing only in the native module's name,
-the ``*Error`` class raised, the ``native/<x>/`` build directory, the
-alternate install command mentioned in the hint, and (for two of the five)
-a trailing docs link. ``_load_native_extension`` below factors that literal
-prefix out the same way ``_paths.py``'s ``_load_request_json`` /
-``_load_spec_json`` do for the request/spec-loading duplication -- each
-caller still owns its own ``_load_native()`` wrapper (so call sites and
-existing test mocks/patches targeting ``<module>._load_native`` do not need
-to change) and just forwards to this helper with its own parameters.
+Each caller supplies its extension name, error type and installation hints.
 """
 
 from __future__ import annotations
@@ -21,23 +10,26 @@ import importlib
 import importlib.metadata
 import json
 import os
+import re
 import shutil
 import subprocess
 from typing import Any
 
 
-def native_provenance(module_name: str, dist_name: str) -> dict[str, Any]:
-    """Which native build produced a report: module name plus the installed
-    ``dist_name`` distribution version, ``None`` when no distribution
-    metadata exists (e.g. a ``maturin develop`` build)."""
-    try:
-        version: str | None = importlib.metadata.version(dist_name)
-    except importlib.metadata.PackageNotFoundError:
-        version = None
+def native_provenance(
+    module_name: str, dist_name: str, *, module: Any = None
+) -> dict[str, Any]:
+    """Prefer the loaded binary's version over potentially unrelated metadata."""
+    version = getattr(module, "__version__", None)
+    if version is None:
+        try:
+            version = importlib.metadata.version(dist_name)
+        except importlib.metadata.PackageNotFoundError:
+            version = None
     return {"module": module_name, "version": version}
 
 
-def _load_native_extension(
+def load_native_extension(
     module_name: str,
     error_cls: type[Exception],
     build_dir: str,
@@ -81,6 +73,46 @@ def _load_native_extension(
         if docs_link is not None:
             message += f"; see {docs_link}"
         raise error_cls(message) from exc
+
+
+YIELD_NATIVE_MIN_VERSION = (0, 2, 0)
+YIELD_NATIVE_MAX_VERSION = (0, 3)
+
+
+def load_yield_native(error_cls: type[Exception], docs_link: str) -> Any:
+    """Refuse cores that silently ignore counts or per-corner sigma limits."""
+    native = load_native_extension(
+        "klt_yield_native",
+        error_cls,
+        "native/yield/",
+        "uv sync --group yield",
+        docs_link=docs_link,
+        extra="yield",
+    )
+    # Only the imported binary can establish compatibility. The 0.1.0
+    # wheel has no __version__, so use its metadata for diagnostics only.
+    version = getattr(native, "__version__", None)
+    # The extra's range ignores a PEP 440 local label (`+local.1`) when it
+    # compares, so this check must too, or it rejects a build pip accepts.
+    pattern = r"([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9A-Za-z]+([._-][0-9A-Za-z]+)*)?"
+    match = re.fullmatch(pattern, version) if isinstance(version, str) else None
+    if match:
+        parts = tuple(map(int, match[1].split(".")))
+        if YIELD_NATIVE_MIN_VERSION <= parts < YIELD_NATIVE_MAX_VERSION:
+            return native
+
+    found = version or "unversioned"
+    if not version:
+        installed = native_provenance("klt_yield_native", "klt-yield-native")["version"]
+        if installed:
+            found = f"unversioned module (installed distribution {installed})"
+    floor = ".".join(map(str, YIELD_NATIVE_MIN_VERSION))
+    ceiling = ".".join(map(str, YIELD_NATIVE_MAX_VERSION))
+    raise error_cls(
+        f"requires klt-yield-native>={floor},<{ceiling}, found {found}. "
+        "Run `pip install --upgrade 'klayout-tools[yield]'` or, from a checkout, "
+        "`uv sync --group yield --reinstall-package klt-yield-native`."
+    )
 
 
 # --------------------------------------------------------------------------- #

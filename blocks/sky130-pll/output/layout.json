@@ -1,23 +1,63 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-30T19:12:46.587628+00:00",
+  "generated_at": "2026-12-03T01:22:09.609859+00:00",
   "slug": "sky130-pll",
   "name": "Sky130 Pll",
   "description": "Canary \u2014 sky130 PLL. Design canary + klayout-tools dogfood.",
   "pdk": "sky130",
+  "layer_count": 26,
+  "cell_count": 87,
+  "instance_count": 86,
+  "layout_file": "pll_top.gds",
+  "renders": {
+    "overview": "renders/overview.png",
+    "layer_64_5": "renders/64_5.png",
+    "layer_64_16": "renders/64_16.png",
+    "nwell.drawing": "renders/64_20.png",
+    "layer_64_59": "renders/64_59.png",
+    "diff.drawing": "renders/65_20.png",
+    "layer_66_13": "renders/66_13.png",
+    "poly.drawing": "renders/66_20.png",
+    "licon1.drawing": "renders/66_44.png",
+    "layer_67_5": "renders/67_5.png",
+    "layer_67_16": "renders/67_16.png",
+    "li1.drawing": "renders/67_20.png",
+    "mcon.drawing": "renders/67_44.png",
+    "layer_68_5": "renders/68_5.png",
+    "layer_68_16": "renders/68_16.png",
+    "met1.drawing": "renders/68_20.png",
+    "met3.drawing": "renders/70_20.png",
+    "hvtp.drawing": "renders/78_44.png",
+    "layer_79_20": "renders/79_20.png",
+    "layer_81_4": "renders/81_4.png",
+    "layer_83_44": "renders/83_44.png",
+    "capm.drawing": "renders/89_44.png",
+    "nsdm.drawing": "renders/93_44.png",
+    "psdm.drawing": "renders/94_20.png",
+    "npc.drawing": "renders/95_20.png",
+    "layer_122_16": "renders/122_16.png",
+    "layer_236_0": "renders/236_0.png",
+    "center_crop": "renders/center_crop/overview.png"
+  },
   "signals": {
     "schema_version": 1,
     "engine": "ngspice",
-    "engine_version": "46",
+    "engine_version": "47",
     "status": "fail",
-    "corner_count": 22,
+    "corner_count": 31,
     "default_corner_id": "divider/overall",
-    "passed": 17,
+    "passed": 26,
     "failed": 5,
     "errored": 0,
     "measurements": [
       {
         "name": "Divider",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
+        "name": "Divider Fmax",
         "limits": null,
         "status": "pass",
         "worst_case": null
@@ -83,6 +123,12 @@
         "worst_case": null
       },
       {
+        "name": "Loop Ac Smoke",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
         "name": "Pdk Smoke",
         "limits": null,
         "status": "pass",
@@ -92,6 +138,12 @@
         "name": "Pfd Cp Resolution",
         "limits": null,
         "status": "fail",
+        "worst_case": null
+      },
+      {
+        "name": "Pfd Cp Smoke",
+        "limits": null,
+        "status": "pass",
         "worst_case": null
       },
       {
@@ -131,7 +183,43 @@
         "worst_case": null
       },
       {
+        "name": "Pll Lock Smoke",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
+        "name": "Pll Smoke",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
         "name": "Vco",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
+        "name": "Vco 2X Duty",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
+        "name": "Vco 2X Iq 25Mhz",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
+        "name": "Vco 2X Iq 50Mhz",
+        "limits": null,
+        "status": "pass",
+        "worst_case": null
+      },
+      {
+        "name": "Vco 2X Iq Scan",
         "limits": null,
         "status": "pass",
         "worst_case": null
@@ -152,6 +240,16 @@
     "corners": [
       {
         "corner_id": "divider/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "divider-fmax/overall",
         "process": null,
         "supply_v": {},
         "temperature_c": 27,
@@ -261,6 +359,16 @@
         "diagnostics": []
       },
       {
+        "corner_id": "loop-ac-smoke/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
         "corner_id": "pdk-smoke/overall",
         "process": null,
         "supply_v": {},
@@ -276,6 +384,16 @@
         "supply_v": {},
         "temperature_c": 27,
         "status": "fail",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "pfd-cp-smoke/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
         "runtime_s": 0,
         "measurements": [],
         "diagnostics": []
@@ -341,7 +459,67 @@
         "diagnostics": []
       },
       {
+        "corner_id": "pll-lock-smoke/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "pll-smoke/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
         "corner_id": "vco/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "vco-2x-duty/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "vco-2x-iq-25mhz/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "vco-2x-iq-50mhz/overall",
+        "process": null,
+        "supply_v": {},
+        "temperature_c": 27,
+        "status": "pass",
+        "runtime_s": 0,
+        "measurements": [],
+        "diagnostics": []
+      },
+      {
+        "corner_id": "vco-2x-iq-scan/overall",
         "process": null,
         "supply_v": {},
         "temperature_c": 27,
@@ -374,9 +552,9 @@
   },
   "source": {
     "repo": "2AMLogic/sky130-pll",
-    "ref": "375221a3118b0063bd7295585eec18b68eb8df1e",
-    "path": "."
+    "ref": "a2395b068719e02ac366b066eb47fee0b19e9c9a",
+    "path": "layout/pll/reports/20260924-041509-c53e7c4/pll_top.gds"
   },
   "downloadable": true,
-  "status": "in design \u2014 simulation evidence"
+  "status": "ok"
 }

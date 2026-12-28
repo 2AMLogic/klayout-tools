@@ -1,5 +1,10 @@
 # Design note: AWS provisioning for the `remote` sim backend
 
+**Historical note (2026-12-01).** The operator retired `/repo:remote`. Its
+commands and paths below describe the tooling evaluated for this design. For
+current interactive hosts, see the [remote-compute runbook](../guides/remote-compute.md).
+[Retirement decision](https://github.com/2AMLogic/2am/issues/8957)
+
 **Status:** design note / decision record. Nothing here authorises
 implementation and no `klt` code, dependency, or AWS resource is touched by
 this document. Per
@@ -65,7 +70,7 @@ surface to maintain, teardown guarantees, and spot/preemptible support.**
 
 | Property | Finding |
 | -------- | ------- |
-| Fit | `repo-remote.sh`'s own docstring states its contract: "a reachable Ubuntu box, this repo's SSH alias written, instance id recorded" — a **named, persistent, reused** dev box. `aws_up` (line 410) first checks a pinned `REPO_REMOTE_INSTANCE_ID`, then a tagged instance already running for this repo (`aws_find_tagged`), and only creates a fresh instance if neither exists — i.e. its default behaviour is explicitly "reuse the box that's already there," the opposite of "one fresh, disposable instance per job." |
+| Fit | `repo-remote.sh`'s own docstring states its contract: "a reachable Ubuntu box, this repo's SSH alias written, instance id recorded" — a **named, persistent, reused** dev box. `aws_up` (line 410) first checks a pinned instance ID, then a tagged instance already running for this repo (`aws_find_tagged`), and only creates a fresh instance if neither exists — i.e. its default behaviour is explicitly "reuse the box that's already there," the opposite of "one fresh, disposable instance per job." |
 | Teardown | `down` is a separate, explicit call (`repo-remote down --yes`); nothing in `up` schedules its own termination beyond the idle-shutdown guard's minutes-scale window (default 120). There is no "guaranteed teardown when the calling process dies mid-job" primitive beyond that same idle guard. |
 | Spot support | **Absent.** `aws_create`'s `run-instances` argument list (lines 386–394) has no `--instance-market-options`/spot request path. |
 | Credential shape | **Absent, and structurally the wrong shape.** `aws_create` has no `--iam-instance-profile` flag at all — every instance it launches gets whatever the account's default is (typically none, but not *enforced* narrow). Its access model is SSH-key based, built for a human or agent to log in and run arbitrary commands — broader than the "netlist + models + ngspice only" profile #168 specifies. |

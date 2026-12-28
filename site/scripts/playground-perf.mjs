@@ -32,6 +32,19 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const SITE_DIR = resolve(SCRIPT_DIR, "..");
 const BLOCKS_DIR = join(SITE_DIR, "public", "blocks");
 
+/** The `eecircuit-engine` spec pinned in `package.json`, reported as
+ * `engine_version` exactly as written: the pin is exact, so under `npm ci`
+ * this is the installed version, and a range would show up as a range
+ * rather than resolve to some version the manifest does not name. */
+export function enginePin(siteDir = SITE_DIR) {
+  const pkg = JSON.parse(readFileSync(join(siteDir, "package.json"), "utf8"));
+  const spec = pkg.dependencies?.["eecircuit-engine"];
+  if (!spec) {
+    throw new Error(`eecircuit-engine is not pinned in ${join(siteDir, "package.json")}`);
+  }
+  return spec;
+}
+
 /** Inverter testbench mirroring `INVERTER_TESTBENCH_TEMPLATE` in
  * `src/lib/playground/netlist.ts` (kept in sync; this harness is plain JS and
  * can't import the TS module). */
@@ -68,8 +81,7 @@ function findStagedDeck() {
   return null;
 }
 
-async function main() {
-  const asJson = process.argv.includes("--json");
+export async function main(asJson = process.argv.includes("--json")) {
   const staged = findStagedDeck();
   const netlist = staged ? inverterDeck(readFileSync(staged.path, "utf8")) : RC_DECK;
   const deckKind = staged ? `vendored inverter (${staged.slug})` : "RC fallback";
@@ -92,7 +104,7 @@ async function main() {
 
   const report = {
     deck: deckKind,
-    engine_version: "1.7.0",
+    engine_version: enginePin(),
     ngspice: ngspice,
     start_ms: Math.round(t1 - t0),
     first_run_ms: Math.round(t2 - t1),
@@ -114,7 +126,10 @@ async function main() {
   console.log(`  ${report.num_points} points; vars: ${report.variables.join(", ")}`);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+// Only run when invoked directly (not when imported by tests).
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

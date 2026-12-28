@@ -5,8 +5,9 @@ issue #2016, pairing #5 of tracking issue #2007 ("independent
 cross-validation oracles for klt verdicts"). The oracle itself lives in
 `tests/test_sim_xyce_oracle.py`, driven by `tests/helpers/xyce_oracle.py`;
 the engine execution path is `src/klayout_tools/sim.py`'s
-`engine: "xyce"` branch (`_write_xyce_deck`, `_parse_xyce_measurements`,
-`_classify_xyce_diagnostics`).
+`engine: "xyce"` branch (`_write_xyce_deck`, with the log read back by
+`src/klayout_tools/sim_xyce_log.py`: `parse_measurements`,
+`classify_diagnostics`).
 
 The house pattern this follows is `docs/design/fastcap-oracle.md`
 (FastCap vs `klt mom`): a second, independently implemented solver for the
@@ -144,9 +145,9 @@ XyceNF 7.10.0):
   analysis-specific trailers (`at time = ...`, `for AT = ...`,
   `with targ = ... and trig = ...`) and upper-cases the measurement name;
   results land in a `***** Measure Functions *****` log section plus
-  per-analysis `<deck>.mt0`/`.ms0` files. `_parse_xyce_measurements` parses
-  the log section, lower-cases names, and treats `NAME = FAILED ...` the
-  way the ngspice path treats `... failed!`.
+  per-analysis `<deck>.mt0`/`.ms0` files. `sim_xyce_log.parse_measurements`
+  parses the log section, lower-cases names, and treats `NAME = FAILED ...`
+  the way the ngspice path treats `... failed!`.
 - **Rawfiles**: Xyce's `-r <file> -a` produces an ASCII rawfile that is
   ngspice-*like* (same `Title:/Plotname:/Flags:/No. Variables:` header
   grammar) but not identical; `parse_ascii_rawfile` reads it unmodified

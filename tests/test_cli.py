@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from importlib.metadata import version
@@ -94,6 +95,196 @@ def test_cli_kb_validate_reports_broken_jsonschema_as_structured_error():
     payload = json.loads(result.stderr)
     assert payload["error"]["command"] == "kb validate"
     assert "jsonschema" in payload["error"]["message"]
+
+
+def run_with_and_without_a_stderr_reader(
+    cmd: list[str], cwd, env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
+    """Run ``cmd`` twice, each in a fresh process: once with its stderr read
+    to the end, once with a stderr whose reader closed before launch. Returns
+    ``(connected, deserted)``.
+
+    Only a process shows the exit status the interpreter's shutdown flush of
+    stderr leaves behind; an in-process ``main()`` return value cannot."""
+    connected = subprocess.run(cmd, capture_output=True, cwd=cwd, env=env, timeout=120)
+    read_end, write_end = os.pipe()
+    os.close(read_end)  # whoever read klt's stderr has gone away
+    try:
+        deserted = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=write_end,
+            cwd=cwd,
+            env=env,
+            timeout=120,
+        )
+    finally:
+        os.close(write_end)
+    return connected, deserted
+
+
+def run_klt_with_and_without_a_stderr_reader(
+    argv: list[str], cwd, env: dict[str, str] | None = None
+) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
+    """:func:`run_with_and_without_a_stderr_reader` for ``klt <argv>``."""
+    return run_with_and_without_a_stderr_reader(
+        [sys.executable, "-m", "klayout_tools.cli", *argv], cwd, env
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+@pytest.mark.parametrize(
+    ("argv", "exit_code"),
+    [
+        (["pex", "missing.gds", "--deck", "sky130", "-o", "x.spice"], 1),
+        (["pex"], 2),
+        (["layers"], 2),  # argparse rejects the missing layout before dispatch.
+    ],
+)
+def test_cli_failing_command_keeps_its_exit_code_without_a_stderr_reader(
+    tmp_path, argv, exit_code
+):
+    # Regression test for #10317: `klt pex ... 2>&1 | head -1`, or a
+    # supervisor that stops reading, closes klt's stderr ahead of the error.
+    # The envelope is then undeliverable, but the exit code -- which the JSON
+    # contract makes authoritative -- must be the one a connected reader gets.
+    # Before the fix the write raised BrokenPipeError and the interpreter's
+    # shutdown flush failed in turn, which CPython reports as exit 120.
+    connected, deserted = run_klt_with_and_without_a_stderr_reader(
+        [*argv, "--format", "json"], tmp_path
+    )
+
+    assert deserted.returncode == connected.returncode == exit_code
+    assert deserted.stdout == connected.stdout == b""
+    if argv[0] == "layers":
+        assert connected.stderr.startswith(b"usage: klt layers")
+        assert b"klt layers: error:" in connected.stderr
+    else:
+        assert json.loads(connected.stderr)["error"]["command"] == "pex"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+@pytest.mark.parametrize("format", ["json", "text"])
+@pytest.mark.parametrize(
+    ("argv", "command", "message"),
+    [
+        (
+            ["sim"],
+            "sim",
+            "the following arguments are required: request (or --batch-set REQUEST...)",
+        ),
+        (
+            ["netlist", "x.sch", "--ignore-comments", "-o", "y.spice"],
+            "netlist",
+            "--ignore-comments requires --check",
+        ),
+    ],
+)
+def test_cli_usage_error_a_command_detects_itself_keeps_exit_2_without_a_stderr_reader(
+    tmp_path, argv, command, message, format
+):
+    # Regression test for #10342: these two usage errors are found inside the
+    # command's own `run()`, past argparse. They used to write a plain-text
+    # line straight to stderr and raise SystemExit(2), which left the write
+    # unguarded (exit 120 once the reader had gone) and skipped the envelope
+    # that docs/json-contract.md owes a post-parse usage error (#2029).
+    connected, deserted = run_klt_with_and_without_a_stderr_reader(
+        [*argv, "--format", format], tmp_path
+    )
+
+    assert deserted.returncode == connected.returncode == 2
+    assert deserted.stdout == connected.stdout == b""
+    stderr = connected.stderr.decode()
+    if format == "json":
+        assert json.loads(stderr) == {
+            "schema_version": 1,
+            "error": {"command": command, "message": message},
+        }
+    else:
+        assert stderr == f"klt {command}: {message}\n"
+    assert not (tmp_path / "y.spice").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+@pytest.mark.parametrize("format", ["json", "text"])
+@pytest.mark.parametrize(
+    ("flag", "query", "field", "kind"),
+    [
+        ("--require", "nosuchverb", "required_commands", "command(s)"),
+        (
+            "--require-option",
+            "version --nosuchoption",
+            "required_options",
+            "option(s)",
+        ),
+    ],
+)
+def test_cli_version_require_keeps_exit_3_without_a_stderr_reader(
+    tmp_path, flag, query, field, kind, format
+):
+    # Regression test for #10342: the gate emits its report on stdout, names
+    # the missing verb (or, for #10459's flag, option) on stderr, then exits 3.
+    # With the stderr reader gone that line is undeliverable; the report and
+    # the exit code are not.
+    connected, deserted = run_klt_with_and_without_a_stderr_reader(
+        ["version", flag, query, "--format", format], tmp_path
+    )
+
+    assert deserted.returncode == connected.returncode == 3
+    assert deserted.stdout == connected.stdout
+    missing = f"klt: missing required {kind}: {query}"
+    diagnostics = connected.stderr.decode().splitlines()
+    if format == "text":
+        assert connected.stdout.decode() == f"klt {build_version()}\n"
+        assert missing in diagnostics
+        return
+    report = json.loads(connected.stdout)
+    assert report[field] == {"required": [query], "missing": [query]}
+    # The hint follows only for a build that can be reinstalled.
+    hint = "klt: this build can be reinstalled with: uvx --from"
+    reinstall = report["reinstall_spec"]
+    assert diagnostics == [missing] + (
+        [] if reinstall is None else [f'{hint} "{reinstall}" klt ...']
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+def test_cli_pdk_expectation_mismatch_keeps_exit_6_without_a_stderr_reader(tmp_path):
+    # Issue #10342's audit of the remaining stderr diagnostics, on one of
+    # them: `pdk find --expect-version` emits its report, names both versions
+    # on stderr, then exits 6.
+    installed = "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+    expected = "c6d73a35f524070e85faff4a6a9eef49553ebc2b"
+    variant = tmp_path / "root" / "sky130A"
+    (variant / "libs.tech" / "ngspice").mkdir(parents=True)
+    (variant / "SOURCES").write_text(f"{installed}\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("PDK", "PDK_ROOT")}
+    env["HOME"] = str(tmp_path / "home")
+
+    connected, deserted = run_klt_with_and_without_a_stderr_reader(
+        [
+            "pdk",
+            "find",
+            "--pdk",
+            "sky130A",
+            "--pdk-root",
+            str(tmp_path / "root"),
+            "--expect-version",
+            expected,
+            "--format",
+            "json",
+        ],
+        tmp_path,
+        env,
+    )
+
+    assert deserted.returncode == connected.returncode == 6
+    assert deserted.stdout == connected.stdout
+    assert json.loads(connected.stdout)["version_expectation"]["status"] == "mismatch"
+    assert connected.stderr.decode() == (
+        f"klt: PDK version expectation mismatch: expected {expected!r}, "
+        f"installed {installed!r}\n"
+    )
 
 
 def test_gen_help_does_not_claim_stale_pdk_family_restriction():

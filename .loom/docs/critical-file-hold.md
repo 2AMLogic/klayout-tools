@@ -52,6 +52,16 @@ an episode is open: since #11861 the label is `loom:blocked` and it stays on
 through a Doctor round-trip too, so "an open episode + the label absent" can
 only mean a human removed it.
 
+The label staying on through that round-trip had a second consequence (#14833):
+with the label present, a FAIL tick used to stand silent even when the head had
+moved, so no `champion:hold-state` record ever named the new head and
+`merge-pr.sh --release-hold` refused the release forever (the only way through
+was stripping `loom:blocked` by hand, unaudited). The `stands` answer is now
+head-scoped: a FAIL with the label on and the latest state marker at an older
+(or unrecorded) head posts the hold notice again for the current head — one
+notice per held head, no equivalence carry, the label's presence being the
+operator's standing decision.
+
 ### Two other shapes that were rejected
 
 - **Dropping `loom:pr` while on hold.** Its human path is `merge-pr.sh
@@ -191,7 +201,22 @@ The handoff is gated, each leg failing closed:
 | `held`, `none`, `stands`, `rearm`, `defer` (untrusted or unreadable marker read) | no handoff |
 | `loom:blocked` present (it is shared with the `merge-risk` hold) | no handoff |
 | head moved after the release and not provably equivalent | re-armed hold, no handoff; Step 3 also re-reads the head and refuses a mismatch |
+| the step draw's Champion re-evaluation ladder: a `champion_merge` rung not yet due, for the evaluated head | no Champion step is dispatched, so no row above runs: no handoff and no comment. The daemon log names the PR, its head and the due time, once per rung: `champion_merge not drawn at head <sha>: re-evaluation ladder rung <n> holds until <time> (#16798)` |
+| a rung for an earlier head | the draw checks the remaining gates. Its log names the blocking reason, or records dispatch when Champion receives the PR |
 | direct mode, an older daemon, an unreadable `mode` answer | no handoff; the operator merges with `merge-pr.sh`, as before |
+
+The two ladder rows are a gate **before** the tick: nothing in `champion-critical-file-hold.md` runs until the step draw dispatches the PR. Every Champion step that ends `held` writes its next rung into the PR body, beside the park record: `<!-- loom:reeval step=champion_merge rung=<n> next=<time> head=<sha> -->`, 1 h doubling to 7 d. Before #16798, a PR on rung 7 waited until the next day even after approval at a new head and an operator release. Champion reports the commit it evaluated on its final `held` line. A later push lifts that rung and its local mirror. Other cooldowns and queue checks still apply. An outcome or marker without a head keeps its time-based delay. A release at the same head lifts the rung at once, and once: the rung records the release it evaluated.
+
+A second release at the same head (#17697). The first release can end `held` again — Champion respects the critical-file release, then another criterion holds the PR and the label returns. Removing the label once more is a new release, but the removal itself leaves nothing the tick can read: `RestIssue` carries the labels as they are now and no label events. So an ordinary merge also records which release it evaluated from the trusted thread around it, as `thread=<hex>` on the same rung marker: Champion's hold notices, and the trusted comments that are not Champion's own output. The rung, its local mirror and the captain's hold all compare that value (`HoldObservation::changed_since`), so they agree on whether a release is new:
+
+| On the PR since the run that ended `held` | The next removal of `loom:blocked` is |
+|---|---|
+| a new Champion hold notice, or a trusted comment that is not Champion's own (a release comment, a Judge verdict) | a **new release**: the rung lifts and the captain grants before its timer, on any crew |
+| Champion's `<!-- champion:critical-file-release-respected -->` (or a ratification release) alone | the **same release**: the rung lifts, because the comment is a new trusted input, but the captain keeps its timer |
+| nothing new | the **same release**: the rung holds until `next` |
+| a base move alone | not a release: the rung lifts, the captain keeps its timer |
+
+One release still buys one run. A removal that leaves nothing new on the PR has nothing to be told apart by, and waits for `next` and for the captain's timer; a release comment with the removal is what makes it seen. A claim whose inputs could not be completed (CI, the base tip or the formal reviews unread, or a comment listing that does not match the row's comment count) carries the step and the head alone, with no thread: a first release is still granted on those, and a second is not read as new. Bookkeeping comments (lease, claim and stand-down records) never count.
 
 Step 3 never merges a handed-off PR directly: a `DIRECT` answer from `merge-queue step`
 is not a merge for it. Who may release and the hold criteria are unchanged.

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "manifest_sha256": "5f65d7d906bd0b3509f46ce9eabb73237fa56c95f27461b2f06bfa5069206aac",
+  "budget_seconds": 60,
+  "hits": 0,
+  "sample_size": 1,
+  "rate": 0.0,
+  "rows": [
+    {
+      "id": "five-transistor-ota",
+      "revision": "efaf65fdd35a7f1ce1eb75e78ac45adec2a7539a",
+      "case": "ota-case.json",
+      "recipe": "../../design-agent/layout-corpus/five-transistor-ota/recipe.json",
+      "netlist": "../../design-agent/layout-corpus/five-transistor-ota/netlist.spice",
+      "observation": "five-transistor-ota/run.json",
+      "stage_reached": "checks",
+      "outcome": "finished",
+      "error": null,
+      "elapsed_seconds": 1.8295664280012716,
+      "placement": "five-transistor-ota/placement.csv",
+      "open_fraction": 0.42506247438982864,
+      "geometry_legal": true,
+      "target_met": false,
+      "geometry_error": null,
+      "route_verdict": "complete",
+      "route_report": "five-transistor-ota/route.json",
+      "output": "five-transistor-ota/routed.gds",
+      "checks": {
+        "drc": {
+          "report": "five-transistor-ota/drc.json",
+          "status": "clean",
+          "verdict": "pass"
+        },
+        "lvs": {
+          "report": "five-transistor-ota/lvs.json",
+          "status": "match",
+          "verdict": "pass"
+        }
+      },
+      "hit": false
+    }
+  ]
+}

@@ -56,9 +56,26 @@ resolution.
 | `gh issue view` / `gh pr view` (any other shape) | cached | 30s |
 | `gh issue list` / `pr list` (cacheable shape) | **ETag/REST (#5056)** — free 304, never stale; TTL fallback | 0s (revalidated) |
 | `gh label list`, `gh <x> search/status` | cached | 30s (default) |
-| `gh api` **without** `-X <non-GET>` / `-f` | cached | 30s |
+| `gh api` without a non-GET `-X`/`--method` (separated or joined form), literal `-f`/`--raw-field`, typed `-F`/`--field` (#14011), or `--input` (#16049) | cached | 30s |
 | `gh … edit/create/delete/close/reopen/merge/review/comment/label` | **bypassed**, and invalidates (but issue writes as literal `gh` — see below) | — |
 | `gh pr checks`, `gh pr diff`, `gh repo view`, `gh auth …` | **passthrough**, never cached | — |
+| every other shape (`gh workflow run`, `gh pr ready`, `gh api --method=POST`, …) | **never cached** — an unrecognized shape fails closed as a write (#16049) | — |
+
+`gh api -F`/`--field` takes typed input and expands `@<path>` to file input
+or `@-` to stdin. `-f`/`--raw-field` sends a literal string. The wrapper
+classifies both field pairs in every spelling `gh` accepts — separated,
+joined (`--field=k=v`) or shorthand-joined (`-fk=v`; #16059) — every non-GET
+method form and `--input` as non-reads for caching and retry purposes. That
+includes a flag bundled behind `-i`: `gh`'s parser keeps reading the
+shorthands after the boolean `--include`, so `-iXPOST` is `-i` + `-XPOST` and
+`-ifbody=x` is `-i` + `-fbody=x` — a write, not a read (#16061).
+
+Cacheability is a **read allow-list** (#16049), not a write deny-list: a shape
+is cached only when `is_read_invocation` positively classifies it as a read —
+`gh api` with nothing on its argv that can carry a write, or a
+`view`/`list`/`search`/`status` subcommand. Anything unrecognized is treated as
+a write, so a shape added to `gh` later can never be cached (or retried, see
+`LOOM_GH_TIMEOUT_S` below) by omission.
 
 Only **successful** (`rc == 0`) responses are cached, so a transient forge
 error is never memoized. TTL knobs: `GH_CACHE_TTL` (default 30s),
@@ -72,14 +89,14 @@ mechanism, so every call burns the shared GraphQL rate-limit pool even when the
 queue is unchanged. (Measured 2026-08-03: `graphql` at 1378/5000 in ~16 minutes
 while REST `core` sat at 19/5000 — `gh issue create` was already failing while
 the REST pool was 99.6% idle.) The daemon's own polling loops avoided this via
-`forge_listing::list_issues_cached` — a REST `GET` with `If-None-Match` that a
-matching ETag answers with a **304 at zero rate-limit cost** — but agents had no
-access to it.
+`forge_listing::list_issues_cached_as` — a REST `GET` with `If-None-Match` that
+a matching ETag answers with a **304 at zero rate-limit cost** — but agents had
+no access to it.
 
 The wrapper now closes that gap. For an `issue list` / `pr list` whose shape the
 REST issues endpoint can serve, it first tries loom-daemon's **disk-persistent**
 ETag cache (`loom-daemon forge <issue|pr> list --cached …`, backed by
-`forge_listing::list_issues_cached_persistent`):
+`forge_listing::list_issues_cached_persistent_as`):
 
 - **Free on repeat.** A validated `304` costs zero rate-limit units, so the
   second and later readers on a host pay nothing when the queue is unchanged.
@@ -143,6 +160,37 @@ else `gh` from `PATH`. Every invocation records its cache outcome as
 is set. A client cache in front of the egress gateway is fine; invisible
 stacking is not, so views can use this field to separate cache hits from real
 gateway requests. Covered by `defaults/scripts/tests/test-gh-cached.sh`.
+
+### `LOOM_GH_TIMEOUT_S` — the real `gh` call is bounded (#13930)
+
+Every real `gh` invocation the wrapper executes gets a per-call timeout of
+`LOOM_GH_TIMEOUT_S` seconds (default **120**), so a network black hole, a
+credential-helper hang, or a host under heavy `gh` contention fails fast
+instead of hanging the calling role step indefinitely. `0` restores the
+unbounded behavior; a non-numeric or negative value falls back to the default.
+
+- A timed-out **read** is **retried once** after a ~2 s backoff. "Read" is
+  the same allow-list that decides cacheability (above), so it is positively
+  classified, not assumed: `gh api` with no non-GET `-X`/`--method` in
+  either form, no `-f`/`--raw-field`/`-F`/`--field` in any spelling
+  (#14011, #16059), neither bundled behind `-i` (#16061), and no `--input`;
+  otherwise a `view`/`list`/`search`/`status` subcommand.
+- **Nothing else is ever retried** — mutations, and any shape the allow-list
+  does not recognize (`gh api --method=POST`, `--input`, `workflow run`,
+  `pr ready`, …; #16049). A timed-out write may already have landed, and a
+  retry could double-post, so an unknown shape fails closed: one attempt.
+- Final expiry prints one distinguishable stderr line —
+  `gh-cached: gh timed out after 120s (attempts=2): gh pr list` — and exits
+  **124** (`timeout(1)` parity), returning no partial stdout and writing
+  nothing to the cache: the wrapper's existing "failures are never cached"
+  contract applies unchanged.
+
+The same bound covers the ETag/REST `loom-daemon forge … --cached` subprocess
+calls; an expired daemon call degrades to the plain-`gh` path (the documented
+fallback contract). Consumers pinned to a single bulk read degrade explicitly
+instead of dropping output silently — see `champion-pr-merge.md` →
+"Per-PR Digest" (structural fields marked unavailable when the census read
+expires).
 
 ### Mutation-triggered invalidation — and why writes still use plain `gh`
 

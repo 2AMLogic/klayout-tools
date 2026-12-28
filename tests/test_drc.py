@@ -18,12 +18,13 @@ import klayout.db as kdb
 import pytest
 
 from golden_deck.generate_golden_deck import is_curated_topology_rule
+from helpers.gf180mcu_landings import landed
+from helpers.sky130_drc_landings import landed_cuts
 from klayout_tools.cli import main
 from klayout_tools.decks import (
     get_deck,
     get_extraction_deck,
     get_marker_blind_layers,
-    get_unmodeled_rules,
     get_unmodeled_voltage_markers,
 )
 from klayout_tools.drc import (
@@ -372,19 +373,6 @@ def test_attribute_to_instance_straddling_and_top_level_are_null():
 # ---------------------------------------------------------------------------
 
 
-def _sky130_deck_layer_tuples() -> set[tuple[int, int]]:
-    tuples: set[tuple[int, int]] = set()
-    for rule in get_deck("sky130"):
-        tuples.add(rule.layer)
-        if rule.other_layer is not None:
-            tuples.add(rule.other_layer)
-    return tuples
-
-
-def _fmt_layer(layer_tuple: tuple[int, int]) -> str:
-    return f"{layer_tuple[0]}/{layer_tuple[1]}"
-
-
 def test_run_drc_coverage_empty_for_layout_using_only_covered_layers(tmp_path):
     """A layout drawn entirely on a layer the sky130 deck has rules for
     reports an empty `layers_in_stream_without_rules` -- nothing was drawn
@@ -440,28 +428,6 @@ def test_run_drc_coverage_rules_skipped_matches_absent_layers(tmp_path):
     assert report["coverage"]["rules_skipped"] == expected_skipped
 
 
-def test_run_drc_coverage_empty_stream(tmp_path):
-    """A layout with no layers registered at all (degenerate empty stream)
-    has empty `layers_checked` and `layers_in_stream_without_rules`, and
-    does not raise -- every deck rule is skipped."""
-    layout = kdb.Layout()
-    layout.create_cell("TOP")
-    path = tmp_path / "empty.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "sky130")
-
-    assert report["status"] == "not_checked"
-    assert report["coverage"]["layers_checked"] == []
-    assert report["coverage"]["layers_in_stream_without_rules"] == []
-    assert set(report["coverage"]["deck_layers"]) == {
-        _fmt_layer(t) for t in _sky130_deck_layer_tuples()
-    }
-    assert report["coverage"]["rules_skipped"] == sorted(
-        rule.id for rule in get_deck("sky130")
-    )
-
-
 def test_run_drc_coverage_empty_stream_reports_nothing_checked(tmp_path):
     """Known zero work is explicit and non-successful even without violations."""
     layout = kdb.Layout()
@@ -494,30 +460,6 @@ def test_run_drc_coverage_rules_checked_is_the_complement_of_rules_skipped(tmp_p
     assert set(checked) | set(skipped) == {rule.id for rule in get_deck("sky130")}
     assert report["coverage"]["nothing_checked"] is False
     assert report["coverage"]["nothing_checked_reasons"] == []
-
-
-def test_run_drc_coverage_fully_covered_stream(tmp_path):
-    """A layout drawing a shape on every layer the sky130 deck's rules
-    reference reports `layers_checked` == `deck_layers`, an empty
-    `layers_in_stream_without_rules`, and no rules skipped."""
-    layout = kdb.Layout()
-    top = layout.create_cell("TOP")
-    # A GDS write drops layers with no shapes (empty layers do not round-trip
-    # through the stream format), so every deck layer needs at least one
-    # shape to be findable via `Layout.find_layer(...)` after re-reading.
-    for layer_num, datatype in _sky130_deck_layer_tuples():
-        layer_index = layout.layer(layer_num, datatype)
-        top.shapes(layer_index).insert(kdb.Box(0, 0, 10, 10))
-    path = tmp_path / "fully_covered.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "sky130")
-
-    assert report["coverage"]["layers_in_stream_without_rules"] == []
-    assert set(report["coverage"]["layers_checked"]) == set(
-        report["coverage"]["deck_layers"]
-    )
-    assert report["coverage"]["rules_skipped"] == []
 
 
 def test_run_drc_coverage_deck_scope_matches_sky130_rule_scopes(tmp_path):
@@ -713,7 +655,8 @@ def test_json_contract(tmp_path, capsys):
     ]
     assert keys == sorted(keys)
 
-    coverage = data["coverage"]
+    coverage = {k: v for k, v in data["coverage"].items() if k != "unmodeled_notes"}
+    assert coverage.pop("drm_rule_ids")  # issue #11142: a map, unlike the rest
     assert set(coverage.keys()) == {
         "schema_version",
         "known",
@@ -731,13 +674,11 @@ def test_json_contract(tmp_path, capsys):
         "marker_blind_layers_in_stream",
         "deck_scope",
         "unmodeled_rules",
-        # Issue #1996: the shared vacuous-verdict convention
-        # (`klayout_tools.coverage`), emitted alongside the pre-existing
-        # layer/rule-level fields.
+        "approximated_rules",
+        # Issue #1996: the shared vacuous-verdict fields (`klayout_tools.coverage`).
         "nothing_checked",
         "nothing_checked_reasons",
     }
-    assert isinstance(coverage["nothing_checked"], bool)
     for key, field in coverage.items():
         if key in {
             "nothing_checked",
@@ -755,9 +696,10 @@ def test_json_contract(tmp_path, capsys):
                 assert set(entry.keys()) == {"marker", "description"}
                 assert isinstance(entry["marker"], str)
                 assert isinstance(entry["description"], str)
-        elif key == "unchecked_rules":
+        elif key in {"unchecked_rules", "approximated_rules"}:
+            third = "layer" if key == "unchecked_rules" else "class"
             for entry in field:
-                assert set(entry.keys()) == {"rule", "layer", "description"}
+                assert set(entry.keys()) == {"rule", third, "description"}
                 assert all(isinstance(v, str) for v in entry.values())
         else:
             assert all(isinstance(v, str) for v in field)
@@ -850,12 +792,12 @@ def test_run_drc_pdk_populates_provenance_pdk(tmp_path):
 
     report = run_drc(str(path), "sky130", pdk_variant="sky130A", pdk_root=root)
 
-    assert report["provenance"]["pdk"] == {
-        "name": "sky130A",
-        "source": report["provenance"]["pdk"]["source"],
-        "version": None,
-    }
-    assert report["provenance"]["pdk"]["source"] is not None
+    pdk_block = report["provenance"]["pdk"]
+    assert set(pdk_block) == {"name", "source", "version", "install", "store_layout"}
+    assert (pdk_block["name"], pdk_block["version"]) == ("sky130A", None)
+    assert pdk_block["source"] is not None
+    # Issue #8007: install evidence is always reported, `null` when unknown.
+    assert (pdk_block["install"], pdk_block["store_layout"]) == (None, "flat")
 
 
 def test_run_drc_no_pdk_flags_leaves_provenance_pdk_null(tmp_path):
@@ -1340,7 +1282,7 @@ def test_run_drc_gf180mcu_comp_lv_rules_run_without_any_dualgate(tmp_path):
 def test_run_drc_gf180mcu_dualgate_still_warns_for_unsplit_rules(tmp_path):
     """The marker registry is still live for the rules #1110 did *not*
     split: a `Comp`/`Contact` stack inside `Dualgate` is checked by
-    `comp.enclosing.contact.1` (`CO.4`), which reads no marker at all, so
+    `comp.enclosing.contact.1` (`CO.4`), which reads no voltage marker, so
     `coverage.voltage_domain_warnings` fires again.
 
     Together with the `voltage_domain_warnings == []` assertion in the
@@ -1505,27 +1447,6 @@ def test_run_drc_sky130_nwell9_hvnwell_enclosed_by_hvi(tmp_path, hvi_box, expect
     assert report["rule_counts"].get("nwell.enclosed.hvi.1", 0) == expected
     if hvi_box is not None:
         assert "nwell.enclosed.hvi.1" in report["coverage"]["rules_checked"]
-
-
-def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path):
-    """A clean sg13g2 verdict must disclose the un-transcribed `Pad.*` and
-    `LU.*` runset rules (issue #3854); sorted, and other decks unaffected."""
-    path = tmp_path / "sg13g2_unmodeled.gds"
-    _make_sky130_nwell_hvi_layout(None).write(str(path))
-
-    unmodeled = run_drc(str(path), "sg13g2")["coverage"]["unmodeled_rules"]
-
-    assert unmodeled == sorted(unmodeled)
-    assert {"Pad.a1", "Pad.d", "Pad.jR", "LU.a", "LU.d1"} <= set(unmodeled)
-    assert all(r.startswith(("Pad.", "LU.")) for r in unmodeled)
-    # gf180mcu discloses its own untranscribed remainder (MT30/MSLOT, issue
-    # #3796; ESD.*/GR.*, issue #3792); a deck with no recorded remainder still
-    # reports none.
-    gf = get_unmodeled_rules("gf180mcu")
-    assert gf == sorted(gf)
-    assert {"ESD.7", "ESD.10", "MT30.1a", "MSLOT.1"} <= set(gf)
-    assert not any(r.startswith(("Pad.", "LU.")) for r in gf)
-    assert get_unmodeled_rules("no-such-deck") == []
 
 
 def test_run_drc_sky130_hvi_marker_no_warning_without_overlap(tmp_path):
@@ -1716,7 +1637,7 @@ def _make_gf180mcu_four_layer_clean_layout() -> kdb.Layout:
 
     metal1 = layout.layer(34, 0)
     layout.set_info(metal1, kdb.LayerInfo(34, 0, "Metal1"))
-    top.shapes(metal1).insert(kdb.Box(3000, 0, 3300, 2000))
+    top.shapes(metal1).insert(kdb.Box(1900, -100, 2320, 2000))  # lands the contact
 
     _exempt_gf180mcu_comp_from_df12(layout)
     return layout
@@ -1973,256 +1894,21 @@ def test_run_drc_gf180mcu_metaltop_clean(tmp_path):
     assert report["violation_count"] == 0
 
 
-# --- mim.space.1 (MIMTM.1) (#188) -----------------------------------------
-#
-# (`mim.enclosing.fusetop.1`'s violate/clean pair lives in the
-# consolidated two-shape families below, #5646.)
-#
-# `mim.space.1` (issue #1033) is scoped to the same "virtual bottom plate"
-# derived layer `mim.enclosing.via4.1` uses -- `FuseTop` sized/oversized by
-# 1.06um (1060 dbu), restricted to wherever `Metal4` already overlaps the
-# *unsized* `FuseTop` -- via `DerivedLayer`, checked as a `"separation"`
-# against the rest of `Metal4` rather than a raw whole-layer `"space"` check.
-# Before #1033 this rule flagged *any* two Metal4 shapes spaced under 1.2um,
-# with no relationship to a MiM capacitor required.
-
-
-def test_run_drc_gf180mcu_mim_space_violation(tmp_path):
-    """A genuine MiM bottom plate (Metal4 under a FuseTop top plate) spaced
-    closer than the 1200 dbu (1.2 um) `mim.space.1` threshold from a nearby,
-    unrelated Metal4 shape trips exactly one violation."""
-    layout = kdb.Layout()
-    top = layout.create_cell("TOP")
-    metal4 = layout.layer(46, 0)
-    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
-    fusetop = layout.layer(75, 0)
-    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
-    # Bottom plate: Metal4 fully under a FuseTop top plate (well inside the
-    # 1060 dbu oversized window, so the whole bar becomes the derived region).
-    top.shapes(metal4).insert(kdb.Box(0, 0, 2000, 4000))
-    top.shapes(fusetop).insert(kdb.Box(200, 200, 1800, 3800))
-    # Unrelated Metal4, 300 dbu away (< 1200) and nowhere near any FuseTop.
-    top.shapes(metal4).insert(kdb.Box(2300, 0, 4000, 4000))
-    path = tmp_path / "mim_space_violation.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "gf180mcu")
-
-    assert report["rule_counts"]["mim.space.1"] == 1
-    (violation,) = [v for v in report["violations"] if v["rule"] == "mim.space.1"]
-    assert violation["check"] == "separation"
-    assert violation["layer"] == "Metal4"
-
-
-def test_run_drc_gf180mcu_mim_space_clean(tmp_path):
-    """The same genuine MiM bottom plate, with the nearby Metal4 shape spaced
-    exactly at the 1200 dbu threshold, passes."""
-    layout = kdb.Layout()
-    top = layout.create_cell("TOP")
-    metal4 = layout.layer(46, 0)
-    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
-    fusetop = layout.layer(75, 0)
-    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
-    top.shapes(metal4).insert(kdb.Box(0, 0, 2000, 4000))
-    top.shapes(fusetop).insert(kdb.Box(200, 200, 1800, 3800))
-    top.shapes(metal4).insert(kdb.Box(3200, 0, 5000, 4000))  # 1200 dbu gap == threshold
-    path = tmp_path / "mim_space_clean.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "gf180mcu")
-
-    assert report["rule_counts"].get("mim.space.1", 0) == 0
-
-
-def test_run_drc_gf180mcu_mim_space_ordinary_routing_no_mim_devices_clean(tmp_path):
-    """Regression for issue #1033: a Metal4-only layout with tight,
-    PDN-style spacing (well under the 1200 dbu `mim.space.1` threshold) and
-    **no** `FuseTop`/`CAP_MK`/`MIM_L_MK` anywhere -- i.e. zero recognised MiM
-    capacitor devices, mirroring the real gf180mcu OpenROAD-routed digital
-    block this issue reports (a Metal4 PDN grid at 0.56um stripe spacing plus
-    Metal4 vertical I/O pin routing) -- must report **zero** `mim.space.1`
-    violations. Before #1033 this exact shape of layout tripped `mim.space.1`
-    188 times on the real corpus, none attributable to a MiM capacitor.
-    """
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    metal4 = layout.layer(46, 0)
-    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
-
-    # PDN-style power/ground stripes at 560 dbu pitch (tighter than the
-    # deck's generic Metal4 spacing minimum), plus a vertical I/O pin trace --
-    # ordinary place-and-route geometry, no FuseTop/CAP_MK/MIM_L_MK anywhere.
-    for i in range(6):
-        x0 = i * 560
-        top.shapes(metal4).insert(kdb.Box(x0, 0, x0 + 200, 20000))
-    top.shapes(metal4).insert(kdb.Box(10000, -5000, 10200, 25000))  # vertical I/O pin
-
-    path = tmp_path / "mim_space_pdn_no_mim.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "gf180mcu")
-
-    # `FuseTop` (the derived region's `base` layer) is entirely absent from
-    # this stream -- the same "no MiM devices at all" shape as the real
-    # corpus this issue reports -- so `mim.space.1` is skipped outright
-    # (no violations possible), the same as any other rule whose layer is
-    # missing from the input. Either way, the observable contract this issue
-    # cares about holds: zero `mim.space.1` violations.
-    assert report["rule_counts"].get("mim.space.1", 0) == 0
-    assert "mim.space.1" in report["coverage"]["rules_skipped"]
-
-
-def test_run_drc_gf180mcu_mim_space_ordinary_routing_clean(tmp_path):
-    """Negative control mirroring `mim.enclosing.via4.1`'s own
-    `..._ordinary_routing_clean` test (issue #345): a genuine, cleanly-spaced
-    MiM cap coexists with ordinary Metal4 routing *elsewhere* on the same
-    layout, spaced well under the 1200 dbu `mim.space.1` threshold from each
-    other but with no FuseTop anywhere near the routing. Because the derived
-    virtual bottom plate is scoped to Metal4 that already overlaps a FuseTop
-    shape, the routing traces never become part of the derived region (or
-    get excluded from "other" for a plate they aren't near), so this must
-    **not** report `mim.space.1` for them -- confirming the fix does not
-    reintroduce the "flags all Metal4 routing/PDN geometry" false-positive
-    risk this issue reports.
-    """
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    metal4 = layout.layer(46, 0)
-    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
-    fusetop = layout.layer(75, 0)
-    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
-
-    # Genuine MiM cap, spaced >= 1200 dbu from anything else nearby.
-    top.shapes(metal4).insert(kdb.Box(0, 0, 5000, 5000))
-    top.shapes(fusetop).insert(kdb.Box(500, 500, 4500, 4500))
-
-    # Ordinary PDN-style routing far away, at tight (< 1200 dbu) pitch, no
-    # FuseTop anywhere nearby -- no MiM structure involved at all.
-    for i in range(6):
-        x0 = 100000 + i * 560
-        top.shapes(metal4).insert(kdb.Box(x0, 0, x0 + 200, 20000))
-
-    path = tmp_path / "mim_space_ordinary_routing.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "gf180mcu")
-
-    assert "mim.space.1" not in report["coverage"]["rules_skipped"]
-    assert report["rule_counts"].get("mim.space.1", 0) == 0
-
-
-def test_run_drc_gf180mcu_mim_space_adjacent_mim_violation(tmp_path):
-    """`MIMTM.1` is spacing to the bottom plate metal "whether adjacent MiM
-    **or** routing metal" -- both halves must survive #1033's scoping fix.
-    Two *separate* MiM capacitors whose bottom plates sit 800 dbu apart
-    (< 1200) violate the adjacent-MiM half, which the `"separation"` check
-    alone cannot see (both plates are scoped into the checked region and
-    excluded from "other"), so `run_drc` measures it as a peer-to-peer
-    `isolated_check` among the plate-bearing polygons and reports it under
-    the same rule id."""
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    metal4 = layout.layer(46, 0)
-    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
-    fusetop = layout.layer(75, 0)
-    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
-
-    top.shapes(metal4).insert(kdb.Box(0, 0, 2000, 4000))
-    top.shapes(fusetop).insert(kdb.Box(700, 700, 1300, 3300))
-    top.shapes(metal4).insert(kdb.Box(2800, 0, 4800, 4000))  # 800 dbu gap
-    top.shapes(fusetop).insert(kdb.Box(3500, 700, 4100, 3300))
-
-    path = tmp_path / "mim_space_adjacent_mim.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "gf180mcu")
-
-    assert report["rule_counts"]["mim.space.1"] == 1
-    (violation,) = [v for v in report["violations"] if v["rule"] == "mim.space.1"]
-    assert violation["check"] == "separation"
-    assert violation["layer"] == "Metal4"
-
-
-def test_run_drc_gf180mcu_mim_space_slotted_bottom_plate_clean(tmp_path):
-    """The adjacent-MiM half of `mim.space.1` uses `isolated_check`
-    (different-polygon spacing), not `space_check` (which also measures
-    intra-polygon notches): a 1000 dbu slot cut into one MiM's own wide
-    bottom plate -- a routine density/stress-relief feature, not "spacing to
-    another bottom plate" -- must not be reported, or #1033's fix would have
-    traded one false-positive class for another."""
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    metal4 = layout.layer(46, 0)
-    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
-    fusetop = layout.layer(75, 0)
-    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
-
-    # One bottom plate polygon with a 1000 dbu slot open at its top edge.
-    slotted = kdb.Region(kdb.Box(0, 0, 8000, 6000)) - kdb.Region(
-        kdb.Box(3500, 2000, 4500, 6001)
-    )
-    for polygon in slotted.each():
-        top.shapes(metal4).insert(polygon)
-    top.shapes(fusetop).insert(kdb.Box(700, 700, 3000, 5300))
-
-    path = tmp_path / "mim_space_slotted_plate.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "gf180mcu")
-
-    assert "mim.space.1" not in report["coverage"]["rules_skipped"]
-    assert report["rule_counts"].get("mim.space.1", 0) == 0
-
-
-def test_run_drc_gf180mcu_mim_space_shared_plate_two_top_plates_clean(tmp_path):
-    """The adjacent-MiM half measures the *whole* plate-bearing Metal4
-    polygons, not the sizing-clipped virtual plates, precisely so a single
-    shared bottom plate carrying two top plates further apart than
-    `2 * 1.06 um` does not read as two plates with a gap between them: the
-    metal between them is continuous, so there is no spacing to measure.
-    Top plates here are 2600 dbu apart -- inside the (2120, 3320) dbu window
-    where clipped virtual plates would be disjoint *and* closer than the
-    1200 dbu threshold."""
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    metal4 = layout.layer(46, 0)
-    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
-    fusetop = layout.layer(75, 0)
-    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
-
-    top.shapes(metal4).insert(kdb.Box(0, 0, 8000, 4000))
-    top.shapes(fusetop).insert(kdb.Box(700, 700, 2000, 3300))
-    top.shapes(fusetop).insert(kdb.Box(4600, 700, 6000, 3300))
-
-    path = tmp_path / "mim_space_shared_plate.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "gf180mcu")
-
-    assert "mim.space.1" not in report["coverage"]["rules_skipped"]
-    assert report["rule_counts"].get("mim.space.1", 0) == 0
-
-
 # --- mim.enclosing.via4.1 (MIMTM.2) (#345) --------------------------------
 #
 # MIMTM.2 ("min. MiM bottom-plate overlap of Via4", 0.4um / 400 dbu) is
 # scoped to the MiM stack's "virtual bottom plate" -- FuseTop sized/oversized
 # by 1.06um (1060 dbu), restricted to wherever Metal4 already overlaps the
-# *unsized* FuseTop -- via `DerivedLayer`, not raw Metal4. For a FuseTop
-# shape at (2000, 2000)-(18000, 18000) sitting inside a Metal4 shape at
-# (0, 0)-(20000, 20000), the derived virtual bottom plate is
-# (940, 940)-(19060, 19060) (FuseTop's box each expanded by 1060 dbu).
+# *unsized* FuseTop -- via `DerivedLayer`, not raw Metal4 at large. The zone
+# selects the Via4 that overlap it (#11285); raw Metal4 provides the 0.4um. For
+# FuseTop at (2000, 2000)-(18000, 18000) it spans (940, 940)-(19060, 19060).
 
 
 def test_run_drc_gf180mcu_mim_enclosing_via4_violation(tmp_path):
-    """A Via4 shape whose right edge sits exactly on the virtual bottom
-    plate's own right edge (19060, i.e. 0 dbu margin, well under the 400 dbu
-    `mim.enclosing.via4.1` threshold) trips exactly one violation."""
+    """A Via4 inside the zone whose right edge sits on the zone's own right
+    edge (19060) with only 140 dbu of raw Metal4 past it -- under the 400 dbu
+    `mim.enclosing.via4.1` threshold -- trips exactly one violation. Before
+    #11285 the zone itself was the enclosing region and Metal4 ran 940 dbu past."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
@@ -2232,10 +1918,10 @@ def test_run_drc_gf180mcu_mim_enclosing_via4_violation(tmp_path):
     layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
     via4 = layout.layer(41, 0)
     layout.set_info(via4, kdb.LayerInfo(41, 0, "Via4"))
-    top.shapes(metal4).insert(kdb.Box(0, 0, 20000, 20000))
+    top.shapes(metal4).insert(kdb.Box(0, 0, 19200, 20000))
     top.shapes(fusetop).insert(kdb.Box(2000, 2000, 18000, 18000))
-    # Right edge at 19060 == the virtual bottom plate's own right edge.
-    top.shapes(via4).insert(kdb.Box(18900, 9900, 19060, 10100))
+    # Right edge at 19060 == the zone's own right edge; Metal4 ends at 19200.
+    top.shapes(via4).insert(kdb.Box(18800, 9870, 19060, 10130))  # 260x260
     path = tmp_path / "mim_enclosing_via4_violation.gds"
     layout.write(str(path))
 
@@ -2276,7 +1962,7 @@ def test_run_drc_gf180mcu_mim_enclosing_via4_clean(tmp_path):
     path = tmp_path / "mim_enclosing_via4_clean.gds"
     layout.write(str(path))
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["status"] == "clean"
     assert report["violation_count"] == 0
@@ -2288,9 +1974,9 @@ def test_run_drc_gf180mcu_mim_enclosing_via4_ordinary_routing_clean(tmp_path):
     routing *elsewhere* on the same layout -- a routing via whose Metal4 pad
     it lands on has no FuseTop anywhere nearby, with only a 50 dbu margin
     (far under the 400 dbu MIMTM.2 threshold, typical of ordinary routing-via
-    enclosure, not a MiM cap's). Because the virtual bottom plate is scoped
-    to Metal4 that already overlaps a FuseTop shape, the routing via's Metal4
-    pad never becomes part of the derived region, so this must **not**
+    enclosure, not a MiM cap's). Because the zone is clipped to Metal4 that
+    already overlaps a FuseTop shape, the routing via never overlaps it and
+    is not selected, so this must **not**
     report `mim.enclosing.via4.1` for it -- confirming the fix does not
     reintroduce the "flags all Metal4/Via4/Metal5 routing" false-positive
     risk the module docstring warns an unscoped version of this rule would
@@ -2371,7 +2057,7 @@ def test_run_drc_gf180mcu_via_width_violation(
     path = tmp_path / f"{rule_prefix}_width_violation.gds"
     layout.write(str(path))
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["status"] == "violations"
     assert report["rule_counts"] == {f"{rule_prefix}.width.1": 1}
@@ -2402,7 +2088,7 @@ def test_run_drc_gf180mcu_via_space_violation(
     path = tmp_path / f"{rule_prefix}_space_violation.gds"
     layout.write(str(path))
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["status"] == "violations"
     assert report["rule_counts"] == {f"{rule_prefix}.space.1": 1}
@@ -2430,7 +2116,7 @@ def test_run_drc_gf180mcu_via_clean(rule_prefix, layer_tuple, layer_name, tmp_pa
     path = tmp_path / f"{rule_prefix}_clean.gds"
     layout.write(str(path))
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["status"] == "clean"
     assert report["violation_count"] == 0
@@ -2468,7 +2154,7 @@ def test_run_drc_gf180mcu_via_layers_now_covered_by_their_own_rules(tmp_path):
     path = tmp_path / "via_layers_covered.gds"
     layout.write(str(path))
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["status"] == "clean"
     for _rule_prefix, layer_tuple, _layer_name in _GF180MCU_VIA_LAYERS:
@@ -2594,7 +2280,7 @@ def test_run_drc_gf180mcu_contact_fixed_size_boundaries(
     path = tmp_path / f"contact_{case_id}.gds"
     layout.write(str(path))
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["rule_counts"].get("contact.width.1", 0) == expected_count
     if expected_count == 0:
@@ -2626,7 +2312,7 @@ def test_run_drc_gf180mcu_via_width_max_violation(
     path = tmp_path / f"{rule_prefix}_width_max_violation.gds"
     layout.write(str(path))
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["status"] == "violations"
     assert report["rule_counts"] == {f"{rule_prefix}.width.1": 1}
@@ -2656,7 +2342,7 @@ def test_run_drc_gf180mcu_via_width_max_elongated_bar_violation(
     path = tmp_path / f"{rule_prefix}_width_max_bar.gds"
     layout.write(str(path))
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["status"] == "violations"
     assert report["rule_counts"] == {f"{rule_prefix}.width.1": 1}
@@ -2743,12 +2429,11 @@ def _gf180mcu_legal_cut_box(cut: tuple[int, int], left: int, bottom: int) -> kdb
     """A cut square of exactly the size its own fixed-size rule requires --
     0.22um for Contact (`CO.1`), 0.26um for Via1-Via4 (`Vn.1`).
 
-    Both rules bound the cut from *both* sides (issue #2370), so there is no
-    single "comfortably legal" size that works for every cut layer the
-    enclosure fixtures below parametrize over: the one 300x300 dbu square
-    they shared while only the minimum half was enforced is now over CO.1's
-    and Vn.1's maxima alike, and would add a `<cut>.width.1` violation to
-    every enclosure case.
+    Both rules bound the cut from *both* sides (issue #2370), so no single
+    "comfortably legal" size works for every cut layer parametrized below:
+    the 300x300 dbu square they shared while only the minimum half was
+    enforced is over CO.1's and Vn.1's maxima alike, and would add a
+    `<cut>.width.1` violation to every enclosure case.
     """
     size = 220 if cut == (33, 0) else 260
     return kdb.Box(left, bottom, left + size, bottom + size)
@@ -2794,7 +2479,7 @@ def test_run_drc_gf180mcu_cut_enclosure_escape_violation(
         _gf180mcu_legal_cut_box(cut, 1000, 1000),  # exactly CO.1/Vn.1 size
     )
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["status"] == "violations"
     assert report["rule_counts"] == {rule_id: 1}
@@ -2848,7 +2533,7 @@ def test_run_drc_gf180mcu_cut_enclosure_marginal_violation(
         _gf180mcu_legal_cut_box(cut, 1000, 1000),
     )
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
     rule_counts, violations = _without_grid_findings(report)
 
     assert report["status"] == "violations"
@@ -2878,7 +2563,7 @@ def test_run_drc_gf180mcu_cut_enclosure_clean(
         _gf180mcu_legal_cut_box(cut, 1000, 1000),
     )
 
-    report = run_drc(str(path), "gf180mcu")
+    report = run_drc(landed(path), "gf180mcu")
 
     assert report["status"] == "clean"
     assert report["violation_count"] == 0
@@ -3029,17 +2714,16 @@ def test_run_drc_sky130_li1_enclosing_licon1_clean(tmp_path):
 
 
 def test_run_drc_sky130_li1_enclosing_licon1_flush_edges_clean(tmp_path):
-    """The reason `li1.enclosing.licon1.1` is transcribed at li.5's
-    zero-margin floor rather than its published 0.08 um: li.5 only requires
-    that margin on *two adjacent* edges, so real layout routinely lands a
-    minimum-width li1 strap exactly flush with the cut on the other two. That
-    geometry is legal and must stay clean -- an unconditional 0.08 um check
-    would flag it (and, measured against this repo's own corpus, 6-56 sites
-    per standard cell)."""
+    """Why `li1.enclosing.licon1.1` keeps li.5's zero-margin floor: li.5 owes
+    its 0.08 um on one of every two *adjacent* edges only, so real layout lands
+    a minimum-width li1 strap flush with the cut on two opposite sides. That is
+    legal and must stay clean (an unconditional 0.08 um check flags 6-56 sites
+    per standard cell). Flush on two *adjacent* sides, which this test drew
+    until #10366, is li.5: see `tests/test_drc_sky130_adjacent_cuts.py`."""
     path = _sky130_li_licon_stack(
         tmp_path,
         "li1_licon1_flush",
-        kdb.Box(1000, 1000, 1600, 1600),  # flush on the left and bottom edges
+        kdb.Box(1000, 600, 1170, 1600),  # flush on the left and right edges
         kdb.Box(1000, 1000, 1170, 1170),
     )
 
@@ -3230,7 +2914,7 @@ def _sky130_diff_licon_stack(tmp_path, name, diff_boxes, licon_box):
     layout.set_info(licon1, kdb.LayerInfo(66, 44, "licon1.drawing"))
     for box in diff_boxes:
         top.shapes(diff).insert(box)
-    top.shapes(licon1).insert(licon_box)
+    landed_cuts(layout, top, licon1, [licon_box])
     path = tmp_path / f"{name}.gds"
     layout.write(str(path))
     return path
@@ -3309,8 +2993,7 @@ def _sky130_tap_layout(tmp_path, name, tap_boxes, licon_boxes):
     layout.set_info(licon1, kdb.LayerInfo(66, 44, "licon1.drawing"))
     for box in tap_boxes:
         top.shapes(tap).insert(box)
-    for box in licon_boxes:
-        top.shapes(licon1).insert(box)
+    landed_cuts(layout, top, licon1, licon_boxes)
     path = tmp_path / f"{name}.gds"
     layout.write(str(path))
     return path
@@ -3368,7 +3051,7 @@ def test_run_drc_sky130_tap_enclosing_licon_escaped_cut_violation(tmp_path):
         tmp_path,
         "tap_enclosing_licon_violation",
         [kdb.Box(0, 0, 2000, 1000)],  # tap ring segment
-        [kdb.Box(1900, 400, 2100, 600)],  # cut hangs 100 dbu out the right edge
+        [kdb.Box(1930, 400, 2100, 570)],  # 170 dbu cut hangs 100 dbu out the right edge
     )
 
     report = run_drc(str(path), "sky130")
@@ -3391,7 +3074,7 @@ def test_run_drc_sky130_tap_enclosing_licon_clean(tmp_path):
         tmp_path,
         "tap_enclosing_licon_clean",
         [kdb.Box(0, 0, 2000, 1000)],  # tap ring segment
-        [kdb.Box(400, 400, 600, 600)],  # 400 dbu clear of every tap edge
+        [kdb.Box(400, 400, 570, 570)],  # 170 dbu cut, clear of every tap edge
     )
 
     report = run_drc(str(path), "sky130")
@@ -3886,7 +3569,7 @@ def test_run_drc_sky130_via_width_violation(tmp_path):
     top = layout.create_cell("TOP")
     via = layout.layer(68, 44)
     layout.set_info(via, kdb.LayerInfo(68, 44, "via.drawing"))
-    top.shapes(via).insert(kdb.Box(0, 0, 100, 100))  # 100 dbu < 150
+    landed_cuts(layout, top, via, [kdb.Box(0, 0, 100, 100)])  # 100 dbu < 150
     path = tmp_path / "via_width_violation.gds"
     layout.write(str(path))
 
@@ -3906,7 +3589,7 @@ def test_run_drc_sky130_via_width_clean(tmp_path):
     top = layout.create_cell("TOP")
     via = layout.layer(68, 44)
     layout.set_info(via, kdb.LayerInfo(68, 44, "via.drawing"))
-    top.shapes(via).insert(kdb.Box(0, 0, 150, 150))  # 150 >= 150
+    landed_cuts(layout, top, via, [kdb.Box(0, 0, 150, 150)])  # 150 >= 150
     path = tmp_path / "via_width_clean.gds"
     layout.write(str(path))
 
@@ -4237,7 +3920,7 @@ def test_run_drc_two_shape_violation(
         other, kdb.LayerInfo(other_layer[0], other_layer[1], other_layer_name)
     )
     top.shapes(main).insert(kdb.Box(*box))
-    top.shapes(other).insert(kdb.Box(*other_box))
+    landed_cuts(layout, top, other, [kdb.Box(*other_box)])
     draw_cut_landings(layout, top, other_layer, layer, kdb.Box(*other_box))
     path = tmp_path / f"{rule.replace('.', '_')}_violation.gds"
     layout.write(str(path))
@@ -4410,7 +4093,7 @@ def test_run_drc_two_shape_clean(
         other, kdb.LayerInfo(other_layer[0], other_layer[1], other_layer_name)
     )
     top.shapes(main).insert(kdb.Box(*box))
-    top.shapes(other).insert(kdb.Box(*other_box))
+    landed_cuts(layout, top, other, [kdb.Box(*other_box)])
     draw_cut_landings(layout, top, other_layer, layer, kdb.Box(*other_box))
     path = tmp_path / f"{rule.replace('.', '_')}_clean.gds"
     layout.write(str(path))
@@ -5233,7 +4916,7 @@ def test_run_drc_single_shape_violation(
     top = layout.create_cell("TOP")
     lay = layout.layer(*layer)
     layout.set_info(lay, kdb.LayerInfo(layer[0], layer[1], layer_name))
-    top.shapes(lay).insert(kdb.Box(*box))
+    landed_cuts(layout, top, lay, [kdb.Box(*box)])
     path = tmp_path / f"{rule.replace('.', '_')}_violation.gds"
     layout.write(str(path))
 
@@ -5468,8 +5151,7 @@ def test_run_drc_space_violation(
     top = layout.create_cell("TOP")
     lay = layout.layer(*layer)
     layout.set_info(lay, kdb.LayerInfo(layer[0], layer[1], layer_name))
-    top.shapes(lay).insert(kdb.Box(*box))
-    top.shapes(lay).insert(kdb.Box(*other_box))
+    landed_cuts(layout, top, lay, [kdb.Box(*box), kdb.Box(*other_box)])
     path = tmp_path / f"{rule.replace('.', '_')}_violation.gds"
     layout.write(str(path))
 
@@ -5879,9 +5561,8 @@ def test_run_drc_sky130_met5_no_holes_clean(tmp_path):
 
 def test_sky130_holes_area_rules_cite_pinned_sky130a_mr_drc():
     """Every `met{1..5}.holes_area.1` rule carries a `provenance` citation
-    naming the official `sky130A_mr.drc` rule id it was transcribed from, at
-    the same pinned open_pdks commit the rest of the deck cites (#1976), and
-    a `DerivedLayer(mode="holes")` whose `base` matches the plain layer:
+    naming its `sky130A_mr.drc` rule at the pinned mpw_precheck commit (#1976)
+    and a `DerivedLayer(mode="holes")` whose `base` matches the plain layer:
 
       m1.7  m1.holes.with_area(0..0.14)  -> 140_000 dbu^2
       m2.7  m2.holes.with_area(0..0.14)  -> 140_000 dbu^2
@@ -5911,52 +5592,16 @@ def test_sky130_holes_area_rules_cite_pinned_sky130a_mr_drc():
         assert rule.derived_layer.base == layer
         assert rule.derived_layer.intersect_with is None
         assert rule.provenance is not None, f"sky130/{rule_id}: no provenance"
-        assert rule.provenance.source_repo == "fossi-foundation/open-pdks"
-        assert rule.provenance.source_path == "sky130/klayout/sky130A_mr.drc"
+        assert rule.provenance.source_repo == "fossi-foundation/mpw_precheck"
+        assert rule.provenance.source_path == "checks/tech-files/sky130A_mr.drc"
         assert rule.provenance.rule_id == source_rule_id
-        assert rule.provenance.commit == "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
-
-
-def test_sky130_deck_check_kind_breakdown():
-    """Structural regression for the deck's own `docs/cli/drc.md` "Coverage"
-    kind-breakdown table (#1976, extending #1955's 52-rule baseline; #2321
-    adds `tap.width.1`/`tap.enclosing.licon.1`; #2594 adds
-    `licon1.width.1`/`mcon.width.1`, the minimum halves of the two fixed-size
-    cut rules `licon.1`/`ct.1`; #2642 adds the source deck's whole `OFFGRID`
-    group -- 38 `ongrid` + 37 `angle`, see `tests/test_drc_offgrid.py` for why
-    the angle count is one short of the grid count; #3030 adds
-    `rpm.width.1`/`urpm.width.1`; #2936 adds `poly.endcap.diff.1`, the first
-    `enclosed` rule; #3031 adds `nwell.enclosed.hvi.1`; #3316 adds the 4
-    `enclosing_adjacent` rules; #2934 adds npc/nsdm/psdm width + isolated
-    spacing; #4282 adds `poly.space.1`/`diff.space.1`/`tap.space.1`): 153 rules
-    total -- 23 `width`, 16 `space`,
-    4 `isolated`, 17 `enclosing`, 2 `enclosed`, 4 `enclosing_adjacent`,
-    2 `separation`, 10 `area`, 38 `ongrid`, 37 `angle`. Fails loudly (at the
-    exact number that changed) if a future rule addition/removal drifts from
-    that table without updating it."""
-    deck = get_deck("sky130")
-
-    assert len(deck) == 153
-    counts = Counter(rule.check for rule in deck)
-    assert counts == {
-        "width": 23,
-        "space": 16,
-        "isolated": 4,
-        "enclosing": 17,
-        "enclosed": 2,
-        "enclosing_adjacent": 4,
-        "separation": 2,
-        "area": 10,
-        "ongrid": 38,
-        "angle": 37,
-    }
+        assert rule.provenance.commit == "86b7362dacd931bf1fd957c84501bfbe7955fa7c"
 
 
 def test_sky130_area_rules_cite_pinned_sky130a_mr_drc():
     """Every `"area"`-kind sky130 rule carries a `provenance` citation naming
-    the official `sky130A_mr.drc` rule id it was transcribed from, at the same
-    pinned open_pdks commit the rest of the deck cites (#1955). The
-    `area_min_dbu2` values are the source deck's own um^2 thresholds converted
+    its `sky130A_mr.drc` rule at the pinned mpw_precheck commit (#1955).
+    The `area_min_dbu2` values are the source deck's own um^2 thresholds converted
     at the deck's nominal dbu (0.001 um => 1 um^2 == 1_000_000 dbu^2):
 
       m1.6   m1.with_area(0..0.083)   -> 83_000 dbu^2
@@ -5992,12 +5637,10 @@ def test_sky130_area_rules_cite_pinned_sky130a_mr_drc():
         # and the source `with_area(0..X)` form has no upper bound.
         assert rule.area_max_dbu2 is None
         assert rule.provenance is not None, f"sky130/{rule_id}: no provenance"
-        assert rule.provenance.source_repo == "fossi-foundation/open-pdks"
-        assert rule.provenance.source_path == "sky130/klayout/sky130A_mr.drc"
+        assert rule.provenance.source_repo == "fossi-foundation/mpw_precheck"
+        assert rule.provenance.source_path == "checks/tech-files/sky130A_mr.drc"
         assert rule.provenance.rule_id == source_rule_id
-        # sky130.py's own `_OPEN_PDKS_COMMIT` -- the pinned open_pdks revision
-        # of the ciel sky130A install every other sky130 rule cites.
-        assert rule.provenance.commit == "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+        assert rule.provenance.commit == "86b7362dacd931bf1fd957c84501bfbe7955fa7c"
 
 
 # --- nwell.width.1 / nwell.space.1 (issue #1420) ------------------------
@@ -6052,9 +5695,7 @@ def test_run_drc_sky130_nwell_space_same_polygon_notch_clean(tmp_path):
     violations)."""
     # A 8000x6000 dbu box with a 1000 dbu wide notch (< 1270 dbu threshold)
     # cut in from the top edge -- a single merged polygon, not two distinct
-    # ones, modeled on the identical gf180mcu `mim.space.1` slotted-plate
-    # reproducer (`test_run_drc_gf180mcu_mim_space_slotted_bottom_plate_clean`
-    # above).
+    # ones, modeled on the slotted plate in test_drc_gf180mcu_mim_space.py.
     notched = kdb.Region(kdb.Box(0, 0, 8000, 6000)) - kdb.Region(
         kdb.Box(3500, 2000, 4500, 6001)
     )
@@ -6101,7 +5742,7 @@ def test_run_drc_sky130_upper_stack_layers_now_covered(tmp_path):
     met3-met5/via2-via4/capm/capm2 geometry -- previously invisible to
     `DECK` -- now shows up in `coverage.layers_checked` and no longer
     appears in `coverage.layers_in_stream_without_rules`, with a genuine
-    `status: clean` verdict (not a false "clean" from an empty rule set)."""
+    zero-finding verdict (not a false pass from an empty rule set)."""
     layout = kdb.Layout()
     top = layout.create_cell("TOP")
 
@@ -6127,7 +5768,7 @@ def test_run_drc_sky130_upper_stack_layers_now_covered(tmp_path):
     # Upper-right quadrant: via2/via3 landing under a capm top plate, all
     # margins comfortably >= every applicable enclosure/separation
     # threshold (max 140 dbu).
-    top.shapes(via2).insert(kdb.Box(2700, 2700, 2900, 2900))
+    landed_cuts(layout, top, via2, [kdb.Box(2700, 2700, 2900, 2900)])
     top.shapes(via3).insert(kdb.Box(2700, 2700, 2900, 2900))
     top.shapes(capm).insert(kdb.Box(2300, 2300, 3800, 3800))
 
@@ -6142,7 +5783,7 @@ def test_run_drc_sky130_upper_stack_layers_now_covered(tmp_path):
 
     report = run_drc(str(path), "sky130")
 
-    assert report["status"] == "clean"
+    assert report["status"] == "clean_partial"  # MiM rules unmodeled (#10032)
     assert report["violation_count"] == 0
     checked_layers = [
         "70/20",  # met3.drawing
@@ -7972,7 +7613,7 @@ def test_run_drc_sky130_via_fixed_size_boundaries(
     top = layout.create_cell("TOP")
     via = layout.layer(68, 44)
     layout.set_info(via, kdb.LayerInfo(68, 44, "via.drawing"))
-    top.shapes(via).insert(cut_box)
+    landed_cuts(layout, top, via, [cut_box])
     path = tmp_path / f"via_fixed_{case_id}.gds"
     layout.write(str(path))
 
@@ -8022,7 +7663,7 @@ def test_run_drc_sky130_via2_to_via4_fixed_size_boundaries(
     top = layout.create_cell("TOP")
     cut = layout.layer(*layer)
     layout.set_info(cut, kdb.LayerInfo(layer[0], layer[1], layer_name))
-    top.shapes(cut).insert(cut_box)
+    landed_cuts(layout, top, cut, [cut_box])
     path = tmp_path / f"{rule_id}_{case_id}.gds"
     layout.write(str(path))
 
@@ -8086,17 +7727,12 @@ def test_sg13g2_extraction_deck_declares_mos_recognition():
     # then the two curated antenna diodes added by issue #1234. The
     # thick-oxide MOS flavour added by #1231 deliberately shares the
     # `nfet`/`pfet` labels (see `MOSFlavour`). The two MoM capacitors added
-    # by issue #1466 trail the two MIM capacitors.
+    # by issue #1466 trail the two MIM capacitors. The spiral inductors
+    # (`"inductor"` for `inductor2`, issue #6726; the centre-tapped
+    # `"inductor3"`, issue #10071) trail the antenna diodes.
     assert deck.device_classes == (
-        "nfet",
-        "pfet",
-        "cap_cmim",
-        "rfcmim",
-        "cap_cmomi",
-        "cap_cmomf",
-        "resistor",
-        "dantenna",
-        "dpantenna",
+        *("nfet", "pfet", "cap_cmim", "rfcmim", "cap_cmomi", "cap_cmomf"),
+        *("resistor", "dantenna", "dpantenna", "inductor", "inductor3"),
     )
 
 
@@ -8694,8 +8330,9 @@ def test_run_drc_full_coverage_is_an_unconditional_clean(tmp_path):
     assert coverage_state(report) == "full"
     assert report["coverage"]["skipped"] == []
     assert report["coverage"]["inapplicable"]  # the rules with nothing to check
+    # Absent layers, except diff.angle.2: no diff inside `areaid_en & uhvi` (#10366).
     assert all(
-        record["reason"] == "no_applicable_geometry"
+        record["reason"] == "no_applicable_geometry" or record["id"] == "diff.angle.2"
         for record in report["coverage"]["inapplicable"]
     )
     rollup = coverage_rollup(report)
@@ -8926,12 +8563,12 @@ def test_eval_gate_does_not_pass_a_partial_drc_run(tmp_path, monkeypatch):
     """`klt eval`'s gate mirrors `klt drc`'s own exit status (0 for a partial
     run) while still refusing to call it a pass: an optimizer must not be
     told a candidate cleared DRC on a run that skipped requested work."""
-    from klayout_tools.eval import _status_drc
+    from klayout_tools.eval_status import status_drc
 
     _antenna_partial_deck(monkeypatch)
     path = _antenna_layout(tmp_path, "antenna_eval.gds", protection=False)
 
-    status, exit_code, count = _status_drc(run_drc(str(path), "synthetic"))
+    status, exit_code, count = status_drc(run_drc(str(path), "synthetic"))
 
     assert (status, exit_code, count) == ("fail", 0, 0)
 
@@ -9503,12 +9140,6 @@ def test_legacy_enclosing_unchanged_without_opt_in(tmp_path, monkeypatch):
         [((31, 0), kdb.Box(0, 0, 100, 100)), ((30, 0), kdb.Box(5000, 0, 5500, 500))],
     )
     assert not _synthetic_hits(path)
-    gf = get_deck("gf180mcu")
-    # Only MDP.6 opts in: upstream's `mvpsd.not_inside(ldmos_xtor)` flags an
-    # MVPSD not wholly inside LDMOS_XTOR, which interaction-scoped enclosing
-    # cannot express. Every other gf180mcu rule keeps the legacy semantics.
-    opted_in = {r.id for r in gf if getattr(r, "require_containment", False)}
-    assert opted_in == {"ldmos_xtor.enclosing.mvpsd.1"}
 
 
 @pytest.fixture
@@ -10235,8 +9866,7 @@ def test_waivers_move_matching_markers_to_waived(tmp_path):
 def test_waivers_do_not_apply_to_other_rule_or_cell(tmp_path):
     gds = _hier_gds(tmp_path)
     waivers = _waivers_file(
-        tmp_path,
-        [_waiver(rule="poly.space.1"), _waiver(cell="block_a")],
+        tmp_path, [_waiver(rule="poly.space.1"), _waiver(cell="block_a")]
     )
 
     report = run_drc(gds, "sky130", waivers_file=waivers)
@@ -10415,7 +10045,8 @@ def test_cli_waivers_rejected_with_klayout_engine(tmp_path, capsys):
         capsys,
         [gds, "--engine", "klayout", "--deck-file", waivers, "--waivers", waivers],
     )
-    assert "--waivers is not supported with --engine klayout" in message
+    assert "only the curated engine matches waivers" in message
+    assert "docs/cli/drc.md, 'Waivers'" in message
 
 
 def test_waived_report_check_and_rerun_replay_waivers(tmp_path):
@@ -10639,8 +10270,8 @@ def test_run_drc_gf180mcu_coverage_names_unmodeled_thick_metal_families(tmp_path
 
     assert {"MT30.1a", "MT30.2", "MT30.3", "MT30.4", "MSLOT.1"} <= set(unmodeled)
     assert "MT30.1a" not in run_drc(str(path), "sky130")["coverage"]["unmodeled_rules"]
-    # Issue #3968: wide-metal / narrow-line end-of-line ids are disclosed too.
-    assert {"M2.2b", "CO.6a", "CO.6b", "V2.3c", "V2.4c"} <= set(unmodeled)
+    # Issue #3968 ids are disclosed; V2.3d/V2.4c left the list with #10348.
+    assert {"M2.2b", "CO.6a", "CO.6b", "V2.3c", "V2.4b"} <= set(unmodeled)
     assert "M2.2b" not in run_drc(str(path), "sky130")["coverage"]["unmodeled_rules"]
 
 
@@ -10658,8 +10289,7 @@ def _make_sky130_marker_layout(*, marker: bool) -> kdb.Layout:
 
 
 def test_run_drc_sky130_discloses_marker_blind_layer_without_changing_result(tmp_path):
-    """Issue #3815: 81/2 is accepted but unmodelled; the disclosure is
-    informational and leaves violations/status untouched."""
+    """Issue #3815: li width is checked both inside and outside areaid.ce."""
     plain = tmp_path / "plain.gds"
     marked = tmp_path / "marked.gds"
     _make_sky130_marker_layout(marker=False).write(str(plain))
@@ -10684,7 +10314,7 @@ def test_run_drc_deck_without_marker_declaration_reports_empty(tmp_path):
     assert report["coverage"]["marker_blind_layers_in_stream"] == []
     assert get_marker_blind_layers("gf180mcu") == []
     assert get_marker_blind_layers("no-such-deck") == []
-    assert get_marker_blind_layers("sky130") == [(81, 2)]
+    assert (81, 2) in get_marker_blind_layers("sky130")
 
 
 # ---------------------------------------------------------------------------

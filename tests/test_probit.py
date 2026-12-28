@@ -215,10 +215,12 @@ def test_goodness_of_fit_flags_a_non_probit_response():
     )
     assert gof["dof"] == 4
     assert gof["p_value"] < 1e-6
+    assert gof["link_consistent"] is False
     good = probit.group_levels(_sample(0.0, 1.5, range(-4, 5), 400, seed=5))
     gfit = probit.fit_probit(good)
     ggof = probit.goodness_of_fit(good, gfit["mu"], gfit["sigma"])
     assert ggof["p_value"] > 0.01
+    assert ggof["link_consistent"] is True
 
 
 def test_goodness_of_fit_dof_nonpositive_is_explicit():
@@ -226,6 +228,7 @@ def test_goodness_of_fit_dof_nonpositive_is_explicit():
     fit = probit.fit_probit(levels)
     gof = probit.goodness_of_fit(levels, fit["mu"], fit["sigma"])
     assert gof["dof"] == 0 and gof["p_value"] is None and gof["reliable"] is False
+    assert gof["link_consistent"] is None
     assert "dof" in gof["reason"]
 
 

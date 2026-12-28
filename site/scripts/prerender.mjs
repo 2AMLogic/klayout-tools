@@ -55,10 +55,11 @@ async function main() {
   const { getLayouts, getFooterProps, renderPage, INDEX_META, detailMeta } = mod;
 
   const layouts = getLayouts();
+  const footer = getFooterProps();
   const template = readFileSync(join(DIST_DIR, "index.html"), "utf-8");
 
   // Index page: overwrite dist/index.html in place.
-  const indexData = { page: "index", layouts, footer: getFooterProps() };
+  const indexData = { page: "index", layouts, footer };
   const indexHtml = injectPage(template, {
     appHtml: renderPage(indexData),
     ...INDEX_META,
@@ -69,7 +70,7 @@ async function main() {
   // One /<slug>/index.html per block, matching the old Astro
   // getStaticPaths() route shape exactly.
   for (const layout of layouts) {
-    const detailData = { page: "detail", layout };
+    const detailData = { page: "detail", layout, footer };
     const html = injectPage(template, {
       appHtml: renderPage(detailData),
       ...detailMeta(layout),

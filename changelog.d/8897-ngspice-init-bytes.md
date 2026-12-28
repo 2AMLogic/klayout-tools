@@ -1,0 +1,1 @@
+- `klt sim` writes generated `.spiceinit` files with UTF-8 encoding and LF line endings on every platform, so the reported SHA-256 matches the file bytes (#8897).

@@ -10,14 +10,20 @@ worked example [`docs/cli/yield.md`](../../docs/cli/yield.md) quotes.
 | `spec-limits.json` | The spec limits, with `target_yield: 0.99` on both measurements. |
 | `generate.py` | Regenerates all three, byte-identically (fixed seed). |
 | `trials.csv` | A small long-format per-draw CSV (40 draws of `vref`, two with `status=fail`) for `klt yield-csv`; hand-written, not produced by `generate.py`. |
+| `count-criteria.json` | A **count entry**: one operating point (39 packets delivered out of 40, 2 transactions lost out of 100) held to two named criteria — a delivery claim on its lower confidence endpoint and an observed loss ceiling — with a seed, a capped stop and a counted negative control. Hand-written; see ["Count entries"](../../docs/cli/yield.md#count-entries-per-operating-point-binary-counts). |
 
 ```bash
 klt yield examples/yield/mc-samples.json --limits examples/yield/spec-limits.json
 klt yield examples/yield/sim-report.json --limits examples/yield/spec-limits.json
+klt yield examples/yield/count-criteria.json
 ```
 
 Both produce identical statistics — that equivalence is asserted by
 `tests/test_yield.py::test_sim_report_and_sample_set_agree_on_the_same_draw`.
+The count entry is graded on the counts as given and exits `3`: 39 of 40
+support "at least 86.84% at 95% confidence", which does not reach the declared
+`0.975`, while the loss ceiling is met on equality
+(`tests/test_yield_counts.py`).
 
 ## Why the example "fails"
 

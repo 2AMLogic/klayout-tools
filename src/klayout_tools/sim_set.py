@@ -8,10 +8,13 @@ flight at once, the rest queue) and aggregates the outcomes. Everything
 else is unchanged and reused -- each request runs through
 :func:`klayout_tools.sim.run_sim` with ``backend="batch"``, so the
 capacity-refusal backoff/jitter is :func:`klayout_tools.sim_batch.launch_job`'s
-own (``request.batch.capacity_wait_s``). The only retry here is the opt-in
-``capacity_retries`` (issue #3520): a request whose submit came back refused
-with a capacity code (and nothing else) is re-run, bounded, after a
-``capacity_wait_s``-style backoff; any other failure is never retried.
+own (``request.batch.capacity_wait_s``). The only retries here are opt-in
+and bounded, with doubling backoff -- ``capacity_retries`` (issue #3520)
+re-submits a request refused for capacity, as the run's capacity code or as a
+job the set's scan sees stay ``pending`` past the wait budget (issue #9993,
+the stuck job cancelled first), ``retry_interrupted`` (issue #9310)
+resumes one the fleet's Spot reclaim interrupted -- and any other failure is
+never retried.
 
 While the set runs, ``<dir>/set-manifest.json`` maps every request to its
 output directory, status and (once known) job id, rewritten on each
@@ -32,21 +35,38 @@ import json
 import os
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import replace
+from functools import partial
 from typing import Any
 
-from .output_lock import OutputLockError
+from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
-from .sim_batch import (
-    BATCH_CONCURRENCY_CAP_CODE,
-    BATCH_NO_CAPACITY_CODE,
-    BATCH_SHARDS_FILENAME,
-)
-from .sim_batch_observer import JobObserver, observe_batch_jobs
+from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
+from .sim_batch_worker_engine_build import portable_batch_report
+from .sim_set_dry_run import dry_run_report
+from .sim_set_member import (
+    CAPACITY_CODES,  # noqa: F401  (re-exported)
+    CAPACITY_RETRY_BACKOFF_S,
+    _with_member_capacity_retries,
+    announce_resume,
+    attempt_kwargs,
+    cancel_stalled_job,
+    collect_partial_attach,
+    collected_fields,
+    print_set_text,  # noqa: F401  (re-exported for the CLI)
+    raised_fields,
+    resume_due,
+    run_with_capacity_retries,
+    shard_text_lines,  # noqa: F401  (re-exported)
+)
 from .sim_set_runtime import (
-    MANIFEST_SCHEMA_VERSION,  # noqa: F401  (re-exported)
     NOT_LAUNCHED_CODE,  # noqa: F401  (re-exported)
+    REPORT_FILENAME,
     SET_INTERRUPTED_CODE,  # noqa: F401  (re-exported)
+    _check_aggregate_destination,
+    _launch_budget,
     _Manifest,
     _MemberScheduler,
     _record_job,
@@ -58,17 +78,8 @@ SET_SCHEMA_VERSION = 1
 #: Default bound on requests in flight at once (``--max-in-flight``).
 DEFAULT_MAX_IN_FLIGHT = 4
 
-#: Name of the per-request report written into each request's own directory.
-REPORT_FILENAME = "report.json"
-
 #: Name of the incrementally-updated request -> directory/job map (issue #3520).
 MANIFEST_FILENAME = "set-manifest.json"
-
-#: Refusal codes ``capacity_retries`` re-submits; every other code is terminal.
-CAPACITY_CODES = frozenset({BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE})
-
-#: Base backoff (seconds) between capacity retries; doubles per attempt.
-CAPACITY_RETRY_BACKOFF_S = 5.0
 
 #: Seconds between the set's checks for a stalled / interrupted member.
 SET_POLL_INTERVAL_S = 1.0
@@ -104,43 +115,16 @@ def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
             else os.path.join(os.path.dirname(os.path.abspath(path)), ".klt", "sim")
         )
         candidate = os.path.join(base, stem)
-        if os.path.abspath(candidate) in seen:
-            candidate = os.path.join(base, f"{stem}-{index}")
-        seen.add(os.path.abspath(candidate))
+        suffix = index
+        while os.path.realpath(candidate) in seen:
+            candidate = os.path.join(base, f"{stem}-{suffix}")
+            suffix += 1
+        seen.add(os.path.realpath(candidate))
         dirs.append(candidate)
     return dirs
 
 
-def _job_ids(report: dict[str, Any]) -> list[str]:
-    remote = (report.get("environment") or {}).get("remote") or {}
-    blocks = remote.get("fleet") if isinstance(remote.get("fleet"), list) else [remote]
-    return [b["job_id"] for b in blocks if isinstance(b, dict) and b.get("job_id")]
-
-
-def _client_interrupted(report: dict[str, Any]) -> bool:
-    env = report.get("environment") or {}
-    remote = env.get("remote") or {}
-    return bool(env.get("interrupted") or remote.get("interrupted"))
-
-
-def shard_text_lines(entry: dict[str, Any]) -> list[str]:
-    """Text-mode per-shard summary lines for one request entry."""
-    return [
-        f"    shard {sh['job_id']}: {sh['last_state']}  "
-        f"interrupted_observations={sh['interrupted_observations']}"
-        for sh in entry.get("shards") or ()
-    ]
-
-
-def _entry_exit_code(status: str) -> int:
-    """The exit code a single ``klt sim`` would have returned for ``status``."""
-    if status in {"error", "not_checked", "inconclusive"}:
-        return 4
-    if status == "fail":
-        return 3
-    return 0
-
-
+@owns_run
 def _run_one(
     index: int,
     path: str,
@@ -150,16 +134,26 @@ def _run_one(
     manifest: _Manifest | None = None,
     capacity_retries: int = 0,
     sleep: Callable[[float], None] = time.sleep,
-    collect_partial: bool = False,
+    attach: dict[str, Any] | None = None,
     tracker: _ShardTracker | None = None,
+    portable_base: str | None = None,
+    retry_interrupted: int = 0,
+    launch_budget_s: float | None = None,
+    cancel: Callable[[str, str], Any] = cancel_stalled_job,
+    *,
+    _ownership: ExitStack,
 ) -> dict[str, Any]:
-    tracker = tracker if tracker is not None else _ShardTracker()
-    shard_map = os.path.join(directory, BATCH_SHARDS_FILENAME)
-    attach_kwargs: dict[str, Any] = (
-        {"attach_job_id": shard_map, "collect_partial": True}
-        if collect_partial and os.path.isfile(shard_map)
-        else {}
+    retry_inputs = RetryInputs() if run is run_sim and capacity_retries else None
+    retry_checkpoint = (
+        RetryCheckpoint() if capacity_retries or retry_interrupted else None
     )
+    # Keep the output lock through backoff and through the final report write.
+    member_run = (
+        partial(run_sim, _ownership=_ownership)
+        if run is run_sim and retry_checkpoint is not None
+        else run
+    )
+    tracker = tracker if tracker is not None else _ShardTracker()
     entry: dict[str, Any] = {
         "index": index,
         "request": path,
@@ -172,59 +166,94 @@ def _run_one(
         "shards": [],
     }
     attempt = 0
-    while True:
+    interrupted_retries = 0
+    resuming = False
+    record = _record_job(manifest, index)
+    planned_jobs: set[str] = set()
+
+    def _on_job(job_id: str) -> None:
+        record(job_id)
+        tracker.on_job(job_id)
+
+    def run_attempt(
+        capacity_retry: bool, previous_report: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        nonlocal attempt
+        if spent := tracker.start_attempt(
+            capacity_retry=capacity_retry,
+            resuming_interrupted=resuming and not capacity_retry,
+        ):
+            entry["capacity_retries"] = spent
         attempt += 1
         if manifest:
             manifest.update(index, status="running", attempts=attempt)
-        try:
-            record = _record_job(manifest, index)
+        observer = tracker.observer(path, _on_job, capacity_retries, launch_budget_s)
+        observer = replace(
+            observer,
+            retry_inputs=retry_inputs,
+            retry_report=previous_report if retry_inputs else None,
+            on_job_planned=planned_jobs.add,
+            retry_jobs=frozenset(planned_jobs),
+            retry_checkpoint=retry_checkpoint,
+        )
+        resume = resuming or observer.retry_report is not None
+        with observe_batch_jobs(observer):
+            return member_run(
+                path,
+                artifacts_dir=directory,
+                backend="batch",
+                **attempt_kwargs(attach or {}, run_kwargs, resume),
+            )
 
-            def _on_job(job_id: str, _record: Callable[[str], None] = record) -> None:
-                tracker.on_job(job_id)
-                _record(job_id)
-
-            observer = JobObserver(path, _on_job, tracker.on_state)
-            with observe_batch_jobs(observer):
-                report = run(
-                    path,
-                    artifacts_dir=directory,
-                    backend="batch",
-                    **attach_kwargs,
-                    **run_kwargs,
-                )
-            break
-        except (SimError, OutputLockError) as exc:
-            code = getattr(exc, "code", None)
-            if code in CAPACITY_CODES and attempt <= capacity_retries:
-                sleep(CAPACITY_RETRY_BACKOFF_S * 2 ** (attempt - 1))
-                continue
-            entry["error"] = {"message": str(exc), "code": code}
-        except Exception as exc:  # one request must never sink its siblings
-            entry["error"] = {"message": f"{type(exc).__name__}: {exc}", "code": None}
+    try:
+        while True:
+            report = run_with_capacity_retries(
+                run_attempt,
+                tracker,
+                capacity_retries,
+                path,
+                launch_budget_s,
+                cancel,
+                sleep,
+            )
+            if not resume_due(report, interrupted_retries, retry_interrupted):
+                break
+            interrupted_retries += 1
+            entry["interrupted_retries"] = interrupted_retries
+            resuming = True
+            backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (interrupted_retries - 1)
+            announce_resume(path, interrupted_retries, retry_interrupted, backoff)
+            sleep(backoff)
+    except Exception as exc:  # one request must never sink its siblings
+        entry.update(raised_fields(exc, tracker.outstanding_jobs, directory))
         entry["shards"] = tracker.summary(None)
         if manifest:
-            manifest.update(index, status="error")
+            manifest.record_error(index, entry)
         return entry
 
     os.makedirs(directory, exist_ok=True)
     report_path = os.path.join(directory, REPORT_FILENAME)
     with open(report_path, "w", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2)
+        payload = portable_batch_report(
+            report, enabled=portable_base is not None, backend="batch"
+        )
+        json.dump(payload, handle, indent=2)
         handle.write("\n")
-    job_ids = _job_ids(report)
     entry.update(
-        status=report["status"],
-        exit_code=_entry_exit_code(report["status"]),
-        job_id=job_ids[0] if len(job_ids) == 1 else None,
-        job_ids=job_ids,
-        report=report_path,
-        shards=tracker.summary(report),
+        collected_fields(
+            report,
+            tracker.summary(report),
+            report_path,
+            portable_base,
+            tracker.outstanding_jobs,
+        )
     )
-    if _client_interrupted(report):
-        entry["interrupted"] = True
     if manifest:
         manifest.update(
-            index, status=entry["status"], job_id=entry["job_id"], job_ids=job_ids
+            index,
+            status=entry["status"],
+            job_id=entry["job_id"],
+            job_ids=entry["job_ids"],
         )
     return entry
 
@@ -234,59 +263,47 @@ SET_PREFLIGHT_CODE = "batch_set_preflight_failed"
 
 
 def _preflight_set(
-    paths: list[str], preflight: Callable[..., Any], run_kwargs: dict[str, Any]
-) -> None:
-    """Run ``preflight`` over every member; raise one error naming all failures."""
+    paths: list[str],
+    preflight: Callable[..., Any],
+    run_kwargs: dict[str, Any],
+    attaches: list[dict[str, Any]],
+    *,
+    dry_run: bool,
+) -> dict[int, dict[str, Any]]:
+    """Collect built-in dry-run plans in order and report all preflight failures."""
+    plans: dict[int, dict[str, Any]] = {}
     failures: list[str] = []
-    for path in paths:
+    carried: list[str] = []  # the callers' strings the refusal names (#10741)
+    for i, (path, attach) in enumerate(zip(paths, attaches, strict=True)):
+        options = run_kwargs
+        if preflight is preflight_batch_request:
+            options = {**attempt_kwargs(attach, run_kwargs, False), "dry_run": dry_run}
+            if dry_run:
+                plans[i] = {}
+                options["plan_out"] = plans[i]
         try:
-            preflight(path, **run_kwargs)
+            preflight(path, **options)
         except (SimError, OutputLockError) as exc:
             code = getattr(exc, "code", None)
             failures.append(f"{path}: {code + ': ' if code else ''}{exc}")
+            carried += [path, *getattr(exc, "carried", ())]
     if failures:
         raise SimError(
             f"--batch-set refused before submitting anything: {len(failures)} of "
             f"{len(paths)} request(s) failed validation:\n  " + "\n  ".join(failures),
             code=SET_PREFLIGHT_CODE,
+            carried=carried,
         )
-
-
-def print_set_text(report: dict) -> None:
-    if report.get("dry_run"):
-        print("dry run: every member passed preflight; nothing was submitted")
-    print(
-        f"status: {report['status']}  requests: {report['request_count']}  "
-        f"submitted: {report['submitted']}  refused: {report['refused']}  "
-        f"max_in_flight: {report['max_in_flight']}"
-    )
-    for entry in report["requests"]:
-        line = f"  {entry['request']}  [{entry['status']}]"
-        if entry["job_ids"]:
-            line += f"  job={','.join(entry['job_ids'])}"
-        error = entry["error"]
-        if error:
-            line += f"  {error['code'] or 'error'}: {error['message']}"
-        print("\n".join([line, *shard_text_lines(entry)]))
-
-
-def _launch_budget(capacity_wait_s: Any) -> float | None:
-    """The pending-job budget (issue #5324): ``capacity_wait_s`` when it is a
-    positive number, else ``None`` (no bound -- the pre-existing behaviour)."""
-    if isinstance(capacity_wait_s, bool) or not isinstance(
-        capacity_wait_s, int | float
-    ):
-        return None
-    return float(capacity_wait_s) if capacity_wait_s > 0 else None
+    return plans
 
 
 def _execute_members(
     paths: list[str],
-    dirs: list[str],
     manifest: _Manifest,
     workers: int,
     launch_budget: float | None,
     run_member: Callable[[int, _ShardTracker], dict[str, Any]],
+    capacity_retries: int = 0,
 ) -> list[dict[str, Any]]:
     """Run every member on at most ``workers`` daemon threads and return one
     entry per member, always (issue #5324).
@@ -305,9 +322,18 @@ def _execute_members(
     ``not_launched`` entries instead of being submitted -- but, once no live
     member remains to run them (#6278); while another member is still running,
     its worker keeps draining the unstarted members at the reduced
-    concurrency."""
+    concurrency.
+
+    Issue #9993: with ``capacity_retries`` a stalled member whose worker can
+    still re-submit it is held live instead of being abandoned, until
+    ``scan_stall`` in :mod:`klayout_tools.sim_set_tracker` gives up."""
     return _MemberScheduler(
-        paths, manifest, launch_budget, SET_POLL_INTERVAL_S, run_member
+        paths,
+        manifest,
+        launch_budget,
+        SET_POLL_INTERVAL_S,
+        run_member,
+        capacity_retries,
     ).run(workers)
 
 
@@ -318,79 +344,89 @@ def run_sim_set(
     max_in_flight: int = DEFAULT_MAX_IN_FLIGHT,
     run: Callable[..., dict[str, Any]] = run_sim,
     capacity_retries: int = 0,
+    member_capacity_retries: int | None = None,
+    retry_interrupted: int = 0,
     sleep: Callable[[float], None] = time.sleep,
+    cancel: Callable[[str, str], Any] = cancel_stalled_job,
     preflight: Callable[..., Any] | None = None,
     dry_run: bool = False,
     collect_partial: bool = False,
+    portable_paths: bool = False,
+    aggregate_path: str | None = None,
     **run_kwargs: Any,
 ) -> dict[str, Any]:
     """Run ``request_paths`` with at most ``max_in_flight`` in flight; return
     the aggregate envelope. Per-request failures are entries, never raised.
 
     ``capacity_retries`` (default 0: off) re-submits a request refused with a
-    capacity code up to that many more times, with doubling backoff.
+    capacity code up to that many more times, with doubling backoff. A member
+    whose job stays ``pending`` past ``capacity_wait_s`` is the same refusal
+    seen by the set (issue #9993): with a pass to spend it is not ended
+    ``not_launched`` but handed back to its own worker, which cancels the
+    job left queued through ``cancel(path, job_id)`` (the provisioner's
+    queued-only withdrawal) and submits again. Each re-submit is announced on
+    stderr and counted in the entry's additive ``capacity_retries``.
+    ``member_capacity_retries`` (issue #9725) is the caller's *explicit*
+    ``--capacity-retries`` for each sharded member's own capacity-retry
+    passes, which default on in the request; ``None`` leaves each request's
+    own value or that default, and an explicit ``0`` turns the passes off.
 
-    ``collect_partial`` (issue #5014): a member whose directory holds a
-    ``batch-shards.json`` is collected through the single-request
-    ``--attach <map> --collect-partial`` path (each shard read once, never
-    relaunched); unfinished units are reported missing, not fabricated.
-    Members without a shard map run as usual.
+    ``retry_interrupted`` (default 0: off; issue #9310) resumes a request
+    whose units came back ``batch_job_interrupted`` -- the fleet reclaimed its
+    Spot instance and the grace was waited out -- up to that many more times
+    with doubling backoff: its own ``run`` again with ``resume=True`` and the
+    same directory, so finished units are reused and the other members are
+    untouched. The entry carries ``interrupted_retries`` when any were used.
+    Only that diagnostic triggers it, never another code or a client
+    interrupt (see :mod:`klayout_tools.sim_set_member`).
 
-    ``resume=True`` in ``run_kwargs`` reaches every request's ``run`` call; each
-    request resumes from its own directory, so a sharded request re-attaches to
-    the shard jobs recorded there (issue #4005).
+    ``collect_partial`` (issue #5014) attaches to members with a
+    ``batch-shards.json`` and collects available results without relaunching.
+    Other members run as usual. ``resume=True`` lets each member resume from
+    its own directory (issue #4005).
 
-    **All-or-nothing preflight (issue #4972).** Before anything is submitted,
-    every member is resolved (with ``run_kwargs`` overrides applied) and put
-    through the submit path's own ceiling / split check
-    (:func:`~klayout_tools.sim_batch_plan.preflight_batch_request`). If any
-    member fails, a single :class:`SimError` names every failing member and nothing is
-    submitted or written. ``preflight`` replaces the check; by default it runs
-    only with the real ``run_sim`` (an injected ``run`` is a test double).
+    Preflight (issue #4972) applies the submit path's ceiling / split check to
+    every member with its overrides. One :class:`SimError` names all failures
+    before any submission or write. ``preflight`` replaces the default check,
+    which runs with the real ``run_sim``.
 
-    ``dry_run`` (issue #5012) stops after that preflight: nothing is submitted,
-    no manifest or output directory is written, and the fleet is never
-    contacted. The envelope carries ``dry_run: true`` and one ``dry_run``
-    entry per member."""
+    ``dry_run`` stops after preflight and returns a ``dry_run`` entry for each
+    member without contacting the fleet or writing any artifacts."""
     if not request_paths:
         raise SimError("--batch-set needs at least one request file")
     if isinstance(max_in_flight, bool) or max_in_flight < 1:
         raise SimError(f"--max-in-flight must be >= 1 (got {max_in_flight!r})")
     if isinstance(capacity_retries, bool) or capacity_retries < 0:
         raise SimError(f"--capacity-retries must be >= 0 (got {capacity_retries!r})")
+    if isinstance(retry_interrupted, bool) or retry_interrupted < 0:
+        raise SimError(f"--retry-interrupted must be >= 0 (got {retry_interrupted!r})")
 
-    if preflight is None and run is run_sim:
-        preflight = preflight_batch_request
-    if preflight is not None:
-        _preflight_set(request_paths, preflight, run_kwargs)
-
-    if dry_run:
-        return {
-            "schema_version": SET_SCHEMA_VERSION,
-            "status": "pass",
-            "dry_run": True,
-            "request_count": len(request_paths),
-            "max_in_flight": min(max_in_flight, len(request_paths)),
-            "submitted": 0,
-            "refused": 0,
-            "refused_codes": [],
-            "requests": [
-                {
-                    "index": i,
-                    "request": path,
-                    "status": "dry_run",
-                    "exit_code": 0,
-                    "job_id": None,
-                    "job_ids": [],
-                    "report": None,
-                    "error": None,
-                }
-                for i, path in enumerate(request_paths)
-            ],
-        }
+    run_kwargs = _with_member_capacity_retries(run_kwargs, member_capacity_retries)
 
     dirs = _request_dirs(request_paths, outdir)
+    _check_aggregate_destination(aggregate_path, dirs, reports=portable_paths)
+
+    # Use the same shard-map decision in preflight and execution.
+    attaches = [
+        collect_partial_attach(d, collect_partial and not dry_run) for d in dirs
+    ]
+    if preflight is None and run is run_sim:
+        preflight = preflight_batch_request
+    plans = {}
+    if preflight is not None:
+        plans = _preflight_set(
+            request_paths, preflight, run_kwargs, attaches, dry_run=dry_run
+        )
+
+    if dry_run:
+        return dry_run_report(request_paths, max_in_flight, plans, SET_SCHEMA_VERSION)
+
     manifest_dir = outdir if outdir is not None else os.path.dirname(dirs[0])
+    reference_dir = (
+        os.path.dirname(os.path.abspath(aggregate_path))
+        if aggregate_path
+        else manifest_dir
+    )
     manifest = _Manifest(
         os.path.join(manifest_dir, MANIFEST_FILENAME), request_paths, dirs
     )
@@ -398,7 +434,6 @@ def run_sim_set(
     launch_budget = _launch_budget(run_kwargs.get("capacity_wait_s"))
     requests = _execute_members(
         request_paths,
-        dirs,
         manifest,
         workers,
         launch_budget,
@@ -411,11 +446,18 @@ def run_sim_set(
             manifest,
             capacity_retries,
             sleep,
-            collect_partial,
+            attaches[i],
             tracker,
+            reference_dir if portable_paths else None,
+            retry_interrupted,
+            launch_budget_s=launch_budget,
+            cancel=cancel,
         ),
+        capacity_retries,
     )
 
+    # A previously absent file can now resolve through a filesystem case alias.
+    _check_aggregate_destination(aggregate_path, dirs, reports=portable_paths)
     errored = sum(1 for r in requests if r["status"] == "error")
     failed = sum(1 for r in requests if r["status"] == "fail")
     worst = max((r["exit_code"] for r in requests), default=0)

@@ -9,39 +9,19 @@
 #
 # Examples:
 #   loom start                    Start all agents from config
-#   loom start --only shepherd    Start only shepherd agents
 #   loom start --only builder     Start only builder agents
+#   loom start --only judge       Start only judge agents
 
 set -euo pipefail
 
 _LOOM_START_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../lib/config-resolver.sh
 source "$_LOOM_START_SCRIPT_DIR/../lib/config-resolver.sh"
+# shellcheck source=../lib/repo-root.sh
+source "$_LOOM_START_SCRIPT_DIR/../lib/repo-root.sh"
 
 # Find repository root
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            local main_repo
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then
-                echo "$main_repo"
-                return 0
-            fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo ""
-}
-
-REPO_ROOT=$(find_repo_root)
+REPO_ROOT="$(_find_workspace_root_from || true)"
 if [[ -z "$REPO_ROOT" ]]; then
     echo "Error: Not in a Loom workspace (.loom directory not found)" >&2
     exit 1
@@ -83,15 +63,15 @@ ${YELLOW}USAGE:${NC}
     loom start --help             Show this help
 
 ${YELLOW}OPTIONS:${NC}
-    --only <role>     Filter agents by role file (e.g., shepherd, builder, judge)
+    --only <role>     Filter agents by role file (e.g., builder, judge, curator)
     --dry-run         Preview what would be started without doing it
     --yes, -y         Non-interactive mode, skip prompts
     --force           Force restart of already-running agents
 
 ${YELLOW}EXAMPLES:${NC}
     loom start                    Start all agents from config
-    loom start --only shepherd    Start only shepherd agents
     loom start --only builder     Start only builder agents
+    loom start --only judge       Start only judge agents
     loom start --dry-run          Preview what would start
 
 ${YELLOW}CONFIGURATION:${NC}
@@ -180,7 +160,8 @@ _loom_start_config_tiers() {
 #      general contract, but NOT here. A typo'd config must still fail loudly
 #      (non-zero, explicit message) rather than silently degrading to "no
 #      terminals configured" -- so every EXISTING tier file is validated as
-#      parseable JSON before the merge is trusted.
+#      parseable JSON before the merge is trusted. A file holding several
+#      top-level values counts as malformed too (#15461).
 #   2. NO TERMINALS ANYWHERE: retargeted from "the legacy .loom/config.json
 #      file exists" to "the resolved config has a non-empty `terminals`
 #      array" -- absence of the legacy file no longer implies absence of
@@ -193,13 +174,20 @@ _loom_start_config_tiers() {
 check_config() {
     local tier_path
     while IFS= read -r tier_path; do
-        if [[ -f "$tier_path" ]] && ! jq empty "$tier_path" 2>/dev/null; then
+        # Slurped, the file is an array of its top-level JSON values: zero or
+        # one is fine (a blank tier contributes nothing, like the resolver's
+        # `{}`), several is malformed, and a parse error fails jq itself.
+        # `jq empty` could not tell these apart -- it ran once per value.
+        if [[ -f "$tier_path" ]] && ! jq -e -s 'length <= 1' "$tier_path" >/dev/null 2>&1; then
             echo -e "${RED}Error: Invalid JSON in $tier_path${NC}" >&2
             exit 1
         fi
     done < <(_loom_start_config_tiers "$REPO_ROOT")
 
-    EFFECTIVE_CONFIG="$(loom_resolve_config "$REPO_ROOT")"
+    # A failed resolve (jq itself) is neither of the two soft conditions above:
+    # it is fatal, and the checked wrapper names the step and the root rather
+    # than leaving jq's raw stderr as the only output (#15873).
+    EFFECTIVE_CONFIG=$(loom_resolve_config_checked "$REPO_ROOT" "loom-start") || exit $?
 
     local has_terminals
     has_terminals=$(echo "$EFFECTIVE_CONFIG" | jq '(.terminals // []) | length > 0' 2>/dev/null || echo false)

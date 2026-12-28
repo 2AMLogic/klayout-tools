@@ -17,10 +17,10 @@ the go/no-go result these fixtures back.
 
 ## Why plain-text netlists, not gzipped
 
-Unlike `tests/corpus/legalize/`'s DEF/LEF fixtures (binary, gzip-compressed),
-these are Yosys-emitted Verilog — small even uncompressed (44 KB / 26 KB /
-83 KB, ~155 KB total) and far more useful to a reviewer as readable diffs
-when `regenerate.sh` is re-run after an ABC/Yosys version bump.
+Unlike the DEF/LEF fixtures a placement-stage corpus carries (binary,
+gzip-compressed), these are Yosys-emitted Verilog — small even uncompressed
+(44 KB / 26 KB / 83 KB, ~155 KB total) and far more useful to a reviewer as
+readable diffs when `regenerate.sh` is re-run after an ABC/Yosys version bump.
 
 ## Why the liberty file itself is not checked in
 

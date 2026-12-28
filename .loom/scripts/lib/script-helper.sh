@@ -54,17 +54,15 @@
 # provisioning path and exits 1 (there is no Python fallback any more — the
 # Python modules these subcommands replaced were deleted in #4275).
 
-# Find the repository root from a starting directory.
+# The project-root resolver. `_lsh_find_repo_root` is a thin delegate to
+# lib/repo-root.sh so the rule lives in ONE place (#16397): $LOOM_PROJECT_ROOT,
+# else the cwd's git root — never derived from the stub's own location, which
+# in a linked install is the Loom payload, not the caller's repo.
+# shellcheck source=repo-root.sh
+source "$(dirname "${BASH_SOURCE[0]}")/repo-root.sh"
+
 _lsh_find_repo_root() {
-    local dir="${1:-$(pwd)}"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.git" ]] || [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    return 1
+    _find_repo_root
 }
 
 # LOOM_SCRIPT_HELPER_MISSING_RC — the exit code used when no loom-daemon can be
@@ -84,9 +82,8 @@ loom_exec_script_helper() {
     # ${BASH_SOURCE[1]:-$0} hardens the caller-frame lookup the same way
     # run_loom_tool did (#3680): every call site is a bash-shebang'd script, so
     # BASH_SOURCE is populated, but the bare bashism would break if that changed.
-    local script_dir repo_root bin
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[1]:-$0}")" && pwd)"
-    repo_root="$(_lsh_find_repo_root "$script_dir")" || repo_root=""
+    local repo_root bin tools
+    repo_root="$(_lsh_find_repo_root)" || repo_root=""
 
     # LOOM_DAEMON_SELF_BIN: which binary IMPLEMENTS this stub, as distinct from
     # LOOM_DAEMON_BIN, which means "the loom-daemon binary a script should
@@ -152,14 +149,75 @@ loom_exec_script_helper() {
         loom_daemon_exec_checked "${BASH_SOURCE[1]:-$0}" "$bin" "$subcommand" "$@"
     fi
 
+    # No loom-daemon resolved. A subcommand loom-tools backstops (the worktree
+    # family, #14476) runs on loom-tools instead of refusing: the same handler,
+    # on a tools-only install. Like the slice path above it is exec'd directly —
+    # the caller's `# requires-daemon:` floor names a DAEMON version, and
+    # loom-tools has no daemon to be too old for — so the subcommand's own exit
+    # code still reaches the caller unmodified.
+    if loom_tools_backstops "$subcommand" \
+        && tools="$(loom_tools_backstop_bin "$subcommand" "$repo_root")"; then
+        exec "$tools" "$subcommand" "$@"
+    fi
+
     printf '%s\n\n' "[ERROR] loom-daemon not found (needed for '$subcommand')." >&2
     echo "This script is a thin stub over the native \`loom-daemon $subcommand\`" >&2
     echo "subcommand (issue #4275). Provide a binary by either:" >&2
     echo "  - setting LOOM_DAEMON_SELF_BIN=/path/to/loom-daemon (the binary that IMPLEMENTS this subcommand, checked first) or LOOM_DAEMON_BIN=/path/to/loom-daemon, or" >&2
+    if loom_tools_backstops "$subcommand"; then
+        echo "  - installing loom-tools, which serves it too (LOOM_TOOLS_BIN=/path/to/loom-tools, on PATH, or in \${LOOM_DAEMON_BIN_DIR:-\$HOME/.local/bin})," >&2
+    fi
     if [[ -n "$repo_root" && -d "$repo_root/loom-daemon" ]]; then
         echo "  - building it: cargo build --release --manifest-path $repo_root/loom-daemon/Cargo.toml" >&2
     else
         echo "  - re-running the Loom installer, which provisions loom-daemon onto PATH" >&2
     fi
     exit "${LOOM_SCRIPT_HELPER_MISSING_RC:-1}"
+}
+
+# requires-daemon: script-invocation optional   a binary without it records nothing; the calling script is unaffected
+#
+# loom_record_script_invocation <script-basename> -- leave one usage record
+# for this run of a script that has no in-repo caller (#17622).
+#
+# A few shipped scripts are operator-manual surfaces. Nothing in this repo
+# calls them, so nothing here can say whether anyone still runs them. Each of
+# them calls this once, before it can exit, and `loom-daemon script-invocation
+# record` appends one line to a host-local journal (the Rust side,
+# loom-daemon/src/script_invocation.rs, owns the record: its fields, its
+# closed set of script names and where it is stored).
+#
+# This function only reaches the daemon, and it is built so the calling script
+# cannot tell whether it did:
+#
+#   * It writes nothing to stdout or stderr and always returns 0, whatever the
+#     binary printed or exited with. An old binary without the subcommand, a
+#     journal that cannot be written and a name the daemon does not record all
+#     look the same to the caller: nothing happened.
+#   * No daemon is not an error. check-shutdown.sh and validate-roles.sh are
+#     kept precisely because they work without one.
+#   * It resolves the INSTALLED daemon only (loom_locate_installed_daemon_bin),
+#     after the $LOOM_DAEMON_SELF_BIN pin every stub honours, and never probes
+#     a repo-local build: that probe can run cargo, and a usage record is not
+#     worth a network wait.
+#   * The subcommand makes no network call. It runs in the foreground, so the
+#     record exists when the script exits.
+#
+# The name is passed as a literal by each caller, never derived from $0: a
+# renamed copy or a symlink would otherwise put an arbitrary string, or a path,
+# into the record.
+loom_record_script_invocation() {
+    local name="${1:-}" bin="" locator
+    [[ -n "$name" ]] || return 0
+    # Readable first, then sourced: a caller under `set -e` on bash 3.2 exits on
+    # a `source` of a missing file even with `|| return 0` after it, so a
+    # partial install without the locator must never reach the `source`.
+    locator="$(dirname "${BASH_SOURCE[0]}")/locate-daemon-bin.sh"
+    [[ -r "$locator" ]] || return 0
+    # shellcheck source=/dev/null
+    source "$locator" 2>/dev/null || return 0
+    bin="$({ loom_daemon_self_bin_override || loom_locate_installed_daemon_bin; } 2>/dev/null)" || bin=""
+    [[ -n "$bin" ]] || return 0
+    "$bin" script-invocation record --script "$name" >/dev/null 2>&1 </dev/null || true
+    return 0
 }

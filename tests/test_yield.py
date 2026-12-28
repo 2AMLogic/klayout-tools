@@ -2031,13 +2031,12 @@ def _derivation_inputs(tmp_path, nominal=None, control=None):
 def _hand_authored_measurements(description=None):
     """What a careful caller would have had to extract by hand -- the
     sample-set equivalent of the two fixture reports above."""
-    iq_nominal = [5.0 + 0.01 * i for i in range(200) if i not in (2, 3)]
-    iq_control = [15.0 + 0.01 * i for i in range(200) if i != 2]
     return [
         {
             "name": "vos",
             "unit": "V",
             "samples": _NOMINAL_VOS[5:],
+            "sample_corners": [_DET_CORNER] * 195,
             "errored": 1,
             "inconclusive": 4,
             "failed_unmeasurable": 2,
@@ -2057,7 +2056,8 @@ def _hand_authored_measurements(description=None):
         {
             "name": "iq",
             "unit": "uA",
-            "samples": iq_nominal,
+            "samples": [5.0 + 0.01 * i for i in range(200) if i not in (2, 3)],
+            "sample_corners": [_DET_CORNER] * 198,
             "errored": 0,
             "inconclusive": 2,
             "failed_unmeasurable": 0,
@@ -2065,7 +2065,7 @@ def _hand_authored_measurements(description=None):
             "limits": {"max": 10.0},
             "source_corners": [_DET_CORNER],
             "negative_control": {
-                "samples": iq_control,
+                "samples": [15.0 + 0.01 * i for i in range(200) if i != 2],
                 "errored": 0 + 1,
                 "failed_unmeasurable": 0,
                 "censored": 0,

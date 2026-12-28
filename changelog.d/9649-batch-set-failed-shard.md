@@ -1,0 +1,1 @@
+- **Batch sets report failed shards with their runner error when available** (#9649).

@@ -303,7 +303,7 @@ def test_git_helper_never_raises_when_git_is_missing(monkeypatch, tmp_path):
     def _raise(*args, **kwargs):
         raise OSError("git not installed")
 
-    monkeypatch.setattr(build_identity.subprocess, "run", _raise)
+    monkeypatch.setattr(_version_scheme.subprocess, "run", _raise)
     assert build_identity._git(str(tmp_path), "rev-parse", "HEAD") is None
 
 
@@ -424,7 +424,7 @@ def test_version_report_shape():
 def test_cli_version_json(capsys):
     assert main(["version", "--format", "json"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload == build_identity.version_report()
+    assert payload.pop("commands") and payload == build_identity.version_report()
 
 
 def test_cli_version_text(capsys):
@@ -515,7 +515,7 @@ def test_recorded_klayout_version_expected_reads_build_info(monkeypatch):
     module.KLAYOUT_VERSION_EXPECTED = "0.30.10"
     monkeypatch.setitem(sys.modules, "klayout_tools._build_info", module)
 
-    assert build_identity._recorded_klayout_version_expected() == "0.30.10"
+    assert build_identity.recorded_klayout_version_expected() == "0.30.10"
 
 
 def test_recorded_klayout_version_expected_none_without_build_info(monkeypatch):
@@ -523,7 +523,7 @@ def test_recorded_klayout_version_expected_none_without_build_info(monkeypatch):
     # This editable/source checkout carries no `_build_info` module at all
     # (see this file's own docstring), so the real import fails -- the same
     # `ImportError` path `_recorded_identity` already exercises.
-    assert build_identity._recorded_klayout_version_expected() is None
+    assert build_identity.recorded_klayout_version_expected() is None
 
 
 def test_recorded_klayout_version_expected_tolerates_a_malformed_record(monkeypatch):
@@ -531,7 +531,7 @@ def test_recorded_klayout_version_expected_tolerates_a_malformed_record(monkeypa
     module.KLAYOUT_VERSION_EXPECTED = 17  # wrong type -- never fabricate a string
     monkeypatch.setitem(sys.modules, "klayout_tools._build_info", module)
 
-    assert build_identity._recorded_klayout_version_expected() is None
+    assert build_identity.recorded_klayout_version_expected() is None
 
 
 def test_checkout_klayout_version_expected_reads_uv_lock(tmp_path):
@@ -577,7 +577,7 @@ def test_checkout_klayout_version_expected_ignores_untracked_venv(tmp_path):
 
 def test_klayout_version_expected_prefers_recorded_over_live_probe(monkeypatch):
     monkeypatch.setattr(
-        build_identity, "_recorded_klayout_version_expected", lambda: "0.30.10"
+        build_identity, "recorded_klayout_version_expected", lambda: "0.30.10"
     )
 
     def _fail():  # pragma: no cover - must not be reached
@@ -590,7 +590,7 @@ def test_klayout_version_expected_prefers_recorded_over_live_probe(monkeypatch):
 
 def test_klayout_version_expected_falls_back_to_live_probe(monkeypatch):
     monkeypatch.setattr(
-        build_identity, "_recorded_klayout_version_expected", lambda: None
+        build_identity, "recorded_klayout_version_expected", lambda: None
     )
     monkeypatch.setattr(
         build_identity, "_checkout_klayout_version_expected", lambda: "0.30.9"
@@ -608,88 +608,6 @@ def test_version_report_includes_klayout_fields(monkeypatch):
     assert report["klayout_version_expected"] == "0.30.10"
 
 
-# --------------------------------------------------------------------------- #
-# grading_ruleset_id (issue #2216) -- distinguishing installs that claim the
-# same `klt` version but ship different `signoff.py` grading rules.
-# --------------------------------------------------------------------------- #
-
-
-def test_grading_ruleset_id_is_a_sha256_prefixed_hash():
-    ruleset_id = build_identity.grading_ruleset_id()
-    assert ruleset_id is not None
-    assert ruleset_id.startswith("sha256:")
-    assert len(ruleset_id) == len("sha256:") + 64
-
-
-def test_grading_ruleset_id_is_stable_across_calls():
-    """Same running build, called twice -- must not fabricate churn."""
-    assert build_identity.grading_ruleset_id() == build_identity.grading_ruleset_id()
-
-
-def test_grading_ruleset_id_identical_for_byte_identical_content_at_a_different_path(
-    tmp_path,
-):
-    """AC: a registry wheel and a `git+...` snapshot of the same tag ship
-    byte-identical `signoff.py` source at different install paths (neither
-    has the other's `.git` history to compare against) -- the id must match
-    regardless of where the file physically lives."""
-    real_path = build_identity._grading_module_path()
-    content = Path(real_path).read_bytes()
-
-    copy_a = tmp_path / "install_a" / "signoff.py"
-    copy_b = tmp_path / "install_b" / "signoff.py"
-    copy_a.parent.mkdir()
-    copy_b.parent.mkdir()
-    copy_a.write_bytes(content)
-    copy_b.write_bytes(content)
-
-    def _hash_at(path: Path) -> str | None:
-        monkeypatch_target = str(path)
-        original = build_identity._grading_module_path
-        build_identity._grading_module_path = lambda: monkeypatch_target
-        try:
-            return build_identity.grading_ruleset_id()
-        finally:
-            build_identity._grading_module_path = original
-
-    id_a = _hash_at(copy_a)
-    id_b = _hash_at(copy_b)
-    assert id_a == id_b == build_identity.grading_ruleset_id()
-
-
-def test_grading_ruleset_id_changes_when_the_grading_module_content_changes(
-    tmp_path, monkeypatch
-):
-    """AC: the identifier changes when `signoff.py`'s grading logic changes."""
-    module_copy = tmp_path / "signoff.py"
-    module_copy.write_text("# grading logic, version A\n")
-    monkeypatch.setattr(
-        build_identity, "_grading_module_path", lambda: str(module_copy)
-    )
-    before = build_identity.grading_ruleset_id()
-
-    module_copy.write_text("# grading logic, version B -- a rule changed\n")
-    after = build_identity.grading_ruleset_id()
-
-    assert before != after
-    assert before is not None and before.startswith("sha256:")
-    assert after is not None and after.startswith("sha256:")
-
-
-def test_grading_ruleset_id_none_when_the_module_is_missing(tmp_path, monkeypatch):
-    missing = tmp_path / "does-not-exist" / "signoff.py"
-    monkeypatch.setattr(build_identity, "_grading_module_path", lambda: str(missing))
-    assert build_identity.grading_ruleset_id() is None
-
-
-def test_version_report_includes_grading_ruleset_id(monkeypatch):
-    monkeypatch.setattr(
-        build_identity, "grading_ruleset_id", lambda: "sha256:" + "a" * 64
-    )
-    report = build_identity.version_report()
-    assert report["grading_ruleset_id"] == "sha256:" + "a" * 64
-
-
 def test_version_flag_does_not_probe_git_for_unrelated_commands(monkeypatch):
     """`--version` is resolved lazily: building the parser for some other
     command must not shell out to git on every klt invocation."""
@@ -698,5 +616,5 @@ def test_version_flag_does_not_probe_git_for_unrelated_commands(monkeypatch):
     def _fail(*args, **kwargs):  # pragma: no cover - must not be reached
         raise AssertionError("git probed while merely building the parser")
 
-    monkeypatch.setattr(build_identity.subprocess, "run", _fail)
+    monkeypatch.setattr(subprocess, "run", _fail)
     create_parser().parse_args(["deck", "hash", "--deck", "sky130"])

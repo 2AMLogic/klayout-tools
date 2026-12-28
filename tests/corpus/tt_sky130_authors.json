@@ -1,0 +1,609 @@
+{
+  "schema_version": 1,
+  "shuttle": "tt06",
+  "source": {
+    "repository": "https://github.com/TinyTapeout/tinytapeout-06",
+    "commit": "4f8caad5f922725e81f85e38e301f856363efbde",
+    "license": {
+      "spdx": "Apache-2.0",
+      "file": "LICENSE",
+      "url": "https://raw.githubusercontent.com/TinyTapeout/tinytapeout-06/4f8caad5f922725e81f85e38e301f856363efbde/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    }
+  },
+  "stage": "synthesis",
+  "comparability_filter": {
+    "library": "sky130_fd_sc_hd",
+    "excluded_patterns": [
+      "buf_\\d+",
+      "conb_\\d+",
+      "tap.*",
+      "fill.*",
+      "decap.*",
+      "diode.*"
+    ]
+  },
+  "liberty": {
+    "name": "sky130_fd_sc_hd__tt_025C_1v80",
+    "content_hash": "sha256:8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135"
+  },
+  "klt_pins": {
+    "yosys": "Yosys 0.67+post (git sha1 b8e7da6f40ae8f552c116bf6c359b07c6533e159, Release, GNU /usr/bin/c++ 13.3.0)",
+    "abc": "UC Berkeley, ABC 1.01",
+    "klt_version": "0.9.3.dev5792+g66333db112d3",
+    "klt_git_commit": "66333db112d3d24abbf4cbb4db5886f661e80709",
+    "pdk": {
+      "name": "sky130A",
+      "version": "open_pdks f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+    },
+    "deck": {
+      "name": "sky130_fd_sc_hd__tt_025C_1v80",
+      "content_hash": "sha256:8e78e14442062dba34d414fca6490b2f6b96038d4510d1438ca44fee31487135"
+    },
+    "openroad": "26Q3-1510-g6cb3f2b704"
+  },
+  "total": 4,
+  "measured": 4,
+  "filtered_joined": 4,
+  "excluded": 0,
+  "designs": [
+    {
+      "macro": "tt_um_8bitALU",
+      "repo": "https://github.com/EdricOngKhaiJieh/8bitALU_verilog",
+      "commit": "f9bcfd7d3cb6da2972d1678d9ec5e9402ae9eecb",
+      "title": "8bit ALU",
+      "author": "David Parent, Chih-Kaun Ho, Edric Ong",
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "authors": {
+        "artifact": {
+          "stage": "synthesis",
+          "path": "projects/tt_um_8bitALU/stats/synthesis-stats.txt",
+          "url": "https://raw.githubusercontent.com/TinyTapeout/tinytapeout-06/4f8caad5f922725e81f85e38e301f856363efbde/projects/tt_um_8bitALU/stats/synthesis-stats.txt",
+          "sha256": "7444ca36396c97f29429829934e912d594450065331132ea24bdd91be60db30f"
+        },
+        "flow": {
+          "commit_id": {
+            "path": "projects/tt_um_8bitALU/commit_id.json",
+            "url": "https://raw.githubusercontent.com/TinyTapeout/tinytapeout-06/4f8caad5f922725e81f85e38e301f856363efbde/projects/tt_um_8bitALU/commit_id.json",
+            "sha256": "eca07e4af3b8f52f32630b7a388487821dfd91547beb7878db13397529ec43a1"
+          },
+          "openlane_version": "OpenLane eaba5192c45aa333ab45216ce1773d75d539e9b3",
+          "pdk_version": "open_pdks cd1748bb197f9b7af62a54507de6624e30363943"
+        },
+        "cells": 115,
+        "area_um2": 1017.2256,
+        "cells_by_type": {
+          "sky130_fd_sc_hd__a2111o_2": 1,
+          "sky130_fd_sc_hd__a211o_2": 5,
+          "sky130_fd_sc_hd__a211oi_2": 1,
+          "sky130_fd_sc_hd__a21bo_2": 1,
+          "sky130_fd_sc_hd__a21o_2": 2,
+          "sky130_fd_sc_hd__a21oi_2": 4,
+          "sky130_fd_sc_hd__a22o_2": 3,
+          "sky130_fd_sc_hd__a31o_2": 2,
+          "sky130_fd_sc_hd__a41o_2": 1,
+          "sky130_fd_sc_hd__and2_2": 2,
+          "sky130_fd_sc_hd__and2b_2": 2,
+          "sky130_fd_sc_hd__and3_2": 1,
+          "sky130_fd_sc_hd__buf_1": 4,
+          "sky130_fd_sc_hd__conb_1": 16,
+          "sky130_fd_sc_hd__dfxtp_2": 8,
+          "sky130_fd_sc_hd__inv_2": 6,
+          "sky130_fd_sc_hd__mux2_2": 1,
+          "sky130_fd_sc_hd__nand2_2": 9,
+          "sky130_fd_sc_hd__nand4_2": 1,
+          "sky130_fd_sc_hd__nor2_2": 7,
+          "sky130_fd_sc_hd__nor2b_2": 1,
+          "sky130_fd_sc_hd__nor3_2": 1,
+          "sky130_fd_sc_hd__nor3b_2": 1,
+          "sky130_fd_sc_hd__o2111ai_2": 1,
+          "sky130_fd_sc_hd__o211a_2": 4,
+          "sky130_fd_sc_hd__o21a_2": 5,
+          "sky130_fd_sc_hd__o21ai_2": 1,
+          "sky130_fd_sc_hd__o21ba_2": 4,
+          "sky130_fd_sc_hd__o221a_2": 3,
+          "sky130_fd_sc_hd__o22a_2": 1,
+          "sky130_fd_sc_hd__o2bb2a_2": 1,
+          "sky130_fd_sc_hd__or2_2": 2,
+          "sky130_fd_sc_hd__or2b_2": 3,
+          "sky130_fd_sc_hd__or3_2": 2,
+          "sky130_fd_sc_hd__or3b_2": 3,
+          "sky130_fd_sc_hd__or4b_2": 1,
+          "sky130_fd_sc_hd__xnor2_2": 3,
+          "sky130_fd_sc_hd__xor2_2": 1
+        },
+        "excluded_for_comparability": {
+          "sky130_fd_sc_hd__buf_1": {
+            "count": 4,
+            "area_um2": 15.0144
+          },
+          "sky130_fd_sc_hd__conb_1": {
+            "count": 16,
+            "area_um2": 60.0576
+          }
+        },
+        "filtered": {
+          "cells": 95,
+          "area_um2": 942.1536
+        }
+      },
+      "klt": {
+        "cells": 110,
+        "area_um2": 760.7296,
+        "netlist_sha256": "508df7541928f958de59dd064b7d88502c8a77ba40bbc186924227009d100788",
+        "cells_by_type": {
+          "sky130_fd_sc_hd__a211oi_1": 2,
+          "sky130_fd_sc_hd__a211oi_2": 1,
+          "sky130_fd_sc_hd__a21o_1": 2,
+          "sky130_fd_sc_hd__a21oi_1": 8,
+          "sky130_fd_sc_hd__a221oi_2": 1,
+          "sky130_fd_sc_hd__a22oi_1": 2,
+          "sky130_fd_sc_hd__a2bb2oi_1": 1,
+          "sky130_fd_sc_hd__a311o_1": 1,
+          "sky130_fd_sc_hd__a311oi_1": 1,
+          "sky130_fd_sc_hd__a31oi_1": 1,
+          "sky130_fd_sc_hd__a32o_1": 1,
+          "sky130_fd_sc_hd__a41oi_1": 1,
+          "sky130_fd_sc_hd__and2_1": 1,
+          "sky130_fd_sc_hd__and2_4": 1,
+          "sky130_fd_sc_hd__and2b_1": 1,
+          "sky130_fd_sc_hd__buf_2": 1,
+          "sky130_fd_sc_hd__buf_4": 1,
+          "sky130_fd_sc_hd__clkbuf_1": 2,
+          "sky130_fd_sc_hd__conb_1": 16,
+          "sky130_fd_sc_hd__dfxtp_1": 7,
+          "sky130_fd_sc_hd__inv_1": 3,
+          "sky130_fd_sc_hd__maj3_1": 1,
+          "sky130_fd_sc_hd__maj3_2": 1,
+          "sky130_fd_sc_hd__mux2i_1": 1,
+          "sky130_fd_sc_hd__nand2_1": 6,
+          "sky130_fd_sc_hd__nand2b_1": 6,
+          "sky130_fd_sc_hd__nand3_1": 1,
+          "sky130_fd_sc_hd__nand3b_1": 1,
+          "sky130_fd_sc_hd__nor2_1": 13,
+          "sky130_fd_sc_hd__nor2_4": 1,
+          "sky130_fd_sc_hd__nor2b_1": 2,
+          "sky130_fd_sc_hd__nor3_1": 6,
+          "sky130_fd_sc_hd__o211ai_1": 1,
+          "sky130_fd_sc_hd__o21ai_0": 5,
+          "sky130_fd_sc_hd__o21ai_1": 1,
+          "sky130_fd_sc_hd__o311a_1": 2,
+          "sky130_fd_sc_hd__o41ai_1": 1,
+          "sky130_fd_sc_hd__or2_2": 2,
+          "sky130_fd_sc_hd__xnor2_1": 2,
+          "sky130_fd_sc_hd__xnor2_2": 1,
+          "sky130_fd_sc_hd__xnor3_1": 1
+        },
+        "excluded_for_comparability": {
+          "sky130_fd_sc_hd__buf_2": {
+            "count": 1,
+            "area_um2": 5.0048
+          },
+          "sky130_fd_sc_hd__buf_4": {
+            "count": 1,
+            "area_um2": 7.5072
+          },
+          "sky130_fd_sc_hd__conb_1": {
+            "count": 16,
+            "area_um2": 60.0576
+          }
+        },
+        "filtered": {
+          "cells": 92,
+          "area_um2": 688.16
+        }
+      },
+      "difference": {
+        "raw": {
+          "area_um2": -256.496,
+          "area_pct": -25.215252152521526,
+          "cells": -5
+        },
+        "filtered": {
+          "area_um2": -253.9936,
+          "area_pct": -26.95883134130146,
+          "cells": -3
+        }
+      }
+    },
+    {
+      "macro": "tt_um_ALU",
+      "repo": "https://github.com/JoseKaisen/ALU_3bits",
+      "commit": "aef5319d47e2f6644e4df935d932ae1136e0cc20",
+      "title": "3-bit ALU",
+      "author": "Jos\u00e9 Ra\u00f1a G\u00e1mez",
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "authors": {
+        "artifact": {
+          "stage": "synthesis",
+          "path": "projects/tt_um_ALU/stats/synthesis-stats.txt",
+          "url": "https://raw.githubusercontent.com/TinyTapeout/tinytapeout-06/4f8caad5f922725e81f85e38e301f856363efbde/projects/tt_um_ALU/stats/synthesis-stats.txt",
+          "sha256": "cc7c650c83b43164f53cb4c6d2e7d10ac3d3199340706b240b4d65a20098e750"
+        },
+        "flow": {
+          "commit_id": {
+            "path": "projects/tt_um_ALU/commit_id.json",
+            "url": "https://raw.githubusercontent.com/TinyTapeout/tinytapeout-06/4f8caad5f922725e81f85e38e301f856363efbde/projects/tt_um_ALU/commit_id.json",
+            "sha256": "388eff32edcd685719a0bbef1d84141accc1e13cdfba3ae05eb4fab3ce6153ec"
+          },
+          "openlane_version": "OpenLane eaba5192c45aa333ab45216ce1773d75d539e9b3",
+          "pdk_version": "open_pdks cd1748bb197f9b7af62a54507de6624e30363943"
+        },
+        "cells": 110,
+        "area_um2": 837.0528,
+        "cells_by_type": {
+          "sky130_fd_sc_hd__a211o_2": 4,
+          "sky130_fd_sc_hd__a21bo_2": 2,
+          "sky130_fd_sc_hd__a21o_2": 3,
+          "sky130_fd_sc_hd__a21oi_2": 3,
+          "sky130_fd_sc_hd__a22o_2": 3,
+          "sky130_fd_sc_hd__a31o_2": 3,
+          "sky130_fd_sc_hd__a31oi_2": 1,
+          "sky130_fd_sc_hd__a32o_2": 2,
+          "sky130_fd_sc_hd__and2_2": 6,
+          "sky130_fd_sc_hd__and2b_2": 2,
+          "sky130_fd_sc_hd__and3_2": 5,
+          "sky130_fd_sc_hd__and3b_2": 4,
+          "sky130_fd_sc_hd__buf_1": 5,
+          "sky130_fd_sc_hd__conb_1": 18,
+          "sky130_fd_sc_hd__inv_2": 3,
+          "sky130_fd_sc_hd__nand2_2": 11,
+          "sky130_fd_sc_hd__nand2b_2": 1,
+          "sky130_fd_sc_hd__nand4_2": 1,
+          "sky130_fd_sc_hd__nor2_2": 5,
+          "sky130_fd_sc_hd__nor3_2": 1,
+          "sky130_fd_sc_hd__o211a_2": 2,
+          "sky130_fd_sc_hd__o211ai_2": 3,
+          "sky130_fd_sc_hd__o21a_2": 2,
+          "sky130_fd_sc_hd__o21ai_2": 2,
+          "sky130_fd_sc_hd__o221a_2": 2,
+          "sky130_fd_sc_hd__o2bb2a_2": 1,
+          "sky130_fd_sc_hd__o311a_2": 1,
+          "sky130_fd_sc_hd__o31ai_2": 1,
+          "sky130_fd_sc_hd__or2_2": 5,
+          "sky130_fd_sc_hd__or2b_2": 2,
+          "sky130_fd_sc_hd__or3_2": 2,
+          "sky130_fd_sc_hd__or3b_2": 2,
+          "sky130_fd_sc_hd__xnor2_2": 2
+        },
+        "excluded_for_comparability": {
+          "sky130_fd_sc_hd__buf_1": {
+            "count": 5,
+            "area_um2": 18.768
+          },
+          "sky130_fd_sc_hd__conb_1": {
+            "count": 18,
+            "area_um2": 67.5648
+          }
+        },
+        "filtered": {
+          "cells": 87,
+          "area_um2": 750.72
+        }
+      },
+      "klt": {
+        "cells": 97,
+        "area_um2": 639.3632,
+        "netlist_sha256": "4744a8ad78bb149fa2f1bd3a5d8043cca91056313576f8f41b9cb7560317debe",
+        "cells_by_type": {
+          "sky130_fd_sc_hd__a211oi_1": 1,
+          "sky130_fd_sc_hd__a21oi_1": 4,
+          "sky130_fd_sc_hd__a221oi_1": 1,
+          "sky130_fd_sc_hd__a222oi_1": 3,
+          "sky130_fd_sc_hd__a22o_2": 1,
+          "sky130_fd_sc_hd__a22oi_1": 5,
+          "sky130_fd_sc_hd__a22oi_4": 1,
+          "sky130_fd_sc_hd__a31oi_1": 2,
+          "sky130_fd_sc_hd__and2_1": 2,
+          "sky130_fd_sc_hd__and2b_2": 1,
+          "sky130_fd_sc_hd__and3b_1": 1,
+          "sky130_fd_sc_hd__buf_2": 1,
+          "sky130_fd_sc_hd__buf_4": 2,
+          "sky130_fd_sc_hd__buf_6": 2,
+          "sky130_fd_sc_hd__conb_1": 18,
+          "sky130_fd_sc_hd__inv_1": 4,
+          "sky130_fd_sc_hd__inv_4": 1,
+          "sky130_fd_sc_hd__maj3_1": 1,
+          "sky130_fd_sc_hd__maj3_2": 1,
+          "sky130_fd_sc_hd__mux2_4": 1,
+          "sky130_fd_sc_hd__mux2i_1": 1,
+          "sky130_fd_sc_hd__nand2_1": 9,
+          "sky130_fd_sc_hd__nand2_2": 1,
+          "sky130_fd_sc_hd__nand3_1": 1,
+          "sky130_fd_sc_hd__nor2_1": 6,
+          "sky130_fd_sc_hd__nor2b_1": 2,
+          "sky130_fd_sc_hd__nor3_1": 1,
+          "sky130_fd_sc_hd__nor3b_1": 2,
+          "sky130_fd_sc_hd__nor3b_2": 1,
+          "sky130_fd_sc_hd__nor4_1": 1,
+          "sky130_fd_sc_hd__o211ai_2": 1,
+          "sky130_fd_sc_hd__o21ai_0": 1,
+          "sky130_fd_sc_hd__o311ai_0": 1,
+          "sky130_fd_sc_hd__or2b_1": 1,
+          "sky130_fd_sc_hd__xnor2_1": 9,
+          "sky130_fd_sc_hd__xor2_1": 6
+        },
+        "excluded_for_comparability": {
+          "sky130_fd_sc_hd__buf_2": {
+            "count": 1,
+            "area_um2": 5.0048
+          },
+          "sky130_fd_sc_hd__buf_4": {
+            "count": 2,
+            "area_um2": 15.0144
+          },
+          "sky130_fd_sc_hd__buf_6": {
+            "count": 2,
+            "area_um2": 22.5216
+          },
+          "sky130_fd_sc_hd__conb_1": {
+            "count": 18,
+            "area_um2": 67.5648
+          }
+        },
+        "filtered": {
+          "cells": 74,
+          "area_um2": 529.2576
+        }
+      },
+      "difference": {
+        "raw": {
+          "area_um2": -197.6896,
+          "area_pct": -23.61733931240658,
+          "cells": -13
+        },
+        "filtered": {
+          "area_um2": -221.4624,
+          "area_pct": -29.5,
+          "cells": -13
+        }
+      }
+    },
+    {
+      "macro": "tt_um_CKPope_top",
+      "repo": "https://github.com/CKPope/tt06-verilog-template",
+      "commit": "c93539faf09c864f1e4ed1ac31a8b16fcb5d7b73",
+      "title": "X/Y Controller",
+      "author": "Charles Pope",
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "authors": {
+        "artifact": {
+          "stage": "synthesis",
+          "path": "projects/tt_um_CKPope_top/stats/synthesis-stats.txt",
+          "url": "https://raw.githubusercontent.com/TinyTapeout/tinytapeout-06/4f8caad5f922725e81f85e38e301f856363efbde/projects/tt_um_CKPope_top/stats/synthesis-stats.txt",
+          "sha256": "3ec19009327cf0ef2758c107f9aace4bebe82492ad1c98fdb249a6d82fc6a846"
+        },
+        "flow": {
+          "commit_id": {
+            "path": "projects/tt_um_CKPope_top/commit_id.json",
+            "url": "https://raw.githubusercontent.com/TinyTapeout/tinytapeout-06/4f8caad5f922725e81f85e38e301f856363efbde/projects/tt_um_CKPope_top/commit_id.json",
+            "sha256": "565b55f5fe9e7cb8c6216372dbeb052d2bcd6eb8991b82433edbd1a62d575943"
+          },
+          "openlane_version": "OpenLane eaba5192c45aa333ab45216ce1773d75d539e9b3",
+          "pdk_version": "open_pdks cd1748bb197f9b7af62a54507de6624e30363943"
+        },
+        "cells": 146,
+        "area_um2": 1480.1696,
+        "cells_by_type": {
+          "sky130_fd_sc_hd__a21oi_2": 7,
+          "sky130_fd_sc_hd__a31o_2": 5,
+          "sky130_fd_sc_hd__a32o_2": 1,
+          "sky130_fd_sc_hd__and2_2": 1,
+          "sky130_fd_sc_hd__and2b_2": 3,
+          "sky130_fd_sc_hd__and3_2": 4,
+          "sky130_fd_sc_hd__and4_2": 2,
+          "sky130_fd_sc_hd__and4bb_2": 1,
+          "sky130_fd_sc_hd__buf_1": 3,
+          "sky130_fd_sc_hd__buf_2": 8,
+          "sky130_fd_sc_hd__conb_1": 16,
+          "sky130_fd_sc_hd__dfrtp_2": 3,
+          "sky130_fd_sc_hd__dfxtp_2": 20,
+          "sky130_fd_sc_hd__inv_2": 7,
+          "sky130_fd_sc_hd__mux2_2": 1,
+          "sky130_fd_sc_hd__nand2_2": 4,
+          "sky130_fd_sc_hd__nand3_2": 1,
+          "sky130_fd_sc_hd__nor2_2": 7,
+          "sky130_fd_sc_hd__nor3_2": 1,
+          "sky130_fd_sc_hd__o211a_2": 9,
+          "sky130_fd_sc_hd__o21a_2": 2,
+          "sky130_fd_sc_hd__o21ai_2": 8,
+          "sky130_fd_sc_hd__o22a_2": 1,
+          "sky130_fd_sc_hd__o31ai_2": 2,
+          "sky130_fd_sc_hd__or2_2": 9,
+          "sky130_fd_sc_hd__or2b_2": 5,
+          "sky130_fd_sc_hd__or3_2": 2,
+          "sky130_fd_sc_hd__or3b_2": 1,
+          "sky130_fd_sc_hd__or4b_2": 1,
+          "sky130_fd_sc_hd__xnor2_2": 10,
+          "sky130_fd_sc_hd__xor2_2": 1
+        },
+        "excluded_for_comparability": {
+          "sky130_fd_sc_hd__buf_1": {
+            "count": 3,
+            "area_um2": 11.2608
+          },
+          "sky130_fd_sc_hd__buf_2": {
+            "count": 8,
+            "area_um2": 40.0384
+          },
+          "sky130_fd_sc_hd__conb_1": {
+            "count": 16,
+            "area_um2": 60.0576
+          }
+        },
+        "filtered": {
+          "cells": 119,
+          "area_um2": 1368.8128
+        }
+      },
+      "klt": {
+        "cells": 169,
+        "area_um2": 1493.9328,
+        "netlist_sha256": "10c9d2cf839159f52c23500fb24820fcfb58f0af1ca99fbcb98c4bce2394e004",
+        "cells_by_type": {
+          "sky130_fd_sc_hd__a211o_1": 1,
+          "sky130_fd_sc_hd__a211oi_1": 6,
+          "sky130_fd_sc_hd__a21boi_2": 2,
+          "sky130_fd_sc_hd__a21oi_1": 6,
+          "sky130_fd_sc_hd__a21oi_2": 2,
+          "sky130_fd_sc_hd__a22o_2": 1,
+          "sky130_fd_sc_hd__a22oi_1": 2,
+          "sky130_fd_sc_hd__a41o_2": 2,
+          "sky130_fd_sc_hd__a41oi_1": 4,
+          "sky130_fd_sc_hd__and2_1": 2,
+          "sky130_fd_sc_hd__and2b_2": 8,
+          "sky130_fd_sc_hd__and3_1": 1,
+          "sky130_fd_sc_hd__and4_1": 2,
+          "sky130_fd_sc_hd__conb_1": 17,
+          "sky130_fd_sc_hd__dfrtp_1": 5,
+          "sky130_fd_sc_hd__dfstp_2": 1,
+          "sky130_fd_sc_hd__dfxtp_1": 20,
+          "sky130_fd_sc_hd__inv_1": 10,
+          "sky130_fd_sc_hd__maj3_1": 2,
+          "sky130_fd_sc_hd__mux2i_1": 8,
+          "sky130_fd_sc_hd__nand2_1": 1,
+          "sky130_fd_sc_hd__nand2_2": 2,
+          "sky130_fd_sc_hd__nand2b_1": 1,
+          "sky130_fd_sc_hd__nor2_1": 22,
+          "sky130_fd_sc_hd__nor2b_1": 8,
+          "sky130_fd_sc_hd__nor3b_1": 1,
+          "sky130_fd_sc_hd__nor4_1": 2,
+          "sky130_fd_sc_hd__nor4b_4": 1,
+          "sky130_fd_sc_hd__o21a_1": 2,
+          "sky130_fd_sc_hd__o21ai_1": 4,
+          "sky130_fd_sc_hd__o21ai_2": 2,
+          "sky130_fd_sc_hd__or2_1": 1,
+          "sky130_fd_sc_hd__or2_2": 2,
+          "sky130_fd_sc_hd__or2b_2": 2,
+          "sky130_fd_sc_hd__xnor2_1": 14,
+          "sky130_fd_sc_hd__xor2_1": 2
+        },
+        "excluded_for_comparability": {
+          "sky130_fd_sc_hd__conb_1": {
+            "count": 17,
+            "area_um2": 63.8112
+          }
+        },
+        "filtered": {
+          "cells": 152,
+          "area_um2": 1430.1216
+        }
+      },
+      "difference": {
+        "raw": {
+          "area_um2": 13.7632,
+          "area_pct": 0.9298393913778529,
+          "cells": 23
+        },
+        "filtered": {
+          "area_um2": 61.3088,
+          "area_pct": 4.478976234003657,
+          "cells": 33
+        }
+      }
+    },
+    {
+      "macro": "tt_um_LFSR_shivam",
+      "repo": "https://github.com/beaprog/tt06-LFSR",
+      "commit": "6bffe5f606707446700dc5dc43db8fa4d6a74394",
+      "title": "10-bit Linear feedback shift register",
+      "author": "Shivam Bhardwaj, Sachin Sharma, Pankaj Lodhi and Ambika Prasad Shah",
+      "license": {
+        "file": "LICENSE",
+        "spdx": "Apache-2.0"
+      },
+      "authors": {
+        "artifact": {
+          "stage": "synthesis",
+          "path": "projects/tt_um_LFSR_shivam/stats/synthesis-stats.txt",
+          "url": "https://raw.githubusercontent.com/TinyTapeout/tinytapeout-06/4f8caad5f922725e81f85e38e301f856363efbde/projects/tt_um_LFSR_shivam/stats/synthesis-stats.txt",
+          "sha256": "15969dd33890e2927cc144c853ba922bf7ecd089ca5c6d9580b26e9cefddb51f"
+        },
+        "flow": {
+          "commit_id": {
+            "path": "projects/tt_um_LFSR_shivam/commit_id.json",
+            "url": "https://raw.githubusercontent.com/TinyTapeout/tinytapeout-06/4f8caad5f922725e81f85e38e301f856363efbde/projects/tt_um_LFSR_shivam/commit_id.json",
+            "sha256": "eac87f3117990737d36e5359e73cd0128c49e26358edc103b41f74b9a758d1d1"
+          },
+          "openlane_version": "OpenLane eaba5192c45aa333ab45216ce1773d75d539e9b3",
+          "pdk_version": "open_pdks cd1748bb197f9b7af62a54507de6624e30363943"
+        },
+        "cells": 55,
+        "area_um2": 446.6784,
+        "cells_by_type": {
+          "sky130_fd_sc_hd__a2bb2o_2": 1,
+          "sky130_fd_sc_hd__and2b_2": 9,
+          "sky130_fd_sc_hd__buf_1": 9,
+          "sky130_fd_sc_hd__buf_2": 8,
+          "sky130_fd_sc_hd__conb_1": 16,
+          "sky130_fd_sc_hd__dfxtp_2": 10,
+          "sky130_fd_sc_hd__inv_2": 1,
+          "sky130_fd_sc_hd__nor2_2": 1
+        },
+        "excluded_for_comparability": {
+          "sky130_fd_sc_hd__buf_1": {
+            "count": 9,
+            "area_um2": 33.7824
+          },
+          "sky130_fd_sc_hd__buf_2": {
+            "count": 8,
+            "area_um2": 40.0384
+          },
+          "sky130_fd_sc_hd__conb_1": {
+            "count": 16,
+            "area_um2": 60.0576
+          }
+        },
+        "filtered": {
+          "cells": 22,
+          "area_um2": 312.8
+        }
+      },
+      "klt": {
+        "cells": 38,
+        "area_um2": 352.8384,
+        "netlist_sha256": "e19d1a496bd3757f8a2299b73495016a8851301cc11969ff4036e6917a07ca82",
+        "cells_by_type": {
+          "sky130_fd_sc_hd__and2b_2": 8,
+          "sky130_fd_sc_hd__conb_1": 16,
+          "sky130_fd_sc_hd__dfxtp_1": 10,
+          "sky130_fd_sc_hd__inv_1": 1,
+          "sky130_fd_sc_hd__nor2_1": 1,
+          "sky130_fd_sc_hd__nor2b_2": 1,
+          "sky130_fd_sc_hd__o22ai_1": 1
+        },
+        "excluded_for_comparability": {
+          "sky130_fd_sc_hd__conb_1": {
+            "count": 16,
+            "area_um2": 60.0576
+          }
+        },
+        "filtered": {
+          "cells": 22,
+          "area_um2": 292.7808
+        }
+      },
+      "difference": {
+        "raw": {
+          "area_um2": -93.84,
+          "area_pct": -21.008403361344538,
+          "cells": -17
+        },
+        "filtered": {
+          "area_um2": -20.0192,
+          "area_pct": -6.4,
+          "cells": 0
+        }
+      }
+    }
+  ]
+}

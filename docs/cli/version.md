@@ -6,7 +6,7 @@ was built from, and whether that commit is this version's release tag
 version this build/commit was tested against (issue #1490).
 
 ```
-klt version [--format text|json]
+klt version [--format text|json] [--require COMMAND[,COMMAND]...] [--require-option QUERY]
 klt --version            # same one-line string as `klt version --format text`
 ```
 
@@ -85,7 +85,11 @@ PEP 610 file in the installed `.dist-info` directory for URL/VCS installs).
   "reinstall_spec": "klayout-tools @ git+https://github.com/2AMLogic/klayout-tools@4f1c8a9b2d3e5f60718293a4b5c6d7e8f9a0b1c2",
   "grading_ruleset_id": "sha256:1a2b3c4d5e6f...",
   "klayout_version": "0.30.12",
-  "klayout_version_expected": "0.30.10"
+  "klayout_version_expected": "0.30.10",
+  "commands": [
+    {"name": "arith-gen", "summary": "…"},
+    {"name": "…", "summary": "…"}
+  ]
 }
 ```
 
@@ -137,13 +141,17 @@ PEP 610 file in the installed `.dist-info` directory for URL/VCS installs).
   tier-verdict report by different rules — a registry wheel built from a
   release tag, a `pip install git+...@<tag>` snapshot of that same tag, and a
   full-repo checkout that has moved past the tag on `main`. This field is a
-  `sha256:`-prefixed content hash of the shipped `signoff.py` grading module:
-  identical between two installs of byte-identical grading code regardless
-  of how each was installed, and different whenever the grading logic
-  changes — see [`signoff.md`'s "Identifying the grading
+  `sha256:`-prefixed content hash of the shipped `signoff*.py` grading
+  modules (issue #7434: every module in the package directory whose filename
+  matches — the grading rules and the `reason` vocabulary they emit are
+  spread across the whole leaf family — with each file's basename mixed into
+  the digest before its bytes, so a rename or a content move between leaves
+  changes the id too): identical between two installs of byte-identical
+  grading code regardless of how each was installed, and different whenever
+  the grading logic changes — see [`signoff.md`'s "Identifying the grading
   build"](signoff.md#identifying-the-grading-build) for the full mechanism,
   including `klt signoff --describe-grader`. `null` only if this install's
-  `signoff.py` cannot be read at all (never fabricated).
+  `signoff*.py` grading modules cannot be read at all (never fabricated).
 - `klayout_version` (issue #1490) — the KLayout engine actually resolved
   into this process (`klayout.__version__`, same value as
   `provenance.klayout_version`), or `null` if unresolvable.
@@ -151,6 +159,38 @@ PEP 610 file in the installed `.dist-info` directory for URL/VCS installs).
   build/commit was tested against, or `null` when unresolvable (a build made
   before this field existed, or a checkout with no reachable `uv.lock`). See
   "Pinning the KLayout engine version" below.
+- `commands` (issue #7324) — the top-level verbs this install provides, as
+  one `{"name", "summary"}` object per verb, sorted by `name` (`summary` is
+  the verb's one-line `klt --help` description). A version pin answers
+  *which release* is installed; this field answers the other half of a
+  toolchain pin check — *is it complete* (a partial/aborted install, a wheel
+  built without an optional extra, a locally patched checkout can all be the
+  right version yet miss commands). Read it instead of scraping `klt --help`,
+  which couples a probe to argparse's formatting and breaks silently toward
+  an empty command set on drift:
+
+  ```bash
+  klt version --format json | jq -e '.commands[].name | select(. == "drc")'
+  ```
+
+  Derived from the live parser's `<command>` choices, so the list cannot
+  drift from what `klt <cmd>` actually accepts; a verb hidden from
+  `klt --help` (`help=argparse.SUPPRESS`) is hidden here too. Top-level
+  verbs only — nested subcommands (`klt pdk find`, `klt deck …`) are not
+  listed, and no option is: to ask whether a command path accepts one, use
+  `--require-option` (next section but one). Additive; `schema_version`
+  stays `1`, and `--format text` still prints only the one-line version
+  string.
+- `required_commands` (issue #7331) — present **only** when `--require` is
+  passed: `{"required": [...], "missing": [...]}`, the requested top-level
+  verbs (de-duplicated, input order) and the subset this install does not
+  provide. Additive; `schema_version` stays `1`. See "Requiring commands:
+  `--require`" below.
+- `required_options` (issue #10459) — present **only** when
+  `--require-option` is passed: `{"required": [...], "missing": [...]}`, the
+  requested `<command path> --<option>` queries (de-duplicated, input order)
+  and the subset this install does not accept. Additive; `schema_version`
+  stays `1`. See "Requiring an option: `--require-option`" below.
 
 **`version`/`git_commit`/`git_tag`/`dirty`/`is_release` identify the
 *install*, not only the commit it came from** — two byte-legitimate installs
@@ -159,9 +199,175 @@ of the same pinned `<sha>` can report different values for all five (issue
 fresh re-render; see "These fields describe the install, not only the commit"
 under "Gating a build before doing work" below.
 
-Always exits `0`. Identifying the running build cannot fail — an
-unrecoverable identity is reported as `X.Y.Z.dev0+unknown` with
-`is_release: null`, never as an error.
+Without `--require`/`--require-option`, always exits `0`. Identifying the
+running build cannot fail — an unrecoverable identity is reported as
+`X.Y.Z.dev0+unknown` with `is_release: null`, never as an error. With either
+flag, exits `3` when a required verb, or a required option on its command
+path, is missing (next two sections); the report is still emitted.
+
+## Requiring commands: `--require` (issue #7331)
+
+`commands` answers "what does this install provide?"; `--require` turns that
+answer into a gate for a consumer that knows which verbs it invokes. A value
+is one top-level verb or a comma-separated list, and the flag repeats:
+
+```
+klt version --require drc,lvs --require deck --format json
+```
+
+The normal payload is emitted as usual, plus one additive field that is
+present **only** when `--require` is passed:
+
+```json
+"required_commands": {
+  "required": ["drc", "lvs", "deck"],
+  "missing": []
+}
+```
+
+`required` is the requested names, de-duplicated and in input order;
+`missing` is the subset this install does not provide, in the same order.
+
+A name is looked up in `commands`, so the comparison is against the live
+parser's top-level verbs, never against `--help` text. Only a listed
+top-level verb satisfies it: a nested subcommand (`pdk find`) and a verb
+hidden from `klt --help` both count as missing. **An unknown name is the
+signal, not a usage error** — `--require nonesuch` is accepted by the parser
+and reported in `missing`, because "this install lacks that verb" is exactly
+what the flag exists to report. The one exception is a value that names
+nothing at all (empty, or only commas and whitespace): that is a usage error
+(exit `2`, no report), since a gate that checks nothing must not pass
+silently.
+
+**Exit codes.** `0` when every required name is provided, **`3`** otherwise —
+the same "ran fine, the answer is no" convention as `klt pdk cells --supply`
+and `klt drc` finding violations, so the documented payload is still on
+stdout. On exit `3`, stderr carries one line naming the missing commands
+and, when `reinstall_spec` is not `null`, the command that re-obtains the
+running build:
+
+```
+klt: missing required command(s): nonesuch
+klt: this build can be reinstalled with: uvx --from "klayout-tools==X.Y.Z" klt ...
+```
+
+That command re-obtains *this* build. It is the fix for a partial or aborted
+install — the right version, missing commands; if the build simply predates
+the verb, install a release that provides it instead. A build with
+`reinstall_spec: null` (dirty tree, no recorded commit) prints no second
+line but still exits `3`. `--format text` still prints only the one-line
+version string; the gate speaks through stderr and the exit code.
+
+### The two-command pin check
+
+A consumer that pins `klt` chains two existing verbs instead of scraping
+`--help` or writing its own preflight:
+
+```bash
+klt version --require drc,lvs --format json \
+  && klt pdk check --pdk sky130A --expect-version <open_pdks sha> --format json
+```
+
+The first fails (exit `3`) unless the install provides every verb the
+consumer invokes — and its `is_release`/`git_commit` fields say which build
+answered; the second fails unless the PDK install is present, unbroken and at
+the pinned revision (exit `4` for broken symlinks, `6` for a version
+mismatch — see [`pdk.md`](pdk.md)). `klt version` deliberately reads no pin
+file, because every consumer's pin document has its own format and each
+extracts its command list to pass as `--require`; and it carries no
+PDK-asset flags, because that check already belongs to `klt pdk check`.
+
+## Requiring an option: `--require-option` (issue #10459)
+
+`--require` asks whether this install provides a verb. A script that drives
+`klt` often needs the finer question — *does `<verb> <subverb>` accept
+`--<option>`?* — because an option a later release added is exactly what it
+depends on, and it wants to stop before the expensive step, not after. Ask
+the parser:
+
+```
+klt version --require-option 'artifact put --name-prefix' --format json
+```
+
+The value is one query: the command path (one word per level — a verb, or a
+verb and its subcommand) followed by the option under test. Quote it, since
+the option starts with a dash; the first word that does is the option, so
+neither half needs marking. The flag repeats, and the normal payload is
+emitted as usual plus one additive field that is present **only** when the
+flag is passed:
+
+```json
+"required_options": {
+  "required": ["artifact put --name-prefix"],
+  "missing": []
+}
+```
+
+`required` is the requested queries (words single-spaced, de-duplicated, in
+input order); `missing` is the subset this install does not accept, in the
+same order.
+
+**This is the supported way to feature-detect an option.** Do not compare
+version strings: a dev build reports e.g. `0.10.1.dev734+g…`, which sorts
+*before* `0.10.1` whether or not it already carries the option, and a host
+that installs from git only ever runs dev builds. Do not search `--help`
+text either: that rendering is not a contract — re-wrapping, a renamed
+metavar or an option hidden from help changes it without the capability
+moving, and a caller that guesses wrong either refuses a capable build or
+fails after the step it meant to protect.
+
+The answer comes from the live parser, so it cannot drift from what
+`klt <command path> --<option>` actually accepts:
+
+- The path is walked one word per `<subcommand>` level; an unknown verb, an
+  unknown subcommand, or one hidden from `--help` counts as missing, exactly
+  as for `--require`.
+- The option is matched **exactly** against the option strings registered on
+  that path's parser. An abbreviation (`--name-pref`) does not count, even
+  though argparse happens to accept one: it resolves against whatever options
+  exist, so a later option can rebind it — name the option. A single-dash
+  misspelling (`-name-prefix`) does not count; `klt` rejects it too. An
+  option hidden from `--help` does count, since it is accepted.
+- Only the path's own options count: `artifact get --prefix` is accepted;
+  `artifact put --prefix` and `artifact --name-prefix` are not.
+
+**Exit codes.** `0` when every required option is accepted, **`3`**
+otherwise — the same "ran fine, the answer is no" convention as `--require`,
+so the documented payload is still on stdout and a script can tell "no"
+apart from a broken install (`1`) or a malformed query (`2`). On exit `3`,
+stderr carries one line naming the missing options and, when
+`reinstall_spec` is not `null`, the command that re-obtains the running
+build:
+
+```
+klt: missing required option(s): artifact get --name-prefix
+klt: this build can be reinstalled with: uvx --from "klayout-tools==X.Y.Z" klt ...
+```
+
+That command re-obtains *this* build — the fix for a partial or aborted
+install. If the build simply predates the option, install a release that
+provides it instead. A missing option and a missing verb (from `--require`
+on the same call) each get their own line; the install line prints once.
+`--format text` still prints only the one-line version string; the gate
+speaks through stderr and the exit code.
+
+**An unknown name is the signal, not a usage error**, as for `--require`. A
+query that names nothing checkable is one (exit `2`, no report): an empty
+value or one with no `-`-prefixed word (*names no option*), a value that is
+only an option (*names no command*), or words after the option (*takes one
+option*). A value that itself starts with `-` reaches `klt` only in the `=`
+form (`--require-option=--name-prefix`); as a separate word argparse
+rejects it first, also with exit `2`.
+
+### Preflight recipe
+
+```bash
+klt version --require artifact --require-option 'artifact put --name-prefix' --format json \
+  && klt artifact put --name-prefix evidence report.json
+```
+
+The first line exits `3` unless the install provides the verb *and* the
+option — answered from the parser, before any file is read.
 
 ## Reproducing a recorded pin (issue #3985)
 
@@ -322,10 +528,15 @@ uvx --from "<reinstall_spec>" --with "klayout==<klayout_version>" klt ...
 
 The recorded form is the canonical reconstruction recipe — see
 "Reproducing a recorded pin" above for its edge cases (`klayout_version:
-null`, `reinstall_spec: null`).
+null`, `reinstall_spec: null`). To check a committed report's recorded engine
+against the environment that would re-derive it, rather than against the
+tested-against version:
+[`klt env-provenance check-engine FILE…`](env-provenance.md#check-engine-issue-8511)
+(exit `0` only when every file matches).
 
-`klt drc`/`klt lvs` reports compare the two fields automatically —
-`provenance.klayout_version_mismatch` — with a stderr warning on drift whose
+`klt drc`/`klt lvs`/`klt extract` reports compare the two fields
+automatically — `provenance.klayout_version_mismatch` — with a stderr
+warning on drift whose
 remedy prints whichever of the two forms matches the running build (issue
 #5601); see [`../json-contract.md`](../json-contract.md)'s "Pinning the
 KLayout engine version" section.
@@ -342,6 +553,13 @@ klt version --format json     | jq -e '.is_release == true'
 klt deck hash --deck sky130 --format json \
   | jq -e '.content_hash == "sha256:<the hash your evidence was produced against>"'
 ```
+
+To gate on command presence as well, add `--require drc,lvs` to the first
+line (exit `3` on a miss) — see "Requiring commands: `--require`" above for
+the two-command pin check it forms with `klt pdk check`. To gate on an
+option a command path accepts, add `--require-option 'artifact put
+--name-prefix'` — see "Requiring an option: `--require-option`" above for
+the supported way to feature-detect an option.
 
 `provenance.klt_version` in a report carries the same build identity as
 `version` above (issue #2090) — see

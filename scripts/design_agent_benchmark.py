@@ -92,11 +92,11 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from klayout_tools._paths import _resolve_relative  # noqa: E402
+from klayout_tools._paths import resolve_relative  # noqa: E402
 from klayout_tools._provenance import sha256_file  # noqa: E402
 from klayout_tools._vendor import mutation_variants as _mutation_variants  # noqa: E402
 from klayout_tools.eval import EvalError, _load_json_arg, run_eval  # noqa: E402
-from klayout_tools.sim import SimError, _resolve_models_lib  # noqa: E402
+from klayout_tools.sim import SimError, resolve_models_lib  # noqa: E402
 
 DEFAULT_TASKS_DIR = REPO_ROOT / "benchmarks" / "design-agent" / "tasks"
 DEFAULT_SCHEMA_PATH = (
@@ -375,10 +375,8 @@ def _apply_mutant_edits(
     (``_all_offsets``/``_line_at`` to locate and uniqueness-check the anchor,
     ``MutationVariantPlan._resolve_one`` to resolve it to an exact byte span,
     ``_replace_exact`` to splice it) exactly as
-    ``functional_verification._resolve_mutation_proposals`` does, rather than
-    re-deriving byte-exact replacement here. Two deliberate differences from
-    that caller, both because a *netlist* mutant is a different unit than an
-    RTL proposal:
+    ``functional_verification_mutation_proposals._resolve_mutation_proposals`` does.
+    A *netlist* mutant differs from an RTL proposal in two ways:
 
     * **Whole-file anchor uniqueness.** ``_resolve_one`` requires the anchor
       to be unique on a declared line; issue #2254's requirement 1 is
@@ -892,12 +890,12 @@ def _reference_solution_dependency_files(
 
         netlist = request_doc.get("netlist")
         if isinstance(netlist, str):
-            files.append(Path(_resolve_relative(netlist, request_dir)))
+            files.append(Path(resolve_relative(netlist, request_dir)))
 
         models = request_doc.get("models")
         if isinstance(models, dict):
             try:
-                files.append(Path(_resolve_models_lib(models, request_dir)))
+                files.append(Path(resolve_models_lib(models, request_dir)))
             except SimError:
                 pass
 
@@ -1173,12 +1171,6 @@ def _extract_agent_envelope(stdout: str) -> tuple[str, dict[str, int] | None]:
     if isinstance(payload.get("result"), str):
         return payload["result"], usage
     return stdout, usage
-
-
-def _extract_agent_text(stdout: str) -> str:
-    """The agent's final response text alone -- :func:`_extract_agent_envelope`
-    without its token-usage leg, for callers that only want the text."""
-    return _extract_agent_envelope(stdout)[0]
 
 
 def _invoke_agent_with_usage(
@@ -1592,7 +1584,7 @@ def _build_live_agent_descriptor(
         # `models.pdk`/`models.pdk_root` is set (every shipped task's own
         # convention as of #1736), `lib` is deliberately relative to the
         # *resolved PDK variant directory*, per docs/cli/sim.md's
-        # `_resolve_models_lib`, never to this reference directory; rewriting
+        # `resolve_models_lib`, never to this reference directory; rewriting
         # it here would silently point `klt sim` at a nonexistent path under
         # `reference_dir` instead of letting it resolve via $PDK_ROOT.
         if (
@@ -3035,9 +3027,8 @@ def _cmd_validate_layout(args: argparse.Namespace) -> int:
     if args.corpus:
         # Issue #3025: DRC/LVS/provenance gate over the frozen corpus.
         repo_root = Path(args.repo_root)
-        corpus_result = layout.check_corpus(
-            repo_root / "benchmarks" / "design-agent" / "layout-corpus", repo_root
-        )
+        corpus_dir = repo_root / "benchmarks" / "design-agent" / "layout-corpus"
+        corpus_result = layout.check_corpus(corpus_dir, repo_root, protocol=protocol)
         ok = ok and corpus_result["valid"]
 
     print(
@@ -3083,18 +3074,19 @@ def _cmd_run_layout(args: argparse.Namespace) -> int:
             agents=[
                 (executor.AgentSpec(agent_id, args.provider, args.model), provider)
             ],
-            arms=args.arm or executor.ARM_ORDER,
+            arms=args.arm or None,
             replicates=args.replicates,
             out_dir=Path(args.out_dir),
             repo_root=repo_root,
             timeout_s=args.agent_timeout_s,
             tool_call_budget=args.agent_tool_budget,
+            approved=args.approve_full_run,
         )
     except executor.LayoutExecutorError as exc:
         print(f"run-layout: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(summary, indent=2))
-    return 0 if summary["run_set"]["valid"] else 1
+    return 0 if summary["run_set"]["valid"] and not summary["pending_rescore"] else 1
 
 
 def _cmd_report_layout(args: argparse.Namespace) -> int:
@@ -3299,8 +3291,8 @@ def main(argv: list[str] | None = None) -> int:
     run_layout_parser = subparsers.add_parser(
         "run-layout",
         help=(
-            "run (or resume) the layout-flow benchmark executor (issue #3026): "
-            "draw-only / gen-only / gen+refine over the frozen layout corpus"
+            "run (or resume) the layout benchmark executor (issue #3026): the arms "
+            "of --protocol over the frozen corpus; for v2, klt and bare"
         ),
     )
     run_layout_parser.add_argument(
@@ -3330,12 +3322,12 @@ def main(argv: list[str] | None = None) -> int:
         "--arm",
         action="append",
         default=[],
-        choices=["draw-only", "gen-only", "gen+refine"],
-        help="restrict to these arms (repeatable)",
+        help="restrict to these arms of --protocol (repeatable; default: all)",
     )
     run_layout_parser.add_argument("--replicates", type=int, default=1)
-    run_layout_parser.add_argument("--agent-timeout-s", type=float, default=None)
-    run_layout_parser.add_argument("--agent-tool-budget", type=int, default=None)
+    run_layout_parser.add_argument("--agent-timeout-s", type=float)
+    run_layout_parser.add_argument("--agent-tool-budget", type=int)
+    run_layout_parser.add_argument("--approve-full-run", action="store_true")
     run_layout_parser.set_defaults(func=_cmd_run_layout)
 
     report_layout_parser = subparsers.add_parser(

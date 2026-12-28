@@ -18,6 +18,7 @@ from typing import Any
 REASON_SUBSTRATE_ISOLATION_UNDECIDABLE = "substrate_isolation_undecidable"
 #: ``erc_coverage.checked`` id of the substrate-path ``erc.supply_short`` work.
 _SUBSTRATE_WORK_ID = "erc.supply_short.substrate"
+_TIE_WORK_ID_PREFIX = "erc.missing_tie:"
 
 
 def _erc_substrate_undecidable(envelope: dict[str, Any]) -> list[str] | None:
@@ -82,23 +83,39 @@ def substrate_undecidable_gate(envelope: dict[str, Any]) -> dict[str, Any] | Non
 
 def erc_ties_checked_by_assertion(envelope: dict[str, Any]) -> list[str]:
     """The cited `klt erc` run's ``erc_coverage.checked_by_assertion``
-    (issue #2234): the ``erc.missing_tie`` work identities whose tap region
-    came from a caller **assertion** (``ties[].tap_boxes``) rather than
-    PDK-marker narrowing -- ``[]`` for every run that used none, and for
-    every report produced before the field existed.
+    (issues #2234 and #9067): the ``erc.missing_tie`` work identities whose
+    tap region **or net** came from a caller **assertion** rather than from
+    PDK-marker narrowing or label text -- ``ties[].tap_boxes`` for the tap
+    region, ``ties[].anchor`` for the net. The list is flat and does not say
+    which form a given tie used. ``[]`` for every run that used neither, and
+    for every report produced before the field existed.
 
     Carried into a ``"met"`` item 11 citation's ``power_delivery`` block
     (:func:`_grade_power_delivery`) for the same reason `klt erc` grades it
     as its own classification rather than folding it into ``checked``: an
     asserted tie is real, evaluated work -- the geometry was intersected and
-    the connectivity walked, and a degenerate or unmatched assertion is
-    rejected exactly as any other narrowing form is (``docs/cli/erc.md`` →
-    "A tie with no distinguishing marker layer at all") -- but *which
-    geometry counts as the tap* rested on the caller's word rather than on a
-    drawn marker. That is a provenance difference a reader of the verdict of
+    the connectivity walked, and an assertion `klt erc` cannot hold to its
+    bar is rejected (a degenerate or unmatched ``tap_boxes`` exactly as any
+    other narrowing form is, ``docs/cli/erc.md`` → "A tie with no
+    distinguishing marker layer at all"; an ``anchor`` box on no conductor
+    of its role, or on more than one net, as a spec error) -- but part of
+    what the check rests on was the caller's word rather than something
+    drawn: *which geometry counts as the tap*, or *which conductor is the
+    net*. That is a provenance difference a reader of the verdict of
     record should not have to re-open the cited ERC envelope to discover.
     It does not change the verdict: item 11 is ``"met"`` on an asserted tie
     exactly as on a marker-derived one.
+
+    Filtered to tie identities (issue #9102). The cited run's list is not
+    only ties: `klt erc` files ``erc.supply_short.substrate`` under it when
+    the substrate path rested on caller-named isolation boxes
+    (``ties[].isolation_boxes``, issue #5343) or on a common native
+    substrate, and that is not an ``erc.missing_tie`` work identity. Only
+    identities with the ``erc.missing_tie:`` prefix are kept, in the run's
+    own order, so the list states what its name says. Nothing is lost by
+    the filter: the substrate path's reliance on the caller's coordinates
+    is stated by ``power_delivery.substrate_continuity.by_assertion``
+    (:func:`_erc_substrate_continuity`).
     """
     block = envelope.get("erc_coverage")
     if not isinstance(block, dict):
@@ -106,5 +123,5 @@ def erc_ties_checked_by_assertion(envelope: dict[str, Any]) -> list[str]:
     return [
         identity
         for identity in block.get("checked_by_assertion") or []
-        if isinstance(identity, str)
+        if isinstance(identity, str) and identity.startswith(_TIE_WORK_ID_PREFIX)
     ]

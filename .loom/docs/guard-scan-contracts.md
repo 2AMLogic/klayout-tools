@@ -19,7 +19,7 @@ once, and precisely this way: `COMMAND_ASK_SCAN`'s comment stripping was
 justified as *"worst case is a missed ASK"*, then a later change routed the same
 copy into `extract_write_targets()`'s hard-DENY worktree-write confinement. The
 masking never changed — somebody **added a reader**. Root-caused and fixed in
-#6252 / [ADR-0016](https://github.com/rjwalters/loom/blob/main/docs/adr/0016-write-target-confinement-approach.md).
+#6252 / [ADR-0016](https://github.com/2AMLogic/loom/blob/main/docs/adr/0016-write-target-confinement-approach.md).
 
 Issue #7755 made the reservation machine-checkable:
 `scripts/check-guard-scan-contracts.sh`, wired into CI, which fails when a
@@ -136,6 +136,7 @@ list.
 | `worktree-write-confinement-unresolved-var` (×3) | `COMMAND_ASK_SCAN`, `COMMAND_WT_MKTEMP_SCAN` |
 | `worktree-write-confinement` | `COMMAND_ASK_SCAN`, `COMMAND_WT_MKTEMP_SCAN` |
 | `stash-scope:create-redirect` | `COMMAND_STASH_SCAN` |
+| `masker-failed` (#16331) | *none* — the recorded `_MASKER_FAILED` flag, never a masked copy. The fail-closed catch-all fired at the final ALLOW when any awk pass that produces the copies above exited non-zero; it exists precisely because such a pass leaves its copy empty, so a site reading the empty copy would silently allow. |
 
 **`ask` tier**
 
@@ -166,8 +167,9 @@ the ones a future change is most likely to get wrong:
 - **`COMMAND_ASK_SCAN` is `deny-safe`, not `ask-only`.** The prose reservation
   #7755 quotes (*"explicitly reserved for the ASK/DDL tier only"*) describes the
   copy as it was **before** #6252/#5216/#6519. Those changes deliberately
-  promoted it: `mask_comment()` was made quote-aware so comment stripping can
-  only under-strip, and `lifecycle`, `sql-ddl`, the `rm-*` denies and the
+  promoted it: `mask_comment()` was made quote-aware so that a `#` inside a
+  quoted span is never a comment start, and backslash-escape-aware in #16892
+  for the same reason, and `lifecycle`, `sql-ddl`, the `rm-*` denies and the
   write-confinement denies were each pointed at it on purpose. The contract now
   records the promotion instead of contradicting it — and the checker enforces
   the part of the old reservation that is still live: this copy still must

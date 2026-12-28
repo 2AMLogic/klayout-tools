@@ -35,17 +35,14 @@ def native_output_id(stem: str, suffix: str, fallback: str) -> str:
 
 
 #: Official sky130A_mr.drc rule ids this curated deck knowingly does *not*
-#: transcribe (issue #3031): the "2-adjacent-edges-relaxed" enclosure
-#: refinements, which need a per-edge-pair primitive ``DrcRule`` does not have
-#: (see the "primary rule only" notes on ``met1.enclosing.mcon.1``,
-#: ``via.enclosing.met1.1`` and their ``met2``/``met3`` siblings), and the
-#: width/spacing/overlap checks on the thick-oxide and marker layers (``hvi``,
-#: ``hvntm``, ``hvtp``, ``hvtr``, ``pad``, ``rdl``; issue #3802), which the
+#: transcribe (issue #3031), among them the width/spacing/overlap checks on
+#: the thick-oxide and marker layers (``hvi``, ``hvntm``, ``hvtp``, ``hvtr``,
+#: ``pad``, ``rdl``; issue #3802), which the
 #: deck gives only ongrid/angle rules. A layout can be ``klt drc --deck
 #: sky130`` clean yet fail the foundry runset on exactly these, so
 #: ``coverage.unmodeled_rules`` lists them rather than let a clean verdict read
-#: as full coverage. The open ``sky130A_mr.drc`` defines no latch-up or ESD
-#: rules, so there is no id to list for those (see ``docs/cli/drc.md``).
+#: as full coverage. See ``sky130_tap.LATCHUP_NOTES`` for the published W11
+#: enclosure and the remaining latch-up and ESD source gaps.
 #: Remove an id here when its rule is added.
 _CORE_UNMODELED_RULES: tuple[str, ...] = (
     # Sorted (tests/test_drc_sky130_spacing.py enforces it), so per-group
@@ -57,11 +54,14 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     #   not modelled (dnwell, lvtn, ncm, nsm, rpm, urpm, tunm, thkox, ldntm),
     #   licon spacing, areaid:core splits (poly.3, li.7) and capacitor-plate
     #   separations needing two-layer checks (capm.*, cap2m.*).
+    # - ct.1 ("non-ring mcon should be rectangular") is the rectangularity half
+    #   of the mcon size rule: ``mcon.width.1`` bounds the bounding box
+    #   (ct.1_a/ct.1_b) but cannot check the shape (issue #2835). The licon
+    #   counterpart is licon.1_c below.
     # - ct.4 ("mcon must be covered by li") has no curated rule (issue #5233).
-    # - li.5 is only floor-modeled by ``li1.enclosing.licon1.1`` (zero margin):
-    #   the official 0.08um on two adjacent edges is not checked (issue #5233).
-    # - difftap.*: diff/tap width, gate, abutment, spacing and areaid:en checks
-    #   (#5254); only difftap.1/.3 are transcribed. extd.* likewise.
+    # - difftap.*: diff/tap width, gate, abutment, spacing, well-enclosure and
+    #   areaid:en checks (#5254); only difftap.1/.3/.10 are transcribed
+    #   (difftap.10 as ``tap.enclosed.nwell.1``, issue #9037). extd.* likewise.
     # - lvtn/ncm/ldntm/tunm/thkox/moduleCut marker-layer rules needing compound
     #   expressions the deck does not model (#5254).
     # - nsdm/psdm areaid:ce/periphery, parallel-edge and overlap-over-active
@@ -79,6 +79,17 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     #   copper-flow-only slotting (m*.11, m4.15), cell-restricted m1.4a/_a,
     #   floating-metal m*.x, via-without-metal m*.via*/m*.*_a/_b, large-metal
     #   m3.3cd, and mf/nsm/pwres/rfdiode/rpm width/spacing/enclosure checks.
+    # - capm.8: the legacy lydrc checks via1 below a met2 plate. For the met3
+    #   stack, Magic checks via2 spacing and forbids overlap, including a cut
+    #   fully under capm. A facing-edge separation alone misses that case.
+    # - rpm.3 and rpm.7 are transcribed (decks/sky130_resistor.py,
+    #   issue #10367); poly.9, licon.1b/c and hvnwell.8 stay here for the
+    #   operand, edge-length and net capabilities that module records.
+    # - rpm.4/.5/.8 and licon.2b/c/d are transcribed on clipped operands
+    #   (same module, issue #11358). licon.15 stays here until the generators
+    #   draw npc over every poly contact; licon.18's legacy line contradicts
+    #   the published text. The urpm forms of rpm.3/.7 have no published rule
+    #   or runset id to list (docs/cli/drc.md).
     "MR_li.WID.4",
     "MR_licon.SP.1",
     "MR_lvtn.OVL.2",
@@ -88,23 +99,26 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "cap2m.11",
     "cap2m.2b",
     "cap2m.2b_a",
-    "cap2m.3_a",
-    "cap2m.5",
+    "cap2m.3",
     "capm.10",
     "capm.11",
     "capm.2b",
     "capm.2b_a",
-    "capm.5",
+    # sky130A_mr.drc uses m3/via3 for these three ids (all transcribed).
+    # sky130A.lydrc uses m2/via2 instead; qualify those unmodeled variants.
+    "capm.3 (sky130A.lydrc)",
+    "capm.4 (sky130A.lydrc)",
+    "capm.5 (sky130A.lydrc)",
     "ct.3",
     "ct.3_a",
     "ct.3_b",
     "capm.6",
     "capm.7",
     "capm.8",
+    "ct.1",
     "ct.4",
     "ct.irdrop.1",
     "ct.irdrop.2",
-    "difftap.10",
     "difftap.11",
     "difftap.1_a",
     "difftap.1_b",
@@ -132,7 +146,6 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "ldntm.2",
     "li.1a",
     "li.3a",
-    "li.5",
     "li.6",
     "li.7",
     "li.8",
@@ -151,12 +164,8 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "licon.1_c",
     "licon.1b/c",
     "licon.2",
-    "licon.2b",
-    "licon.2c",
-    "licon.2d",
     "licon.4",
     "licon.6",
-    "licon.7",
     "licon.8a",
     "lvtn.1",
     "lvtn.12",
@@ -171,7 +180,6 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "m1.3ab",
     "m1.4a",
     "m1.4a_a",
-    "m1.5",
     "m1.x",
     "m2.11",
     "m2.3ab",
@@ -263,13 +271,13 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "rfdiode.1",
     "rfdiode.2",
     "rpm.10",
+    # Published (p029-rpm_dotdash.csv) but in neither pinned runset: the
+    # licon count per terminal needs the device's width class (decks/
+    # sky130_resistor.py, issue #11358).
+    "rpm.1h",
+    "rpm.1i",
     "rpm.2",
-    "rpm.3",
-    "rpm.4",
-    "rpm.5",
     "rpm.6",
-    "rpm.7",
-    "rpm.8",
     "rpm.9",
     "thkox.1",
     "thkox.2",
@@ -448,7 +456,8 @@ _HV_WELL_UNMODELED_RULES: tuple[str, ...] = (
 )
 
 UNMODELED_RULES: tuple[str, ...] = tuple(
-    sorted(_CORE_UNMODELED_RULES + _HV_WELL_UNMODELED_RULES)
+    # W11 periphery table, hvntm row 7. Neither open KLayout runset emits this id.
+    sorted(_CORE_UNMODELED_RULES + _HV_WELL_UNMODELED_RULES + ("hvntm.7",))
 )
 
 
@@ -459,9 +468,11 @@ def native_offgrid_aliases() -> dict[str, str]:
     ``provenance.rule_id``, but the native ``.output()`` id is
     ``<layer>_OFFGRID`` / ``<layer>_angle``, so the native-vs-deck coverage diff
     (``tests/test_drc_sky130_unmodeled_vs_native.py``) needs this map to see the
-    rule as implemented. Derived from ``sky130._OFFGRID_ROWS``, never hand-listed.
+    rule as implemented. Derived from ``sky130_offgrid._OFFGRID_ROWS``, never
+    hand-listed.
     """
-    from .sky130 import _OFFGRID_ROWS  # lazy: sky130 imports this module
+    # lazy: sky130_offgrid imports this module
+    from .sky130_offgrid import _OFFGRID_ROWS
 
     return {
         **{f"{stem}_OFFGRID": f"{stem}.ongrid.1" for stem, *_ in _OFFGRID_ROWS},

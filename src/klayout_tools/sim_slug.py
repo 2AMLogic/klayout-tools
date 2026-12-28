@@ -1,13 +1,24 @@
 """Filesystem-safe corner/signal slug helpers for ``klt sim`` artifacts.
 
 Split out of ``sim.py`` (issue #4746) to keep that module under its per-file
-size ceiling. Pure move: every name is re-exported from ``sim`` unchanged.
+size ceiling; the names still referenced through ``sim`` are re-exported there.
+:func:`write_corner_manifest` moved here from ``sim.py`` for the same reason
+(issue #11324): it writes the ``corner.json`` a bounded slug is recovered from.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+from .sim_errors import SimError
+
+if TYPE_CHECKING:
+    from .sim_corner_point import CornerPoint
 
 
 def _slugify_label(label: str) -> str:
@@ -72,6 +83,29 @@ def _slugify_corner_id(corner_id: str) -> str:
     return f"{prefix}_{digest[:_SLUG_HASH_CHARS]}"
 
 
+def refuse_shared_corner_dirs(
+    points: Sequence[CornerPoint], keep_artifacts: bool
+) -> None:
+    """Refuse a kept sweep in which two corner IDs name one artifact directory
+    (issue #11324).
+
+    The readable slug is lossy (``rev.1`` and ``revp1`` both give ``revp1``),
+    so the later corner would overwrite the earlier one's deck, log and
+    ``values.json`` while both reports list the same paths. An unkept run uses
+    a fresh temporary directory per corner, so nothing is refused there."""
+    if not keep_artifacts:
+        return
+    owners: dict[str, str] = {}
+    for point in points:
+        owner = owners.setdefault(point.slug, point.corner_id)
+        if owner != point.corner_id:
+            raise SimError(
+                f"corner_ids {owner!r} and {point.corner_id!r} both map to "
+                f"artifact directory {point.slug!r}, so one would overwrite "
+                "the other's kept artifacts; rename one"
+            )
+
+
 #: Any run of characters that is not alphanumeric/underscore, collapsed to a
 #: single underscore -- turns a waveform variable name like ``v(out)`` into
 #: a filesystem-safe ``v_out_`` for a deterministic plot filename.
@@ -80,3 +114,16 @@ _NON_FILENAME_CHARS_RE = re.compile(r"[^0-9A-Za-z_]+")
 
 def _slugify_signal(signal_name: str) -> str:
     return _NON_FILENAME_CHARS_RE.sub("_", signal_name.lower()).strip("_") or "signal"
+
+
+def write_corner_manifest(corner_dir: str, point: CornerPoint) -> None:
+    """Record the full ``corner_id`` in ``corner.json`` when the directory
+    slug is not the readable form (bounded or parameter-axis slugs)."""
+    if point.slug == point.readable_slug:
+        return
+    with open(os.path.join(corner_dir, "corner.json"), "w", encoding="utf-8") as handle:
+        json.dump(
+            {"corner_id": point.corner_id, "readable_slug": point.readable_slug},
+            handle,
+            indent=2,
+        )

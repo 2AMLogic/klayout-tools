@@ -4,18 +4,24 @@ Regression test for issue #2396: ``_abstract_cell_mask_layers`` erases an
 abstracted cell's capacitor ``top_plate`` (sky130's ``capm``) but deliberately
 keeps its routing layers -- including the ``top_plate_via`` (``via3``) that the
 PDK's own DRM requires to overlap the ``met3`` bottom plate. With the top plate
-gone, ``_capacitor_top_via_overlap_region``'s exclusion (issues #364/#1388) went
+gone, ``capacitor_top_via_overlap_region``'s exclusion (issues #364/#1388) went
 empty, so every top-plate via inside the black box fell back into the deck's
 generic ``vias[]`` connectivity and shorted the cap's own top and bottom plates
 -- merging otherwise-distinct *parent* nets.
 """
 
 import re
+from dataclasses import replace
 
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract import run_extract
+from klayout_tools.extract_passive_regions import (
+    _exclude_capacitor_top_via_overlap,
+    capacitor_top_via_overlap_region,
+)
 
 #: The two capacitors' top-plate rails and the shared bottom plate, as the
 #: parent's own labelled nets. A correct extraction keeps all three apart.
@@ -157,4 +163,24 @@ def test_abstracted_macro_exclusion_follows_the_instance_transform(tmp_path, tra
     )
     assert (
         len({_nets_carrying(abstract, name)[0]["name"] for name in _PARENT_NETS}) == 3
+    )
+
+
+def test_empty_exclusion_preserves_vias_for_a_capacitor_without_a_top_via():
+    layout = _mim_macro_layout()
+    top = layout.top_cell()
+    deck = get_extraction_deck("sky130")
+    cap = replace(deck.capacitors[0], top_plate_via=None, top_plate_via_metal=None)
+    deck = replace(deck, capacitors=(cap,))
+    overlap = capacitor_top_via_overlap_region(layout, top, cap)
+    assert overlap.is_empty()
+
+    vias = [
+        kdb.Region(top.begin_shapes_rec(layout.layer(*layer))) for layer in deck.vias
+    ]
+    via3 = deck.vias.index((70, 44))
+    assert not vias[via3].is_empty()
+    assert (
+        _exclude_capacitor_top_via_overlap(layout, top, deck, vias, {via3: overlap})
+        is vias
     )

@@ -431,8 +431,163 @@ else
     fail "\`get-token\` CLI envelope should carry a non-empty, correct installation_id" "$cli_get_token_output"
 fi
 
+# ============================================================================
+# `scoped-token` narrow issuance (#14716): ONE repository, Contents read,
+# the repository ids and permissions the issuer bound PAIRED with the token
+# in the envelope. The writer mint (`get-token`) is untouched by this mode.
+# ============================================================================
+echo "Testing scoped-token narrow issuance (#14716)..."
+
+# The scoped stub answers the access_tokens route with repository-bound
+# evidence; a response naming no repository must refuse, never patch up.
+# Exported like STUB_INSTALL_BODY: the curl stub runs in the CHILD shell.
+export scoped_curl_body='{
+    "token": "ghs_scopedvalue",
+    "expires_at": "2099-01-01T00:00:00Z",
+    "repository_selection": "selected",
+    "repositories": [{"id": 907216439, "full_name": "cliowner/repo"}],
+    "permissions": {"contents": "read", "metadata": "read"}
+}'
+curl() {
+    local url=""
+    printf '%s\n' "$*" >> "$STUB_CURL_ARGV_LOG"
+    for _a in "$@"; do url="$_a"; done
+    case "$url" in
+        */installation) printf '%s\n%s' "$STUB_INSTALL_BODY" "$STUB_INSTALL_CODE" ;;
+        */access_tokens) printf '%s\n%s' "$scoped_curl_body" '200' ;;
+        *) printf '%s\n%s' '{}' '404' ;;
+    esac
+}
+export -f curl
+: > "$STUB_CURL_ARGV_LOG"
+if cli_scoped_output=$(bash "$LIB_DIR/github-app-token.sh" scoped-token cliowner/repo) && \
+    jq -e '. == {
+        status:"ok", token:"ghs_scopedvalue", installation_id:"55", app_id:"424242",
+        expires_at:"2099-01-01T00:00:00Z", repository_ids:[907216439],
+        permissions:{contents:"read", metadata:"read"}
+    }' <<< "$cli_scoped_output" >/dev/null; then
+    pass "\`scoped-token\` pairs the credential and issuer evidence from a multiline response"
+else
+    fail "multiline scoped mint should return the complete envelope" "got: $cli_scoped_output"
+fi
+if [[ -s "$STUB_CURL_ARGV_LOG" ]] && ! grep -q 'Authorization:\|fake\.jwt' "$STUB_CURL_ARGV_LOG"; then
+    pass "scoped mint keeps credentials off curl's argv (#10463)"
+else
+    fail "the scoped mint must not put Authorization or the JWT on argv" "$(cat "$STUB_CURL_ARGV_LOG")"
+fi
+
+# The narrow request must name the BARE repository (GitHub's `repositories`
+# contract), never `owner/repo` (#14726).
+if grep -q '"repositories":\["repo"\]' "$STUB_CURL_ARGV_LOG" \
+    && ! grep -q '"repositories":\["cliowner/repo"\]' "$STUB_CURL_ARGV_LOG"; then
+    pass "scoped mint request names the bare repository, not owner/repo (#14726)"
+else
+    fail "the scoped mint request must send repositories:[\"repo\"]" "$(cat "$STUB_CURL_ARGV_LOG")"
+fi
+
+# The verifier decides Contents read from the issuer's answer, even if it
+# differs from the requested permissions.
+scoped_curl_body=$(jq -c 'del(.permissions.contents)' <<< "$scoped_curl_body")
+cli_scoped_output=$(bash "$LIB_DIR/github-app-token.sh" scoped-token cliowner/repo)
+if jq -e '.status == "ok" and .permissions == {"metadata":"read"}' <<< "$cli_scoped_output" >/dev/null; then
+    pass "metadata-only scoped mint carries only the granted permission"
+else
+    fail "metadata-only scoped mint reported the wrong permissions" "$cli_scoped_output"
+fi
+
+scoped_curl_body=$(jq -c 'del(.permissions)' <<< "$scoped_curl_body")
+cli_scoped_output=$(bash "$LIB_DIR/github-app-token.sh" scoped-token cliowner/repo)
+if jq -e '.status == "ok" and .permissions == {}' <<< "$cli_scoped_output" >/dev/null; then
+    pass "scoped mint with omitted permissions carries an empty permission map"
+else
+    fail "missing permissions must supply no scope evidence" "$cli_scoped_output"
+fi
+
+# A scoped mint whose response names no repository is refused.
+scoped_curl_body='{"token":"ghs_scopedvalue","expires_at":"2099-01-01T00:00:00Z"}'
+cli_scoped_bad=$(bash "$LIB_DIR/github-app-token.sh" scoped-token cliowner/repo)
+if [[ "$(echo "$cli_scoped_bad" | jq -r '.status')" == "error" ]]; then
+    pass "\`scoped-token\` refuses a mint response with no repository ids"
+else
+    fail "a repository-less scoped mint must be an error envelope" "$cli_scoped_bad"
+fi
+# A scoped mint whose response names no token is refused.
+scoped_curl_body='{"expires_at":"2099-01-01T00:00:00Z","repositories":[{"id":1}]}'
+cli_scoped_notok=$(bash "$LIB_DIR/github-app-token.sh" scoped-token cliowner/repo)
+if [[ "$(echo "$cli_scoped_notok" | jq -r '.status')" == "error" ]]; then
+    pass "\`scoped-token\` refuses a mint response with no token"
+else
+    fail "a token-less scoped mint must be an error envelope" "$cli_scoped_notok"
+fi
+
+# ============================================================================
+# A FAILED mint must carry its reason out of the subshell (#14680 review of
+# #14726): both CLI envelopes used to report status:"error" with an EMPTY
+# message — the mint failed inside a nested `$( )`, `_GH_APP_LAST_ERROR` died
+# in that inner subshell, and the envelope read the parent's empty value.
+# ============================================================================
+echo "Testing failed-mint error text survives the CLI envelope (#14680)..."
+
+export STUB_INSTALL_BODY='{"id": 55}'
+export STUB_INSTALL_CODE='200'
+export scoped_curl_body='{"token":"ghs_scopedvalue","expires_at":"2099-01-01T00:00:00Z","repositories":[{"id":907216439}],"permissions":{"contents":"read"}}'
+export scoped_curl_code='200'
+export LOOM_GITHUB_APP_ID="424242"
+export LOOM_GITHUB_APP_KEY_PATH="$KEY_PATH"
+curl() {
+    local url=""
+    for _a in "$@"; do url="$_a"; done
+    case "$url" in
+        */installation) printf '%s\n%s' "$STUB_INSTALL_BODY" "$STUB_INSTALL_CODE" ;;
+        */access_tokens) printf '%s\n%s' "$scoped_curl_body" "$scoped_curl_code" ;;
+        *) printf '%s\n%s' '{}' '404' ;;
+    esac
+}
+github_app_jwt() { echo "fake.jwt.signature"; }
+export -f curl github_app_jwt
+
+# A scoped mint the API refuses (403): the envelope must carry the helper's
+# own reason, not an empty message.
+scoped_curl_code='403'
+export LOOM_GITHUB_APP_CACHE_DIR="$WORK_DIR/cache-errtext-scoped"
+cli_scoped_refused=$(bash "$LIB_DIR/github-app-token.sh" scoped-token cliowner/repo)
+cli_scoped_message=$(echo "$cli_scoped_refused" | jq -r '.message')
+if [[ "$(echo "$cli_scoped_refused" | jq -r '.status')" == "error" \
+    && "$cli_scoped_message" == *403* && "$cli_scoped_message" == *scoped* ]]; then
+    pass "\`scoped-token\` error envelope carries the failed mint's reason"
+else
+    fail "a refused scoped mint must report a non-empty reason" "$cli_scoped_refused"
+fi
+
+# A writer mint the API refuses (403): same rule for \`get-token\`.
+export LOOM_GITHUB_APP_CACHE_DIR="$WORK_DIR/cache-errtext-writer"
+cli_writer_refused=$(bash "$LIB_DIR/github-app-token.sh" get-token cliowner/repo)
+cli_writer_message=$(echo "$cli_writer_refused" | jq -r '.message')
+if [[ "$(echo "$cli_writer_refused" | jq -r '.status')" == "error" \
+    && "$cli_writer_message" == *403* && "$cli_writer_message" == *installation* ]]; then
+    pass "\`get-token\` error envelope carries the failed mint's reason"
+else
+    fail "a refused writer mint must report a non-empty reason" "$cli_writer_refused"
+fi
+
+# An installation the API cannot resolve (404): the scoped envelope names it.
+scoped_curl_code='200'
+STUB_INSTALL_CODE='404'
+export LOOM_GITHUB_APP_CACHE_DIR="$WORK_DIR/cache-errtext-install"
+cli_install_refused=$(bash "$LIB_DIR/github-app-token.sh" scoped-token cliowner/repo)
+cli_install_message=$(echo "$cli_install_refused" | jq -r '.message')
+if [[ "$(echo "$cli_install_refused" | jq -r '.status')" == "error" \
+    && "$cli_install_message" == *installation* && -n "$cli_install_message" ]]; then
+    pass "\`scoped-token\` error envelope carries a failed installation resolve"
+else
+    fail "a failed installation resolve must report a non-empty reason" "$cli_install_refused"
+fi
+
+unset scoped_curl_code
+STUB_INSTALL_CODE='200'
 unset -f curl github_app_jwt
 unset LOOM_GITHUB_APP_ID LOOM_GITHUB_APP_KEY_PATH
+export LOOM_GITHUB_APP_CACHE_DIR="$WORK_DIR/cache"
 
 # ============================================================================
 # Installation cache is keyed by (owner, app id), not owner alone (#5912): two
@@ -588,6 +743,278 @@ else
     fail "get-token should report per-owner app ids" "listed=$listed_out other=$other_out"
 fi
 unset -f curl
+
+# ============================================================================
+# forge.githubApp.{appId,privateKeyPath} come from the config
+# _github_app_load_config already resolved (#15895). They used to go back
+# through the resolver's dotted-path getter, which merges the tier chain once
+# more per key and, when jq failed inside it, left the status non-zero but
+# $_GH_APP_LAST_ERROR empty -- the CLI envelope said "error" with no message.
+# ============================================================================
+echo "Testing forge.githubApp is read from the resolved config, once (#15895)..."
+
+unset LOOM_GITHUB_APP_ID LOOM_GITHUB_APP_KEY_PATH 2>/dev/null || true
+REAL_JQ="$(command -v jq)"
+
+# cfg_repo <name> <json> -> a non-git fixture root whose legacy tier
+# (.loom/config.json) is <json>.
+cfg_repo() {
+    local root="$WORK_DIR/15895-$1"
+    mkdir -p "$root/.loom"
+    printf '%s\n' "$2" > "$root/.loom/config.json"
+    echo "$root"
+}
+
+# cfg_probe <root> [owner] -> sources the library in a child with CFG_JQ_DIR
+# (a stub jq, when set) first on PATH and REPO_ROOT=<root>, calls
+# github_app_configured in an `|| rc=$?` context (the shape of every
+# production caller) and reports on stdout, one "[<value>]" field per line:
+# rc / id / key / last_error. Pass the App env vars to override config.
+cfg_probe() {
+    local root="$1" owner="${2:-}"
+    PATH="${CFG_JQ_DIR:+$CFG_JQ_DIR:}$PATH" REPO_ROOT="$root" LOOM_CONFIG_DEFAULTS_FILE="" \
+      LOOM_GITHUB_APP_ID="${LOOM_GITHUB_APP_ID-}" LOOM_GITHUB_APP_KEY_PATH="${LOOM_GITHUB_APP_KEY_PATH-}" \
+      bash -c '
+        source "$1"
+        rc=0
+        github_app_configured "$2" || rc=$?
+        printf "rc=[%s]\nid=[%s]\nkey=[%s]\nlast_error=[%s]\n" \
+          "$rc" "$_GH_APP_ID" "$_GH_APP_KEY_PATH" "${_GH_APP_LAST_ERROR:-}"
+      ' _ "$LIB_DIR/github-app-token.sh" "$owner" 2>/dev/null
+}
+
+# cfg_field <rc|id|key|last_error> <probe output> -> that field's value.
+cfg_field() {
+    sed -n "s/^$1=\[\(.*\)\]$/\1/p" <<<"$2"
+}
+
+RESOLVED_REPO="$(cfg_repo resolved "{\"forge\":{\"githubApp\":{\"appId\":\"99999\",\"privateKeyPath\":\"$KEY_PATH\"}}}")"
+
+# The read matches the resolver's dotted-path getter: a scalar is stringified
+# (a numeric appId), null reads as absent, and a missing key leaves the
+# "not configured" statuses -- 1, the fallback -- exactly as before.
+probe_out="$(cfg_probe "$RESOLVED_REPO")"
+if [[ "$(cfg_field rc "$probe_out")" == 0 && "$(cfg_field id "$probe_out")" == "99999" \
+      && "$(cfg_field key "$probe_out")" == "$KEY_PATH" ]]; then
+    pass "forge.githubApp is read from the resolved config (strings)"
+else
+    fail "forge.githubApp strings should resolve from the resolved config" "$probe_out"
+fi
+
+NUMERIC_REPO="$(cfg_repo numeric "{\"forge\":{\"githubApp\":{\"appId\":99999,\"privateKeyPath\":\"$KEY_PATH\"}}}")"
+probe_out="$(cfg_probe "$NUMERIC_REPO")"
+if [[ "$(cfg_field rc "$probe_out")" == 0 && "$(cfg_field id "$probe_out")" == "99999" ]]; then
+    pass "a numeric forge.githubApp.appId is stringified, as the getter prints it"
+else
+    fail "a numeric appId should read as its string form" "$probe_out"
+fi
+
+NULL_REPO="$(cfg_repo null "{\"forge\":{\"githubApp\":{\"appId\":null,\"privateKeyPath\":\"$KEY_PATH\"}}}")"
+probe_out="$(cfg_probe "$NULL_REPO")"
+if [[ "$(cfg_field rc "$probe_out")" == 1 && -z "$(cfg_field id "$probe_out")" \
+      && "$(cfg_field last_error "$probe_out")" == *"github app not configured"* ]]; then
+    pass "a null forge.githubApp.appId reads as absent -> not configured (status 1)"
+else
+    fail "a null appId should read as absent and report not configured" "$probe_out"
+fi
+
+SCALAR_REPO="$(cfg_repo scalar '{"forge":"not-an-object"}')"
+probe_out="$(cfg_probe "$SCALAR_REPO")"
+if [[ "$(cfg_field rc "$probe_out")" == 1 && "$(cfg_field last_error "$probe_out")" == *"github app not configured"* ]]; then
+    pass "a path through a non-object reads as absent, not as a failure"
+else
+    fail "a non-object forge should read as absent and report not configured" "$probe_out"
+fi
+
+NOKEY_REPO="$(cfg_repo nokey '{"forge":{"githubApp":{"appId":"99999"}}}')"
+probe_out="$(cfg_probe "$NOKEY_REPO")"
+if [[ "$(cfg_field rc "$probe_out")" == 1 && "$(cfg_field last_error "$probe_out")" == *"private key path not configured"* ]]; then
+    pass "an absent forge.githubApp.privateKeyPath keeps the existing not-configured error"
+else
+    fail "a missing privateKeyPath should report the existing not-configured error" "$probe_out"
+fi
+
+# One resolve serves the whole call. This stub records each of the resolver's
+# final merges; the getter used to add one per key still missing after the
+# writer lookup, for an unlisted owner too.
+COUNT_BIN="$WORK_DIR/15895-count-bin"
+mkdir -p "$COUNT_BIN"
+cat >"$COUNT_BIN/jq" <<'STUB'
+#!/usr/bin/env bash
+# Pass-through jq that records each of the resolver's final merges.
+for arg in "$@"; do
+  case "$arg" in
+    'reduce .[] as $t'*) echo merge >>"$MERGE_LOG" ;;
+  esac
+done
+exec "$REAL_JQ" "$@"
+STUB
+chmod +x "$COUNT_BIN/jq"
+export REAL_JQ MERGE_LOG="$WORK_DIR/15895-merge.log"
+
+count_merges() {
+    : >"$MERGE_LOG"
+    CFG_JQ_DIR="$COUNT_BIN" cfg_probe "$@" >/dev/null
+    grep -c . "$MERGE_LOG" || true
+}
+
+for count_case in "" "someone-else"; do
+    merges="$(count_merges "$RESOLVED_REPO" "$count_case")"
+    if [[ "$merges" -eq 1 ]]; then
+        pass "one config resolve per call, owner='${count_case}' (the keys add none)"
+    else
+        fail "forge.githubApp must not be re-resolved per key, owner='${count_case}'" "merges=$merges, want 1"
+    fi
+done
+merges="$(LOOM_GITHUB_APP_ID=11111 LOOM_GITHUB_APP_KEY_PATH="$KEY_PATH" count_merges "$RESOLVED_REPO")"
+if [[ "$merges" -eq 0 ]]; then
+    pass "env-supplied id/key still short-circuit the config read (no resolve)"
+else
+    fail "env-supplied id/key should resolve no config" "merges=$merges, want 0"
+fi
+
+# A jq that lets the up-front resolve complete and refuses every later call
+# (exit $REFUSE_RC): the shape of the issue's probe, where the read failed
+# with a reason nobody set. The stub runs the resolver's final merge against
+# the real jq, then refuses each later call -- except the CLI's own envelope
+# emitters, whose program starts with "{status", so an envelope can still be
+# asserted.
+REFUSE_BIN="$WORK_DIR/15895-refuse-bin"
+mkdir -p "$REFUSE_BIN"
+cat >"$REFUSE_BIN/jq" <<'STUB'
+#!/usr/bin/env bash
+if [[ -s "$REFUSE_STATE" && "${@: -1}" != '{status'* ]]; then
+  echo "stub jq: call after the resolve refused" >&2
+  exit "${REFUSE_RC:-126}"
+fi
+for arg in "$@"; do
+  case "$arg" in
+    'reduce .[] as $t'*) echo resolved >"$REFUSE_STATE" ;;
+  esac
+done
+exec "$REAL_JQ" "$@"
+STUB
+chmod +x "$REFUSE_BIN/jq"
+export REFUSE_STATE="$WORK_DIR/15895-refuse-state" REFUSE_RC=126
+
+# refuse_case <owner> <key the reason must name> [env app id] -> a refused
+# read must come back non-zero, never 1 (the fallback status), with a
+# non-empty $_GH_APP_LAST_ERROR naming the key and the root.
+refuse_case() {
+    local owner="$1" key="$2" env_id="${3:-}" probe_out probe_rc probe_err
+    : >"$REFUSE_STATE"
+    probe_out="$(CFG_JQ_DIR="$REFUSE_BIN" LOOM_GITHUB_APP_ID="$env_id" cfg_probe "$RESOLVED_REPO" "$owner")"
+    probe_rc="$(cfg_field rc "$probe_out")"
+    probe_err="$(cfg_field last_error "$probe_out")"
+    if [[ -n "$probe_rc" && "$probe_rc" -ne 0 && "$probe_rc" -ne 1 && -n "$probe_err" \
+          && "$probe_err" == *"forge.githubApp.$key"* && "$probe_err" == *"$RESOLVED_REPO"* ]]; then
+        pass "a jq refusing after the resolve (exit $REFUSE_RC): non-zero, not 1, reason names forge.githubApp.$key (owner='$owner', env id='${env_id:-none}')"
+    else
+        fail "a failed forge.githubApp.$key read must set a reason and never return 1 (owner='$owner', env id='${env_id:-none}')" "$probe_out"
+    fi
+}
+refuse_case "" appId
+refuse_case acme appId
+# Only the key path is read when the env supplies the id: the reason must
+# name that read, not the one that was skipped.
+refuse_case "" privateKeyPath 11111
+# jq itself never exits 1 (that takes -e) but a wrapper can. Status 1 is
+# "not configured" to every caller -- the ambient-auth fallback (#15873) --
+# so a failed read must not arrive as 1 whatever jq returned.
+REFUSE_RC=1
+refuse_case "" appId
+
+# The same failure through the CLI: the envelope must carry the reason
+# instead of the empty message the issue observed -- and for a jq that exits
+# 1 it must still say "error", never "not_configured".
+# cli_refused <label> <cli args...> -> runs the CLI under the refusing jq.
+cli_refused() {
+    local label="$1" cli_out
+    shift
+    : >"$REFUSE_STATE"
+    cli_out=$(PATH="$REFUSE_BIN:$PATH" REPO_ROOT="$RESOLVED_REPO" LOOM_CONFIG_DEFAULTS_FILE="" \
+      LOOM_GITHUB_APP_ID='' LOOM_GITHUB_APP_KEY_PATH='' \
+      bash "$LIB_DIR/github-app-token.sh" "$@" 2>/dev/null)
+    if [[ "$(jq -r '.status' <<<"$cli_out")" == "error" \
+          && "$(jq -r '.message' <<<"$cli_out")" == *"forge.githubApp.appId"* ]]; then
+        pass "\`$label\` envelope carries the failed read's reason (jq exit $REFUSE_RC)"
+    else
+        fail "a failed forge.githubApp read (jq exit $REFUSE_RC) must report error with its reason, never not_configured" "$cli_out"
+    fi
+}
+for REFUSE_RC in 126 1; do
+    cli_refused status status
+    cli_refused "get-token acme/repo" get-token acme/repo
+done
+
+# The resolve itself failing with status 1 (#16021). Real jq never exits 1
+# without -e, but a wrapper or shim can, and the resolve site used to hand
+# that status straight through: github_app_configured returned 1 -- "not
+# configured", the ambient-auth fallback -- for a config it could not read,
+# and the CLI envelope said "not_configured" with a resolve-failure message.
+# This stub refuses ONLY the resolver's final merge (exit $MERGE_RC); every
+# other call -- the tier reads, the key reads, the CLI's envelope emitters --
+# goes to the real jq.
+MERGE_BIN="$WORK_DIR/16021-merge-bin"
+mkdir -p "$MERGE_BIN"
+cat >"$MERGE_BIN/jq" <<'STUB'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    'reduce .[] as $t'*) echo "stub jq: the resolver's merge refused" >&2; exit "${MERGE_RC:-1}" ;;
+  esac
+done
+exec "$REAL_JQ" "$@"
+STUB
+chmod +x "$MERGE_BIN/jq"
+export MERGE_RC=1
+
+# resolve_refused_case <owner> -> github_app_configured under the
+# merge-refusing jq: non-zero, never 1 (jq's 1 comes back as 2; any other
+# status propagates unchanged), with a non-empty reason naming the failed
+# resolve and the root.
+resolve_refused_case() {
+    local owner="$1" probe_out probe_rc probe_err want_rc="$MERGE_RC"
+    [[ "$want_rc" -ne 1 ]] || want_rc=2
+    probe_out="$(CFG_JQ_DIR="$MERGE_BIN" cfg_probe "$RESOLVED_REPO" "$owner")"
+    probe_rc="$(cfg_field rc "$probe_out")"
+    probe_err="$(cfg_field last_error "$probe_out")"
+    if [[ "$probe_rc" == "$want_rc" && -n "$probe_err" \
+          && "$probe_err" == *"config resolution failed"* && "$probe_err" == *"$RESOLVED_REPO"* ]]; then
+        pass "a jq refusing the resolver's merge (exit $MERGE_RC): github_app_configured returns $want_rc, never 1, reason names the failed resolve (owner='$owner')"
+    else
+        fail "a failed config resolve (jq exit $MERGE_RC) must return $want_rc, never 1, with a reason (owner='$owner')" "$probe_out"
+    fi
+}
+for MERGE_RC in 1 126 3; do
+    resolve_refused_case ""
+    resolve_refused_case acme
+done
+
+# The same failure through the CLI: for a jq that exits 1 on the merge the
+# envelope must say "error", never "not_configured" -- the status the daemon
+# maps to GithubAppOutcome::NotConfigured, the ambient-auth path.
+# cli_merge_refused <label> <cli args...> -> runs the CLI under the
+# merge-refusing jq.
+cli_merge_refused() {
+    local label="$1" cli_out
+    shift
+    cli_out=$(PATH="$MERGE_BIN:$PATH" REPO_ROOT="$RESOLVED_REPO" LOOM_CONFIG_DEFAULTS_FILE="" \
+      LOOM_GITHUB_APP_ID='' LOOM_GITHUB_APP_KEY_PATH='' \
+      bash "$LIB_DIR/github-app-token.sh" "$@" 2>/dev/null)
+    if [[ "$(jq -r '.status' <<<"$cli_out")" == "error" \
+          && "$(jq -r '.message' <<<"$cli_out")" == *"config resolution failed"* ]]; then
+        pass "\`$label\` envelope says error for a failed resolve (jq exit $MERGE_RC), never not_configured"
+    else
+        fail "a failed config resolve (jq exit $MERGE_RC) must report error with its reason, never not_configured" "$cli_out"
+    fi
+}
+for MERGE_RC in 1 126; do
+    cli_merge_refused status status
+    cli_merge_refused "get-token acme/repo" get-token acme/repo
+done
+
+unset REAL_JQ MERGE_LOG REFUSE_STATE REFUSE_RC MERGE_RC
 
 # --- Summary ---
 echo ""

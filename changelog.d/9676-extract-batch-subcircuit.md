@@ -1,0 +1,1 @@
+- `klt extract --backend batch` now rejects requests that specify a `subcircuit` before upload. Use `--backend local` to produce the sliced deck (#9676).

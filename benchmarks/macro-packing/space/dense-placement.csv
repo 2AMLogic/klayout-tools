@@ -1,0 +1,6 @@
+id,x_nm,y_nm,width_nm,height_nm
+pad,0,0,4,4
+dig,0,5,10,10
+ana,0,16,10,10
+pa,11,0,6,6
+pb,11,7,6,6

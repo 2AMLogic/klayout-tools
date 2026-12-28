@@ -4,6 +4,10 @@
 Split out of :mod:`klayout_tools.yield_analysis` to keep that module under
 its per-file size ceiling. Types are validated, values are never
 interpreted: both fields are echoed onto the report, never graded.
+
+:class:`YieldError` comes from the leaf :mod:`klayout_tools.yield_base`,
+which is what lets :mod:`klayout_tools.yield_analysis` import this module at
+load time without a lazy import (issue #8724).
 """
 
 from __future__ import annotations
@@ -11,13 +15,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_int
-
-
-def _yield_error(message: str) -> Exception:
-    # Lazy import: yield_analysis imports this module at load time.
-    from .yield_analysis import YieldError
-
-    return YieldError(message)
+from .yield_base import YieldError
 
 
 def _spec_row_from(raw: Any, name: str, where: str) -> str | None:
@@ -28,7 +26,7 @@ def _spec_row_from(raw: Any, name: str, where: str) -> str | None:
     if raw is None:
         return None
     if not isinstance(raw, str):
-        raise _yield_error(f"{where}: measurement '{name}' spec_row must be a string")
+        raise YieldError(f"{where}: measurement '{name}' spec_row must be a string")
     return raw
 
 
@@ -43,28 +41,37 @@ def _provenance_from(raw: Any, where: str) -> dict[str, Any] | None:
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise _yield_error(f"{where}: 'provenance' must be an object")
+        raise YieldError(f"{where}: 'provenance' must be an object")
     seed = raw.get("seed")
     if seed is not None and not is_int(seed):
-        raise _yield_error(f"{where}: provenance.seed must be an integer")
+        raise YieldError(f"{where}: provenance.seed must be an integer")
+    request_seeds = raw.get("request_seeds")
+    if "request_seeds" in raw and (
+        not isinstance(request_seeds, dict)
+        or not all(
+            isinstance(corner, str) and is_int(value)
+            for corner, value in request_seeds.items()
+        )
+    ):
+        raise YieldError(
+            f"{where}: provenance.request_seeds must be an object of integer seeds"
+        )
     rng = raw.get("rng")
     if rng is not None and not isinstance(rng, str):
-        raise _yield_error(f"{where}: provenance.rng must be a string")
+        raise YieldError(f"{where}: provenance.rng must be a string")
     draws = raw.get("draws_per_population")
     if draws is not None and (not is_int(draws) or draws <= 0):
-        raise _yield_error(
+        raise YieldError(
             f"{where}: provenance.draws_per_population must be a positive integer"
         )
     crn = raw.get("common_random_numbers")
     if crn is not None and not isinstance(crn, bool):
-        raise _yield_error(
-            f"{where}: provenance.common_random_numbers must be a boolean"
-        )
+        raise YieldError(f"{where}: provenance.common_random_numbers must be a boolean")
     matrix = raw.get("corner_matrix")
     if matrix is not None and (
         not isinstance(matrix, list) or not all(isinstance(c, str) for c in matrix)
     ):
-        raise _yield_error(
+        raise YieldError(
             f"{where}: provenance.corner_matrix must be an array of strings"
         )
     return dict(raw)

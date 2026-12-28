@@ -1,17 +1,22 @@
 """``options.parameter_tolerance`` snap-and-recompare helpers for ``klt lvs``.
 
 Split out of ``lvs_mismatch.py`` (issue #4746) to keep that module under its
-per-file size ceiling. Pure move: the names are re-exported from
-``lvs_mismatch`` (and so from ``lvs``) unchanged. This module never imports
-``lvs_mismatch`` or ``lvs`` at module scope (deferred imports inside the
-functions that need them), so the import graph stays acyclic.
+per-file size ceiling. Functions that need ``lvs_mismatch`` or ``lvs`` import
+them locally to keep the import graph acyclic.
 """
 
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._jsonnum import is_number
+from .lvs_base import (
+    _MAX_PARAMETER_TOLERANCE,
+    _PARAM_DISPLAY_NAMES,
+    CATEGORY_DEVICE_PARAMETER_TOLERATED,
+    LvsError,
+)
 
 if TYPE_CHECKING:
     from .lvs_mismatch import ExcludedParameters
@@ -36,7 +41,6 @@ def _parse_parameter_tolerance(options: dict[str, Any]) -> float | None:
     believes is in force but is not would be the worst possible failure mode
     for this particular option.
     """
-    from .lvs import _MAX_PARAMETER_TOLERANCE, LvsError
 
     if "parameter_tolerance" not in options:
         return None
@@ -114,15 +118,31 @@ def _tolerated_device_pair(
     excluded_parameters: ExcludedParameters | None = None,
 ) -> list[_ToleratedParam] | None:
     """The snap records for one layout/reference device pair whose *every*
-    differing parameter sits within ``tolerance``, or ``None``.
+    differing *primary* parameter sits within ``tolerance``, or ``None``.
 
-    All-or-nothing per device pair on purpose: snapping only the in-tolerance
-    parameters of a pair that also differs by more than the tolerance
-    somewhere else would drop that in-tolerance parameter from
-    ``mismatches[]`` while the run still reports ``mismatch`` -- strictly less
-    information than today's output for a pair the tolerance cannot rescue
-    anyway. A pair with an out-of-tolerance parameter is therefore left
+    All-or-nothing per device pair, across the parameters the engine
+    compares, on purpose: snapping only the in-tolerance parameters of a
+    pair that also differs by more than the tolerance somewhere else in
+    that set would drop that in-tolerance parameter from ``mismatches[]``
+    while the run still reports ``mismatch`` -- strictly less information
+    than today's output for a pair the tolerance cannot rescue anyway. A
+    pair with an out-of-tolerance *primary* parameter is therefore left
     completely alone, and reports exactly what it reports today.
+
+    A *secondary* parameter (``is_primary == False``) out of tolerance is
+    neither snapped nor a veto (issue #11239): ``NetlistComparer`` does not
+    compare it, so letting it veto the pair decided a compare it is not
+    part of -- an inline extraction whose reference ``M`` card omits
+    ``AS``/``AD``/``PS``/``PD`` read ``0`` against the measured values (a
+    relative delta of ``1.0`` no tolerance absorbs) and reported a false
+    ``mismatch`` on a ``W`` inside the tolerance. The flag is read off the
+    layout-side class, the one the comparer consults, *after* every
+    request-side hook has run -- so ``options.compare_parameters`` naming
+    the parameter makes it primary again and restores the veto. The flag,
+    not "the reference reads ``0``": a device cannot tell an unstated
+    parameter from a stated zero, and a stated-but-wrong secondary value is
+    not compared either. A secondary parameter *inside* the tolerance is
+    still snapped and disclosed, as before.
 
     Uses a bare ``!=`` rather than :func:`_values_differ` to decide which
     parameters are candidates: ``NetlistComparer``'s own equality tolerance is
@@ -131,8 +151,9 @@ def _tolerated_device_pair(
     on -- and an explicit tolerance should absorb that too, not just the
     differences this module happens to classify.
     """
-    from .lvs import _PARAM_DISPLAY_NAMES, _name_or_none
+    from .lvs import _name_or_none
     from .lvs_mismatch import _param_pair_is_comparable
+    from .lvs_resistor_bends import shared_parameter_definitions
 
     device_class = a.device_class()
     try:
@@ -146,7 +167,8 @@ def _tolerated_device_pair(
         return None
 
     records: list[_ToleratedParam] = []
-    for param in device_class.parameter_definitions():
+    # Issue #9428: index the other device only by parameters both classes declare.
+    for param in shared_parameter_definitions(device_class, b.device_class()) or ():
         a_value = a.parameter(param.id())
         b_value = b.parameter(param.id())
         if a_value == b_value:
@@ -169,6 +191,8 @@ def _tolerated_device_pair(
             continue
         delta = _relative_delta(a_value, b_value)
         if delta > tolerance:
+            if not param.is_primary:
+                continue
             return None
         records.append(
             _ToleratedParam(
@@ -191,6 +215,7 @@ def _collect_tolerance_snaps(
     logger: Any,
     tolerance: float,
     excluded_parameters: ExcludedParameters | None = None,
+    equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
 ) -> list[_ToleratedParam]:
     """Every reference-side parameter one ``compare()`` pass showed to be
     within ``tolerance`` of its layout-side counterpart (issue #589).
@@ -207,11 +232,14 @@ def _collect_tolerance_snaps(
       Handling only the first would leave the very shape real extracted
       layouts hit (any body/well net not shorted to a rail) unable to reach
       ``"match"`` however wide the tolerance.
+
+    ``equivalent_classes`` (issue #9361) is forwarded to that second route,
+    so a class pair the request declared is recovered like a same-named one.
     """
     from .lvs_mismatch import _degraded_param_pair
 
     pairs: list[tuple[Any, Any]] = list(getattr(logger, "param_mismatches", ()) or ())
-    degraded = _degraded_param_pair(logger, excluded_parameters, exact_differences=True)
+    degraded = _degraded_param_pair(logger, excluded_parameters, equivalent_classes)
     if degraded is not None:
         pairs.append((degraded.layout_device, degraded.reference_device))
 
@@ -233,11 +261,15 @@ def _collect_tolerance_snaps(
 
 
 def _apply_tolerance_snaps(
-    reference_netlist: Any, snaps: list[_ToleratedParam]
+    reference_netlist: Any, snaps: list[_ToleratedParam], *, to_layout: bool = True
 ) -> None:
     """Set each snapped reference-side parameter to its layout-side value, so
     the next ``compare()`` sees two netlists that agree within the caller's
     tolerance.
+
+    ``to_layout=False`` (issue #11339) is the reverse: each parameter goes
+    back to the reference-side value :class:`_ToleratedParam` recorded, for a
+    trial snap a re-run of the compare did not confirm.
 
     Re-resolves every device from ``reference_netlist`` by
     ``(circuit name, device id)`` -- see :class:`_ToleratedParam` for why the
@@ -252,7 +284,9 @@ def _apply_tolerance_snaps(
         device = circuit.device_by_id(snap.device_id)
         if device is None:
             continue
-        device.set_parameter(snap.param_id, snap.layout_value)
+        device.set_parameter(
+            snap.param_id, snap.layout_value if to_layout else snap.reference_value
+        )
 
 
 def _tolerance_disclosure(snap: _ToleratedParam, tolerance: float) -> dict[str, Any]:
@@ -264,7 +298,6 @@ def _tolerance_disclosure(snap: _ToleratedParam, tolerance: float) -> dict[str, 
     what was actually compared -- the same "disclose, never silently absorb"
     discipline ``device.bulk_reconciled``/``device.body_unverified`` apply.
     """
-    from .lvs import CATEGORY_DEVICE_PARAMETER_TOLERATED
     from .lvs_mismatch import _mismatch
 
     return _mismatch(

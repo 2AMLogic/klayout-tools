@@ -17,7 +17,7 @@
 # (restored after being lost in rjwalters/repo#391 and #398) -- a
 # consumer-side patch to a vendored file cannot survive the mechanism whose
 # whole job is to overwrite that file. The fix belongs upstream, in
-# `defaults/roles/guide.md` itself.
+# `defaults/roles/guide-documents.md` itself.
 #
 # Verifies that:
 #   1. guide.md defines `refresh_docs_pr_exclude_from_origin()` immediately
@@ -45,15 +45,15 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
+# guide.md is shipped (installed at .claude/commands/loom/guide-documents.md), so
 # resolve it the way each layout actually lays it out: the installed path
 # first (consumer repos, and Loom's own dogfooded checkout), falling back
 # to the defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -122,7 +122,7 @@ eval "$FUNC_BODY"
 
 # ---------------------------------------------------------------------------
 # Fixture builder: a bare "origin" remote plus a working clone that carries
-# an installed guide.md at .claude/commands/loom/guide.md (the pre-flight's
+# an installed guide.md at .claude/commands/loom/guide-documents.md (the pre-flight's
 # first-priority resolution path). Both start out defining the SAME
 # GUIDE_DOCS_PR_EXCLUDE value.
 # ---------------------------------------------------------------------------
@@ -135,7 +135,7 @@ write_role_file() {
     {
         echo "# fixture guide.md"
         echo "GUIDE_DOCS_PR_EXCLUDE='${value}'"
-    } > "$dir/.claude/commands/loom/guide.md"
+    } > "$dir/.claude/commands/loom/guide-documents.md"
 }
 
 make_fixture() {

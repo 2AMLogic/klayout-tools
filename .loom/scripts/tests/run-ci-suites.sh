@@ -108,12 +108,11 @@
 # shard's identity and one entry per suite: its name, outcome, absolute start
 # and end instants, duration, and whether it was retried.
 #
-# `ci.yml` uploads that file as the `ci-suite-timings-<shard>` artifact, and
-# `loom-daemon ci-telemetry` turns each entry into a `loom.ci.suite` span
-# parented to the shard's own `loom.ci.job` span — see
-# defaults/docs/ci-observability.md §"Suite spans (#9089)" for the contract
-# (schema name, artifact-name prefix, and what the poller does with a record
-# it cannot match to a job). Like the retry record above it is written ONCE,
+# `ci.yml` uploads that file as the `ci-suite-timings-<shard>` artifact. The
+# daemon poller that turned each entry into a `loom.ci.suite` span was retired
+# (#17199); the schema name and artifact-name prefix are kept so a later
+# consumer can still select and read the record. Like the retry record above
+# it is written ONCE,
 # after every suite's outcome is known, so it is a single well-formed document
 # rather than N interleaved fragments from concurrent workers.
 #
@@ -276,10 +275,12 @@ LIVE_DAEMON_GUARDED_SUITES="test-loom-daemon-start.sh test-loom-daemon-stop.sh t
 # test-run-ci-suites-serial-lane.sh and as an operator escape hatch.
 SERIAL_LANE_SUITES="${LOOM_CI_SERIAL_SUITES-test-loom-daemon-update.sh test-loom-daemon-start.sh}"
 
-# guard_repo_root_from / live_daemon_pidfile_candidates / live_daemon_pidfiles_present
-# — extracted to a shared lib (#6528) so nextest-daemon-guard.sh (the
-# equivalent guard for the Rust `daemon-integration` nextest group) reuses the
-# exact same pid-file detection instead of a second, driftable copy. See
+# live_daemon_pidfile_candidates / live_daemon_pidfiles_present — extracted to
+# a shared lib (#6528) so nextest-daemon-guard.sh (the equivalent guard for the
+# Rust `daemon-integration` nextest group) reuses the exact same pid-file
+# detection instead of a second, driftable copy. The lib itself sources
+# lib/repo-root.sh for the `.loom` walk (#17153), so a fixture that copies the
+# lib must copy repo-root.sh beside it. See
 # defaults/scripts/lib/live-daemon-guard.sh for the full function docs.
 # shellcheck source=../lib/live-daemon-guard.sh
 source "$REPO_ROOT/defaults/scripts/lib/live-daemon-guard.sh"
@@ -768,10 +769,9 @@ fi
 # ---------- per-suite timings record (#9089) ----------
 # Written ONCE, here, for the same reason the retry record above is: every
 # suite's outcome is known and nothing is interleaved. `ci.yml` uploads it as
-# the `ci-suite-timings-<shard>` artifact and `loom-daemon ci-telemetry` turns
-# each entry into a `loom.ci.suite` span under this leg's job span. The schema
-# name is part of that contract — a consumer that does not recognise it skips
-# the record rather than guessing at its fields.
+# the `ci-suite-timings-<shard>` artifact; the schema name is part of that
+# contract — a consumer that does not recognise it skips the record rather
+# than guessing at its fields.
 #
 # Written with printf, not jq: this runs before any suite and must not acquire
 # a dependency the runner does not already have. Suite names come from

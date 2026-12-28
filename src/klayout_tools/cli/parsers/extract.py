@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import extract_cmd
+from .._extract_passthrough_args import add_shared_arg
 from .extract_args_part2 import add_extract_args_part2
 from .extract_args_part3 import add_extract_args_part3
 
@@ -22,7 +23,6 @@ def add_extract_parser(
     _record_request_argv_flags: Callable[..., Any],
     _require_one_input: Callable[..., Any],
     _deck_names_str: Callable[[], str],
-    _parasitic_variant_arg: Callable[[str], str],
     _REQUEST_ARGV_FLAG_EXCLUDE: tuple[str, ...],
 ) -> None:
     """Register the ``extract`` verb with CLI for extracting netlists from layouts.
@@ -79,19 +79,15 @@ def add_extract_parser(
         default=None,
         help=(
             f"extraction deck to run (currently: {_deck_names_str()}). "
-            "Required unless --check is given (an omitted --deck with "
-            "positional 'file' is an application error, exit 1, not an "
-            "argparse usage error -- see docs/cli/extract.md's exit-code "
-            "contract). Not validated by argparse -- an unknown deck name "
-            "also exits 1 with a clean error. Belongs to --engine klayout "
-            "(the default); a clean error (exit 1) under --engine "
-            "klayout-runset, which is selected by --deck-file instead."
+            "Optional with --check, --deck-file, or a --parasitics-file "
+            "that supplies layers. A missing or unknown deck is an "
+            "application error (exit 1). Mutually exclusive with --deck-file "
+            "under --engine klayout and refused under --engine klayout-runset."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--engine",
-        default="klayout",
-        choices=("klayout", "klayout-runset"),
         help=(
             "which extractor runs (issue #5481). 'klayout' (the default) "
             "runs the curated --deck through the pip klayout module and is "
@@ -106,24 +102,25 @@ def add_extract_parser(
             "'Engine'"
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--deck-file",
-        dest="deck_file",
-        default=None,
-        metavar="PATH",
         help=(
-            "path to the PDK's KLayout LVS runset for --engine "
-            "klayout-runset (issue #5481), spelled as on `klt lvs`. Required "
-            "under that engine, and a clean error (exit 1) under any other. "
-            "A relative PATH resolves against the current directory"
+            "a deck file, read per --engine. Under the default 'klayout' "
+            "engine it is a deck module (issue #11060): a Python file "
+            "defining EXTRACTION_DECK in the built-in decks' own form, run "
+            "on the pip engine under its file stem in place of --deck, "
+            "with --parasitics and --pdk/--pdk-root refused. Under "
+            "'klayout-runset' it is the PDK's KLayout LVS runset (issue "
+            "#5481), spelled as on `klt lvs`: required there, and a clean "
+            "error (exit 1) under any other engine. A relative PATH "
+            "resolves against the current directory. Loading a deck module "
+            "runs its Python code"
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--deck-var",
-        dest="deck_var",
-        action="append",
-        metavar="NAME=VALUE",
-        default=None,
         help=(
             "extra '-rd NAME=VALUE' global passed to the runset (--engine "
             "klayout-runset only; issue #5481). Repeatable. A clean error "
@@ -131,12 +128,9 @@ def add_extract_parser(
             "itself (input, schematic, report, top, topcell)"
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--runset-timeout",
-        dest="runset_timeout",
-        type=float,
-        default=None,
-        metavar="SECONDS",
         help=(
             "wall-clock budget for the runset subprocess (--engine "
             "klayout-runset only; default 600). A runset that exceeds it is "
@@ -158,10 +152,13 @@ def add_extract_parser(
         action="store_true",
         default=False,
         help=(
-            "census-only run: write no netlist anywhere (nothing lands next "
-            "to the input) and report netlist_path/netlist_sha256 as null. "
-            "Counts and status are identical to a normal run. Cannot be "
-            "combined with -o/--output or --subcircuit/--subcircuit-output"
+            "write the full SPICE deck in a private temporary directory and "
+            "discard it. The default engine records narrow-width model "
+            "substitutions in warnings[] during the write. It skips case-collision "
+            "checks for node and parasitic card names, so a census can succeed "
+            "where a persistent deck is refused. Device and net counts are "
+            "preserved. netlist_path and both hashes are null. Incompatible "
+            "with -o/--output, --safe-spice-names and --subcircuit/--subcircuit-output"
         ),
     )
     extract_parser.add_argument(
@@ -191,7 +188,9 @@ def add_extract_parser(
             "when given, an unresolvable PDK is an application error. "
             "Omitted, MOS devices are written as bare M cards that are not "
             "mismatch-capable under Monte Carlo; pass --pdk for the "
-            "subckt-wrapper X call."
+            "subckt-wrapper X call. With --check --rerun, selects the PDK "
+            "of the fresh run ahead of the variant REPORT records "
+            "(issue #10892)."
         ),
     )
     extract_parser.add_argument(
@@ -201,9 +200,34 @@ def add_extract_parser(
             "additionally extract first-order lumped RC parasitics (one "
             "series R + one ground C per net, from the deck's curated "
             "sheet-resistance/capacitance table) as extra R/C cards in the "
-            "written netlist and a `parasitics` block in the JSON. Off by "
+            "written netlist and a `parasitics` block in the JSON. Each "
+            "`parasitics.nets[]` entry's `spice_name` is the written deck's "
+            "own spelling of its net, and so is its `hub_net` when the label "
+            "is drawn on several disconnected nets (issue #9314): those nets "
+            "are reported as the distinct nodes the deck carries (`NAME`, "
+            "`NAME$1`, ...; `NAME_1` under --safe-spice-names) rather than "
+            "one bare label, while a uniquely labelled net keeps its "
+            "`hub_net`. Off by "
             "default; when omitted, output is byte-identical to a "
             "schematic-equivalent extraction. See docs/cli/extract.md."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--parasitics-file",
+        help=(
+            "take every parasitic R/C coefficient from this JSON file "
+            "instead of the deck's curated tables (issue #11236); requires "
+            "--parasitics. With --deck the curated deck still supplies the "
+            "devices and layers and the file's lists must match its metal "
+            "stack. Without --deck the file's 'layers' block binds each role "
+            "to a layer/datatype and the file is the deck, so a process with "
+            "no curated deck extracts with its own numbers. Unknown or "
+            "missing keys, wrong list lengths and negative or non-numeric "
+            "values are errors naming the key; null says a role is not "
+            "modelled. The report's parasitics.coefficient_file names the "
+            "file and its SHA-256, and --check verifies it. See "
+            "docs/cli/extract.md, 'Parasitic coefficients from a file'"
         ),
     )
     extract_parser.add_argument(
@@ -268,11 +292,30 @@ def add_extract_parser(
         ),
     )
     extract_parser.add_argument(
+        "--report-parasitics",
+        dest="report_parasitics",
+        choices=("full", "slim"),
+        default="full",
+        help=(
+            "the shape of the JSON `parasitics` block (issue #5816): "
+            "'full' (the default, byte-identical to today) reports every "
+            "per-net field; 'slim' -- meaningful only with --spef -- drops "
+            "from each `parasitics.nets[]` entry the data the SPEF beside "
+            "it already carries (the per-net RC network, `coupled[]`'s "
+            "two-sided copy of every coupling capacitor), the constant "
+            "lumped-model `integrity` sub-keys, and the empty "
+            "`terminals`/`segments`/`pin_order`/`hub_net` fields, and adds "
+            "one global `parasitics.coupling_by_layer_pair` histogram plus "
+            'a `report_shape: "slim"` marker so a reader can tell the '
+            "shapes apart. Requires --spef. A slim run's SPEF and written "
+            "SPICE are byte-identical to a full run's -- only the JSON "
+            "changes. See docs/cli/extract.md's 'Slimming the parasitics "
+            "report' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
         "--critical-net",
-        dest="critical_nets",
-        action="append",
-        default=None,
-        metavar="NET",
         help=(
             "scope the lateral (same-layer, sidewall) coupling-capacitance "
             "pass onto this net (issue #976, Epic #709 Phase 2a); "
@@ -283,7 +326,10 @@ def add_extract_parser(
             "whole layout unconditionally, the way vertical-overlap "
             "coupling (issue #760) already is. Requires --parasitics. A "
             "name matching no net in this layout is not an error -- it is "
-            "reported in `warnings` instead. Off by default -- "
+            "reported in `warnings` instead. 'probe:<name>' selects the net "
+            "a --probe of that name found on this run, the one way to name "
+            "an unlabelled net (issue #10207; 'literal:' prefixes a net "
+            "literally spelled that way). Off by default -- "
             "byte-identical to today's behavior. See docs/cli/extract.md's "
             "'--critical-net' section."
         ),
@@ -302,17 +348,17 @@ def add_extract_parser(
             "with it, only the named nets are measured (and only a pair of "
             "named nets can couple). Requires --parasitics. A name matching "
             "no net in this layout is not an error -- it is reported in "
-            "`warnings` instead, same as --critical-net. Off by default -- "
+            "`warnings` instead, same as --critical-net. 'probe:<name>' "
+            "selects the net a --probe of that name found on this run, the "
+            "one way to name an unlabelled net (issue #10207; 'literal:' "
+            "prefixes a net literally spelled that way). Off by default -- "
             "byte-identical to today's behavior. See docs/cli/extract.md's "
             "'--parasitics-net' section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--critical-net-pattern",
-        dest="critical_net_patterns",
-        action="append",
-        default=None,
-        metavar="GLOB",
         help=(
             "like --critical-net, but a shell-style glob (e.g. 'bl_*') "
             "resolved against the extracted nets' escaped spelling; "
@@ -324,22 +370,18 @@ def add_extract_parser(
             "section."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--critical-net-all",
-        dest="critical_net_all",
-        action="store_true",
         help=(
             "treat every labelled (non-anonymous) net as --critical-net, "
             "minus any --critical-net-exclude glob (issue #2974). Requires "
             "--parasitics."
         ),
     )
-    extract_parser.add_argument(
+    add_shared_arg(
+        extract_parser,
         "--critical-net-exclude",
-        dest="critical_net_excludes",
-        action="append",
-        default=None,
-        metavar="GLOB",
         help=(
             "glob of nets to leave out of --critical-net-all / "
             "--critical-net-pattern (e.g. 'VSS', 'sub*'); repeatable. "
@@ -399,9 +441,26 @@ def add_extract_parser(
         ),
     )
     extract_parser.add_argument(
+        "--parasitics-delay",
+        dest="parasitics_delay",
+        action="append",
+        default=None,
+        metavar="DEVICE.TERMINAL",
+        help=(
+            "name the driving device terminal (the `terminals[].device` and "
+            "`terminals[].terminal` spelling, e.g. M1.D) and add a first-order "
+            "Elmore driver->sink delay estimate to each `parasitics.nets[]` "
+            "entry: `terminals[].delay_ps`, the worst-sink `delay_ps`, "
+            "`delay_model` and `delay_driver`. Repeatable -- give one driver "
+            "per net of a bus. A net with no such driver gets `delay_ps: "
+            "null` and a warning, never a guessed driver (issue #9674). "
+            "Report-only: the netlist is unchanged. Requires --parasitics. "
+            "See docs/cli/extract.md's '--parasitics-delay' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
         "--resistance-graph",
-        dest="resistance_graph",
-        action="store_true",
         help=(
             "additionally attach a terminal-aware resistor-graph result to "
             "each `parasitics.nets[]` entry as `resistance_graph` (issue "
@@ -413,15 +472,21 @@ def add_extract_parser(
             "'--resistance-graph' section."
         ),
     )
-    add_extract_args_part2(extract_parser, _parasitic_variant_arg)
+    add_extract_args_part2(extract_parser)
     add_extract_args_part3(extract_parser)
     _add_format_arg(extract_parser)
-    # Where the run executes is not request content: these flags may
-    # accompany a request document.
+    # Backend controls and the cheap-check netlist override are CLI-only.
     _record_request_argv_flags(
         extract_parser,
         exclude=_REQUEST_ARGV_FLAG_EXCLUDE
-        + ("backend", "timeout_s", "batch_root", "batch_include", "batch_exclude"),
+        + (
+            "backend",
+            "timeout_s",
+            "batch_root",
+            "batch_include",
+            "batch_exclude",
+            "netlist",
+        ),
     )
     extract_parser.set_defaults(
         func=extract_cmd.run,

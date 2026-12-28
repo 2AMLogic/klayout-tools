@@ -39,9 +39,11 @@
 #   With no REPO_ROOT arguments, checks every workspace registered in this
 #   host's machine-level daemon registry (~/.loom/workspaces.json, or
 #   $LOOM_WORKSPACES_PATH — see loom-daemon/src/workspace_registry.rs),
-#   falling back to the enclosing repo of the current directory when the
-#   registry is empty/absent/unreadable, so a lone interactive host still
-#   gets a useful answer.
+#   falling back to the project root lib/repo-root.sh resolves
+#   ($LOOM_PROJECT_ROOT, else the git root of the current directory, else the
+#   nearest non-git `.loom/` workspace above it) when the registry is
+#   empty/absent/unreadable, so a lone interactive host still gets a useful
+#   answer.
 #
 # Exit codes:
 #   0 — every checked repo is either "not configured" (safehouse.enabled is
@@ -52,20 +54,24 @@
 #       safehouse.enabled is true with no socket resolving at all (the exact
 #       #5523 failure mode), or a socket path resolved but nothing exists
 #       there yet (safehoused not running / not yet started).
-#   2 — usage error (e.g. the sibling lib/mcp-config.sh is missing, a
-#       stale/partial install).
+#   2 — usage error (e.g. the sibling lib/mcp-config.sh or lib/repo-root.sh
+#       is missing, a stale/partial install).
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB="$SCRIPT_DIR/lib/mcp-config.sh"
 
-if [[ ! -r "$LIB" ]]; then
-    echo "check-safehouse-socket: missing $LIB (stale/partial install) — cannot check." >&2
-    exit 2
-fi
+for _lib in "$LIB" "$SCRIPT_DIR/lib/repo-root.sh"; do
+    if [[ ! -r "$_lib" ]]; then
+        echo "check-safehouse-socket: missing $_lib (stale/partial install) — cannot check." >&2
+        exit 2
+    fi
+done
 # shellcheck source=./lib/mcp-config.sh
 source "$LIB"
+# shellcheck source=./lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
 JSON=false
 declare -a ROOTS=()
@@ -73,27 +79,12 @@ for _arg in "$@"; do
     case "$_arg" in
         --json) JSON=true ;;
         -h | --help)
-            sed -n '2,45p' "${BASH_SOURCE[0]}"
+            sed -n '2,47p' "${BASH_SOURCE[0]}"
             exit 0
             ;;
         *) ROOTS+=("$_arg") ;;
     esac
 done
-
-# find_repo_root <start_dir> — walk up looking for a `.loom` directory
-# (mirrors loom-daemon-start.sh's find_repo_root, minimal subset: no worktree
-# .git-file resolution, since this is only used as a last-resort fallback).
-find_repo_root() {
-    local dir="$1"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    return 1
-}
 
 if [[ ${#ROOTS[@]} -eq 0 ]]; then
     _registry="${LOOM_WORKSPACES_PATH:-$HOME/.loom/workspaces.json}"
@@ -103,10 +94,12 @@ if [[ ${#ROOTS[@]} -eq 0 ]]; then
         done < <(jq -r '.workspaces[]?.root // empty' "$_registry" 2>/dev/null || true)
     fi
     if [[ ${#ROOTS[@]} -eq 0 ]]; then
-        # No registry (or unreadable/empty) — fall back to the repo enclosing
-        # the current directory, so a lone interactive host still gets an
-        # answer instead of silently checking nothing.
-        _fallback_root="$(find_repo_root "$PWD" || true)"
+        # No registry (or unreadable/empty) — fall back to the shared
+        # resolvers ($LOOM_PROJECT_ROOT, else the cwd's git root, else the
+        # nearest non-git `.loom` workspace above the cwd), so a lone
+        # interactive host still gets an answer instead of silently checking
+        # nothing.
+        _fallback_root="$(_find_repo_root 2>/dev/null || _find_workspace_root_from || true)"
         if [[ -n "$_fallback_root" ]]; then
             ROOTS+=("$_fallback_root")
         fi
@@ -114,7 +107,7 @@ if [[ ${#ROOTS[@]} -eq 0 ]]; then
 fi
 
 if [[ ${#ROOTS[@]} -eq 0 ]]; then
-    echo "check-safehouse-socket: no managed workspaces found (no $HOME/.loom/workspaces.json entries, and no enclosing .loom/ from \$PWD) — nothing to check." >&2
+    echo "check-safehouse-socket: no managed workspaces found (no $HOME/.loom/workspaces.json entries, no \$LOOM_PROJECT_ROOT, and no enclosing git checkout or .loom/ from \$PWD) — nothing to check." >&2
     exit 0
 fi
 
@@ -156,7 +149,7 @@ for _root in "${ROOTS[@]}"; do
                 echo "check-safehouse-socket: $_root -- OK (socket resolved: $_socket)"
                 ;;
             unreachable_no_socket)
-                echo "check-safehouse-socket: $_root -- DRIFT: safehouse.enabled is true but no socket resolves (safehouse.socket / \$LOOM_SAFEHOUSE_SOCKET / \$SAFEHOUSED_SOCKET) -- no safehouse narration will be recorded from this repo; the public fleet pulse is fed exclusively from safehouse narration (issue #5523)." >&2
+                echo "check-safehouse-socket: $_root -- DRIFT: safehouse.enabled is true but no socket resolves (safehouse.socket / \$LOOM_SAFEHOUSE_SOCKET / \$SAFEHOUSED_SOCKET) -- no merged-PR report will reach the fleet room from this repo (issue #5523)." >&2
                 ;;
             unreachable_missing_file)
                 echo "check-safehouse-socket: $_root -- DRIFT: safehouse.enabled is true, socket resolved to '$_socket', but nothing exists there yet -- is safehoused running? (issue #5523)" >&2

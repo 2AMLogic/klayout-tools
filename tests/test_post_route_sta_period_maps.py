@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import _sta_period_maps, post_route_sta
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from test_post_route_sta import _setup_multi_corner_env, _stub_openroad_clock_capture
@@ -13,6 +14,44 @@ from test_post_route_sta import _setup_multi_corner_env, _stub_openroad_clock_ca
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _PC = ("tt_025C_1v80", "ss_100C_1v60")
+
+_INF = float("inf")
+
+_NON_FINITE = [
+    pytest.param(_INF, id="Infinity"),
+    pytest.param(-_INF, id="-Infinity"),
+    pytest.param(float("nan"), id="NaN"),
+]
+
+_PERIOD_SITES = [
+    pytest.param(
+        lambda period: {"clock_port": "clk", "clock_period_ns": period},
+        r"request\.constraints\.clock_period_ns must be a positive number",
+        id="shorthand-scalar",
+    ),
+    pytest.param(
+        lambda period: {"clocks": [{"port": "clk", "period_ns": period}]},
+        r"request\.constraints\.clocks\[0\]\.period_ns must be a positive number",
+        id="clocks-scalar",
+    ),
+    pytest.param(
+        lambda period: {
+            "clock_port": "clk",
+            "clock_period_ns": {_PC[0]: period, _PC[1]: 3.0},
+        },
+        r"request\.constraints\.clock_period_ns\['tt_025C_1v80'\] "
+        r"must be a positive number",
+        id="shorthand-map",
+    ),
+    pytest.param(
+        lambda period: {
+            "clocks": [{"port": "clk", "period_ns": {_PC[0]: period, _PC[1]: 3.0}}]
+        },
+        r"request\.constraints\.clocks\[0\]\.period_ns\['tt_025C_1v80'\] "
+        r"must be a positive number",
+        id="clocks-map",
+    ),
+]
 
 
 def test_validate_clock_period_map_accepted():
@@ -22,7 +61,7 @@ def test_validate_clock_period_map_accepted():
             {"port": "b", "period_ns": 5.0},
         ]
     }
-    port, period, _, _ = post_route_sta._validate_constraints(constraints)
+    port, period, _, _, _ = post_route_sta._validate_constraints(constraints)
     assert (port, period) == ("a", {_PC[0]: 2.0, _PC[1]: 3.0})
     _sta_period_maps.check_period_maps(
         period, post_route_sta._validate_clock_extras(constraints), port, list(_PC)
@@ -62,7 +101,7 @@ def test_validate_shorthand_period_map_rejects_bad_values(period, message):
 
 
 def test_validate_shorthand_period_map_accepted():
-    _, period, _, _ = post_route_sta._validate_constraints(
+    _, period, _, _, _ = post_route_sta._validate_constraints(
         {"clock_port": "clk", "clock_period_ns": {_PC[0]: 2, _PC[1]: 3.5}}
     )
     assert period == {_PC[0]: 2.0, _PC[1]: 3.5}
@@ -78,7 +117,7 @@ def test_validate_shorthand_period_map_accepted():
 )
 def test_period_map_key_mismatch_is_a_named_error(period, corners, message):
     constraints = {"clocks": [{"port": "a", "period_ns": period}]}
-    port, per, _, _ = post_route_sta._validate_constraints(constraints)
+    port, per, _, _, _ = post_route_sta._validate_constraints(constraints)
     with pytest.raises(PostRouteStaError, match=message):
         _sta_period_maps.check_period_maps(per, None, port, corners)
 
@@ -90,7 +129,7 @@ def test_secondary_period_map_key_mismatch_is_a_named_error():
             {"port": "b", "period_ns": {_PC[0]: 2.0}},
         ]
     }
-    port, per, _, _ = post_route_sta._validate_constraints(constraints)
+    port, per, _, _, _ = post_route_sta._validate_constraints(constraints)
     extras = post_route_sta._validate_clock_extras(constraints)
     with pytest.raises(PostRouteStaError, match="missing corner"):
         _sta_period_maps.check_period_maps(per, extras, port, list(_PC))
@@ -154,3 +193,34 @@ def test_run_sta_scalar_periods_leave_corner_entries_unchanged(tmp_path, monkeyp
     report = run_sta(request_path)
     assert all("clock_targets" not in e for e in report["corners"])
     assert report["clock_targets"]["clocks"] == [{"port": "clk", "period_ns": 2.0}]
+
+
+@pytest.mark.parametrize("period", _NON_FINITE)
+@pytest.mark.parametrize("build, message", _PERIOD_SITES)
+def test_validate_constraints_refuses_non_finite_period(period, build, message):
+    with pytest.raises(PostRouteStaError, match=message):
+        post_route_sta._validate_constraints(build(period))
+
+
+@pytest.mark.parametrize("build, message", _PERIOD_SITES)
+def test_validate_constraints_refuses_period_too_large_for_a_float(build, message):
+    with pytest.raises(PostRouteStaError, match=message):
+        post_route_sta._validate_constraints(build(10**400))
+
+
+@pytest.mark.parametrize("period", _NON_FINITE)
+@pytest.mark.parametrize("build, message", _PERIOD_SITES)
+def test_run_sta_refuses_non_finite_period_before_openroad(
+    tmp_path, monkeypatch, period, build, message
+):
+    request_path = _setup_multi_corner_env(
+        tmp_path, monkeypatch, constraints=build(period)
+    )
+
+    def refuse_run(cmd, **kwargs):
+        pytest.fail(f"OpenROAD was invoked before the period was refused: {cmd}")
+
+    patch_openroad_run(monkeypatch, refuse_run)
+
+    with pytest.raises(PostRouteStaError, match=message):
+        run_sta(request_path)

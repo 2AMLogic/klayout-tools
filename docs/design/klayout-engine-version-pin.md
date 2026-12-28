@@ -52,6 +52,22 @@ downstream project that legitimately wants the newest KLayout bugfixes
 an unrelated `klayout-tools` release. Pinning trades away the common case
 to fix an edge case that has a cheaper, opt-in fix (see (c)).
 
+*Re-asked and reaffirmed (2026-12-01, issue
+[#8511](https://github.com/2AMLogic/klayout-tools/issues/8511)).* A consumer
+observed the same `klayout-tools==0.9.1` spec resolving `klayout` 0.30.12,
+then 0.30.13, then 0.30.14 over a few weeks and asked again for a pin or an
+upper bound, because a committed report's `provenance.klayout_version` is not
+re-derivable from the klt pin alone. Nothing in that report is new evidence
+against (a)'s reasoning — a hard pin still turns every KLayout point release
+into a forced `klayout-tools` release — so the floor stays. What was genuinely
+missing was discoverability of (b)'s recipe (now also in `README.md`'s
+Install section) and a check from the *report* side: `klt env-provenance
+check-engine FILE…` compares each committed report's recorded engine with the
+one the current environment would use (`docs/cli/env-provenance.md`), where
+`provenance.klayout_version_mismatch` compares only against the
+*tested-against* version and `--rerun` excludes the recorded field as
+volatile.
+
 **(b) An explicit `--klayout-version` / environment-variable override at
 install time.** Rejected as unnecessary additional surface, because it
 already exists without any new code: `uv tool install "klayout-tools @
@@ -152,16 +168,25 @@ history table. `klt version --format json`'s `klayout_version_expected`
 keeps the live-probe fallback, since it is a single explicit command, not a
 per-report hot path.
 
-## Why only `drc`/`lvs`, not every `build_provenance` caller
+## Why only `drc`/`lvs`/`extract`, not every `build_provenance` caller
 
 `klayout_version_mismatch` is opt-in
 (`build_provenance(include_klayout_version_mismatch=True)`, default `False`)
-and is passed only by `klt drc` and `klt lvs`. Those are the two verbs whose
+and is passed by `klt drc` and `klt lvs`. Those are the two verbs whose
 output is most commonly committed as a byte-comparable regression baseline
 and re-verified later (`docs/json-contract.md`'s `--check`/`--rerun`
 section) — extending the same field to every provenance-carrying verb
-(`extract`, `sim`, `size`, `precheck`, …) is a reasonable future extension
+(`sim`, `size`, `precheck`, …) is a reasonable future extension
 but is out of this issue's scope; this decision does not preclude it.
+
+`klt extract`'s default in-process engine joined them in issue #7824: an
+extracted netlist's measured device parameters and parasitic R/C are
+first-class KLayout engine outputs (not bookkeeping around a verdict), so
+a pinned `klayout-tools==X.Y.Z` used as an evidence standard has the same
+provenance hole DRC/LVS had — the pin does not cover the engine, and the
+drift is otherwise only discovered by byte-diffing committed reports. The
+`--engine klayout-runset` path stays out: its engine is the standalone
+`klayout` application, which `--with klayout==` does not pin.
 
 ## Interaction with `--check`/`--rerun` (`_report_verify.py`)
 
@@ -256,6 +281,33 @@ written by the 0.28.x serializer, issue
   `src/klayout_tools/tap_distance.py:266` — re-derive with
   `git grep -nE 'polygons_of_net\([a-z_]+,' -- src`, dropping the two
   docstring/comment mentions it also matches.
+
+  `klt extract` and `klt lvs` refuse such a module up front (issue
+  [#10822](https://github.com/2AMLogic/klayout-tools/issues/10822)): with
+  `klayout==0.28.17.post1` both died mid-run on `Netlist.top_circuits()`,
+  which that module lacks (0.29.x has it, but not the
+  `LayoutToNetlist.polygons_of_net` and `texts_of_net` that extraction
+  calls). Both now check the imported module's version before any
+  engine runs and fail with a minimum-version error naming the installed
+  version, the `klayout>=0.30` floor and `pip install 'klayout>=0.30'` —
+  `ExtractError` for `klt extract`, `LvsError` for `klt lvs`, so exit 1 and
+  the usual error output, never a traceback. The same refusal reaches
+  `klt extract --check <report> --rerun`, `klt lvs --check <report> --rerun`
+  and an extracting `klt pex` (as a `PexError`). Issue
+  [#10842](https://github.com/2AMLogic/klayout-tools/issues/10842) extends
+  the refusal to the other verbs in the list above that call
+  `LayoutToNetlist.polygons_of_net`, each through its own error type:
+  `klt components`, `klt power`, a layout `klt erc` (including
+  `klt erc --check <report> --rerun`), `klt tap-distance` with both
+  `--tap-net` and `--net-spec`, and `klt em` with layout input. Only the
+  paths that reach that API refuse: `klt erc --validate-spec`,
+  `--pnr-response` and a cheap `--check`, a geometry-only `klt
+  tap-distance` (or a `--tap-net` with no `--net-spec`, still
+  `unsupported`), and a mesh-input `klt em` run as before on any module.
+  `klt drc`, `klt gen`, `klt gen-compose` and `klt fill` call no API the
+  0.28.17 module lacks and carry no guard. It refuses only a version
+  known to be below the floor: `0.30` and every later release run as
+  before, and an unresolvable or unparseable version does not block.
 
   Installing an older engine anyway means bypassing the floor
   (`pip install --no-deps klayout-tools==<ver>` next to the older

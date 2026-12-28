@@ -17,15 +17,15 @@ from __future__ import annotations
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools.cli import sta_cmd
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from klayout_tools.post_route_sta_instance_paths import _INSTANCE_PATHS_BEGIN
 from test_post_route_sta import (
+    _LIVE_ONLY,
     _WORST_PATH_CAPTURES,
     _boundary_constraints,
-    _live_sky130_env,
     _setup_multi_corner_env,
     _setup_verilog_success_env,
     _stub_openroad_capture,
@@ -50,7 +50,7 @@ def _append_instance_block(monkeypatch, block: str) -> None:
             completed.stdout += block
         return completed
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", run)
+    patch_openroad_run(monkeypatch, run)
 
 
 # -- response assembly ------------------------------------------------------- #
@@ -190,7 +190,7 @@ def test_run_sta_report_instances_rejected_by_engine_check(tmp_path, monkeypatch
             return fake_completed(stdout="unknown \n")
         return fake_completed(returncode=3, stdout=block)
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PostRouteStaError) as excinfo:
         run_sta(request_path)
@@ -247,11 +247,7 @@ def test_print_text_renders_instance_paths(capsys):
 # -- live engine ------------------------------------------------------------- #
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+@_LIVE_ONLY
 def test_live_engine_report_instances(tmp_path):
     """Engine integration (issue #5754): the boundary request with
     ``report_instances=["ff_a", "ff_b"]`` against a real session must

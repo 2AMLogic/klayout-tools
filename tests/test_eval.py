@@ -15,8 +15,9 @@ Four tiers, mirroring `tests/test_drc.py`/`tests/test_lvs.py`:
   one descriptor) is `@_SKIP_NO_NGSPICE`-gated, mirroring `tests/test_sim.py`'s
   own real-`ngspice` integration tier.
 - A **digital-flow tier** (Epic #391 Phase 5, issue #437) exercises the
-  `synthesize`/`place-and-route` checks -- both need a `threshold` (same rule
-  as `layout-metrics`, since neither has gate semantics of its own) and
+  `synthesize`/`place-and-route` checks -- `synthesize` needs a `threshold`
+  (as `layout-metrics` does; `place-and-route` grades its own `status`, see
+  `test_eval_place_and_route_status.py`) and both
   resolve `request` as a path only, never inline JSON/`-` -- plus one
   end-to-end test chaining `synthesize` -> `functional-verification` ->
   `place-and-route` -> `drc`/`layout-metrics` into a single scored verdict,
@@ -604,14 +605,14 @@ def test_lvs_gate_inconclusive_reports_exit_code_4(tmp_path, monkeypatch):
 def test_status_sim_inconclusive_reports_exit_code_4():
     """Issues #2492 + #2493: a `klt sim` report with `status: "inconclusive"`
     gates as `fail` (the candidate has not cleared it) but carries **exit
-    code `4`**, not `3` -- the same split `_status_lvs` applies to its own
+    code `4`**, not `3` -- the same split `status_lvs` applies to its own
     `"inconclusive"`. `3` would tell a human the design missed a limit, when
     in fact the numbers were either never graded against `limits` at all or
     came off a solve the run does not trust.
     """
-    from klayout_tools.eval import _status_sim
+    from klayout_tools.eval_status import status_sim
 
-    status, exit_code, detail = _status_sim(
+    status, exit_code, detail = status_sim(
         {
             "status": "inconclusive",
             "passed": 0,
@@ -628,11 +629,11 @@ def test_status_sim_ordinary_statuses_unchanged_by_inconclusive_branch():
     declares `options.fail_on_diagnostic` or a plausibility bound can only
     carry the three pre-existing statuses, and each still maps exactly as it
     did before issues #2492/#2493."""
-    from klayout_tools.eval import _status_sim
+    from klayout_tools.eval_status import status_sim
 
-    assert _status_sim({"status": "pass"}) == ("pass", 0, 0)
-    assert _status_sim({"status": "error", "errored": 1}) == ("fail", 4, 1)
-    assert _status_sim({"status": "fail", "failed": 3}) == ("fail", 3, 3)
+    assert status_sim({"status": "pass"}) == ("pass", 0, 0)
+    assert status_sim({"status": "error", "errored": 1}) == ("fail", 4, 1)
+    assert status_sim({"status": "fail", "failed": 3}) == ("fail", 3, 3)
 
 
 # --------------------------------------------------------------------------- #
@@ -648,18 +649,18 @@ def test_status_sim_counts_inconclusive_corners_beside_errored():
     `options.fail_on_diagnostic` has `errored == 0`, so citing `errored`
     alone would report a failing gate with a headline count of zero.
     """
-    from klayout_tools.eval import _status_sim
+    from klayout_tools.eval_status import status_sim
 
-    assert _status_sim(
+    assert status_sim(
         {"status": "error", "errored": 0, "failed": 0, "inconclusive": 2}
     ) == ("fail", 4, 2)
-    assert _status_sim(
+    assert status_sim(
         {"status": "error", "errored": 1, "failed": 0, "inconclusive": 2}
     ) == ("fail", 4, 3)
     # Unchanged for the runs that existed before the new field.
-    assert _status_sim({"status": "error", "errored": 3, "failed": 0}) == ("fail", 4, 3)
-    assert _status_sim({"status": "fail", "errored": 0, "failed": 2}) == ("fail", 3, 2)
-    assert _status_sim({"status": "pass", "errored": 0, "failed": 0}) == ("pass", 0, 0)
+    assert status_sim({"status": "error", "errored": 3, "failed": 0}) == ("fail", 4, 3)
+    assert status_sim({"status": "fail", "errored": 0, "failed": 2}) == ("fail", 3, 2)
+    assert status_sim({"status": "pass", "errored": 0, "failed": 0}) == ("pass", 0, 0)
 
 
 @_SKIP_NO_NGSPICE
@@ -931,7 +932,7 @@ def test_text_format_reports_invalid_gate(tmp_path, capsys):
 # both always report `"status": "ok"` (see each module's own docstring: a
 # run either produces its output or raises, there is no "ran but found a
 # problem" outcome), which is exactly why both are excluded from
-# `_DEFAULT_STATUS_FNS` and need an explicit `threshold` to gate on.
+# `DEFAULT_STATUS_FNS` and need an explicit `threshold` to gate on.
 _SYNTHESIZE_REPORT = {
     "schema_version": 1,
     "engine": "yosys",
@@ -1084,31 +1085,6 @@ def test_synthesize_gate_exceeding_threshold_is_invalid(tmp_path, monkeypatch):
     (gate,) = report["gates"]
     assert gate["status"] == "fail"
     assert gate["count"] == 2010
-
-
-def test_place_and_route_gate_requires_threshold(tmp_path, monkeypatch):
-    import klayout_tools.eval as eval_module
-
-    monkeypatch.setattr(
-        eval_module,
-        "run_place_and_route",
-        lambda request_path: dict(_PLACE_AND_ROUTE_REPORT, gds_path=None),
-    )
-    (tmp_path / "pnr_request.json").write_text("{}")
-    descriptor = {
-        "gates": [
-            {"check": "place-and-route", "args": {"request": "pnr_request.json"}}
-        ],
-        "objective": {
-            "check": "place-and-route",
-            "metric": "wirelength_um",
-            "args": {"request": "pnr_request.json"},
-        },
-    }
-    path = _write_descriptor(tmp_path, descriptor)
-
-    with pytest.raises(EvalError, match="threshold"):
-        run_eval(path)
 
 
 def test_place_and_route_gate_with_threshold_on_timing_closure(tmp_path, monkeypatch):

@@ -77,7 +77,12 @@ def test_missing_file_json_format(verb, extra_args, tmp_path, capsys):
 
 @pytest.mark.parametrize("verb,extra_args", VERBS, ids=[v for v, _ in VERBS])
 def test_subcommand_requires_file(verb, extra_args, tmp_path):
-    # Every verb requires a file positional; argparse exits 2 when it's
-    # missing, regardless of any other required flags (e.g. drc's --deck).
-    with pytest.raises(SystemExit):
-        main([verb])
+    # Every verb requires a file positional and exits 2 when it's missing,
+    # regardless of any other required flags (e.g. drc's --deck). argparse
+    # raises that exit; `sim`, whose request argparse leaves optional for the
+    # job-id modes, reports the usage error itself and returns the code.
+    try:
+        code = main([verb])
+    except SystemExit as exc:
+        code = exc.code
+    assert code == 2

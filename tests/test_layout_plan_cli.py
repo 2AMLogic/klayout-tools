@@ -13,7 +13,8 @@ import json
 
 import pytest
 
-from klayout_tools import mcp_tools, pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools import mcp_tools
 from klayout_tools.cli import main
 from klayout_tools.layout_plan_execute import execute_layout_plan_document
 
@@ -28,12 +29,7 @@ M3 D3 VBIAS S3 S3 nfet L=0.28U W=0.42U
 _UNMAPPED_BULK_NETLIST = _GATE_RAIL_NETLIST.replace("S3 S3 nfet", "S3 VNW nfet")
 
 
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()

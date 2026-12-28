@@ -35,8 +35,22 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-HOOKS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-REPO_ROOT="$(cd "$HOOKS_DIR/../.." && pwd)"
+HOOKS_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$HOOKS_DIR/../.." && pwd)"
+
+# Source-tree-only (#17117). resync-installed.sh ships this file into consumer
+# repos as .loom/hooks/tests/, but everything it drives lives in the Loom source
+# tree: defaults/scripts (symlinked into the fixture below) and the daemon
+# helper under it, which pins a binary BUILT from this checkout. A consumer repo
+# has no defaults/, so the suite used to run anyway and report a screen of FAILs
+# that said nothing about the guard. Keyed on the directory, never on whether a
+# daemon resolved (the FAIL-not-SKIP contract above) and not on the helper
+# itself, so a moved helper still fails loudly here instead of skipping.
+if [[ ! -d "$REPO_ROOT/defaults/scripts" ]]; then
+    echo "(skipped: not the Loom source tree)"
+    exit 0
+fi
+
 HELPERS_DIR="$(cd "$REPO_ROOT/defaults/scripts" && pwd)"
 DEFAULTS_HOOK="$HOOKS_DIR/guard-mcp-tools.sh"
 INSTALLED_HOOK="$REPO_ROOT/.loom/hooks/guard-mcp-tools.sh"

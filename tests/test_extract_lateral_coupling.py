@@ -1,7 +1,7 @@
 """Lateral (same-layer sidewall) coupling tests for `klt extract
 --parasitics --critical-net` (issue #976 / Epic #709 Phase 2a; the gf180mcu
 deck table and the `parasitics.lateral_coupling` capability signal are
-issue #5742).
+issue #5742; the sg13g2 deck table is issue #9653).
 
 Split out of `test_extract.py` (issue #5742) when the new tests pushed
 that module past its file-size ratchet ceiling; the shared sky130
@@ -101,6 +101,189 @@ def test_lateral_coupling_computed_on_gf180mcu_deck(tmp_path):
     # The deck now curates the coefficient, so the "no lateral coupling
     # coefficient" warning must no longer fire.
     assert not any("PARASITICS.metal_sidewalls" in w for w in report["warnings"])
+
+
+def _make_sg13g2_lateral_coupling_layout(top_name: str = "TOP") -> kdb.Layout:
+    """Same-layer (Metal2, sg13g2 ``metals[1]``) nets purpose-built for the
+    lateral coupling pass on the sg13g2 deck (issue #9653):
+
+    - Net ``AGR``: a 2x1 um Metal2 bar.
+    - Net ``VIC``: a 2x1 um Metal2 bar 0.22 um to the right -- inside
+      Metal2's own lookback (``metal_sidewall_lookback_um[1]`` = 2x
+      ``metal2.space.1`` = 0.42 um) and DRC-legal against the 0.21 um
+      ``metal2.space.1`` rule itself, with a fully-facing 1 um edge.
+    - Net ``FAR``: a 2x1 um Metal2 bar 0.50 um to the right of ``VIC`` --
+      outside the same lookback, so it must contribute zero lateral
+      coupling to ``VIC``.
+
+    No vertical-overlap geometry, so the fixture's coupling is lateral-only
+    (the gf180mcu twin above, retargeted to sg13g2's Metal2.drawing (10/0)
+    and Metal2.text (10/25) layers)."""
+    layout = kdb.Layout()
+    top = layout.create_cell(top_name)
+
+    def draw(layer, datatype, box):
+        top.shapes(layout.layer(layer, datatype)).insert(box)
+
+    def label(layer, datatype, text, x, y):
+        top.shapes(layout.layer(layer, datatype)).insert(
+            kdb.Text(text, kdb.Trans(x, y))
+        )
+
+    draw(10, 0, kdb.Box(0, 0, 2000, 1000))  # Metal2, net AGR
+    label(10, 25, "AGR", 1000, 500)
+    draw(10, 0, kdb.Box(2220, 0, 4220, 1000))  # Metal2, net VIC -- 0.22 um gap
+    label(10, 25, "VIC", 3220, 500)
+    draw(10, 0, kdb.Box(4720, 0, 6720, 1000))  # Metal2, net FAR -- 0.50 um gap
+    label(10, 25, "FAR", 5720, 500)
+
+    return layout
+
+
+def test_lateral_coupling_computed_on_sg13g2_deck(tmp_path):
+    """Issue #9653, the deck half gf180mcu got in #5742: the sg13g2 deck
+    curates `metal_sidewalls`, so `--critical-net` on it is no longer an
+    unconditional zero -- `lateral_coupling` reads "computed" and the
+    AGR<->VIC pair couples at 1 um facing edge x Metal2's 0.040981 fF/um
+    coefficient (`defaultsidewall allm2 metal2 40.981`, aF/um / 1000,
+    ihp-sg13g2-extract.tech @ the deck's pinned PDK commit, nominal
+    `variants ()` corner)."""
+    path = _write_gds(_make_sg13g2_lateral_coupling_layout(), tmp_path / "lateral.gds")
+    report = run_extract(
+        path,
+        "sg13g2",
+        output=str(tmp_path / "lateral.spice"),
+        parasitics=True,
+        critical_nets=["VIC"],
+    )
+    para = report["parasitics"]
+    assert para["lateral_coupling"] == "computed"
+    assert para["cc_count"] == 1
+    assert para["total_coupling_capacitance_ff"] == pytest.approx(0.040981)
+
+    by_net = {entry["net"]: entry for entry in para["nets"]}
+    assert set(by_net) == {"AGR", "VIC", "FAR"}
+    assert by_net["VIC"]["coupled"] == [
+        {
+            "net": "AGR",
+            "net_id": by_net["AGR"]["net_id"],
+            "capacitance_ff": pytest.approx(0.040981),
+            "levels": [],
+            "lateral_levels": [1],  # Metal2 is metals[1] (Metal1, Metal2, ...)
+        }
+    ]
+    assert by_net["AGR"]["coupled"] == [
+        {
+            "net": "VIC",
+            "net_id": by_net["VIC"]["net_id"],
+            "capacitance_ff": pytest.approx(0.040981),
+            "levels": [],
+            "lateral_levels": [1],
+        }
+    ]
+    assert by_net["FAR"]["coupled"] == []
+
+    # The written SPICE carries one two-terminal `C` card between AGR's and
+    # VIC's hub nodes, at the same facing-edge x coefficient value.
+    cc_lines = [
+        ln
+        for ln in (tmp_path / "lateral.spice").read_text().splitlines()
+        if ln.startswith("Ccc_")
+    ]
+    assert len(cc_lines) == 1
+    assert float(cc_lines[0].split()[3]) == pytest.approx(0.040981e-15)
+
+    # The deck now curates the coefficient, so the "no lateral coupling
+    # coefficient" warning must no longer fire.
+    assert not any("PARASITICS.metal_sidewalls" in w for w in report["warnings"])
+
+
+# `defaultsidewall` rows of `libs.tech/magic/ihp-sg13g2-extract.tech` at
+# `sg13g2.py`'s pinned IHP-Open-PDK commit `_IHP_OPEN_PDK_COMMIT`
+# (`5cccb161...`, the v0.3.0 tag), nominal `variants ()` corner block (lines
+# 189-502): (`EXTRACTION_DECK.metals` level, magic alias, file line, first
+# parameter in aF/um). The `hrhc`/`lrhc` (lines 503-812) and `hrlc`/`lrlc`
+# (813-1120) blocks repeat the aliases with different numbers and are not
+# used.
+_SG13G2_SIDEWALL_ROWS = (
+    ("Metal1", "allm1 metal1", 212, 28.735),
+    ("Metal2", "allm2 metal2", 238, 40.981),
+    ("Metal3", "allm3 metal3", 269, 37.679),
+    ("Metal4", "allm4 metal4", 305, 49.526),
+    ("Metal5", "allm5 metal5", 346, 53.129),
+    ("TopMetal1", "allm6 metal6", 392, 162.172),
+    ("TopMetal2", "allm7 metal7", 443, 227.323),
+)
+
+# 2x each level's own same-layer minimum spacing: `metal1.space.1` 0.18 um,
+# `metal2-5.space.1` 0.21 um, `topmetal1.space.1` 1.64 um, `topmetal2.space.1`
+# 2.00 um.
+_SG13G2_LOOKBACK_UM = (0.36, 0.42, 0.42, 0.42, 0.42, 3.28, 4.0)
+
+
+def test_sg13g2_metal_sidewalls_pin_tech_rows_and_lookbacks():
+    """Issue #9653: every one of the seven sg13g2 `metal_sidewalls`
+    coefficients is the first parameter of its own `defaultsidewall` row
+    (aF/um / 1000 -> fF/um), and every lookback is 2x the deck's own
+    `metalN.space.1` / `topmetalN.space.1` minimum-spacing rule -- read back
+    from `sg13g2.DECK` rather than assumed, TopMetal1/TopMetal2 included."""
+    from klayout_tools.decks import sg13g2
+
+    deck = sg13g2.PARASITICS
+    assert len(deck.metals) == len(_SG13G2_SIDEWALL_ROWS)
+    assert len(deck.metal_sidewalls) == len(deck.metals)
+    assert len(deck.metal_sidewall_lookback_um) == len(deck.metals)
+    spacing_dbu = {rule.id: rule.threshold_dbu for rule in sg13g2.DECK}
+    for index, (level, alias, line, aF_per_um) in enumerate(_SG13G2_SIDEWALL_ROWS):
+        coefficient = deck.metal_sidewalls[index]
+        assert coefficient == pytest.approx(aF_per_um / 1000), (level, alias, line)
+        rule_id = f"{level.lower()}.space.1"
+        lookback = deck.metal_sidewall_lookback_um[index]
+        assert lookback == pytest.approx(_SG13G2_LOOKBACK_UM[index]), (level, rule_id)
+        assert lookback == pytest.approx(
+            2 * spacing_dbu[rule_id] * sg13g2.NOMINAL_DBU_UM
+        ), (level, rule_id)
+
+
+def test_sg13g2_metal_sidewalls_match_fetched_tech_file_when_available():
+    """Differential twin of the pin above (issue #9653), the way
+    `test_parasitic_corner.py` reads an installed gf180mcu magic tech file:
+    where the pinned IHP-Open-PDK release has been fetched
+    (`scripts/fetch-ihp-sg13g2.sh` ships the v0.3.0 tag archive -- the same
+    commit the deck pins to), parse its `ihp-sg13g2-extract.tech` and compare
+    every nominal-corner `defaultsidewall` first parameter with the deck.
+    Skipped where no install is present; the literal pin above is the
+    CI-checkable half."""
+    from helpers.ihp_sg13g2_root import find_ihp_sg13g2
+    from klayout_tools.decks import sg13g2
+
+    root = find_ihp_sg13g2(require_stdcell=False)
+    if root is None:
+        pytest.skip("pinned IHP-Open-PDK install not fetched locally")
+    tech = root / "libs.tech/magic/ihp-sg13g2-extract.tech"
+    if not tech.is_file():
+        pytest.skip(f"{tech} is not present in the fetched install")
+
+    # Only the block whose variant list is exactly `()`: the file's other
+    # blocks (`(hrhc),(lrhc)`, `(hrlc),(lrlc)`, the `(),(hrhc),...`
+    # catch-alls) repeat the aliases with different numbers.
+    nominal_rows = []
+    selected = False
+    for line in tech.read_text().splitlines():
+        fields = line.split("#", 1)[0].split()
+        if fields[:1] == ["variants"]:
+            selected = fields[1] == "()"
+        elif selected and fields:
+            nominal_rows.append(fields)
+
+    deck = sg13g2.PARASITICS
+    for index, (level, alias, line, _) in enumerate(_SG13G2_SIDEWALL_ROWS):
+        prefix = ["defaultsidewall", *alias.split()]
+        (row,) = [row for row in nominal_rows if row[: len(prefix)] == prefix]
+        first_parameter_af_per_um = float(row[len(prefix)])
+        assert deck.metal_sidewalls[index] == pytest.approx(
+            first_parameter_af_per_um / 1000
+        ), (level, alias, line)
 
 
 def test_lateral_coupling_unmodelled_on_deck_without_sidewalls(tmp_path, monkeypatch):

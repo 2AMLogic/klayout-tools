@@ -137,12 +137,18 @@ def _host_default_batch(monkeypatch) -> None:
 
 def _resumed(tmp_path: Path, request: Path) -> Path:
     """Turn `request` into a multi-corner resumed request -- the other late
-    yield, so the single-unit rule is not what rescues it."""
+    yield, so the single-unit rule is not what rescues it. Only a checkpoint
+    to recover steps a host default back to `local` (issue #8949): with
+    nothing to resume it is a fresh dispatch on `batch`. So one is seeded in
+    the output directory `run_sim` uses by default -- stale, so every corner
+    still runs."""
     doc = json.loads(request.read_text())
     doc.update(_THREE_CORNERS)
     doc.setdefault("options", {})["resume"] = True
-    doc["options"]["artifacts_dir"] = str(tmp_path / "artifacts")
     request.write_text(json.dumps(doc))
+    outdir = tmp_path / ".klt" / "sim"
+    outdir.mkdir(parents=True)
+    (outdir / "checkpoint.json").write_text('{"fingerprint": "another-request"}')
     return request
 
 
@@ -193,6 +199,52 @@ def test_host_default_yield_passes_satisfied_engine_version_pin(
     assert report["environment"]["backend"]["resolved"] == "local"
     assert report["status"] == "pass"
     assert len(engine.sims) == expected_corners
+
+
+@pytest.mark.parametrize("path", ["single_unit", "resume"])
+@pytest.mark.parametrize("version", ["44", "45"], ids=["equal", "newer"])
+def test_host_default_yield_passes_an_equal_or_newer_engine_over_a_floor(
+    tmp_path, monkeypatch, path, version
+):
+    """Issue #11215: the late settle honours the `>=N` form too."""
+    _no_offhost(monkeypatch)
+    engine = _fake_engine(monkeypatch, f"** ngspice-{version} : Circuit level\n")
+    request = _request(tmp_path, engine_version=">=44")
+    if path == "resume":
+        _resumed(tmp_path, request)
+    _host_default_batch(monkeypatch)
+
+    report = sim.run_sim(str(request))
+
+    assert report["environment"]["backend"]["resolved"] == "local"
+    assert report["status"] == "pass"
+    assert engine.sims
+
+
+@pytest.mark.parametrize("path", ["single_unit", "resume"])
+@pytest.mark.parametrize(
+    ("banner", "detail"),
+    [
+        ("** ngspice-43 : Circuit level\n", "found ngspice 43"),
+        ("no banner here\n", "reported no ngspice version"),
+    ],
+    ids=["older", "missing"],
+)
+def test_host_default_yield_enforces_an_unmet_floor(
+    tmp_path, monkeypatch, path, banner, detail
+):
+    _no_offhost(monkeypatch)
+    engine = _fake_engine(monkeypatch, banner)
+    request = _request(tmp_path, engine_version=">=44")
+    if path == "resume":
+        _resumed(tmp_path, request)
+    _host_default_batch(monkeypatch)
+
+    with pytest.raises(sim.SimError, match=f"requires ngspice >=44; .*{detail}") as exc:
+        sim.run_sim(str(request))
+
+    assert exc.value.code == "engine_version_unmet"
+    assert engine.sims == []
 
 
 @pytest.mark.parametrize("pin", [{"engine_version": "44"}, {}])

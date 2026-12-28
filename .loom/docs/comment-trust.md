@@ -129,9 +129,7 @@ association, Apps and self rules are unchanged.
   only while younger than 24h, else the roster is unavailable.
 - **Fails closed**: store unset, fetch error, missing file, malformed JSON or
   a non-array `admins` yield an empty roster (trust equals the pre-roster
-  behaviour). Each cause is logged once at warn, and
-  `TrustPolicy::sources_consulted()` reports `fleet admin roster ...
-  (unavailable: <reason>)` for the ignored-marker notice.
+  behaviour). Each cause is logged once at warn.
 
 ### Fleet trusted Apps (#13545)
 
@@ -142,8 +140,8 @@ trusted in every fleet repo, with the same account-kind rule as
 trusted; non-App-spelled entries are ignored). It is unioned with every other
 source and can only add trust. A missing or non-array `apps` is an empty list
 and does not invalidate a valid `admins`; the fail-closed cases above empty
-both. `sources_consulted()` names the list, and the trust-rules digest includes
-it only when non-empty, so a fleet without it keeps its current digest.
+both. The trust-rules digest includes it only when non-empty, so a fleet
+without it keeps its current digest.
 
 ## Configuration
 
@@ -166,7 +164,7 @@ unavailable:
 
 | Reader | Markers / phrases | Filter unavailable |
 |---|---|---|
-| `claim-staleness.sh` | `loom:claim-activity`, `loom:standdown` | `unknown` (never stomp) |
+| `claim-staleness.sh` | `loom:claim-activity`, `loom:standdown`, `loom:reclaim` (#15044) | `unknown` (never stomp) |
 | `sweep-lease-fence.sh` | `loom:lease`, `loom:lease-yield` | fails open, as on an unreadable listing |
 | `sweep-lease-publish.sh` | same | publishes anyway, as on an unreadable listing |
 | `sweep-lease-renew.sh` | same | exit 1, nothing patched |

@@ -69,7 +69,9 @@ set -euo pipefail
 
 # --- Configuration ---
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
+WORKSPACE_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 
 # Source forge helpers for multi-forge support
 source "$SCRIPT_DIR/lib/forge-helpers.sh"

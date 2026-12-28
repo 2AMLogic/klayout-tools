@@ -182,7 +182,7 @@ def test_extents_relation_resolves_only_rings_around_an_emitter():
     emitter -- the stray ring ``BX`` is not part of it (an unfiltered
     candidate would extract the same two devices, so the device count alone
     cannot prove this)."""
-    from klayout_tools.extract import _bipolar_relation_regions
+    from klayout_tools.extract_bipolar import _bipolar_relation_regions
 
     layout = _make_ring_array_layout()
     top = layout.top_cell()
@@ -204,7 +204,7 @@ def test_relation_path_honours_the_dummy_marker():
     """A dummy marker fully covering the first unit drops it (counted, the
     same way the legacy path counts a consumed base) and leaves the second
     unit's base and emitter intact."""
-    from klayout_tools.extract import _bipolar_relation_regions
+    from klayout_tools.extract_bipolar import _bipolar_relation_regions
 
     layout = _make_ring_array_layout(stray_ring=False)
     bipolar = _pnp(base_relation=TerminalRelation(source="emitter", extents=True))

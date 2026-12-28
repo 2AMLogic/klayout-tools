@@ -7,6 +7,11 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from .pex_errors import PexError
+from .pex_runset import critical_net_warnings
 
 #: ``extraction.netlist_adaptation`` value for the asap7 deck.
 ASAP7_NETLIST_ADAPTATION = "asap7_bsimcmg.adapt_extracted_netlist"
@@ -45,11 +50,24 @@ def fidelity_warnings_for_deck(deck_name: str | None) -> list[str]:
     ]
 
 
-def with_fidelity_warnings(result: dict, deck_name: str | None) -> dict:
+def with_fidelity_warnings(
+    result: dict,
+    deck_name: str | None,
+    extra: Sequence[str] = (),
+    extract_report: Mapping[str, Any] | None = None,
+) -> dict:
     """Return ``result`` with the additive ``warnings: array<string>`` field
-    (issue #5203) set from ``fidelity_warnings_for_deck`` -- present only when
-    non-empty, so every non-asap7 report stays byte-identical."""
-    warnings = fidelity_warnings_for_deck(deck_name)
+    (issue #5203) set from ``fidelity_warnings_for_deck``, then ``extra`` --
+    the run's own entries (issue #9443), appended after the deck's -- and
+    then the ``--critical-net*`` selector warnings of a merged runset leg
+    (issue #11075), read from ``extract_report`` the way ``klt pex`` reads
+    its other runset fields. Present only when non-empty, so a report with
+    nothing to warn about stays byte-identical."""
+    warnings = [
+        *fidelity_warnings_for_deck(deck_name),
+        *extra,
+        *critical_net_warnings(extract_report or {}),
+    ]
     if warnings:
         result["warnings"] = warnings
     return result
@@ -71,7 +89,6 @@ def adapted_dut_netlist(
     if netlist_adaptation_for_deck(deck_name) is None:
         return netlist_path
     from .asap7_bsimcmg import adapt_extracted_netlist
-    from .pex import PexError
 
     with open(netlist_path, encoding="utf-8") as handle:
         text = handle.read()

@@ -3,35 +3,32 @@
 ``worst_hold_path`` records reduced from it (issue #2740), the unreduced
 ``worst_paths_by_group`` list (issue #5424), and the per-port ``port_paths``
 block and records a ``constraints.report_ports`` request emits (issue
-#3042).
+#3042), with that field's own validator. The bounded ``violating_endpoints``
+list (issue #7418) lives in its own
+:mod:`klayout_tools.post_route_sta_violating_endpoints`, and the
+register-to-register rows (issue #10955) in
+:mod:`klayout_tools.post_route_sta_reg_to_reg`, which builds its block with
+the shared :func:`_paths_by_group_block`.
 
 Split out of :mod:`klayout_tools.post_route_sta` to keep that module under its
 file-size ceiling, the same way :mod:`klayout_tools.post_route_sta_electrical`
-was (issues #3005, #5241). ``post_route_sta`` re-imports every name here, so
-existing ``post_route_sta._parse_worst_path_rows`` etc. references keep
-working.
-
-The Tcl that produces these blocks (``_worst_path_lines`` and
-``_port_path_lines``) stays in ``post_route_sta`` with the rest of the
-generated script; only the markers they print and the parsers that read them
-live here.
+was (issues #3005, #5241). The Tcl producers are
+:func:`~klayout_tools.post_route_sta_stages._worst_path_lines` and
+:func:`~klayout_tools.post_route_sta._port_path_lines`. This module defines
+the markers they emit and parses the rows between them, and hosts the row
+parsers every STA path query shares (issue #8106): :func:`parse_path_fields`
+for one row's path payload and :func:`parse_side_path_block` for a whole
+``{"max": [...], "min": [...]}`` marker block.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
-
-def _extract_block(text: str, begin: str, end: str) -> str | None:
-    """The text between the ``begin``/``end`` markers, or ``None`` when either
-    marker is absent (same contract as ``post_route_sta._extract_block``)."""
-    try:
-        start_idx = text.index(begin) + len(begin)
-        stop_idx = text.index(end, start_idx)
-    except ValueError:
-        return None
-    return text[start_idx:stop_idx]
-
+from ._sta_request_diag import extract_block as _extract_block
+from ._sta_request_diag import validate_name_list
+from .post_route_sta_register_nets import REGISTER_NET_FIELDS
 
 #: Issue #2740: brackets the per-path-group worst setup/hold path records
 #: (:func:`_worst_path_lines`), one
@@ -62,11 +59,35 @@ _CHECK_ROLE_TYPES = {
     "latch hold": "latch_hold",
 }
 
-#: Largest |path slack - aggregate WNS| (ns) still treated as "the same
-#: number": the aggregate comes from ``report_worst_slack_metric`` (printed
-#: to 6 decimals in the engine's time unit) while the path slack is the
-#: engine's own full-precision value in seconds.
+#: Absolute floor (ns) on any "same number" slack comparison. The stage
+#: table (:mod:`klayout_tools.post_route_sta_stages`) compares path-precision
+#: quantities against each other and uses this value directly; the aggregate
+#: cross-check below uses it as the floor of :func:`_aggregate_tol_ns`.
 _SLACK_CONSISTENCY_TOL_NS = 1e-4
+
+#: Significant digits the engine's aggregate WNS carries (issue #8324).
+#: ``report_worst_slack_metric`` keeps about six significant digits, so its
+#: decimal places shrink as magnitude grows (OpenROAD 26Q3-1510:
+#: ``-20.7136``, ``-240.714``, ``-1240.71``), while the path slack is the
+#: engine's own full-precision value in seconds.
+_AGGREGATE_SIGNIFICANT_DIGITS = 6
+
+
+def _aggregate_tol_ns(aggregate_ns: float) -> float:
+    """Largest |path slack - aggregate WNS| (ns) still treated as "the same
+    number" for a real (non-sentinel) aggregate: half a unit in the last of
+    its :data:`_AGGREGATE_SIGNIFICANT_DIGITS` significant digits, floored at
+    :data:`_SLACK_CONSISTENCY_TOL_NS`.
+
+    Rows measured on OpenROAD 26Q3-1510 (issue #8324): ``-20.7136`` -> the
+    1e-4 floor, ``-240.714`` -> 5e-4, ``-1240.71`` -> 5e-3. A neighbouring
+    printed value (``-240.715`` against ``-240.714``) stays outside it.
+    """
+    if aggregate_ns == 0:
+        return _SLACK_CONSISTENCY_TOL_NS
+    exponent = math.floor(math.log10(abs(aggregate_ns)))
+    half_unit = 0.5 * 10.0 ** (exponent - (_AGGREGATE_SIGNIFICANT_DIGITS - 1))
+    return max(_SLACK_CONSISTENCY_TOL_NS, half_unit)
 
 
 def _empty_path_record(status: str, reason: str | None) -> dict[str, Any]:
@@ -76,49 +97,108 @@ def _empty_path_record(status: str, reason: str | None) -> dict[str, Any]:
         "engine_check_role": None,
         "startpoint": None,
         "endpoint": None,
+        **REGISTER_NET_FIELDS,
         "slack_ns": None,
         "consistent_with_aggregate": None,
         "reason": reason,
     }
 
 
+def parse_path_fields(
+    fields: list[str],
+    line: str,
+    *,
+    label: str,
+    extra_keys: tuple[str, ...] = (),
+) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    """Validate and convert the
+    ``<max|min>\\t<check_role>\\t<slack_s>\\t<startpoint>\\t<endpoint>``
+    payload every timing-path row carries (issue #8106; shared by the
+    ``PATH``, per-port ``PATH``, ``IPATH`` and ``VPATH`` parsers):
+    ``(side, row, None)`` with the slack scaled to ``slack_s * 1e9``, or
+    ``(None, None, reason)`` -- ``reason`` is set exactly when ``side`` and
+    ``row`` are ``None``.
+
+    ``fields`` is the tab-split payload *without* the row's own leading
+    columns, so ``len(fields)`` must be ``5 + len(extra_keys)`` and each
+    ``extra_keys`` name takes the column after ``endpoint``. ``label`` names
+    the row kind in the three ``reason`` strings, which are JSON ``reason``
+    fields: a wrong field count, a side other than ``max``/``min`` or an
+    empty field is a ``malformed {label} record``, an unparseable slack a
+    ``malformed {label} slack``, and a NaN or infinite one a ``non-finite
+    {label} slack``."""
+    if (
+        len(fields) != 5 + len(extra_keys)
+        or fields[0] not in ("max", "min")
+        or not all(fields[1:])
+    ):
+        return None, None, f"malformed {label} record: {line!r}"
+    try:
+        slack_s = float(fields[2])
+    except ValueError:
+        return None, None, f"malformed {label} slack: {line!r}"
+    if slack_s != slack_s or abs(slack_s) == float("inf"):
+        return None, None, f"non-finite {label} slack: {line!r}"
+    row: dict[str, Any] = {
+        "engine_check_role": fields[1],
+        "slack_ns": slack_s * 1e9,
+        "startpoint": fields[3],
+        "endpoint": fields[4],
+    }
+    row.update(zip(extra_keys, fields[5:], strict=True))
+    return fields[0], row, None
+
+
+def parse_side_path_block(
+    stdout: str,
+    *,
+    begin: str,
+    end: str,
+    row_prefix: str,
+    label: str,
+    error_prefix: str,
+    extra_keys: tuple[str, ...] = (),
+) -> tuple[dict[str, list[dict[str, Any]]] | None, str | None]:
+    """``({"max": [...], "min": [...]}, None)`` from the marker block
+    bracketed by ``begin`` / ``end``, whose ``row_prefix`` rows each carry the
+    :func:`parse_path_fields` payload right after their side column, or
+    ``(None, reason)`` when the block is absent, reports an engine error
+    (``error_prefix`` + the ``ERROR`` row's message), or carries a malformed
+    row -- so a bad block is never partially reported. Lines that are neither
+    ``row_prefix`` nor ``ERROR`` rows (stray engine warnings) are ignored --
+    they can never be mistaken for a path."""
+    block = _extract_block(stdout, begin, end)
+    if block is None:
+        return None, f"{label} records absent from engine output"
+    rows: dict[str, list[dict[str, Any]]] = {"max": [], "min": []}
+    for line in block.splitlines():
+        if line.startswith("ERROR\t"):
+            return None, error_prefix + line[len("ERROR\t") :].strip()
+        if not line.startswith(row_prefix + "\t"):
+            continue
+        side, row, reason = parse_path_fields(
+            line.split("\t")[1:], line, label=label, extra_keys=extra_keys
+        )
+        if side is None or row is None:
+            return None, reason
+        rows[side].append(row)
+    return rows, None
+
+
 def _parse_worst_path_rows(
     stdout: str,
 ) -> tuple[dict[str, list[dict[str, Any]]] | None, str | None]:
     """``({"max": [...], "min": [...]}, None)`` from
-    :func:`_worst_path_lines`' block, or ``(None, reason)`` when the block is
-    absent, reports an engine error, or carries a malformed ``PATH`` row.
-    Lines that are neither ``PATH`` nor ``ERROR`` rows (stray engine
-    warnings) are ignored -- they can never be mistaken for a path."""
-    block = _extract_block(stdout, _WORST_PATHS_BEGIN, _WORST_PATHS_END)
-    if block is None:
-        return None, "worst-path records absent from engine output"
-    rows: dict[str, list[dict[str, Any]]] = {"max": [], "min": []}
-    for line in block.splitlines():
-        if line.startswith("ERROR\t"):
-            return None, (
-                "engine path introspection failed: " + line[len("ERROR\t") :].strip()
-            )
-        if not line.startswith("PATH\t"):
-            continue
-        parts = line.split("\t")
-        if len(parts) != 6 or parts[1] not in rows or not all(parts[2:]):
-            return None, f"malformed worst-path record: {line!r}"
-        try:
-            slack_s = float(parts[3])
-        except ValueError:
-            return None, f"malformed worst-path slack: {line!r}"
-        if slack_s != slack_s or abs(slack_s) == float("inf"):
-            return None, f"non-finite worst-path slack: {line!r}"
-        rows[parts[1]].append(
-            {
-                "engine_check_role": parts[2],
-                "slack_ns": slack_s * 1e9,
-                "startpoint": parts[4],
-                "endpoint": parts[5],
-            }
-        )
-    return rows, None
+    :func:`_worst_path_lines`' block, or ``(None, reason)`` when it is
+    absent, reports an engine error, or carries a malformed ``PATH`` row."""
+    return parse_side_path_block(
+        stdout,
+        begin=_WORST_PATHS_BEGIN,
+        end=_WORST_PATHS_END,
+        row_prefix="PATH",
+        label="worst-path",
+        error_prefix="engine path introspection failed: ",
+    )
 
 
 def _worst_path_record(
@@ -130,7 +210,8 @@ def _worst_path_record(
     ``status``:
 
     - ``"ok"`` -- a path was found and its slack equals the aggregate WNS
-      (within :data:`_SLACK_CONSISTENCY_TOL_NS`), or the aggregate was not
+      at the aggregate's printed precision (within
+      :func:`_aggregate_tol_ns`), or the aggregate was not
       reported at all (``consistent_with_aggregate: null``).
     - ``"no_paths"`` -- the engine found no constrained path on this side,
       and the aggregate agrees (sentinel or absent). Identity fields null.
@@ -158,6 +239,7 @@ def _worst_path_record(
         "engine_check_role": role,
         "startpoint": worst["startpoint"],
         "endpoint": worst["endpoint"],
+        **REGISTER_NET_FIELDS,
         "slack_ns": round(worst["slack_ns"], 5),
         "consistent_with_aggregate": None,
         "reason": None,
@@ -165,7 +247,7 @@ def _worst_path_record(
     if aggregate_ns is None:
         return record
     consistent = aggregate_real and (
-        abs(worst["slack_ns"] - aggregate_ns) <= _SLACK_CONSISTENCY_TOL_NS
+        abs(worst["slack_ns"] - aggregate_ns) <= _aggregate_tol_ns(aggregate_ns)
     )
     record["consistent_with_aggregate"] = consistent
     if not consistent:
@@ -194,9 +276,9 @@ def _worst_paths(
 
 
 def _path_group_entry(row: dict[str, Any]) -> dict[str, Any]:
-    """One ``worst_paths_by_group`` entry from one parsed ``PATH`` row: the
-    identity fields of :func:`_worst_path_record` without the
-    aggregate-cross-check fields, which are only meaningful for the one
+    """One ``worst_paths_by_group`` or ``reg_to_reg`` entry from one parsed
+    ``PATH`` row: the identity fields of :func:`_worst_path_record` without
+    the aggregate-cross-check fields, which are only meaningful for the one
     record that may bind the session aggregate."""
     role = row["engine_check_role"]
     return {
@@ -204,6 +286,7 @@ def _path_group_entry(row: dict[str, Any]) -> dict[str, Any]:
         "engine_check_role": role,
         "startpoint": row["startpoint"],
         "endpoint": row["endpoint"],
+        **REGISTER_NET_FIELDS,
         "slack_ns": round(row["slack_ns"], 5),
     }
 
@@ -227,6 +310,23 @@ def _worst_paths_by_group(stdout: str) -> dict[str, Any]:
     failed. The rows are never partially reported.
     """
     rows, reason = _parse_worst_path_rows(stdout)
+    return _paths_by_group_block(rows, reason)
+
+
+def _paths_by_group_block(
+    rows: dict[str, list[dict[str, Any]]] | None, reason: str | None
+) -> dict[str, Any]:
+    """``{status, reason, setup, hold}`` from one parsed ``{"max": [...],
+    "min": [...]}`` per-path-group row set: each side's rows as
+    :func:`_path_group_entry` records sorted ascending by slack (worst
+    first, engine order preserved on ties), or ``"unavailable"`` with both
+    lists empty and ``reason`` when ``rows`` is ``None``.
+
+    A side with no row is an empty list under ``status: "ok"``, not a
+    failure; rows are never partially reported. Shared by
+    ``worst_paths_by_group`` and ``reg_to_reg``
+    (:mod:`klayout_tools.post_route_sta_reg_to_reg`), so the two blocks
+    cannot drift apart in shape."""
     if rows is None:
         return {"status": "unavailable", "reason": reason, "setup": [], "hold": []}
     return {
@@ -257,6 +357,30 @@ _PORT_PATHS_BEGIN = "===KLT_STA_PORT_PATHS_BEGIN==="
 _PORT_PATHS_END = "===KLT_STA_PORT_PATHS_END==="
 
 
+def _validate_report_ports(
+    constraints: dict[str, Any], clock_port: str
+) -> list[str] | None:
+    """``constraints.report_ports`` (issue #3042): optional list of unique
+    literal port names (one scalar port or one bus bit, e.g. ``data[3]`` --
+    the same key rules as the :func:`_validate_port_delay_maps` maps) whose
+    own worst setup/hold path is reported as ``port_paths``. Returns the
+    list, or ``None`` when the field is omitted *or* empty (nothing is
+    emitted, so the generated Tcl is byte-identical to a request without
+    it). Existence and direction are verified inside the engine session
+    (:func:`_port_check_lines`); the clock port is rejected here.
+
+    Moved verbatim out of :mod:`klayout_tools.post_route_sta` (issue
+    #10955) to keep that module under its file-size ceiling;
+    ``post_route_sta`` re-imports this name, so its call sites and tests
+    are unchanged."""
+    return validate_name_list(
+        constraints,
+        "report_ports",
+        clock_port=clock_port,
+        clock_reason="it has no data path of its own",
+    )
+
+
 def _apply_port_record(
     parts: list[str],
     line: str,
@@ -274,22 +398,10 @@ def _apply_port_record(
             return f"malformed port record: {line!r}"
         directions[port] = "inout" if parts[2] == "bidirect" else parts[2]
         return None
-    if len(parts) != 7 or parts[2] not in ("max", "min") or not all(parts[3:]):
-        return f"malformed port path record: {line!r}"
-    try:
-        slack_s = float(parts[4])
-    except ValueError:
-        return f"malformed port path slack: {line!r}"
-    if slack_s != slack_s or abs(slack_s) == float("inf"):
-        return f"non-finite port path slack: {line!r}"
-    port_rows[parts[2]].append(
-        {
-            "engine_check_role": parts[3],
-            "slack_ns": slack_s * 1e9,
-            "startpoint": parts[5],
-            "endpoint": parts[6],
-        }
-    )
+    side, row, reason = parse_path_fields(parts[2:], line, label="port path")
+    if side is None or row is None:
+        return reason
+    port_rows[side].append(row)
     return None
 
 

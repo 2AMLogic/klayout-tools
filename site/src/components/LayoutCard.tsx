@@ -1,34 +1,20 @@
+import { useMemo, useState } from "react";
 import type { Layout, LayoutStatus } from "@/data/types";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardTitle, CardDescription } from "@/components/ui/card";
+import { GdsViewer } from "@/components/layout";
+import { blockAssetUrl } from "@/lib/blockAssets";
+import { pdkOf } from "@/lib/gallery";
+import { layerNamesFromRenders, resolveViewerPdkFamily } from "@/lib/gds/layerNames";
+import { renderInlineMarkdown } from "@/lib/inlineMarkdown";
 
 /**
- * LayoutCard — one gallery card per discovered block (ported from
- * `LayoutCard.astro` in issue #92's Astro -> React migration; originally
- * issue #63, mirroring kicad-tools#3680/#3683's BoardCard).
- *
- * Renders a thumbnail (preferring the composite `overview` render, else the
- * first `renders` entry, falling back to a static placeholder), the block
- * `name` + `description`, a status chip driven by `Layout.status`, and a set
- * of metric badges. The status chip is honest: it is omitted entirely for
- * `"ok"` blocks (no chip oversells a plain, ready block) and rendered only
- * for `"partial"` / `"no_artifacts"`, which carry actionable meaning. Every
- * optional field follows
- * the data contract's omit-when-absent rule: a badge is rendered only when
- * its backing field is `!== undefined`, never as "null" or "—" (see
- * `src/data/types.ts`).
- *
- * The whole card links to `/<slug>/` — the per-block detail route.
+ * LayoutCard — compact hardware-instrument silicon die card.
  */
 export interface LayoutCardProps {
   layout: Layout;
 }
 
-/**
- * Status-chip labels. `"ok"` deliberately has no entry: a ready block gets
- * no chip at all (see `thumbnailFor` docblock and the render below), so only
- * the two statuses that carry actionable meaning are mapped here.
- */
 const STATUS_LABEL: Record<Exclude<LayoutStatus, "ok">, string> = {
   partial: "Partial",
   no_artifacts: "No artifacts",
@@ -44,19 +30,6 @@ const STATUS_BADGE_VARIANT: Record<
   "in design — simulation evidence": "in-design",
 };
 
-/**
- * Resolve the thumbnail URL. `layout.renders` maps a render id to a path
- * relative to the block's `output/` directory (e.g. `"renders/1_0.png"`,
- * per `docs/cli/layout-metrics.md`); the `copy-renders` prebuild step
- * stages that same tree at `site/public/blocks/<slug>/`, so the value can
- * be appended to `/blocks/<slug>/` verbatim.
- *
- * When the block ships a composite `"overview"` render (a single image
- * showing every layer together, produced by `klt render`), prefer it — a
- * per-layer render picked by object-insertion order is a poor,
- * unrepresentative thumbnail. Fall back to the first `renders` entry, then
- * to the static placeholder.
- */
 function thumbnailFor(l: Layout): { src: string; isPlaceholder: boolean } {
   const renders = l.renders;
   const firstEntry = renders ? renders["overview"] ?? Object.values(renders)[0] : undefined;
@@ -68,23 +41,39 @@ function thumbnailFor(l: Layout): { src: string; isPlaceholder: boolean } {
 }
 
 export function LayoutCard({ layout }: LayoutCardProps) {
+  const [isViewerOpen, setIsViewerOpen] = useState(false);
   const thumb = thumbnailFor(layout);
   const displayName = layout.name || layout.slug;
   const href = `/${layout.slug}/`;
-  // Honest status chip: `"ok"` blocks get no chip at all — only the two
-  // statuses that flag an incomplete block render a Badge. Narrowing `status`
-  // to a non-`"ok"` value here also keeps the `STATUS_*` record lookups
-  // below type-safe (those records intentionally omit the `"ok"` key).
   const status = layout.status;
+  const pdk = pdkOf(layout);
+
+  const canInspectGds = layout.downloadable === true && layout.layout_file !== undefined;
+  const layoutFileUrl = canInspectGds
+    ? blockAssetUrl(layout.slug, layout.layout_file as string)
+    : undefined;
+  const viewerPdkFamily = useMemo(
+    () =>
+      canInspectGds
+        ? resolveViewerPdkFamily(layout.slug, layout.pdk, { quiet: true })
+        : undefined,
+    [canInspectGds, layout.slug, layout.pdk],
+  );
+  const viewerLayerNames = useMemo(
+    () => (canInspectGds ? layerNamesFromRenders(layout.renders) : undefined),
+    [canInspectGds, layout.renders],
+  );
 
   return (
-    <a
-      href={href}
+    <Card
       data-status={layout.status}
-      className="block no-underline focus-visible:outline-none"
+      className="h-full hover:border-cyan focus-within:border-cyan"
     >
-      <Card className="h-full hover:-translate-y-[3px] hover:border-cyan hover:shadow-[0_8px_24px_rgba(0,0,0,0.35)] focus-within:-translate-y-[3px] focus-within:border-cyan">
-        <div className="relative aspect-4/3 overflow-hidden bg-night">
+      <a
+        href={href}
+        className="flex flex-1 flex-col no-underline focus-visible:outline-none"
+      >
+        <div className="relative aspect-16/10 overflow-hidden border-b border-border bg-night p-1">
           <img
             src={thumb.src}
             alt={
@@ -100,66 +89,123 @@ export function LayoutCard({ layout }: LayoutCardProps) {
                 : "block h-full w-full object-contain"
             }
           />
+          {pdk && (
+            <span className="absolute top-1.5 left-1.5 rounded-[2px] border border-border bg-night px-1.5 py-0.5 font-mono text-[0.62rem] tracking-wider text-cyan uppercase">
+              {pdk}
+            </span>
+          )}
           {status !== "ok" && (
             <Badge
               variant={STATUS_BADGE_VARIANT[status]}
-              className="absolute top-2.5 right-2.5 backdrop-blur-sm"
+              className="absolute top-1.5 right-1.5"
             >
               {STATUS_LABEL[status]}
             </Badge>
           )}
         </div>
 
-        <CardContent>
+        <CardContent className="flex-1">
           <CardTitle>{displayName}</CardTitle>
-          {layout.description && <CardDescription>{layout.description}</CardDescription>}
+          {layout.description && (
+            <CardDescription>
+              {renderInlineMarkdown(layout.description, layout.source, { allowLinks: false })}
+            </CardDescription>
+          )}
 
-          <ul className="mt-1 flex flex-wrap gap-1.5">
+          <ul className="mt-0.5 flex flex-wrap gap-1">
             {layout.layer_count !== undefined && (
               <li>
-                <Badge className="gap-1.5">
-                  <span className="text-[0.64rem] tracking-wide text-fog-dim uppercase">
-                    Layers
-                  </span>
+                <Badge className="gap-1">
+                  <span className="text-[0.6rem] tracking-wide text-fog-dim uppercase">L</span>
                   <span className="font-semibold text-fog">{layout.layer_count}</span>
                 </Badge>
               </li>
             )}
             {layout.cell_count !== undefined && (
               <li>
-                <Badge className="gap-1.5">
-                  <span className="text-[0.64rem] tracking-wide text-fog-dim uppercase">
-                    Cells
+                <Badge className="gap-1">
+                  <span className="text-[0.6rem] tracking-wide text-fog-dim uppercase">C</span>
+                  <span className="font-semibold text-fog">
+                    {layout.cell_count.toLocaleString()}
                   </span>
-                  <span className="font-semibold text-fog">{layout.cell_count}</span>
                 </Badge>
               </li>
             )}
             {layout.instance_count !== undefined && (
               <li>
-                <Badge className="gap-1.5">
-                  <span className="text-[0.64rem] tracking-wide text-fog-dim uppercase">
-                    Instances
+                <Badge className="gap-1">
+                  <span className="text-[0.6rem] tracking-wide text-fog-dim uppercase">I</span>
+                  <span className="font-semibold text-fog">
+                    {layout.instance_count.toLocaleString()}
                   </span>
-                  <span className="font-semibold text-fog">{layout.instance_count}</span>
                 </Badge>
               </li>
             )}
             {layout.drc !== undefined && (
               <li>
-                <Badge variant={layout.drc.violation_count > 0 ? "warn" : "default"} className="gap-1.5">
-                  <span className="text-[0.64rem] tracking-wide text-fog-dim uppercase">DRC</span>
-                  <span className="font-semibold text-fog">
+                <Badge
+                  variant={layout.drc.violation_count > 0 ? "warn" : "ok"}
+                  className="gap-1"
+                >
+                  <span className="text-[0.6rem] tracking-wide uppercase">DRC</span>
+                  <span className="font-semibold">
                     {layout.drc.status === "clean"
                       ? "clean"
-                      : `${layout.drc.violation_count} violation${layout.drc.violation_count === 1 ? "" : "s"}`}
+                      : `${layout.drc.violation_count}`}
                   </span>
                 </Badge>
               </li>
             )}
+            {layout.em_export_file !== undefined && (
+              <li>
+                <Badge variant="ok">3D Field</Badge>
+              </li>
+            )}
+            {layout.schematic !== undefined && (
+              <li>
+                <Badge className="border-border text-fog-dim">SCH</Badge>
+              </li>
+            )}
+            {layout.signals !== undefined && (
+              <li>
+                <Badge className="border-border text-fog-dim">PVT</Badge>
+              </li>
+            )}
           </ul>
         </CardContent>
-      </Card>
-    </a>
+      </a>
+
+      <div className="flex items-center justify-between border-t border-border bg-night-900 px-3 py-1.5">
+        {canInspectGds && layoutFileUrl ? (
+          <button
+            type="button"
+            onClick={() => setIsViewerOpen(true)}
+            aria-label={`Inspect GDS for ${displayName}`}
+            className="rounded-[3px] border border-orange-dim bg-night px-2 py-0.5 font-mono text-[0.7rem] text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
+          >
+            Inspect GDS
+          </button>
+        ) : (
+          <span className="font-mono text-[0.68rem] text-fog-dim">Renders + metrics</span>
+        )}
+        <a
+          href={href}
+          className="font-mono text-[0.7rem] text-fog-dim no-underline hover:text-cyan"
+        >
+          Bench &rarr;
+        </a>
+      </div>
+
+      {canInspectGds && layoutFileUrl && (
+        <GdsViewer
+          isOpen={isViewerOpen}
+          onClose={() => setIsViewerOpen(false)}
+          fileUrl={layoutFileUrl}
+          pdkFamily={viewerPdkFamily}
+          layerNames={viewerLayerNames}
+          displayName={displayName}
+        />
+      )}
+    </Card>
   );
 }

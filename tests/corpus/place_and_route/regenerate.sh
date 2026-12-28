@@ -209,11 +209,10 @@ JSON
   python3 -c "import json, sys; json.load(open('$SCRATCH/par_request.json'))"
 
   echo "==> klt synthesize $DESIGN (real Yosys, on host)"
-  # Same YoWASP-sandbox note as tests/corpus/legalize/regenerate.sh and
-  # tests/corpus/statime/regenerate.sh: prepend /usr/bin so a native `yosys`
-  # build (not a WASI-sandboxed one whose preopens reject synthesize.py's
-  # absolute scratch-dir script paths) is used, if present. Harmless when
-  # the host only has one `yosys` already.
+  # Same YoWASP-sandbox note as tests/corpus/statime/regenerate.sh: prepend
+  # /usr/bin so a native `yosys` build (not a WASI-sandboxed one whose
+  # preopens reject synthesize.py's absolute scratch-dir script paths) is
+  # used, if present. Harmless when the host only has one `yosys` already.
   ( cd "$SCRATCH" && PATH="/usr/bin:$PATH" PDK=sky130A uv --project "$REPO_ROOT" run klt synthesize \
       "$SCRATCH/synth_request.json" --format json )
 

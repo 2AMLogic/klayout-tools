@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from klayout_tools import pdk
+from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.layout_plan_execute import execute_layout_plan_document
 from test_layout_plan_execute import (
     _GATE_RAIL_NETLIST,
@@ -16,13 +16,7 @@ from test_layout_plan_execute import (
     _make_install,
 )
 
-
-@pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.setattr(pdk, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
+pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 
 @pytest.fixture()

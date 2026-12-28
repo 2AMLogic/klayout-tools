@@ -1,0 +1,1 @@
+- `scripts/ci-apt-install.sh` switches apt to the other Ubuntu mirror once when the selected mirror answers its index probe but a package fetch from it stalls, and refreshes the package index there within the existing budget (#8869).

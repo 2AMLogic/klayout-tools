@@ -1,0 +1,1 @@
+- Resistance graphs on nets shared by multiple MOS gates group the polysilicon faces of each gate into one terminal. A two-gate metal bus now reports the gate-to-gate resistance through both contacts and the bus (#8909).

@@ -1,0 +1,1 @@
+- Back-annotate routed DEF wires and vias into the original analog GDS hierarchy with the Python `backannotate_def` API. Child cells can be checked independently with LVS (#8892).

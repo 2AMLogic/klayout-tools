@@ -61,17 +61,16 @@ for _dir in "${_path_dirs[@]}"; do
 done
 NO_FD_PATH="${NO_FD_PATH%:}"
 
-# random-file.sh resolves WORKSPACE_ROOT from its OWN file location
-# ($SCRIPT_DIR/../..), not from cwd — it is written to live at
-# <repo-root>/defaults/scripts/random-file.sh. So a throwaway repo under
-# test must carry its own copy at that same relative depth; invoking the
-# real repo's copy against a `cd`'d throwaway directory would silently
-# operate on the real repo tree instead (the bug this comment prevents a
-# regression of).
+# random-file.sh resolves WORKSPACE_ROOT through lib/repo-root.sh (#16397):
+# $LOOM_PROJECT_ROOT, else the cwd's git root — never from its own file
+# location. Every case below drives a copy of the script with its cwd inside
+# the throwaway repo, so the resolved root and the fixture are the same tree;
+# the copy carries the lib it sources beside it, as a real install does.
 copy_script_into() {
     local repo="$1"
-    mkdir -p "$repo/defaults/scripts"
+    mkdir -p "$repo/defaults/scripts/lib"
     cp "$RANDOM_FILE_SH" "$repo/defaults/scripts/random-file.sh"
+    cp "$SCRIPTS_DIR/lib/repo-root.sh" "$repo/defaults/scripts/lib/"
     chmod +x "$repo/defaults/scripts/random-file.sh"
     echo "$repo/defaults/scripts/random-file.sh"
 }
@@ -93,12 +92,15 @@ sample_selected() {
     local repo="$1"
     shift
     local script="$repo/defaults/scripts/random-file.sh"
+    # The workspace root is the cwd's git root, which git spells physically.
+    local root
+    root="$(cd "$repo" && pwd -P)"
     local n=100
     local i out
     local -a results=()
     for ((i = 0; i < n; i++)); do
         out=$(cd "$repo" && "$script" "$@" 2>/dev/null) || continue
-        results+=("${out#"$repo"/}")
+        results+=("${out#"$root"/}")
     done
     printf '%s\n' "${results[@]}" | sort -u
 }

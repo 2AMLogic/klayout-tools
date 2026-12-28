@@ -9,10 +9,24 @@ means an unreadable file or unknown ``--top``.
 import argparse
 
 from ..layout_diff import LayoutDiffError, diff_report
+from ..layout_diff_flat import XOR_SKIP_BOOLEAN_RANGE, XOR_SKIP_NON_INTEGER_RATIO
 from .output import emit_error, emit_success
 
 #: Exit code for "ran fine, layouts differ" (matches ``klt drc`` violations).
 EXIT_DIFFERENT = 3
+
+#: Text for each ``xor_skip_reason`` token of the flattened report.
+_XOR_SKIP_TEXT = {
+    XOR_SKIP_NON_INTEGER_RATIO: (
+        "a database unit is not a positive finite number, so there is no "
+        "common grid; labels are compared in microns"
+    ),
+    XOR_SKIP_BOOLEAN_RANGE: (
+        "the flattened geometry lies outside the coordinate range KLayout's "
+        "boolean engine supports; drawn layers, labels and the bounding box "
+        "are still compared"
+    ),
+}
 
 
 def run(args: argparse.Namespace) -> int:
@@ -33,6 +47,23 @@ def run(args: argparse.Namespace) -> int:
     return 0 if report["equivalent"] else EXIT_DIFFERENT
 
 
+def _print_grid(report: dict) -> None:
+    """The streams' database units and, whenever the XOR was skipped, why.
+
+    The reason is printed for equal units too: the boolean limits do not
+    depend on the grid.
+    """
+    if not report["dbu_equal"]:
+        a, b = report["a"], report["b"]
+        print(f"dbu_um: a={a['dbu_um']} b={b['dbu_um']}")
+        grid = report["comparison_dbu_um"]
+        if grid is not None:
+            print(f"compared on the {grid} um grid")
+    reason = report["xor_skip_reason"]
+    if reason is not None:
+        print(f"xor skipped ({reason}): {_XOR_SKIP_TEXT.get(reason, reason)}")
+
+
 def _print_flattened_text(report: dict) -> None:
     a, b = report["a"], report["b"]
     print(f"a: {a['file']}")
@@ -40,8 +71,7 @@ def _print_flattened_text(report: dict) -> None:
     print(f"status: {report['status']} (flattened)")
     if report["equivalent"]:
         return
-    if not report["dbu_equal"]:
-        print(f"dbu_um: a={a['dbu_um']} b={b['dbu_um']}")
+    _print_grid(report)
     drawn = report["drawn_layers"]
     for label, key in (("only in a", "only_in_a"), ("only in b", "only_in_b")):
         if drawn[key]:

@@ -752,11 +752,7 @@ mod tests {
     use std::f64::consts::PI;
 
     fn bar_conductor(name: &str, sigma: Option<f64>, b: BoxRequest) -> ConductorRequest {
-        ConductorRequest {
-            name: name.to_string(),
-            boxes: vec![b],
-            conductivity_s_per_m: sigma,
-        }
+        ConductorRequest::from_boxes(name.to_string(), vec![b], sigma)
     }
 
     /// Rosa's classical DC straight-wire partial self-inductance closed form
@@ -1631,11 +1627,7 @@ mod tests {
     }
 
     fn winding(name: &str, sigma: f64, boxes: Vec<BoxRequest>) -> ConductorRequest {
-        ConductorRequest {
-            name: name.to_string(),
-            boxes,
-            conductivity_s_per_m: Some(sigma),
-        }
+        ConductorRequest::from_boxes(name.to_string(), boxes, Some(sigma))
     }
 
     /// Open U with unequal leg widths (2, 4, 3 um): leg 2 owns both corner

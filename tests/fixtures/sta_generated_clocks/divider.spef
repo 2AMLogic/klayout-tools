@@ -1,0 +1,89 @@
+*SPEF "IEEE 1481-1999"
+*DESIGN "divider"
+*DATE "2026-12-20:00:00:00"
+*VENDOR "2AM Logic"
+*PROGRAM "klt 10035 fixture"
+*VERSION "1.0"
+*DESIGN_FLOW "NAME_SCOPE LOCAL" "PIN_CAP NONE"
+*DIVIDER /
+*DELIMITER :
+*BUS_DELIMITER [ ]
+*T_UNIT 1 PS
+*C_UNIT 1 FF
+*R_UNIT 1 OHM
+*L_UNIT 1 HENRY
+
+*D_NET base_q 20.000000
+*CONN
+*P base_q O
+*I source_ff:Q O
+*I sink_ff:D I
+*CAP
+1 source_ff:Q 8.000000
+2 sink_ff:D 6.000000
+3 base_q 6.000000
+*RES
+1 source_ff:Q sink_ff:D 60.000000
+2 source_ff:Q base_q 60.000000
+*END
+
+*D_NET clk 50.000000
+*CONN
+*P clk I
+*I div_ff:CLK I
+*I source_ff:CLK I
+*CAP
+1 clk 20.000000
+2 div_ff:CLK 15.000000
+3 source_ff:CLK 15.000000
+*RES
+1 clk div_ff:CLK 1500.000000
+2 clk source_ff:CLK 1500.000000
+*END
+
+*D_NET data 10.000000
+*CONN
+*P data I
+*I source_ff:D I
+*CAP
+1 data 5.000000
+2 source_ff:D 5.000000
+*RES
+1 data source_ff:D 40.000000
+*END
+
+*D_NET div_q 200.000000
+*CONN
+*I div_ff:Q O
+*I sink_ff:CLK I
+*I inv:A I
+*CAP
+1 div_ff:Q 10.000000
+2 sink_ff:CLK 150.000000
+3 inv:A 40.000000
+*RES
+1 div_ff:Q sink_ff:CLK 4000.000000
+2 div_ff:Q inv:A 2000.000000
+*END
+
+*D_NET slow_q 10.000000
+*CONN
+*P slow_q O
+*I sink_ff:Q O
+*CAP
+1 sink_ff:Q 5.000000
+2 slow_q 5.000000
+*RES
+1 sink_ff:Q slow_q 40.000000
+*END
+
+*D_NET toggle 10.000000
+*CONN
+*I inv:Y O
+*I div_ff:D I
+*CAP
+1 inv:Y 5.000000
+2 div_ff:D 5.000000
+*RES
+1 inv:Y div_ff:D 40.000000
+*END

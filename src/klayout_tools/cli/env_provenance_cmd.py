@@ -7,7 +7,9 @@ and scan committed records for the identifiers it exists to keep out
   ``host-<8hex>`` id, no login. For a Python harness, importing
   :func:`klayout_tools.env_provenance.environment_provenance` directly is the
   same payload without a subprocess; this subcommand is for shell/`jq`
-  harnesses and for eyeballing what would be recorded.
+  harnesses and for eyeballing what would be recorded. ``--repo-root`` names
+  the checkout the ``--path`` entries are scoped to, for a caller that cannot
+  ``cd`` into it (issue #8854).
 - ``scan`` -- report home-directory-shaped absolute paths in existing files
   (e.g. newly-added ``sim/**/records/*.md`` in a PR), so a regression is
   caught before it is committed rather than by a disclosure audit afterwards.
@@ -16,17 +18,24 @@ and scan committed records for the identifiers it exists to keep out
   person", this asks "does this still resolve on another checkout":
   ``/opt/build/out.def`` names nobody and still makes a regenerated artifact
   byte-differ, which is how 2AMLogic/gf180-surge#39 broke.
+- ``check-engine`` (issue #8511) -- compare each committed report's recorded
+  KLayout engine version with the engine this environment would use, so
+  drift under an unchanged ``klayout-tools`` pin is detectable from the
+  report itself. See :mod:`klayout_tools.env_provenance_check_engine` for
+  which recorded version is the engine.
 
-All three emit through the shared envelope helpers in :mod:`.output` -- see
+All four emit through the shared envelope helpers in :mod:`.output` -- see
 ``docs/json-contract.md``.
 
 Exit codes:
-    0 - emitted, or scanned/linted with no findings
+    0 - emitted, or scanned/linted/checked with no findings
     1 - failed to run (a malformed ``--path``, an unreadable file, a file
-        that is not valid JSON, or a payload that would have leaked) --
+        that is not valid JSON, a ``--klayout-binary``/``$KLT_KLAYOUT_BINARY``
+        override that is not runnable, or a payload that would have leaked) --
         ``output.ERROR_EXIT_CODE``
-    3 - ``scan``/``lint-envelope`` only: the run succeeded and found
-        something (mirroring ``klt drc``'s exit 3)
+    3 - ``scan``/``lint-envelope``/``check-engine`` only: the run succeeded
+        and found something (mirroring ``klt drc``'s exit 3); for
+        ``check-engine`` any file that is not ``match``
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand.)
 """
@@ -43,6 +52,7 @@ from ..env_provenance import (
     render_text_lines,
     scan_files,
 )
+from ..env_provenance_check_engine import MATCH, check_engine_files
 from ..env_provenance_json_stream import lint_envelope_files_json_stream
 from .output import emit_error, emit_success
 
@@ -60,7 +70,7 @@ def run_emit(args: argparse.Namespace) -> int:
         paths[label] = value
 
     try:
-        report = environment_provenance(paths=paths)
+        report = environment_provenance(paths=paths, repo_root=args.repo_root)
     except EnvironmentProvenanceError as exc:
         return emit_error("env-provenance emit", str(exc), args.format)
 
@@ -126,3 +136,53 @@ def _print_lint_envelope_text(report: dict) -> None:
     )
     if report["finding_count"]:
         print(report["recommendation"])
+
+
+def run_check_engine(args: argparse.Namespace) -> int:
+    try:
+        report = check_engine_files(args.files, klayout_binary=args.klayout_binary)
+    except EnvironmentProvenanceError as exc:
+        return emit_error("env-provenance check-engine", str(exc), args.format)
+
+    emit_success(report, args.format, _print_check_engine_text)
+    return LEAKS_FOUND_EXIT_CODE if report["status"] != MATCH else 0
+
+
+def _describe_engine(entry: dict) -> str:
+    """``<kind> <recorded> recorded, <actual> running`` for the engine
+    comparison, plus the pip-wheel comparison of a binary-backed report."""
+    kind, recorded = entry["engine"], entry["recorded"]
+    if kind is None:
+        return "no engine version recorded"
+    label = "standalone klayout" if kind == "binary" else "klayout wheel"
+    if recorded is None:
+        text = f"{label}: no version recorded"
+    else:
+        text = f"{label} {recorded} recorded, {entry['actual'] or 'none'} running"
+    wheel = entry["wheel"]
+    if wheel is not None:
+        text += (
+            f"; pip wheel {wheel['recorded'] or 'none'} recorded, "
+            f"{wheel['actual'] or 'none'} running ({wheel['status']})"
+        )
+    return text
+
+
+def _print_check_engine_text(report: dict) -> None:
+    for entry in report["files"]:
+        print(f"{entry['file']}: {entry['status']} ({_describe_engine(entry)})")
+        if entry["remedy"]:
+            print(f"  {entry['remedy']}")
+    running = report["environment"]
+    wheel_version = running["klayout_wheel_version"] or "version unknown"
+    current = f"klayout wheel {wheel_version}"
+    if running["klayout_binary"] is not None:
+        version = running["klayout_binary_version"] or "version unknown"
+        current += f"; standalone klayout {version} at {running['klayout_binary']}"
+    not_matching = sum(entry["status"] != MATCH for entry in report["files"])
+    print(
+        f"{report['status']}: {report['file_count']} file(s), "
+        f"{not_matching} not matching (running: {current})"
+    )
+    if report["wheel_status"] not in (None, MATCH):
+        print(f"wheel comparison: {report['wheel_status']}")

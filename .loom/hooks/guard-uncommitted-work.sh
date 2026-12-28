@@ -48,7 +48,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo "."
 # MAIN checkout via git-common-dir (correct from a linked worktree), then
 # Claude Code's project dir, then the cwd.
 ROOT="${LOOM_PROJECT_ROOT:-}"
-[[ -n "$ROOT" ]] || ROOT="$(cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)/.." 2>/dev/null && pwd)"
+[[ -n "$ROOT" ]] || ROOT="$(CDPATH='' cd -- "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)/.." 2>/dev/null && pwd)"
 [[ -n "$ROOT" ]] || ROOT="${CLAUDE_PROJECT_DIR:-$PWD}"
 
 # Effective value of the canary key: the config tiers deep-merged lowest to highest

@@ -34,7 +34,15 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from ._layout import bbox_um_dict, clip_box, load_layout, select_top_cells
+from ._jsonnum import is_finite_number
+from ._layout import (
+    bbox_um_dict,
+    load_layout,
+    require_known_cells,
+    select_top_cells,
+    validate_cells,
+)
+from ._region_box import region_box
 
 #: Stable rule id carried by every violation this module emits.
 RULE_ID = "keepout.forbidden_shape"
@@ -98,23 +106,12 @@ def _validate_request(
     if not forbidden:
         raise KeepoutCheckError("layer set is empty: at least one layer required")
     _validate_margin(margin_um)
-    selected = _validate_cells(cells)
+    selected = validate_cells(cells, KeepoutCheckError)
     if selected is None and region_um is None:
         raise KeepoutCheckError(
             "no guard given: pass --cells and/or --region to say what to protect"
         )
     return selected
-
-
-def _require_known_cells(layout: Any, selected: list[str] | None) -> None:
-    """Raise unless every name in ``selected`` is a cell of ``layout``."""
-    if selected is None:
-        return
-    unknown = [name for name in selected if layout.cell(name) is None]
-    if unknown:
-        raise KeepoutCheckError(
-            "unknown cell(s) in --cells: " + ", ".join(repr(n) for n in unknown)
-        )
 
 
 def run_keepout_check(
@@ -171,21 +168,26 @@ def run_keepout_check(
     windows = _normalise_allow(allow, forbidden)
 
     layout = load_layout(layout_path, KeepoutCheckError)
-    _require_known_cells(layout, selected)
+    require_known_cells(layout, selected, KeepoutCheckError)
 
     import klayout.db as kdb
 
     dbu = layout.dbu
     margin_dbu = round(margin_um / dbu)
-    region_box = clip_box(kdb, region_um, dbu) if region_um is not None else None
+    region_kbox = region_box(kdb, region_um, dbu, KeepoutCheckError)
+    # Every window, whether or not a layer it covers is ever checked (#11240).
+    allow_boxes = [
+        (region_box(kdb, bbox, dbu, KeepoutCheckError, "--allow bbox"), layers)
+        for bbox, layers in windows
+    ]
     top_cells = select_top_cells(layout, top, KeepoutCheckError)
 
     violations: list[dict[str, Any]] = []
     found: set[str] = set()
     for cell in top_cells:
         guard = kdb.Region()
-        if region_box is not None:
-            guard.insert(region_box)
+        if region_kbox is not None:
+            guard.insert(region_kbox)
         if selected is not None:
             found.update(
                 _insert_cell_boxes(kdb, layout, cell, frozenset(selected), guard)
@@ -205,7 +207,7 @@ def run_keepout_check(
                 continue
             shapes = _layer_region(kdb, layout, cell, layer_index, excluded)
             in_zone = shapes & zone
-            allowed = _allow_region(kdb, windows, (layer, datatype), dbu)
+            allowed = _allow_region(kdb, allow_boxes, (layer, datatype))
             if allowed is not None:
                 in_zone = in_zone - allowed
             violations.extend(
@@ -286,46 +288,22 @@ def _normalise_allow(
 
 def _allow_region(
     kdb: Any,
-    windows: list[tuple[tuple[float, float, float, float], list[tuple[int, int]]]],
+    allow_boxes: list[tuple[Any, list[tuple[int, int]]]],
     layer: tuple[int, int],
-    dbu: float,
 ) -> Any | None:
     """Union of the allow windows that cover ``layer``, or ``None`` if none do."""
     region = kdb.Region()
-    for bbox, layers in windows:
+    for box, layers in allow_boxes:
         if layer in layers:
-            region.insert(clip_box(kdb, bbox, dbu))
+            region.insert(box)
     return None if region.is_empty() else region.merged()
 
 
 def _validate_margin(margin_um: Any) -> None:
-    if (
-        isinstance(margin_um, bool)
-        or not isinstance(margin_um, (int, float))
-        or not math.isfinite(margin_um)
-    ):
+    if not is_finite_number(margin_um):
         raise KeepoutCheckError(f"--margin must be a finite number, got {margin_um!r}")
     if margin_um < 0:
         raise KeepoutCheckError(f"--margin must be >= 0 micrometres, got {margin_um}")
-
-
-def _validate_cells(cells: list[str] | None) -> list[str] | None:
-    """Return ``cells`` de-duplicated (order preserved), or ``None`` if unset."""
-    if cells is None:
-        return None
-    if isinstance(cells, str) or not isinstance(cells, (list, tuple)):
-        raise KeepoutCheckError("--cells must be a list of cell names")
-    if not cells:
-        raise KeepoutCheckError("--cells is empty: at least one cell name required")
-    seen: list[str] = []
-    for name in cells:
-        if not isinstance(name, str) or not name.strip():
-            raise KeepoutCheckError(
-                f"malformed cell name in --cells: {name!r} (must be a non-empty string)"
-            )
-        if name not in seen:
-            seen.append(name)
-    return seen
 
 
 def _insert_cell_boxes(

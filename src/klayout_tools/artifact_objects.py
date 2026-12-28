@@ -9,9 +9,12 @@ verify side -- broker client, presigned-URL handling, manifest validation
 and verification -- lives in :mod:`.artifact_verify`, a stdlib-only module
 that also runs standalone so chip repos can vendor it (issue #5958). This
 module imports the shared broker machinery from there and adds everything
-``put``/``get``/``delete`` need around it. ``klt artifact
-put|get|verify|delete`` (:mod:`.cli.artifact_cmd`) is a thin adapter over
-the two modules.
+``put``/``get``/``delete`` need around it; the upload of one object to a
+presigned URL, with its retry on a refused URL, is :mod:`.artifact_put`, and
+the download of one into a verified local file is :mod:`.artifact_fetch`, and
+the write of the merged manifest is :mod:`.artifact_manifest_write`.
+``klt artifact put|get|verify|delete`` (:mod:`.cli.artifact_cmd`) is a thin
+adapter over them.
 
 Broker wire contract (the broker is not part of this repo):
 
@@ -26,7 +29,9 @@ Broker wire contract (the broker is not part of this repo):
   ``stat`` answers ``{exists, size}``. ``delete`` takes the ``stat`` body and
   answers any 200 JSON object; the broker owns authorization and retention.
 - A refusal is ``{"error", "message"}`` with a 4xx/5xx status, surfaced
-  verbatim as :class:`ArtifactError` code ``broker_refused``. HTTP 429 is
+  verbatim as :class:`ArtifactError` code ``broker_refused`` -- except a
+  route-level 404/405/501 on ``delete`` (no ``/v1/delete``), re-raised as
+  ``unsupported_operation``. HTTP 429 is
   retried with bounded backoff (honoring ``Retry-After``); when the retries run
   out it is code ``broker_rate_limited`` instead. There is no
   local fallback and no direct object-store path (no cloud SDK, no cloud
@@ -43,60 +48,39 @@ Two invariants hold everywhere in this module (as in :mod:`.artifact_verify`):
    recomputed sha256 matches both the digest that was asked for (the
    manifest's) and the digest the broker's object key names.
 
-Manifest format (``schema_version`` 1) -- written by ``put`` here, validated
-and verified by :mod:`.artifact_verify`::
-
-    {
-      "schema_version": 1,
-      "entries": [
-        {
-          "sha256": "<64 lowercase hex>",
-          "size": 1234,
-          "kind": "evidence",
-          "producer": {"tool": "klt", "version": "0.4.2",
-                       "loom.repo": "owner/name", "commit": "<git sha>"},
-          "uri": "artifact:<key>",
-          "name": "sim/run1/report.json",      # optional
-          "media_type": "application/json"     # optional
-        }
-      ]
-    }
-
-An entry carries exactly those fields. ``uri`` is a **logical** URI,
-``artifact:<key>``, that only the artifact broker resolves (operator ruling
-H1, 2AMLogic/2am#5553): ``<key>`` is the broker's own answer, verbatim, never
-assembled here, and nothing about the storage location (no bucket, no
-endpoint) is written, so a manifest stays safe to commit to a public repo.
-``get`` accepts that scheme only; any other ``uri`` is an
-``invalid_manifest``.
+``put`` writes the manifest documented in ``docs/cli/artifact.md#manifest``.
+Each ``artifact:<key>`` URI records the broker's key verbatim.
+Manifest validation and verification live in :mod:`.artifact_verify`.
 """
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import json
 import mimetypes
 import os
 import re
 import subprocess
-import tempfile
-from typing import IO, Any
+from typing import Any
 
 from . import build_identity
+from .artifact_fetch import fetch_to as fetch_to  # re-exported: `store.fetch_to`
+from .artifact_manifest_write import write_manifest
+from .artifact_put import upload
 from .artifact_verify import (
     _CHUNK,
+    _SHA256_RE,
     CLIENT_KINDS,
     MANIFEST_SCHEMA_VERSION,
     ArtifactError,
     BrokerClient,
     FetchTarget,
     _check_key,
-    _integrity_problem,
-    _transfer,
     check_repo,
+    key_digest,
     load_manifest,
+    repo_from_key,
     uri_for_key,
+    uri_key,
 )
 
 # Re-exported (`X as X`) because importers reach them through this module:
@@ -111,8 +95,10 @@ from .artifact_verify import PRODUCER_FIELDS as PRODUCER_FIELDS
 from .artifact_verify import RATE_LIMIT_ATTEMPTS as RATE_LIMIT_ATTEMPTS
 from .artifact_verify import RATE_LIMIT_MAX_SLEEP_S as RATE_LIMIT_MAX_SLEEP_S
 from .artifact_verify import RATE_LIMIT_TOTAL_WAIT_S as RATE_LIMIT_TOTAL_WAIT_S
+from .artifact_verify import URI_SCHEME as URI_SCHEME
 from .artifact_verify import Presigned as Presigned
 from .artifact_verify import entry_problems as entry_problems
+from .artifact_verify import progress_to_stderr as progress_to_stderr
 from .artifact_verify import resolve_broker as resolve_broker
 from .artifact_verify import target_for_entry as target_for_entry
 from .artifact_verify import verify_manifest as verify_manifest
@@ -141,22 +127,6 @@ def hash_file(path: str) -> tuple[str, int]:
             f"cannot read {path}: {exc.strerror}", "unreadable_input"
         ) from None
     return hasher.hexdigest(), size
-
-
-def _checksum_header(sha256: str) -> str:
-    return base64.b64encode(bytes.fromhex(sha256)).decode("ascii")
-
-
-def _check_checksum_header(headers: dict[str, str], sha256: str) -> None:
-    """If the broker bound the upload to a checksum, it must be ours."""
-    for name, value in headers.items():
-        if name.lower() == "x-amz-checksum-sha256" and value != _checksum_header(
-            sha256
-        ):
-            raise ArtifactError(
-                "the artifact broker bound the upload to a different checksum",
-                "key_mismatch",
-            )
 
 
 # --------------------------------------------------------------------------
@@ -189,6 +159,28 @@ def resolve_repo(explicit: str | None, cwd: str | None = None) -> str:
             )
         repo = f"{match.group(1)}/{match.group(2)}"
     return check_repo(repo)
+
+
+def target_for_uri(uri: str, repo: str | None) -> FetchTarget:
+    """Fetch target for an ``artifact:<key>`` REF, the form a manifest entry's
+    ``uri`` takes. The digest, and the repo of an ``evidence/<owner>__<name>/``
+    key, come from the key; ``repo`` is only the fallback for any other shape.
+    A URI carries no size, so ``size`` stays unset: the fetch is still re-hashed
+    against the digest and checked against the key."""
+    key = uri_key(uri)
+    sha256 = key_digest(key)
+    if not _SHA256_RE.match(sha256):
+        raise ArtifactError(
+            f"uri {uri!r} key does not end in a sha256 (64 lowercase hex digits)",
+            "invalid_manifest",
+        )
+    in_key = repo_from_key(key)
+    return FetchTarget(
+        kind="evidence",
+        repo=check_repo(in_key) if in_key else resolve_repo(repo),
+        sha256=sha256,
+        key=key,
+    )
 
 
 def producer_block(
@@ -250,34 +242,33 @@ def build_entry(
 # --------------------------------------------------------------------------
 
 
-def add_entries(path: str, entries: list[dict[str, Any]]) -> None:
-    """Merge ``entries`` into the manifest at ``path`` (created if absent).
-    An entry with the same ``sha256`` and ``name`` as an existing one replaces
-    it in place; the file is rewritten atomically."""
+def add_entries(
+    path: str, entries: list[dict[str, Any]], *, keep_existing: bool = False
+) -> dict[str, Any]:
+    """Merge ``entries`` into the manifest at ``path`` (created if absent,
+    rewritten atomically) and return them as written, plus counts: ``appended``,
+    or ``restamped`` when one replaces the entry of its ``sha256`` and ``name``
+    under another producer. ``keep_existing`` leaves such an entry as it is."""
     if os.path.exists(path):
         manifest = load_manifest(path)
     else:
         manifest = {"schema_version": MANIFEST_SCHEMA_VERSION, "entries": []}
     current: list[dict[str, Any]] = manifest["entries"]
-    for entry in entries:
-        identity = (entry["sha256"], entry.get("name"))
-        for index, existing in enumerate(current):
-            if (existing["sha256"], existing.get("name")) == identity:
-                current[index] = entry
-                break
-        else:
-            current.append(entry)
-    directory = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=directory)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            json.dump(manifest, handle, indent=2)
-            handle.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    where: dict[tuple[str, str | None], int] = {}
+    for index, existing in enumerate(current):
+        where.setdefault((existing["sha256"], existing.get("name")), index)
+    merged: dict[str, Any] = {"entries": [], "appended": 0, "restamped": 0}
+    for new in entries:
+        index = where.setdefault((new["sha256"], new.get("name")), len(current))
+        if index == len(current):
+            current.append(new)
+            merged["appended"] += 1
+        elif not keep_existing:
+            merged["restamped"] += current[index]["producer"] != new["producer"]
+            current[index] = new
+        merged["entries"].append(current[index])
+    write_manifest(path, manifest)
+    return merged
 
 
 def select_entry(
@@ -316,7 +307,8 @@ def put_file(
     """Store ``path`` and return ``{"entry", "key", "uploaded"}``.
 
     An object the store already holds is not re-sent (``uploaded: false``)
-    and is still a success: the digest names the bytes."""
+    and is still a success. A 403 on the first wire PUT triggers one fresh
+    presign (:mod:`.artifact_put`)."""
     if kind not in CLIENT_KINDS:
         raise ArtifactError(
             f"klt artifact stores kind evidence only, not {kind!r}", "bad_kind"
@@ -326,13 +318,20 @@ def put_file(
         raise ArtifactError(
             f"{path} is {size} bytes; the store takes 1 to {MAX_PUT_SIZE}", "bad_size"
         )
+    name = name if name is not None else default_name(path)
     answer = client.presign("put", kind, repo, sha256, size)
     _check_key(answer.key, sha256)
     uri = uri_for_key(answer.key)
-    if not answer.exists:
-        _check_checksum_header(answer.headers, sha256)
-        with open(path, "rb") as handle:
-            _transfer(answer, "PUT", handle, size, None)
+    uploaded = upload(
+        client,
+        answer,
+        path,
+        kind=kind,
+        repo=repo,
+        sha256=sha256,
+        size=size,
+        name=name,
+    )
     if media_type is None:
         media_type = mimetypes.guess_type(path)[0]
     entry = build_entry(
@@ -341,49 +340,10 @@ def put_file(
         kind=kind,
         producer=producer,
         uri=uri,
-        name=name if name is not None else default_name(path),
+        name=name,
         media_type=media_type,
     )
-    return {"entry": entry, "key": answer.key, "uploaded": not answer.exists}
-
-
-def fetch_to(
-    client: BrokerClient, target: FetchTarget, output: IO[bytes] | str
-) -> dict[str, Any]:
-    """Fetch ``target`` and deliver it to ``output`` (a path or a binary
-    stream) **only** once its recomputed sha256 matches the requested digest
-    and the key's. The bytes land in a temporary file first; a mismatch
-    deletes it and raises, so nothing unverified is ever written out."""
-    directory = (
-        os.path.dirname(os.path.abspath(output)) if isinstance(output, str) else None
-    )
-    fd, tmp = tempfile.mkstemp(prefix=".klt-artifact-", suffix=".part", dir=directory)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            observed = client.fetch_into(target, handle.write)
-        problem = _integrity_problem(target, observed)
-        if problem is not None:
-            raise ArtifactError(
-                f"refusing to write {target.sha256}: fetched bytes fail "
-                f"{problem.replace('_', ' ')} "
-                f"(got sha256 {observed['sha256']}, {observed['size']} bytes)",
-                problem,
-                {
-                    "expected_sha256": target.sha256,
-                    "observed_sha256": observed["sha256"],
-                },
-            )
-        if isinstance(output, str):
-            os.replace(tmp, output)
-        else:
-            with open(tmp, "rb") as handle:
-                while chunk := handle.read(_CHUNK):
-                    output.write(chunk)
-            output.flush()
-        return observed
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    return {"entry": entry, "key": answer.key, "uploaded": uploaded}
 
 
 def referenced_digests(keep_manifests: list[str]) -> dict[str, str]:
@@ -393,6 +353,28 @@ def referenced_digests(keep_manifests: list[str]) -> dict[str, str]:
         for entry in load_manifest(path)["entries"]:
             referenced.setdefault(entry["sha256"], path)
     return referenced
+
+
+UNIMPLEMENTED_DELETE_STATUSES = (404, 405, 501)
+
+
+def _delete_failure(exc: ArtifactError, objects: list[dict[str, Any]]) -> ArtifactError:
+    """Keep the broker details and identify any deletes confirmed before the refusal."""
+    code, message = exc.code, str(exc)
+    status = exc.details.get("broker_status")
+    if code == "broker_refused" and status in UNIMPLEMENTED_DELETE_STATUSES:
+        code = "unsupported_operation"
+        message = (
+            "the artifact broker does not implement the delete op for this object "
+            f"(HTTP {status}: {exc.details.get('broker_error')}: "
+            f"{exc.details.get('broker_message')})"
+        )
+    deleted = [row["sha256"] for row in objects if row["status"] == "deleted"]
+    if deleted:
+        message += "; previously deleted: " + ", ".join(deleted)
+    elif code == "unsupported_operation":
+        message += "; nothing was deleted"
+    return ArtifactError(message, code, dict(exc.details))
 
 
 def delete_objects(
@@ -405,21 +387,21 @@ def delete_objects(
 ) -> dict[str, Any]:
     """Delete the named objects through the broker's ``delete`` op.
 
-    Without ``yes`` only ``stat`` is called (a dry run). Every target is
-    checked against the ``keep_manifests`` before the first delete call; one
-    referenced target refuses the whole batch with ``still_referenced``
-    unless ``force_referenced``. An absent object is success. The client
-    cannot enumerate the store, so only objects the caller names are touched.
+    Without ``yes`` only ``stat`` is called (a dry run). Before any deletion,
+    each supplied key must match the broker's stat. A target referenced by a
+    keep manifest refuses the batch with ``still_referenced`` unless
+    ``force_referenced``. An absent object is success.
+
+    A route-level 404/405/501 refusal on the ``delete`` call (no
+    ``/v1/delete`` route; ``stat`` had already confirmed the object present)
+    is re-raised as code ``unsupported_operation``; other refusals (403
+    authorization, 5xx) stay ``broker_refused``. A stat→delete race would be
+    misreported as it -- acceptable, since such a race deletes nothing anyway.
     """
-    unique: dict[tuple[str, str, str], FetchTarget] = {}
-    for target in targets:
-        unique.setdefault((target.kind, target.repo, target.sha256), target)
     referenced = referenced_digests(keep_manifests)
     if not force_referenced:
         hits = {
-            t.sha256: referenced[t.sha256]
-            for t in unique.values()
-            if t.sha256 in referenced
+            t.sha256: referenced[t.sha256] for t in targets if t.sha256 in referenced
         }
         if hits:
             first = next(iter(hits))
@@ -430,12 +412,15 @@ def delete_objects(
                 "still_referenced",
                 {"referenced": [{"sha256": s, "manifest": m} for s, m in hits.items()]},
             )
-    stats = [
-        (t, client.presign("stat", t.kind, t.repo, t.sha256)) for t in unique.values()
-    ]
+    stats: dict[tuple[str, str, str], Presigned] = {}
+    for target in targets:
+        identity = (target.kind, target.repo, target.sha256)
+        if identity not in stats:
+            stats[identity] = client.presign("stat", *identity)
+        _check_key(stats[identity].key, target.sha256, target.key)
     objects: list[dict[str, Any]] = []
-    for target, stat in stats:
-        item: dict[str, Any] = {"sha256": target.sha256, "key": stat.key}
+    for (kind, repo, sha256), stat in stats.items():
+        item: dict[str, Any] = {"sha256": sha256, "key": stat.key}
         if not yes:
             objects.append(
                 {
@@ -448,10 +433,11 @@ def delete_objects(
             )
             continue
         if stat.exists:
-            client.call(
-                "delete",
-                {"kind": target.kind, "repo": target.repo, "sha256": target.sha256},
-            )
+            body = {"kind": kind, "repo": repo, "sha256": sha256}
+            try:
+                client.call("delete", body)
+            except ArtifactError as exc:
+                raise _delete_failure(exc, objects) from exc
         objects.append({**item, "status": "deleted" if stat.exists else "absent"})
     return {
         "status": "deleted" if yes else "dry_run",

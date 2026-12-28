@@ -4,22 +4,15 @@ First seam split out of :mod:`klayout_tools.sim_batch` (issue #4065), moved
 verbatim, then split by section so each file stays within the size limit:
 this module holds the constants and exceptions; ``sim_batch_contract_spec``,
 ``_worker``, ``_preflight`` and ``_jobspec`` hold the rest.
-:mod:`klayout_tools.sim_batch` re-exports every name, so ``from
-klayout_tools.sim_batch import _x`` keeps working. Names a test patches must be
-patched in the module that defines them (e.g. ``_WORKER_CAPTURE_PROGRAM`` in
+Patch names in the module that defines them (e.g. ``_WORKER_CAPTURE_PROGRAM`` in
 ``sim_batch_contract_worker``).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from . import (
-    remote_transport,
-)
-
-if TYPE_CHECKING:
-    pass
+from . import remote_transport
 
 # --------------------------------------------------------------------------- #
 # Contract constants
@@ -73,6 +66,7 @@ BATCH_JOB_COMMAND_FAILED_CODE = "batch_job_command_failed"
 #: Top-level report diagnostic under ``runner_version_check: "warn"`` naming
 #: the request features the runner predates (issue #2901).
 BATCH_RUNNER_FEATURE_PREDATED_CODE = "batch_runner_request_feature_predated"
+BATCH_RUNNER_FEATURE_UNVERIFIED_CODE = "batch_runner_request_feature_unverified"
 #: A deck-list (``decks[]``, #2804) request needs a runner ``klt`` that knows
 #: the deck-list contract; the major.minor gate cannot see that (issue #3303).
 BATCH_RUNNER_LACKS_DECKS_CODE = "batch_runner_lacks_decks"
@@ -119,6 +113,10 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "corners.process[].sections[] (object form)": "0.7.0",
     # 1b51954f options.ngspice_init (#2530); first in v0.7.0.
     "options.ngspice_init": "0.7.0",
+    # 4186f747e (#5738), first in v0.10.0: an older deck runner drops the lines (#9024).
+    "decks[] options.ngspice_init": "0.10.0",
+    # 0f4a9e37b (#9908), first in v0.10.8: an older deck runner drops the pin (#11400).
+    "decks[] options.threads_per_worker": "0.10.8",
     # 75f738422 options.ngspice_options (#3111); first in v0.8.0
     # (`git tag --contains 75f738422` -> v0.8.0 only, #4212).
     "options.ngspice_options": "0.8.0",
@@ -132,6 +130,7 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     # (`git tag --contains b24141ef9`). An older runner ignores the axis and
     # runs one default corner.
     "corners.units": "0.8.0",
+    "corners.units[].params": None,  # #10667: untagged; older runners refuse it
     # 0380f2a05 corners.temperature_param, after v0.7.0; first in v0.8.0
     # (`git tag --contains 0380f2a05`).
     "corners.temperature_param": "0.8.0",
@@ -163,15 +162,36 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "analysis.op_check": "0.9.2",
     # 8296828c options.osdi_preload (#2534); first in v0.7.0.
     "options.osdi_preload": "0.7.0",
+    # Variant-relative object form (#7039). The worker gate is osdi_pdk_relative.
+    "options.osdi_preload[].pdk_relative": None,
     # 07440b8f options.stage_model_inputs (#2668); first in v0.7.0.
     "options.stage_model_inputs": "0.7.0",
+    "_regrade": None,  # Selected-corner reruns (#6778) have not shipped in a tag.
     # d4d497ee ordered analysis_steps[] (#2482), 2026-10-09, after v0.7.0:
     # the only route to .meas cards on a noise analysis. Untagged.
     "analysis_steps[].measurements[] (noise analysis .meas cards)": None,
+    "analysis_steps[].measurements[].on_unreached": None,  # #7093, after v0.9.2
     # measurements[].search (#4121), after v0.7.0: a mandatory feature (an
     # older runner would drop the measurement). Untagged; its runner-side
     # detector is the "search" row of _RUNNER_REQUEST_FEATURES.
     "measurements[].search": None,
+    # The untagged strict-limit fields use the mandatory "exclusive_bounds" worker gate.
+    "measurements[].limits.exclusive_min / exclusive_max": None,
+    # #5772: verify the seed in the collected report until a runner release is tagged.
+    "options.transient_noise_seed": None,
+    # Lossless supply corner_id spelling (#5870), 2026-11-16, after v0.9.0:
+    # a supply_v rail value finer than three decimals is spelled at full
+    # precision in corner_id instead of .3f, so sub-milli rungs keep distinct
+    # IDs and artifact directories. Untagged; its detector is the client-side
+    # _require_supply_echo check, which refuses a legacy-.3f runner response
+    # per dispatched point instead of merging mis-attributed units. Pin the
+    # first shipped version here (with a detector row in
+    # _RELEASED_FEATURE_DETECTORS) when a release contains it, so --dry-run
+    # refuses an older runner pre-submit.
+    "lossless supply_v corner_id spelling": None,
+    # #8348, d04612718: untagged; pin-time steps are in docs/cli/sim.md (feature table)
+    "options.mem_per_worker_mb": None,
+    "options.waveform_vectors": None,  # #8317: untagged; its echo check warns
 }
 
 #: Upper bound on how much of the collected stderr file recovery reads (its
@@ -198,24 +218,11 @@ BATCH_JOB_TOOL = "ngspice"
 
 
 def _batch_job_tool_label(remote_request: dict[str, Any]) -> str:
-    """``job.json``'s ``tool`` label for this batch job (issue #2423):
-    ``options.ngspice_binary`` when the forwarded request document
-    explicitly names one, else :data:`BATCH_JOB_TOOL`.
+    """Name the tool in the job and status documents (issue #2423).
 
-    Purely cosmetic, matching :data:`BATCH_JOB_TOOL`'s own "informational
-    only, the harness echoes it into ``status.json`` and never inspects it"
-    contract -- **never** resolved against ``$PATH`` here. This process (the
-    *submitting* host) and the job instance that actually runs
-    ``ngspice_binary`` are different machines with different filesystems and
-    `$PATH`s; a `shutil.which()` lookup on the submit side would answer a
-    question about the wrong host. The job instance's own `klt sim`
-    invocation (the ``cmd`` :func:`_build_batch_job_spec` builds) resolves
-    the real binary itself, fresh, from this same forwarded
-    ``options.ngspice_binary``/its own ``$KLT_NGSPICE_BINARY`` -- see
-    ``sim.py``'s ``_resolve_ngspice_binary``. ``$KLT_NGSPICE_BINARY`` itself
-    is not read here either, for the same "describes the submit host, not
-    the job host" reason ``_host_max_workers_cap``'s own docstring gives for
-    ``$KLT_SIM_MAX_WORKERS``.
+    Use the forwarded request's ngspice binary name, defaulting to
+    :data:`BATCH_JOB_TOOL`. The worker resolves the executable using its own
+    PATH and KLT_NGSPICE_BINARY. The submitting host only supplies the label.
     """
     options = remote_request.get("options") or {}
     override = options.get("ngspice_binary")
@@ -225,8 +232,7 @@ def _batch_job_tool_label(remote_request: dict[str, Any]) -> str:
 
 
 #: `aws` CLI profile *name* the submit path runs under by default -- 2am's
-#: ``BATCH_SUBMIT_PROFILE``. A profile name is not a credential (see this
-#: module's docstring); overridable via ``request.batch.profile``.
+#: ``BATCH_SUBMIT_PROFILE`` (no credential); overridable via ``request.batch.profile``.
 DEFAULT_BATCH_PROFILE = "batch-runner-submit"
 
 #: S3 key prefix jobs live under, when neither the request nor the fleet
@@ -248,8 +254,11 @@ _BATCH_PROVISION_SLACK_S = 1800.0
 #: submitted earlier, so an instance that has not published a status by now
 #: was most likely refused at launch (e.g. ``batch_concurrency_cap``).
 _ATTACH_UNSTARTED_GRACE_S = 120.0
+#: Poll cap when ``batch-shards.json`` records ``launching`` and no ``status.json``
+#: ever appears (issue #9100): shorter than :data:`_BATCH_PROVISION_SLACK_S`.
+_LAUNCHING_UNSTARTED_LIMIT_S = 600.0
 
-#: Fixed per-job slack :func:`_default_batch_job_timeout_s` adds to the
+#: Fixed per-job slack :func:`default_batch_job_timeout_s` adds to the
 #: fully-serial unit budget for `klt` startup on the job instance.
 _BATCH_JOB_OVERHEAD_S = 120.0
 
@@ -264,6 +273,8 @@ DEFAULT_BATCH_MAX_JOB_SECONDS = 3600.0
 #: 2am's ``batch-fleet.env`` key for the whole-job ceiling -- the value its
 #: ``launch`` tags the instance with and its harness kills the job at.
 FLEET_MAX_JOB_SECONDS_KEY = "BATCH_MAX_JOB_SECONDS"
+SIM_IMAGE_PROFILES = ("sim", "simlong")
+BATCH_IMAGE_PROFILE_CODE = "batch_image_profile_invalid"
 
 #: ``request.batch.job_ceiling_check`` values (issue #2833): ``"warn"``
 #: (default) submits and reports a structured warning; ``"enforce"`` refuses
@@ -351,7 +362,14 @@ _CAPACITY_BACKOFF_BASE_S = 30.0
 _CAPACITY_BACKOFF_CAP_S = 600.0
 
 #: ``status.json`` states that mean the job is over, one way or another.
-BATCH_TERMINAL_STATES = ("done", "failed", "timeout")
+#: ``cancelled`` is written by 2am's fleet ``cancel`` verb before it
+#: terminates the job's instances (2am#6502, issue #4351).
+BATCH_TERMINAL_STATES = ("done", "failed", "timeout", "cancelled")
+
+#: ``error.code`` of a poll that observes :data:`CANCELLED_STATE` (issue
+#: #4351): terminal, nothing is re-launched, no results are coming.
+BATCH_JOB_CANCELLED_CODE = "batch_job_cancelled"
+CANCELLED_STATE = "cancelled"
 
 #: ``status.json`` states that mean "keep waiting". ``interrupted`` is
 #: included on purpose: Spot reclaimed the instance, and 2am's own
@@ -398,32 +416,30 @@ MAX_JOB_SECONDS_ENV = "KLT_BATCH_MAX_JOB_SECONDS"
 #: 2am's own fleet config, read (never written) from beside the resolved
 #: provision script -- the file whose ``BATCH_JOB_BUCKET``/``BATCH_JOBS_PREFIX``
 #: values 2am's docs describe as bound to the IAM policy the submit identity
-#: was minted under. Reading it is how this module avoids baking a bucket
-#: name into source while still having a working default on any host that
-#: has the script.
+#: was minted under. Reading it is how this module avoids baking a bucket name
+#: into source while still having a working default on any host that has the script.
 FLEET_CONFIG_FILENAME = "batch-fleet.env"
 
 
 class BatchError(Exception):
-    """Raised when the S3/launch transport itself fails: an `aws` CLI call
-    or the provision script returns non-zero, the collected ``outputs/``
-    holds no readable report, or ``status.json`` reports a state outside the
-    documented set.
+    """Transport, remote status or collection failure.
 
-    Mirrors ``remote_transport.RemoteTransportError``'s role for the SSH
-    transport -- :func:`_run_batch` re-raises it as
-    :class:`klayout_tools.sim.SimError` (no corner ever ran: the same
-    "sweep never started" class as an unresolvable netlist).
-
-    ``code`` is an optional machine-readable classification (issue #2721),
-    carried through to that ``SimError`` and from there to the error
-    envelope's ``error.code``. ``None`` -- the common case -- means
-    "unclassified"; today :data:`BATCH_NO_CAPACITY_CODE` and
-    :data:`BATCH_CONCURRENCY_CAP_CODE` are set.
+    The sim error envelope carries the code and any capacity refusal fields.
+    The message includes manual recovery hints. Automatic recovery uses ``detail``.
     """
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
-        super().__init__(message)
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        recovery_hint: str | None = None,
+        refusal: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(f"{message} {recovery_hint}" if recovery_hint else message)
+        self.detail = message
+        self.recovery_hint = recovery_hint
+        self.refusal = refusal
         self.code = code
 
 
@@ -431,9 +447,9 @@ class BatchClientInterrupted(BatchError):
     """SIGINT/SIGTERM arrived while waiting on a submitted job (issue #3065).
 
     Re-raised by :func:`_run_batch` as a ``SimError`` carrying
-    :data:`BATCH_INTERRUPTED_CODE`. The fleet exposes no cancel primitive, so
-    the remote job keeps running; the message names it so the caller can
-    tell whether resubmitting would pay twice.
+    :data:`BATCH_INTERRUPTED_CODE`. Stopping the client does not cancel the
+    remote job; the message names it so the caller can tell whether
+    resubmitting would pay twice, or withdraw it with ``klt sim --cancel``.
     """
 
     def __init__(self, message: str, *, job_id: str, signum: int) -> None:

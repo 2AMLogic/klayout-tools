@@ -1,0 +1,1 @@
+- **`klt pdk asap7-models` fetches the pinned ASAP7 RVT/TT Verilog cell models into the klt cache, SHA-256-checks every file on acquisition and on every cache reuse, and prints a descriptor root usable as `request.pdk.root` for gate-level `klt functional-verification`** (#8772).

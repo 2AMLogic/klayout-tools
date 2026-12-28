@@ -3,9 +3,130 @@
 
 import argparse
 
+from .. import drc_batch
+from .._batch_tree import MAX_BATCH_TREE_BYTES
+from ._batch_parser_args import add_wait_for_capacity_arg
+
+#: Dests kept out of the request-document conflict table: the listing modes
+#: (issues #2768/#5444), ``--print-deck-hash`` (issue #11421) and the
+#: ``--backend batch`` flags (issue #8360), which say where the run goes or
+#: what it prints rather than what it checks, so they combine with a request
+#: document.
+DRC_ARGV_FLAG_EXCLUDE = (
+    "list_rules",
+    "list_rule_categories",
+    "print_deck_hash",
+    "backend",
+    "batch_timeout_s",
+    "wait_for_capacity",
+    "batch_root",
+    "batch_include",
+    "batch_exclude",
+)
+
+#: ``drc_batch.DECK_TIMEOUT_SHARE`` as help text spells it (issue #11420):
+#: a literal ``%`` is doubled, because ``argparse`` runs every help string
+#: through ``%`` formatting.
+_DECK_TIMEOUT_SHARE = f"{drc_batch.DECK_TIMEOUT_SHARE:.0%}".replace("%", "%%")
+
+
+def add_timeout_and_batch_args(drc_parser: argparse.ArgumentParser) -> None:
+    """``--timeout-s`` plus the ``--backend batch`` flags (issue #8360)."""
+    drc_parser.add_argument(
+        "--timeout-s",
+        dest="timeout_s",
+        type=float,
+        default=None,
+        help=(
+            "wall-clock budget in seconds for each klayout subprocess "
+            "(--engine klayout or both only). Default: 300 locally. With "
+            "--backend batch a stated value reaches the runner unchanged, and "
+            "an unstated one is derived as "
+            f"{_DECK_TIMEOUT_SHARE} of --batch-timeout-s, so a "
+            "large layout is not cut off at the local default after the "
+            "capacity wait. Request field: timeout_s"
+        ),
+    )
+    drc_parser.add_argument(
+        "--backend",
+        choices=drc_batch.SUPPORTED_BACKENDS,
+        default=None,
+        help=(
+            "where DRC runs: 'local' (this host) or 'batch' (the batch "
+            "runner, through the same S3 job contract as `klt extract "
+            "--backend batch`; requires --pdk). Default: $KLT_DRC_BACKEND, "
+            "else 'local'. A batch failure is an error (exit 1), never a "
+            "fallback to a local run. One layout per job; not with --check/"
+            "--rerun/--list-rules/--list-rule-categories. See "
+            "docs/cli/drc.md's 'Batch backend'"
+        ),
+    )
+    drc_parser.add_argument(
+        "--batch-timeout-s",
+        dest="batch_timeout_s",
+        type=float,
+        default=drc_batch.DEFAULT_TIMEOUT_S,
+        help=(
+            "--backend batch only: wall-clock bound on the runner's `klt drc` "
+            f"in seconds (default: {drc_batch.DEFAULT_TIMEOUT_S:g}). The job's "
+            "timeout is this plus the batch overhead (120 s), and one whose "
+            "bound exceeds the fleet's whole-job ceiling is refused before "
+            "submission with batch_job_ceiling_exceeded. That ceiling is "
+            "3600 s by default (so at most 3480 s here) and follows the "
+            "fleet's configuration, so the effective limit may be higher. "
+            "With --engine klayout or both and no --timeout-s stated, each "
+            f"klayout subprocess gets {_DECK_TIMEOUT_SHARE} of this as its "
+            "budget"
+        ),
+    )
+    add_wait_for_capacity_arg(drc_parser, "Request field: `batch.capacity_wait_s`.")
+    drc_parser.add_argument(
+        "--batch-root",
+        dest="batch_root",
+        default=None,
+        help=(
+            "--backend batch only: the directory whose git-tracked files are "
+            "uploaded as the job's input tree (default: the layout's git "
+            "checkout). The layout and every input file must be tracked "
+            "under it; the uncompressed total is capped at "
+            f"{MAX_BATCH_TREE_BYTES // (1024 * 1024)} MiB"
+        ),
+    )
+    for flag, verb in (("--batch-include", "upload only"), ("--batch-exclude", "skip")):
+        drc_parser.add_argument(
+            flag,
+            dest=flag[2:].replace("-", "_"),
+            action="append",
+            default=None,
+            metavar="GLOB",
+            help=(
+                f"--backend batch only, repeatable: {verb} the git-tracked "
+                "files under the batch root matching this root-relative glob"
+            ),
+        )
+
 
 def add_klayout_app_args(drc_parser: argparse.ArgumentParser) -> None:
-    """Add ``--min-klayout-version`` and ``--klayout-binary``."""
+    """Add native executable selection and execution options."""
+    drc_parser.add_argument(
+        "--keep-deck-artifacts",
+        metavar="DIR",
+        help=(
+            "keep report.lyrdb and full logs from native run 1 in DIR "
+            "(--engine klayout or both)"
+        ),
+    )
+    drc_parser.add_argument(
+        "--omit-deck-output",
+        action="store_true",
+        help=(
+            "leave `deck_output` (the deck's captured log, which can carry "
+            "timing and memory values) out of the native report, so runs "
+            "that differ only there write identical reports (--engine "
+            "klayout or both). Not with --check. Request field: "
+            "`omit_deck_output`. See docs/cli/drc.md, 'Engine' -> 'klayout'."
+        ),
+    )
     drc_parser.add_argument(
         "--min-klayout-version",
         dest="min_klayout_version",
@@ -34,6 +155,22 @@ def add_klayout_app_args(drc_parser: argparse.ArgumentParser) -> None:
             "non-runnable binary is an error, never a PATH fallback. "
             "Lets a throwaway pinned env supply a newer KLayout than the "
             "distro one. See docs/cli/drc.md, 'Engine' -> 'klayout'."
+        ),
+    )
+    drc_parser.add_argument(
+        "--repeat",
+        dest="repeat",
+        metavar="N",
+        default=None,
+        help=(
+            "run the native deck N times, each in a fresh klayout "
+            "subprocess (--engine klayout or both, 1-50). The native report's "
+            "`repeat` block records marker-set stability and each run's "
+            "violation count and fingerprint. Run 1 supplies the native "
+            "verdict and artifacts. With --engine both, the curated deck runs "
+            "once and the block appears at reports.native.repeat. An unstable "
+            "set warns on stderr. Request field: `repeat`. See docs/cli/drc.md, "
+            "'Engine' -> 'klayout' -> 'Pinning the KLayout application'."
         ),
     )
 

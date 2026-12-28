@@ -10,8 +10,9 @@ uv run --extra dev pytest       # the whole suite
 uv run --extra dev pytest tests/test_drc.py -k some_case   # one file/case
 ```
 
-`.github/workflows/ci.yml` runs `ruff check` plus this suite on Python
-3.10–3.13 for every PR and every push to `main` — see the root
+`.github/workflows/ci.yml` runs `ruff check` plus this suite on Python 3.10
+and 3.12 for every PR, and on 3.10–3.14 in the merge queue and once a day on
+`main` — see the root
 [`README.md`](../README.md#development) for the full local dev-loop
 (`npm run check:ci` runs the same lint+test gate CI does).
 
@@ -27,7 +28,8 @@ tests/
 ```
 
 - **`helpers/`** — shared test-only doubles (`subprocess_fakes.fake_completed`,
-  `cocotb_fakes.FakeCocotbRunner`, `fake_aws._FakeAws`,
+  `cocotb_fakes.FakeCocotbRunner`, `fake_aws.FakeAws`,
+  `fake_s3_batch.FakeS3BatchRunner`,
   `metrics_regression`'s tolerance-based scalar comparator), extracted from
   near-identical definitions that had drifted across multiple test files.
   Nothing here is importable from the installed `klt` distribution. It also
@@ -42,13 +44,24 @@ tests/
   fixture data plus a `generate_golden*.py` regeneration script; see each
   directory's own README for provenance, licensing, and how to regenerate
   its fixtures after a legitimate behavior change. `corpus/` also nests
-  per-crate benchmark corpora (`legalize/`, `statime/`, `techmap/`,
+  per-crate benchmark corpora (`statime/`, `techmap/`,
   `synth_e2e_validation/`, `place_and_route/`), each with its own
   `regenerate.sh` and (except `place_and_route/`) its own `README.md`, plus
   the two `klt place-and-route` validation corpora
   (`place_and_route_tt_validation/`, `sky130_modexp_canary/`, each with its
   own `README.md`) — see
   [`native/README.md`](../native/README.md) for which crate each one backs.
+
+## Shards
+
+CI splits a Python version over several runners by test file:
+`KLT_TEST_SHARD=2/4 pytest` runs the second of four shards, and unset runs
+everything. [`_sharding.py`](_sharding.py) decides which shard a file is in,
+from its path and `shard-weights.txt` alone, so a new test file needs no
+registration. The weights only balance the shards: when one is clearly slower
+than the others, paste the `shard-weights` lines from every shard of a
+merge-group run's Python 3.12 jobs over the old list. Which shards run on which
+event is the `test` matrix in `ci.yml`.
 
 ## Conventions
 

@@ -315,9 +315,11 @@ _lss_dir_name_set() {
     printf 'names=%s' "$names"
 }
 
-# Walk up from <dir> to the nearest repo root, mirroring the `find_repo_root()`
-# in loom-daemon-{start,stop,update}.sh (a `.git` OR `.loom` directory). Prints
-# the root; returns 1 when none is found.
+# Walk up from <dir> to the nearest repo root: a `.git` OR `.loom` directory.
+# Deliberately BROADER than `_find_workspace_root_from` in lib/repo-root.sh (the
+# lifecycle scripts' resolver, which matches `.loom` only and follows a `.git`
+# FILE to the main checkout), so the sandbox enumerates every live state path a
+# plain git checkout could hold. Prints the root; returns 1 when none is found.
 _lss_repo_root_from() {
     local dir="$1"
     while [[ -n "$dir" && "$dir" != "/" ]]; do

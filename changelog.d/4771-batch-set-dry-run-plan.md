@@ -1,0 +1,1 @@
+- `klt sim --batch-set --dry-run` reports the unit count, planned shard count and ceiling warnings for each valid member in JSON and text output (#4771).

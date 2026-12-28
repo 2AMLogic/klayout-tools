@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "runner_sha256": "4af0ab22147a723a47a89c57ec6e1520474ebe7eb0d5a1bc0ae6d5412a821736",
+  "verifier_sha256": "8013a2ec62db4da8bbd148f731294ff71d727955622e47a18feee3a55911a6da",
+  "constraints": {
+    "coordinate_frame": "absolute lower-left corners in nm",
+    "order": "ascending string ID",
+    "orientation": "translation only",
+    "column_anchor": "core lower-left corner",
+    "column_grid_nm": 1
+  },
+  "rows": [
+    {
+      "case_id": "two-squares",
+      "case_manifest": "small-case.json",
+      "case_sha256": "81e319d9dc94e6ba47b52b23fd76b2601ae95e30fe40da27c95fe9d67d8e339d",
+      "seed": "deterministic",
+      "budget_ns": 1000000000,
+      "engine": "explicit_replay",
+      "engine_sha256": "4af0ab22147a723a47a89c57ec6e1520474ebe7eb0d5a1bc0ae6d5412a821736",
+      "timing_kind": "replay_and_verification",
+      "placement_csv": "small-placement.csv",
+      "placement_sha256": "897a24336474e7060034b91a5002c5db62e915ff6573ac1a5805dda97903e1a8",
+      "status": "legal",
+      "elapsed_ns": 144301,
+      "first_legal_ns": 144301,
+      "first_target_ns": null,
+      "score": {
+        "bbox_nm": [
+          0,
+          0,
+          21,
+          10
+        ],
+        "occupied_area_nm2": 200,
+        "enclosing_area_nm2": 210,
+        "open_area_nm2": 10,
+        "open_fraction": 0.047619047619047616,
+        "target_met": false
+      },
+      "violations": []
+    },
+    {
+      "case_id": "two-squares",
+      "case_manifest": "small-case.json",
+      "case_sha256": "81e319d9dc94e6ba47b52b23fd76b2601ae95e30fe40da27c95fe9d67d8e339d",
+      "seed": "deterministic",
+      "budget_ns": 1000000000,
+      "engine": "compact_column",
+      "engine_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
+      "timing_kind": "placement_and_verification",
+      "status": "legal",
+      "elapsed_ns": 176467,
+      "first_legal_ns": 176467,
+      "first_target_ns": null,
+      "score": {
+        "bbox_nm": [
+          0,
+          0,
+          21,
+          10
+        ],
+        "occupied_area_nm2": 200,
+        "enclosing_area_nm2": 210,
+        "open_area_nm2": 10,
+        "open_fraction": 0.047619047619047616,
+        "target_met": false
+      },
+      "violations": []
+    },
+    {
+      "case_id": "gf180-cryo-char-4um",
+      "case_manifest": "gf180-case.json",
+      "case_sha256": "6ebf88c02d30b536ae1784cd45d3f6b7f0a7449888327305d7a41f4063f870a9",
+      "seed": "deterministic",
+      "budget_ns": 1000000000,
+      "engine": "explicit_replay",
+      "engine_sha256": "4af0ab22147a723a47a89c57ec6e1520474ebe7eb0d5a1bc0ae6d5412a821736",
+      "timing_kind": "replay_and_verification",
+      "placement_csv": "gf180-placement.csv",
+      "placement_sha256": "1652c05976a9fd97f6f0564cb45af21b97608bfa101b81d246dc4b6b7811a942",
+      "status": "legal",
+      "elapsed_ns": 549068,
+      "first_legal_ns": 549068,
+      "first_target_ns": 549068,
+      "score": {
+        "bbox_nm": [
+          490000,
+          3438000,
+          3362800,
+          4660000
+        ],
+        "occupied_area_nm2": 3406814400000,
+        "enclosing_area_nm2": 3510561600000,
+        "open_area_nm2": 103747200000,
+        "open_fraction": 0.029552878377066508,
+        "target_met": true
+      },
+      "violations": []
+    },
+    {
+      "case_id": "gf180-cryo-char-4um",
+      "case_manifest": "gf180-case.json",
+      "case_sha256": "6ebf88c02d30b536ae1784cd45d3f6b7f0a7449888327305d7a41f4063f870a9",
+      "seed": "deterministic",
+      "budget_ns": 1000000000,
+      "engine": "compact_column",
+      "engine_sha256": "3a5e05bdf5252a23862ab0660f1536d36d6bfaf389aa54f97e77d2786e7cfaf7",
+      "timing_kind": "placement_and_verification",
+      "status": "rejected",
+      "elapsed_ns": 1357336,
+      "first_legal_ns": null,
+      "first_target_ns": null,
+      "score": null,
+      "violations": [
+        {
+          "kind": "core_containment",
+          "ids": [
+            "455"
+          ],
+          "measured_nm": -447280,
+          "required_nm": 0
+        }
+      ]
+    }
+  ]
+}

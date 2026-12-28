@@ -234,6 +234,29 @@ def _engine_disclosure(report: Any) -> dict[str, Any] | None:
     return entry
 
 
+def crosscheck_native_report(envelope: Any) -> Any:
+    """The native side's own embedded report of a cross-check projection
+    (issue #9550), or ``None`` when there is none to read.
+
+    For a disclosure that is per engine by nature, because a side's deck is
+    its own: ``citation.deck_drift`` reads the curated side off the
+    projection itself (which is that report verbatim) and the native side
+    from here, exactly as ``klt drc --check`` walks ``reports.<engine>``.
+    ``None`` for every single-engine envelope and for a projection whose
+    native side is absent (``reports.native: null``) or not DRC-shaped --
+    the sides :func:`crosscheck_disclosure` renders as ``null``, never a
+    report."""
+    if not isinstance(envelope, Mapping):
+        return None
+    source = envelope.get(_SOURCE_KEY)
+    if not isinstance(source, Mapping):
+        return None
+    reports = source.get("reports")
+    reports = reports if isinstance(reports, Mapping) else {}
+    native = reports.get("native")
+    return native if _is_drc_shaped(native) else None
+
+
 def crosscheck_disclosure(envelope: Any) -> dict[str, Any] | None:
     """``{"drc_crosscheck": {...}}`` for a ``"met"`` citation whose graded
     envelope was a cross-check projection -- or ``None`` for every other

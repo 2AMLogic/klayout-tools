@@ -163,6 +163,20 @@ def test_with_fidelity_warnings_other_decks_leave_result_unchanged(deck):
     assert "warnings" not in out
 
 
+def test_with_fidelity_warnings_appends_a_merged_legs_selector_warnings():
+    """Issue #11075: the ``--critical-net*`` selector warnings a merged runset
+    leg stashed in its extract report close the list, after the deck's and the
+    run's own entries; any other extract report adds none."""
+    from klayout_tools.pex_asap7 import with_fidelity_warnings
+
+    selector = "--critical-net name(s) 'NOPE' match no net"
+
+    assert with_fidelity_warnings(
+        {}, "sg13g2", ["model"], {"critical_net_warnings": [selector]}
+    ) == {"warnings": ["model", selector]}
+    assert with_fidelity_warnings({}, "sky130", [], {"engine": "klayout"}) == {}
+
+
 def test_fidelity_warning_ranges_match_phase2_doc():
     import re
 

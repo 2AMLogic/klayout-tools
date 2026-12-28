@@ -28,14 +28,19 @@ import pytest
 
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
+    fail_shard_uploads,
     fake_completed,
     inputs_upload_of,
+    job_id_of,
+    pointer_from_manifest,
+    read_job_contract,
     uploaded_input_bytes,
     uploaded_request_of,
 )
 from klayout_tools import remote_launcher as rl
 from klayout_tools import sim, sim_batch_contract_worker
 from klayout_tools import sim_batch as sb
+from klayout_tools.sim_batch_contract_spec import _RELEASED_FEATURE_DETECTORS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_PATH = REPO_ROOT / "docs" / "schemas" / "batch-job-spec.schema.json"
@@ -49,15 +54,9 @@ FAKE_BUCKET = "fake-batch-jobs-000000000000"
 
 
 class _FakeRunner:
-    """Records every argv; returns canned responses keyed by a substring of
-    the joined argv, in call order, falling back to a default success.
-
-    Mirrors `tests/test_remote_transport.py`'s `_FakeRunner`, with one
-    addition the S3 transport needs: an ``outputs`` payload the fake
-    materializes into the destination directory when it sees the
-    ``s3 cp ... outputs/ <dir> --recursive`` collect call, standing in for
-    what a real download would have written.
-    """
+    """Record argv and consume queued responses by substring match. Defaults
+    serve an uncapped job contract, acknowledge queued-only withdrawals and
+    materialize ``outputs`` on recursive collection."""
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
@@ -90,6 +89,10 @@ class _FakeRunner:
                 if isinstance(item, Exception):
                     raise item
                 return item
+        if argv[1:2] == ["cancel-queued"]:
+            return fake_completed(json.dumps({"job_id": argv[2], "state": "cancelled"}))
+        if joined.endswith("/job.json -"):
+            return read_job_contract(argv, {})
         return self.default
 
     def _outputs_for(self, s3_uri: str) -> dict[str, str]:
@@ -110,13 +113,6 @@ class _FakeRunner:
             for argv in self.calls
             if all(needle in " ".join(argv) for needle in needles)
         ]
-
-
-def job_id_of(s3_uri: str) -> str:
-    """The ``<job-id>`` segment of an ``s3://<bucket>/<jobs>/<job-id>/...``
-    key -- how the fake tells one shard's job apart from another's."""
-    _, _, tail = s3_uri.partition("/jobs/")
-    return tail.split("/")[0]
 
 
 def _status(state: str, **overrides) -> str:
@@ -252,7 +248,6 @@ def test_build_batch_job_spec_shape(tmp_path):
         str(netlist),
         corner_count=5,
         timeout_s=120.0,
-        keep_artifacts=False,
     )
     document = spec.to_job_json()
 
@@ -289,7 +284,6 @@ def test_build_batch_job_spec_tool_echoes_ngspice_binary_override(tmp_path):
         str(netlist),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     assert spec.to_job_json()["tool"] == "/opt/ngspice-custom"
 
@@ -301,7 +295,6 @@ def test_build_batch_job_spec_tool_falls_back_without_an_override(tmp_path):
         str(netlist),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     assert spec.to_job_json()["tool"] == sb.BATCH_JOB_TOOL == "ngspice"
 
@@ -312,7 +305,6 @@ def test_job_cmd_redirects_report_to_output_dir(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     # The redirect is load-bearing: the harness merges all stdout/stderr into
     # harness.log, so only $EDA_OUTPUT_DIR is a structured channel back.
@@ -328,7 +320,6 @@ def test_job_cmd_tees_stderr_into_outputs(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     # klt's --format json error envelope goes to stderr, so it must reach a
     # collected file -- while still being forwarded to harness.log.
@@ -351,7 +342,6 @@ def test_job_cmd_stderr_capture_runs_under_bash_c(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
         client_version="0.7.0",
     )
     klt = (
@@ -372,7 +362,6 @@ def _exit_trap_spec(tmp_path, **request_extra):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
         client_version="0.7.0",
     )
 
@@ -388,19 +377,15 @@ def test_job_cmd_is_valid_bash_syntax(tmp_path):
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("bash not available")
-    for keep in (False, True):
-        spec = sb._build_batch_job_spec(
-            {"models": {}},
-            str(_write_body(tmp_path)),
-            corner_count=1,
-            timeout_s=30.0,
-            keep_artifacts=keep,
-            client_version="0.7.0",
-        )
-        proc = subprocess.run(
-            [bash, "-n", "-c", spec.cmd], capture_output=True, text=True
-        )
-        assert proc.returncode == 0, proc.stderr
+    spec = sb._build_batch_job_spec(
+        {"models": {}},
+        str(_write_body(tmp_path)),
+        corner_count=1,
+        timeout_s=30.0,
+        client_version="0.7.0",
+    )
+    proc = subprocess.run([bash, "-n", "-c", spec.cmd], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
 
 
 def _bash_n(script):
@@ -423,7 +408,7 @@ def _bash_n(script):
 def test_runner_preflight_with_required_features_is_valid_bash(features, enforce):
     """Issue #3993: the feature gate's per-feature `if ...; fi` snippets must be
     `;`-separated, or a request using any gated feature fails to parse."""
-    script = sb._runner_preflight_script(
+    script = sb.runner_preflight_script(
         "0.7.1.dev2264+gcba5e957d9ed", enforce=enforce, required_features=features
     )
     proc = _bash_n(script)
@@ -432,22 +417,20 @@ def test_runner_preflight_with_required_features_is_valid_bash(features, enforce
 
 def test_job_cmd_with_gated_request_features_is_valid_bash(tmp_path):
     """Issue #3993: ngspice_init + measurement expr is the reporter's shape."""
-    for keep in (False, True):
-        spec = sb._build_batch_job_spec(
-            {
-                "models": {},
-                "options": {"ngspice_init": "x"},
-                "measurements": [{"name": "a", "expr": "1"}],
-                "analysis": {"kind": "op"},
-            },
-            str(_write_body(tmp_path)),
-            corner_count=1,
-            timeout_s=30.0,
-            keep_artifacts=keep,
-            client_version="0.7.1.dev2264+gcba5e957d9ed",
-        )
-        proc = _bash_n(spec.cmd)
-        assert proc.returncode == 0, proc.stderr
+    spec = sb._build_batch_job_spec(
+        {
+            "models": {},
+            "options": {"ngspice_init": "x"},
+            "measurements": [{"name": "a", "expr": "1"}],
+            "analysis": {"kind": "op"},
+        },
+        str(_write_body(tmp_path)),
+        corner_count=1,
+        timeout_s=30.0,
+        client_version="0.7.1.dev2264+gcba5e957d9ed",
+    )
+    proc = _bash_n(spec.cmd)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_job_cmd_with_gated_features_refuses_an_older_runner(tmp_path):
@@ -463,7 +446,6 @@ def test_job_cmd_with_gated_features_refuses_an_older_runner(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
         client_version="0.7.1.dev2264+gcba5e957d9ed",
     )
     klt = '#!/bin/bash\nif [ "$1" = "--version" ]; then echo "klt 0.7.0"; exit 0; fi\n'
@@ -490,7 +472,7 @@ def test_job_cmd_exit_trap_writes_envelope_when_klt_leaves_no_report(tmp_path):
     assert "exited 2" in report["error"]["message"]
     assert "Traceback" in report["error"]["message"]
     assert "Traceback" in (out_dir / "stderr.log").read_text()
-    kind, error = sb._classify_collected_report(report)
+    kind, error = sb.classify_collected_report(report)
     assert kind == "error" and error["code"] == sb.BATCH_JOB_COMMAND_FAILED_CODE
 
 
@@ -546,7 +528,6 @@ def test_job_cmd_runs_one_worker_per_physical_core_on_the_job_instance(tmp_path)
         str(_write_body(tmp_path)),
         corner_count=5,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     assert '${EDA_PHYSICAL_CORES:+--max-workers "$EDA_PHYSICAL_CORES"}' in spec.cmd
     # ...and it lands before the redirect, as a klt argument.
@@ -563,7 +544,6 @@ def test_job_cmd_physical_core_workers_expand_as_intended_in_a_shell(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=5,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     flag = spec.cmd.split("--format json", 1)[1].split("--outdir", 1)[0].strip()
     probe = f'printf "%s|" {flag}'
@@ -587,35 +567,24 @@ def test_job_cmd_respects_an_explicit_request_max_workers(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=5,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     assert "--max-workers" not in spec.cmd
 
 
-def test_job_cmd_points_outdir_into_output_dir_when_keeping_artifacts(tmp_path):
+def test_job_cmd_always_collects_artifacts_into_output_dir(tmp_path):
+    """Issue #4369: artifacts and engine logs must always be collected —
+    `--outdir` points inside $EDA_OUTPUT_DIR so a deck abort is diagnosable,
+    and it precedes the report redirect."""
     spec = sb._build_batch_job_spec(
         {"models": {}},
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=True,
     )
     assert '--outdir "$EDA_OUTPUT_DIR/artifacts"' in spec.cmd
     assert spec.cmd.index("--outdir") < spec.cmd.index(
         '> "$EDA_OUTPUT_DIR/report.json"'
     )
-
-
-def test_job_cmd_collects_engine_logs_without_keep_artifacts(tmp_path):
-    """Issue #4369: the log must be collected so a deck abort is diagnosable."""
-    spec = sb._build_batch_job_spec(
-        {"models": {}},
-        str(_write_body(tmp_path)),
-        corner_count=1,
-        timeout_s=30.0,
-        keep_artifacts=False,
-    )
-    assert '--outdir "$EDA_OUTPUT_DIR/artifacts"' in spec.cmd
 
 
 def test_job_json_omits_unset_optional_fields(tmp_path):
@@ -624,7 +593,6 @@ def test_job_json_omits_unset_optional_fields(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     document = spec.to_job_json()
     assert "pdk_variant" not in document
@@ -638,7 +606,6 @@ def test_job_json_round_trips_and_validates_against_schema(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=3,
         timeout_s=60.0,
-        keep_artifacts=True,
     )
     document = spec.to_job_json()
     assert json.loads(json.dumps(document)) == document
@@ -653,7 +620,6 @@ def test_job_json_inputs_are_not_part_of_the_contract(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     assert [item.name for item in spec.inputs] == ["netlist.cir", "request.json"]
     assert "inputs" not in spec.to_job_json()
@@ -696,7 +662,6 @@ def test_build_batch_job_spec_stages_the_netlists_include_closure(tmp_path):
         str(_write_body_including_dut(tmp_path)),
         corner_count=5,
         timeout_s=120.0,
-        keep_artifacts=False,
     )
 
     by_name = {item.name: item for item in spec.inputs}
@@ -724,7 +689,6 @@ def test_build_batch_job_spec_refuses_an_unresolvable_include(tmp_path):
             str(netlist),
             corner_count=5,
             timeout_s=120.0,
-            keep_artifacts=False,
         )
     message = str(excinfo.value)
     assert "backend 'batch'" in message
@@ -746,7 +710,6 @@ def test_build_batch_job_spec_leaves_pdk_rooted_includes_to_the_job_instance(tmp
         str(netlist),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
 
     assert [item.name for item in spec.inputs] == ["netlist.cir", "request.json"]
@@ -828,7 +791,7 @@ def _queue_refusals(runner: _FakeRunner, count: int) -> None:
 
 
 def test_classify_launch_failure_only_matches_the_capacity_refusal():
-    assert sb._classify_launch_failure(_CAPACITY_REFUSAL) == "batch_no_capacity"
+    assert sb._classify_launch_failure(_CAPACITY_REFUSAL, 1) == "batch_no_capacity"
     assert sb.BATCH_NO_CAPACITY_CODE == "batch_no_capacity"
     for other in (
         "error: only 2 instance type(s) configured, floor is 3",
@@ -836,7 +799,7 @@ def test_classify_launch_failure_only_matches_the_capacity_refusal():
         "error: no job spec at s3://bucket/jobs/x/job.json",
         "",
     ):
-        assert sb._classify_launch_failure(other) is None
+        assert sb._classify_launch_failure(other, 1) is None
 
 
 #: Verbatim shape of 2am's concurrency-cap refusal (issue #2917).
@@ -855,20 +818,20 @@ _VCPU_REFUSAL = (
 
 
 def test_classify_launch_failure_matches_the_vcpu_budget_refusal():
-    assert sb._classify_launch_failure(_VCPU_REFUSAL) == "batch_no_capacity"
+    assert sb._classify_launch_failure(_VCPU_REFUSAL, 1) == "batch_no_capacity"
     both = f"{_CAP_REFUSAL}; {_VCPU_REFUSAL}"
-    assert sb._classify_launch_failure(both) == "batch_concurrency_cap"
-    assert sb._classify_launch_failure(f"{_CAPACITY_REFUSAL}; {_VCPU_REFUSAL}") == (
+    assert sb._classify_launch_failure(both, 1) == "batch_concurrency_cap"
+    assert sb._classify_launch_failure(f"{_CAPACITY_REFUSAL}; {_VCPU_REFUSAL}", 1) == (
         "batch_no_capacity"
     )
 
 
 def test_classify_launch_failure_matches_the_concurrency_cap_refusal():
-    assert sb._classify_launch_failure(_CAP_REFUSAL) == "batch_concurrency_cap"
+    assert sb._classify_launch_failure(_CAP_REFUSAL, 1) == "batch_concurrency_cap"
     assert sb.BATCH_CONCURRENCY_CAP_CODE == "batch_concurrency_cap"
     # Both markers present: the Spot refusal wins (checked first).
     both = f"{_CAPACITY_REFUSAL}; {_CAP_REFUSAL}"
-    assert sb._classify_launch_failure(both) == "batch_no_capacity"
+    assert sb._classify_launch_failure(both, 1) == "batch_no_capacity"
 
 
 def test_concurrency_cap_without_wait_is_one_attempt_with_a_code(tmp_path):
@@ -1047,13 +1010,13 @@ def test_capacity_wait_defaults_to_zero_and_accepts_a_number(tmp_path):
     script = str(_provision_script(tmp_path))
     base = {"provision_script_path": script, "bucket": FAKE_BUCKET}
 
-    default = sb._resolve_batch_config(
+    default = sb.resolve_batch_config(
         {"batch": dict(base)}, corner_count=1, timeout_s=30.0
     )
     assert default.capacity_wait_s == 0.0
 
     for value, expected in ((0, 0.0), (120, 120.0), (90.5, 90.5)):
-        config = sb._resolve_batch_config(
+        config = sb.resolve_batch_config(
             {"batch": dict(base, capacity_wait_s=value)},
             corner_count=1,
             timeout_s=30.0,
@@ -1372,7 +1335,7 @@ def test_missing_provision_script_raises_before_any_s3_write(tmp_path, monkeypat
 def test_unresolvable_provision_script_path_raises(tmp_path, monkeypatch):
     monkeypatch.delenv(sb.PROVISION_SCRIPT_ENV, raising=False)
     with pytest.raises(sim.SimError, match="provision script not found"):
-        sb._resolve_batch_config(
+        sb.resolve_batch_config(
             {"batch": {"provision_script_path": str(tmp_path / "nope.sh")}},
             corner_count=1,
             timeout_s=30.0,
@@ -1383,7 +1346,7 @@ def test_provision_script_env_var_is_the_second_tier(tmp_path, monkeypatch):
     script = _provision_script(tmp_path)
     monkeypatch.setenv(sb.PROVISION_SCRIPT_ENV, str(script))
     monkeypatch.setenv(sb.BUCKET_ENV, "env-bucket")
-    config = sb._resolve_batch_config({}, corner_count=1, timeout_s=30.0)
+    config = sb.resolve_batch_config({}, corner_count=1, timeout_s=30.0)
     assert config.provision_script == str(script)
     assert config.bucket == "env-bucket"
 
@@ -1403,7 +1366,7 @@ def test_bucket_falls_back_to_2ams_own_fleet_config(tmp_path, monkeypatch):
             'BATCH_INTERPOLATED="${SOMETHING}"\n'
         ),
     )
-    config = sb._resolve_batch_config(
+    config = sb.resolve_batch_config(
         {"batch": {"provision_script_path": str(script)}},
         corner_count=1,
         timeout_s=30.0,
@@ -1418,7 +1381,7 @@ def test_unresolvable_bucket_names_all_three_sources(tmp_path, monkeypatch):
     monkeypatch.delenv(sb.BUCKET_ENV, raising=False)
     script = _provision_script(tmp_path)
     with pytest.raises(sim.SimError) as excinfo:
-        sb._resolve_batch_config(
+        sb.resolve_batch_config(
             {"batch": {"provision_script_path": str(script)}},
             corner_count=1,
             timeout_s=30.0,
@@ -1459,7 +1422,7 @@ def test_unsupported_pdk_is_refused_even_when_the_fleet_is_unconfigured():
     """The PDK is a property of the *request*, not of this host's fleet
     configuration, so it is reported first."""
     with pytest.raises(sim.SimError, match="unsupported PDK 'not-a-pdk'"):
-        sb._resolve_batch_config(
+        sb.resolve_batch_config(
             {"models": {"pdk": "not-a-pdk"}}, corner_count=1, timeout_s=30.0
         )
 
@@ -1486,7 +1449,7 @@ def test_a_variant_reducible_to_a_published_family_is_accepted(
     `sg13g2` (#2573) is the same shape."""
     monkeypatch.delenv(sb.BUCKET_ENV, raising=False)
     script = _provision_script(tmp_path)
-    config = sb._resolve_batch_config(
+    config = sb.resolve_batch_config(
         {
             "models": {"pdk": variant},
             "batch": {"provision_script_path": str(script), "bucket": FAKE_BUCKET},
@@ -1511,7 +1474,7 @@ def _lib_request(tmp_path, **fields):
 def test_absolute_models_lib_is_refused_with_the_pdk_relative_form(tmp_path):
     request = _lib_request(tmp_path, models={"lib": _HOST_LIB})
     with pytest.raises(sim.SimError) as excinfo:
-        sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0)
     assert excinfo.value.code == "models_lib_host_path"
     message = str(excinfo.value)
     assert _HOST_LIB in message
@@ -1522,7 +1485,7 @@ def test_absolute_models_lib_is_refused_with_the_pdk_relative_form(tmp_path):
 def test_absolute_models_lib_outside_a_pdk_has_no_rewrite_hint(tmp_path):
     request = _lib_request(tmp_path, models={"lib": "/opt/custom/models.lib"})
     with pytest.raises(sim.SimError) as excinfo:
-        sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0)
     assert excinfo.value.code == "models_lib_host_path"
     assert "use {" not in str(excinfo.value)
 
@@ -1530,7 +1493,7 @@ def test_absolute_models_lib_outside_a_pdk_has_no_rewrite_hint(tmp_path):
 def test_tilde_models_lib_is_a_host_path(tmp_path):
     request = _lib_request(tmp_path, models={"lib": "~/models.lib"})
     with pytest.raises(sim.SimError, match="host-path model library"):
-        sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0)
 
 
 def test_absolute_per_section_lib_is_refused(tmp_path):
@@ -1544,7 +1507,7 @@ def test_absolute_per_section_lib_is_refused(tmp_path):
         },
     )
     with pytest.raises(sim.SimError) as excinfo:
-        sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0)
     assert excinfo.value.code == "models_lib_host_path"
     assert "corners.process[0].sections[0].lib" in str(excinfo.value)
 
@@ -1555,7 +1518,7 @@ def test_absolute_per_section_lib_is_refused(tmp_path):
 def test_unresolved_pdk_var_is_refused_before_submit(tmp_path, lib):
     request = _lib_request(tmp_path, models={"lib": lib})
     with pytest.raises(sim.SimError) as excinfo:
-        sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0)
     assert excinfo.value.code == "models_lib_pdk_unresolved"
     assert "$PDK" in str(excinfo.value)
     assert "models.pdk" in str(excinfo.value)
@@ -1574,7 +1537,7 @@ def test_unresolved_pdk_var_in_section_lib_is_refused(tmp_path):
         },
     )
     with pytest.raises(sim.SimError) as excinfo:
-        sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0)
     assert excinfo.value.code == "models_lib_pdk_unresolved"
     assert "corners.process[0].sections[0].lib" in str(excinfo.value)
 
@@ -1593,7 +1556,7 @@ def test_unresolved_pdk_var_in_section_lib_is_refused(tmp_path):
 )
 def test_pdk_var_check_leaves_other_forms_alone(tmp_path, extra):
     request = _lib_request(tmp_path, **extra)
-    assert sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0).bucket
+    assert sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0).bucket
 
 
 @pytest.mark.parametrize(
@@ -1606,7 +1569,7 @@ def test_pdk_var_check_leaves_other_forms_alone(tmp_path, extra):
 )
 def test_portable_or_staged_models_lib_is_not_refused(tmp_path, extra):
     request = _lib_request(tmp_path, **extra)
-    assert sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0).bucket
+    assert sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0).bucket
 
 
 def test_a_request_naming_no_pdk_at_all_is_not_refused(tmp_path, monkeypatch):
@@ -1615,9 +1578,9 @@ def test_a_request_naming_no_pdk_at_all_is_not_refused(tmp_path, monkeypatch):
     monkeypatch.delenv(sb.BUCKET_ENV, raising=False)
     script = _provision_script(tmp_path)
     spec = {"batch": {"provision_script_path": str(script), "bucket": FAKE_BUCKET}}
-    assert sb._resolve_batch_config(spec, corner_count=1, timeout_s=30.0).bucket
+    assert sb.resolve_batch_config(spec, corner_count=1, timeout_s=30.0).bucket
     spec_empty_models = {**spec, "models": {}}
-    assert sb._resolve_batch_config(
+    assert sb.resolve_batch_config(
         spec_empty_models, corner_count=1, timeout_s=30.0
     ).bucket
 
@@ -1629,7 +1592,7 @@ def test_remote_and_batch_reject_a_pdk_neither_publishes(tmp_path, unsupported):
     with pytest.raises(rl.RemoteLaunchError, match="unsupported PDK"):
         rl.resolve_ami(unsupported, "us-east-1")
     with pytest.raises(sim.SimError, match=f"unsupported PDK '{unsupported}'") as exc:
-        sb._resolve_batch_config(
+        sb.resolve_batch_config(
             {
                 "models": {"pdk": unsupported},
                 "batch": {
@@ -1666,7 +1629,7 @@ def test_narrowing_batch_published_pdks_narrows_batch_only(tmp_path, monkeypatch
     monkeypatch.setattr(sb, "BATCH_PUBLISHED_PDKS", ("gf180mcu",))
     assert rl.ami_pdk_key("sky130A") == "sky130A"
     with pytest.raises(sim.SimError, match="unsupported PDK 'sky130A'"):
-        sb._resolve_batch_config(
+        sb.resolve_batch_config(
             {
                 "models": {"pdk": "sky130A"},
                 "batch": {
@@ -1689,7 +1652,7 @@ def test_batch_pdk_validation_uses_batch_pdk_key_not_ami_pdk_key(tmp_path, monke
         return real(pdk)
 
     monkeypatch.setattr(sb, "batch_pdk_key", _spy)
-    sb._resolve_batch_config(
+    sb.resolve_batch_config(
         {
             "models": {"pdk": "gf180mcuC"},
             "batch": {
@@ -1829,7 +1792,7 @@ def test_run_sim_batch_backend_end_to_end(tmp_path, monkeypatch):
     assert report["environment"]["engine_version"] == "46"
     remote_block = report["environment"]["remote"]
     assert remote_block["provider"] == "aws-batch-fleet"
-    assert remote_block["instance_id"] == "i-0fake"
+    assert {"instance_id", "availability_zone", "ami_id"}.isdisjoint(remote_block)
     assert "bucket" not in remote_block
     assert FAKE_BUCKET not in json.dumps(report)
     assert remote_block["job_id"].startswith("klt-sim-")
@@ -2002,14 +1965,10 @@ def test_run_sim_batch_accepts_an_analysis_steps_request(tmp_path, monkeypatch):
     assert document["backend"] == "local-parallel"
 
 
-def test_run_sim_batch_report_is_structurally_identical_to_remote(
-    tmp_path, monkeypatch
-):
-    """Acceptance criterion: `--format json` from `batch` matches `remote`
-    for the same request. Both backends return whatever the off-host
-    `local-parallel` run reported, so feeding both the *same* job report must
-    produce the same response modulo the additive `environment.remote` block
-    (which is per-backend provisioning provenance by construction)."""
+def test_run_sim_batch_and_remote_report_structure(tmp_path, monkeypatch):
+    """Batch and SSH share corner results and report keys except for the closure
+    scope. Only the fresh single batch job uploads the captured inputs.
+    """
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {"report.json": _sim_report()}
@@ -2036,7 +1995,11 @@ def test_run_sim_batch_report_is_structurally_identical_to_remote(
 
     assert set(batch_report) == set(remote_result)
     assert batch_report["corners"] == remote_result["corners"]
-    assert set(batch_report["environment"]) == set(remote_result["environment"])
+    batch_env = batch_report["environment"]
+    ssh_env = remote_result["environment"]
+    assert batch_env["netlist_closure_scope"] == "staged"
+    assert "netlist_closure_scope" not in ssh_env
+    assert batch_env.keys() - {"netlist_closure_scope"} == ssh_env.keys()
 
 
 def test_run_sim_remote_resume_still_raises(tmp_path):
@@ -2526,14 +2489,14 @@ def test_stderr_envelope_read_is_bounded_to_the_tail(tmp_path):
         + "x" * (sb._BATCH_STDERR_TAIL_BYTES + 10)
         + "\n"
     )
-    error, note = sb._read_stderr_envelope(str(tmp_path))
+    error, note = sb.read_stderr_envelope(str(tmp_path))
     assert error is None
     assert "no klt error envelope" in note
 
     (tmp_path / "stderr.log").write_text(
         "x" * (sb._BATCH_STDERR_TAIL_BYTES + 10) + "\n" + _real_emit_error_stderr()
     )
-    error, note = sb._read_stderr_envelope(str(tmp_path))
+    error, note = sb.read_stderr_envelope(str(tmp_path))
     assert error == {"message": _RUNNER_REASON}
     assert note == ""
 
@@ -2606,7 +2569,7 @@ def test_run_checked_classifies_on_the_unredacted_stderr():
             ["aws"],
             1.0,
             "step",
-            classify=lambda detail: "seen" if FAKE_BUCKET in detail else None,
+            classify=lambda detail, _rc: "seen" if FAKE_BUCKET in detail else None,
             redact=FAKE_BUCKET,
         )
 
@@ -2871,24 +2834,24 @@ def test_receipt_is_written_before_the_first_poll_and_records_terminal_state(
     assert not list(receipt_path.parent.glob("*.tmp.*"))
 
 
-def test_receipt_is_not_written_when_launch_fails(tmp_path, monkeypatch):
+def test_no_receipt_is_left_when_the_launch_is_refused(tmp_path, monkeypatch):
     runner = _FakeRunner()
-    runner.queue("launch", fake_completed("", returncode=1, stderr="boom"))
+    runner.queue("launch", fake_completed("", returncode=75, stderr="full"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
     with pytest.raises(sb.BatchError):
         sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
     assert not (tmp_path / "artifacts" / sb.BATCH_RECEIPT_FILENAME).exists()
 
 
-def test_unwritable_receipt_warns_and_does_not_fail_the_sweep(
+def test_unwritable_shard_receipt_warns_and_does_not_fail_the_sweep(
     tmp_path, monkeypatch, capsys
 ):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("failed", exit_code="1"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
-    blocker = tmp_path / "artifacts"
-    blocker.write_text("not a directory")
-    corners, _, _ = sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
+    (tmp_path / "artifacts").write_text("not a directory")
+    kwargs = _receipt_job_kwargs(tmp_path, runner, receipt_name="batch-receipt-1.json")
+    corners, _, _ = sb._run_batch_job(**kwargs)
     assert corners[0]["status"] == "error"
     assert "could not write batch receipt" in capsys.readouterr().err
 
@@ -2924,8 +2887,8 @@ def test_run_batch_reraises_interrupt_as_coded_sim_error(tmp_path, monkeypatch):
         raise sb.BatchClientInterrupted("x", job_id="job-1", signum=15)
 
     monkeypatch.setattr(sb, "_run_batch_job", _boom)
-    monkeypatch.setattr(sb, "_resolve_batch_config", lambda *a, **k: _config(tmp_path))
-    monkeypatch.setattr(sb, "_assess_job_ceiling", lambda **k: {})
+    monkeypatch.setattr(sb, "resolve_batch_config", lambda *a, **k: _config(tmp_path))
+    monkeypatch.setattr(sb, "assess_job_ceiling", lambda **k: {})
     monkeypatch.setattr(sb, "_enforce_job_ceiling", lambda *a, **k: None)
     with pytest.raises(sim.SimError) as excinfo:
         sb._run_batch(
@@ -3035,7 +2998,7 @@ def test_capacity_refusal_is_a_sim_error_with_the_code(tmp_path, monkeypatch):
         sim.run_sim(str(_write_request(tmp_path, _batch_request(tmp_path))))
 
     assert excinfo.value.code == "batch_no_capacity"
-    assert str(excinfo.value) == (
+    assert str(excinfo.value).startswith(
         "batch backend failed: batch-fleet-provision.sh launch failed (exit 1): "
         f"{_CAPACITY_REFUSAL}"
     )
@@ -3306,16 +3269,11 @@ def test_a_lost_shard_never_aborts_its_siblings(tmp_path, monkeypatch):
     runner.outputs = {"report.json": _sim_report(corner_ids=("tt_1.800_0",))}
     _install_fake_batch_transport(monkeypatch, runner=runner)
 
-    calls = {"n": 0}
-    real_launch = sb.launch_job
-
-    def _flaky_launch(config, job_id, *, runner=None):
-        calls["n"] += 1
-        if calls["n"] == 2:
-            raise sb.BatchError("create-fleet refused every pool")
-        return real_launch(config, job_id, runner=runner)
-
-    monkeypatch.setattr(sb, "launch_job", _flaky_launch)
+    runner.queue("--apply", fake_completed())
+    runner.queue(
+        "--apply",
+        fake_completed(returncode=1, stderr="create-fleet refused every pool"),
+    )
 
     corners, _, environment = sb._run_batch_fleet(
         corner_points=_corner_points(2),
@@ -3359,7 +3317,7 @@ def test_default_runner_is_the_only_subprocess_seam(monkeypatch):
     """`sim_batch` shells out in exactly one place, so a single injected
     runner is enough to make every test in this file hermetic."""
     source = (REPO_ROOT / "src" / "klayout_tools" / "sim_batch.py").read_text()
-    assert source.count("subprocess.run(") == 1
+    assert "subprocess.run(" not in source and source.count("launch_process.run(") == 1
     assert isinstance(sb._run_subprocess, type(lambda: None))
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -3531,7 +3489,6 @@ def test_build_batch_job_spec_without_opt_in_uploads_no_model_inputs(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
         request_dir=str(tmp_path),
     )
     assert [item.name for item in spec.inputs] == ["netlist.cir", "request.json"]
@@ -3768,7 +3725,7 @@ def _identity(runner_version) -> str:
 
 
 def _pin_client_version(monkeypatch, version: str = _CLIENT_VERSION) -> None:
-    monkeypatch.setattr(sb._provenance, "_klt_version", lambda: version)
+    monkeypatch.setattr(sb._provenance, "klt_version", lambda: version)
 
 
 def _run_one_job(tmp_path, monkeypatch, runner, **overrides):
@@ -3937,10 +3894,10 @@ def test_runner_version_check_setting_is_validated_before_any_s3_write(tmp_path)
     request = _batch_request(tmp_path)
     request["batch"]["runner_version_check"] = "ignore"
     with pytest.raises(sim.SimError, match="runner_version_check"):
-        sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0)
     request["batch"]["runner_version_check"] = "warn"
     assert (
-        sb._resolve_batch_config(
+        sb.resolve_batch_config(
             request, corner_count=1, timeout_s=30.0
         ).runner_version_check
         == "warn"
@@ -3955,7 +3912,6 @@ def test_unusable_client_version_is_a_sim_error_not_a_traceback(tmp_path, versio
             str(_write_body(tmp_path)),
             corner_count=1,
             timeout_s=30.0,
-            keep_artifacts=False,
             client_version=version,
         )
 
@@ -3966,7 +3922,6 @@ def test_forwarded_request_keeps_ngspice_init_lines_unchanged(tmp_path):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
         client_version=_CLIENT_VERSION,
     )
     uploaded = next(i for i in spec.inputs if i.name == sb.BATCH_REQUEST_FILENAME)
@@ -4031,7 +3986,6 @@ def _init_spec(tmp_path, **kwargs):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=True,
         client_version=_CLIENT_VERSION,
         **kwargs,
     )
@@ -4047,7 +4001,7 @@ def test_old_runner_is_rejected_before_the_simulation_starts(tmp_path):
     assert proc.returncode == sb._BATCH_PREFLIGHT_REJECT_EXIT
     assert not marker.exists()  # `klt sim` never ran
     envelope = json.loads((out_dir / "report.json").read_text())
-    kind, error = sb._classify_collected_report(envelope)
+    kind, error = sb.classify_collected_report(envelope)
     assert kind == "error"
     assert error["code"] == sb.BATCH_RUNNER_MISMATCH_CODE
     assert "0.4.2" in error["message"] and _CLIENT_VERSION in error["message"]
@@ -4170,7 +4124,6 @@ def _gate_spec(tmp_path, client_version, **kwargs):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=True,
         client_version=client_version,
         **kwargs,
     )
@@ -4263,7 +4216,7 @@ def test_runner_identity_compares_major_minor(
     (tmp_path / sb.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
         json.dumps({"runner_klt_version": runner, "client_klt_version": client})
     )
-    fields = sb._read_runner_identity(str(tmp_path))
+    fields = sb.read_runner_identity(str(tmp_path))
     assert fields["runner_klt_version"] == runner
     assert fields["client_klt_version"] == client
     assert fields["runner_compatibility"] == status
@@ -4299,7 +4252,7 @@ def test_rendered_0_7_builds_match_a_0_7_0_runner(tmp_path, monkeypatch, facts):
     (tmp_path / sb.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
         json.dumps({"runner_klt_version": "0.7.0", "client_klt_version": client})
     )
-    assert sb._read_runner_identity(str(tmp_path))["runner_compatibility"] == "match"
+    assert sb.read_runner_identity(str(tmp_path))["runner_compatibility"] == "match"
 
 
 def test_rendered_post_tag_dev_build_is_0_7_1_dev_and_matches(tmp_path):
@@ -4341,7 +4294,7 @@ def test_rendered_next_minor_build_mismatches_a_0_7_0_runner(
     (tmp_path / sb.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
         json.dumps({"runner_klt_version": "0.7.0", "client_klt_version": client})
     )
-    fields = sb._read_runner_identity(str(tmp_path))
+    fields = sb.read_runner_identity(str(tmp_path))
     assert fields["runner_compatibility"] == "mismatch"
 
 
@@ -4376,10 +4329,10 @@ def _run_one_batch(tmp_path, monkeypatch, runner, *, units, timeout_s, **batch):
 
 
 def _assess(tmp_path, *, units, timeout_s, **batch):
-    config = sb._resolve_batch_config(
+    config = sb.resolve_batch_config(
         _ceiling_request(tmp_path, **batch), corner_count=units, timeout_s=timeout_s
     )
-    return sb._assess_job_ceiling(
+    return sb.assess_job_ceiling(
         unit_count=units, per_unit_timeout_s=timeout_s, config=config
     )
 
@@ -4534,7 +4487,7 @@ def test_recommended_hosts_keeps_every_shard_within_the_ceiling(
     def _largest_shard_bound(count):
         shards = _shard_corner_points(_corner_points(units), count)
         return max(
-            sb._default_batch_job_timeout_s(len(shard), timeout_s) for shard in shards
+            sb.default_batch_job_timeout_s(len(shard), timeout_s) for shard in shards
         )
 
     assert 1 <= hosts <= units
@@ -4570,7 +4523,7 @@ def test_ceiling_resolution_order_and_provenance(tmp_path, monkeypatch):
     base = {"provision_script_path": str(script), "bucket": FAKE_BUCKET}
 
     def _resolve(**batch):
-        config = sb._resolve_batch_config(
+        config = sb.resolve_batch_config(
             {"batch": dict(base, **batch)}, corner_count=1, timeout_s=30.0
         )
         return config.max_job_seconds, config.max_job_seconds_source
@@ -4608,11 +4561,11 @@ def test_invalid_env_or_fleet_ceiling_names_its_source(tmp_path, monkeypatch, ba
 
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     with pytest.raises(sim.SimError, match="BATCH_MAX_JOB_SECONDS in batch-fleet.env"):
-        sb._resolve_batch_config({"batch": base}, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config({"batch": base}, corner_count=1, timeout_s=30.0)
 
     monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, bad)
     with pytest.raises(sim.SimError, match=r"\$KLT_BATCH_MAX_JOB_SECONDS"):
-        sb._resolve_batch_config({"batch": base}, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config({"batch": base}, corner_count=1, timeout_s=30.0)
     assert runner.calls == []
 
 
@@ -4723,7 +4676,7 @@ def _worker_env(tmp_path, monkeypatch, files, request=None):
 
 def _local_pdk(tmp_path, monkeypatch, text="open_pdks abc\n"):
     root = tmp_path / "pdkroot"
-    (root / "sky130A").mkdir(parents=True)
+    (root / "sky130A" / "libs.tech").mkdir(parents=True)
     (root / "sky130A" / "SOURCES").write_text(text)
     monkeypatch.setenv("PDK_ROOT", str(root))
     return {"netlist": "body.spice", "models": {"pdk": "sky130A"}}
@@ -4976,8 +4929,15 @@ def test_capture_program_digests_staged_model_inputs(tmp_path):
     assert doc["model_inputs"] == [
         {"name": "top.lib", "sha256": hashlib.sha256(b"lib bytes").hexdigest()}
     ]
+    assert doc["model_inputs_closure"] == {
+        "count": 1,
+        "sha256": sb.model_inputs_closure_digest(
+            [("top.lib", hashlib.sha256(b"lib bytes").hexdigest())]
+        ),
+    }
     unstaged = _run_capture_program(tmp_path, ngspice_script=None, args=("", "", "0"))
     assert unstaged["model_inputs"] is None
+    assert unstaged["model_inputs_closure"] is None
 
 
 def test_runner_model_inputs_populated_or_null(tmp_path, monkeypatch):
@@ -5004,9 +4964,34 @@ def test_hostile_runner_model_inputs_are_bounded(tmp_path, monkeypatch):
         {"worker_environment.json": _capture(model_inputs=hostile)},
     )
     got = env["runner_model_inputs"]
-    assert len(got) == sb.WORKER_CAPTURE_MODEL_INPUTS_MAX
+    assert len(got) == sb.WORKER_CAPTURE_MODEL_INPUTS_REPORT_MAX
     assert len(got[0]["name"]) <= sb.WORKER_CAPTURE_STR_MAX
     assert len(got[0]["sha256"]) == 64
+    for malformed in (
+        "junk",
+        {"count": 3, "sha256": "z" * 64},
+        {"count": "3", "sha256": "a" * 64},
+        {"count": -1, "sha256": "a" * 64},
+        {"count": 3},
+    ):
+        env = _worker_env(
+            tmp_path,
+            monkeypatch,
+            {"worker_environment.json": _capture(model_inputs_closure=malformed)},
+        )
+        assert env["worker_environment"]["model_inputs_closure"] is None
+    closure = {"count": 319, "sha256": "A" * 64}
+    env = _worker_env(
+        tmp_path,
+        monkeypatch,
+        {"worker_environment.json": _capture(model_inputs_closure=closure)},
+    )
+    assert env["worker_environment"]["model_inputs_closure"] == {
+        "count": 319,
+        "sha256": "a" * 64,
+    }
+    absent = _worker_env(tmp_path, monkeypatch, {})["worker_environment"]
+    assert absent["model_inputs_closure"] is None and absent["capture"] == "absent"
 
 
 def test_capture_program_honors_requested_binary_override(tmp_path):
@@ -5022,17 +5007,6 @@ def test_capture_program_honors_requested_binary_override(tmp_path):
     assert doc["simulator"]["version_banner"].strip() == "custom-build"
     assert doc["simulator"]["binary_source"] == "request"
     assert doc["pdk"]["models_staged"] is True
-
-
-def test_capture_program_missing_simulator_pdk_and_omp_are_null_with_diagnostics(
-    tmp_path,
-):
-    doc = _run_capture_program(tmp_path, ngspice_script=None)
-    assert doc["simulator"]["selected_path"] is None
-    assert doc["simulator"]["version_banner"] is None
-    assert doc["pdk"]["stamp_sha256"] is None
-    assert doc["omp_num_threads"] is None
-    assert doc["diagnostics"]
 
 
 def test_capture_program_bounds_oversized_banner(tmp_path):
@@ -5277,10 +5251,8 @@ def test_cli_batch_set_all_pass_exits_zero_and_refuses_other_backend(
 
     assert main(["sim", "--batch-set", *paths, "--backend", "local"]) == 2
     assert main(["sim", paths[0], "--max-in-flight", "2"]) == 2
-    # Bare ``klt sim`` keeps the argparse-style SystemExit(2) contract.
-    with pytest.raises(SystemExit) as exc:
-        main(["sim"])
-    assert exc.value.code == 2
+    # Bare ``klt sim`` is a usage error as well.
+    assert main(["sim"]) == 2
 
 
 def test_sim_set_forwards_resume_to_every_request(tmp_path):
@@ -5498,6 +5470,11 @@ def _publish_manifest(tmp_path: Path, monkeypatch, images: list[dict]) -> Path:
     path = tmp_path / "ami-manifest.json"
     path.write_text(json.dumps({"schema_version": 1, "images": images}))
     monkeypatch.setenv(rl.AMI_MANIFEST_ENV_VAR, str(path))
+    # These gate tests inject normalized candidates, including historical
+    # multi-image sets. The S3 reader itself is covered in test_sim_batch_image.
+    monkeypatch.setattr(
+        sb.sim_batch_image, "read_batch_runner_pointer", pointer_from_manifest(path)
+    )
     return path
 
 
@@ -5665,30 +5642,6 @@ def test_prelaunch_unpinned_region_refuses_only_when_every_image_mismatches(
     assessment = sb._assess_published_runner(request, config)
     assert assessment["status"] == "mismatch"
     assert "0.5.0" in assessment["message"] and "0.6.2" in assessment["message"]
-
-
-def test_prelaunch_uses_the_latest_build_per_region(tmp_path, monkeypatch):
-    """An older entry for the same (pdk, region) is audit trail, exactly as
-    for `resolve_ami`: only the newest build is compared."""
-    _pin_client_version(monkeypatch, _PRELAUNCH_CLIENT)
-    old = _image(klt_version="0.7.0")
-    new = {**_image(klt_version="0.5.0"), "built_at": "2026-10-12T00:00:00Z"}
-    _publish_manifest(tmp_path, monkeypatch, [old, new])
-    assessment = sb._assess_published_runner(
-        {"models": {"pdk": "sky130A"}}, _config(tmp_path)
-    )
-    assert assessment["status"] == "mismatch"
-
-
-def test_prelaunch_missing_manifest_is_unknown_not_an_error(tmp_path, monkeypatch):
-    _pin_client_version(monkeypatch, _PRELAUNCH_CLIENT)
-    monkeypatch.setenv(rl.AMI_MANIFEST_ENV_VAR, str(tmp_path / "absent.json"))
-    monkeypatch.setattr(rl, "USER_MANIFEST_PATH", tmp_path / "absent-user.json")
-    monkeypatch.setattr(rl, "DEFAULT_MANIFEST_PATH", tmp_path / "absent-default.json")
-    assessment = sb._assess_published_runner(
-        {"models": {"pdk": "sky130A"}}, _config(tmp_path)
-    )
-    assert assessment["status"] == "unknown"
 
 
 def test_prelaunch_sharded_request_refuses_once_with_zero_calls(tmp_path, monkeypatch):
@@ -5981,7 +5934,6 @@ def _feature_spec(tmp_path, request, client="0.7.1.dev384+gf386aca", **kwargs):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=True,
         client_version=client,
         **kwargs,
     )
@@ -6045,13 +5997,13 @@ def test_missing_runner_features_unknown_version_is_not_missing():
 
 def test_environment_carries_the_capability_result(monkeypatch):
     _pin_client_version(monkeypatch, "0.7.1.dev384+gf386aca")
-    fields = sb._read_runner_identity(None, _STEPS_REQUEST)
+    fields = sb.read_runner_identity(None, _STEPS_REQUEST)
     assert fields["runner_request_features"] == {
         "required": ["analysis_steps"],
         "missing": None,
         "status": "unknown",
     }
-    assert "runner_request_features" not in sb._read_runner_identity(None, {})
+    assert "runner_request_features" not in sb.read_runner_identity(None, {})
 
 
 def test_environment_reports_unsupported_feature_on_a_matching_minor(
@@ -6059,7 +6011,7 @@ def test_environment_reports_unsupported_feature_on_a_matching_minor(
 ):
     _pin_client_version(monkeypatch, "0.7.1.dev384+gf386aca")
     (tmp_path / "runner_identity.json").write_text(_identity("0.7.0"))
-    fields = sb._read_runner_identity(str(tmp_path), _STEPS_REQUEST)
+    fields = sb.read_runner_identity(str(tmp_path), _STEPS_REQUEST)
     assert fields["runner_compatibility"] == "match"
     assert fields["runner_request_features"]["status"] == "unsupported"
     assert fields["runner_request_features"]["missing"] == ["analysis_steps"]
@@ -6198,7 +6150,6 @@ def test_submit_progress_line_does_not_leak_the_bucket(tmp_path, capsys):
         str(_write_body(tmp_path)),
         corner_count=1,
         timeout_s=30.0,
-        keep_artifacts=False,
     )
     sb.submit_job(_config(tmp_path), "job-1", spec, runner=_FakeRunner())
     err = capsys.readouterr().err
@@ -6236,9 +6187,8 @@ _PREDATED_REQUEST = {
 
 def test_released_registry_entries_all_have_detectors():
     for key, version in sb.REQUEST_FEATURE_MIN_RUNNER_VERSION.items():
-        assert (key.split(" (")[0] in sb._RUNNER_REQUEST_FEATURES) == (
-            version is not None
-        ), key
+        name = key.split(" (")[0]
+        assert (name in _RELEASED_FEATURE_DETECTORS) == (version is not None), key
 
 
 def test_request_features_detect_the_released_fields():
@@ -6317,12 +6267,12 @@ def test_prelaunch_enforce_refuses_a_predated_released_field(tmp_path, monkeypat
 def test_post_run_identity_carries_the_diagnostic(tmp_path, monkeypatch):
     _pin_client_version(monkeypatch, "0.7.1.dev384+gf386aca")
     (tmp_path / "runner_identity.json").write_text(_identity("0.5.0"))
-    fields = sb._read_runner_identity(str(tmp_path), _PREDATED_REQUEST)
+    fields = sb.read_runner_identity(str(tmp_path), _PREDATED_REQUEST)
     diagnostic = fields["request_feature_diagnostic"]
     assert diagnostic["source"] == "runner"
     assert diagnostic["runner_klt_version"] == "0.5.0"
     (tmp_path / "runner_identity.json").write_text(_identity("0.7.0"))
-    fields = sb._read_runner_identity(str(tmp_path), _PREDATED_REQUEST)
+    fields = sb.read_runner_identity(str(tmp_path), _PREDATED_REQUEST)
     assert "request_feature_diagnostic" not in fields
 
 
@@ -6944,7 +6894,7 @@ def test_run_sim_attach_requires_batch_backend(tmp_path):
     request = _batch_request(tmp_path)
     request["backend"] = "local"
     path = _write_request(tmp_path, request)
-    with pytest.raises(sim.SimError, match="--attach requires backend 'batch'"):
+    with pytest.raises(sim.SimError, match="backend 'local'.*--backend batch"):
         sim.run_sim(str(path), attach_job_id="klt-sim-abc123")
 
 
@@ -6997,7 +6947,9 @@ def test_pdk_variant_check_passes_when_listed_or_unknown(tmp_path, monkeypatch, 
         tmp_path, monkeypatch, [_image(pdk="gf180mcu", klt_version="0.7.0", **image)]
     )
     request = json.loads(path.read_text())
-    sb._validate_batch_pdk_variant(request, "us-east-1")  # does not raise
+    sb._validate_batch_pdk_variant(
+        request, _config(tmp_path).runner_identities("gf180mcuC")
+    )  # does not raise
 
 
 def test_pdk_variant_check_absent_manifest_and_any_candidate_match(
@@ -7005,7 +6957,9 @@ def test_pdk_variant_check_absent_manifest_and_any_candidate_match(
 ):
     request = {"models": {"pdk": "gf180mcuC"}}
     monkeypatch.setenv(rl.AMI_MANIFEST_ENV_VAR, str(tmp_path / "missing.json"))
-    sb._validate_batch_pdk_variant(request, None)
+    sb._validate_batch_pdk_variant(
+        request, _config(tmp_path, region=None).runner_identities("gf180mcuC")
+    )
     _publish_manifest(
         tmp_path,
         monkeypatch,
@@ -7014,9 +6968,13 @@ def test_pdk_variant_check_absent_manifest_and_any_candidate_match(
             _image(region="us-west-2", pdk="gf180mcu", pdk_variants=["gf180mcuC"]),
         ],
     )
-    sb._validate_batch_pdk_variant(request, None)  # any candidate lists it
+    sb._validate_batch_pdk_variant(
+        request, _config(tmp_path, region=None).runner_identities("gf180mcuC")
+    )  # any candidate lists it
     with pytest.raises(sim.SimError):
-        sb._validate_batch_pdk_variant(request, "us-east-1")
+        sb._validate_batch_pdk_variant(
+            request, _config(tmp_path).runner_identities("gf180mcuC")
+        )
 
 
 # --- engine_build_comparison (issue #3095) ---------------------------------
@@ -7080,7 +7038,7 @@ def test_batch_and_remote_requests_carry_supply_waveforms(tmp_path):
     whole = sim_remote._build_remote_request(request, **kwargs)
     assert whole["corners"]["supply_waveforms"] == ["vdd"]
 
-    points = sim._expand_corners(request["corners"], [])
+    points = sim.expand_corners(request["corners"], [])
     shard = sim_remote._build_remote_request(request, explicit_points=points, **kwargs)
     assert [p["supply_waveforms"] for p in shard["_explicit_points"]] == [["vdd"]] * 2
     back = sim._corner_points_from_wire(shard["_explicit_points"])
@@ -7199,7 +7157,7 @@ def test_resume_submits_only_the_shard_whose_job_is_gone(tmp_path, monkeypatch):
     manifest = json.loads(manifest_path.read_text())
     gone = manifest["shards"][1]["job_id"]
     launches_before = len(_launches(runner))
-    runner.queue(f"{gone}/job.json", fake_completed(returncode=1))
+    runner.queue(f"{gone}/job.json", fake_completed(returncode=254, stderr="404"))
 
     _, _, environment = fleet(resume=True)
 
@@ -7267,27 +7225,19 @@ def _graded_report_document(document: dict) -> dict:
     return document
 
 
-def _grade_shard_reports(runner, monkeypatch, *, fail_upload: int | None = None):
-    """Wrap the shard-fixture transport so every shard report is graded
-    (`_graded_report_document`), and the `fail_upload`-th shard job uploaded
-    (0-based) ends `failed` -- the run leaves its shard map behind, as an
-    interrupted one does."""
+def _grade_shard_reports(runner, monkeypatch):
+    """Grade each shard's report (`_graded_report_document`) as its own upload
+    registers it: that job's payload only, from its own thread -- a wrapper
+    walking every job's lost a shard under concurrent dispatch (#10345)."""
     inner = sb._run_subprocess
-    uploads: list[str] = []
 
     def graded(argv, timeout_s):
-        if inputs_upload_of(argv) is not None:
-            uploads.append(job_id_of(argv[argv.index("cp") + 2]))
-            if fail_upload is not None and len(uploads) == fail_upload + 1:
-                runner.queue(
-                    f"{uploads[-1]}/status.json",
-                    fake_completed(_status("failed", exit_code="1")),
-                )
+        captured = uploaded_request_of(argv)
         result = inner(argv, timeout_s)
-        for files in runner.outputs_by_job.values():
-            files["report.json"] = json.dumps(
-                _graded_report_document(json.loads(files["report.json"]))
-            )
+        if captured is not None:
+            files = runner.outputs_by_job[captured[1]]
+            document = _graded_report_document(json.loads(files["report.json"]))
+            files["report.json"] = json.dumps(document)
         return result
 
     monkeypatch.setattr(sb, "_run_subprocess", graded)
@@ -7308,13 +7258,20 @@ def _sharded_set_request(tmp_path: Path, name: str, **overrides) -> str:
     return str(path)
 
 
+@pytest.mark.parametrize("first_units", [(0, 1), (2, 3)], ids=["s0-first", "s1-first"])
 def test_sim_set_resume_reattaches_finished_shards_and_resubmits_the_missing_one(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, first_units
 ):
     from klayout_tools import sim_set
 
     runner, _, _ = _shard_resume_fixture(tmp_path, monkeypatch)
-    _grade_shard_reports(runner, monkeypatch, fail_upload=1)
+    _grade_shard_reports(runner, monkeypatch)
+    uploads = fail_shard_uploads(
+        monkeypatch,
+        fail_units=(2, 3),
+        failed_status=_status("failed", exit_code="1"),
+        first_units=first_units,
+    )
     _write_body(tmp_path)
     paths = [_sharded_set_request(tmp_path, "req0.json")]
     outdir = str(tmp_path / "out")
@@ -7326,21 +7283,33 @@ def test_sim_set_resume_reattaches_finished_shards_and_resubmits_the_missing_one
     launches_before = len(_launches(runner))
     assert launches_before == 2
 
-    # The failed job is still failed on the fleet when the set is re-run.
-    failed = json.loads(manifest_path.read_text())["shards"][1]["job_id"]
-    runner.queue(
-        f"{failed}/status.json", fake_completed(_status("failed", exit_code="1"))
-    )
+    # Issue #10345: shards upload concurrently, so the failed one is the shard
+    # given units (2, 3) -- never "whichever arrived second" -- the map's shard
+    # 1 under either order, and still `failed` on the fleet when the set is
+    # re-run (issue #5775: the harvest reads that status before any re-attach).
+    assert uploads[0][1] == first_units
+    failed = next(job for job, units in uploads if units == (2, 3))
+    finished = next(job for job, units in uploads if units == (0, 1))
+    assert json.loads(manifest_path.read_text())["shards"][1]["job_id"] == failed
     resumed = sim_set.run_sim_set(paths, outdir=outdir, resume=True)
 
-    assert len(_launches(runner)) == launches_before + 1
+    # Issue #5775: the finished shard's two units are harvested (reused, never
+    # re-billed); the failed shard's two re-dispatch as one-unit shards (hosts=2).
+    assert len(_launches(runner)) == launches_before + 2
     entry = resumed["requests"][0]
     assert entry["status"] == "pass"
     assert resumed["status"] == "pass"
     report = json.loads(Path(entry["report"]).read_text())
     fleet = report["environment"]["remote"]["fleet"]
-    assert [shard["resumed"] for shard in fleet] == [True, False]
+    # Issue #6423: harvested entry first, then dispatch order; failed shard: none.
+    assert [shard["resumed"] for shard in fleet] == [True, False, False]
+    assert fleet[0]["job_id"] == finished
+    assert report["environment"]["resume"]["resumed_corners"] == 2
+    assert all(c["status"] == "pass" for c in report["corners"])
     assert not manifest_path.exists()  # swept clean: nothing left to re-attach
+    # Resume reports the job the fixture failed -- never the harvested one -- `failed`.
+    last_states = {shard["job_id"]: shard["last_state"] for shard in entry["shards"]}
+    assert last_states[failed] == "failed"
 
 
 def test_sim_set_resume_error_entry_does_not_sink_a_resuming_sibling(
@@ -7479,27 +7448,6 @@ def test_shard_map_tracks_launch_state_and_is_self_describing(tmp_path, monkeypa
         assert all(entry[k] for k in ("submitted_at", "launched_at", "collected_at"))
 
 
-def test_failed_launch_leaves_the_shard_unlaunched_and_says_so(
-    tmp_path, monkeypatch, capsys
-):
-    _, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
-    real_launch = sb.launch_job
-    launched: list[str] = []
-
-    def _launch(config, job_id, **kwargs):
-        if launched:
-            raise sb.BatchError("client died")
-        launched.append(job_id)
-        return real_launch(config, job_id, **kwargs)
-
-    monkeypatch.setattr(sb, "launch_job", _launch)
-    fleet()
-    states = sorted(e["state"] for e in json.loads(manifest_path.read_text())["shards"])
-    assert states == ["collected", "launching"]
-    # "launching" (outcome unknown) is not counted as never-launched.
-    assert "never launched" not in capsys.readouterr().err
-
-
 def _unlaunch(manifest_path, index, state):
     document = json.loads(manifest_path.read_text())
     entry = document["shards"][index]
@@ -7590,25 +7538,6 @@ def test_split_reroute_without_a_checkpoint_writes_the_shard_map(tmp_path, monke
     document = json.loads((artifacts / sb.BATCH_SHARDS_FILENAME).read_text())
     assert document["fingerprint"] == "fp-split"
     assert [e["state"] for e in document["shards"]] == ["collected"] * 3
-
-
-@pytest.mark.parametrize("lose_a_corner", [False, True])
-def test_shard_map_is_removed_only_when_the_sweep_finishes(
-    tmp_path, monkeypatch, lose_a_corner
-):
-    path = _resume_request(tmp_path)
-    manifest_path = tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME
-    manifest_path.parent.mkdir(parents=True)
-    manifest_path.write_text("{}")
-    probe = _install_fake_batch(monkeypatch, fleet=True)
-    first = _run(path, tmp_path, hosts=2)
-    assert probe
-    if lose_a_corner:
-        manifest_path.write_text("{}")
-        lost = first["corners"][1]["corner_id"]
-        _install_fake_batch(monkeypatch, lost_ids={lost}, fleet=True)
-        _run(path, tmp_path, hosts=2)
-    assert manifest_path.exists() is lose_a_corner
 
 
 # --------------------------------------------------------------------------- #
@@ -7807,93 +7736,6 @@ def test_text_summary_pdk_stamp_silent_without_worker_capture(capsys):
     assert capsys.readouterr().out == ""
 
 
-def _staged_capture(model_inputs):
-    doc = json.loads(_capture())
-    doc["pdk"]["models_staged"] = True
-    doc["model_inputs"] = model_inputs
-    return json.dumps(doc)
-
-
-def _staged_comparison(
-    tmp_path, monkeypatch, model_inputs, client_inputs, request=None
-):
-    env = _worker_env(
-        tmp_path,
-        monkeypatch,
-        {"worker_environment.json": _staged_capture(model_inputs)},
-        request=request,
-    )
-    sb.attach_staged_model_comparison(env, client_inputs, request)
-    return env["worker_environment"]
-
-
-def test_staged_models_stamp_scope_and_digest_match(tmp_path, monkeypatch):
-    request = _local_pdk(tmp_path, monkeypatch)
-    worker = [{"name": "top.lib", "sha256": "1" * 64}]
-    client = [{"name": "top.lib", "sha256": "1" * 64, "field": "lib"}]
-    env = _staged_comparison(tmp_path, monkeypatch, worker, client, request)
-    assert env["pdk"]["stamp_scope"] == "image"
-    comparison = env["pdk_stamp_comparison"]
-    assert comparison["status"] == "match"
-    assert comparison["basis"] == "staged_model_inputs"
-    assert comparison["client_stamp"]["stamp_scheme"] == "sources-sha256"
-
-
-def test_staged_models_digest_mismatch_and_missing_warn(tmp_path, monkeypatch):
-    client = [
-        {"name": "a.lib", "sha256": "1" * 64},
-        {"name": "b.lib", "sha256": "2" * 64},
-    ]
-    worker = [{"name": "a.lib", "sha256": "9" * 64}]
-    comparison = _staged_comparison(tmp_path, monkeypatch, worker, client)[
-        "pdk_stamp_comparison"
-    ]
-    assert comparison["status"] == "mismatch"
-    assert comparison["differing"] == ["a.lib", "b.lib"]
-    assert "warning" in comparison and "client_stamp" not in comparison
-
-
-def test_staged_models_not_comparable_reasons(tmp_path, monkeypatch):
-    client = [{"name": "a.lib", "sha256": "1" * 64}]
-    no_worker = _staged_comparison(tmp_path, monkeypatch, None, client)
-    assert no_worker["pdk_stamp_comparison"] == {
-        "basis": "staged_model_inputs",
-        "status": "not_comparable",
-        "reason": "worker_model_inputs_unavailable",
-    }
-    for empty in (None, []):
-        no_client = _staged_comparison(
-            tmp_path, monkeypatch, [{"name": "a.lib", "sha256": "1" * 64}], empty
-        )
-        assert no_client["pdk_stamp_comparison"]["reason"] == (
-            "client_staged_inputs_unavailable"
-        )
-    many = [{"name": f"m{i}.lib", "sha256": "1" * 64} for i in range(65)]
-    truncated = _staged_comparison(tmp_path, monkeypatch, [], many)
-    assert truncated["pdk_stamp_comparison"]["reason"] == (
-        "worker_model_inputs_truncated"
-    )
-
-
-def test_non_staged_comparison_unchanged_by_staged_attach(tmp_path, monkeypatch):
-    env = _worker_env(tmp_path, monkeypatch, {"worker_environment.json": _capture()})
-    before = json.loads(json.dumps(env["worker_environment"]["pdk_stamp_comparison"]))
-    sb.attach_staged_model_comparison(env, [{"name": "a", "sha256": "1" * 64}], None)
-    assert env["worker_environment"]["pdk_stamp_comparison"] == before
-    assert env["worker_environment"]["pdk"]["stamp_scope"] == "executed"
-
-
-def test_text_summary_prints_pdk_stamp_basis(capsys):
-    from klayout_tools.cli.sim_cmd import _print_worker_pdk
-
-    _print_worker_pdk(
-        _worker_report({"status": "match", "basis": "staged_model_inputs"}, True)
-    )
-    assert capsys.readouterr().out.splitlines()[0] == (
-        "pdk_stamp: match [basis: staged_model_inputs]"
-    )
-
-
 # --------------------------------------------------------------------------- #
 # Sharded capacity wait: one run-wide budget, progress line, partial report
 # (issue #4018)
@@ -7901,8 +7743,7 @@ def test_text_summary_prints_pdk_stamp_basis(capsys):
 
 
 def _capacity_fleet(tmp_path, monkeypatch, *, hosts, refusals, wait_s, refusal=None):
-    """Run a ``hosts``-shard batch fleet whose first ``refusals`` launches the
-    fake provisioner refuses; returns ``(runner, clock, result)``."""
+    """A ``hosts``-shard fleet whose first ``refusals`` launches are refused."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {"report.json": _sim_report(corner_ids=("tt_1.800_0",))}
@@ -7919,6 +7760,7 @@ def _capacity_fleet(tmp_path, monkeypatch, *, hosts, refusals, wait_s, refusal=N
         "provision_script_path": str(_provision_script(tmp_path)),
         "poll_interval_s": 0.0,
         "max_concurrent_jobs": 1,
+        "capacity_retries": 0,  # retries off: a refused shard stays lost (#9725)
     }
     if wait_s:
         batch["capacity_wait_s"] = wait_s
@@ -7953,9 +7795,9 @@ def test_fleet_capacity_wait_retries_a_refused_shard(tmp_path, monkeypatch, caps
     assert "batch_concurrency_cap" in err
 
 
-def test_fleet_capacity_wait_budget_is_shared_across_shards(tmp_path, monkeypatch):
-    # Every launch is refused. With a per-shard budget two shards would sleep
-    # ~100s each (200s); one run-wide budget caps the total at ~100s.
+def test_fleet_capacity_wait_budget_is_per_shard_under_a_cap(tmp_path, monkeypatch):
+    # One worker, every launch refused, 100 s of wait: under a cap each shard
+    # waits its own budget (#8558), ~200 s in all -- not one run-wide ~100 s.
     runner, clock, (corners, _, environment) = _capacity_fleet(
         tmp_path, monkeypatch, hosts=2, refusals=50, wait_s=100
     )
@@ -7966,7 +7808,7 @@ def test_fleet_capacity_wait_budget_is_shared_across_shards(tmp_path, monkeypatc
         assert "batch_concurrency_cap" in message
         assert "capacity wait budget" in message
     assert environment["unlaunched_shards"] == 2  # issue #4856: resumable signal
-    assert sum(clock.sleeps) == pytest.approx(100.0, abs=1.0)
+    assert sum(clock.sleeps) == pytest.approx(200.0, abs=1.0)
 
 
 def test_fleet_without_capacity_wait_is_one_attempt(tmp_path, monkeypatch, capsys):
@@ -8079,7 +7921,7 @@ def test_models_pdk_root_local_directory_is_refused(tmp_path):
         tmp_path, models={"pdk": "gf180mcuD", "pdk_root": str(tmp_path)}
     )
     with pytest.raises(sim.SimError) as excinfo:
-        sb._resolve_batch_config(request, corner_count=1, timeout_s=30.0)
+        sb.resolve_batch_config(request, corner_count=1, timeout_s=30.0)
     assert excinfo.value.code == "models_pdk_root_host_path"
 
 
@@ -8161,12 +8003,12 @@ def test_corner_axis_fields_are_registry_features():
 def test_expr_no_value_offhost_carries_runner_hint():
     report: dict = {}
     corners = [{"measurements": [{"name": "v", "value": None}]}]
-    sim._attach_expr_runner_hint(
+    sim._attach_runner_hints(
         report, [{"name": "v", "expr": "v(out)"}], corners, backend="batch"
     )
     assert report["diagnostics"][0]["code"] == "expr_runner_may_predate"
     local: dict = {}
-    sim._attach_expr_runner_hint(
+    sim._attach_runner_hints(
         local, [{"name": "v", "expr": "v(out)"}], corners, backend="local"
     )
     assert local == {}

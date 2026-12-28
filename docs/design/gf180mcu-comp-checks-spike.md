@@ -119,12 +119,12 @@ LV = `not_interacting(v5_xtor)` and `not_interacting(dualgate)`; MV = `overlappi
   not *interact* with the tap reach region; a 40 um active with one end 5 um from a tap is
   legal upstream. The DRM text ("max distance of tap") reads like a per-point rule. The
   original algorithm flags the far 23 um of such a polygon.
-- **D2. DF.13 clips with `nwell`, derivations use `all_nwell`.** In a DNWELL-only well
-  (no Nwell drawn) the expansion is empty, so a tap 5 um away does not count and the
-  PCOMP is flagged (measured). A port clipping with `all_nwell` (the prototype's plain
-  `evaluate`) disagrees. The recommended evaluator reproduces upstream; whether to follow
-  the quirk or deviate is a deck-policy call to be recorded in the deck's
-  known-approximations list (the spike recommends faithful-to-upstream by default).
+- **D2. Historical DF.13 growth clip.** At the spike pin `05e7b6a`, each growth step
+  was clipped to drawn Nwell. In the DNWELL-only fixture this erased the reach of a tap
+  5 um away and flagged the PCOMP. The production checker now follows fd_pv PR #55
+  (`0626045`), clipping each LV and MV step to the same `all_nwell` region used to
+  derive active and taps. This lets a deep N-well guard-ring tap reach the P+ diffusion
+  of a 10 V PFET. [Corrected upstream rule deck](https://github.com/fossi-foundation/globalfoundries-pdk-libs-gf180mcu_fd_pv/blob/0626045aeebcb94ea1bd45c8a537fb17e6fd9f37/klayout/drc/rule_decks/comp.rb#L565-L603)
 - **D3. LV/MV partition gaps.** v5_xtor *without* dualgate, and dualgate that only touches
   the active, fall into neither column: a 25 um-remote active is accepted for both LV and
   MV (measured).
@@ -259,10 +259,9 @@ non-positive distance/step, distance not a multiple of the step, unknown domain/
 "tap_distance", region_spec=<descriptor>)`, keeping one rule list so ids, provenance,
 history and coverage work unchanged.
 
-Evaluator fidelity: `evaluate_port_upstream_clip` is the upstream-faithful variant (DF.13
-clips with raw `nwell`); `evaluate` clips with `all_nwell`. Production should ship the
-faithful variant, with `clip_with` as an explicit descriptor field only if the deck later
-chooses to deviate (D2).
+The spike's `evaluate_port_upstream_clip` reproduces the drawn-Nwell clip at
+`05e7b6a` for the historical comparison. The production DF.13 clip now matches the
+prototype's `evaluate` and the upstream correction recorded under D2.
 
 ## 8. Empty-layer semantics
 

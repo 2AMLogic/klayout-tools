@@ -1,0 +1,84 @@
+"""Check DEF statement terminators before KLayout reads the layout."""
+
+from __future__ import annotations
+
+import re
+
+from .place_and_route_base import PlaceAndRouteError
+
+#: The boundaries :func:`_reject_def_empty_statements` has to look at while
+#: scanning a DEF for a stray statement terminator: a statement terminator,
+#: the start of a ``#`` comment, and a string delimiter. The lookbehind and
+#: the backslash pairs hide every *escaped* occurrence (``\;``, ``\#``,
+#: ``\"`` -- KLayout's own DEF lexer convention, inside a string or a bare
+#: name alike) from the scan: an odd run of backslashes before the character
+#: makes it a literal, never a boundary, while an even run is part of the
+#: preceding token and the character is a real boundary.
+_DEF_SCAN_BOUNDARY_RE = re.compile(r'(?<!\\)(?:\\\\)*["#;]')
+
+
+def _scan_def_line_for_stray_terminator(
+    line: str, in_string: bool, seen_token: bool
+) -> tuple[bool, bool, bool]:
+    """Advance the stray-terminator scan's state over one DEF ``line``.
+
+    Returns ``(in_string, seen_token, stray)``: whether the line ends
+    inside a ``"…"`` string, whether a token has been seen since the last
+    ``;``, and whether the line holds a stray ``;`` -- one with no token
+    before it since the previous ``;``. Plain text outside strings and
+    comments counts as tokens wherever it sits on the line; a line ending
+    inside a string leaves ``seen_token`` set, the opening quote having
+    counted the whole string as one token.
+    """
+    stray = False
+    pos = 0
+    for match in _DEF_SCAN_BOUNDARY_RE.finditer(line):
+        boundary = match.end() - 1
+        if line[pos:boundary].strip():
+            seen_token = True
+        pos = match.end()
+        char = line[boundary]
+        if in_string:
+            in_string = char != '"'
+        elif char == '"':
+            in_string = True
+            seen_token = True
+        elif char == "#":
+            pos = len(line)  # the rest of the line is a comment
+            break
+        elif not seen_token:
+            stray = True
+            break
+        else:
+            seen_token = False
+    if line[pos:].strip():
+        seen_token = True
+    return in_string, seen_token, stray
+
+
+def _reject_def_empty_statements(def_path: str) -> None:
+    """Raise :class:`PlaceAndRouteError` when the DEF at ``def_path`` holds
+    an empty statement -- a ``;`` with no token before it since the previous
+    ``;`` (issue #8289) -- naming the DEF and the 1-based line.
+
+    KLayout 0.30.13 accepts an empty statement that the reference flow
+    rejects. Scan line by line before the GDS merge so large routed DEFs
+    fit in memory. Ignore terminators in comments and quoted strings
+    (which may span lines), and respect backslash escapes. If the DEF
+    cannot be opened or read, the subsequent layout read reports the error.
+    """
+    in_string = False
+    seen_token = False
+    try:
+        with open(def_path, encoding="utf-8-sig", errors="replace") as handle:
+            for lineno, line in enumerate(handle, start=1):
+                in_string, seen_token, stray = _scan_def_line_for_stray_terminator(
+                    line, in_string, seen_token
+                )
+                if stray:
+                    raise PlaceAndRouteError(
+                        f"DEF '{def_path}' has an empty statement (stray ';') "
+                        f"at line {lineno}"
+                    )
+    except OSError:
+        return

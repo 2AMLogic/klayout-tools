@@ -624,8 +624,14 @@ assert_contains "$migrate_run" "machine_checkout=[$CHK]" "'loom migrate' hands o
 # ── #4480: `loom sweep` is runtime-neutral (routes through spawn-worker.sh) ───
 echo "Test 19: 'loom sweep' default path (no env, no config) routes to spawn-claude.sh unchanged"
 SWEEPREPO="$(make_sweep_repo)"
+# Hermeticity (#15975): the launcher now draws an unpinned Claude launch's seat
+# from the token pool before exec'ing the runner, and fails closed (78) on an
+# empty pool. This test asserts the dispatcher's *runtime routing* to a stub
+# runner, not account selection, so hand the launcher an explicit credential
+# marker (LOOM_SPAWN_NO_EXPORT, the same one spawn-claude.sh honours) to make it
+# stand down — otherwise a pool-less host exits 78 before the stub runs.
 set +e
-out=$(cd "$SWEEPREPO" && env -u LOOM_RUNTIME -u LOOM_WORKSPACE LOOM_CONFIG_DEFAULTS_FILE="" LOOM_HOME="$CHK" bash "$DISPATCHER" sweep 4467 2>&1)
+out=$(cd "$SWEEPREPO" && env -u LOOM_RUNTIME -u LOOM_WORKSPACE LOOM_SPAWN_NO_EXPORT=1 LOOM_CONFIG_DEFAULTS_FILE="" LOOM_HOME="$CHK" bash "$DISPATCHER" sweep 4467 2>&1)
 rc=$?
 set -e 2>/dev/null || true
 assert_eq "$rc" "0" "'loom sweep' default path exits 0"

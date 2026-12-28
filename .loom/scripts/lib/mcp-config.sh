@@ -115,7 +115,12 @@ loom_mcp_worker_personas() {
         return 0
     fi
     local effective
-    effective="$(loom_resolve_config "$repo_root")"
+    # Best-effort: a failed resolve (jq itself) still yields the empty pool
+    # below; the checked wrapper only adds its one diagnostic line, and
+    # `|| true` makes the fallback explicit whatever errexit state the caller
+    # is in -- spawn-claude.sh reads this through `$( )`, and the worker always
+    # starts (#15873).
+    effective="$(loom_resolve_config_checked "$repo_root" "mcp-config" || true)"
     printf '%s' "$effective" | jq -r '
         (.safehouse.workerPersonas // [])
         | if type == "array"

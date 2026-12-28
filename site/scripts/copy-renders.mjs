@@ -150,6 +150,7 @@ function main() {
   let downloadCount = 0;
   let signalsCount = 0;
   let schematicCount = 0;
+  let emExportCount = 0;
 
   for (const { slug, dir } of discoverBlocks(root)) {
     const layout = readLayoutJson(dir);
@@ -184,12 +185,37 @@ function main() {
     if (typeof schematicPath === "string") {
       if (stageFile(dir, destRoot, slug, schematicPath)) schematicCount += 1;
     }
+
+    const emExportName = `${slug}.em-export.json`;
+    if (stageFile(dir, destRoot, slug, emExportName)) {
+      emExportCount += 1;
+    }
+  }
+
+  // Stage committed examples/design-pipeline GDS artifacts for the landing
+  // page's 12-Stage Agent Tapeout X-Ray bench (`public/xray/`).
+  const xrayDest = join(SITE_DIR, "public", "xray");
+  if (existsSync(xrayDest)) {
+    rmSync(xrayDest, { recursive: true, force: true });
+  }
+  const pipelineDir = resolve(SITE_DIR, "..", "examples", "design-pipeline");
+  let xrayCount = 0;
+  if (isDir(pipelineDir)) {
+    for (const fileName of ["06-layout.gds", "11-mom-tail-segment.gds"]) {
+      const src = join(pipelineDir, fileName);
+      if (isFile(src)) {
+        mkdirSync(xrayDest, { recursive: true });
+        copyFileSync(src, join(xrayDest, fileName));
+        xrayCount += 1;
+      }
+    }
   }
 
   console.log(
     `[copy-renders] staged ${renderCount} render(s) from ${blocksWithRenders} block(s), ` +
-      `${downloadCount} downloadable layout file(s), ${signalsCount} signals waveform(s), and ` +
-      `${schematicCount} schematic diagram(s) into ${destRoot}`,
+      `${downloadCount} downloadable layout file(s), ${signalsCount} signals waveform(s), ` +
+      `${schematicCount} schematic diagram(s), ${emExportCount} EM field export(s), and ` +
+      `${xrayCount} X-Ray pipeline file(s) into ${destRoot}`,
   );
 }
 

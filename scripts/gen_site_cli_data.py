@@ -16,11 +16,13 @@ shipped (issue #4597). This script derives every one of them from the code:
 - latest release and date: the newest ``## X.Y.Z (YYYY-MM-DD)`` heading in
   ``CHANGELOG.md``.
 
-The output, ``site/src/data/cli.generated.json``, is committed so the site
-build stays Node-only. ``tests/test_site_cli_data.py`` regenerates it and
-fails on any difference, so a new verb, a renamed help string or a release
-heading cannot land without the site picking it up. Because the file lives
-under ``site/``, refreshing it also triggers ``deploy-site.yml``.
+The output, ``site/src/data/cli.generated.json``, is generated at site-build
+time by ``scripts/deploy-site.sh`` and never committed (issue #5005: the
+release bump commits exactly ``pyproject.toml`` and ``CHANGELOG.md``, so the
+release badge tracks the newest ``CHANGELOG.md`` heading here instead).
+``tests/test_site_cli_data.py`` keeps the generator honest. Because the file
+lives under ``site/``, regenerating it as part of the deploy means every
+release (a ``CHANGELOG.md`` heading change) redeploys the site.
 
 Usage::
 
@@ -53,7 +55,11 @@ GROUPS: list[tuple[str, str, list[str]]] = [
             "cells",
             "stats",
             "diff",
+            "inspect",
+            "polygons",
             "clip",
+            "cut",
+            "rescale",
             "components",
             "render",
             "economy",
@@ -89,7 +95,15 @@ GROUPS: list[tuple[str, str, list[str]]] = [
     (
         "simulate",
         "Simulation and sizing",
-        ["sim", "sim-plan", "sim-merge", "corner-matrix", "size", "characterize"],
+        [
+            "sim",
+            "sim-plan",
+            "sim-merge",
+            "sim-replay",
+            "corner-matrix",
+            "size",
+            "characterize",
+        ],
     ),
     (
         "yield",
@@ -117,6 +131,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
             "wave",
             "place-and-route",
             "sta",
+            "liberty",
             "reset-coverage",
             "power-intent",
         ],

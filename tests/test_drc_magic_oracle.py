@@ -175,8 +175,12 @@ def test_sky130_clean_corpus_cell_agrees_with_magic(sky130_oracle, tmp_path):
 
 
 def test_gf180mcu_clean_corpus_cell_agrees_with_magic(gf180mcu_oracle, tmp_path):
-    """The same known-good agreement one PDK over, against magic's
-    independently-transcribed `gf180mcuC` deck."""
+    """The gf180mcu counterpart of the sky130 known-good case, against
+    magic's independently-transcribed `gf180mcuC` deck -- with one
+    declared difference: `klt`'s curated deck flags this tap-less cell
+    under its DF.13/DF.14 tap-distance rules by design, so the agreement
+    is "`klt` reports exactly those two known findings, magic reports
+    nothing", not "both clean" (see the comment at the assertion)."""
     cell = _top_cell(GF180_CLKINV)
 
     report = run_drc(str(GF180_CLKINV), gf180mcu_oracle)
@@ -188,8 +192,22 @@ def test_gf180mcu_clean_corpus_cell_agrees_with_magic(gf180mcu_oracle, tmp_path)
     assert oracle.tech_name == "gf180mcuC"
     assert report["coverage"]["layers_checked"]
 
-    assert report["status"] == "clean"
-    assert report["violation_count"] == 0
+    # `klt` is *not* clean on this cell, and that is the deck's intended
+    # verdict rather than a corpus defect: `clkinv_1` has no tap diffusion
+    # of its own (taps are supplied by separate tap cells, which this file
+    # does not include), and the curated deck's 5 V tap-distance rules
+    # (`DF.13_MV`/`DF.14_MV`, selected by the cell's `Dualgate` marker)
+    # deliberately flag a tapped-nowhere device -- pinned by
+    # `test_gf180mcu_tap_distance.py::test_mv_zero_taps_inside_dualgate_is_a_violation`.
+    # The verdict-level agreement is therefore: `klt` reports exactly those
+    # two findings, one each -- a third rule or a changed count is a
+    # regression -- and magic's deck reports nothing on the cell.
+    assert report["status"] == "violations"
+    assert report["violation_count"] == 2
+    assert report["rule_counts"] == {
+        "comp.tap_distance.nwell.mv.1": 1,
+        "comp.tap_distance.psub.mv.1": 1,
+    }
     assert oracle.violation_count == 0
 
 

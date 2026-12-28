@@ -2,13 +2,16 @@
 
 ``options.waveform_max_bytes`` caps the rawfile size converted to the
 ``waveform.raw.json`` artifact; ``options.waveform_decimate`` thins the points
-written to that artifact. Kept out of :mod:`klayout_tools.sim` so the size
-ratchet on that module does not grow.
+written to that artifact; ``options.waveform_vectors`` (issue #8317) selects
+which vectors it carries, a saved device current included (issue #10026).
+Kept out of :mod:`klayout_tools.sim` so the size ratchet on that module
+does not grow.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from typing import IO, Any
 
@@ -59,6 +62,78 @@ def validate_decimate(options: dict[str, Any]) -> int | None:
     return value
 
 
+def validate_vectors(
+    options: dict[str, Any], *, want_waveforms: bool, engine: str
+) -> tuple[str, ...]:
+    """Validate ``options.waveform_vectors`` (issue #8317).
+
+    Returns the de-duplicated, lower-cased vector names (ngspice folds names
+    to lower case), or ``()`` when the key is absent. A saved device current
+    is accepted in either spelling -- the artifact's ``i(@dev[param])`` or
+    ngspice's own ``@dev[param]`` -- and is echoed as listed; the deck
+    writes the operand ngspice takes (:func:`write_operand`, issue #10026).
+    The list selects what the ngspice ``write`` puts in ``waveform.raw`` --
+    and so what ``waveform.raw.json`` carries and what
+    ``waveform_max_bytes`` judges -- without touching the resident (saved)
+    set that measurements read, so it composes with every ``save_mode`` and
+    with ``save_vectors``.
+    """
+    if "waveform_vectors" not in options:
+        return ()
+    value = options["waveform_vectors"]
+    if not isinstance(value, list) or not value:
+        raise SimError(
+            "options.waveform_vectors must be a non-empty array of ngspice "
+            'vector names (e.g. ["v(out)", "i(vdd)"])'
+        )
+    vectors: list[str] = []
+    for entry in value:
+        if not isinstance(entry, str) or not entry.strip() or len(entry.split()) != 1:
+            raise SimError(
+                "options.waveform_vectors entries must be non-empty vector-name "
+                "strings without whitespace"
+            )
+        name = entry.strip().lower()
+        if name not in vectors:
+            vectors.append(name)
+    if not want_waveforms:
+        raise SimError(
+            "options.waveform_vectors selects the vectors of the waveform "
+            "artifact, so it requires options.waveforms: true (or --plot)"
+        )
+    if engine != "ngspice":
+        raise SimError(
+            f'options.waveform_vectors is not supported for engine "{engine}": '
+            "Xyce writes its rawfile itself (-r), with no selectable vector list"
+        )
+    return tuple(vectors)
+
+
+#: The waveform artifact's name for a device current the netlist saved as
+#: ``.save @dev[param]`` (``i(@m.xdut.m1[id])``). ngspice's ``write`` refuses
+#: that spelling ("no such function as i") and takes the bare ``@dev[param]``
+#: (verified on ngspice 47; issue #10026).
+_WRAPPED_DEVICE_RE = re.compile(r"i\((@[^()\s]+)\)")
+
+
+def write_operand(vector: str) -> str:
+    """The operand ngspice's ``write`` takes for a listed ``vector``: itself,
+    except that the artifact's spelling of a device current (``i(@dev[param])``)
+    becomes the native ``@dev[param]``, hierarchy, brackets and leading ``@``
+    intact (issue #10026)."""
+    match = _WRAPPED_DEVICE_RE.fullmatch(vector)
+    return match.group(1) if match else vector
+
+
+def write_command(raw_path: str, vectors: tuple[str, ...]) -> str:
+    """The ngspice ``write`` line for the main rawfile: every vector of the
+    current plot, or only ``vectors`` (plus the scale, which ngspice always
+    writes) when ``options.waveform_vectors`` selected some (issue #8317).
+    Each name is written as its :func:`write_operand`, once."""
+    operands = dict.fromkeys(write_operand(vector) for vector in vectors)
+    return " ".join(("write", raw_path, *operands))
+
+
 def write_points(handle: IO[str], points: Iterable[Any], decimate: int | None) -> None:
     """Stream ``points`` into ``handle`` as JSON array items.
 
@@ -79,8 +154,16 @@ def write_points(handle: IO[str], points: Iterable[Any], decimate: int | None) -
         handle.write(", " + json.dumps(last))
 
 
-def report_field(decimate: int | None, artifacts: dict[str, Any]) -> dict[str, int]:
-    """The applied stride, present only when the waveform was actually decimated."""
+def report_field(
+    decimate: int | None, artifacts: dict[str, Any], vectors: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    """The applied stride, present only when the waveform was actually
+    decimated, and the applied ``waveform_vectors`` selection (issue #8317),
+    present whenever the corner's deck applied one -- the echo an off-host
+    client checks to tell a supporting worker from one that ignored it."""
+    fields: dict[str, Any] = {}
     if decimate is not None and "waveform" in artifacts:
-        return {"waveform_decimate": decimate}
-    return {}
+        fields["waveform_decimate"] = decimate
+    if vectors:
+        fields["waveform_vectors"] = list(vectors)
+    return fields

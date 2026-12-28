@@ -150,6 +150,8 @@ no defect filed for `tt_um_CKPope_top`.
 ## Results (last measured — see `results.json` for the full snapshot)
 
 Yosys `0.68+post`, `sky130_fd_sc_hd`/`tt_025C_1v80`, `sky130A` via `volare`.
+A historical snapshot, measured before #9242 — see "Snapshot provenance"
+below.
 
 | Design | Kind | Cells | Area (µm²) | ABC critical path (ps) | Equivalence verdict |
 | --- | --- | --- | --- | --- | --- |
@@ -167,6 +169,41 @@ designs, and a real, executable gate-level simulation (against a golden
 oracle or a directed RTL-vs-gate diff) for every sequential design including
 the 2 where induction did not converge. No counterexample — a proven,
 concrete divergence — was found anywhere in this corpus.
+
+### Snapshot provenance
+
+**This is a historical snapshot, measured before #9242.** Every number
+above was produced by the Yosys `0.68+post` build named at the top of this
+section, on a `klt synthesize` that predates
+[#9242](https://github.com/2AMLogic/klayout-tools/issues/9242). #9242 adds a
+`clean` after `hilomap`, which drops tie cells that drive no load
+([#9251](https://github.com/2AMLogic/klayout-tools/pull/9251)), so a build
+that carries it can map a design in this corpus onto fewer cells. A lower
+count from a newer `klt` is therefore not by itself a regression: it may be
+this fix. The table and `results.json` stay as the `0.68+post` record and
+are not regenerated to match it.
+
+**The one measured comparison is #9251's, under its own toolchain.** It was
+measured on 2026-12-07 with Yosys `0.67+post` (`b8e7da6f`) on the build
+host, a different Yosys build from this snapshot's. It maps `modexp` to
+**713** cells, against the 717 above, the difference being the four
+`sky130_fd_sc_hd__conb_1` tie cells that drove no load, and leaves
+`tt_um_ALU`, `tt_um_8bitALU`, `tt_um_LFSR_shivam` and `tt_um_CKPope_top`
+unchanged at 97 / 110 / 38 / 169 cells. 713 belongs to that comparison: it
+is not a number this snapshot measured, and it is not entered in the table.
+
+The four Tiny Tapeout designs are also the Phase 2 sample of
+[`docs/guides/tinytapeout-benchmark.md`](../../../docs/guides/tinytapeout-benchmark.md),
+whose records are pinned to an earlier klt and carry the same caveat under
+"Pins".
+
+**Refreshing the snapshot is a deliberate step.** Re-run
+`run_validation.py` exactly as "Reproducing it" describes, review the whole
+run, the equivalence verdicts as well as the counts, and commit
+`results.json` together with the table and the Yosys build line above, in
+one change. The script re-measures every design, so a refresh also picks up
+any Yosys/ABC/PDK drift since this snapshot and must restate the build it
+was measured under.
 
 ### A note on the `modexp` cell count
 

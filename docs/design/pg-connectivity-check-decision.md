@@ -259,7 +259,10 @@ see no change.
 default-off check would leave the evidence gap exactly where it was for
 anyone who does not know to opt in. `options.power_connectivity: false` is
 the opt-out for a genuinely multi-domain design, and it is recorded in the
-report's `reason` rather than silently producing an empty result.
+report's `reason` rather than silently producing an empty result. Issue
+#8996 later added `options.power_connectivity.domains`, so a multi-domain
+design can declare each further domain per instance and keep the audit
+instead.
 
 ## Ordering: the check runs before the power-only prune
 
@@ -281,12 +284,16 @@ Recorded here so they are design boundaries, not surprises:
 - **Rail/grid continuity is not checked** — see "What 'PG connectivity'
   means" above. `klt ring-check` and `klt power` cover adjacent parts of that
   question.
-- **Multi-domain designs need the opt-out or an explicit
-  `expected_nets`.** A design that legitimately routes one pin name to two
-  nets (power gating, multiple always-on domains) violates the consistency
-  invariant by construction. Note that sky130's own isolation/level-shifter
-  cells (`lpflow_*`) use *distinct* pin names (`VPWRIN`, `KAPWR`, …), so each
-  forms its own consistency group and does not trip this.
+- **Multi-domain designs declare their domains, or take the opt-out.** A
+  design that legitimately routes one pin name to two nets (power gating,
+  multiple always-on domains) violates the consistency invariant by
+  construction. Since issue #8996 each further domain is declared per
+  instance with `options.power_connectivity.domains` and the audit still
+  runs; `power_connectivity: false` remains the opt-out for a design whose
+  domains cannot be named per instance. Note that sky130's own
+  isolation/level-shifter cells (`lpflow_*`) use *distinct* pin names
+  (`VPWRIN`, `KAPWR`, …), so each forms its own consistency group and does
+  not trip this.
 - **A design where every instance is miswired identically** is invisible to
   the consistency check alone; `expected_nets` is the answer, and is the
   recommended setting for a block being taken to signoff.

@@ -20,10 +20,13 @@ What gets written:
   see this directory's README.md ("Why synthetic").
 - `lvs.request.json` -- the `klt lvs` request binding that pair.
 - `drc.json` / `lvs.json` -- the **real** `klt drc`/`klt lvs --format json`
-  envelopes for the above, captured as emitted except for the two
-  host-identity provenance fields listed under "Normalized fields" below.
+  envelopes for the above, captured as emitted except for the host-identity
+  provenance fields listed under "Normalized fields" below and `klt lvs`'s
+  per-run `timing` object ("Dropped measurements").
   These are the evidence `manifest.json` cites; no verdict-bearing field,
   content hash, or coverage entry in them is ever hand-written.
+  Each LVS net correspondence names `CURRENT_MIRROR` on both sides and has
+  null anchors because the two SPICE netlists carry no layout geometry.
 - `manifest.json` -- the block manifest itself, citing T1 items 3 (DRC) and
   4 (LVS) and nothing else, so the report comes back with a visible mix of
   `MET` and `UNMET`/`no_evidence` items.
@@ -47,11 +50,15 @@ this directory's README.md ("Reading the manifest").
 checkout that *regenerated* this fixture rather than the block being signed
 off, so :func:`_normalize_volatile_provenance` sets both to `null` before
 the envelope is written (see :data:`_NORMALIZED_PROVENANCE_PATHS` for the
-full rationale). Nothing else is touched: the assertion in
-:func:`_capture_envelope` re-serializes the captured stdout and fails the
-run unless it reproduces the CLI's bytes exactly, so "everything but these
-two fields is what `klt` actually emitted" is checked, not merely asserted
-here.
+full rationale).
+
+**Dropped measurements.** `klt lvs` reports carry `timing` (issue #11432),
+wall seconds that differ between any two runs, so it is removed from the
+committed envelope (see :data:`_DROPPED_MEASUREMENT_KEYS`). Nothing else is
+touched: the assertion in :func:`_capture_envelope` re-serializes the
+captured stdout and fails the run unless it reproduces the CLI's bytes
+exactly, so "everything but those fields is what `klt` actually emitted" is
+checked, not merely asserted here.
 
 **No PDK required.** `klt drc --deck sky130` uses the built-in rule deck and
 `klt lvs` compares two netlists in-process, so this whole example
@@ -165,6 +172,16 @@ _NORMALIZED_PROVENANCE_PATHS: tuple[tuple[str, ...], ...] = (
     ("provenance", "deck", "released"),
 )
 
+#: Top-level keys removed from the committed envelopes (issue #11432): per-run
+#: measurements, never evidence. `klt evidence canonicalize --kind lvs` and
+#: `--check --rerun` exclude `timing` for the same reason.
+#:
+#: Removed rather than set to `null` like the provenance fields above:
+#: `timing` is optional in `docs/schemas/lvs-response.schema.json` but typed
+#: `object` when present, so `null` would make the worked example fail the
+#: shipped schema, and zeroed seconds would be a fabricated measurement.
+_DROPPED_MEASUREMENT_KEYS: tuple[str, ...] = ("timing",)
+
 
 def build_layout() -> kdb.Layout:
     """The block's layout: DRC-clean sky130 geometry, drawn by hand.
@@ -266,15 +283,17 @@ def _normalize_volatile_provenance(doc: dict) -> list[str]:
 
 def _capture_envelope(name: str, argv: list[str], *, ok_returncode: int = 0) -> dict:
     """Run `klt <argv>` from the repo root and commit its stdout, normalized
-    only in :data:`_NORMALIZED_PROVENANCE_PATHS`.
+    only in :data:`_NORMALIZED_PROVENANCE_PATHS` and
+    :data:`_DROPPED_MEASUREMENT_KEYS`.
 
     The captured envelope is the *evidence*, so nothing else is reshaped
     here -- a hand-edited envelope would defeat the entire point of `klt
     signoff`. That is enforced rather than promised: the parsed document is
     re-serialized with the CLI's own `json.dump(..., indent=2)` settings
     (`cli/output.py`) and compared against the captured bytes *before*
-    normalization, so the only difference between this file and the verb's
-    real stdout is the handful of `null`s put there deliberately.
+    normalization, so the only differences between this file and the verb's
+    real stdout are the handful of `null`s and removed keys put there
+    deliberately.
     """
     result = subprocess.run(
         [sys.executable, "-m", "klayout_tools.cli", *argv],
@@ -297,8 +316,11 @@ def _capture_envelope(name: str, argv: list[str], *, ok_returncode: int = 0) -> 
             f"klt {' '.join(argv)} stdout does not round-trip through "
             "json.dumps(..., indent=2) -- the CLI's serialization changed, so "
             "writing the re-serialized document would reshape the captured "
-            "evidence beyond the normalized provenance fields"
+            "evidence beyond the normalized and dropped fields"
         )
+    dropped = [key for key in _DROPPED_MEASUREMENT_KEYS if key in doc]
+    for key in dropped:
+        del doc[key]
     try:
         normalized = _normalize_volatile_provenance(doc)
     except NormalizationError as exc:
@@ -306,6 +328,8 @@ def _capture_envelope(name: str, argv: list[str], *, ok_returncode: int = 0) -> 
     _write_text(name, _render(doc))
     if normalized:
         print(f"  normalized to null: {', '.join(normalized)}")
+    if dropped:
+        print(f"  dropped measurements: {', '.join(dropped)}")
     return doc
 
 

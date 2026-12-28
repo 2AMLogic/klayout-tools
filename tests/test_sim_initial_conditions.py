@@ -30,7 +30,7 @@ def _rule(match: dict, **values: float) -> dict:
 
 
 def _resolve(corners: dict, rules: list):
-    points = sim._expand_corners(corners, [])
+    points = sim.expand_corners(corners, [])
     sim._apply_nodeset_rules(
         points,
         sim._validate_nodeset_rules(rules, label=sim._IC_LABEL),
@@ -76,7 +76,7 @@ def test_rules_select_per_point_and_do_not_touch_the_nodeset_map():
     assert [p.initial_conditions for p in points] == [{}, {"out": 0.5}]
     assert all(p.nodeset == {} for p in points)
     assert [p.corner_id for p in points] == [
-        p.corner_id for p in sim._expand_corners({"temperature_c": [27, 85]}, [])
+        p.corner_id for p in sim.expand_corners({"temperature_c": [27, 85]}, [])
     ]
 
 
@@ -189,7 +189,7 @@ def test_worker_that_drops_the_map_fails_with_its_own_code():
 
 
 def test_no_map_or_local_backend_is_never_gated():
-    plain = sim._expand_corners({}, [])
+    plain = sim.expand_corners({}, [])
     _check(plain, [])
     _check(_resolve({}, [_rule({}, out=1)]), [], backend="local")
 
@@ -277,3 +277,40 @@ def test_real_ngspice_request_ic_beats_body_ic_and_legacy_deck_is_unchanged(tmp_
     )
     report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "a1"))
     _assert_v0(report, [1.25])
+
+
+@_SKIP_NO_NGSPICE
+def test_period_aligned_rc_slices_follow_continuous_transient(tmp_path):
+    (tmp_path / "body.spice").write_text(
+        """\
+Vclk clk 0 PULSE(0 1 100n 10n 10n 400n 1u)
+R1 clk out 1k
+C1 out 0 2n
+"""
+    )
+
+    def run(stop_ns, sample_times_ns, *, start_voltage=None):
+        options = {"ngspice_init": []}
+        if start_voltage is not None:
+            options["initial_conditions"] = [_rule({}, out=start_voltage)]
+        request = _engine_request(
+            tmp_path,
+            analysis={"kind": "tran", "args": f"2n {stop_ns}n 0 2n"},
+            options=options,
+            measurements=[
+                {"name": f"v{t}", "spice": f".meas tran v{t} FIND v(out) AT={t}n"}
+                for t in sample_times_ns
+            ],
+        )
+        report = sim.run_sim(str(request))
+        assert report["status"] == "pass", report["corners"][0]["diagnostics"]
+        return [m["value"] for m in report["corners"][0]["measurements"]]
+
+    # Two clock periods per slice. Probe just after the seam and every 50 ns
+    # through the end, since the solver chooses a new time grid on restart.
+    samples = [1, *range(50, 2001, 50)]
+    reference = run(4000, [2000 + t for t in samples])
+    (boundary,) = run(2000, [2000])
+    assert 0.1 < boundary < 0.5
+    restarted = run(2000, samples, start_voltage=boundary)
+    assert restarted == pytest.approx(reference, abs=1e-4)

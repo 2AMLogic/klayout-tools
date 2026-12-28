@@ -47,6 +47,16 @@ assert_contains "$(cat "$SRC")" "ci_workflow_blast_eval() {" "ci_workflow_blast_
 # The fixtures and cases shared with test-champion-standing-authorization.sh (#12988).
 FIXTURE_DIR="$TEST_DIR/fixtures/champion-workflows"
 
+# The shell shard has no daemon build. Rust tests cover the native parser;
+# LOOM_TEST_REAL_DAEMON opts into running the same cases against that parser.
+workflow_permission_check() {
+    case "$*" in
+        "forge workflow-write-all-check") cat >/dev/null; return "${WORKFLOW_WRITE_ALL_RC:-0}" ;;
+        "forge workflow-secrets-check") cat >/dev/null; return "${WORKFLOW_SECRETS_RC:-0}" ;;
+        *) return 2 ;;
+    esac
+}
+
 # entry <filename> <patch> [previous_filename] -> one files-API object
 entry() {
     if [ -n "${3:-}" ]; then
@@ -66,6 +76,7 @@ run() {
         PR_NUMBER=1
         LABELS="$labels"
         DIFF_JSON=""
+        LOOM_DAEMON_BIN="${LOOM_TEST_REAL_DAEMON:-workflow_permission_check}"
         gh() {
             [ "$api" = "FAIL" ] && return 1
             case " $* " in
@@ -126,7 +137,7 @@ for name in release.yml publish-pypi.yml deploy.yaml merge-group-check.yml Relea
     assert_eq green "$(run "[$(entry ".github/workflows/$name" "$P")]" green "loom:pr")" "$name, unprivileged contents -> green"
 done
 for name in release.yml ci.yml deploy.yaml; do
-    assert_eq red "$(CONTENT=ci-with-cloudflare-secret.yml run "[$(entry ".github/workflows/$name" "$P")]" green "loom:pr")" "$name with a secrets.CLOUDFLARE_API_TOKEN deploy step -> red"
+    assert_eq red "$(CONTENT=ci-with-cloudflare-secret.yml WORKFLOW_SECRETS_RC=1 run "[$(entry ".github/workflows/$name" "$P")]" green "loom:pr")" "$name with a secrets.CLOUDFLARE_API_TOKEN deploy step -> red"
 done
 assert_eq red "$(CONTENT=FAIL run "[$CI_WF]" green "loom:pr")" "head contents unreadable -> red"
 for name in champion.yml Loom-Champion.yml JUDGE.yml guard-check.yml; do
@@ -138,16 +149,33 @@ assert_eq green "$(run "[$REMOVED]" green "loom:pr")" "removing an unprivileged 
 
 echo "Shared fixtures with #12958 (cases.tsv)"
 # Every row of the standing-authorization fixture set must agree: covered -> green, held -> red.
+# The shell shard cannot classify secret use structurally; fixtures whose head
+# carries a real ${{ secrets.* }} reference pin the stubbed classifier to hold.
 while IFS=$'\t' read -r id pr_path fixture line expected note; do
     case "$id" in "" | \#*) continue ;; esac
     patch=$(printf '@@ -1 +1,2 @@\n name: x\n%s' "$line")
     case "$expected" in covered) want=green ;; *) want=red ;; esac
-    assert_eq "$want" "$(CONTENT="$fixture" run "[$(entry "$pr_path" "$patch")]" green "loom:pr")" "fixture $id ($pr_path, $fixture): $expected -- $note"
+    sec_rc=0
+    [ "$fixture" = ci-with-cloudflare-secret.yml ] && sec_rc=1
+    assert_eq "$want" "$(WORKFLOW_SECRETS_RC=$sec_rc CONTENT="$fixture" run "[$(entry "$pr_path" "$patch")]" green "loom:pr")" "fixture $id ($pr_path, $fixture): $expected -- $note"
 done <"$FIXTURE_DIR/cases.tsv"
+
+echo "Workflow write-all capability (#14648)"
+assert_eq green "$(CONTENT=ci-write-all-test-name.yml run "[$CI_WF]" green "loom:pr")" "a harmless write-all test name and command are clear"
+assert_eq red "$(CONTENT=ci-write-all-permission.yml WORKFLOW_WRITE_ALL_RC=1 run "[$CI_WF]" green "loom:pr")" "a write-all job permission is held even when the diff does not touch it"
+assert_eq red "$(LOOM_TEST_REAL_DAEMON="$FIXTURE_DIR/missing-daemon" run "[$CI_WF]" green "loom:pr")" "an unavailable permission check fails closed"
+
+echo "Workflow secrets classification (#14915)"
+assert_eq green "$(CONTENT=ci-pathfilter-deploy-secrets.yml run "[$CI_WF]" green "loom:pr")" "an existing deploy_secrets.py path filter is literal text -> green"
+assert_eq green "$(CONTENT=ci-stepname-secrets-tests.yml run "[$CI_WF]" green "loom:pr")" "an existing secrets.sh tests step name is literal text -> green"
+assert_eq green "$(CONTENT=ci-github-token-only.yml run "[$CI_WF]" green "loom:pr")" "an evaluated secrets.GITHUB_TOKEN stays exempt"
+assert_eq red "$(CONTENT=ci-with-cloudflare-secret.yml WORKFLOW_SECRETS_RC=1 run "[$CI_WF]" green "loom:pr")" "a real secrets.CLOUDFLARE_API_TOKEN reference at head is held even when the diff does not touch it"
+assert_eq red "$(CONTENT=ci-unreadable-workflow.yml WORKFLOW_SECRETS_RC=2 run "[$CI_WF]" green "loom:pr")" "an indeterminate secrets classification fails closed"
 
 echo "Forbidden lines"
 # shellcheck disable=SC2016  # literal workflow text
 for line in '      id-token: write' '  permissions: read-all' '  permissions: {contents: read}' '  "permissions":' '  token: ${{ secrets.PAT }}' '  pull_request_target:' '  workflow_run:' \
+    'on: [push, workflow_run]' '        if: ${{ github.event.workflow_run.head_sha }}' \
     '      secrets: inherit' '  token: ${{ secrets["PAT"] }}' '  env: ${{ toJSON(secrets) }}' '  token: ${{ SECRETS.PAT }}' \
     '  "permissions": {contents: write}' '  permissions : write-all' '      - run: gh pr merge --admin --merge "$PR"' \
     '      - run: npm publish' '      - run: gh release create v1' '      - run: wrangler deploy' \
@@ -155,6 +183,24 @@ for line in '      id-token: write' '  permissions: read-all' '  permissions: {c
     patch=$(printf '@@ -1 +1,2 @@\n x\n+%s' "$line")
     assert_eq red "$(run "[$(entry .github/workflows/ci.yml "$patch")]" green "loom:pr")" "added '$line' -> red"
 done
+echo "Read-only API field vs. workflow_run trigger (#16412)"
+# `.workflow_runs[]` is the Actions API's plural response field, not the
+# `workflow_run` event. Champion held six kicad-tools PRs (e.g. #11392) because the
+# bare `workflow_run` regex matched that field; the matcher is word-bounded, so an
+# unrelated edit to a workflow that only reads it is green while a real
+# subscription is still held. The three head fixtures are also cases.tsv rows.
+assert_eq green "$(CONTENT=ci-reads-total-count-field.yml run "[$CI_WF]" green "loom:pr")" "unrelated edit, head reads the API response's .total_count -> green"
+assert_eq green "$(CONTENT=ci-reads-workflow-runs-field.yml run "[$CI_WF]" green "loom:pr")" "unrelated edit, head reads the API response's .workflow_runs[] -> green"
+assert_eq red "$(CONTENT=ci-workflow-run-trigger.yml run "[$CI_WF]" green "loom:pr")" "unrelated edit, head subscribes to on.workflow_run -> red"
+# The line scan: editing the read itself is not a trigger change.
+# shellcheck disable=SC2016  # literal workflow text
+WR_LINE='            --jq "[.workflow_runs[] | select(.conclusion == \"success\")] | length"'
+patch=$(printf '@@ -1,2 +1,3 @@\n name: x\n+%s\n context' "$WR_LINE")
+assert_eq green "$(run "[$(entry .github/workflows/ci.yml "$patch")]" green "loom:pr")" "added .workflow_runs[] read line -> green"
+patch=$(printf '@@ -1,3 +1,2 @@\n name: x\n-%s\n context' "$WR_LINE")
+assert_eq green "$(run "[$(entry .github/workflows/ci.yml "$patch")]" green "loom:pr")" "removed .workflow_runs[] read line -> green"
+patch=$(printf '@@ -1 +1,2 @@\n name: x\n+%s' '          run: echo "run id: ${{ github.event.workflow_run_id }}"')
+assert_eq green "$(run "[$(entry .github/workflows/ci.yml "$patch")]" green "loom:pr")" "added workflow_run_id (not the event) -> green"
 echo "Read-only permissions header (#13291)"
 for line in 'permissions:' '  permissions:' '      permissions:' $'\tpermissions:' $'permissions:\r' 'permissions: {}' '    permissions:  '; do
     patch=$(printf '@@ -1 +1,2 @@\n x\n+%s' "$line")
@@ -194,6 +240,8 @@ assert_eq green "$(run "[$CI_WF,{\"filename\":\"img.png\"}]" green "loom:pr")" "
 echo "Doc wiring"
 DOCTXT=$(cat "$CHAMPION_MD")
 assert_contains "$DOCTXT" "classification is by capability, never by file name" "vetted-change prose states the capability rule"
+assert_contains "$DOCTXT" "workflow-secrets-check" "the structural secrets check is wired (#14915)"
+assert_contains "$DOCTXT" '`checkWorkflowSecrets` (#14915' "champion-pr-merge.md documents checkWorkflowSecrets"
 # shellcheck disable=SC2016  # literal backticks
 assert_contains "$DOCTXT" 'CI workflows (unless `WF_BLAST=green`, #12677)' "blast-radius row names the exception"
 # shellcheck disable=SC2016  # literal backticks

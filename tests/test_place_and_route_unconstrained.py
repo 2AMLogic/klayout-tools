@@ -9,6 +9,7 @@ import pytest
 
 from klayout_tools import place_and_route
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools.place_and_route_clock import ClockConstraints
 from klayout_tools.place_and_route_request import _validate_constraints
 from klayout_tools.place_and_route_script import _clock_lines
 from klayout_tools.place_and_route_unconstrained import unconstrained_warnings
@@ -60,7 +61,8 @@ def test_place_stage_unconstrained_skips_resizer_passes():
     assert "create_clock" not in text
     assert "repair_design" not in text
     assert "repair_timing" not in text
-    assert "global_placement" in text
+    assert "global_placement -density 0.6 -routability_driven -random_seed 1" in text
+    assert "-timing_driven" not in text
     assert "detailed_placement" in text
     assert "estimate_parasitics -placement" in text
     assert "set_wire_rc" in text
@@ -68,6 +70,10 @@ def test_place_stage_unconstrained_skips_resizer_passes():
 
 def test_place_stage_constrained_keeps_resizer_passes():
     lines = _stage_lines("place", clock_period_ns=10.0)
+    assert (
+        "global_placement -density 0.6 -routability_driven"
+        " -timing_driven -random_seed 1" in lines
+    )
     assert lines.index("repair_design") < lines.index("repair_timing")
     assert lines.index("repair_timing") < lines.index("detailed_placement")
 
@@ -94,10 +100,15 @@ def test_route_stage_has_no_clock_dependent_difference():
     unconstrained = _stage_lines("route")
     assert "clock_tree_synthesis" not in "\n".join(unconstrained)
     assert "detailed_route" in "\n".join(unconstrained)
-    # The constrained route stage differs only by its clock lines.
+    # The routing operations are independent of declarations and coverage metrics.
     constrained = _stage_lines("route", clock_period_ns=10.0)
-    clock_lines = _clock_lines(None, 10.0)
-    assert [ln for ln in constrained if ln not in clock_lines] == unconstrained
+    clock_lines = [
+        *_clock_lines(None, 10.0),
+        *ClockConstraints(period_ns=10.0).coverage_lines(),
+    ]
+    assert [ln for ln in constrained if ln not in clock_lines] == [
+        ln for ln in unconstrained if ln not in ClockConstraints().coverage_lines()
+    ]
 
 
 @pytest.mark.parametrize("stage", ["place", "cts", "route"])
@@ -106,10 +117,8 @@ def test_validation_no_longer_requires_a_clock(stage):
         stage_index=place_and_route.STAGE_ORDER.index(stage),
         target_stage=stage,
         cell_library="sky130_fd_sc_hd",
-        clock_port=None,
         io_spec={"layer_h": "met4", "layer_v": "met3"},
         power=None,
-        clock_period_ns=None,
     )
 
 
@@ -119,7 +128,6 @@ def test_validation_still_requires_io_at_place():
             stage_index=place_and_route.STAGE_ORDER.index("place"),
             target_stage="place",
             cell_library="sky130_fd_sc_hd",
-            clock_port=None,
             io_spec=None,
             power=None,
         )
@@ -144,6 +152,7 @@ def test_unconstrained_warning_names_every_skipped_pass():
     warn = unconstrained_warnings
     route = " ".join(warn("route", None, None))
     for token in (
+        "global_placement -timing_driven",
         "repair_design",
         "repair_timing",
         "clock_tree_synthesis",

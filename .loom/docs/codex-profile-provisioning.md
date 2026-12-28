@@ -40,6 +40,24 @@ Each surface of the profile gets exactly one mechanism, chosen for a reason:
 | `hooks.json` | installed by `provision-codex-hooks.sh` | the managed `pre_tool_use` bridge already owns this file and preserves every operator entry; a second writer with its own idempotency record would fight it |
 | `auth.json`, identity keys, per-project trust state | **never shared** | |
 
+**Rollout age report (#12966).** Once per reaper tick, the daemon reports
+the count and total bytes of `rollout-*.jsonl` files older than 30 days
+under `sessions/` and `archived_sessions/`. Shared history trees count once.
+The scan skips hidden directories, symlinks inside a history tree, and
+history targets outside the profile root and default Codex home.
+
+Deletion is **off by default**. Requesting it with `LOOM_CODEX_SESSION_REAPER=1`
+or `autonomous.codexSessionReaper.enabled: true` logs a refusal and continues
+measurement. Rollouts and directories stay in place with either setting.
+Deletion requires verification of an S3 archive copy for each rollout.
+A file in the local `archived_sessions/` directory still needs that verification.
+
+To change the age used for measurement, set `LOOM_CODEX_SESSION_RETENTION_DAYS`
+or `autonomous.codexSessionReaper.retentionDays` to a positive number of days.
+For both settings, the environment takes precedence over host-scoped configuration
+in `.loom-local/local.json`, `.loom-local/fleet-repo.json` and the private defaults
+file (`~/.local/share/loom/config/defaults.json`), in that order.
+
 The TOML merge goes through a format-preserving document model
 (`toml_edit`), so every key Loom does not own — comments, ordering and
 whitespace included — survives byte-for-byte.

@@ -23,8 +23,10 @@ NATIVE_ALIASES: dict[str, str] = {
     "m5.3": "met5.enclosing.via4.1",
     "capm.3": "met3.enclosing.capm.1",
     "capm.4": "capm.enclosing.via3.1",
-    "cap2m.3": "met4.enclosing.capm2.1",
+    "capm.5": "capm.separation.via3.1",
+    "cap2m.3_a": "met4.enclosing.capm2.1",
     "cap2m.4": "capm2.enclosing.via4.1",
+    "cap2m.5": "capm2.separation.via4.1",
     # Fixed-size cut width / max-length siblings (#5251). The deck's
     # ``*.width.1`` rules are min/max-size checks; the native ids are the
     # lydrc min/max form (``via.1a``) or the mr deck's split halves.

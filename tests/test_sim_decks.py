@@ -28,9 +28,9 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_memory_fakes import install_fake_batch
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_contract_worker as sbp
 from klayout_tools import sim_decks as sd
 from klayout_tools.sim import SimError
 
@@ -509,7 +509,7 @@ class TestLocalRunner:
         assert report["passed"] == 2
         assert report["unit_count"] == 2
         assert [unit["id"] for unit in report["units"]] == ["tt_27c", "ss_125c"]
-        outdir = Path(report["outdir"])
+        outdir = tmp_path / "out"
         unit = report["units"][0]
         assert unit["status"] == "pass"
         assert unit["exit_code"] == 0
@@ -533,7 +533,7 @@ class TestLocalRunner:
         )
         report = run_local(tmp_path, request)
         report["units"][0]
-        outdir = Path(report["outdir"])
+        outdir = tmp_path / "out"
         raw = (outdir / "u0" / "out" / "bin.raw").read_bytes()
         assert len(raw) == 1000
         assert raw == (bytes(range(256)) * 5)[:1000]
@@ -558,8 +558,8 @@ class TestLocalRunner:
                 },
             ],
         )
-        report = run_local(tmp_path, request)
-        outdir = Path(report["outdir"])
+        run_local(tmp_path, request)
+        outdir = tmp_path / "out"
         assert (outdir / "arm-a" / "two.spice").read_text().startswith("* two")
         assert (outdir / "arm-b" / "one.spice").read_text().startswith("* one")
 
@@ -569,7 +569,7 @@ class TestLocalRunner:
         (tmp_path / "deck.spice").write_bytes(payload)
         report = run_local(tmp_path, request)
         assert report["status"] == "pass"
-        run_deck = (Path(report["outdir"]) / "u0" / "deck.spice").read_bytes()
+        run_deck = (tmp_path / "out" / "u0" / "deck.spice").read_bytes()
         assert run_deck == payload
         import hashlib
 
@@ -585,7 +585,7 @@ class TestLocalRunner:
         assert report["status"] == "error"
         assert unit["status"] == "error"
         assert unit["exit_code"] == 3
-        assert (Path(report["outdir"]) / "u0" / "stderr.bin").read_bytes() == bytes(5)
+        assert (tmp_path / "out" / "u0" / "stderr.bin").read_bytes() == bytes(5)
         assert any(d["code"] == "engine_exit" for d in unit["diagnostics"])
 
     def test_library_parse_error_is_classified_from_stderr(self, tmp_path):
@@ -653,7 +653,7 @@ class TestLocalRunner:
         assert unit["timed_out"] is True
         assert unit["exit_code"] is None
         assert any(d["code"] == "timeout" for d in unit["diagnostics"])
-        assert (Path(report["outdir"]) / "u0" / "stdout.bin").exists()
+        assert (tmp_path / "out" / "u0" / "stdout.bin").exists()
 
     def test_missing_outputs_explicit(self, tmp_path):
         request = deck_request(
@@ -672,7 +672,7 @@ class TestLocalRunner:
         def explode(argv, **kwargs):
             raise FileNotFoundError("no such engine")
 
-        monkeypatch.setattr(sd.subprocess, "run", explode)
+        monkeypatch.setattr(sd.subprocess, "Popen", explode)
         request = deck_request(tmp_path, decks=[{"id": "u0", "deck": "deck.spice"}])
         report = run_local(tmp_path, request)
         unit = report["units"][0]
@@ -680,7 +680,7 @@ class TestLocalRunner:
         assert unit["status"] == "error"
         assert unit["exit_code"] is None
         assert unit["diagnostics"][0]["code"] == "engine_not_found"
-        outdir = Path(report["outdir"])
+        outdir = tmp_path / "out"
         assert (outdir / "u0" / "stdout.bin").read_bytes() == b""
         assert (outdir / "u0" / "stderr.bin").read_bytes() == b""
 
@@ -698,8 +698,8 @@ class TestLocalRunner:
         outdir.mkdir()
         (outdir / "u0").mkdir()
         (outdir / "u0" / "stale.raw").write_bytes(b"stale")
-        report = run_local(tmp_path, request)
-        assert not (Path(report["outdir"]) / "u0" / "stale.raw").exists()
+        run_local(tmp_path, request)
+        assert not (outdir / "u0" / "stale.raw").exists()
 
     def test_local_parallel_matches_serial_byte_for_byte(self, tmp_path):
         write_stub_engine(tmp_path)
@@ -712,8 +712,8 @@ class TestLocalRunner:
         for a, b in zip(serial["units"], pooled["units"], strict=False):
             assert a["id"] == b["id"]
             assert a["deck_sha256"] == b["deck_sha256"]
-            root_a = Path(serial["outdir"])
-            root_b = Path(pooled["outdir"])
+            root_a = tmp_path / "out-serial"
+            root_b = tmp_path / "out-pooled"
             assert (root_a / a["stdout"]).read_bytes() == (
                 root_b / b["stdout"]
             ).read_bytes()
@@ -763,10 +763,8 @@ class _FakeRemoteLauncher:
             "provider": "aws",
             "region": self.kwargs["region"],
             "instance_type": "c7i.xlarge",
-            "instance_id": "i-fake",
             "spot": True,
             "estimated_hourly_cost_usd": 0.1785,
-            "ami_id": "ami-fake",
             "pdk_snapshot": "sky130A-fake",
             "spin_up_s": 1.0,
         }
@@ -864,6 +862,7 @@ class TestRemoteDispatch:
         self, tmp_path, monkeypatch
     ):
         write_stub_engine(tmp_path)
+        (tmp_path / ".git").mkdir()
         state = install_fake_remote(monkeypatch, tmp_path)
         report = run_local(tmp_path, remote_deck_request(tmp_path), outdir="remote-out")
         assert report["status"] == "pass"
@@ -880,8 +879,8 @@ class TestRemoteDispatch:
         assert _FakeRemoteLauncher.last_instance.terminated is True
         # The worker's report is delivered with the LOCAL outdir: unit
         # paths are relative, so the collected streams resolve here.
-        outdir = Path(report["outdir"])
-        assert outdir.name == "remote-out"
+        outdir = tmp_path / "remote-out"
+        assert report["outdir"] == {"path": "remote-out", "scope": "repo"}
         unit = report["units"][0]
         assert (outdir / unit["stdout"]).read_bytes() == b"ngspice-46 stub banner\n"
         assert (outdir / unit["id"] / "out" / "measure.raw").is_file()
@@ -956,8 +955,8 @@ class TestRemoteDispatch:
         assert report["status"] == "error"
         assert report["backend"] == "remote"
         assert report["schema_version"] == sim.SCHEMA_VERSION
-        assert report["environment"]["remote"]["instance_id"] == "i-fake"
-        outdir = Path(report["outdir"])
+        assert {"instance_id", "ami_id"}.isdisjoint(report["environment"]["remote"])
+        outdir = tmp_path / "out"
         unit = report["units"][0]
         diagnostic = unit["diagnostics"][0]
         assert diagnostic["code"] == "remote_job_failed"
@@ -1102,21 +1101,17 @@ class TestRemoteDispatch:
 
 
 class _FakeFleet:
-    """Stands in for the batch transport primitives ``_run_decks_batch``
-    uses: submit captures the job spec, poll returns a canned status, and
-    collect *executes* the captured worker request locally into the
-    collected tree (report.json plus the artifacts/ subtree), exactly what
-    the real harness's outputs/ upload carries back."""
+    """Store submitted specs, return canned status and execute the worker locally."""
 
     def __init__(self, status: dict, *, fail_collect: bool = False):
         self.status = status
         self.spec: sb.BatchJobSpec | None = None
-        self.job_id = "batch-fake-0001"
+        self.specs: dict[str, sb.BatchJobSpec] = {}
         self.fail_collect = fail_collect
 
     def submit(self, config, job_id, spec, **kwargs):
         self.spec = spec
-        self.job_id = job_id
+        self.specs[job_id] = spec
 
     def launch(self, config, job_id, **kwargs):
         pass
@@ -1128,7 +1123,7 @@ class _FakeFleet:
         if self.fail_collect:
             raise sb.BatchError("s3 collect failed")
         assert self.spec is not None
-        job_dir = os.path.join(local_dir, "..", "jobdir")
+        job_dir = os.path.join(local_dir, "jobdir")  # not shared between jobs
         os.makedirs(job_dir, exist_ok=True)
         worker_request = None
         for item in self.spec.inputs:
@@ -1151,14 +1146,6 @@ class _FakeFleet:
             os.path.join(local_dir, sb.BATCH_REPORT_FILENAME), "w", encoding="utf-8"
         ) as handle:
             json.dump(report, handle)
-
-
-def install_fake_batch(monkeypatch, fleet: _FakeFleet) -> _FakeFleet:
-    monkeypatch.setattr(sb, "submit_job", fleet.submit)
-    monkeypatch.setattr(sb, "launch_job", fleet.launch)
-    monkeypatch.setattr(sb, "poll_status", fleet.poll)
-    monkeypatch.setattr(sb, "collect_outputs", fleet.collect)
-    return fleet
 
 
 def batch_deck_request(tmp_path: Path, **overrides) -> dict:
@@ -1200,8 +1187,7 @@ class TestBatchDispatch:
         assert {"request.json"} <= staged_names
         assert report["status"] == "pass"
         assert report["backend"] == "batch"
-        outdir = Path(report["outdir"])
-        assert outdir.name == "batch-out"
+        outdir = tmp_path / "batch-out"
         assert (outdir / report["units"][0]["stdout"]).read_bytes() == (
             b"ngspice-46 stub banner\n"
         )
@@ -1221,7 +1207,7 @@ class TestBatchDispatch:
             assert unit["status"] == "error"
             diagnostic = unit["diagnostics"][0]
             assert diagnostic["code"] == "batch_job_failed"
-            assert "finished 'failed' (boom)" in diagnostic["message"]
+            assert "boom; job command exited 1" in diagnostic["message"]
             assert "output recovery" in diagnostic["message"]
 
     def test_failed_job_prefers_a_collected_deck_report(self, tmp_path, monkeypatch):
@@ -1267,7 +1253,7 @@ class TestBatchDispatch:
         )
         report = run_local(tmp_path, request, outdir="out")
         assert report["units"][0]["exit_code"] == 3
-        outdir = Path(report["outdir"])
+        outdir = tmp_path / "out"
         assert (outdir / report["units"][0]["stdout"]).read_bytes() == (
             b"ngspice-46 stub banner\n"
         )
@@ -1359,11 +1345,6 @@ class TestBatchDispatch:
         assert remote["runner_klt_version"] == "0.5.0"
         assert remote["runner_compatibility"] == "mismatch"
 
-    def test_job_command_captures_stderr_from_the_first_line(self):
-        cmd = sd._deck_batch_command("enforce", {}, [])
-        assert cmd.startswith(sb._job_stderr_capture_prefix())
-        assert cmd.count('> "$EDA_OUTPUT_DIR/report.json"') == 1
-
     @pytest.mark.parametrize(("deck_count", "goes_to_fleet"), [(1, False), (2, True)])
     def test_host_default_batch_keeps_a_single_deck_local(
         self, tmp_path, monkeypatch, deck_count, goes_to_fleet
@@ -1440,7 +1421,7 @@ class TestBatchDispatch:
         first = _resume(tmp_path, request, backend="batch")
         assert [u["resumed"] for u in first["units"]] == [False, False]
         # The fleet-produced unit.json came back with the unit tree.
-        assert (Path(first["outdir"]) / "tt_27c" / "unit.json").is_file()
+        assert (tmp_path / "out" / "tt_27c" / "unit.json").is_file()
 
         # Nothing changed: no job is submitted at all.
         fleet.spec = None
@@ -1487,7 +1468,7 @@ class TestBatchAsync:
         monkeypatch.setattr(sb, "submit_job", record("submit", fleet.submit))
         monkeypatch.setattr(sba, "submit_job", sb.submit_job)
         monkeypatch.setattr(sb, "launch_job", record("launch", fleet.launch))
-        monkeypatch.setattr(sba, "launch_job", sb.launch_job)
+        monkeypatch.setattr(sba, "launch_single_job", sb.launch_job)
         monkeypatch.setattr(sb, "poll_status", record("poll", fleet.poll))
         monkeypatch.setattr(sb, "collect_outputs", record("collect", fleet.collect))
         monkeypatch.setattr(sb, "job_exists", lambda *a, **k: job_exists)
@@ -1510,7 +1491,7 @@ class TestBatchAsync:
         assert result["status"] == "submitted"
         assert result["job_id"].startswith("klt-sim-")
         assert result["unit_count"] == 2
-        assert result["job_ceiling"] is None
+        assert result["job_ceiling"]["job_bound_s"] == 30 + 120 + 120
         assert len(result["request_sha256"]) == 64
         assert result["bucket"] == "fake-bucket"
         assert {"job_uri", "launched_at", "region"} <= set(result)
@@ -1519,14 +1500,14 @@ class TestBatchAsync:
         assert receipt["job_id"] == result["job_id"]
         assert receipt["request_sha256"] == result["request_sha256"]
 
-    def test_submit_only_without_artifacts_dir_writes_no_receipt(
+    def test_submit_only_without_artifacts_dir_records_the_job_by_default(
         self, tmp_path, monkeypatch
     ):
         write_stub_engine(tmp_path)
         self.install(monkeypatch, _FakeFleet({"state": "done"}))
-        self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
-        assert not list(tmp_path.rglob(sb.BATCH_RECEIPT_FILENAME))
-        assert not (tmp_path / ".klt").exists()
+        result = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
+        receipt = tmp_path / ".klt" / "sim" / sb.BATCH_RECEIPT_FILENAME
+        assert json.loads(receipt.read_text())["job_id"] == result["job_id"]
 
     def test_attach_collects_the_submitted_job_like_a_blocking_run(
         self, tmp_path, monkeypatch
@@ -1555,8 +1536,7 @@ class TestBatchAsync:
         assert [u["id"] for u in attached["units"]] == [
             u["id"] for u in blocking["units"]
         ]
-        outdir = Path(attached["outdir"])
-        assert outdir.name == "attached"
+        outdir = tmp_path / "attached"
         assert (outdir / attached["units"][0]["stdout"]).is_file()
 
     def test_attach_unknown_job_id(self, tmp_path, monkeypatch):
@@ -1582,14 +1562,14 @@ class TestBatchAsync:
     def test_attach_to_failed_job_recovers_like_a_blocking_run(
         self, tmp_path, monkeypatch
     ):
-        write_stub_engine(tmp_path)
         fleet = _FakeFleet({"state": "failed", "exit_code": "1", "detail": "boom"})
         fleet.fail_collect = True
         self.install(monkeypatch, fleet)
+        submitted = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
         report = self.run(
             tmp_path,
             batch_deck_request(tmp_path),
-            attach_job_id="klt-sim-1",
+            attach_job_id=submitted["job_id"],
             artifacts_dir=str(tmp_path / "out"),
         )
         assert report["status"] == "error"
@@ -1597,8 +1577,8 @@ class TestBatchAsync:
 
     def test_attach_to_interrupted_job_reports_interrupted(self, tmp_path, monkeypatch):
         write_stub_engine(tmp_path)
-        fleet = _FakeFleet({"state": "done"})
-        self.install(monkeypatch, fleet)
+        self.install(monkeypatch, _FakeFleet({"state": "done"}))
+        submitted = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
 
         def interrupted(config, job_id, **kwargs):
             raise sb.BatchJobInterrupted("interrupted too long", interrupted_s=9.0)
@@ -1607,7 +1587,7 @@ class TestBatchAsync:
         report = self.run(
             tmp_path,
             batch_deck_request(tmp_path),
-            attach_job_id="klt-sim-1",
+            attach_job_id=submitted["job_id"],
             artifacts_dir=str(tmp_path / "out"),
         )
         assert report["units"][0]["diagnostics"][0]["code"] == "batch_job_interrupted"
@@ -1642,12 +1622,12 @@ class TestBatchAsync:
             ),
             (
                 {"attach_job_id": "klt-sim-1", "backend": "local"},
-                "--attach requires backend 'batch'",
+                "backend 'local'.*--backend batch",
                 None,
             ),
             (
                 {"attach_job_id": "klt-sim-1", "hosts": 2},
-                "--attach requires backend 'batch'",
+                "single job .*hosts = 1.*batch-shards.json",
                 None,
             ),
             (
@@ -1681,7 +1661,7 @@ class TestBatchAsync:
         monkeypatch.setattr(
             sba,
             "_read_status",
-            lambda config, job_id, run: {"state": "running", "detail": "d"},
+            lambda config, job_id, run, **_: {"state": "running", "detail": "d"},
         )
         status = sba.read_job_status(batch_deck_request(tmp_path), "klt-sim-1")
         assert status["job_id"] == "klt-sim-1"
@@ -1713,7 +1693,7 @@ class TestResume:
         first = _resume(tmp_path, request)
         assert [u["resumed"] for u in first["units"]] == [False, False]
         assert first["environment"]["resume"]["resumed_units"] == 0
-        unit_dir = Path(first["outdir"]) / "tt_27c"
+        unit_dir = tmp_path / "out" / "tt_27c"
         stamp = (unit_dir / "stdout.bin").stat().st_mtime_ns
         second = _resume(tmp_path, request)
         assert [u["resumed"] for u in second["units"]] == [True, True]
@@ -1728,13 +1708,11 @@ class TestResume:
 
     def test_unit_record_written_without_resume(self, tmp_path):
         report = run_local(tmp_path, deck_request(tmp_path))
-        record = json.loads(
-            (Path(report["outdir"]) / "tt_27c" / "unit.json").read_text()
-        )
+        record = json.loads((tmp_path / "out" / "tt_27c" / "unit.json").read_text())
         assert record["result"]["status"] == "pass"
         assert "resumed" not in report["units"][0]
         assert "resume" not in report["environment"]
-        assert not list(Path(report["outdir"]).rglob("unit.json.tmp*"))
+        assert not list((tmp_path / "out").rglob("unit.json.tmp*"))
 
     def test_changed_deck_reruns_only_that_unit(self, tmp_path):
         request = deck_request(
@@ -1781,8 +1759,8 @@ class TestResume:
     )
     def test_invalid_record_or_output_reruns_without_aborting(self, tmp_path, damage):
         request = deck_request(tmp_path)
-        first = _resume(tmp_path, request)
-        unit_dir = Path(first["outdir"]) / "tt_27c"
+        _resume(tmp_path, request)
+        unit_dir = tmp_path / "out" / "tt_27c"
         record = unit_dir / "unit.json"
         if damage == "truncate":
             record.write_text(record.read_text()[:40], encoding="utf-8")
@@ -1857,7 +1835,7 @@ class TestResume:
         assert report["status"] == "pass"
         codes = [d["code"] for d in report["units"][0]["diagnostics"]]
         assert "unit_record_unwritten" in codes
-        assert not list(Path(report["outdir"]).rglob("unit.json*"))
+        assert not list((tmp_path / "out").rglob("unit.json*"))
 
 
 class TestRunSimIntegration:
@@ -1907,8 +1885,8 @@ class TestRunSimIntegration:
         write_stub_engine(tmp_path)
         write_request(tmp_path, deck_request(tmp_path))
         report = sim.run_sim(str(tmp_path / "request.json"), backend="local")
-        assert Path(report["outdir"]) == tmp_path / ".klt" / "sim"
-        assert (Path(report["outdir"]) / "tt_27c" / "stdout.bin").is_file()
+        assert report["outdir"] == {"path": None, "scope": "external"}
+        assert (tmp_path / ".klt" / "sim" / "tt_27c" / "stdout.bin").is_file()
 
     def test_cli_exit_codes_and_text_renderer(self, tmp_path, monkeypatch, capsys):
         from klayout_tools.cli import sim_cmd
@@ -1926,7 +1904,7 @@ class TestRunSimIntegration:
                 "errored": 0,
                 "timed_out": 0,
                 "units": [],
-                "outdir": str(tmp_path),
+                "outdir": {"path": None, "scope": "external"},
                 "environment": {"engine": "ngspice", "engine_version": "46"},
             }
 
@@ -1955,7 +1933,7 @@ class TestRunSimIntegration:
                         "missing_outputs": ["out/x.raw"],
                     }
                 ],
-                "outdir": str(tmp_path),
+                "outdir": {"path": None, "scope": "external"},
                 "environment": {"engine": "ngspice", "engine_version": None},
             }
 
@@ -2029,7 +2007,7 @@ def _run_deck_preflight(tmp_path: Path, version: str):
     klt.chmod(0o755)
     outdir = tmp_path / "eda-out"
     outdir.mkdir(exist_ok=True)
-    script = sb._runner_preflight_script("0.7.1.dev500", enforce=False)
+    script = sb.runner_preflight_script("0.7.1.dev500", enforce=False)
     script += sb._deck_preflight_lines() + "echo reached-klt-sim\n"
     result = subprocess.run(
         ["bash", "-c", script],
@@ -2062,14 +2040,14 @@ def _publish_runner(monkeypatch, *versions):
         dict(pdk="sky130A", region="r", ami_id=str(n), klt_version=v, klt_ref=None)
         for n, v in enumerate(versions)
     ]
-    monkeypatch.setattr(sbp, "published_runner_identities", lambda *a: images)
+    monkeypatch.setattr(sb.BatchConfig, "runner_identities", lambda *a: images)
 
 
 class TestRunnerDecksGate:
     def test_known_old_runner_is_refused_before_any_submit(self, tmp_path, monkeypatch):
         write_stub_engine(tmp_path)
         _publish_runner(monkeypatch, "0.7.0")
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.7.1.dev500")
+        monkeypatch.setattr(sb._provenance, "klt_version", lambda: "0.7.1.dev500")
         fleet = install_fake_batch(
             monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"})
         )
@@ -2081,7 +2059,7 @@ class TestRunnerDecksGate:
     def test_refused_even_under_warn(self, tmp_path, monkeypatch):
         write_stub_engine(tmp_path)
         _publish_runner(monkeypatch, "0.7.0")
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.7.1.dev500")
+        monkeypatch.setattr(sb._provenance, "klt_version", lambda: "0.7.1.dev500")
         fleet = install_fake_batch(
             monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"})
         )
@@ -2097,7 +2075,7 @@ class TestRunnerDecksGate:
     ):
         write_stub_engine(tmp_path)
         _publish_runner(monkeypatch, "0.7.1.dev500+gabc")
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.7.1.dev500")
+        monkeypatch.setattr(sb._provenance, "klt_version", lambda: "0.7.1.dev500")
         fleet = install_fake_batch(
             monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"})
         )
@@ -2193,24 +2171,24 @@ class TestEngineVersionPin:
         assert report["unit_count"] == 2
 
     @pytest.mark.parametrize(
-        ("reported", "ok"), [("46.1", True), ("42", False), (None, False)]
+        ("reported", "refusal"), [("46.1", None), ("42", "unmet"), (None, "unreported")]
     )
     def test_offhost_pin_checked_against_report(
-        self, tmp_path, monkeypatch, reported, ok
+        self, tmp_path, monkeypatch, reported, refusal
     ):
         def fake_run(request, **_):
             return {"environment": {"engine_version": reported}}
 
         monkeypatch.setattr(sim, "run_deck_request", fake_run)
         request = batch_deck_request(tmp_path, engine_version="46")
-        if ok:
+        if refusal is None:
             assert run_local(tmp_path, request)["environment"] == {
                 "engine_version": reported
             }
             return
         with pytest.raises(sim.SimError) as exc:
             run_local(tmp_path, request)
-        assert exc.value.code == sim.ENGINE_VERSION_UNMET_CODE
+        assert exc.value.code == f"engine_version_{refusal}"  # no version: #11029
 
 
 class TestDecksRequestFeatureReport:
@@ -2218,12 +2196,12 @@ class TestDecksRequestFeatureReport:
 
     @staticmethod
     def _identity(tmp_path, monkeypatch, runner, request):
-        monkeypatch.setattr(sb._provenance, "_klt_version", lambda: "0.7.1.dev500")
+        monkeypatch.setattr(sb._provenance, "klt_version", lambda: "0.7.1.dev500")
         if runner is not None:
             (tmp_path / sb.BATCH_RUNNER_IDENTITY_FILENAME).write_text(
                 json.dumps({"runner_klt_version": runner}), encoding="utf-8"
             )
-        return sb._read_runner_identity(str(tmp_path), request)
+        return sb.read_runner_identity(str(tmp_path), request)
 
     def test_old_runner_is_unsupported_though_compatibility_matches(
         self, tmp_path, monkeypatch
@@ -2318,9 +2296,9 @@ class TestDeckPreflightAndProvenance:
         seen: list[float] = []
         fleet = _FakeFleet({"state": "done", "exit_code": "0"})
 
-        def launch(config, job_id):
+        def launch(config, job_id, **kwargs):
             seen.append(config.capacity_wait_s)
-            return fleet.launch(config, job_id)
+            return fleet.launch(config, job_id, **kwargs)
 
         install_fake_batch(monkeypatch, fleet)
         monkeypatch.setattr(sb, "launch_job", launch)

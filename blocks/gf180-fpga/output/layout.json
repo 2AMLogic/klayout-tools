@@ -1,10 +1,44 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-10-30T19:08:11.003651+00:00",
+  "generated_at": "2026-12-03T01:22:00.289644+00:00",
   "slug": "gf180-fpga",
   "name": "Gf180 Fpga",
   "description": "eFPGA logic tile on gf180mcu \u2014 2AM Logic canary block",
   "pdk": "gf180mcu",
+  "layer_count": 26,
+  "cell_count": 32,
+  "instance_count": 2931,
+  "layout_file": "logic_tile_routed.gds",
+  "renders": {
+    "overview": "renders/overview.png",
+    "layer_0_0": "renders/0_0.png",
+    "Nwell": "renders/21_0.png",
+    "layer_21_10": "renders/21_10.png",
+    "Comp": "renders/22_0.png",
+    "Poly2": "renders/30_0.png",
+    "Pplus": "renders/31_0.png",
+    "Nplus": "renders/32_0.png",
+    "Contact": "renders/33_0.png",
+    "Metal1": "renders/34_0.png",
+    "layer_34_10": "renders/34_10.png",
+    "Via1": "renders/35_0.png",
+    "Metal2": "renders/36_0.png",
+    "layer_36_10": "renders/36_10.png",
+    "Via2": "renders/38_0.png",
+    "Via3": "renders/40_0.png",
+    "Via4": "renders/41_0.png",
+    "Metal3": "renders/42_0.png",
+    "layer_42_10": "renders/42_10.png",
+    "Metal4": "renders/46_0.png",
+    "Dualgate": "renders/55_0.png",
+    "layer_63_63": "renders/63_63.png",
+    "Metal5": "renders/81_0.png",
+    "layer_81_10": "renders/81_10.png",
+    "layer_112_1": "renders/112_1.png",
+    "layer_204_0": "renders/204_0.png",
+    "layer_204_10": "renders/204_10.png",
+    "center_crop": "renders/center_crop/overview.png"
+  },
   "spec_summary": {
     "rows": [
       {
@@ -61,9 +95,9 @@
   },
   "source": {
     "repo": "2AMLogic/gf180-fpga",
-    "ref": "764df5f6734c8e926b048894892d8d9a82bf0223",
-    "path": "."
+    "ref": "f883c0c9fed045cdc1be768bb06685e711882608",
+    "path": "layout/logic_tile_routed.gds"
   },
   "downloadable": true,
-  "status": "in design \u2014 simulation evidence"
+  "status": "ok"
 }

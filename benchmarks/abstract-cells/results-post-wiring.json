@@ -1,0 +1,92 @@
+{
+  "build_seconds": 0.373,
+  "cols": 160,
+  "instances": {
+    "mylib__fill_1": 12800,
+    "mylib__inv_1": 6400,
+    "mylib__tap_1": 6400,
+    "mylib__via_m1m2": 1600
+  },
+  "klayout": "0.30.14",
+  "passes": {
+    "direct_probes": {
+      "netlist_sha256": "7b7c3949e721caebbee477d5fee97b7aa46e067682606d870e0babefff238115",
+      "phases": {
+        "body_identity_cover": 0.281,
+        "capacitor_top_via_exclusions": 0.0,
+        "collect_abstract_instances": 0.387,
+        "detect_dead_metal": 3.258,
+        "erase": 0.011,
+        "l2n_extract_netlist": 2.477,
+        "local_pin_candidates": 0.003,
+        "reconcile_top_pins": 0.0,
+        "terminal_poly": 0.0,
+        "well_tie_cover": 0.318,
+        "wire_abstract_cells": 3.477
+      },
+      "probe_net_calls": 76820,
+      "probe_net_seconds": 2.236,
+      "stages": {
+        "abstract_cell_pin_joins": 0.0,
+        "abstract_cell_tied_pin_check": 0.148,
+        "abstract_cell_wiring": 3.328,
+        "device_extraction": 0.0,
+        "diagnostics": 0.0,
+        "l2n_extract_netlist": 2.477,
+        "netlist_hash": 0.006,
+        "netlist_normalized_hash": 0.111,
+        "netlist_postprocess": 3.764,
+        "netlist_spellings": 0.145,
+        "netlist_write": 0.107,
+        "read_layout": 0.017,
+        "region_preparation": 0.763,
+        "unmodeled_marker_diagnostic": 0.0,
+        "unsupported_devices": 0.0
+      },
+      "wall_seconds": 12.7,
+      "warnings": 0
+    },
+    "shipped": {
+      "netlist_sha256": "7b7c3949e721caebbee477d5fee97b7aa46e067682606d870e0babefff238115",
+      "phases": {
+        "body_identity_cover": 0.299,
+        "capacitor_top_via_exclusions": 0.0,
+        "collect_abstract_instances": 0.402,
+        "detect_dead_metal": 3.072,
+        "erase": 0.013,
+        "l2n_extract_netlist": 2.457,
+        "local_pin_candidates": 0.003,
+        "reconcile_top_pins": 0.0,
+        "terminal_poly": 0.0,
+        "well_tie_cover": 0.331,
+        "wire_abstract_cells": 2.189
+      },
+      "probe_net_calls": 25636,
+      "probe_net_seconds": 0.78,
+      "stages": {
+        "abstract_cell_pin_joins": 0.0,
+        "abstract_cell_tied_pin_check": 0.146,
+        "abstract_cell_wiring": 2.043,
+        "device_extraction": 0.0,
+        "diagnostics": 0.0,
+        "l2n_extract_netlist": 2.457,
+        "netlist_hash": 0.009,
+        "netlist_normalized_hash": 0.138,
+        "netlist_postprocess": 3.586,
+        "netlist_spellings": 0.154,
+        "netlist_write": 0.111,
+        "read_layout": 0.013,
+        "region_preparation": 0.779,
+        "unmodeled_marker_diagnostic": 0.0,
+        "unsupported_devices": 0.0
+      },
+      "wall_seconds": 11.273,
+      "warnings": 0
+    }
+  },
+  "python": "3.13.18",
+  "rail_stubs": false,
+  "rows": 160,
+  "same_netlist": true,
+  "stream_bytes": 1896080
+}

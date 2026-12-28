@@ -102,8 +102,16 @@ def test_extract_path_only_keys_registry_is_complete(tmp_path):
     a, b = tmp_path / "checkout_a", tmp_path / "nested" / "checkout_b"
     b.parent.mkdir()
     report_a, report_b = _extract_report(a), _extract_report(b)
-    for path in (("subcircuit", "path"), ("spef_path",), ("netlist_path",)):
+    for path in (("subcircuit", "path"), ("netlist_path",)):
         assert dict(_leaves(report_a))[path] is not None
+    # `spef_path` is a `{path, scope}` envelope since schema 5 (issue #9586):
+    # the registry strips the whole entry (like `file`), and the unregistered
+    # `spef_content_hash` beside it stays compared -- it must agree across the
+    # two checkouts because the SPEF is reproducible (fixed `*DATE`, #1627).
+    assert report_a["spef_path"] is not None
+    assert ("spef_path",) in EXTRACT_PATH_ONLY_PATHS
+    assert ("spef_content_hash",) not in EXTRACT_PATH_ONLY_PATHS
+    assert report_a["spef_content_hash"] == report_b["spef_content_hash"]
     _check(report_a, report_b, a, b, "extract")
 
 

@@ -103,8 +103,12 @@ FEM/DG solver once that integration lands.
 
 `klt_mom_native.solve_mom_json(request_json: str) -> str` is documented in
 `native/mom/src/contract.rs`'s `MomRequest`/`MomResponse` structs. It is a
-narrower, Rust-internal contract (axis-aligned box lists in micrometers +
-a background permittivity, in; a capacitance matrix, out) — the Python layer
+narrower, Rust-internal contract (axis-aligned box lists in micrometers —
+plus, per conductor, the exact outlines of its non-box shapes
+([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)) — and a
+background permittivity and, optionally, the `dielectric_stack` of
+"Dielectric and substrate layers" below, in; a capacitance matrix, out) —
+the Python layer
 above is what turns real GDS geometry into that request and wraps the
 response into `klt`'s shared envelope (`docs/json-contract.md`). Consumers of
 `klt mom` should use the CLI/`run_mom()` contract documented below, not call
@@ -185,9 +189,8 @@ The spec file is a JSON object:
 ```
 
 - `background_permittivity` (required unless derivable from
-  `stackup_from_pdk`, number) — relative permittivity of the uniform
-  dielectric surrounding every conductor. The MVP solves a single
-  homogeneous medium (see "Scope and limitations" below). When omitted and
+  `stackup_from_pdk`, number) — relative permittivity of the
+  top half-space, or of the entire medium for a conductor-only spec. When omitted and
   `stackup_from_pdk` is set, it is derived — see "Deriving a `stackup` from
   an installed PDK" below.
 - `panel_size_um` (optional, number, default `0.5`) — target discretisation
@@ -212,6 +215,9 @@ The spec file is a JSON object:
   finite). See "Full-wave frequency sweep" below for the (narrower)
   geometric scope this requires — the same bar-shaped-conductor restriction
   `compute_inductance` uses, independent of whether that is also set.
+- `shunt_only` (optional, boolean, default `false`) — with dielectric entries,
+  use `frequencies_hz` for the layered shunt sweep alone. This accepts the
+  capacitance panel geometries and is incompatible with `ports`.
 - `segment_size_um` (optional, number, default `5.0`) — target axial mesh
   segment edge length in micrometers for the full-wave solve. Only
   consulted when `frequencies_hz` is non-empty; same "smaller is more
@@ -244,14 +250,25 @@ The spec file is a JSON object:
     If several `stackup` entries share a `conductor` name, they must agree
     on this value everywhere it is set (a `conductor`'s conductivity cannot
     differ by layer).
+  - An entry that names **no** `conductor` is not a conductor mapping at all
+    but a dielectric layer of the substrate stack — see "Dielectric and
+    substrate layers" below.
 
 Every shape on a `stackup` entry's GDS layer, within the selected top cell,
-is read via its **axis-aligned bounding box** — not its exact outline. This
-is the MVP's headline geometric simplification: a non-rectangular or
-rotated shape is discretised as its bbox, not its true footprint. It is
+contributes its **axis-aligned bounding box** to the capacitance solve — not
+its exact outline. For that solve a non-rectangular or rotated shape is
+discretised as its bbox, not its true footprint: a known simplification,
 adequate for the rectangle-dominated MOM-cap and coax-approximation test
-geometries this issue targets; general-polygon discretisation is a
-follow-up (see "Scope and limitations").
+geometries (general-polygon capacitance discretisation is a follow-up — see
+"Scope and limitations").
+
+The PEEC inductance/resistance and full-wave paths read more: a shape that
+is not an axis-aligned box (a polygon, or a path read as the polygon of its
+outline) also carries its **exact outline**, and a single constant-width
+polygon with 45-degree legs is read as drawn — see "Series windings (static
+solve)" below ([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)).
+A box is already exact as its bbox, so rectangle-drawn windings are
+unaffected.
 
 A `stackup` entry naming a layer absent from the given layout is not itself
 an error (a shared spec can list layers a particular fixture doesn't use);
@@ -267,7 +284,8 @@ filename and the complete field path (for example
 `spec 'spec.json': unknown field 'ports[0].position'`), exits `1`, prints
 no success report on stdout, and does so before the layout is read or any
 analysis/solver runs. This applies to the top level and to every nested object
-(`stackup[]` entries, `stackup_from_pdk`, `ports[]`). A supplied
+(`stackup[]` entries, `stackup_from_pdk`, `ports[]`); a `stackup[]` conductor entry and a
+dielectric entry each have their own key set. A supplied
 `stackup_from_pdk` is checked even when an explicit `stackup` makes it unused.
 A key that is valid in a *different* section is still unknown in the section it
 appears in.
@@ -324,14 +342,22 @@ caller to transcribe elevations and conductivities into JSON by hand:
   here, so a `stackup_from_pdk` spec has exactly one way to name a PDK
   install, not two.
 - `layers` (required, non-empty array of strings) — the PDK's own conductor
-  names to include (e.g. `"met4"`, `"li1"` for sky130), each expanded into
-  a `stackup[]` entry with that conductor's `gds_layer`, `z0_um`, `z1_um`,
-  and (when the PDK reports one) `conductivity_S_per_m`. A name absent from
-  the resolved PDK's stackup is a clear error, not a silently dropped entry.
+  names to include (e.g. `"met4"`, `"li1"` for sky130; `"Metal1"`,
+  `"TopMetal1"`, `"TopVia1"` for IHP; `"M7"`, `"V8"` for asap7), each expanded
+  into a `stackup[]` entry with that conductor's `gds_layer`, `z0_um`,
+  `z1_um`, and (when the PDK reports one) `conductivity_S_per_m`. A name
+  absent from the resolved PDK's stackup is a clear error, not a silently
+  dropped entry.
+  The inventory is the resolved **variant's** own ([variant
+  resolution](pdk.md#variant-resolution-a-family-is-not-one-stack)): `met5`
+  and `met4` do not exist on the three-metal `gf180mcuA` and are rejected,
+  and `sky130B` contributes its ReRAM-shifted elevations, not `sky130A`'s.
 - `corner` (optional, string, default `"nom"`) — the parasitic corner to
   resolve `conductivity_S_per_m` against, matching `klt pdk stackup
   --corner`'s own default. Recorded in the run's output (see below) so a
-  re-run against a different corner is distinguishable.
+  re-run against a different corner is distinguishable. IHP stages one
+  corner-invariant tech LEF, so an IHP install reports `available_corners:
+  ["nom"]` and any other corner falls back to the curated resistance.
 
 Thickness mode is always the curated (gap-free) one — `klt mom`'s panel
 discretisation cannot represent the ~10 nm gaps `klt pdk stackup`'s
@@ -339,21 +365,150 @@ discretisation cannot represent the ~10 nm gaps `klt pdk stackup`'s
 mode is never exposed through this path at all.
 
 `background_permittivity` is derived from this too, when the spec omits it:
-`klt mom`'s MVP solves a **single homogeneous medium**, so the resolved
+a PDK-derived stackup uses the homogeneous model, so the resolved
 dielectric slab every named conductor's z-extent sits inside must agree on
-permittivity across every named conductor. sky130 and gf180mcu each report
-one uniform ε_r across every interlayer dielectric, so this derivation
-always succeeds for them today; a PDK curated with per-slab ε_r that
-differs across the named conductors' slabs raises a clear error instead of
-averaging or picking one — set an explicit `background_permittivity` in
-that case. An explicit `background_permittivity` in the spec is always
-honored over the derived value.
+permittivity across every named conductor. Every curated family — sky130 and
+gf180mcu (3.9 and 4.0), IHP `sg13g2`/`sg13cmos5l` (4.1) and asap7 (2.9), all
+curated by [`klt pdk stackup`](pdk.md#klt-pdk-stackup) since issues #1616 and
+#10062 — reports one uniform ε_r across every interlayer dielectric a
+conductor sits in, so this derivation succeeds for every one of them today; a
+PDK curated with per-slab ε_r that differs across the named conductors' slabs
+raises a clear error instead of averaging or picking one — set an explicit
+`background_permittivity` in that case. An explicit `background_permittivity`
+in the spec is always honored over the derived value.
+
+Where a family's tech LEF declares no resistance, `conductivity_S_per_m` comes
+from the PDK's published table instead (asap7's 1× tech LEF is pure geometry,
+so every asap7 conductor resolves this way), exactly as
+[`klt pdk stackup`](pdk.md#klt-pdk-stackup) reports it under
+`conductors[].resistance_source = "curated"`.
 
 The resolved request is echoed back under a top-level `stackup_from_pdk`
 object in the output (present only when it was actually used — an explicit
 `stackup[]` always wins, per above) for reproducibility, since a re-run
 against a different PDK release could resolve differently — see the JSON
 schema below.
+
+**The substrate is not part of this path.** `klt pdk stackup` reports the
+wafer — the legacy homogeneous `substrate` block and, since issue #10062, the
+additive bottom-to-top `substrate_layers` array, which is how IHP's 3.75 µm,
+20 Ω·cm epitaxial layer on its 750 µm, 50 Ω·cm bulk is stated — but
+`stackup_from_pdk` reads neither key: it is the conductor mapping and
+`background_permittivity` derivation only. A substrate stack is stated
+explicitly, with dielectric entries in the same `stackup` array (next
+section); deriving them from `substrate_layers` is a follow-up.
+
+### Dielectric and substrate layers
+
+Issue
+[#10058](https://github.com/2AMLogic/klayout-tools/issues/10058) (phase 1 of
+the layered-substrate epic
+[#10057](https://github.com/2AMLogic/klayout-tools/issues/10057)) lets the
+same `stackup` array describe the stratified medium the conductors sit in —
+an oxide over one or more finite-resistivity silicon layers, with an optional
+ground plane — rather than introducing a second format. A `stackup` entry
+that names no `conductor` is a **dielectric layer**:
+
+```json
+{
+  "background_permittivity": 1.0,
+  "frequencies_hz": [5e8, 2e9],
+  "shunt_only": true,
+  "stackup": [
+    { "z0_um": -753.75, "z1_um": -3.75, "permittivity": 11.9, "resistivity_ohm_cm": 50.0, "ground_plane": true },
+    { "z0_um": -3.75, "z1_um": 0.0, "permittivity": 11.9, "resistivity_ohm_cm": 20.0 },
+    { "z0_um": 0.0, "z1_um": 2.0, "permittivity": 3.9 },
+    { "layer": "1/0", "conductor": "top", "z0_um": 2.0, "z1_um": 2.0 }
+  ]
+}
+```
+
+- `z0_um`/`z1_um` (numbers, required) — the layer's z-extent in micrometres,
+  on the same z axis as the conductor entries (z up, the wafer surface
+  conventionally at 0). `z1_um > z0_um`.
+- `permittivity` (number, required) — relative permittivity, finite and
+  positive. Values between 0 and 1 are accepted by the quasi-static model.
+- `conductivity_S_per_m` (number) **or** `resistivity_ohm_cm` (number) — the
+  layer's conductivity in siemens per meter, or its resistivity in ohm
+  centimetres (`sigma = 100 / rho`: 50 Ω·cm is 2 S/m). State at most one;
+  neither means a lossless layer. This is the medium's conductivity and has
+  nothing to do with a conductor's `conductivity_S_per_m` — the two live on
+  different kinds of entry and neither key is accepted on the other.
+- `ground_plane` (boolean, default `false`) — a perfect-conductor plane at
+  the layer's bottom face (`z0_um`). Only the bottom-most layer may carry
+  it; no conductor may lie at or below that plane. Conductors can lie within layers,
+  on or across interfaces, and above the stack.
+
+**Boundary conventions.** Layers may be listed in any order; they are sorted
+by `z0_um` and must then tile a contiguous slab — each layer's `z1_um` is the
+next layer's `z0_um` (to 1e-9 µm), so layers neither overlap nor leave a gap.
+The half-space **above** the top layer is the `background_permittivity`
+medium (air, or a passivation you choose to treat as one value). Below the
+bottom layer there is nothing to describe: with `ground_plane: true` the
+perfect conductor ends the medium, and without it the bottom layer's material
+continues downward indefinitely (a thick wafer is effectively semi-infinite
+at on-chip scales, so its `z0_um` is only the contiguity anchor).
+
+**Reading the layered results.** Each entry of `shunt_sweep` carries
+`frequency_hz` and four real-valued matrices in the order of `conductors`.
+`capacitance_matrix_real_ff` and `capacitance_matrix_imag_ff` give the real
+and imaginary parts of the complex Maxwell capacitance C* in femtofarads.
+`admittance_matrix_real_s` and `admittance_matrix_imag_s` give the parts of
+Y in siemens. With the `exp(+jωt)` convention, Y = jω C* for C* in farads.
+Column k gives the currents for a 1 V drive on conductor k with all other
+conductors at zero. The reference potential is zero on the ground plane
+when present, or at infinity for an open stack. The branch admittance
+between conductors i and j is −Y[i,j]. The row sum gives conductor i's
+admittance to the reference.
+
+The top-level `capacitance_matrix_ff` gives Re C* at the **first requested
+frequency**. For a lossless stack it is the frequency-independent Maxwell
+capacitance. A lossless stack with empty or omitted `frequencies_hz` returns
+that matrix and `shunt_sweep: []`. A conductive stack requires at least one
+explicit positive frequency because its complex permittivity contains σ/ω.
+At very high conductivity or very low frequency, the resistive current can
+dominate so strongly that Re C* (and the corresponding Im Y) loses precision
+or rounds to zero.
+
+By default a nonempty frequency list requests the existing full-wave sweep
+as well. Set `shunt_only: true` for a plate or other capacitance-only
+geometry. The sweep's own `impedance_matrix_*`, the derived line and port
+quantities and the static PEEC matrices keep their homogeneous models,
+including the homogeneous capacitance used in full-wave line and port
+calculations.
+
+**Substrate eddy-current correction** (issue
+[#10060](https://github.com/2AMLogic/klayout-tools/issues/10060)). With a
+stack, every `full_wave_sweep` entry also carries `substrate_impedance_real_ohm`
+and `substrate_impedance_imag_ohm`: the partial self (`j == k`) and mutual
+(`j != k`) series-impedance correction that the induced currents of the
+conductive layers, or the image current of the ground plane, add to
+conductors `j` and `k`, in the same order as `conductors`. It is
+magneto-quasistatic (no retardation, no displacement current in the
+substrate) and is meant to be **added** to `impedance_matrix_real_ohm` /
+`impedance_matrix_imag_ohm`, or, divided by `j omega`, to
+`inductance_matrix_nh` / `resistance_ohm` for the layered series impedance
+that #10061 needs. The substrate-induced series resistance of a closed loop
+is the signed sum of its entries; `imag / (2 pi frequency_hz)` is its
+inductance shift in henries (negative over a ground plane: the image
+current opposes the loop's flux). All zeros when the stack has no ground
+plane and no conductive layer; the keys are absent when the spec has no
+dielectric layers. Over a `1e4 S/m` wafer a 100 um square loop 5 um up
+gains about `2.8e-8` ohm at 1 MHz, growing as `f^2`, and loses far less
+reactance at that frequency. A single straight bar's own entry grows as
+`sqrt(f sigma)` at low frequency; the `f^2` law is a property of a closed
+loop. See [substrate eddy currents](../design/mom-validation.md#substrate-eddy-currents).
+
+**Rejected, with the spec path and the entry named:** a dielectric entry
+missing `z0_um`, `z1_um` or `permittivity`; a non-positive permittivity or
+resistivity; a negative conductivity; both a conductivity and a resistivity;
+`z1_um <= z0_um`; a non-boolean `ground_plane`; a ground plane on any layer
+but the bottom one; layers that overlap or leave a gap; a conductor at or
+below the ground plane; a swept request (not `shunt_only`) whose conductor
+overlaps a conductive layer or carries its current along z, which the
+eddy-current kernel does not describe; and any key outside this list on a dielectric entry
+(`layer`, `conductor` and the conductor-only spelling `conductivity_S_per_m`
+included) or a dielectric key on a conductor entry.
 
 ## JSON schema (the contract)
 
@@ -385,18 +540,21 @@ the shared envelope (`schema_version`, error shape, exit codes).
 | `background_permittivity` | number            | Resolved from the spec (echoed for provenance).                                                   |
 | `panel_size_um`           | number            | Resolved panel size — the spec's value, or the `0.5` default when omitted.                        |
 | `conductors`              | array\<string\>   | Conductor names, in the same order as `capacitance_matrix_ff`'s (and, when present, `inductance_matrix_nh`'s / each `full_wave_sweep` entry's `impedance_matrix_*_ohm`'s) rows/columns (first-seen order in `stackup`). |
-| `capacitance_matrix_ff`   | array\<array\<number\>\> | The Maxwell (short-circuit) capacitance matrix, in femtofarads — see "Reading the matrix" below. |
+| `capacitance_matrix_ff`   | array\<array\<number\>\> | The Maxwell (short-circuit) capacitance matrix, in femtofarads. For a lossy stack this is Re C* at the first requested frequency. See "Reading the matrix" below. |
 | `panel_count`             | integer           | Total discretisation panel count across every conductor (informational).                          |
 | `warnings`                | array\<string\>   | Non-fatal physicality diagnostics — empty on a well-resolved solve. See "Warnings" below.          |
 | `filament_size_um`        | number            | **Only present when `compute_inductance: true`.** Resolved PEEC filament size — the spec's value, or the `1.0` default. |
 | `inductance_matrix_nh`    | array\<array\<number\>\> | **Only present when `compute_inductance: true`.** The PEEC partial-inductance matrix, in nanohenries — see "PEEC inductance/resistance" below. |
 | `resistance_ohm`          | array\<number\>   | **Only present when `compute_inductance: true`.** Per-conductor DC resistance, in ohms, same order as `conductors`. |
 | `filament_count`          | integer           | **Only present when `compute_inductance: true`.** Total PEEC filament count across every conductor (informational, mirrors `panel_count`). |
-| `segment_size_um`         | number            | **Only present when `frequencies_hz` is non-empty.** Resolved full-wave axial segment size — the spec's value, or the `5.0` default. |
-| `full_wave_segment_count` | integer           | **Only present when `frequencies_hz` is non-empty.** Total axial segment count across every conductor for the full-wave mesh (informational, mirrors `panel_count`/`filament_count`; identical at every swept frequency). |
-| `full_wave_sweep`         | array\<object\>   | **Only present when `frequencies_hz` is non-empty.** One entry per requested frequency, in the same order — see "Full-wave frequency sweep" below. Each entry additionally gains an `s_parameters` field when `ports` is set — see "Port definition and de-embedding" below. |
+| `segment_size_um`         | number            | **Only present for a requested full-wave sweep.** Resolved full-wave axial segment size — the spec's value, or the `5.0` default. |
+| `full_wave_segment_count` | integer           | **Only present for a requested full-wave sweep.** Total axial segment count across every conductor for the full-wave mesh (informational, mirrors `panel_count`/`filament_count`; identical at every swept frequency). |
+| `full_wave_sweep`         | array\<object\>   | **Only present for a requested full-wave sweep.** One entry per requested frequency, in the same order — see "Full-wave frequency sweep" below. Each entry additionally gains an `s_parameters` field when `ports` is set — see "Port definition and de-embedding" below. |
 | `ports`                   | array\<object\>   | **Only present when the spec sets a two-entry `ports` array.** Echoes the resolved port config (`position_um`/`reference_impedance_ohm`, defaults applied) — see "Port definition and de-embedding" below. |
 | `stackup_from_pdk`        | object            | **Only present when the spec's `stackup_from_pdk` object actually drove the resolved stackup** (an explicit `stackup[]` wins and this stays absent). `{"pdk", "root", "corner", "conductors"}` — the resolved PDK variant, absolute install root, resolved corner, and the expanded per-conductor entries used, for reproducibility (#1617). See "Deriving a `stackup` from an installed PDK" above. |
+| `shunt_only` | boolean | Present for a dielectric stack. Echoes the resolved sweep setting (default `false`). |
+| `shunt_sweep` | array of objects | Present for a dielectric stack. Complex capacitance (fF) and admittance (S) per requested frequency, in input order. See "Dielectric and substrate layers" above. |
+| `dielectric_stack` | object | **Only present when the spec's `stackup` has dielectric entries.** `{"layers": [...]}` — exactly the stack the native request carried, bottom to top: per layer `z0_um`, `z1_um`, `permittivity`, `conductivity_s_per_m` (S/m; a `resistivity_ohm_cm` converted with `100 / rho`) and `ground_plane`. The layered capacitance solve uses this stack. See "Dielectric and substrate layers" above. |
 
 ### Reading the matrix
 
@@ -421,9 +579,8 @@ one entry in `warnings` per violation, naming the conductors involved and
 the knob to change. Exit code stays `0` — a warning is a diagnostic, not a
 failure.
 
-In practice a warning always means the same thing: **`panel_size_um` is too
-coarse relative to the smallest conductor-to-conductor separation.** A
-constant-density panel cannot represent the charge that piles up on a surface
+The mesh diagnostic flags conductors separated by less than a panel width.
+A constant-density panel cannot represent the charge that piles up on a surface
 facing a gap narrower than the panel itself, so the coupling between such a
 pair is structurally unreliable. The near-field quadrature kernel (#2061)
 keeps the matrix's *sign structure* physical even in that regime — the old
@@ -432,6 +589,23 @@ resolution the mesh does not have, so the coarseness diagnostic names the
 pair and the knob instead of staying silent. As a rule of thumb, keep
 `panel_size_um` at or below the smallest gap you care about resolving, and
 re-run with a smaller value to confirm the answer has stopped moving.
+
+For a stack with a `ground_plane`, the solver also warns once per conductor
+if any panel's gap to the plane is smaller than its equivalent width
+(square root of panel area). A constant-density panel this wide cannot
+follow the charge that piles up beside the plane, so the shunt entries run
+low: at 1 µm panels the 8 × 8 µm pad of #10662 reads 0.3–1.2% below its
+0.25 µm-panel result. The far larger error this regime used to show
+(0.645 fF against 1.079 fF for one 1 µm panel on a 0.05 µm layer) was the
+panel self term's, not the off-diagonal panel integrals': the plane's
+image reaches a panel through a layer only in the numerically integrated
+part of the layered kernel, which a fixed order-4 rule over a far wider
+panel stepped over. That integral is now subdivided until converged. A
+strongly conducting dielectric can produce a similar image at its
+interface, even with no explicit ground plane. For such a layer, compare
+the mesh to the conductor–interface gap and refine until the shunt entries
+converge. The automatic ground-gap warning covers only an explicit plane.
+
 Convergence-under-refinement is validated systematically in
 [`docs/design/mom-validation.md`](../design/mom-validation.md) (#719), which
 also measures what a given `panel_size_um`/gap ratio costs you in accuracy:
@@ -606,6 +780,61 @@ partial self inductance; the output shape is unchanged.
   together with `frequencies_hz` is accepted since
   [#2730](https://github.com/2AMLogic/klayout-tools/issues/2730) — see
   "Series windings in the frequency sweep" below.
+
+### Windings with 45-degree segments (polygon outlines)
+
+A winding need not be Manhattan. A conductor drawn as **one** polygon whose
+legs alternate freely between the four axis directions and the two
+45-degree diagonals — an octagonal spiral, a trace with one 45-degree jog —
+is read from its exact outline and decomposed into axis-aligned and
+diagonal legs joined end to end
+([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)). Every
+consumer treats a diagonal leg like an axis-aligned one: the same
+cross-section filament grid (laid out across the rotated section), the same
+signed Neumann terms (two legs meeting at 45 degrees couple through the
+general skew-pair formula above; perpendicular legs still by exactly zero),
+the same series `L` and `R`, and the same retarded sweep.
+
+- **How it decomposes.** The outline of a constant-width trace is the
+  mitered offset of its centreline: its edge directions read `d_1..d_n,
+  cap, -d_n..-d_1, cap` around the contour. The solver pairs each leg's two
+  side edges and takes every corner's electrical vertex as the midpoint of
+  its outer and inner miter vertices — exact for a mitered corner of any
+  turn angle. That is the centreline convention above, carried to 45-degree
+  corners: `sum(length * width)` equals the outline's area, which the solver
+  also checks. A Manhattan outline (the square spiral's eight boxes merged
+  into one polygon) decomposes to exactly the centreline the box classifier
+  finds, with the same numbers.
+- **Oracles** (`tests/test_mom_polygon_winding.py`): the square spiral
+  rotated by 45 degrees as one polygon gives the self `L` and `R` of the
+  box-drawn spiral (measured: R +4.2e-5, L +4.7e-6 — a rotated 45-degree
+  trace cannot place its diagonal sides on an integer database-unit grid, so
+  its vertices move by up to half a database unit), and the octagonal
+  spiral's `R` is `rho * centreline_length / (w * t)` (measured +1.2e-5).
+  Both are asserted at a 1e-3 relative tolerance: 25x the measured `R`
+  deviation and far below the ~1% corner-convention error of the 1-D model
+  itself ("Series windings (static solve)"). The square spiral only has
+  90-degree corners, where adjacent legs couple by exactly zero, so the
+  45-degree joints get their own oracle: the octagonal spiral rotated by 45
+  degrees (every axis-aligned leg becomes diagonal and vice versa, so each
+  joint is solved on a different filament grid) keeps `L` and `R` (measured
+  `L` -8e-6, `R` -7e-5), and a 90-degree rotation and a mirror keep them to
+  round-off.
+- **Read as drawn, never as a bbox that happens to fit.** A conductor that
+  carries an outline takes this route *before* the box checks, so a long
+  trace with one 45-degree jog is not mistaken for the bar its bbox
+  resembles.
+- **Refused, with the condition named:** a hole, or a closed ring (GDS has
+  no holes; a ring comes back as one boundary with a zero-width cut, which
+  the solver detects as the outline touching itself); an edge at any other
+  angle than a multiple of 45 degrees (curved or arbitrary-angle polygons);
+  a zero-width spike; varying width; a turn other than 45 or 90 degrees; an
+  angled (non-perpendicular) end cap; an outline that is not two facing
+  sides (a pad, a T); a leg too short to be a bar; and shapes outside the
+  one-polygon-per-conductor form — a conductor mixing boxes with polygons,
+  or drawn as several polygons, is refused rather than solved from its boxes
+  alone: merge the shapes first, or draw the winding as boxes. Capacitance
+  is unchanged in every case: it still discretises the bbox.
 
 ### Reading the inductance matrix
 
@@ -1161,25 +1390,60 @@ oracles), for the exact geometry and measured accuracy.
 
 ## Scope and limitations
 
-- **Rectangular geometry only (MVP).** Every conductor is discretised from
-  the axis-aligned bounding box of each matched GDS shape, not its exact
-  polygon outline. Non-rectangular or rotated shapes are approximated by
-  their bbox — a known, documented simplification, not a bug. General
-  polygon discretisation is a natural follow-up once needed.
-- **Single homogeneous dielectric.** `background_permittivity` is one value
-  for the whole solve; there is no per-layer dielectric stack (e.g. a real
-  oxide/nitride stack with different permittivities per layer). Multi-layer
-  dielectric support is a follow-up.
+- **Rectangular geometry only, for capacitance (MVP).** The capacitance
+  solve discretises every conductor from the axis-aligned bounding box of
+  each matched GDS shape, not its exact polygon outline: a non-rectangular
+  or rotated shape is approximated by its bbox — a known, documented
+  simplification, not a bug. The PEEC/full-wave path reads more
+  ([#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)): a single
+  constant-width polygon with 45-degree legs from its exact outline, and
+  anything else is refused for that path, never approximated. General
+  polygon discretisation for capacitance is a natural follow-up once
+  needed.
+- **Layered substrate scope.** The quasi-static capacitance and shunt
+  solve includes planar, piecewise-uniform dielectric permittivity and
+  conductivity, an open top, and an optional perfect ground plane. The
+  conductor geometry uses the same panel mesh as homogeneous capacitance.
+  Resolve thin gaps and layer transitions with the panel size and check
+  convergence under refinement. At each lossy frequency the solver fills
+  O(N²) panel pairs, including layered Green's function integrals on cache
+  misses, then solves the dense system in O(N³) time for N panels.
+  Retardation and the combined substrate-aware two-port response are
+  outside this shunt model. See [layered shunt validation](../design/mom-validation.md#layered-shunt-capacitance).
+- **Substrate eddy-current scope.** With a stack and a frequency list, the
+  sweep reports the magneto-quasistatic correction of the conductive
+  layers and ground plane to every conductor pair's series impedance
+  (`substrate_impedance_*`, see "Dielectric and substrate layers"), on the
+  full-wave solve's axial mesh with the same bar and winding scope. It
+  assumes every conductor is a horizontal current in lossless layers: a
+  conductor overlapping a conductive layer, or a z-directed bar, is
+  refused. It excludes conductor skin effect, the substrate's shunt
+  admittance (reported separately), retardation, displacement current in
+  the substrate (so it loses validity once the wafer's `sqrt(omega mu0 sigma)`
+  or the layer thicknesses approach the wavelength scale), and the
+  frequency dependence of the capacitance. The correction has closed-form
+  checks only; no independent-solver comparison is recorded yet. The text
+  report does not print it; read the JSON. See [substrate eddy currents](../design/mom-validation.md#substrate-eddy-currents).
 - **Constant-panel collocation BEM fill with a near-field/far-field split.**
   Off-diagonal potential-coefficient entries integrate the source panel
   properly (4-point-per-axis Gauss–Legendre quadrature of the potential at
   the target centroid, symmetrised across the pair) when the two panels'
   centroids are closer than a few panel widths; well-separated pairs keep
   the cheap point-charge kernel between centroids; the diagonal (self) term
-  uses the standard closed-form equivalent-square-panel approximation.
+  is the closed-form average potential of the panel's own rectangle at its
+  centre, for the charge, its images and the layered remainder alike
+  ([#10895](https://github.com/2AMLogic/klayout-tools/issues/10895); a
+  square panel gives the classic `4 ln(1 + √2) / side`). A face's last row
+  of panels is trimmed to fit, so a narrow conductor meshed at a larger
+  `panel_size_um` carries long, thin panels; earlier releases gave those
+  the self term of the equal-area square and read a 0.02 × 10 µm strip at
+  0.079 fF instead of 0.230 fF. A layered stack adds its image charges in
+  closed form over the same rectangle and integrates the kernel's remainder
+  over it in polar coordinates, subdividing until converged.
   Measured against FastCap on a common mesh (#2015), the capacitance matrix
-  agrees to ≤0.5% on every fixture including closely spaced parallel plates
-  — see [`docs/design/fastcap-oracle.md`](../design/fastcap-oracle.md) and
+  agrees to within 0.6% on every fixture, closely spaced parallel plates
+  included — see
+  [`docs/design/fastcap-oracle.md`](../design/fastcap-oracle.md) and
   [`docs/design/mom-validation.md`](../design/mom-validation.md). One thing
   no kernel fixes: panels wider than the gap they face cannot resolve the
   gap-facing charge distribution, so such pairs are flagged by a coarseness
@@ -1205,6 +1469,11 @@ oracles), for the exact geometry and measured accuracy.
   ("Series windings (static solve)", "Series windings in the frequency
   sweep" above) is accepted; branched, disconnected/overlapping, closed-loop
   and ambiguous-corner shapes and curved polygons are rejected. A winding
+  with 45-degree legs is accepted when drawn as one polygon ("Windings with
+  45-degree segments" above,
+  [#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)); for it,
+  non-45-degree angles, varying width, angled end caps, and a conductor that
+  mixes boxes with polygons are rejected. A winding
   combined with `ports` is rejected and reports no `Z0`/`gamma`/S-parameters.
   The sweep gives series `Z` only (no shunt C or self-resonance), needs cell
   size about the trace width, carries the documented 5.5% thin-wire vs PEEC
@@ -1279,7 +1548,7 @@ analogous cap on the full-wave solve's axial mesh.
 | Exit code | Meaning                                                                                   |
 | --------- | ------------------------------------------------------------------------------------------ |
 | `0`       | Success — the capacitance matrix (and, if requested, the PEEC inductance/resistance, the full-wave sweep, and/or de-embedded S-parameters) was computed and returned. |
-| `1`       | Failed to run: layout/spec file not found or unreadable, a `stackup` entry matched no shapes, ambiguous top cell (pass `--top`), the `klt_mom_native` extension is not installed, or a solver-level failure (e.g. a singular potential-coefficient matrix, the panel-count guard above, a `compute_inductance: true`/full-wave conductor that does not satisfy the shared bar-shape scope, a missing `conductivity_S_per_m`, a non-positive `frequencies_hz` entry, the filament-count/segment-count guards above, or (see "Port-related error paths" above) a `ports` array with other than exactly two entries, a port position outside the modeled bar span, non-ascending port positions, `ports` set without `frequencies_hz`, or `ports` set on other than exactly two conductors); also `--touchstone` passed to a report with no S-parameters, differing per-port `reference_impedance_ohm` (see "Exporting Touchstone (`.s2p`)" above), or a `--touchstone` path that could not be written. |
+| `1`       | Failed to run: layout/spec file not found or unreadable, a `stackup` entry matched no shapes, ambiguous top cell (pass `--top`), the `klt_mom_native` extension is not installed, or a solver-level failure (e.g. a singular potential-coefficient matrix, the panel-count guard above, a `compute_inductance: true`/full-wave conductor that does not satisfy the shared bar-shape scope, a missing `conductivity_S_per_m`, a non-positive `frequencies_hz` entry, an invalid or ambiguous dielectric layer (see "Dielectric and substrate layers" above), the filament-count/segment-count guards above, or (see "Port-related error paths" above) a `ports` array with other than exactly two entries, a port position outside the modeled bar span, non-ascending port positions, `ports` set without `frequencies_hz`, or `ports` set on other than exactly two conductors); also `--touchstone` passed to a report with no S-parameters, differing per-port `reference_impedance_ohm` (see "Exporting Touchstone (`.s2p`)" above), or a `--touchstone` path that could not be written. |
 | `2`       | Usage error (argparse) — missing/invalid arguments.                                        |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

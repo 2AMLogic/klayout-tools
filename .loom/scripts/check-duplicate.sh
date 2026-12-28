@@ -88,13 +88,9 @@
 # the scan cannot run: each pool reports "incomplete" and the script exits 2
 # (create-issue.sh fails open on that, as it always has on a broken check).
 #
-# Degraded-coverage marker lines (#4526), appended after the match list when
-# GraphQL rate-limiting forced a degraded search. Both are informational: they
-# are not matches, and the --json parser reports them as `search_incomplete`
-# rather than as entries in `matches`.
-#   SEARCH_INCOMPLETE: <pools> -- that pool could not be searched at all
-#                                 (GraphQL rate-limited AND REST fallback
-#                                 failed), so the match list is partial
+# Degraded-coverage markers follow the match list (#4526).
+#   SEARCH_INCOMPLETE: <pools> -- the listed pools could not be searched,
+#                                 setting `search_incomplete` in JSON
 #   REST_FALLBACK: <pools>     -- that pool was answered by the REST fallback,
 #                                 whose similarity ranking basis differs
 #
@@ -350,6 +346,45 @@ get_repo_nwo() {
     echo "$nwo"
 }
 
+# A large Bash here-string needs a temp file. Stream the pool and check both
+# ends of the pipe: exit 1 from the open-issue scanner is a match only when
+# the writer delivered the candidates successfully.
+scan_fetched_pool() {
+    local candidates="$1" pool="$2"
+    shift 2
+    local -a pipe_status
+    printf '%s\n' "$candidates" | (loom_exec_script_helper duplicate-scan --pool "$pool" "$@")
+    pipe_status=("${PIPESTATUS[@]}")
+    if (( pipe_status[0] != 0 )); then
+        print_error "Could not deliver the $pool candidates to duplicate-scan"
+        return 2
+    fi
+    return "${pipe_status[1]}"
+}
+
+# The open-issue listing already checks access. Only diagnose the session
+# credential if gh reports an authentication problem. In particular a shed
+# reader, network error or successful empty list needs no writer request.
+report_issue_list_failure() {
+    local detail="$1" auth_out rl_reset
+    case "$detail" in
+        *"gh auth login"*|*"HTTP 401"*|*"Bad credentials"*|*"GH_TOKEN environment variable"*)
+            if ! auth_out=$($FORGE auth status 2>&1); then
+                # Under REST exhaustion auth status can look like a bad login
+                # (#10025). rate_limit is free and specific to this credential.
+                rl_reset=$(gh api rate_limit --jq '.resources.core | select(.remaining == 0) | .reset | todate' 2>/dev/null || true)
+                if [[ -n "$rl_reset" ]] || is_rate_limit_error "$auth_out"; then
+                    print_error "Forge API rate limit exhausted (REST core resets ${rl_reset:-within the hour}). Result inconclusive; retry after the reset."
+                else
+                    print_error "Not authenticated with forge. Run 'gh auth login' (GitHub) or set GITEA_TOKEN (Gitea)."
+                fi
+                return
+            fi
+            ;;
+    esac
+    print_error "Failed to fetch issues: $detail"
+}
+
 # Search for similar issues. The fetch (with its #4526 REST fallback) stays
 # here; the scan is `loom-daemon duplicate-scan` (#8360), exec'd through
 # script-helper's standard resolution so the subcommand's stdout/exit code
@@ -376,19 +411,22 @@ search_similar_issues() {
             local rest_issues
             if rest_issues=$("$GH_READ" api "repos/{owner}/{repo}/issues?state=open&per_page=50" 2>&1); then
                 # REST's /issues endpoint also returns PRs; exclude them.
-                issues=$(echo "$rest_issues" | jq -c '[.[] | select(.pull_request == null)]')
+                if ! issues=$(printf '%s\n' "$rest_issues" | jq -ec 'arrays | map(select(.pull_request == null))'); then
+                    print_error "Unreadable REST response fetching open issues"
+                    return 2
+                fi
                 rest_fallback=true
             else
                 print_error "GraphQL rate-limited fetching open issues, and REST fallback also failed: ${rest_issues}"
                 return 2
             fi
         else
-            print_error "Failed to fetch issues: $issues"
+            report_issue_list_failure "$issues"
             return 2
         fi
     fi
 
-    local scan_args=(--pool open-issues --title "$title" --body "$body" --threshold "$threshold")
+    local scan_args=(--title "$title" --body "$body" --threshold "$threshold")
     [[ -n "$self_issue" ]] && scan_args+=(--self-issue "$self_issue")
     if [[ -n "$warn_threshold" ]] && (( warn_threshold > 0 )) && (( warn_threshold < threshold )); then
         scan_args+=(--warn-threshold "$warn_threshold")
@@ -402,7 +440,7 @@ search_similar_issues() {
     if $rest_fallback; then
         scan_args+=(--rest-fallback)
     fi
-    loom_exec_script_helper duplicate-scan "${scan_args[@]}" <<< "$issues"
+    scan_fetched_pool "$issues" open-issues "${scan_args[@]}"
 }
 
 # Search for similar recently merged PRs. Fetch here, scan in the daemon
@@ -432,17 +470,19 @@ search_merged_prs() {
                 return 2
             fi
         else
-            print_warning "Failed to fetch merged PRs: $prs"
-            return 0
+            # A shed read route (exit 75, `loom-shed`) or any other failure
+            # leaves this pool unread: inconclusive, never "no duplicates".
+            print_error "Failed to fetch merged PRs; merged-PR pool not searched: $prs"
+            return 2
         fi
     fi
 
-    local scan_args=(--pool merged-prs --title "$title" --body "$body" --threshold "$threshold")
+    local scan_args=(--title "$title" --body "$body" --threshold "$threshold")
     [[ -n "$self_issue" ]] && scan_args+=(--self-issue "$self_issue")
     if $rest_fallback; then
         scan_args+=(--rest-fallback)
     fi
-    loom_exec_script_helper duplicate-scan "${scan_args[@]}" <<< "$prs"
+    scan_fetched_pool "$prs" merged-prs "${scan_args[@]}"
 }
 
 # Search for similar closed issues. The pool is ONE daemon-side issue search
@@ -450,12 +490,12 @@ search_merged_prs() {
 search_closed_issues() {
     local title="$1"
     local body="${2:-}"
-    local scan_args=(--pool closed-issues --title "$title" --body "$body" --threshold "${3:-18}")
+    local scan_args=(--title "$title" --body "$body" --threshold "${3:-18}")
     [[ -n "${4:-}" ]] && scan_args+=(--self-issue "$4")
 
     # Any non-zero exit (search refused or unsupported, window 0, a daemon
     # predating the flag) prints no rows and falls through to the recency list.
-    (loom_exec_script_helper duplicate-scan "${scan_args[@]}" --closed-window-days "${5:-90}" </dev/null) && return 0
+    (loom_exec_script_helper duplicate-scan --pool closed-issues "${scan_args[@]}" --closed-window-days "${5:-90}" </dev/null) && return 0
 
     # Recently created closed issues; GraphQL rate-limited -> REST (#4526),
     # where `gh api` resolves "{owner}/{repo}" locally (#4659).
@@ -471,11 +511,11 @@ search_closed_issues() {
                 return 2
             fi
         else
-            print_warning "Failed to fetch closed issues: $issues"
-            return 0
+            print_error "Failed to fetch closed issues; closed-issue pool not searched: $issues"
+            return 2
         fi
     fi
-    loom_exec_script_helper duplicate-scan "${scan_args[@]}" <<< "$issues"
+    scan_fetched_pool "$issues" closed-issues "${scan_args[@]}"
 }
 
 # Probe for OPEN issues/PRs whose bodies or comments cross-reference the given
@@ -491,7 +531,7 @@ search_closed_issues() {
 # GitHub-specific. Gracefully degrades (stderr warning, empty result, does
 # NOT fail the whole duplicate check) when `gh` is missing, the repo can't be
 # resolved (e.g. a Gitea remote `gh` doesn't recognize), or the API call
-# fails -- same pattern as search_merged_prs() above.
+# fails. Unlike the duplicate pools above, a miss here only drops context.
 #
 # Outputs a JSON array of {number, title, is_pr} for OPEN, same-repo,
 # non-self cross-references, deduped by number. Emits "[]" on any failure.
@@ -682,26 +722,6 @@ main() {
         exit 2
     fi
 
-    # Check forge authentication -- but tell an exhausted REST quota apart
-    # from a bad token first (#10025). `gh auth status` itself hits REST
-    # (`/user`), so under REST exhaustion it fails exactly like a missing
-    # login, and every Curator was told to re-run `gh auth login` while its
-    # token was fine. `gh api rate_limit` does not count against the quota, so
-    # it still answers: a zero `core.remaining` (or a rate-limit phrasing in
-    # the auth output itself) is a rate limit, reported with its reset time,
-    # exit 2 (inconclusive -- curator.md never blocks curation on it). Any
-    # other failure keeps the genuine-auth message.
-    local auth_out rl_reset
-    if ! auth_out=$($FORGE auth status 2>&1); then
-        rl_reset=$(gh api rate_limit --jq '.resources.core | select(.remaining == 0) | .reset | todate' 2>/dev/null || true)
-        if [[ -n "$rl_reset" ]] || is_rate_limit_error "$auth_out"; then
-            print_error "Forge API rate limit exhausted (REST core resets ${rl_reset:-within the hour}) -- not an auth failure. Result inconclusive; retry after the reset."
-            exit 2
-        fi
-        print_error "Not authenticated with forge. Run 'gh auth login' (GitHub) or set GITEA_TOKEN (Gitea)."
-        exit 2
-    fi
-
     # Verdict tracking (#4526). "A duplicate was found" and "a search pool
     # could not be checked at all" are INDEPENDENT facts, and each of the
     # three pools (open issues / merged PRs / closed issues) can report them
@@ -712,8 +732,7 @@ main() {
     # found by another: `exit_code` is derived from both, once, below.
     #
     #   duplicate_found  -> any pool produced a match/NON_DISCRIMINATIVE line
-    #   incomplete_pools -> human-readable list of pools where GraphQL was
-    #                       rate-limited AND the REST fallback also failed
+    #   incomplete_pools -> pools that could not be fetched or scanned
     #   fallback_pools   -> pools that were answered by the REST fallback
     #
     # Comma-joined strings rather than arrays: this script runs under
@@ -740,7 +759,8 @@ main() {
     result=$(search_similar_issues "$title" "$body" "$threshold" "$issue" "$warn_threshold") || exit_code=$?
     if [[ $exit_code -eq 1 ]]; then
         duplicate_found=true
-    elif [[ $exit_code -eq 2 ]]; then
+    elif [[ $exit_code -ne 0 ]]; then
+        result=""
         incomplete_pools="open issues"
     fi
 
@@ -753,15 +773,14 @@ main() {
         merged_result=$(search_merged_prs "$title" "$body" "$threshold" "$issue") || merged_exit_code=$?
         closed_result=$(search_closed_issues "$title" "$body" "$threshold" "$issue" "$closed_window_days") || closed_exit_code=$?
 
-        # #4526: a GraphQL rate-limit that ALSO fails via REST means this
-        # pool genuinely could not be checked. Record it; the final verdict
-        # below turns that into exit 2 ("could not run at all") rather than
-        # silently reporting "no duplicates" the way a plain `return 0` used
-        # to -- but only when no other pool found a real duplicate.
-        if [[ $merged_exit_code -eq 2 ]]; then
+        # These two scanners return 0 even for matches. Discard output from
+        # failed scans before interpreting their rows as confirmed matches.
+        if [[ $merged_exit_code -ne 0 ]]; then
+            merged_result=""
             incomplete_pools="${incomplete_pools:+${incomplete_pools}, }merged PRs"
         fi
-        if [[ $closed_exit_code -eq 2 ]]; then
+        if [[ $closed_exit_code -ne 0 ]]; then
+            closed_result=""
             incomplete_pools="${incomplete_pools:+${incomplete_pools}, }closed issues"
         fi
 
@@ -843,7 +862,7 @@ main() {
         result+=$'\n'
     fi
     if [[ -n "$incomplete_pools" ]] && $duplicate_found; then
-        result+="SEARCH_INCOMPLETE: ${incomplete_pools} -- GraphQL rate-limited and REST fallback also failed; matches below are partial"$'\n'
+        result+="SEARCH_INCOMPLETE: ${incomplete_pools} -- match list is partial"$'\n'
     fi
     # REST_FALLBACK covers the interleaving the umbrella header above cannot:
     # the open-issues search already matched via ordinary GraphQL (so its own
@@ -914,13 +933,12 @@ main() {
             # `matches` so callers can distinguish a real duplicate list from
             # noise instead of silently misreading one as the other.
             local degenerate=false
-            if echo "$result" | grep -q '^NON_DISCRIMINATIVE'; then
+            if grep -q '^NON_DISCRIMINATIVE' <<< "$result"; then
                 degenerate=true
             fi
 
             # Degraded-coverage flag (#4526): true when at least one search
-            # pool could not be checked at all (GraphQL rate-limited and its
-            # REST fallback also failed) while another pool still produced
+            # pool could not be checked while another pool still produced
             # matches. Surfaced separately from `matches` so a caller can tell
             # "no other duplicates exist" from "we could not look everywhere".
             local search_incomplete=false
@@ -964,7 +982,7 @@ main() {
                     matches=$(echo "$matches" | jq --arg n "$num" --arg t "$title_part" --arg s "$sim" --arg type "$match_type" \
                         '. + [{"number": ($n | tonumber), "title": $t, "similarity": ($s | tonumber), "type": $type}]')
                 fi
-            done <<< "$result"
+            done < <(printf '%s\n' "$result")
 
             if [[ "$related_count" -gt 0 ]]; then
                 local cross_matches

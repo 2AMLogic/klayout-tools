@@ -15,15 +15,25 @@ numeric literals is rewritten. Anything else (SIN/EXP/..., ``{param}`` or
 quoted expressions, ``file=`` PWL, a source declared only in an ``.include``)
 raises :class:`klayout_tools.sim.SimError`-compatible errors via the
 ``error_cls`` the caller passes, never a silent nominal-waveform run.
+
+:func:`scale_supply_waveforms` writes the per-corner copy the corner's deck
+includes instead of the netlist, relocating its include closure as the
+include-expanded copy does (issue #10629).
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import _spice_number as spice_number
 from ._spice_text import strip_spice_inline_comment
+from .sim_errors import SimError
+from .sim_include_env import engine_env
+from .sim_netlist_includes import absolutize_closure
+
+if TYPE_CHECKING:
+    from .sim_corner_point import CornerPoint
 
 #: Waveform keywords this module can rewrite.
 SCALABLE_KINDS = ("pwl", "pulse")
@@ -38,8 +48,8 @@ def _cards(text: str) -> list[tuple[int, int, str]]:
     """Top-level (outside ``.subckt``) logical cards of ``text`` as
     ``(first_line, last_line, joined_text)`` -- ``+`` continuations joined,
     ``;``/``$`` tail comments dropped by the shared
-    :func:`strip_spice_inline_comment`. Line indices are 0-based and
-    inclusive."""
+    :func:`strip_spice_inline_comment`, cards left empty by that strip are
+    dropped. Line indices are 0-based and inclusive."""
     lines = text.split("\n")
     cards: list[tuple[int, int, str]] = []
     depth = 0
@@ -55,6 +65,8 @@ def _cards(text: str) -> list[tuple[int, int, str]]:
             joined += " " + lines[index].strip()[1:].strip()
             index += 1
         joined = strip_spice_inline_comment(joined)
+        if not joined:
+            continue
         lowered = joined.lower()
         if lowered.startswith("."):
             word = lowered.split(None, 1)[0]
@@ -205,6 +217,40 @@ def scale_netlist(
     for first, last, card in sorted(edits, reverse=True):
         lines[first : last + 1] = [card]
     return "\n".join(lines), disclosure
+
+
+def scale_supply_waveforms(
+    run_netlist_path: str,
+    original_path: str,
+    corner_dir: str,
+    point: CornerPoint,
+    pdk_root: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Write the corner's netlist copy with each ``point.supply_waveforms``
+    source rescaled to its ``supply_v`` value (issue #2902); returns
+    ``(copy_path, disclosure)``. The copy loads what the original netlist
+    would, as ``sim._expand_netlist_includes`` does: a file below the netlist
+    that includes ``$NAME/...`` is followed with the corner's environment,
+    where ``$PDK_ROOT`` is ``pdk_root`` (issue #10629). A corner with no
+    waveform sources passes the netlist through untouched, no copy written."""
+    if not point.supply_waveforms:
+        return run_netlist_path, {}
+    with open(run_netlist_path, encoding="utf-8", errors="surrogateescape") as fh:
+        text = fh.read()
+    scaled, disclosure = scale_netlist(
+        text, point.supply_v, point.supply_waveforms, error_cls=SimError
+    )
+    return (
+        absolutize_closure(
+            original_path,
+            scaled,
+            corner_dir,
+            top_name="netlist.supply_waveforms.cir",
+            strict=False,
+            env=engine_env(pdk_root),
+        ),
+        disclosure,
+    )
 
 
 def parse_supply_waveforms(

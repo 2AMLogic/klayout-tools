@@ -22,18 +22,15 @@ Policy lives in `import-boundaries.json` (repo root):
 * `allowed_group_edges` -- public (non-underscore) imports between groups.
 * `shared_private_permissions` -- exact `(consumer, exporter, symbol)`
   permissions to import a private symbol across groups.
-* `legacy_exceptions` -- grandfathered debt, kept apart from intended policy:
-  `private_symbols` (exact triples) and `module_edges` (exact pairs).
 
 Rules enforced (diagnostics name the rule in brackets):
 
 * `unclassified-module` -- a module under the source root is in no group.
 * `private-symbol` -- a symbol whose *original* name starts with a single
   underscore is imported (or accessed as `module._name`) across groups
-  without a permission or exception. Aliases do not matter:
+  without a permission. Aliases do not matter:
   `public as _local` is public, `_private as public` stays private.
-* `module-edge` -- a cross-group import with no declared group edge or
-  module-edge exception.
+* `module-edge` -- a cross-group import with no declared group edge.
 * `star-import` -- `from <internal> import *` (cannot be analysed).
 * `parse-error` / `policy-error` -- unparseable source or invalid policy.
 
@@ -52,9 +49,9 @@ Usage::
     python scripts/check_import_boundaries.py --inventory  # JSON of internal imports
 
 Exit codes: 0 clean, 1 boundary violations, 2 invalid policy / parse errors.
-The policy is never rewritten by this script: exceptions are edited by hand
-and reviewed. When debt disappears, delete the entry (stale entries are
-reported on stderr; `--strict-stale` makes them fail).
+The policy is never rewritten by this script: permissions are edited by hand
+and reviewed. When a permitted import is removed, delete the entry (stale
+entries are reported on stderr; `--strict-stale` makes them fail).
 """
 
 from __future__ import annotations
@@ -435,8 +432,6 @@ class Policy:
     import_any: set[str]
     group_edges: set[tuple[str, str]]
     permissions: set[tuple[str, str, str]]
-    private_exceptions: set[tuple[str, str, str]]
-    edge_exceptions: set[tuple[str, str]]
 
 
 def _unique(items: list, label: str, errors: list[str]) -> set:
@@ -461,6 +456,12 @@ def load_policy(path: Path) -> Policy:
     for key in ("source_root", "package"):
         if not isinstance(raw.get(key), str) or not raw.get(key):
             errors.append(f"missing string field `{key}`")
+    if "legacy_exceptions" in raw:
+        errors.append(
+            "`legacy_exceptions` is retired and no longer read; remove the block "
+            "(a cross-group private import needs a `shared_private_permissions` "
+            "entry)"
+        )
 
     group_of: dict[str, str] = {}
     kinds: dict[str, str] = {}
@@ -520,45 +521,20 @@ def load_policy(path: Path) -> Policy:
         ("consumer", "exporter", "symbol"),
         "shared_private_permissions",
     )
-    legacy = raw.get("legacy_exceptions", {})
-    if not isinstance(legacy, dict):
-        errors.append("`legacy_exceptions` must be an object")
-        legacy = {}
-    priv_list = entries(
-        legacy.get("private_symbols", []),
-        ("consumer", "exporter", "symbol"),
-        "legacy_exceptions.private_symbols",
-    )
-    medge_list = entries(
-        legacy.get("module_edges", []),
-        ("consumer", "exporter"),
-        "legacy_exceptions.module_edges",
-    )
 
     group_edges = _unique(edge_list, "allowed_group_edges entry", errors)
     permissions = _unique(perm_list, "shared_private_permissions entry", errors)
-    priv_exc = _unique(priv_list, "legacy private-symbol exception", errors)
-    edge_exc = _unique(medge_list, "legacy module-edge exception", errors)
 
     for c, e in sorted(group_edges):
         need_group(c, "allowed_group_edges")
         need_group(e, "allowed_group_edges")
-    for label, triples in (
-        ("shared_private_permissions", permissions),
-        ("legacy_exceptions.private_symbols", priv_exc),
-    ):
-        for c, e, s in sorted(triples):
-            need_module(c, label)
-            need_module(e, label)
-            if not is_private(s):
-                errors.append(f"{label}: symbol `{s}` is not private")
-            if "*" in (c, e, s):
-                errors.append(f"{label}: wildcards are not allowed")
-    for c, e in sorted(edge_exc):
-        need_module(c, "legacy_exceptions.module_edges")
-        need_module(e, "legacy_exceptions.module_edges")
-    for t in sorted(permissions & priv_exc):
-        errors.append(f"{t} is both a permission and a legacy exception")
+    for c, e, s in sorted(permissions):
+        need_module(c, "shared_private_permissions")
+        need_module(e, "shared_private_permissions")
+        if not is_private(s):
+            errors.append(f"shared_private_permissions: symbol `{s}` is not private")
+        if "*" in (c, e, s):
+            errors.append("shared_private_permissions: wildcards are not allowed")
 
     if errors:
         raise PolicyError(errors)  # type: ignore[arg-type]
@@ -570,8 +546,6 @@ def load_policy(path: Path) -> Policy:
         import_any,
         group_edges,
         permissions,
-        priv_exc,
-        edge_exc,
     )
 
 
@@ -589,8 +563,6 @@ def evaluate(
     diags: list[Diagnostic] = []
     used_edges: set[tuple[str, str]] = set()
     used_perm: set[tuple[str, str, str]] = set()
-    used_priv: set[tuple[str, str, str]] = set()
-    used_medge: set[tuple[str, str]] = set()
 
     def rel(name: str) -> str:
         path = modules[name][0]
@@ -633,9 +605,6 @@ def evaluate(
             if triple in policy.permissions:
                 used_perm.add(triple)
                 continue
-            if triple in policy.private_exceptions:
-                used_priv.add(triple)
-                continue
             diags.append(
                 Diagnostic(
                     r.path,
@@ -647,10 +616,6 @@ def evaluate(
                     "entry to shared_private_permissions",
                 )
             )
-            continue
-        pair = (r.consumer, r.exporter)
-        if pair in policy.edge_exceptions:
-            used_medge.add(pair)
             continue
         if policy.kinds[ge] == "shared" or gc in policy.import_any:
             continue
@@ -673,10 +638,6 @@ def evaluate(
         stale.append(f"stale allowed_group_edges: {c} -> {e}")
     for t in sorted(policy.permissions - used_perm):
         stale.append(f"stale shared_private_permissions: {t}")
-    for t in sorted(policy.private_exceptions - used_priv):
-        stale.append(f"stale legacy private-symbol exception: {t}")
-    for t in sorted(policy.edge_exceptions - used_medge):
-        stale.append(f"stale legacy module-edge exception: {t}")
     return diags, stale
 
 

@@ -271,6 +271,72 @@ def write_injected_request() -> None:
     print(f"wrote {path}")
 
 
+def write_mismatch_sensitivity_example() -> None:
+    """Deterministic per-instance mismatch slopes (issue #10179) on gf180mcuD's
+    6 V devices: three separately observable devices in one flat, design-owned
+    include, probed without touching that file. Needs the gf180mcuD PDK
+    installed, so the suite does not run it; tests/test_sim_examples.py runs
+    the request offline against a stub library, and the feature is covered in
+    tests/test_sim_mismatch_sensitivity*.py."""
+    dut = os.path.join(_DIR, "dut-mismatch-sensitivity.spice")
+    with open(dut, "w", encoding="utf-8") as handle:
+        handle.write(
+            "* klt sim worked example: flat design-owned fragment (gf180mcuD 6 V)\n"
+            "XA da ga vdd vdd pfet_06v0 w=10u l=1u par=1\n"
+            "XB db gb vdd vdd pfet_06v0 w=10u l=1u par=1\n"
+            "XC dc gc 0 0 nfet_06v0 w=10u l=1u par=1\n"
+        )
+    path = os.path.join(_DIR, "testbench-mismatch-sensitivity.spice")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(
+            "* klt sim worked example: per-instance mismatch slopes (gf180mcuD)\n"
+            "* Each device's drain is clamped by its own source, so each current\n"
+            "* is observable on its own.\n"
+            ".include dut-mismatch-sensitivity.spice\n"
+            "Vdd vdd 0 5\n"
+            "Vga ga 0 PULSE(5 3 1n 10p 10p 1 2)\n"
+            "Vgb gb 0 PULSE(5 3 1n 10p 10p 1 2)\n"
+            "Vgc gc 0 PULSE(0 2 1n 10p 10p 1 2)\n"
+            "Vda da 0 1\n"
+            "Vdb db 0 1\n"
+            "Vdc dc 0 4\n"
+        )
+    request = {
+        "netlist": "testbench-mismatch-sensitivity.spice",
+        "engine": "ngspice",
+        "models": {
+            "pdk": "gf180mcuD",
+            "lib": "libs.tech/ngspice/sm141064.ngspice",
+            "param_file": "libs.tech/ngspice/design.ngspice",
+        },
+        "corners": {"process": ["typical"], "temperature_c": [27, 85]},
+        "analysis": {"kind": "tran", "args": "10p 5n"},
+        "measurements": [
+            {
+                "name": f"i{tag}",
+                "spice": f".meas tran i{tag} find i(vd{tag}) at=5n",
+                "unit": "A",
+            }
+            for tag in "abc"
+        ],
+        "mismatch_sensitivity": {
+            "measurement": "ia",
+            "probes": [
+                {"instance": "xa", "parameter": "delvto"},
+                {"instance": "xa", "parameter": "mulu0"},
+                {"instance": "xc", "parameter": "mulu0"},
+            ],
+        },
+        "options": {"timeout_s": 180, "keep_artifacts": False},
+    }
+    req_path = os.path.join(_DIR, "request-mismatch-sensitivity.json")
+    with open(req_path, "w", encoding="utf-8") as handle:
+        json.dump(request, handle, indent=2)
+        handle.write("\n")
+    for written in (dut, path, req_path):
+        print(f"wrote {written}")
+
+
 def main() -> None:
     write_testbench()
     write_corner_lib()
@@ -280,6 +346,7 @@ def main() -> None:
     write_monte_carlo_instances_example()
     write_injected_testbench()
     write_injected_request()
+    write_mismatch_sensitivity_example()
 
 
 if __name__ == "__main__":

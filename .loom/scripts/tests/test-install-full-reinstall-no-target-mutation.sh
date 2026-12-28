@@ -88,6 +88,8 @@ mkdir -p "$FAKE_ROOT/scripts"
 ln -s "$REPO_ROOT/scripts/install" "$FAKE_ROOT/scripts/install"
 ln -s "$REPO_ROOT/scripts/uninstall-loom.sh" "$FAKE_ROOT/scripts/uninstall-loom.sh"
 ln -s "$REPO_ROOT/install.sh" "$FAKE_ROOT/install.sh"
+# The installer loads the shared guard probes from defaults/scripts/lib (#17473).
+ln -s "$REPO_ROOT/defaults" "$FAKE_ROOT/defaults"
 
 STUB_MARKER="STUB install-loom.sh: simulating a downstream Full Install failure"
 cat > "$FAKE_ROOT/scripts/install-loom.sh" <<EOF

@@ -1,19 +1,11 @@
 """sky130 DRC deck: a curated subset of the official rule set.
 
-Layer/datatype pairs and rule thresholds below are transcribed from the
-official, community-maintained sky130 KLayout DRC deck and layer map,
-fetched directly from the canonical source repository for this issue:
-
-- ``sky130/klayout/sky130.lydrc`` (the DRC-DSL rule script)
-- ``sky130/klayout/sky130.lyt`` (the layer map / layer-properties technology
-  file, which defines the ``name.purpose : layer/datatype`` pairs used below,
-  e.g. ``poly.drawing : 66/20``)
-
-both from https://github.com/fossi-foundation/open-pdks (the current home of
-the repo historically known as ``open_pdks``/``RTimothyEdwards/open_pdks``;
-distributed under GPLv3). Each rule's docstring cites the exact source line
-(rule id and comment) it was transcribed from, so values can be re-verified
-against a fresh checkout of that file at any time.
+The DRC script ``sky130/klayout/sky130.lydrc`` and layer map
+``sky130/klayout/sky130.lyt`` come from ``fossi-foundation/open-pdks``
+(historically ``RTimothyEdwards/open_pdks``, GPLv3). The layer map defines
+the layer/datatype pairs used below, such as ``poly.drawing : 66/20``.
+Open-pdks also installs the runset ``checks/tech-files/sky130A_mr.drc``
+from ``fossi-foundation/mpw_precheck``.
 
 This is *not* a full transcription of the official deck (hundreds of rules
 across dozens of layers) — see the "Scope guard" section of issue #9: a
@@ -30,22 +22,20 @@ rules" section further down for the per-layer table, the two deliberate
 deviations it records, and `OFFGRID_UNCHECKED_LAYERS` for the layers the
 source group itself declines to check.
 
-Threshold-fidelity exception (issue #551): every rule below transcribes its
-source rule's threshold *value* unmodified, with exactly one deliberate
-exception *pattern* -- transcribing a DRC-DSL ``second_edges``-conditional
-enclosure rule at its unconditional zero-margin floor rather than at its
-published conditional margin. It now has two instances:
-``li1.enclosing.licon1.1`` (issue #551), transcribed at its source rule's
-(``li.5``) zero floor rather than at its published 0.08um, and
-``tap.enclosing.licon.1`` (issue #2321), transcribed at its source rule's
-(``licon.7``) zero floor rather than at its published 0.12um. Each source
-rule requires that margin only on *two opposite edges* of each cut, a
-per-edge-pair conditional this vocabulary cannot express, and real sky130
-layout takes advantage of it (a minimum-width ``li`` strap sits flush with
-the cut on the other two edges; a tap cell's cut sits flush with the tap
-edge on one), so an unconditional positive-margin check would flag
-correct-by-construction geometry. See those rules' own docstrings for the
-measurement (``li.5``) and the shared reasoning.
+Two-adjacent-edges enclosures (issues #551, #2321, #10366): ``li.5``,
+``licon.7`` and ``m1.5`` require their margin (0.08 / 0.12 / 0.06 um) on one
+of every two *adjacent* edges of a cut, so a cut may be short on one side or
+on two opposite sides (a minimum-width ``li`` strap flush with its cut) but
+not on two sides that meet at a corner. Each is a rule pair here: a
+zero-threshold ``enclosing`` rule that reports a cut escaping its conductor
+(``li1.enclosing.licon1.1``, ``tap.enclosing.licon.1``; for mcon the plain
+0.03 um ``met1.enclosing.mcon.1``), and an ``enclosing_adjacent`` rule at the
+published margin (``li1.enclosing_adjacent.licon1.1``,
+``tap.enclosing_adjacent.licon.1``, ``met1.enclosing_adjacent.mcon.1``, all
+three built in :mod:`.sky130_cuts`). An
+unconditional check at the published margin would flag correct layout
+(measured in ``li1.enclosing.licon1.1``'s note), which is why the zero-floor
+rules stood alone before the ``enclosing_adjacent`` primitive (#3316).
 
 Negative finding — bipolar (BJT) device-mark rule (issue #183): sky130's
 layer map (``sky130.lyt``) defines a ``pnp.drawing`` mark layer (82/44,
@@ -74,7 +64,7 @@ anything. Conclusion: sky130's official DRC deck has no analogue to
 gf180mcu's ``BJT.3`` bipolar device-mark separation rule; sky130's vertical
 PNP device relies on ``pnp.drawing`` for LVS/device-recognition purposes
 only, not DRC-level mark/separation checking. No rule was added here, and
-``_PDK_ROLE_LAYERS["sky130"]["bjt_mark"]`` in ``klayout_tools.gen`` remains
+``PDK_ROLE_LAYERS["sky130"]["bjt_mark"]`` in ``klayout_tools.gen`` remains
 ``None`` accordingly.
 
 Follow-up (issue #223): ``pnp.drawing`` (82/44) is now consumed for exactly
@@ -132,36 +122,32 @@ genuine MiM-cap instances -- rather than the full official
 none of which this curated deck otherwise models -- the same "curated
 starter subset" scope guard elsewhere in this file).
 
-``area_cap_f_um2``/``perim_cap_f_um`` (issue #512) are refined from the LVS
-deck's own rounded ``2e-15`` F/um² above to sky130's own **simulation**
-model's two-term law, ``czero = carea + cperim`` with ``carea =
-camimc*w*l`` / ``cperim = cpmimc*(w+l)*2``, transcribed from the same
-``efabless/sky130_klayout_pdk``-adjacent, official ``sky130_fd_pr`` install
-(``ciel enable --pdk sky130 f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7``):
-``libs.ref/sky130_fd_pr/spice/sky130_fd_pr__cap_mim_m3_1.model.spice`` (met3,
-``sky130_fd_pr__model__cap_mim``) and ``..._cap_mim_m3_2.model.spice`` (met4,
-``sky130_fd_pr__model__cap_mim_m4``) share this same formula; both defer the
-``camimc``/``cpmimc`` numeric values to a per-corner include
-(``libs.tech/ngspice/r+c/res_typical__cap_typical__lin.spice``, the "tt"
-corner this deck otherwise assumes elsewhere), which gives ``camimc =
-2.00e-15`` F/um² (matching the LVS deck's own ``2e-15`` area coefficient
-exactly -- unlike gf180mcu, no area-term correction is needed here) and
-``cpmimc = 0.19e-15`` F/um (the previously-unmodelled perimeter/fringe
-term). Both stacks share one corner file, so the same ``perim_cap_f_um``
-value applies to both curated entries below.
+Both MiM stacks use the typical-corner (tt) coefficients from the sky130
+install (``ciel enable --pdk sky130 f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7``,
+issue #512). In ``libs.tech/ngspice/r+c/res_typical__cap_typical__lin.spice``,
+``camimc`` gives the area coefficient of 2.00e-15 F/µm² (also used by the
+LVS deck), and ``cpmimc`` gives the perimeter coefficient of 0.19e-15 F/µm.
+The curated deck applies these to the area and perimeter of the drawn
+overlap between ``capm`` and ``met3``, or between ``capm2`` and ``met4``.
 
-Four rules below (``poly.width.1`` is not one of them) approximate an official
-rule defined on a *compound* layer expression (a union of two mask layers) or
-on a ``second_edges``-conditional refinement of a plain enclosure check,
+The SPICE models use effective width ``wc`` and length ``lc`` for both
+terms, ``carea = camimc*wc*lc`` and ``cperim = 2*cpmimc*(wc+lc)``.
+In ``libs.ref/sky130_fd_pr/spice/sky130_fd_pr__cap_mim_m3_1.model.spice``,
+the met3 model adds ``m3_dw + tol_m3`` to each drawn dimension after unit
+conversion. The met4 model (``..._cap_mim_m3_2.model.spice``) uses
+``m4_dw + tol_m4``. Fixed-value extraction omits both the nominal width
+bias (−0.025 µm for either metal in ``sky130_fd_pr__model__r+c.model.spice``)
+and the corner-dependent tolerance (zero at tt).
+
+Two rules below (``poly.width.1`` is not one of them) approximate an official
+rule defined on a *compound* layer expression (a union of two mask layers),
 because our engine (native ``klayout.db.Region`` check primitives — see
 ``docs/cli/drc.md``) checks one layer, or one layer against one other layer, at
 a time; it does not evaluate arbitrary boolean layer expressions the way the
 DRC-DSL script runner does. ``diff.width.1`` and ``tap.width.1`` are the two
 curated halves of one compound rule (``difftap.1``'s ``diff.or(tap)`` -- issue
-#2321 added the tap half); ``li1.enclosing.licon1.1`` (``li.5``) and
-``tap.enclosing.licon.1`` (``licon.7``, issue #2321) transcribe their source
-rules' unconditional zero-margin floor (see the #551 exception note above).
-Each such approximation is called out explicitly in its rule's docstring.
+#2321 added the tap half). Each such approximation is called out explicitly
+in its rule's docstring.
 
 Layer numbers (verified against ``sky130.lyt``'s ``layer-map`` and the
 ``sky130.lydrc`` layer variable definitions, e.g. ``poly = polygons(66, 20)``):
@@ -180,14 +166,11 @@ met2/via rule coverage (issue #513, closing the gap #511 opened when it
 extended ``EXTRACTION_DECK`` to a third connectivity level -- see that field's
 own comment below): ``m2.1``/``m2.2``/``m2.4``/``m2.5`` and
 ``via.1a``/``via.2``/``via.4a``/``via.5a`` below are transcribed from a real
-sky130A PDK install (volare), whose ``libs.tech/klayout/drc/sky130A_mr.drc`` is
-the sky130A variant's current name for the same official, community-maintained
-KLayout DRC deck this module's other rules already cite as ``sky130.lydrc``
-(confirmed by cross-checking: every rule id/value this module already cites --
-``poly.1a``, ``li.1``, ``li.3``, ``m1.1``, ``m1.2``, ``m1.4``,
-``licon.5``/``licon.8``, ``ct.2`` -- appears in ``sky130A_mr.drc`` with the
-identical id and threshold value). ``m2.6`` (minimum met2 area, 0.0676 um^2) is
-a real rule in that same source; at the time this note was written no
+sky130A PDK install (volare). Its ``libs.tech/klayout/drc/sky130A_mr.drc``
+comes from mpw_precheck. It shares several rule IDs and thresholds with
+``sky130.lydrc``, including ``poly.1a``, ``li.1``, ``li.3``, ``m1.1``, ``m1.2``,
+``m1.4``, ``licon.5``, ``licon.8`` and ``ct.2``. The MR runset also defines
+``m2.6`` (minimum met2 area, 0.0676 um^2). At the time this note was written no
 ``"area"`` check primitive existed anywhere in this engine's ``DrcRule``
 vocabulary, so it was left untranscribed pending one (tracked as #513's own
 candidate follow-on). That primitive now exists (issue #812, ``drc.py``'s
@@ -320,24 +303,22 @@ transcribed from ``sky130.lydrc``'s ``nwell.1a``/``nwell.2a`` (see
 ``nwell.space.1``'s own docstring for ``nwell.2a``'s ``"isolated"`` check
 kind, issue #1654).
 
-Two more ``sky130.lydrc`` well rules are deliberately **not** transcribed
-here: ``difftap.8`` (``nwell.enclosing(diff.and(psdm), 0.18)``) and
-``difftap.10`` (``nwell.enclosing(tap.and(nsdm), 0.18)``). Both are scoped to
-a *compound* layer expression this engine's single-layer/two-layer ``Region``
-check primitives cannot evaluate, and a well-containment stand-in ("nwell
-encloses whatever diff/tap overlaps it") would risk false positives against
-the ``sky130_fd_sc_hd`` corpus. Since issue #2934 ``klt gen`` draws
-``nsdm``/``psdm``/``npc``, and this deck checks their plain-layer rules
-(``npc.1``/``npc.2``, ``nsdm.1``/``psdm.1``, ``n/psdm.1`` spacing). The
-implant area rules (``n/psdm.10a``/``10b``) and the compound implant rules
-(``difftap.8``-``difftap.11``, ``n/psdm.5a``/``5b``/``6``/``7``/``8``,
-``npc.4``) are listed in
+``difftap.10`` (``nwell.enclosing(tap.and(nsdm), 0.18)``) is transcribed as
+``tap.enclosed.nwell.1`` (:mod:`.sky130_tap`, issue #9037): the tap polygons
+over ``nsdm``, which Nwell must enclose -- not a well-containment stand-in
+("nwell encloses whatever diff/tap overlaps it"), which would risk false
+positives against the ``sky130_fd_sc_hd`` corpus. Its p+ counterpart
+``difftap.8`` (``nwell.enclosing(diff.and(psdm), 0.18)``) is still **not**
+transcribed. Since issue #2934 ``klt gen`` draws ``nsdm``/``psdm``/``npc``,
+and this deck checks their plain-layer rules (``npc.1``/``npc.2``,
+``nsdm.1``/``psdm.1``, ``n/psdm.1`` spacing). The implant area rules
+(``n/psdm.10a``/``10b``) and the remaining compound implant rules
+(``difftap.8``/``.9``/``.11``, ``n/psdm.5a``-``.8``, ``npc.4``) are listed in
 ``UNMODELED_RULES`` so ``coverage.unmodeled_rules`` discloses them instead of
-``clean`` implying they were checked. ``EXTRACTION_DECK`` still has no
-``psdm``/``nsdm`` fields.
+``clean`` implying they were checked. ``EXTRACTION_DECK`` has no implant fields.
 
 tap (tie-layer) rule coverage (issue #2321, closing the gap the
-``difftap``-family notes above and ``_PDK_ROLE_LAYERS["sky130"]["tap"]``'s
+``difftap``-family notes above and ``PDK_ROLE_LAYERS["sky130"]["tap"]``'s
 own comment in ``gen_layer_params.py`` both recorded): before this, both of
 the deck's ``difftap``-family rules were scoped to ``diff.drawing`` (65/20)
 alone -- ``tap.drawing`` (65/44), the *other* half of the official
@@ -351,14 +332,12 @@ width, or a licon cut hanging out of its tap) passed
 geometry was legal. ``tap.width.1`` and ``tap.enclosing.licon.1`` below
 close that gap: ``tap.width.1`` is the tap-side half of ``difftap.1``'s
 compound union (``diff.width.1`` has always been the diff-side half -- see
-its own comment), and ``tap.enclosing.licon.1`` transcribes the source
-deck's tap-side licon-enclosure rule ``licon.7`` at the same unconditional
-zero-margin floor ``li1.enclosing.licon1.1`` already establishes for the
-identically-shaped ``li.5`` (see the #551 exception note above for why an
-unconditional transcription of a ``second_edges``-conditional margin would
-be actively wrong rather than merely conservative; note ``licon.5`` itself,
-which ``diff.enclosing.licon.1`` transcribes, is plain ``diff``-scoped in
-the source -- there is no 0.04um tap rule to copy).
+its own comment), and ``tap.enclosing.licon.1`` is the containment half
+of the source deck's tap-side licon-enclosure rule ``licon.7``, whose
+0.12 um margin ``tap.enclosing_adjacent.licon.1`` enforces on isolated tap (see the
+two-adjacent-edges note above; ``licon.5`` itself, which
+``diff.enclosing.licon.1`` transcribes, is plain ``diff``-scoped in the
+source -- there is no 0.04um tap rule to copy).
 """
 
 from __future__ import annotations
@@ -366,46 +345,63 @@ from __future__ import annotations
 from . import (
     BipolarDevice,
     CapacitorDevice,
-    CutRC,
     DerivedLayer,
     DiodeDevice,
     DrcRule,
     ExtractionDeck,
-    LayerRC,
     MOSFlavour,
-    ParasiticsDeck,
     ResistorDevice,
     RuleProvenance,
 )
+from .sky130_cuts import ORDINARY_LICON, ORDINARY_MCON
+from .sky130_cuts import apply as apply_adjacent_cut_rules
+from .sky130_inductor import INDUCTOR, INDUCTOR3
 from .sky130_lvt import lvt_mos_flavour
+from .sky130_offgrid import (  # noqa: F401
+    _OFFGRID_ROWS,
+    OFFGRID_GRID_UM,
+    OFFGRID_UNCHECKED_LAYERS,
+    offgrid_rules,
+)
+from .sky130_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #11273)
+from .sky130_resistor import apply as apply_resistor_rules
+from .sky130_tap import LATCHUP_MARKER_NAMES, apply_well_tap_rule
 from .sky130_unmodeled import UNMODELED_RULES, native_output_id  # noqa: F401
 
-# `RuleProvenance.source_repo`/`.commit` shared by every sky130 width/space
-# rule's provenance below (issue #747, piloted on this deck's 11 width/space
-# rules only -- see the module docstring's own citation of this repo/commit
-# for the resistor/capacitor coefficients above, the same `ciel enable
-# --pdk sky130 f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7` fetch this deck's DRC
-# rule values were themselves verified against, per the "met2/via rule
-# coverage" note above).
-_OPEN_PDKS_REPO = "fossi-foundation/open-pdks"
+DRC_RULE_SOURCES = (
+    "sky130_cuts",
+    "sky130_inductor",
+    "sky130_offgrid",
+    "sky130_resistor",
+    "sky130_unmodeled",
+    "sky130_tap",
+)
+
+# The open-pdks revision used to install the SKY130 PDK and verify these rules.
 _OPEN_PDKS_COMMIT = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
+_MR_DRC_PATH = "checks/tech-files/sky130A_mr.drc"
+_DRC_SOURCE_PINS = {
+    "sky130/klayout/sky130.lydrc": ("fossi-foundation/open-pdks", _OPEN_PDKS_COMMIT),
+    _MR_DRC_PATH: (
+        "fossi-foundation/mpw_precheck",
+        "86b7362dacd931bf1fd957c84501bfbe7955fa7c",
+    ),
+}
 
 
 def _sky130_provenance(source_path: str, rule_id: str) -> RuleProvenance:
-    """:class:`RuleProvenance` for a sky130 rule (issue #747); repo/commit are
-    deck-wide (module constants above), `source_path`/`rule_id` per call."""
+    """Cite the pinned upstream runset that defines this rule."""
+    source_repo, commit = _DRC_SOURCE_PINS[source_path]
     return RuleProvenance(
-        source_repo=_OPEN_PDKS_REPO,
+        source_repo=source_repo,
         source_path=source_path,
         rule_id=rule_id,
-        commit=_OPEN_PDKS_COMMIT,
+        commit=commit,
     )
 
 
 # `RuleProvenance` for `EXTRACTION_DECK`'s device-recognition entries (issue
-# #868, Epic #711 Phase 2a). Unlike the DRC rules above (transcribed from
-# `sky130.lydrc`/`sky130A_mr.drc`, both vendored into `fossi-foundation/
-# open-pdks` itself), device-recognition/extraction rules are transcribed
+# #868, Epic #711 Phase 2a). Device-recognition/extraction rules are transcribed
 # from the companion **KLayout LVS deck**, `sky130.lvs` -- a different
 # upstream repo, `efabless/sky130_klayout_pdk`, per this module's own
 # docstring provenance note above (the MiM-capacitor/resistor section).
@@ -524,12 +520,11 @@ DECK: list[DrcRule] = [
         check="space",
         threshold_dbu=210,  # 0.21 um
         # sky130A_mr.drc rule "poly.2": poly.not(areaid_ce).space(0.21,
-        # euclidian) -> "poly.2 : min. poly spacing : 0.21um". The deck is
-        # areaid-marker-blind (MARKER_BLIND_LAYERS), so the 0.21 um general
-        # value is applied everywhere, including inside areaid:core where the
+        # euclidian) -> "poly.2 : min. poly spacing : 0.21um". This spacing
+        # check applies the 0.21 um general value inside areaid:core, where the
         # runset relaxes it to poly.3's 0.16 um (listed in UNMODELED_RULES).
         scope="poly",  # sky130.lydrc "poly.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "poly.2"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "poly.2"),
     ),
     DrcRule(
         id="poly.endcap.diff.1",
@@ -608,7 +603,7 @@ DECK: list[DrcRule] = [
         # in the source union, which a per-layer check cannot reproduce).
         # -> "difftap.3 : min. difftap spacing : 0.27um"
         scope="difftap",  # sky130.lydrc "difftap.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "difftap.3"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "difftap.3"),
     ),
     DrcRule(
         id="tap.space.1",
@@ -619,7 +614,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "difftap.3" -- tap-side half; see diff.space.1.
         # -> "difftap.3 : min. difftap spacing : 0.27um"
         scope="difftap",  # sky130.lydrc "difftap.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "difftap.3"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "difftap.3"),
     ),
     DrcRule(
         id="li1.width.1",
@@ -742,6 +737,8 @@ DECK: list[DrcRule] = [
         layer=(68, 20),  # met1.drawing
         other_layer=(67, 44),  # mcon.drawing
         check="enclosing",
+        # #5737: every mcon lands on met1
+        require_containment=True,
         threshold_dbu=30,  # 0.03 um
         # sky130.lydrc rule "m1.4": not_in_cell6_m1.enclosing(mcon, 0.03, euclidian)
         # -> "m1.4 : min. m1 enclosure of mcon : 0.03um"
@@ -761,7 +758,7 @@ DECK: list[DrcRule] = [
         # entirely, unlike met2-met5's own area rules, which were at least
         # cited and explicitly deferred).
         scope="m1",  # sky130A_mr.drc "m1.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m1.6"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m1.6"),
     ),
     DrcRule(
         id="met1.holes_area.1",
@@ -784,49 +781,19 @@ DECK: list[DrcRule] = [
         # `Region.holes()` as the checked region; an unslotted plate derives
         # an empty region, which stays clean, not an error.)
         scope="m1",  # sky130A_mr.drc "m1.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m1.7"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m1.7"),
     ),
     DrcRule(
         id="licon1.width.1",
-        description=(
-            "minimum licon1 size (approximates the official fixed-size "
-            "min/max-length rule as a minimum-width check)"
-        ),
-        layer=(66, 44),  # licon1.drawing
+        description="ordinary licon1 size (0.17 um)",
+        layer=(66, 44),
         check="width",
-        threshold_dbu=170,  # 0.17 um
-        # sky130.lydrc rule "licon.1":
-        #   licon.not(poly.interacting(poly_rs).and(rpm)).edges
-        #     .without_length(0.17)
-        # -> "licon.1 : minimum/maximum width of licon : 0.17um"
-        # The same rule in sky130A_mr.drc (issue #2594), which states the
-        # min-and-max nature in one predicate rather than two halves:
-        #   prec_resistor = (rpm | urpm) & psdm & (poly.interacting(poly_rs))
-        #   licon.not(prec_resistor).drc(length != 0.17)
-        # -> "licon.1: min/max. licon length : 0.17um"
-        # So licon1 is a *fixed*-size cut, 0.17um on every edge -- which is
-        # why (66, 44) is an entry in `gen_layer_params`'
-        # `_PDK_CUT_FIXED_SIZE_UM` (issue #2594): before that, every `klt gen`
-        # generator drew its licon1 cuts at the PDK-generic 0.22um contact
-        # budget, over the upstream *maximum*. This rule exists so the deck
-        # carries the minimum half of that rule at all (before #2594 licon1
-        # had no width rule of any kind here, only enclosure rules), and so
-        # the fixed-size table has a deck minimum to agree with.
-        #
-        # No `threshold_max_dbu` yet (issue #2388): via.width.1 below has
-        # taken its max half, but this rule's is still deferred -- see the
-        # compound-layer narrowing note below.
-        # Two approximations stay even once it lands, both the same shape
-        # via.width.1 already documents: the *rectangularity* half
-        # ("licon.1_c", "licon should be rectangle") cannot be expressed as a
-        # bounding-box bound, and the precision-poly-resistor exemption above
-        # (`prec_resistor`, whose licons are 0.19um/2.0um per "licon.1b/c")
-        # is a compound-layer narrowing this engine does not evaluate --
-        # harmless for a *minimum* of 0.17um, since both exempt sizes exceed
-        # it, but a reason a future `threshold_max_dbu` here would need the
-        # narrowing first. See docs/cli/drc.md's "sky130" approximation notes.
-        scope="licon",  # sky130.lydrc "licon.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130.lydrc", "licon.1"),
+        threshold_dbu=170,
+        threshold_max_dbu=170,
+        # sky130A_mr.drc: licon.not((rpm | urpm) & psdm & poly.interacting(poly_rs)).
+        layer_selection=ORDINARY_LICON,
+        scope="licon",
+        provenance=_sky130_provenance(_MR_DRC_PATH, "licon.1"),
     ),
     DrcRule(
         id="diff.enclosing.licon.1",
@@ -849,39 +816,17 @@ DECK: list[DrcRule] = [
         layer=(65, 44),  # tap.drawing
         other_layer=(66, 44),  # licon1.drawing
         check="enclosing",
-        threshold_dbu=0,  # 0.0 um -- see the approximation note below
-        # sky130.lydrc rule "licon.7":
-        #   licon_edges_with_less_enclosure_tap =
-        #     tap.enclosing(licon, 0.12, projection).second_edges
-        #   opposite1 = (licon.edges - licon_edges_with_less_enclosure_tap)
-        #     .width(0.17 + 1.dbu, projection).polygons
-        #   licon.not_interacting(opposite1).output("licon.7", ...)
-        # -> "licon.7 : min. tap enclosure of licon by one of 2 opposite
-        #    edges : 0.12um" (issue #2321 -- before this rule, a licon1 cut
-        # drawn on a tap tie ring was enclosure-unchecked:
+        threshold_dbu=0,  # 0.0 um -- the containment half of licon.7
+        # sky130.lydrc rule "licon.7" (issue #2321 -- before this rule, a
+        # licon1 cut drawn on a tap tie ring was enclosure-unchecked:
         # diff.enclosing.licon.1 above only ever read diff.drawing shapes,
         # and licon.5 itself is diff-scoped in the source, so there is no
-        # 0.04um tap rule to mirror it with.)
-        #
-        # Approximation (the same one li1.enclosing.licon1.1 above makes for
-        # the identically-derived li.5 -- see that rule's note and the #551
-        # threshold-fidelity exception note in the module docstring):
-        # licon.7 does not require 0.12um of tap enclosure on every side of
-        # a licon, only on one of the two pairs of opposite edges -- a
-        # per-edge-pair conditional this vocabulary cannot express, and real
-        # sky130 layout takes advantage of it (a tap cell's cut sits flush
-        # with the tap edge on one side), so an unconditional 0.12um check
-        # would flag correct-by-construction geometry. What licon.7
-        # unconditionally implies, and what our vocabulary can express
-        # exactly, is the zero-margin floor: the tap must actually cover the
-        # licon cut it hosts. A zero threshold makes `enclosing_check` itself
-        # report nothing and carries the whole rule in `_run_check`'s
-        # `outside_region` escape term (`drc.py`) -- the same shape as
-        # li1.enclosing.licon1.1 and gf180mcu's zero-threshold
-        # metal1.enclosing.via1.1. The accepted residue, identical to
-        # li1.enclosing.licon1.1's: a cut with an insufficient-but-present
-        # enclosure on every side (e.g. 0.05um all round, where the source
-        # demands 0.12um on one opposite pair) still passes this floor.
+        # 0.04um tap rule to mirror it with). A zero threshold makes
+        # `enclosing_check` itself report nothing and carries the whole rule
+        # in `_run_check`'s `outside_region` escape term (`drc.py`): the tap
+        # must actually cover the licon cut it hosts. licon.7's 0.12 um
+        # margin is tap.enclosing_adjacent.licon.1 (`sky130_cuts`), which
+        # can also flag a partly escaping cut with two adjacent short edges.
         scope="licon",  # sky130.lydrc "licon.*" rule-id family (#566)
     ),
     DrcRule(
@@ -898,79 +843,40 @@ DECK: list[DrcRule] = [
     ),
     DrcRule(
         id="li1.enclosing.licon1.1",
-        description=(
-            "li1 (local interconnect) must cover licon1 (approximates the "
-            "official two-adjacent-edges enclosure rule as its zero-margin "
-            "floor)"
-        ),
+        description="li1 (local interconnect) must cover licon1",
         layer=(67, 20),  # li1.drawing -- the conductor *above* the cut
         other_layer=(66, 44),  # licon1.drawing
         check="enclosing",
-        threshold_dbu=0,  # 0.0 um -- see the approximation note below
-        # sky130A_mr.drc rule "li.5":
-        #   li.enclosing(licon_peri, 0.08, projection).second_edges
-        #     -> .width(angle_limit(100.0), 1.dbu) -> licon.interacting(...)
-        # -> "li.5 : min. li enclosure of licon of 2 adjacent edges : 0.08um"
-        #
-        # Approximation (threshold *is* modified here, unlike every other
-        # rule in this deck -- see the module docstring's own li.5 note):
-        # li.5 does not require 0.08um of li enclosure on every side of a
-        # licon, only on *two adjacent* edges, which lets real layout land a
-        # minimum-width li strap flush with the cut on the other two. Our
-        # vocabulary has no way to express that per-edge-pair conditional, so
-        # transcribing 0.08um as a plain, unconditional enclosure check would
-        # be actively wrong rather than merely conservative: measured against
-        # this repo's own sky130 corpus it flags 6-56 violations per
-        # standard cell and 6566 across the OpenROAD-produced GCD macro
-        # (`tests/corpus/place_and_route/gcd.gds.gz`) -- all correct-by-
-        # construction geometry. What li.5 *unconditionally* implies, and
-        # what our vocabulary can express exactly, is the zero-margin floor:
-        # the li1 conductor must actually cover the licon1 cut it lands on.
+        # #5737: every licon (diff, tap and poly) lands on li1
+        require_containment=True,
+        threshold_dbu=0,  # 0.0 um -- the containment half of li.5
         # A zero threshold makes `enclosing_check` itself report nothing and
         # carries the whole rule in `_run_check`'s `outside_region` escape
         # term (`drc.py`) -- the same shape as gf180mcu's own zero-threshold
-        # `metal1.enclosing.via1.1` ("V1.3a"), which the gf180mcu DRM
-        # publishes as literally 0.0um. This closes the asymmetry issue #551
-        # reports (`diff`/`poly` -- the layers *below* licon1 -- were checked,
-        # the conductor *above* it was not) without the false positives.
+        # `metal1.enclosing.via1.1` ("V1.3a"): the li1 conductor must
+        # actually cover the licon1 cut it lands on (issue #551: `diff`/
+        # `poly`, the layers *below* licon1, were checked, the conductor
+        # *above* it was not). li.5's 0.08 um margin is
+        # li1.enclosing_adjacent.licon1.1 (`sky130_cuts`); it is not this rule's
+        # threshold because li.5 asks for it on one of every two adjacent
+        # edges only. A plain 0.08 um enclosure check flags 6-56 sites per
+        # standard cell of this repo's sky130 corpus and 6566 across the
+        # OpenROAD-produced GCD macro
+        # (`tests/corpus/place_and_route/gcd.gds.gz`) -- all
+        # correct-by-construction minimum-width li straps flush with their
+        # cut on two opposite sides.
     ),
     DrcRule(
         id="mcon.width.1",
-        description=(
-            "minimum mcon (li1<->met1 via) size (approximates the official "
-            "fixed-size min/max-length rule as a minimum-width check)"
-        ),
-        layer=(67, 44),  # mcon.drawing
+        description="ordinary non-ring mcon size (0.17 um)",
+        layer=(67, 44),
         check="width",
-        threshold_dbu=170,  # 0.17 um
-        # sky130.lydrc rule "ct.1": mcon.edges.without_length(0.17)
-        # -> "ct.1 : minimum/maximum width of mcon : 0.17um"
-        # The same rule in sky130A_mr.drc (issue #2594) splits into the two
-        # halves and narrows them to mcon outside areaid:ce:
-        #   rectMCON_peri = mcon.not(ring-shaped mcon).outside(areaid_ce)
-        #   rectMCON_peri.drc(width < 0.17)  -> "ct.1_a : minimum width of
-        #     mcon : 0.17um"
-        #   rectMCON_peri.drc(length > 0.17) -> "ct.1_b : maximum length of
-        #     mcon : 0.17um"
-        # So mcon is a *fixed*-size cut, 0.17um -- hence (67, 44)'s entry in
-        # `gen_layer_params`' `_PDK_CUT_FIXED_SIZE_UM` (issue #2594); before
-        # that, `klt gen compose`'s li1<->met1 via drops were drawn at the
-        # PDK-generic 0.22um contact budget, over the upstream maximum, and
-        # this deck had no mcon width rule of any kind to notice.
-        #
-        # No `threshold_max_dbu` yet: still deferred under issue #2388
-        # (via.width.1 below has taken its own).
-        # Approximations that stay regardless, both mirroring via.width.1's:
-        # the rectangularity half ("ct.1 : non-ring mcon should be
-        # rectangular") is not a bounding-box bound, and sky130A_mr.drc's
-        # areaid:ce / ring-shaped-mcon narrowings ("ct.3"/"ct.3_a" cover
-        # ring-shaped mcon separately, at 0.17-0.175um) are compound-layer
-        # expressions this engine does not evaluate -- note sky130.lydrc's own
-        # "ct.1" applies the same 0.17um unconditionally, and this curated
-        # deck models no areaid.* layer anywhere (see met2.enclosing.via.1's
-        # own note on "m2.4_b").
-        scope="ct",  # sky130.lydrc "ct.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130.lydrc", "ct.1"),
+        threshold_dbu=170,
+        threshold_max_dbu=170,
+        # Non-ring mcon outside areaid:ce includes edge- and corner-touching cuts.
+        layer_selection=ORDINARY_MCON,
+        scope="ct",
+        provenance=_sky130_provenance(_MR_DRC_PATH, "ct.1_a/ct.1_b"),
     ),
     DrcRule(
         id="mcon.space.1",
@@ -1005,7 +911,7 @@ DECK: list[DrcRule] = [
         # into its "Four more...approximate a max-bound rule" list; that
         # was a miscategorization and has been corrected.
         scope="m2",  # sky130A_mr.drc "m2.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m2.1"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m2.1"),
     ),
     DrcRule(
         id="met2.space.1",
@@ -1019,7 +925,7 @@ DECK: list[DrcRule] = [
         # the same approximation met1.space.1 above already makes for its
         # own wide-metal exception, "m1.3ab".)
         scope="m2",  # sky130A_mr.drc "m2.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m2.2"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m2.2"),
     ),
     DrcRule(
         id="via.width.1",
@@ -1048,7 +954,7 @@ DECK: list[DrcRule] = [
         # L-shaped cut that fits inside a 0.15um box, so rectangularity is
         # not enforced. See docs/cli/drc.md's "sky130" approximation notes.
         scope="via",  # sky130A_mr.drc "via.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via.1a_a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via.1a_a"),
     ),
     DrcRule(
         id="via.space.1",
@@ -1059,7 +965,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "via.2": via.space(0.17, euclidian)
         # -> "via.2 : min. via spacing : 0.17um"
         scope="via",  # sky130A_mr.drc "via.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via.2"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via.2"),
     ),
     DrcRule(
         id="met1.enclosing.via.1",
@@ -1067,14 +973,16 @@ DECK: list[DrcRule] = [
         layer=(68, 20),  # met1.drawing
         other_layer=(68, 44),  # via.drawing
         check="enclosing",
+        # #5737: every via cut lands on met1 (met1<->met2)
+        require_containment=True,
         threshold_dbu=55,  # 0.055 um
         # sky130A_mr.drc rule "via.4a": m1.edges.enclosing(via, 0.055,
         # euclidian) -> "via.4a : min. m1 enclosure of 0.15um via : 0.055um"
         # (the 2-adjacent-edges-relaxed refinement, "via.5a" (0.085um), is
         # modelled by met1.enclosing_adjacent.via.1 below; "m1.5", the
-        # mcon sibling, is still not modelled.)
+        # mcon sibling, by met1.enclosing_adjacent.mcon.1 (`sky130_cuts`).)
         scope="via",  # sky130A_mr.drc "via.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via.4a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via.4a"),
     ),
     DrcRule(
         id="met1.enclosing_adjacent.via.1",
@@ -1089,7 +997,7 @@ DECK: list[DrcRule] = [
         # (a corner of short edges; two opposite short edges are legal --
         # see drc.py `_run_enclosing_adjacent_check`, #3316).
         scope="via",  # sky130A_mr.drc "via.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via.5a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via.5a"),
     ),
     DrcRule(
         id="met2.enclosing.via.1",
@@ -1097,6 +1005,8 @@ DECK: list[DrcRule] = [
         layer=(69, 20),  # met2.drawing
         other_layer=(68, 44),  # via.drawing
         check="enclosing",
+        # #5737: every via cut lands on met2 (met1<->met2)
+        require_containment=True,
         threshold_dbu=55,  # 0.055 um
         # sky130A_mr.drc rule "m2.4": m2.enclosing(via_outside_periphery,
         # 0.055, euclidian) -> "m2.4 : min. m2 enclosure of via : 0.055um"
@@ -1120,7 +1030,7 @@ DECK: list[DrcRule] = [
         # (a corner of short edges; two opposite short edges are legal --
         # see drc.py `_run_enclosing_adjacent_check`, #3316).
         scope="m2",  # sky130A_mr.drc "m2.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m2.5"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m2.5"),
     ),
     DrcRule(
         id="met2.area.1",
@@ -1135,7 +1045,7 @@ DECK: list[DrcRule] = [
         # this rule was previously cited but not transcribed, since no
         # "area" check primitive existed yet).
         scope="m2",  # sky130A_mr.drc "m2.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m2.6"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m2.6"),
     ),
     DrcRule(
         id="met2.holes_area.1",
@@ -1154,7 +1064,7 @@ DECK: list[DrcRule] = [
         # holes-area sibling of met2.area.1's "m2.6" above -- see
         # met1.holes_area.1's own note above for the shared derivation).
         scope="m2",  # sky130A_mr.drc "m2.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m2.7"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m2.7"),
     ),
     # met3/via2 rule coverage (issue #776), mirroring the met2/via rule
     # shapes above -- see the module docstring's own #776 note for
@@ -1168,7 +1078,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "m3.1": m3.width(0.3, euclidian)
         # -> "m3.1 : min. m3 width : 0.3um"
         scope="m3",  # sky130A_mr.drc "m3.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m3.1"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m3.1"),
     ),
     DrcRule(
         id="met3.space.1",
@@ -1182,7 +1092,7 @@ DECK: list[DrcRule] = [
         # the same approximation met1.space.1/met2.space.1 above already
         # make for their own wide-metal exceptions.)
         scope="m3",  # sky130A_mr.drc "m3.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m3.2"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m3.2"),
     ),
     DrcRule(
         id="via2.width.1",
@@ -1208,7 +1118,7 @@ DECK: list[DrcRule] = [
         # bounding-box bound cannot reject. See docs/cli/drc.md's "sky130"
         # approximation notes.
         scope="via2",  # sky130A_mr.drc "via2.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via2.1a_a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via2.1a_a"),
     ),
     DrcRule(
         id="via2.space.1",
@@ -1219,7 +1129,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "via2.2": via2.space(0.2, euclidian)
         # -> "via2.2 : min. via2 spacing : 0.2um"
         scope="via2",  # sky130A_mr.drc "via2.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via2.2"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via2.2"),
     ),
     DrcRule(
         id="met2.enclosing.via2.1",
@@ -1227,11 +1137,13 @@ DECK: list[DrcRule] = [
         layer=(69, 20),  # met2.drawing
         other_layer=(69, 44),  # via2.drawing
         check="enclosing",
+        # #5737: every via2 cut lands on met2 (met2<->met3)
+        require_containment=True,
         threshold_dbu=40,  # 0.04 um
         # sky130A_mr.drc rule "via2.4": m2.enclosing(via2, 0.04, euclidian)
         # -> "via2.4 : min. m2 enclosure of via2 : 0.04um"
         scope="via2",  # sky130A_mr.drc "via2.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via2.4"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via2.4"),
     ),
     DrcRule(
         id="met3.enclosing.via2.1",
@@ -1239,6 +1151,8 @@ DECK: list[DrcRule] = [
         layer=(70, 20),  # met3.drawing
         other_layer=(69, 44),  # via2.drawing
         check="enclosing",
+        # #5737: every via2 cut lands on met3 (met2<->met3)
+        require_containment=True,
         threshold_dbu=65,  # 0.065 um
         # sky130A_mr.drc rule "m3.4": m3.enclosing(via2, 0.065, euclidian)
         # -> "m3.4 : min. m3 enclosure of via2 : 0.065um"
@@ -1261,7 +1175,7 @@ DECK: list[DrcRule] = [
         # the violation; two opposite short edges are legal -- see drc.py
         # `_run_enclosing_adjacent_check`, #3316).
         scope="via2",  # sky130A_mr.drc "via2.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via2.5"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via2.5"),
     ),
     DrcRule(
         id="met3.area.1",
@@ -1273,7 +1187,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "m3.6": m3.with_area(0..0.240)
         # -> "m3.6 : min. m3 area : 0.240um²" (issue #1955)
         scope="m3",  # sky130A_mr.drc "m3.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m3.6"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m3.6"),
     ),
     DrcRule(
         id="met3.holes_area.1",
@@ -1292,7 +1206,7 @@ DECK: list[DrcRule] = [
         # holes-area sibling of met3.area.1's "m3.6" above -- see
         # met1.holes_area.1's own note above for the shared derivation).
         scope="m3",  # sky130A_mr.drc "m3.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m3.7"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m3.7"),
     ),
     # met4/via3 rule coverage (issue #776), mirroring the met3/via2 rule
     # shapes just above.
@@ -1305,7 +1219,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "m4.1": m4.width(0.3, euclidian)
         # -> "m4.1 : min. m4 width : 0.3um"
         scope="m4",  # sky130A_mr.drc "m4.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m4.1"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m4.1"),
     ),
     DrcRule(
         id="met4.space.1",
@@ -1319,7 +1233,7 @@ DECK: list[DrcRule] = [
         # the same approximation met3.space.1 above already makes for its
         # own wide-metal exception.)
         scope="m4",  # sky130A_mr.drc "m4.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m4.2"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m4.2"),
     ),
     DrcRule(
         id="via3.width.1",
@@ -1344,7 +1258,7 @@ DECK: list[DrcRule] = [
         # bounding-box bound cannot reject. See docs/cli/drc.md's "sky130"
         # approximation notes.
         scope="via3",  # sky130A_mr.drc "via3.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via3.1_a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via3.1_a"),
     ),
     DrcRule(
         id="via3.space.1",
@@ -1355,7 +1269,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "via3.2": via3.space(0.2, euclidian)
         # -> "via3.2 : min. via3 spacing : 0.2um"
         scope="via3",  # sky130A_mr.drc "via3.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via3.2"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via3.2"),
     ),
     DrcRule(
         id="met3.enclosing.via3.1",
@@ -1369,7 +1283,7 @@ DECK: list[DrcRule] = [
         # (the 2-adjacent-edges-relaxed refinement, "via3.5" (0.09um), is
         # met3.enclosing_adjacent.via3.1.)
         scope="via3",  # sky130A_mr.drc "via3.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via3.4"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via3.4"),
     ),
     DrcRule(
         id="met3.enclosing_adjacent.via3.1",
@@ -1384,7 +1298,7 @@ DECK: list[DrcRule] = [
         # (a corner of short edges; two opposite short edges are legal --
         # see drc.py `_run_enclosing_adjacent_check`, #3316).
         scope="via3",  # sky130A_mr.drc "via3.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via3.5"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via3.5"),
     ),
     DrcRule(
         id="met4.enclosing.via3.1",
@@ -1392,6 +1306,8 @@ DECK: list[DrcRule] = [
         layer=(71, 20),  # met4.drawing
         other_layer=(70, 44),  # via3.drawing
         check="enclosing",
+        # #5737: every via3 cut lands on met4 (capm via3 still reaches met4)
+        require_containment=True,
         threshold_dbu=65,  # 0.065 um
         # sky130A_mr.drc rule "m4.3": m4.enclosing(via3, 0.065, euclidian)
         # -> "m4.3 : min. m4 enclosure of via3 : 0.065um"
@@ -1407,7 +1323,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "m4.4a": m4.with_area(0..0.240)
         # -> "m4.4a : min. m4 area : 0.240um²" (issue #1955)
         scope="m4",  # sky130A_mr.drc "m4.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m4.4a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m4.4a"),
     ),
     DrcRule(
         id="met4.holes_area.1",
@@ -1426,7 +1342,7 @@ DECK: list[DrcRule] = [
         # holes-area sibling of met4.area.1's "m4.4a" above -- see
         # met1.holes_area.1's own note above for the shared derivation).
         scope="m4",  # sky130A_mr.drc "m4.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m4.7"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m4.7"),
     ),
     # met5/via4 rule coverage (issue #776), mirroring the met4/via3 rule
     # shapes just above.
@@ -1439,7 +1355,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "m5.1": m5.width(1.6, euclidian)
         # -> "m5.1 : min. m5 width : 1.6um"
         scope="m5",  # sky130A_mr.drc "m5.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m5.1"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m5.1"),
     ),
     DrcRule(
         id="met5.space.1",
@@ -1450,7 +1366,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "m5.2": m5.space(1.6, euclidian)
         # -> "m5.2 : min. m5 spacing : 1.6um"
         scope="m5",  # sky130A_mr.drc "m5.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m5.2"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m5.2"),
     ),
     DrcRule(
         id="via4.width.1",
@@ -1475,7 +1391,7 @@ DECK: list[DrcRule] = [
         # bounding-box bound cannot reject. See docs/cli/drc.md's "sky130"
         # approximation notes.
         scope="via4",  # sky130A_mr.drc "via4.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via4.1_a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via4.1_a"),
     ),
     DrcRule(
         id="via4.space.1",
@@ -1486,7 +1402,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "via4.2": via4.space(0.8, euclidian)
         # -> "via4.2 : min. via4 spacing : 0.8um"
         scope="via4",  # sky130A_mr.drc "via4.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via4.2"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via4.2"),
     ),
     DrcRule(
         id="met4.enclosing.via4.1",
@@ -1498,7 +1414,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "via4.4": m4.enclosing(via4, 0.19, euclidian)
         # -> "via4.4 : min. m4 enclosure of via4 : 0.19um"
         scope="via4",  # sky130A_mr.drc "via4.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "via4.4"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "via4.4"),
     ),
     DrcRule(
         id="met5.enclosing.via4.1",
@@ -1506,6 +1422,8 @@ DECK: list[DrcRule] = [
         layer=(72, 20),  # met5.drawing
         other_layer=(71, 44),  # via4.drawing
         check="enclosing",
+        # #5737: every via4 cut lands on met5 (capm2 via4 still reaches met5)
+        require_containment=True,
         threshold_dbu=310,  # 0.31 um
         # sky130A_mr.drc rule "m5.3": m5.enclosing(via4, 0.31, euclidian)
         # -> "m5.3 : min. m5 enclosure of via4 : 0.31um"
@@ -1521,7 +1439,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "m5.4": m5.with_area(0..4.0)
         # -> "m5.4 : min. m5 area : 4.0um²" (issue #1955)
         scope="m5",  # sky130A_mr.drc "m5.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m5.4"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m5.4"),
     ),
     DrcRule(
         id="met5.holes_area.1",
@@ -1540,12 +1458,11 @@ DECK: list[DrcRule] = [
         # holes-area sibling of met5.area.1's "m5.4" above -- see
         # met1.holes_area.1's own note above for the shared derivation).
         scope="m5",  # sky130A_mr.drc "m5.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "m5.7"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "m5.7"),
     ),
     # capm (met3 MiM-cap top plate) rule coverage (issue #776). capm.3's
-    # commented-out compound variant and capm.2b/capm.2b_a/capm.11 (each
-    # defined on a compound boolean layer expression) are not modelled --
-    # see the module docstring's own #776 note.
+    # commented-out compound variant and capm.2b/capm.2b_a/capm.11 (compound
+    # boolean layers) are not modelled -- see the docstring's #776 note.
     DrcRule(
         id="capm.width.1",
         description="minimum capm (met3 MiM-cap top plate) width",
@@ -1555,7 +1472,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "capm.1": capm.width(1.0, euclidian)
         # -> "capm.1 : min. capm width : 1.0um"
         scope="capm",  # sky130A_mr.drc "capm.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "capm.1"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "capm.1"),
     ),
     DrcRule(
         id="capm.space.1",
@@ -1566,7 +1483,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "capm.2a": capm.space(0.84, euclidian)
         # -> "capm.2a : min. capm spacing : 0.84um"
         scope="capm",  # sky130A_mr.drc "capm.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "capm.2a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "capm.2a"),
     ),
     DrcRule(
         id="met3.enclosing.capm.1",
@@ -1578,8 +1495,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "capm.3": m3.enclosing(capm, 0.14, euclidian)
         # -> "capm.3 : min. m3 enclosure of capm : 0.14um"
         # (the source deck's own commented-out compound variant,
-        # `capm.and(m3).enclosing(m3, 0.14, euclidian)`, is not the shipped
-        # rule and is not transcribed here.)
+        # `capm.and(m3).enclosing(m3, 0.14, euclidian)`, is not transcribed.)
         scope="capm",  # sky130A_mr.drc "capm.*" rule-id family (#566)
     ),
     DrcRule(
@@ -1602,14 +1518,12 @@ DECK: list[DrcRule] = [
         threshold_dbu=140,  # 0.14 um
         # sky130A_mr.drc rule "capm.5": capm.separation(via3, 0.14, euclidian)
         # -> "capm.5 : min. capm spacing to via3 : 0.14um"
-        # (unlike this deck's other enclosing/space rules, this transcribes
-        # exactly: the source rule is a plain, uncompounded two-layer check.)
+        # The distinct via2-under-met3 check (capm.8) remains unmodeled.
         scope="capm",  # sky130A_mr.drc "capm.*" rule-id family (#566)
     ),
     # capm2 (met4 MiM-cap top plate, official rule-id prefix "cap2m") rule
     # coverage (issue #776), mirroring the capm rule shapes just above.
-    # cap2m.3's compound variant and cap2m.2b/cap2m.2b_a/cap2m.11 are not
-    # modelled -- same reasons as capm's own compound-expression siblings.
+    # cap2m.3's compound variant and cap2m.2b/cap2m.2b_a/cap2m.11: as capm's above.
     DrcRule(
         id="capm2.width.1",
         description="minimum capm2 (met4 MiM-cap top plate) width",
@@ -1619,7 +1533,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "cap2m.1": cap2m.width(1.0, euclidian)
         # -> "cap2m.1 : min. cap2m width : 1.0um"
         scope="cap2m",  # sky130A_mr.drc "cap2m.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "cap2m.1"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "cap2m.1"),
     ),
     DrcRule(
         id="capm2.space.1",
@@ -1630,7 +1544,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "cap2m.2a": cap2m.space(0.84, euclidian)
         # -> "cap2m.2a : min. cap2m spacing : 0.84um"
         scope="cap2m",  # sky130A_mr.drc "cap2m.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "cap2m.2a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "cap2m.2a"),
     ),
     DrcRule(
         id="met4.enclosing.capm2.1",
@@ -1642,9 +1556,8 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "cap2m.3_a": m4.enclosing(cap2m, 0.14, euclidian)
         # -> "cap2m.3_a : min. m4 enclosure of cap2m : 0.14um"
         # (the source deck's own compound variant, "cap2m.3" --
-        # `cap2m.and(m4).enclosing(m4, 0.14, euclidian)` -- is not
-        # transcribed here; same choice as capm.3/met3.enclosing.capm.1
-        # above.)
+        # `cap2m.and(m4).enclosing(m4, 0.14, euclidian)`, is not transcribed;
+        # same choice as capm.3/met3.enclosing.capm.1 above.)
         scope="cap2m",  # sky130A_mr.drc "cap2m.*" rule-id family (#566)
     ),
     DrcRule(
@@ -1686,7 +1599,7 @@ DECK: list[DrcRule] = [
         # sky130.lydrc rule "nwell.1a": nwell.width(0.84, euclidian)
         # -> "nwell.1a : min. nwell width : 0.84um"; native id "nwell.1" (#5253)
         scope="nwell",  # sky130.lydrc "nwell.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "nwell.1"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "nwell.1"),
     ),
     DrcRule(
         id="nwell.space.1",
@@ -1719,7 +1632,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "rpm.1a": rpm.width(1.27, euclidian)
         # -> "rpm.1a : min. rpm width : 1.27um"
         scope="rpm",  # sky130A_mr.drc "rpm.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "rpm.1a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "rpm.1a"),
     ),
     DrcRule(
         id="urpm.width.1",
@@ -1730,7 +1643,7 @@ DECK: list[DrcRule] = [
         # sky130A_mr.drc rule "urpm.1a": urpm.width(1.27, euclidian)
         # -> "urpm.1a : min. rpm width : 1.27um"
         scope="urpm",  # sky130A_mr.drc "urpm.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "urpm.1a"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "urpm.1a"),
     ),
     DrcRule(
         id="nwell.enclosed.hvi.1",
@@ -1750,250 +1663,24 @@ DECK: list[DrcRule] = [
         # `rdl` (74/20), `uhvi` (74/22) and `vhvi` (74/21) terms of
         # `hvmarker` are NOT modelled (a single `other_layer`): a well
         # inside one of those markers but touching hvi would be flagged.
-        # Those layers are not drawn by this curated deck, and a well
-        # touching hvi while sitting in another marker is not a layout this
-        # deck's PDK-cell inputs produce. The margin half (`threshold_dbu`)
-        # is 0 because the runset checks containment only.
+        # Those layers are not drawn by this deck, and a well touching hvi
+        # inside another marker is not a layout its PDK-cell inputs produce.
+        # The margin half (`threshold_dbu`) is 0: the runset checks containment only.
         scope="nwell",  # sky130A_mr.drc "nwell.*" rule-id family (#566)
-        provenance=_sky130_provenance("sky130/klayout/sky130A_mr.drc", "nwell.9"),
+        provenance=_sky130_provenance(_MR_DRC_PATH, "nwell.9"),
     ),
 ]
 
-# ---------------------------------------------------------------------------
-# Manufacturing-grid / corner-angle rules -- the source deck's own `OFFGRID`
-# rule group (issue #2642)
-# ---------------------------------------------------------------------------
-#
-# `sky130.lydrc` declares three rule groups it can run, as plain Ruby locals
-# near the top of the script:
-#
-#     FEOL    = false # front-end-of-line checks
-#     BEOL    = true # back-end-of-line checks
-#     OFFGRID = true # manufacturing grid/angle checks
-#
-# -- i.e. the grid/angle group is **on by default** in the deck a foundry
-# signs off against, and (unlike `FEOL`) is not one of the groups that ships
-# switched off. Until this issue the curated deck transcribed nothing from it
-# at all, on any layer: `klt drc`'s "clean" verdict was silent about a defect
-# class the real deck actively flags, and the only way to notice was to
-# cross-check a `klt precheck --grid-um 0.005` census (a separate,
-# deck-independent, caller-supplied check -- see `docs/cli/precheck.md`)
-# against a clean `klt drc` run on the same layout.
-#
-# The group's body is one or two calls per drawn layer:
-#
-#     dnwell.ongrid(0.005).output("dnwell_OFFGRID", "x.1b : OFFGRID vertex on dnwell")
-#     dnwell.with_angle(0 .. 45).output("dnwell_angle",
-#                                    "x.3a : non 45 degree angle dnwell")
-#
-# so the transcription below is a table with one row per source-deck layer,
-# in the source block's own line order, rather than ~75 near-identical
-# `DrcRule(...)` literals: a row-per-source-line table can be diffed directly
-# against that contiguous section of the upstream file, which is the property
-# that makes a transcription of this size reviewable. The rules it builds are
-# ordinary `DrcRule` entries appended to `DECK` (`DECK += ...` below), and
-# they live in *this* module on purpose -- `decks.deck_source_path()` hashes
-# this file as the deck's identity for `provenance.deck.content_hash`, so a
-# rule table moved to a sibling module would be invisible to that hash.
-#
-# Grid: **0.005um for every checked layer**, verbatim -- the source block
-# passes the same literal `0.005` to all 38 `ongrid` calls, with no per-layer
-# variation to get wrong. Expressed as `grid_um` (a real physical distance
-# rescaled against the layout's own dbu), not `threshold_dbu`; see that
-# field's docstring in `decks/rules.py`.
-#
-# Angle: two published limits, per layer, under two official rule ids --
-# `x.3a` ("non 45 degree angle <layer>", `with_angle(0 .. 45)`) on the
-# implant/well/metal layers, and `x.2` ("non 90 degree angle <layer>",
-# `with_angle(0 .. 90)`) on poly, the cut/via layers, and `mf`. What the
-# upstream primitive actually enforces is a *minimum interior corner angle*,
-# not "every edge lies on a multiple of 45 degrees" -- see
-# `DrcRule.angle_limit_deg` and `drc.py`'s `_run_angle_check` for the
-# verified semantics. This deck transcribes the primitive and the value the
-# source deck uses, and documents the gap, rather than "correcting" the rule
-# into something whose verdict is no longer comparable to the PDK deck's own.
-#
-# Two deliberate deviations, both recorded rather than silently defaulted:
-#
-# 1. `diff`/`tap` angle: the source deck does not apply one limit to these
-#    two layers. It splits each by a *three-input derived* layer --
-#
-#        diff.not(areaid_en.and(uhvi)).with_angle(0 .. 90) -> "x.2"
-#        diff.and(areaid_en.and(uhvi)).with_angle(0 .. 45) -> "x.2c"
-#
-#    -- i.e. 90 degrees outside the extended-drain/ultra-high-voltage marker
-#    intersection and 45 degrees inside it. `DerivedLayer` combines exactly
-#    two drawn layers, so neither half is expressible here. Both rows below
-#    therefore transcribe the **45-degree floor** (`x.2c`), the weaker of the
-#    two limits: every corner it flags is also flagged by the official deck
-#    (a corner under 45 degrees is under 90 too), so this can only
-#    under-report, never produce a finding the real deck would not. That is
-#    the same "transcribe the unconditional floor rather than the published
-#    conditional value" pattern this module's own threshold-fidelity note
-#    (see the module docstring, `li1.enclosing.licon1.1`/
-#    `tap.enclosing.licon.1`) already established. These two rules are also
-#    the only ones in this group left `voltage_independent=False`: their
-#    source rule genuinely publishes two columns, so the
-#    `coverage.voltage_domain_warnings` gate's "may have applied the wrong
-#    column" premise does hold for them (issue #552/#2369). Every other row
-#    here publishes a single value for every layer and voltage domain, which
-#    is what `voltage_independent=True` asserts.
-#
-# 2. `areaid_re` (areaid.rfdiode, 81/125) is checked `ongrid` but has **no
-#    `with_angle` call in the OFFGRID block at all** -- the one layer in the
-#    block with a grid check and no angle check. Its angle constraint lives
-#    in the `FEOL` block instead, as a differently-identified rule
-#    (`areaid_re.with_angle(0 .. 90).output("rfdiode.1", ...)`), which this
-#    deck does not transcribe. So its row below carries `None` for the angle
-#    limit and this deck emits no `areaid_re.angle.*` rule: an absence copied
-#    from the source, not an omission by oversight.
-#
-# Layers the OFFGRID block checks *neither* grid nor angle on are recorded in
-# `OFFGRID_UNCHECKED_LAYERS` below rather than left to inference.
-
-#: The manufacturing grid every `ongrid` call in `sky130.lydrc`'s OFFGRID
-#: block passes, in micrometres (`layer.ongrid(0.005)`, 38 call sites, one
-#: literal). Also the grid a caller would pass to `klt precheck --grid-um`
-#: for this PDK.
-OFFGRID_GRID_UM = 0.005
-
-#: One row per layer `sky130.lydrc`'s `if OFFGRID ... end` block checks, in
-#: that block's own line order:
-#: ``(rule-id stem, (layer, datatype), angle limit in degrees or None,
-#: official angle rule id)``. The stem is this deck's own layer naming (so
-#: `m1` -> `met1`, matching `met1.width.1` et al.); the trailing comment on
-#: each row is the source deck's own variable name where it differs. An
-#: angle limit of `None` means the source block emits no `with_angle` call
-#: for that layer (see note 2 above).
-_OFFGRID_ROWS: tuple[tuple[str, tuple[int, int], float | None, str], ...] = (
-    ("dnwell", (64, 18), 45.0, "x.3a"),
-    ("nwell", (64, 20), 45.0, "x.3a"),
-    ("pwbm", (19, 44), 45.0, "x.3a"),
-    ("pwde", (124, 20), 45.0, "x.3a"),
-    ("hvtp", (78, 44), 45.0, "x.3a"),
-    ("hvtr", (18, 20), 45.0, "x.3a"),
-    ("lvtn", (125, 44), 45.0, "x.3a"),
-    ("ncm", (92, 44), 45.0, "x.3a"),
-    # `x.2`/`x.2c` pair, transcribed at the 45-degree floor -- see note 1.
-    ("diff", (65, 20), 45.0, "x.2c"),
-    ("tap", (65, 44), 45.0, "x.2c"),
-    ("tunm", (80, 20), 45.0, "x.3a"),
-    ("poly", (66, 20), 90.0, "x.2"),
-    ("rpm", (86, 20), 45.0, "x.3a"),
-    ("npc", (95, 20), 45.0, "x.3a"),
-    ("nsdm", (93, 44), 45.0, "x.3a"),
-    ("psdm", (94, 20), 45.0, "x.3a"),
-    ("licon1", (66, 44), 90.0, "x.2"),  # source deck: `licon`
-    ("li1", (67, 20), 45.0, "x.3a"),  # source deck: `li`
-    ("mcon", (67, 44), 90.0, "x.2"),
-    ("vpp", (82, 64), 45.0, "x.3a"),  # lyt layer-map: `capacitor.drawing`
-    ("met1", (68, 20), 45.0, "x.3a"),  # source deck: `m1`
-    ("via", (68, 44), 90.0, "x.2"),
-    ("met2", (69, 20), 45.0, "x.3a"),  # source deck: `m2`
-    ("via2", (69, 44), 90.0, "x.2"),
-    ("met3", (70, 20), 45.0, "x.3a"),  # source deck: `m3`
-    ("via3", (70, 44), 90.0, "x.2"),
-    ("nsm", (61, 20), 45.0, "x.3a"),
-    ("met4", (71, 20), 45.0, "x.3a"),  # source deck: `m4`
-    ("via4", (71, 44), 90.0, "x.2"),
-    ("met5", (72, 20), 45.0, "x.3a"),  # source deck: `m5`
-    ("pad", (76, 20), 45.0, "x.3a"),
-    ("mf", (76, 44), 90.0, "x.2"),  # lyt layer-map: `target.drawing`
-    ("hvi", (75, 20), 45.0, "x.3a"),
-    ("hvntm", (125, 20), 45.0, "x.3a"),
-    ("vhvi", (74, 21), 45.0, "x.3a"),
-    ("uhvi", (74, 22), 45.0, "x.3a"),
-    ("pwell_rs", (64, 13), 45.0, "x.3a"),  # lyt layer-map: `pwell.res`
-    # Grid-checked, angle-unchecked in the OFFGRID block -- see note 2.
-    ("areaid_re", (81, 125), None, ""),
-)
-
-#: Layers the source deck defines and this curated deck otherwise models, but
-#: which `sky130.lydrc`'s OFFGRID block checks **neither** grid nor angle on
-#: -- recorded so a reader can tell a transcribed absence from an untranscribed
-#: one (issue #2642's own "never silently default" requirement). Verified by
-#: reading every call in that block: the names below appear nowhere in it.
-#:
-#: The two MiM-capacitor top-plate marks are the interesting case, and exactly
-#: the "a layer is exempted while everything that contacts it is checked"
-#: shape the issue describes: `capm`/`capm2` carry width/space/enclosure rules
-#: in this deck (`capm.width.1`, ...) and sit directly on top of `via3`/`via4`
-#: and `met3`/`met4`, every one of which *is* grid- and angle-checked. So a
-#: layout whose MiM top plate is off-grid stays clean here, not because this
-#: deck declined to transcribe the rule but because the source deck declines
-#: to make it.
-OFFGRID_UNCHECKED_LAYERS: dict[tuple[int, int], str] = {
-    (89, 44): "capm.drawing -- no ongrid/with_angle call in the OFFGRID block",
-    (97, 44): "capm2.drawing (source deck `cap2m`) -- likewise unchecked",
-    (82, 44): "pnp.drawing -- device-recognition mark, not a patterned layer",
-    (79, 20): "urpm.drawing -- no ongrid/with_angle call in the OFFGRID block",
-}
+# The OFFGRID group lives in `sky130_offgrid` (pure move, size ceiling; #2642).
+DECK += offgrid_rules(_sky130_provenance)
+apply_well_tap_rule(DECK, _sky130_provenance)  # difftap.10, issue #9037
+apply_adjacent_cut_rules(DECK, _sky130_provenance)  # li.5/licon.7/m1.5, #10366
+apply_resistor_rules(DECK, _sky130_provenance)  # rpm.3/.7, issue #10367
 
 
-def _offgrid_rules() -> list[DrcRule]:
-    """Build the `DrcRule` entries for `_OFFGRID_ROWS` (issue #2642).
-
-    One `"ongrid"` rule per row, plus one `"angle"` rule for every row whose
-    source line emits a `with_angle` call. Every value comes from the table
-    above or from `OFFGRID_GRID_UM`; nothing is inferred here.
-    """
-    rules: list[DrcRule] = []
-    for stem, layer, angle_limit_deg, angle_rule_id in _OFFGRID_ROWS:
-        rid = native_output_id(stem, "OFFGRID", "x.1b")
-        rules.append(
-            DrcRule(
-                id=f"{stem}.ongrid.1",
-                description=(
-                    f"{stem} vertices must be on the "
-                    f"{OFFGRID_GRID_UM}um manufacturing grid"
-                ),
-                layer=layer,
-                check="ongrid",
-                threshold_dbu=0,  # unused by "ongrid" -- see grid_um
-                grid_um=OFFGRID_GRID_UM,
-                # sky130.lydrc OFFGRID block: `<layer>.ongrid(0.005)`
-                # -> "x.1b : OFFGRID vertex on <layer>"
-                scope="x",  # sky130.lydrc "x.*" rule-id family (#566)
-                provenance=_sky130_provenance("sky130/klayout/sky130.lydrc", rid),
-                # One grid for every layer and every voltage domain: the
-                # source block has no second column to have misread (#2369).
-                voltage_independent=True,
-            )
-        )
-        if angle_limit_deg is None:
-            continue
-        rid = native_output_id(stem, "angle", angle_rule_id)
-        rules.append(
-            DrcRule(
-                id=f"{stem}.angle.1",
-                description=(
-                    f"minimum {angle_limit_deg:g}-degree interior corner "
-                    f"angle on {stem}"
-                ),
-                layer=layer,
-                check="angle",
-                threshold_dbu=0,  # unused by "angle" -- see angle_limit_deg
-                angle_limit_deg=angle_limit_deg,
-                # sky130.lydrc OFFGRID block:
-                # `<layer>.with_angle(0 .. <limit>)`
-                # -> "<rule id> : non <limit> degree angle <layer>"
-                scope="x",  # sky130.lydrc "x.*" rule-id family (#566)
-                provenance=_sky130_provenance("sky130/klayout/sky130.lydrc", rid),
-                # `x.2c` is the diff/tap floor of a genuinely two-column
-                # source rule (note 1 above) -- the only rows here that keep
-                # the conservative default.
-                voltage_independent=angle_rule_id != "x.2c",
-            )
-        )
-    return rules
-
-
-DECK += _offgrid_rules()
-
-# (layer, datatype) -> "name.purpose" string, from sky130.lyt's layer-map,
-# used only to render violations[].layer as e.g. "poly.drawing" instead of
-# the bare "66/20" fallback.
+# sky130.lyt layer-map names for violations, `klt layers` and `klt deck rules`.
 LAYER_NAMES: dict[tuple[int, int], str] = {
+    **LATCHUP_MARKER_NAMES,  # areaid.ld/.sf/.sl/.sr/.ed (issue #10385)
     (64, 20): "nwell.drawing",
     (65, 20): "diff.drawing",
     (65, 44): "tap.drawing",
@@ -2015,18 +1702,16 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
     (72, 20): "met5.drawing",
     (89, 44): "capm.drawing",
     (97, 44): "capm2.drawing",
-    # High-voltage identification marker (issue #1369) -- see the
-    # `UNMODELED_VOLTAGE_MARKERS`/`EXTRACTION_DECK.mos_flavours` notes below
-    # for the layer/datatype provenance and what this deck now models with it.
+    # High-voltage identification marker (issue #1369) -- provenance and what
+    # this deck models with it: `UNMODELED_VOLTAGE_MARKERS`, `mos_flavours` below.
     (75, 20): "hvi.drawing",
     # Layers this deck first reads for the OFFGRID grid/angle group (issue
     # #2642, see `_OFFGRID_ROWS` above). Names are `sky130.lyt`'s own
-    # layer-map entries wherever it carries one -- note three that differ
-    # from the source DRC script's variable name (`vpp` is
-    # `capacitor.drawing`, `mf` is `target.drawing`, `pwell_rs` is
-    # `pwell.res`) -- and `<source variable>.drawing` for the three the
-    # sky130A layer-map does not name at all (`pwbm`, `pwde`, `uhvi`),
-    # which would otherwise render as a bare "19/44".
+    # layer-map entries wherever it carries one -- three differ from the
+    # source DRC script's variable name (`vpp` is `capacitor.drawing`, `mf`
+    # is `target.drawing`, `pwell_rs` is `pwell.res`) -- and `<source
+    # variable>.drawing` for the three sky130A's layer-map does not name at
+    # all (`pwbm`, `pwde`, `uhvi`), which would render as a bare "19/44".
     (64, 18): "dnwell.drawing",
     (19, 44): "pwbm.drawing",
     (124, 20): "pwde.drawing",
@@ -2047,6 +1732,7 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
     (74, 21): "vhvi.drawing",
     (74, 22): "uhvi.drawing",
     (64, 13): "pwell.res",
+    (66, 13): "poly.res",
     (81, 125): "areaid.rfdiode",
 }
 
@@ -2095,15 +1781,15 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
 # 0.15um column here, which is why registering this marker still produces
 # `klt drc`'s `voltage_domain_warnings` diagnostic (issue #552) even though
 # the *extraction*-side binding gap is now closed.
-#: Process area-marker layers (``areaid.*``) whose rule-switching this deck
-#: does not model (issue #3815): the deck evaluates every rule uniformly, so a
-#: marker such as ``areaid.ce`` (81/2) -- which the foundry runsets use to
-#: narrow or relax rules inside/outside the marked area -- changes nothing
-#: here. ``klt drc`` lists those present in the stream as
-#: ``coverage.marker_blind_layers_in_stream`` and ``klt deck rules`` as
-#: ``marker_blind_layers``, so identical results with and without the marker
-#: are not misread as marker-aware behaviour.
-MARKER_BLIND_LAYERS: tuple[tuple[int, int], ...] = ((81, 2),)
+#: Area markers whose foundry rules have incomplete coverage (issues #3815, #10385).
+#: The five latch-up / ESD markers in :mod:`.sky130_tap` affect no curated rule.
+#: The core marker ``areaid.ce`` (81/2) excludes core contacts from the three
+#: adjacent-enclosure rules (li.5, licon.7, m1.5) and from the non-ring mcon
+#: size check (mcon.width.1). Other core rules, such as the relaxed
+#: poly spacing, are unmodeled. ``klt deck rules`` lists these layers in
+#: ``marker_blind_layers``. DRC lists the subset present in the selected layout
+#: in ``coverage.marker_blind_layers_in_stream``.
+MARKER_BLIND_LAYERS: tuple[tuple[int, int], ...] = ((81, 2), *LATCHUP_MARKER_NAMES)
 
 UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
     (75, 20): (
@@ -2358,28 +2044,14 @@ EXTRACTION_DECK = ExtractionDeck(
     tap=(65, 44),  # tap.drawing -- distinct from diff.drawing, see above
     well_label=(64, 5),  # nwell.pin
     poly_label=(66, 5),  # poly.pin -- names a bare-poly gate node (#210)
-    # Dummy-device marker (issue #491, extends the `dummy` field's #295/#462
-    # extractor-side machinery -- see `ExtractionDeck.dummy`'s docstring in
-    # `decks/__init__.py`). sky130 has no *native* per-device dummy-marker GDS
-    # layer of its own: dummy fill in the real PDK is a density-rule/DRC
-    # concept (metal-fill "waffle" generation, e.g. `sky130.lyt`'s
-    # `cfom.*`/`fom.dummy` (22/23) family), not a device-recognition mark the
-    # way `pnp.drawing` is for bipolars -- the same "no native mark, curated
-    # substitute" situation this module's docstring already documents for
-    # bipolars (see the "Negative finding" note above) before #223's
-    # `pnp.drawing` follow-up gave that one a real mark to key off.
-    # `(83, 20)` reuses sky130.lyt's own `marker.*` layer *number* (83 --
-    # `marker.error : 83/6`, `marker.warning : 83/7`, `text.drawing : 83/44`,
-    # confirmed against a real `sky130.lyt` checkout, the same source cited at
-    # the top of this module) with datatype 20, the ".drawing"-purpose
-    # datatype convention every other curated layer here follows -- but
-    # `sky130.lyt` assigns no purpose to layer 83 datatype 20 at all, so this
-    # deck reserves it as an extraction-only, deck-local marker with no
-    # official sky130 purpose string and no DRC rule referencing it (`klt drc`
-    # never checks this layer). Verified non-colliding against every shape
-    # this repo's own `tests/corpus/sky130/*.gds` fixtures actually draw
-    # (their only layer-83 shapes are on datatype 44, i.e. real
-    # `text.drawing` instance/cell labels -- never datatype 20).
+    # Dummy-device marker (#491) for `ExtractionDeck.dummy` (#295/#462).
+    # SKY130 has no native per-device dummy marker. The `cfom.*`/`fom.dummy`
+    # (22/23) family in `sky130.lyt` serves density rules and metal fill.
+    # This deck reserves 83/20 for extraction. It uses the native `marker.*`
+    # layer number (83) and the drawing datatype convention (20).
+    # `sky130.lyt` assigns 83/6 to `marker.error`, 83/7 to `marker.warning`,
+    # and 83/44 to `text.drawing`. No native purpose or curated DRC rule uses
+    # 83/20. The `tests/corpus/sky130/*.gds` fixtures only use 83/44 on layer 83.
     dummy=(83, 20),
     contact=(66, 44),  # licon1.drawing
     # Third connectivity level, met2.drawing (issue #508, follow-up to
@@ -2602,11 +2274,10 @@ EXTRACTION_DECK = ExtractionDeck(
     # met4/`capm2` stack's top plate on `met5.drawing` (72/20). Both via/metal
     # pairs are already tracked `vias`/`metals` entries above (issue #619),
     # so this is a config-only change -- `extract.py`'s existing
-    # `top_plate_via`/`top_plate_via_metal` wiring (issue #314) plus its
-    # false-short exclusion (issue #364) does the rest. No
-    # `bottom_plate_oversize_um` -- unlike gf180mcu's MiM stack, sky130's
-    # bottom plate is simply the conductor the purpose-drawn top-plate layer
-    # sits over, no "virtual bottom plate" derivation needed.
+    # `top_plate_via`/`top_plate_via_metal` wiring (issue #314) plus its false-short
+    # exclusion (issue #364) does the rest. No `bottom_plate_oversize_um`: unlike
+    # gf180mcu's MiM stack, sky130's bottom plate is simply the conductor the
+    # purpose-drawn top-plate layer sits over -- no "virtual bottom plate" to derive.
     capacitors=(
         CapacitorDevice(
             name="sky130_fd_pr__model__cap_mim",
@@ -2636,6 +2307,7 @@ EXTRACTION_DECK = ExtractionDeck(
             provenance=_sky130_lvs_provenance("sky130_fd_pr__model__cap_mim_m4"),
         ),
     ),
+    inductors=(INDUCTOR, INDUCTOR3),  # klt convention (#10072): sky130_inductor.py
     # Drawn poly precision resistors (issue #222, extended by #299): the
     # generic `sky130_fd_pr__res_generic_po` device -- a segment of
     # poly.drawing covered by the poly.res resistor-ID marker -- plus the two
@@ -2841,222 +2513,5 @@ EXTRACTION_DECK = ExtractionDeck(
             pfet_provenance=_sky130_lvs_provenance("sky130_fd_pr__pfet_g5v0d10v5"),
         ),
         lvt_mos_flavour(_sky130_lvs_provenance),  # issue #5283
-    ),
-)
-
-# --------------------------------------------------------------------------- #
-# `klt extract --parasitics` first-order lumped-RC coefficients
-# --------------------------------------------------------------------------- #
-#
-# Sourced, citable values transcribed from the *public* sky130 magic
-# technology file `sky130/magic/sky130.tech` in fossi-foundation/open-pdks
-# (GPLv3 -- the same upstream the DRC decks are transcribed from), nominal
-# corner (the `variants (),(orig),(si)` block). Sheet resistances come from
-# that file's `resist <layer> <milliohms per square>` entries; area/fringe
-# capacitances from its `defaultareacap` (aF/um^2) and `defaultperimeter`
-# (aF/um) entries -- the parallel-plate and fringe capacitance to the plane
-# below. The .tech header credits SkyWater's public PEX/xRC/cap_models;
-# nothing NDA'd. Values remain order-of-magnitude and uncalibrated-to-silicon:
-# calibrating parasitic-extraction accuracy against silicon is an explicit
-# non-goal of this first cut (issue #216 "Non-goals"). `metals` is
-# index-aligned with EXTRACTION_DECK's `metals` stack: index 0 is li1 (local
-# interconnect -- relatively high sheet R), index 1 is met1 (low sheet R),
-# index 2 is met2 (issue #508's third connectivity level), indices 3-5 are
-# met3/met4/met5 (issue #619's extension to the full li1-through-met5 stack
-# -- without these three entries, extending `EXTRACTION_DECK.metals` alone
-# would have regressed sky130 from a fully-populated `PARASITICS.metals`
-# table back into the same "metal level with no R/C coefficient" gap #547
-# fixed for gf180mcu, silently zeroing out `--parasitics`'s R/C for any net
-# routed on met3 or higher).
-# Values expressed as (sheet ohms/square, area cap fF/um^2, fringe cap fF/um).
-PARASITICS = ParasiticsDeck(
-    # No diffusion role (issue #226): `klt extract`'s M cards already carry
-    # AS/AD/PS/PD, and the SPICE device model turns those into junction
-    # capacitance, so an area/perimeter cap term on the source/drain diffusion
-    # here would double-count it. sky130.tech comments its own active-layer
-    # cap out for the same reason (`# Rely on device models to capture *ndiff
-    # area cap`).
-    diffusion=None,
-    # poly gate/interconnect. sheet: `resist (allpolynonres)`; perim from
-    # sky130.tech `defaultperimeter` for poly (55.27 aF/um).
-    poly=LayerRC(sheet_res_ohm_sq=48.2, cap_area_ff_um2=0.107, cap_perim_ff_um=0.05527),
-    metals=(
-        # li1 local interconnect. perim from `defaultperimeter` li1 (40.7 aF/um).
-        LayerRC(
-            sheet_res_ohm_sq=12.8,
-            sheet_res_high_ohm_sq=17.0,
-            sheet_res_low_ohm_sq=10.5,
-            cap_area_ff_um2=0.037,
-            cap_perim_ff_um=0.0407,
-        ),
-        # met1. area/perim from `defaultareacap`/`defaultperimeter` met1
-        # (25.78 aF/um^2, 40.57 aF/um).
-        LayerRC(
-            sheet_res_ohm_sq=0.125,
-            sheet_res_high_ohm_sq=0.145,
-            sheet_res_low_ohm_sq=0.105,
-            cap_area_ff_um2=0.02578,
-            cap_perim_ff_um=0.04057,
-        ),
-        # met2 (issue #508). sheet: `resist (allm2)/metal2` in the same
-        # nominal `variants (),(orig),(si)` block as met1 above (125
-        # milliohms/sq = 0.125 ohm/sq -- identical to met1's own value in
-        # that block); area/perim from the matching nominal
-        # `defaultareacap`/`defaultperimeter allm2 metal2` entries (17.5
-        # aF/um^2, 37.76 aF/um).
-        LayerRC(
-            sheet_res_ohm_sq=0.125,
-            sheet_res_high_ohm_sq=0.145,
-            sheet_res_low_ohm_sq=0.105,
-            cap_area_ff_um2=0.0175,
-            cap_perim_ff_um=0.03776,
-        ),
-        # met3 (issue #619). sheet: `resist (allm3)/metal3` in the same
-        # nominal `variants (),(orig),(si)` block as met1/met2 above (47
-        # milliohms/sq = 0.047 ohm/sq); area/perim from the matching nominal,
-        # non-RERAM `defaultareacap`/`defaultperimeter allm3 metal3` entries
-        # (12.37 aF/um^2, 40.99 aF/um -- the `#else (!RERAM)` branch, the
-        # same branch met1/met2's own values above were transcribed from).
-        LayerRC(
-            sheet_res_ohm_sq=0.047,
-            sheet_res_high_ohm_sq=0.056,
-            sheet_res_low_ohm_sq=0.038,
-            cap_area_ff_um2=0.01237,
-            cap_perim_ff_um=0.04099,
-        ),
-        # met4 (issue #619). sheet: `resist (allm4)/metal4`, same nominal
-        # block and `#ifdef METAL5` guard sky130.tech wraps met4/met5 in (47
-        # milliohms/sq = 0.047 ohm/sq -- identical to met3's own value in
-        # that block); area/perim from the matching nominal, non-RERAM
-        # `defaultareacap`/`defaultperimeter allm4 metal4` entries (8.42
-        # aF/um^2, 36.68 aF/um).
-        LayerRC(
-            sheet_res_ohm_sq=0.047,
-            sheet_res_high_ohm_sq=0.056,
-            sheet_res_low_ohm_sq=0.038,
-            cap_area_ff_um2=0.00842,
-            cap_perim_ff_um=0.03668,
-        ),
-        # met5 (issue #619). sheet: `resist (allm5)/metal5`, same nominal
-        # block (29 milliohms/sq = 0.029 ohm/sq); area/perim from the
-        # matching nominal, non-RERAM `defaultareacap`/`defaultperimeter
-        # allm5 metal5` entries (6.32 aF/um^2, 38.85 aF/um).
-        LayerRC(
-            sheet_res_ohm_sq=0.029,
-            sheet_res_high_ohm_sq=0.036,
-            sheet_res_low_ohm_sq=0.021,
-            cap_area_ff_um2=0.00632,
-            cap_perim_ff_um=0.03885,
-        ),
-    ),
-    # Per-cut via resistance and the interconnect-resistance corners (issue
-    # #3053), from `sky130A.tech` at the pinned PDK commit
-    # f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7. `contact` rows are milliohm
-    # per cut, divided by 1000. Nominal: `variants (),(orig),(si)` block
-    # (L5132-5138); high-R: `variants (hrhc),(hrlc)` (L5180-5186); low-R:
-    # `variants (lrhc),(lrlc)` (L5228-5234). The high/low *metal* sheet
-    # resistances on `metals` above are from L5166-5170 / L5214-5218 (li1 is
-    # `allli`, L5165 / L5213; nominal L5117-5122). Unlike gf180mcu the cuts
-    # differ per layer.
-    # `lower_metal_index` is the level the cut lands on: mcon = li1->met1,
-    # m2c = met1->met2, m3c = met2->met3, via3 = met3->met4, via4 =
-    # met4->met5. Not curated: the diffusion/poly contacts (`ndc`, `pdc`,
-    # `pc`, ...), `mimcc`/`mim2cc`, and `mrdlc` (RDL, outside this stack).
-    cuts=(
-        CutRC("mcon", 0, nominal_ohm=9.3, high_ohm=23.0, low_ohm=1.6),
-        CutRC("m2c", 1, nominal_ohm=4.5, high_ohm=15.0, low_ohm=2.0),
-        CutRC("m3c", 2, nominal_ohm=3.41, high_ohm=8.0, low_ohm=0.5),
-        CutRC("via3", 3, nominal_ohm=3.41, high_ohm=8.0, low_ohm=0.5),
-        CutRC("via4", 4, nominal_ohm=0.38, high_ohm=0.891, low_ohm=0.012),
-    ),
-    # `defaultoverlap` vertical plate-coupling coefficients (issue #760,
-    # Extract Stage 2a): entry `i` is the coefficient between `metals[i]`
-    # (lower plate) and `metals[i+1]` (upper plate), so a fully-populated
-    # table has `len(metals) - 1` = 5 entries for this li1+met1..met5 stack.
-    #
-    # Transcribed from sky130.tech's nominal `variants (),(orig),(si)` block
-    # -- the same block `metals` above is sourced from, and the first of the
-    # file's three corner blocks (the others being `variants (hrhc),(lrhc)`
-    # and `variants (hrlc),(lrlc)`, the max/min-capacitance corners this deck
-    # deliberately does not model: `--parasitics` has no corner axis, and
-    # adding one is explicitly out of scope for this stage). Only the
-    # `allmN metalN allmM metalM` / `allm1 metal1 allli locali` rows are used
-    # (conductor-over-conductor on *adjacent* levels); the same block's
-    # `... nwell,pwell well` and `... allpolynonres active` rows describe
-    # overlap onto the substrate/poly the existing `cap_area_ff_um2` ground
-    # term already covers, and its non-adjacent rows (e.g. `allm3 metal3
-    # allm1 metal1`) are Stage 2's non-adjacent-level extension, not this one.
-    #
-    # Magic states these in aF/um^2; divided by 1000 to fF/um^2, matching
-    # `cap_area_ff_um2`'s convention above.
-    metal_overlaps=(
-        # li1 (idx0) <-> met1 (idx1): `defaultoverlap allm1 metal1 allli
-        # locali 114.20`.
-        0.11420,
-        # met1 (idx1) <-> met2 (idx2): `defaultoverlap allm2 metal2 allm1
-        # metal1 133.86`.
-        0.13386,
-        # met2 (idx2) <-> met3 (idx3): `defaultoverlap allm3 metal3 allm2
-        # metal2 86.19`.
-        0.08619,
-        # met3 (idx3) <-> met4 (idx4): `defaultoverlap allm4 metal4 allm3
-        # metal3 84.03`.
-        0.08403,
-        # met4 (idx4) <-> met5 (idx5): `defaultoverlap allm5 metal5 allm4
-        # metal4 68.33`.
-        0.06833,
-    ),
-    # `defaultsidewall` lateral (same-layer) coupling coefficients (issue
-    # #976, Epic #709 Phase 2a) -- entry `i` describes `metals[i]`'s own
-    # same-layer coupling (unlike `metal_overlaps`' adjacent-*pair*
-    # indexing), so this table has `len(metals)` = 6 entries for this
-    # li1..met5 stack. First parameter only (aF/um, divided by 1000 to
-    # fF/um to match `cap_perim_ff_um`'s convention) -- the second
-    # parameter's exact magic distance/scaling semantics are an open
-    # question (docs/design/extract-fidelity-roadmap.md's open question #1),
-    # deliberately not transcribed here (see `metal_sidewall_lookback_um`
-    # below for what this deck uses instead). Transcribed from the same
-    # nominal `variants (),(orig),(si)` block `metal_overlaps` above is
-    # sourced from.
-    metal_sidewalls=(
-        # li1 (idx0): `defaultsidewall allli locali 25.5 0.14`.
-        0.0255,
-        # met1 (idx1): `defaultsidewall allm1 metal1 44 0.25`.
-        0.044,
-        # met2 (idx2): `defaultsidewall allm2 metal2 50 0.3`.
-        0.050,
-        # met3 (idx3): `defaultsidewall allm3 metal3 74.0 0.40`.
-        0.074,
-        # met4 (idx4): `defaultsidewall allm4 metal4 94.0 0.57`.
-        0.094,
-        # met5 (idx5): `defaultsidewall allm5 metal5 155 0.5`.
-        0.155,
-    ),
-    # Lateral-coupling lookback distance per metal level (issue #976): **2x**
-    # this deck's own same-layer minimum-spacing DRC rule for that level (see
-    # `DECK` above), not magic's own `defaultsidewall` second parameter (see
-    # `metal_sidewalls`' comment above for why). Exactly the bare minimum
-    # spacing itself was tried first and rejected: a `separation_check(d)`
-    # only reports edges *closer than* `d`, so a lookback of exactly the
-    # legal minimum can only ever fire on a DRC-*illegal* layout (impossible
-    # on anything `klt drc`-clean) -- measured directly on the routed `gcd`
-    # corpus fixture (`tests/corpus/place_and_route/gcd.gds.gz`) via a raw
-    # `Region.space_check` self-scan per layer: **zero** same-layer facing
-    # pairs at 1x minimum spacing on every populated level (li1/met1/met2/
-    # met3/met4), vs. thousands at 2x (e.g. li1: 0 -> 17 668, met1: 0 -> 7
-    # 793) -- i.e. real detail-routed pitch on this design sits at roughly
-    # double the bare DRC minimum, not at it. 2x is a simple, round,
-    # empirically-grounded choice that captures genuinely near-neighbour
-    # routing on a DRC-clean layout; it is not a decode of magic's own
-    # second parameter (still an open question), and a narrower or
-    # differently-shaped lookback model is a named follow-on, not this
-    # issue's scope.
-    metal_sidewall_lookback_um=(
-        0.34,  # li1 (idx0): 2x `li1.space.1` (0.17).
-        0.28,  # met1 (idx1): 2x `met1.space.1` (0.14).
-        0.28,  # met2 (idx2): 2x `met2.space.1` (0.14).
-        0.6,  # met3 (idx3): 2x `met3.space.1` (0.3).
-        0.6,  # met4 (idx4): 2x `met4.space.1` (0.3).
-        3.2,  # met5 (idx5): 2x `met5.space.1` (1.6).
     ),
 )

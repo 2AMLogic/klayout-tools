@@ -261,7 +261,7 @@ def test_uncurated_family_substitutes_no_default_resistivity():
     inventing a plausible-looking resistivity would produce exactly the
     opaque constant this feature's provenance requirement exists to
     prevent."""
-    model = resolve_substrate_model("sg13g2")
+    model = resolve_substrate_model("ihp130")
     assert model["resistivity_ohm_cm"] is None
     assert model["pdk_family"] is None
     assert any("no curated substrate resistivity" in w for w in model["warnings"])
@@ -359,7 +359,7 @@ def test_separation_beyond_half_the_wafer_thickness_is_flagged():
 
 def test_uncurated_family_reports_geometry_without_a_resistance():
     report = substrate_spreading_report(
-        "VSUB", [_tap(0.0, 0.0), _tap(30.0, 0.0)], "sg13g2"
+        "VSUB", [_tap(0.0, 0.0), _tap(30.0, 0.0)], "ihp130"
     )
     assert report["resistivity_ohm_cm"] is None
     assert report["pairs"][0]["resistance_ohm"] is None

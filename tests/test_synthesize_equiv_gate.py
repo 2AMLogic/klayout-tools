@@ -202,6 +202,11 @@ def test_verify_equivalence_gate_passes_on_real_synthesis(tmp_path, monkeypatch)
     assert report["equivalence"]["status"] == "equivalent"
     assert report["equivalence"]["engine"] == "yosys"
     assert report["equivalence"]["artifacts"]["script_path"]
+    # The equivalence run's own directory differs on every run (#11349), so it
+    # must not count as drift.
+    assert report["equivalence"]["artifacts"]["attempt_dir"]
+    view = synthesize._canonicalize_synthesize_report_for_rerun_diff(report)
+    assert "attempt_dir" not in view["equivalence"]["artifacts"]
 
 
 def test_verify_equivalence_gate_fails_hard_on_seeded_mismatch(tmp_path, monkeypatch):
@@ -326,6 +331,42 @@ def test_equiv_engine_sequential_proves_gcd(tmp_path, _pdk_env):
     assert report["equivalence"]["engine"] == "yosys-sequential"
 
 
+def test_equiv_engine_sequential_proves_memory_with_child_override(tmp_path, _pdk_env):
+    _, _, cell_library, corner = _REAL_CELL_LIBRARY
+    _write(
+        tmp_path / "gold.v",
+        """\
+module leaf #(parameter INV=0)(input x, output y);
+  assign y = x ^ INV;
+endmodule
+module top(input clk, input we, input [1:0] wa, ra,
+           input [3:0] d, output [3:0] q);
+  wire we_i;
+  leaf u(we, we_i);
+  reg [3:0] arr [0:3];
+  always @(posedge clk) if (we_i) arr[wa] <= d;
+  assign q = arr[ra];
+endmodule
+""",
+    )
+    request = _write_request(
+        tmp_path / "synth.json",
+        {
+            "sources": ["gold.v"],
+            "hdl_toplevel": "top",
+            "parameters": {"leaf.INV": 1},
+            "pdk": {"cell_library": cell_library, "corner": corner},
+        },
+    )
+
+    report = run_synthesize(
+        request, verify_equivalence=True, equiv_engine="yosys-sequential"
+    )
+
+    assert report["equivalence"]["status"] == "equivalent"
+    assert report["equivalence"]["engine"] == "yosys-sequential"
+
+
 def test_equiv_engine_default_still_rejects_sequential(tmp_path, _pdk_env):
     request = _gcd_request(tmp_path, _GCD_SRC.read_text(encoding="utf-8"))
     with pytest.raises(SynthesizeError, match="equivalence check"):
@@ -395,3 +436,10 @@ def test_equiv_engine_cli_rejects_unknown_value(capsys):
     with pytest.raises(SystemExit) as exc_info:
         main(["synthesize", "req.json", "--equiv-engine", "bogus"])
     assert exc_info.value.code == 2
+
+
+def test_rerun_diff_ignores_the_equivalence_attempt_directory():
+    """``klt equiv`` names a new directory on every run (#11349)."""
+    report = {"equivalence": {"artifacts": {"attempt_dir": "/r/runs/run-1"}}}
+    view = synthesize._canonicalize_synthesize_report_for_rerun_diff(report)
+    assert view["equivalence"]["artifacts"] == {}

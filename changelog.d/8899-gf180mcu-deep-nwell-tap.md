@@ -1,0 +1,1 @@
+- GF180MCU DF.13 now recognizes nearby N+ taps in deep N-well for both voltage columns, clearing false tap-distance violations on tapped 10 V PFETs (#8899).

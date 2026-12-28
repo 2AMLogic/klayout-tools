@@ -1,4 +1,4 @@
-"""Static include-graph walk for a KLayout DRC deck (issues #2333, #5443).
+"""Static include-graph walk for a KLayout DRC deck (issues #2333, #5443, #10169).
 
 Split out of :mod:`klayout_tools.drc_klayout_engine` so neither file carries
 the other's debt: that module is a ``klayout`` subprocess wrapper, this one is
@@ -6,15 +6,17 @@ pure text-and-filesystem analysis that needs no KLayout at all.
 
 A deck's tree identity, its ``-rd`` globals scan and its host-command
 preflight all have to answer the same question first -- *which files is this
-deck actually made of?* -- and a PDK's native deck answers it two ways: Ruby's
-literal ``require``/``require_relative``/``load`` (issue #2333), and KLayout's
-own ``# %include`` preprocessor lines (issue #5443). Everything here is
+deck actually made of?* -- and a PDK's native deck answers it three ways: Ruby's
+literal ``require``/``require_relative``/``load`` (issue #2333), KLayout's
+own ``# %include`` preprocessor lines (issue #5443), and a ``__dir__``-relative
+``Dir`` glob the script loads element-wise (issue #10169). Everything here is
 best-effort and static: an include it cannot resolve to a readable file is
 skipped, never guessed at and never an error.
 """
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 
@@ -56,6 +58,36 @@ _KLAYOUT_INCLUDE_RE = re.compile(
     r"^[ \t]*#[ \t]*%include[ \t]*(?P<path>.+)$", re.MULTILINE
 )
 
+#: A deck that lists its rule files with a directory glob instead of naming
+#: them (issue #10169). The gf180mcu runset is ``deck_paths = Dir[File.join(
+#: __dir__, 'rule_decks', '*.{rb}')]`` followed by ``deck_paths.each { |p| load
+#: p }``, so no rule file is ever a string-literal argument and
+#: :data:`_RUBY_INCLUDE_RE` sees none of them. The glob is followed in this one
+#: shape only -- ``Dir[...]``/``Dir.glob(...)`` over ``File.join`` of ``__dir__``
+#: and string literals (``segments``) -- because only there is the pattern both
+#: resolvable and known to be read: ``__dir__`` is the including file's own
+#: directory, where a bare ``Dir['rule_decks/*']`` resolves against the host's
+#: working directory, and a glob by itself does not say its matches are loaded.
+#: That last part is :data:`_RUBY_GLOB_LOAD_RE`'s job. ``File.dirname(__FILE__)``
+#: is ``__dir__`` spelled out. Verified against KLayout 0.30.12 with a probe
+#: deck: ``__dir__`` is the deck's directory under ``klayout -b -r``, and the
+#: braces expand (``*.{rb}`` matches ``a.rb``, ``c.drc`` does not).
+_RUBY_DIR_GLOB_RE = re.compile(
+    r"(?:(?P<var>\w+)\s*=\s*)?"
+    r"\bDir(?:\[\s*|\.glob\s*\(\s*)"
+    r"File\.join\s*\(\s*(?:__dir__|File\.dirname\s*\(\s*__FILE__\s*\))"
+    r"""(?P<segments>(?:\s*,\s*(?:"[^"\n]*"|'[^'\n]*'))+)\s*\)"""
+    r"\s*(?:\]|\))"
+)
+
+#: How a followed glob's matches are read: element-wise, with a ``load`` or
+#: ``require`` inside the ``each`` block -- over the variable the glob was
+#: assigned to, or chained straight onto the call (issue #10169).
+_RUBY_GLOB_LOAD_RE = (
+    r"\s*\.\s*each\s*(?:\{[^}]*\b(?:load|require)\b"
+    r"|do\b(?:(?!\bend\b)[\s\S])*\b(?:load|require)\b)"
+)
+
 #: Upper bound on how many files one deck's include graph is scanned for
 #: (issue #2333) -- a static scan must never become the expensive part of a
 #: DRC run, and a driver that pulls in more than this is past the point where
@@ -94,11 +126,65 @@ def _resolve_include(raw: str, base: str, suffixes: tuple[str, ...]) -> str | No
     return None
 
 
+def _expand_braces(pattern: str) -> list[str]:
+    """``pattern`` with each ``{a,b}`` alternative group expanded, as Ruby's
+    ``Dir[]`` does before matching (issue #10169): ``*.{rb}`` is ``*.rb`` and
+    ``*.{rb,drc}`` is both. Python's :mod:`glob` has no brace expansion and
+    would match nothing for either."""
+    start = pattern.find("{")
+    if start < 0:
+        return [pattern]
+    end = pattern.find("}", start)
+    if end < 0:
+        return [pattern]
+    head, body, tail = pattern[:start], pattern[start + 1 : end], pattern[end + 1 :]
+    return [
+        expanded
+        for alternative in body.split(",")
+        for expanded in _expand_braces(head + alternative + tail)
+    ]
+
+
+def _ruby_dir_glob_targets(text: str, base: str) -> list[str]:
+    """Every existing file a followed ``Dir`` glob in ``text`` matches
+    (issue #10169) -- globs in source order, matches sorted within each one as
+    ``Dir[]`` returns them. ``base`` is ``__dir__``, the directory of the file
+    ``text`` came from. See :data:`_RUBY_DIR_GLOB_RE` for the shape followed
+    and what is left alone."""
+    targets: list[str] = []
+    for match in _RUBY_DIR_GLOB_RE.finditer(text):
+        var = match.group("var")
+        if var:
+            loaded = re.search(rf"\b{re.escape(var)}{_RUBY_GLOB_LOAD_RE}", text)
+        else:
+            loaded = re.match(_RUBY_GLOB_LOAD_RE, text[match.end() :])
+        if loaded is None:
+            continue
+        segments = [
+            double or single
+            for double, single in re.findall(
+                r'"([^"\n]*)"|\'([^\'\n]*)\'', match.group("segments")
+            )
+        ]
+        if any("#{" in segment for segment in segments):
+            # An interpolated segment is a computed path; skip, never guess.
+            continue
+        # Joined with "/" rather than os.path.join: File.join keeps every
+        # argument however it starts, and abspath below tidies the result.
+        for expanded in _expand_braces("/".join([base, *segments])):
+            targets.extend(
+                os.path.abspath(found)
+                for found in sorted(glob.glob(expanded, recursive=True))
+            )
+    return targets
+
+
 def _deck_include_targets(text: str, base: str) -> list[str]:
-    """Every existing file ``text`` includes, in source order per form:
-    Ruby literal ``require``/``require_relative``/``load`` (issue #2333),
-    then KLayout ``# %include`` (issue #5443). Both resolve relative to
-    ``base``, the directory of the file ``text`` came from.
+    """Every existing file ``text`` includes, in source order per form: Ruby
+    literal ``require``/``require_relative``/``load`` (issue #2333), KLayout
+    ``# %include`` (issue #5443), then a loaded ``__dir__``-relative ``Dir``
+    glob (issue #10169). All resolve relative to ``base``, the directory of
+    the file ``text`` came from.
     """
     targets: list[str] = []
     for match in _RUBY_INCLUDE_RE.finditer(text):
@@ -119,22 +205,25 @@ def _deck_include_targets(text: str, base: str) -> list[str]:
         found = _resolve_include(raw, base, ("",))
         if found is not None:
             targets.append(found)
+    targets.extend(_ruby_dir_glob_targets(text, base))
     return targets
 
 
 def _deck_script_files(deck_file: str) -> list[str]:
     """``deck_file`` plus every literal-path include reachable from it --
-    Ruby ``require``/``require_relative``/``load`` (issue #2333) and KLayout
-    ``# %include`` (issue #5443) -- breadth-first, de-duplicated, bounded by
-    :data:`_DECK_SCAN_MAX_FILES`.
+    Ruby ``require``/``require_relative``/``load`` (issue #2333), KLayout
+    ``# %include`` (issue #5443) and a ``__dir__``-relative ``Dir`` glob the
+    script loads element-wise (issue #10169) -- breadth-first, de-duplicated,
+    bounded by :data:`_DECK_SCAN_MAX_FILES`.
 
     A PDK's driver is often one file, but the shapes that carry host
     assumptions (a shared logging/util prologue, a per-topic rule table) split
-    it across a handful, and a ``%include``-based deck keeps its whole rule
-    set out of the entry script. Both include forms resolve relative to the
-    *including* file. Unreadable or computed-path includes are skipped, not
-    an error: this is a diagnostic aid, and a file it cannot read is simply
-    one it cannot make claims about.
+    it across a handful, a ``%include``-based deck keeps its whole rule set
+    out of the entry script, and the gf180mcu runset keeps its rule files
+    out of it behind ``Dir[File.join(__dir__, 'rule_decks', '*.{rb}')]``. All
+    forms resolve relative to the *including* file. Unreadable or
+    computed-path includes are skipped, not an error: this is a diagnostic
+    aid, and a file it cannot read is simply one it cannot make claims about.
     """
     seen: set[str] = set()
     ordered: list[str] = []

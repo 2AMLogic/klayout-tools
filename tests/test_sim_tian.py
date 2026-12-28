@@ -386,20 +386,20 @@ def test_invalid_grid(freqs):
     assert _code(_spec(), pv, pi) == "tian_grid_invalid"
 
 
-def test_nonfinite_samples():
-    bad = [1 + 0j, complex(float("nan"), 0), 1 + 0j]
-    pv = _pass("pv", _G, [bad, _ONE])
-    pi = _pass("pi", _G, [_ONE, _ONE])
-    assert _code(_spec(), pv, pi) == "tian_invalid_samples"
-
-
-def test_singular_denominator():
-    # Tv = Ti = -1  ->  Tv + Ti + 2 == 0 at the middle sample.
-    tv = [1 + 0j, -1 + 0j, 1 + 0j]
-    pv = _pass("pv", _G, [tv, _ONE])
-    pi = _pass("pi", _G, [_ONE, tv])
+@pytest.mark.parametrize(
+    ("sample", "code"),
+    [
+        (complex("nan"), "tian_invalid_samples"),
+        (1e200 + 0j, "tian_invalid_samples"),  # Tv * Ti overflows
+        (-1 + 0j, "tian_singular_denominator"),  # Tv + Ti + 2 is zero
+    ],
+)
+def test_invalid_ratio_samples(sample, code):
+    samples = [1 + 0j, sample, 1 + 0j]
+    pv = _pass("pv", _G, [samples, _ONE])
+    pi = _pass("pi", _G, [_ONE, samples])
     out = _run(_spec(), pv, pi)
-    assert out.code == "tian_singular_denominator"
+    assert out.code == code
     assert "index 1" in out.error
 
 
@@ -434,9 +434,8 @@ def test_tuple_is_computed_once_and_shared(monkeypatch):
         for m in ("phase_margin_deg", "gain_margin_db", "unity_crossing_hz")
     ]
     # Case-folded spellings of the same tuple still share it.
-    specs.append(
-        {**_spec("phase_at_unity_deg", tv="V(TV)", voltage_pass="PV"), "name": "z"}
-    )
+    specs.append(_spec("phase_at_unity_deg", tv="V(TV)", voltage_pass="PV"))
+    specs.append({"name": "v", "expr": "v(o)"})
     outcomes = sim_tian.extract_corner_tians(specs, [pv, pi])
     assert len(outcomes) == 4 and all(o.error is None for o in outcomes.values())
     assert len(calls) == 1

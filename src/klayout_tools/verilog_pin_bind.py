@@ -6,12 +6,11 @@ from __future__ import annotations
 
 import re
 
-
-def _error_cls() -> type[Exception]:
-    """`VerilogNetlistError`, imported late (that module imports this one)."""
-    from .verilog_netlist import VerilogNetlistError
-
-    return VerilogNetlistError
+from ._verilog_netlist_expr import (
+    ParsedVerilogInstance,
+    ParsedVerilogModule,
+    VerilogNetlistError,
+)
 
 
 def _port_bit_pins(port: str, pins: list[str], *, library: bool) -> list[str]:
@@ -37,7 +36,7 @@ def _port_bit_pins(port: str, pins: list[str], *, library: bool) -> list[str]:
 
 
 def _case_fold_pin(
-    instance: dict[str, object],
+    instance: ParsedVerilogInstance,
     port: str,
     pins: list[str],
     port_case_folds: list[dict[str, str]] | None,
@@ -61,7 +60,7 @@ def _case_fold_pin(
 
 
 def _bind_connections(
-    instance: dict[str, object],
+    instance: ParsedVerilogInstance,
     pins: list[str],
     *,
     library: bool,
@@ -89,7 +88,7 @@ def _bind_connections(
     pin_set = set(pins)
     pin_nets: dict[str, str] = {}
     unknown: set[str] = set()
-    connections: dict[str, str | list[str]] = instance["connections"]  # type: ignore[assignment]
+    connections: dict[str, str | list[str]] = instance["connections"]
     for port, net in connections.items():
         if isinstance(net, str) and port in pin_set:
             bit_pins = [port]
@@ -104,16 +103,74 @@ def _bind_connections(
             continue
         bits = net if isinstance(net, list) else [net]
         if len(bits) != len(bit_pins):
-            raise _error_cls()(
+            raise VerilogNetlistError(
                 f"instance '{instance['name']}' ('{instance['cell']}') port "
                 f"'{port}' is {len(bit_pins)} bit(s) wide ({bit_pins[0]} .. "
                 f"{bit_pins[-1]}) but its connection is {len(bits)} bit(s) wide"
             )
         for pin, bit in zip(bit_pins, bits, strict=True):
             if pin in pin_nets:
-                raise _error_cls()(
+                raise VerilogNetlistError(
                     f"instance '{instance['name']}' ('{instance['cell']}') "
                     f"connects pin '{pin}' twice"
                 )
             pin_nets[pin] = bit
     return pin_nets, unknown
+
+
+def _bind_all_instances(
+    modules: list[ParsedVerilogModule],
+    real_orders: dict[str, list[str]],
+    *,
+    port_case_folds: list[dict[str, str]] | None = None,
+) -> tuple[list[list[dict[str, str]]], dict[str, list[str]]]:
+    """``(bound, stub_pin_order)``: every instance's ``{<pin>: <net>}``
+    binding (:func:`_bind_connections`), per module, in instance order; and
+    each library cell's black-box stub pin list -- the union of the pins
+    actually connected across every instance of that cell type, in the
+    real PDK declared order. A connection to a pin the library cell does
+    not declare is an error naming every such pin across the cell type."""
+    bound: list[list[dict[str, str]]] = []
+    used_pins: dict[str, set[str]] = {cell: set() for cell in real_orders}
+    unknown_pins: dict[str, set[str]] = {cell: set() for cell in real_orders}
+    for module in modules:
+        module_bound: list[dict[str, str]] = []
+        for instance in module["instances"]:
+            cell = instance["cell"]
+            library = cell in real_orders
+            pins: list[str] = (
+                real_orders[cell]
+                if library
+                else _sub_module_by_name(modules, cell)["ports"]
+            )
+            pin_nets, unknown = _bind_connections(
+                instance,
+                pins,
+                library=library,
+                port_case_folds=port_case_folds,
+            )
+            if library:
+                used_pins[cell].update(pin_nets)
+                unknown_pins[cell].update(unknown)
+            module_bound.append(pin_nets)
+        bound.append(module_bound)
+
+    stub_pin_order: dict[str, list[str]] = {}
+    for cell, real_order in real_orders.items():
+        if unknown_pins[cell]:
+            raise VerilogNetlistError(
+                f"library cell '{cell}' is instantiated with connection(s) to "
+                f"pin(s) {sorted(unknown_pins[cell])!r} that are not in its "
+                f"resolved PDK pin list {real_order!r}"
+            )
+        stub_pin_order[cell] = [pin for pin in real_order if pin in used_pins[cell]]
+    return bound, stub_pin_order
+
+
+def _sub_module_by_name(
+    modules: list[ParsedVerilogModule], name: str
+) -> ParsedVerilogModule:
+    for module in modules:
+        if module["name"] == name:
+            return module
+    raise VerilogNetlistError(f"module '{name}' is not defined")  # pragma: no cover

@@ -5,7 +5,10 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/lvs.md`` for the full table):
     0 - LVS clean, layout matches reference (``status: "match"``), or under
-        --check, the committed report still holds (``status: "match"``)
+        --check, the committed report still holds (``status: "match"``) --
+        the *check's* verdict, which a reproducing ``mismatch`` report also
+        gets; that report's own verdict is echoed beside it as
+        ``report_status``/``report_error_count`` (issue #11112)
     1 - failed to run (bad request, unresolvable layout/reference input,
         unknown deck, unsupported engine, engine error) -- returned by
         ``emit_error`` as ``output.ERROR_EXIT_CODE``
@@ -14,8 +17,8 @@ Exit codes (see ``docs/cli/lvs.md`` for the full table):
     4 - ran, but the compare the request asked for could not be performed, so
         no verdict about the design was reached (``status: "inconclusive"``,
         issue #1370 -- ``options.combine_devices`` exhausted its retry budget
-        and both sides were rolled back to their uncombined state); never
-        ``0``
+        and both sides were rolled back to their uncombined state), or a
+        recorded input is unavailable under cheap --check
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand. The 0/1/2/3 split is `klt drc`'s -- LVS is a clean/dirty verdict
 like DRC -- and `4` is `klt equiv`'s ``EXIT_INCONCLUSIVE`` reused verbatim for
@@ -31,17 +34,32 @@ explicitly, overriding the recorded one unconditionally. Cheap mode (default):
 re-hash the layout/reference netlists (and extraction deck, when one was used)
 named in the report and compare against its own recorded hash values, no compare engine
 re-run. Full mode (``--check <report> --rerun``): best-effort re-run of the
-compare the report describes and diff verdict-bearing fields. Both reuse
-``status: "match"`` / ``"drifted"`` and the same 0/3 exit-code split as a
-normal run (see ``klayout_tools._report_verify``).
+compare the report describes and diff verdict-bearing fields. Both report match (0)
+or drifted (3). Cheap mode also reports unverifiable (4) for an unavailable input,
+which ``--pin-order-file INDEX=PATH`` supplies or ``--skip-external-pin-order``
+waives for the pin-order digests a portable report records with no path (issue
+#9886); both are cheap-mode only.
+
+``--backend batch`` (issue #10076) sends a fresh run to the batch runner
+instead of extracting here: :mod:`klayout_tools.cli._lvs_batch_cmd` loads the
+request with the same loader, the collected report comes back through
+:func:`emit_report` with its provenance bound to this checkout, and the exit
+codes below mean what they mean locally. It is refused with ``--check``.
 """
 
 import argparse
+import json
 import sys
 
+from ..deck_hash_assertion import assert_deck_hash
 from ..env_provenance import render_path_field
 from ..lvs import LvsError, check_lvs_report, rerun_lvs_report, run_lvs
-from ..lvs_crash_diagnostics import enable as enable_crash_diagnostics
+from ..lvs_net_merge_split import write_net_mismatch_markers
+from ..lvs_pin_order_check import parse_pin_order_file_overrides
+from ._lvs_batch_cmd import maybe_run as _maybe_run_batch
+from ._parsing import parse_deck_options
+from ._stdout_encoding import escaped
+from .extract_text import render_deck_option_error
 from .output import (
     emit_error,
     emit_success,
@@ -88,16 +106,27 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.set_defaults(func=run)
 
 
+def _fresh_run_refusal(args: argparse.Namespace) -> str | None:
+    """Why a fresh run cannot start, or ``None``: a flag that needs ``--check``
+    was given without it."""
+    if args.rerun:
+        return "--rerun requires --check <report>"
+    if args.layout is not None:
+        return "--layout requires --check <report>"
+    if args.reference is not None:
+        return "--reference requires --check <report>"
+    return None
+
+
 def run(args: argparse.Namespace) -> int:
-    # Issue #5630: a native crash inside KLayout kills the process with
-    # empty streams and exit 139 -- indistinguishable from the host killing
-    # us. faulthandler makes the crash print its Python traceback (naming
-    # the lvs stage wrappers) to stderr before it dies; stdout's JSON
-    # contract is untouched and the exit code stays the OS signal status.
-    enable_crash_diagnostics()
     # `request` and `--check` are a required, mutually exclusive argparse
     # group (parser.py) -- omitting both, or giving both, is already a usage
     # error (exit 2) by the time `run()` is ever called.
+    pin_order_error = _pin_order_flags_error(args)
+    if pin_order_error is not None:
+        return emit_error("lvs", pin_order_error, args.format)
+    if (rc := _maybe_run_batch(args)) is not None:
+        return rc
     if args.check is not None:
         if args.deck is not None or args.deck_file is not None or args.deck_var:
             return emit_error(
@@ -106,20 +135,42 @@ def run(args: argparse.Namespace) -> int:
                 "reads the deck from the committed report",
                 args.format,
             )
+        if args.expect_deck_hash is not None:
+            # Issue #5806: a fresh-run assertion; --check re-verifies the
+            # committed report's own recorded deck hash instead.
+            return emit_error(
+                "lvs",
+                "--expect-deck-hash cannot be combined with --check: --check "
+                "verifies the committed report's own recorded deck hash",
+                args.format,
+            )
+        if getattr(args, "omit_mismatches", False):
+            return emit_error(
+                "lvs",
+                "--omit-mismatches applies to a fresh run; --check reads "
+                "the committed report as-is (a report produced with the "
+                "flag already carries mismatches: [] and mismatches_omitted: "
+                "true, and --rerun replays the omission from that echo)",
+                args.format,
+            )
         return _run_check(args)
 
-    if args.rerun:
-        return emit_error("lvs", "--rerun requires --check <report>", args.format)
-
-    if args.layout is not None:
-        return emit_error("lvs", "--layout requires --check <report>", args.format)
+    refusal = _fresh_run_refusal(args)
+    if refusal is not None:
+        return emit_error("lvs", refusal, args.format)
 
     try:
         report = run_lvs(
             args.request,
+            supervise=True,
             deck=args.deck,
             deck_file=args.deck_file,
-            deck_vars=_parse_deck_vars(args.deck_var),
+            # Repeatable `--deck-var NAME=VALUE` (issue #3206), parsed by the
+            # helper `klt drc`/`klt extract` share (issue #6738) so the three
+            # verbs accept one spelling.
+            deck_vars=(
+                parse_deck_options(args.deck_var, LvsError, flag="--deck-var") or {}
+            ),
             # `--progress` (issue #4347), same default as `klt extract`:
             # heartbeat only, and only when stderr is not a TTY.
             progress=(
@@ -127,10 +178,34 @@ def run(args: argparse.Namespace) -> int:
                 if args.progress is not None
                 else ("heartbeat" if not sys.stderr.isatty() else False)
             ),
+            # `--omit-mismatches` (issue #5610), mirroring `klt erc
+            # --omit-antenna-tables`.
+            omit_mismatches=getattr(args, "omit_mismatches", False),
         )
+        # Issue #5806: the caller's deck-pin assertion, before anything is
+        # written or emitted -- a mismatch produces only the error envelope.
+        assert_deck_hash(report, args.expect_deck_hash, LvsError)
     except LvsError as exc:
-        return emit_error("lvs", str(exc), args.format)
+        return emit_error("lvs", _error_message(exc, args.format), args.format)
 
+    return emit_report(report, args)
+
+
+def _error_message(exc: LvsError, format: str) -> str:
+    """``str(exc)`` as the error line shows it. Under ``--format text`` the
+    renderer escapes the fields of a rejected deck option or unknown label
+    role (issue #10875). The KLayout worker sends the refusal separately
+    because pickle drops the cause chain. Netgen keeps the chain on ``exc``.
+    The JSON envelope receives the message as composed."""
+    if format == "text":
+        return render_deck_option_error(str(exc), exc.refusal or exc)
+    return str(exc)
+
+
+def emit_report(report: dict, args: argparse.Namespace) -> int:
+    """Write the ``-o`` / ``--markers`` side files, emit ``report`` and map
+    its ``status`` to the exit code -- the tail of a fresh run, shared by the
+    local path and the batch path (issue #10076)."""
     write_failure = _write_output(report, args)
     if write_failure is not None:
         return write_failure
@@ -143,38 +218,65 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _write_output(report: dict, args: argparse.Namespace) -> int | None:
-    """Write the ``-o/--output`` file copy; return an exit code only on failure.
+    """Write the ``-o/--output`` file copy and the ``--markers`` database;
+    return an exit code only on failure.
 
     Issue #4984, mirroring ``klt drc -o`` (#4393): an additive copy of the
     envelope, written before emitting so it lands regardless of the verdict's
-    exit code and an unwritable path fails with the error envelope.
+    exit code and an unwritable path fails with the error envelope. Issue
+    #9502: ``--markers PATH`` adds the KLayout report database of the
+    located ``net.merged``/``net.split`` entries, written the same way --
+    before emitting, failing the run with the error envelope when ``PATH``
+    cannot be written.
     """
-    if not args.output:
+    if args.output:
+        try:
+            write_json_file(report, args.output)
+        except OSError as exc:
+            return emit_error(
+                "lvs",
+                f"could not write report to '{args.output}': {exc}",
+                args.format,
+            )
+    return _write_markers(report, args)
+
+
+def _write_markers(report: dict, args: argparse.Namespace) -> int | None:
+    """Issue #9502: write the ``--markers`` report database; return an exit
+    code only when the path cannot be written (KLayout raises a
+    ``RuntimeError`` naming it, which becomes the documented clean error)."""
+    path = getattr(args, "markers", None)
+    if path is None:
         return None
     try:
-        write_json_file(report, args.output)
-    except OSError as exc:
+        write_net_mismatch_markers(report, path)
+    except RuntimeError as exc:
         return emit_error(
             "lvs",
-            f"could not write report to '{args.output}': {exc}",
+            f"could not write markers to '{path}': "
+            f"{str(exc).removesuffix(' in ReportDatabase.save')}",
             args.format,
         )
     return None
 
 
-def _parse_deck_vars(raw: list[str] | None) -> dict[str, str]:
-    """Parse repeatable ``--deck-var NAME=VALUE`` (issue #3206), same
-    spelling and last-one-wins rule as ``klt drc --deck-var``."""
-    deck_vars: dict[str, str] = {}
-    for item in raw or ():
-        name, sep, value = item.partition("=")
-        if not sep or not name:
-            raise LvsError(
-                f"invalid --deck-var {item!r}: expected 'name=value' "
-                "(e.g. --deck-var feol=true)"
-            )
-        deck_vars[name] = value
-    return deck_vars
+def _pin_order_flags_error(args: argparse.Namespace) -> str | None:
+    """Why the pin-order ``--check`` flags (issue #9886) cannot apply, or
+    ``None`` when they can: both verify recorded digests, so they need cheap
+    ``--check`` and have no meaning under ``--rerun``, which re-reads the
+    files instead of hashing them."""
+    if getattr(args, "pin_order_file", None) is None and not getattr(
+        args, "skip_external_pin_order", False
+    ):
+        return None
+    if args.check is None:
+        return "--pin-order-file/--skip-external-pin-order require --check <report>"
+    if args.rerun:
+        return (
+            "--pin-order-file/--skip-external-pin-order verify recorded digests "
+            "in cheap --check mode; they are not replayed under --rerun"
+        )
+    return None
 
 
 def _run_check(args: argparse.Namespace) -> int:
@@ -185,26 +287,96 @@ def _run_check(args: argparse.Namespace) -> int:
             "run report to write",
             args.format,
         )
+    if getattr(args, "markers", None) is not None:
+        return emit_error(
+            "lvs",
+            "--markers cannot be combined with --check: --markers applies to "
+            "a fresh run; --check reads the committed report as-is",
+            args.format,
+        )
     try:
         if args.rerun:
-            result = rerun_lvs_report(args.check, layout_path=args.layout)
+            result = rerun_lvs_report(
+                args.check,
+                layout_path=args.layout,
+                reference_path=args.reference,
+            )
         else:
-            result = check_lvs_report(args.check, layout_path=args.layout)
+            result = check_lvs_report(
+                args.check,
+                layout_path=args.layout,
+                reference_path=args.reference,
+                pin_order_files=parse_pin_order_file_overrides(
+                    getattr(args, "pin_order_file", None)
+                ),
+                skip_external_pin_order=getattr(args, "skip_external_pin_order", False),
+            )
     except LvsError as exc:
-        return emit_error("lvs", str(exc), args.format)
+        return emit_error("lvs", _error_message(exc, args.format), args.format)
 
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)
 
-    return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
+    return {"match": EXIT_MATCH, "unverifiable": EXIT_INCONCLUSIVE}.get(
+        result["status"], EXIT_DRIFTED
+    )
+
+
+def _say(line: str) -> None:
+    """Print one line of the text report, each control character in it as a
+    visible escape (issue #10580).
+
+    Netlist, layout and request strings reach these lines, so a raw ESC in a
+    device class name would drive the terminal and a newline would forge a
+    report line. Every caller passes a single line with no break of its own,
+    so the whole line is fitted and a later field needs no call of its own."""
+    print(escaped(line))
+
+
+def _print_report_notices(report: dict) -> None:
+    """Show optional mismatch-compaction and extraction notices."""
+    if report.get("mismatches_omitted"):
+        _say("mismatches_omitted: True (--omit-mismatches)")
+    if report.get("ignore_devices_in_cells") is not None:
+        cells = report.get("ignored_device_cells") or []
+        if cells:
+            summary = ", ".join(
+                f"{c['cell']}={c['devices_dropped']} ({c['instance_count']} inst)"
+                for c in cells
+            )
+            _say(f"ignored_device_cells: {summary}")
+        else:
+            _say("ignored_device_cells: none matched")
+    for warning in report.get("warnings", []):
+        _say(f"warning: {warning}")
 
 
 def _print_excluded_pins(power: dict) -> None:
     """Issue #4363: name each well-layer LEF pin the power check skipped."""
     for excluded in power.get("excluded_pins") or []:
-        print(
+        _say(
             f"  excluded_pin: {excluded['pin']} "
             f"({excluded['instance_count']} instance(s)) -- {excluded['reason']}"
+        )
+    # Issue #8319: which method answered the n-well body pins it checked.
+    method = power.get("well_pin_method")
+    if method:
+        _say(f"  well_pin_method: {method['method']} ({', '.join(method['pins'])})")
+    # Issue #8325: and the substrate-layer body pins.
+    method = power.get("substrate_pin_method")
+    if method:
+        _say(
+            f"  substrate_pin_method: {method['method']} ({', '.join(method['pins'])})"
+        )
+
+
+def _print_unmatched_domains(power: dict) -> None:
+    """Issue #8996: name each declared power domain the check never exercised."""
+    for entry in power.get("unmatched_domains") or []:
+        _say(
+            f"  unmatched_domains: domains[{entry['index']}] "
+            f"{json.dumps(entry['domain'])} (matched no layout-side "
+            "instance; nothing was checked for it)"
         )
 
 
@@ -216,32 +388,37 @@ def _print_text(report: dict) -> None:
     # printed even in text mode. `reference` is still the runset request's
     # own verbatim echo (a plain string); `render_path_field` passes such a
     # string through verbatim (issue #5666), so no per-field guard remains.
-    print(f"layout: {render_path_field(report['layout'])}")
-    print(f"reference: {render_path_field(report['reference'])}")
-    print(f"top: {report['top']}")
+    _say(f"layout: {render_path_field(report['layout'])}")
+    _say(f"reference: {render_path_field(report['reference'])}")
+    _say(f"top: {report['top']}")
     # Issue #1205: only printed when the two sides resolved to different top
     # circuits -- the ordinary compare's output is unchanged, but a negative
     # control (a `<cell>_shorted` layout compared against the intact
     # `<cell>`'s reference netlist) says which cell each side actually used.
     if report.get("reference_top") not in (None, report["top"]):
-        print(f"reference top: {report['reference_top']}")
-    print(f"engine: {report['engine']}")
+        _say(f"reference top: {report['reference_top']}")
+    _say(f"engine: {report['engine']}")
     # Issue #589: only printed when opted in, so the default human output is
     # unchanged -- but a verdict reached under a caller-supplied design
     # tolerance always says so, right next to `status`.
     if report.get("parameter_tolerance") is not None:
-        print(f"parameter_tolerance: {report['parameter_tolerance']}")
-    print(f"status: {report['status']}")
-    print(f"mismatches: {report['mismatch_count']}")
+        _say(f"parameter_tolerance: {report['parameter_tolerance']}")
+    _say(f"status: {report['status']}")
+    _say(f"mismatches: {report['mismatch_count']}")
+    # Issue #5610: the `--omit-mismatches` note, printed only when the flag
+    # was used -- without it, a compacted report's per-entry section is
+    # empty and would be indistinguishable from a clean report's tail (the
+    # renderer returns early on an empty list, after the counts above).
+    _print_report_notices(report)
     # Issue #1132: printed unconditionally (like `mismatches` above), even
     # when 0, so a caller skimming text output can tell "0 mismatches" and
     # "N mismatches, 0 of them errors" apart from "no report at all".
-    print(f"errors: {report['error_count']}")
+    _say(f"errors: {report['error_count']}")
 
     counts = report["counts"]
     for kind in ("nets", "devices", "pins"):
         c = counts[kind]
-        print(
+        _say(
             f"  {kind}: layout={c['layout']}  reference={c['reference']}  "
             f"matched={c['matched']}"
         )
@@ -254,33 +431,34 @@ def _print_text(report: dict) -> None:
     # that reason: silence would read as "nothing to report".
     power = report.get("power_connectivity")
     if isinstance(power, dict):
-        print(f"power_connectivity: {power['status']}")
+        _say(f"power_connectivity: {power['status']}")
         if power.get("reason"):
-            print(f"  ({power['reason']})")
+            _say(f"  ({power['reason']})")
         # Issue #1978: `expected_nets` naming a pin nothing was observed on
         # matches zero findings and would otherwise print identically to "no
         # such pin exists to worry about" -- name it explicitly so a text
         # reader can tell the two cases apart.
         unchecked_expected = power.get("unchecked_expected_pins") or []
         if unchecked_expected:
-            print(
+            _say(
                 "  unchecked_expected_pins: "
                 f"{', '.join(unchecked_expected)} (named in "
                 "options.power_connectivity.expected_nets but never "
                 "observed on any layout-side instance)"
             )
+        _print_unmatched_domains(power)
         _print_excluded_pins(power)
         for finding in power["findings"]:
-            print(
+            _say(
                 f"  [{finding['severity']}] {finding['rule']}  {finding['description']}"
             )
 
     category_counts = report["category_counts"]
     if category_counts:
         print()
-        print("category_counts:")
+        _say("category_counts:")
         for category in sorted(category_counts):
-            print(f"  {category}: {category_counts[category]}")
+            _say(f"  {category}: {category_counts[category]}")
 
     mismatches = report["mismatches"]
     if not mismatches:
@@ -288,7 +466,7 @@ def _print_text(report: dict) -> None:
 
     print()
     for entry in mismatches:
-        print(
+        _say(
             f"[{entry['severity']}] {entry['category']}  ({entry['side']})  "
             f"{entry['description']}"
         )

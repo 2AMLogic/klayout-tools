@@ -14,6 +14,7 @@ def run(args: argparse.Namespace) -> int:
             flattened=args.flattened,
             include_text=args.include_text,
             deck=args.deck,
+            lyp=args.lyp,
         )
     except LayersError as exc:
         return emit_error("layers", str(exc), args.format)
@@ -34,6 +35,8 @@ def _print_text(report: dict) -> None:
     print(f"layers: {report['layer_count']}")
     if "deck" in report:
         print(f"deck: {report['deck']['name']} ({report['deck']['content_hash']})")
+    if "lyp" in report:
+        print(f"lyp: {report['lyp']['file']} ({report['lyp']['content_hash']})")
 
     layers = report["layers"]
     if not layers:
@@ -66,7 +69,7 @@ def _print_text(report: dict) -> None:
         return base + extra + (str(entry["text_count"]), texts if texts else "-")
 
     rows = [row(entry) for entry in layers]
-    headers = ("layer", "datatype", "name", "shapes", "annotation")
+    headers: tuple[str, ...] = ("layer", "datatype", "name", "shapes", "annotation")
     left_aligned = {2}
     if flattened:
         headers += ("flattened_shapes", "bbox_um", "contributors")

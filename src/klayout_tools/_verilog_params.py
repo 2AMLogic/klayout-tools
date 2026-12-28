@@ -10,6 +10,7 @@ could end a script line or break out of a quoted string is accepted.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -128,10 +129,17 @@ def validate_defines(
     return dict(defines)
 
 
+def uses_systemverilog(path: str) -> bool:
+    """Whether this source gets the Yosys ``read_verilog -sv`` frontend."""
+    return path.lower().endswith((".sv", ".svh"))
+
+
 def read_verilog_line(
     path: object,
     defines: dict[str, str | None] | None = None,
     parameters: dict[str, int | str] | None = None,
+    include_dirs: tuple[str, ...] = (),
+    no_whitebox: bool = False,
 ) -> str:
     """The Yosys ``read_verilog`` line for RTL source ``path`` (issue #3797).
 
@@ -147,12 +155,98 @@ def read_verilog_line(
     is read with ``-defer``, so modules stay unelaborated until ``hierarchy``
     and ``chparam`` can reach a sub-module's parameter before anything (e.g.
     ``$readmemh``) evaluates it. Top-level-only overrides are unchanged.
+
+    ``include_dirs`` (issue #10226) adds one ``-I<dir>`` each: extra search
+    directories for `` `include `` files. Yosys searches the directory of
+    the file it is reading before any ``-I`` directory (verified live on
+    0.67), so these can only resolve an include the source's own directory
+    could not -- which is exactly the case of a copy staged elsewhere, as
+    ``klt synthesize --order-sensitivity`` writes.
+
+    ``no_whitebox`` (issue #10929) adds ``-nowb``: the front end deletes the
+    ``(* whitebox *)`` and ``(* lib_whitebox *)`` attributes from the modules
+    it loads, so the passes that follow derive, lower and flatten them like
+    any other module. ``klt equiv`` reads every side that way, because a
+    boundary left in place is never compared, and so does ``klt synthesize``
+    (issue #10949) through :func:`synthesize_source_lines`.
     """
     text = str(path)
-    flags = "-sv " if text.lower().endswith((".sv", ".svh")) else ""
+    flags = "-nowb " if no_whitebox else ""
+    flags += "-sv " if uses_systemverilog(text) else ""
     if has_submodule_parameters(parameters):
         flags += "-defer "
     for name in sorted(defines or {}):
         value = (defines or {})[name]
         flags += f"-D {name} " if value is None else f"-D {name}={value} "
+    flags += "".join(f"-I{directory} " for directory in include_dirs)
     return f"read_verilog {flags}{text}"
+
+
+#: Clears ``whitebox`` from every module read so far (issues #10929, #10949).
+#: ``read_verilog -nowb`` alone leaves the attribute on the ``$abstract\<m>``
+#: placeholder a ``-defer`` read stores, and a module carrying it is invisible
+#: to ``select`` -- the check that precedes a module-qualified ``chparam``.
+UNSET_WHITEBOX_LINE = "setattr -mod -unset whitebox =A:whitebox"
+
+
+def equiv_source_lines(side: dict[str, Any]) -> list[str]:
+    """``klt equiv``'s reads of one side's RTL ``sources`` (issue #10929).
+
+    A ``(* whitebox *)`` module of the sources is that side's logic: left
+    marked it is never derived, lowered or flattened. The ``setattr`` line
+    covers a ``-defer`` read, whose ``$abstract`` placeholders keep the
+    attribute despite ``-nowb``.
+    """
+    defines, parameters = side.get("defines") or {}, side.get("parameters")
+    lines = [
+        read_verilog_line(path, defines, parameters, no_whitebox=True)
+        for path in side["sources"]
+    ]
+    return [*lines, UNSET_WHITEBOX_LINE]
+
+
+def equiv_stub_lines(side: dict[str, Any]) -> list[str]:
+    """``klt equiv``'s reads of one side's ``blackbox_verilog`` stubs, which
+    stay opaque ``-lib`` modules. ``-nowb`` drops a stub's ``(* whitebox *)``,
+    which ``-lib`` alone keeps, body and all (issue #10929).
+    """
+    return [
+        f"read_verilog -lib -nowb {path}" for path in side.get("blackbox_verilog", ())
+    ]
+
+
+def synthesize_source_lines(
+    sources: list[str],
+    defines: dict[str, str | None] | None = None,
+    parameters: dict[str, int | str] | None = None,
+    include_dirs: dict[str, tuple[str, ...]] | None = None,
+    spell: Callable[[str], str] = str,
+) -> list[str]:
+    """``klt synthesize``'s reads of the RTL ``sources`` (issue #10949): one
+    ``read_verilog -nowb`` line per source, then :data:`UNSET_WHITEBOX_LINE`.
+
+    A ``(* whitebox *)`` module of the sources is the design's own logic, so
+    it is derived, lowered and mapped like any other module. Left marked,
+    ``proc``, ``synth`` and the arithmetic probe skip it and ``write_verilog``
+    leaves it out as a boxed module: its instances stay in the netlist naming
+    a module the file does not define, and the run reports zero cells. The
+    ``setattr`` is for the ``-defer`` read a module-qualified ``parameters``
+    key selects (see :func:`chparam_lines`), whose ``$abstract`` placeholders
+    keep the attribute despite ``-nowb``.
+
+    ``spell`` renders each ``sources`` entry the way the script spells its
+    path; ``include_dirs`` is keyed by the unspelled entry. The returned
+    lines must precede every declared macro's ``-lib`` stub, which keeps
+    whatever attribute its file carries and must stay opaque (issue #2635).
+    """
+    lines = [
+        read_verilog_line(
+            spell(source),
+            defines,
+            parameters,
+            (include_dirs or {}).get(source, ()),
+            no_whitebox=True,
+        )
+        for source in sources
+    ]
+    return [*lines, UNSET_WHITEBOX_LINE]

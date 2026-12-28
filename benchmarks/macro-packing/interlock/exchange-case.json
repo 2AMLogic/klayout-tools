@@ -1,0 +1,383 @@
+{
+  "schema_version": 1,
+  "case_id": "exchange",
+  "units": "nm",
+  "source": {
+    "generator": "make_interlock.py",
+    "path": "interlock.gds",
+    "sha256": "e05dc9224521390366e0c574bda922264570ab0edcd4445151d54700c2151886"
+  },
+  "core_nm": [
+    0,
+    0,
+    98,
+    64
+  ],
+  "regions_nm": {},
+  "clearance_nm": 4,
+  "target": {
+    "open_fraction_max": [
+      1,
+      5
+    ],
+    "comparison": "strict"
+  },
+  "fixed_nm": {
+    "ana": [
+      68,
+      0
+    ]
+  },
+  "pins": [
+    {
+      "net": "WEST_A",
+      "block": "west",
+      "port": "A"
+    },
+    {
+      "net": "EAST_B",
+      "block": "east",
+      "port": "B"
+    },
+    {
+      "net": "ANA_B",
+      "block": "ana",
+      "port": "B"
+    }
+  ],
+  "footprints": {
+    "west": {
+      "kind": "flexible_group",
+      "width_nm": 30,
+      "height_nm": 64,
+      "flexible": true,
+      "layout": {
+        "gds_path": "interlock.gds",
+        "cell_name": "west_column"
+      },
+      "leaves": [
+        {
+          "id": "da",
+          "rect_nm": [
+            0,
+            0,
+            30,
+            30
+          ]
+        },
+        {
+          "id": "db",
+          "rect_nm": [
+            0,
+            34,
+            30,
+            64
+          ]
+        }
+      ],
+      "ports": [
+        {
+          "name": "A",
+          "x_nm": 0,
+          "y_nm": 32,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "B",
+          "x_nm": 30,
+          "y_nm": 32,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        }
+      ],
+      "variants": [
+        {
+          "name": "west_row",
+          "width_nm": 64,
+          "height_nm": 30,
+          "layout": {
+            "gds_path": "interlock.gds",
+            "cell_name": "west_row"
+          },
+          "leaves": [
+            {
+              "id": "da",
+              "rect_nm": [
+                0,
+                0,
+                30,
+                30
+              ]
+            },
+            {
+              "id": "dd",
+              "rect_nm": [
+                34,
+                0,
+                64,
+                30
+              ]
+            }
+          ],
+          "ports": [
+            {
+              "name": "A",
+              "x_nm": 0,
+              "y_nm": 15,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 180
+            },
+            {
+              "name": "B",
+              "x_nm": 64,
+              "y_nm": 15,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 0
+            }
+          ]
+        },
+        {
+          "name": "west_with_pa",
+          "width_nm": 64,
+          "height_nm": 64,
+          "layout": {
+            "gds_path": "interlock.gds",
+            "cell_name": "west_with_pa"
+          },
+          "leaves": [
+            {
+              "id": "da",
+              "rect_nm": [
+                0,
+                0,
+                30,
+                30
+              ]
+            },
+            {
+              "id": "pa",
+              "rect_nm": [
+                34,
+                0,
+                64,
+                30
+              ]
+            },
+            {
+              "id": "db",
+              "rect_nm": [
+                0,
+                34,
+                30,
+                64
+              ]
+            },
+            {
+              "id": "pb",
+              "rect_nm": [
+                34,
+                34,
+                64,
+                64
+              ]
+            }
+          ],
+          "ports": [
+            {
+              "name": "A",
+              "x_nm": 0,
+              "y_nm": 32,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 180
+            },
+            {
+              "name": "B",
+              "x_nm": 64,
+              "y_nm": 32,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 0
+            }
+          ]
+        }
+      ]
+    },
+    "east": {
+      "kind": "flexible_group",
+      "width_nm": 64,
+      "height_nm": 30,
+      "flexible": true,
+      "layout": {
+        "gds_path": "interlock.gds",
+        "cell_name": "east_dc_dd"
+      },
+      "leaves": [
+        {
+          "id": "dc",
+          "rect_nm": [
+            0,
+            0,
+            30,
+            30
+          ]
+        },
+        {
+          "id": "dd",
+          "rect_nm": [
+            34,
+            0,
+            64,
+            30
+          ]
+        }
+      ],
+      "ports": [
+        {
+          "name": "A",
+          "x_nm": 0,
+          "y_nm": 15,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "B",
+          "x_nm": 64,
+          "y_nm": 15,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        }
+      ],
+      "variants": [
+        {
+          "name": "east_row",
+          "width_nm": 64,
+          "height_nm": 30,
+          "layout": {
+            "gds_path": "interlock.gds",
+            "cell_name": "east_db_dc"
+          },
+          "leaves": [
+            {
+              "id": "db",
+              "rect_nm": [
+                0,
+                0,
+                30,
+                30
+              ]
+            },
+            {
+              "id": "dc",
+              "rect_nm": [
+                34,
+                0,
+                64,
+                30
+              ]
+            }
+          ],
+          "ports": [
+            {
+              "name": "A",
+              "x_nm": 0,
+              "y_nm": 15,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 180
+            },
+            {
+              "name": "B",
+              "x_nm": 64,
+              "y_nm": 15,
+              "layer": {
+                "layer": 67,
+                "datatype": 20
+              },
+              "direction_deg": 0
+            }
+          ]
+        }
+      ]
+    },
+    "ana": {
+      "kind": "analog",
+      "orientations": [
+        "none"
+      ],
+      "width_nm": 30,
+      "height_nm": 64,
+      "layout": {
+        "gds_path": "interlock.gds",
+        "cell_name": "ana_pair"
+      },
+      "leaves": [
+        {
+          "id": "pa",
+          "rect_nm": [
+            0,
+            0,
+            30,
+            30
+          ]
+        },
+        {
+          "id": "pb",
+          "rect_nm": [
+            0,
+            34,
+            30,
+            64
+          ]
+        }
+      ],
+      "ports": [
+        {
+          "name": "A",
+          "x_nm": 0,
+          "y_nm": 32,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        },
+        {
+          "name": "B",
+          "x_nm": 30,
+          "y_nm": 32,
+          "layer": {
+            "layer": 67,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        }
+      ]
+    }
+  }
+}

@@ -34,11 +34,10 @@ whose message starts with a ``[<reason>]`` token from :data:`ERROR_CODES`.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
-from . import sim_measurement_kind, sim_raw, sim_transfer
+from . import sim_measurement_kind, sim_transfer
 from .sim_errors import SimError
 from .sim_forms import normalize_selector as normalize_selector
 from .sim_forms import other_forms, validate_exclusive_form
@@ -101,12 +100,9 @@ def _pair(spec: dict[str, Any]) -> tuple[str, str]:
 def unique_pairs(measurements_spec: list[dict[str, Any]]) -> list[tuple[str, str]]:
     """Distinct normalized ``(num, den)`` pairs, in first-declared order --
     also the order their deck lines and rawfiles are numbered in."""
-    pairs: list[tuple[str, str]] = []
-    for spec in transfer_measurements(measurements_spec):
-        pair = _pair(spec)
-        if pair not in pairs:
-            pairs.append(pair)
-    return pairs
+    return sim_measurement_kind.unique_keys(
+        transfer_measurements(measurements_spec), _pair
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -127,24 +123,16 @@ def validate_form_exclusive(spec: dict[str, Any]) -> bool:
 
 
 def validate_transfer_spec(name: Any, body: Any) -> None:
-    if not isinstance(body, dict):
-        raise SimError(
-            f"measurement '{name}': 'transfer' must be an object, e.g. "
-            '{"num": "v(out)", "den": "v(in)", "metric": "phase_margin_deg"}'
-        )
-    unknown = sorted(set(body) - _ALLOWED_KEYS)
-    if unknown:
-        raise SimError(
-            f"measurement '{name}': unknown transfer key(s) {unknown}; "
-            f"allowed: {sorted(_ALLOWED_KEYS)}"
-        )
-    for key in ("num", "den"):
-        if normalize_selector(body.get(key)) is None:
-            raise SimError(
-                f"measurement '{name}': transfer.{key} must be a single-ended "
-                f'"v(node)" selector with one node token (no whitespace, '
-                f"comma or parenthesis); got {body.get(key)!r}"
-            )
+    sim_measurement_kind.validate_form_object(
+        name,
+        body,
+        form="transfer",
+        allowed_keys=_ALLOWED_KEYS,
+        example='{"num": "v(out)", "den": "v(in)", "metric": "phase_margin_deg"}',
+    )
+    sim_measurement_kind.require_voltage_selectors(
+        name, body, ("num", "den"), form="transfer"
+    )
     if body.get("metric") not in ALL_METRICS:
         raise SimError(
             f"measurement '{name}': transfer.metric must be one of "
@@ -209,14 +197,23 @@ def is_margin_metric(spec: dict[str, Any]) -> bool:
     return spec["transfer"]["metric"] in MARGIN_METRICS
 
 
-def margin_verdict(spec: dict[str, Any], report: sim_transfer.MarginReport) -> str:
-    """``pass`` / ``fail`` / ``ambiguous`` for one margin-metric entry.
+def margin_value(report: sim_transfer.MarginReport, metric: str) -> float | None:
+    """The graded value of one :data:`MARGIN_METRICS` token, or ``None``."""
+    value = getattr(report, _MARGIN_ATTR[metric])
+    return None if value is None else float(value)
+
+
+def margin_verdict(
+    spec: dict[str, Any], report: sim_transfer.MarginReport, *, form: str = "transfer"
+) -> str:
+    """``pass`` / ``fail`` / ``ambiguous`` for one margin-metric entry, whose
+    body is ``spec[form]`` (``measurements[].tian`` offers the same tokens).
 
     ``limits.min`` maps onto ``min_phase_margin_deg`` / ``min_gain_margin_db``;
     ``encirclement_count`` with ``limits.max < 1`` requires no encirclement.
     Only the entry's own metric is requested, so another metric's state can
     never fail it."""
-    metric = spec["transfer"]["metric"]
+    metric = spec[form]["metric"]
     limits = spec.get("limits") or {}
     min_limit, max_limit = limits.get("min"), limits.get("max")
     return sim_transfer.grade_margins(
@@ -267,26 +264,17 @@ def _analyze_pair(raw_path: str, want_margins: bool) -> _PairAnalysis | Transfer
     """Metrics for one pair's rawfile, or a pair-level failure outcome (the
     caller prefixes the measurement name). ``analyze_margins`` runs only when
     an entry on the pair asks for a margin metric."""
-    if not os.path.isfile(raw_path):
-        return TransferOutcome(
-            code="transfer_vector_missing",
-            error=(
-                "its num or den vector did not resolve against this AC "
-                "analysis's saved vectors (no rawfile was written) -- check "
-                "the node names, and that options.save_mode does not omit them"
-            ),
-        )
-    try:
-        raw = sim_raw.read_complex_ascii_rawfile(raw_path)
-    except sim_raw.RawFileError as exc:
-        return TransferOutcome(
-            code="transfer_raw_invalid", error=f"could not read its rawfile: {exc}"
-        )
-    if len(raw.names) != 3 or not raw.points:
-        return TransferOutcome(
-            code="transfer_raw_invalid",
-            error="its rawfile must hold a frequency axis, num and den with samples",
-        )
+    raw, error = sim_measurement_kind.read_complex_rawfile(
+        raw_path,
+        form="transfer",
+        columns=3,
+        vector_desc="num or den",
+        analysis_label="AC",
+        expected_columns="a frequency axis, num and den",
+    )
+    if error is not None:
+        return TransferOutcome(code=error[0], error=error[1])
+    assert raw is not None
     freqs = [z.real for z in raw.column(0)]
     try:
         metrics = sim_transfer.analyze_transfer(freqs, raw.column(1), raw.column(2))
@@ -303,10 +291,8 @@ def _analyze_pair(raw_path: str, want_margins: bool) -> _PairAnalysis | Transfer
 def _margin_outcome(
     spec: dict[str, Any], margins: sim_transfer.MarginReport
 ) -> TransferOutcome:
-    metric = spec["transfer"]["metric"]
-    raw_value = getattr(margins, _MARGIN_ATTR[metric])
     return TransferOutcome(
-        value=None if raw_value is None else float(raw_value),
+        value=margin_value(margins, spec["transfer"]["metric"]),
         margins=margins,
         verdict=margin_verdict(spec, margins),
     )
@@ -334,6 +320,16 @@ def _outcome_for(
     return TransferOutcome(value=float(value))
 
 
+class MarginOutcome(Protocol):
+    """What margin grading reads from a ``transfer`` or ``tian`` outcome."""
+
+    value: float | None
+    margins: sim_transfer.MarginReport | None
+    verdict: str | None
+
+    def report(self, spec: dict[str, Any]) -> dict[str, Any]: ...
+
+
 _REASON_KEY = {
     "phase_margin_min_deg": "phase_margin_min_deg",
     "gain_margin_min_db": "gain_margin_min_db",
@@ -341,18 +337,20 @@ _REASON_KEY = {
 }
 
 
-def unavailable_reason(outcome: TransferOutcome, metric: str) -> str:
+def unavailable_reason(outcome: MarginOutcome, metric: str) -> str:
     """``MarginReport.reasons`` entry for a valueless margin metric."""
     assert outcome.margins is not None
     return outcome.margins.reasons.get(_REASON_KEY[metric], "unavailable")
 
 
-def is_vacuous(outcome: TransferOutcome, spec: dict[str, Any]) -> bool:
+def is_vacuous(
+    outcome: MarginOutcome, spec: dict[str, Any], *, form: str = "transfer"
+) -> bool:
     """A valueless margin metric whose only cause is "no such crossing" on a
     clean band: the limit is vacuously satisfied (``grade_margins``)."""
     if outcome.margins is None or outcome.value is not None:
         return False
-    reason = unavailable_reason(outcome, spec["transfer"]["metric"])
+    reason = unavailable_reason(outcome, spec[form]["metric"])
     return reason in _NO_CROSSING_REASONS and not outcome.margins.ambiguity
 
 

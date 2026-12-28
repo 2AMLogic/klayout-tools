@@ -200,6 +200,15 @@ BASE_DIR="$(resolve_dir)"
 
 if [[ -z "$ROLE_FILE" ]]; then
     ROLE_FILE="$BASE_DIR/roles/$ROLE.json"
+    if [[ -z "$DIR_OVERRIDE" ]] && common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+        root="$(dirname "$common")"
+        for candidate in "$root/.loom-project/roles/$ROLE.json" "$root/.loom/roles/$ROLE.json"; do
+            if [[ -e "$candidate" || -L "$candidate" ]]; then
+                ROLE_FILE="$candidate"
+                break
+            fi
+        done
+    fi
 fi
 if [[ -z "$RUNTIME_FILE" ]]; then
     RUNTIME_FILE="$BASE_DIR/runtimes/$RUNTIME.json"

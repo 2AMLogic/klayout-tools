@@ -52,7 +52,7 @@ NODE_PITCH = (
 )
 HALF_NODE = 0.18  # comp edge beyond the end node's contact centre
 CONTACT_SZ = 0.22
-CONTACT_PAD_M1 = 0.30  # M1 pad over a contact / via1
+CONTACT_PAD_M1 = 0.34  # pad over a contact / via1: a via1 needs 0.04 (#10348)
 VIA_SZ = 0.26
 M2_W = 0.28
 POLY_PAD = 0.36  # poly landing under a gate contact (contact + 2*0.07)
@@ -430,15 +430,15 @@ def _draw_signal_node(
     if route == "vertical":
         other = "p" if row == "n" else "n"
         if row == "n":
-            w.box(M2, x - M2_W / 2, y - 0.14, x + M2_W / 2, c.yc[other] + 0.14)
+            w.box(M2, x - M2_W / 2, y - 0.19, x + M2_W / 2, c.yc[other] + 0.19)
         return
     lo, hi = sorted((y, route))
     w.box(
         M2,
         x - M2_W / 2,
-        lo - 0.14 if lo == y else lo - M2_W / 2,
+        lo - 0.19 if lo == y else lo - M2_W / 2,
         x + M2_W / 2,
-        hi + 0.14 if hi == y else hi + M2_W / 2,
+        hi + 0.19 if hi == y else hi + M2_W / 2,
     )
     trunk_nodes.setdefault(net, []).append(x)
 
@@ -473,7 +473,7 @@ def _draw_trunks(c: _Ctx, trunk_nodes: dict[str, list[float]]) -> None:
         link_x = GATE_LINKS.get(net)
         if link_x is not None:
             xs = xs + [link_x]
-        w.box(M2, min(xs) - M2_W / 2, ty - M2_W / 2, max(xs) + M2_W / 2, ty + M2_W / 2)
+        w.box(M2, min(xs) - 0.19, ty - M2_W / 2, max(xs) + 0.19, ty + M2_W / 2)
         if link_x is not None:
             w.centered(VIA1, link_x, ty, VIA_SZ, VIA_SZ)
             w.centered(M1, link_x, ty, CONTACT_PAD_M1, CONTACT_PAD_M1)

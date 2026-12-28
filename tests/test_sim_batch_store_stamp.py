@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from functools import partial
 
 import pytest
 
+from helpers.pdk_install_fixtures import make_install
 from klayout_tools import pdk, pdk_store
 from klayout_tools import sim_batch as sb
 from test_sim_batch import _capture, _run_capture_program, _worker_env
@@ -24,12 +26,16 @@ def _store_pdk_root(tmp_path, version):
 
 
 def test_store_only_client_and_worker_stamps_match_and_mismatch(tmp_path):
+    """The #5318 shape: a nested bundle link with no discoverable variant tree
+    anywhere, so the stamp falls back to ``$PDK_ROOT/<variant>``'s real parent."""
     root = _store_pdk_root(tmp_path, "2026.08.03")
     request = {"models": {"pdk": "sky130A", "pdk_root": str(root)}}
     client = sb._client_pdk_stamp(request)
     assert client["stamp_scheme"] == "store-version-sha256"
     doc = _run_capture_program(
-        tmp_path, ngspice_script=None, env={"PDK_ROOT": str(root)}
+        tmp_path,
+        ngspice_script=None,
+        env={"PDK_ROOT": str(root), "HOME": str(tmp_path)},
     )
     assert doc["pdk"]["stamp_scheme"] == "store-version-sha256"
     assert sb._compare_pdk_stamps(doc["pdk"], client) == {"status": "match"}
@@ -39,19 +45,28 @@ def test_store_only_client_and_worker_stamps_match_and_mismatch(tmp_path):
     assert sb._compare_pdk_stamps(doc["pdk"], sources)["reason"] == "scheme_differs"
 
 
+def test_capture_program_missing_simulator_pdk_and_omp_are_null_with_diagnostics(
+    tmp_path,
+):
+    """Moved from ``test_sim_batch`` with its isolated ``HOME`` (#10102): the
+    stamp fallback now reaches installs under ``~/.ciel``, so "no PDK on the
+    worker" must not see the host's."""
+    doc = _run_capture_program(
+        tmp_path, ngspice_script=None, env={"HOME": str(tmp_path)}
+    )
+    assert doc["simulator"]["selected_path"] is None
+    assert doc["simulator"]["version_banner"] is None
+    assert doc["pdk"]["stamp_sha256"] is None
+    assert doc["omp_num_threads"] is None
+    assert doc["diagnostics"]
+
+
 # --------------------------------------------------------------------------- #
 # Issue #5474: with no root pinned, stamp the install the search order resolves
 # --------------------------------------------------------------------------- #
 
 
-def _make_install(root, variant, *, sources=None):
-    """A minimal open_pdks-layout variant under ``root`` (mirrors
-    ``tests/test_pdk.py::_make_install``, the shape ``_probe_root`` accepts)."""
-    variant_dir = root / variant
-    (variant_dir / "libs.tech").mkdir(parents=True)
-    if sources is not None:
-        (variant_dir / "SOURCES").write_text(sources, encoding="utf-8")
-    return variant_dir
+_make_install = partial(make_install, assets=())
 
 
 @pytest.fixture
@@ -68,6 +83,25 @@ def _searchable_home(monkeypatch, tmp_path):
     monkeypatch.setattr(pdk, "SHARED_ROOTS", [])
     monkeypatch.setattr(pdk, "CONVENTIONAL_PREFIXES", [])
     return home
+
+
+def test_search_resolved_flat_stamp_ignores_same_named_non_pdk_child(
+    _searchable_home, monkeypatch
+):
+    flat = _make_install(_searchable_home, "sg13g2", sources="flat side\n")
+    child = flat / "sg13g2"
+    child.mkdir()
+    (child / "SOURCES").write_text("nested side\n", encoding="utf-8")
+    monkeypatch.setattr(pdk, "STORE_DIRS", [str(flat)])
+
+    assert pdk.variant_dir_of(pdk.find_pdk(variant="sg13g2")) == str(flat)
+    expected = {
+        "variant": "sg13g2",
+        "stamp_scheme": "sources-sha256",
+        "stamp_sha256": hashlib.sha256(b"flat side").hexdigest(),
+    }
+    assert pdk_store.client_pdk_stamp("sg13g2", str(flat)) == expected
+    assert sb._client_pdk_stamp({"models": {"pdk": "sg13g2"}}) == expected
 
 
 def test_search_resolved_install_supplies_the_client_stamp(_searchable_home):
@@ -185,6 +219,95 @@ def test_flat_single_pdk_install_is_its_own_variant_directory(_searchable_home):
     assert pdk_store.resolved_variant_dir("asap7") == str(flat)
     client = sb._client_pdk_stamp({"models": {"pdk": "asap7"}})
     assert client["stamp_sha256"] == hashlib.sha256(b"asap7 v1.0").hexdigest()
+
+
+def test_flat_install_under_a_pinned_root_keeps_its_sources_stamp(tmp_path):
+    """A flat, single-PDK install (issue #522) pinned by root is its own
+    variant directory: the stamp must come from ``<root>/SOURCES``, not the
+    phantom ``<root>/<variant>`` join (issue #6445)."""
+    flat = tmp_path / "sg13g2"
+    (flat / "libs.tech").mkdir(parents=True)
+    (flat / "SOURCES").write_text("sg13g2 v1.0\n", encoding="utf-8")
+
+    assert pdk_store.client_pdk_stamp("sg13g2", str(flat)) == {
+        "variant": "sg13g2",
+        "stamp_scheme": "sources-sha256",
+        "stamp_sha256": hashlib.sha256(b"sg13g2 v1.0").hexdigest(),
+    }
+
+
+def test_pinned_root_non_variant_nested_dir_loses_to_the_root(tmp_path):
+    """A ``root/<variant>`` that exists but is not a variant tree loses to the
+    root itself -- the ``pdk.variant_dir_of`` decision governs (issue #6445);
+    the join stays only as the stamp-source fallback (issue #5318's bundle
+    symlink, covered above)."""
+    root = tmp_path / "pdk"
+    (root / "libs.tech").mkdir(parents=True)
+    (root / "SOURCES").write_text("flat side\n", encoding="utf-8")
+    nested = root / "gf180mcuD"
+    nested.mkdir()
+    (nested / "SOURCES").write_text("nested side\n", encoding="utf-8")
+
+    client = pdk_store.client_pdk_stamp("gf180mcuD", str(root))
+
+    assert client["stamp_sha256"] == hashlib.sha256(b"flat side").hexdigest()
+
+
+@pytest.mark.parametrize(
+    "layout,client_source,worker_source,status",
+    [
+        ("non_variant_nested", b"flat side", b"nested side", "mismatch"),
+        ("flat_only", b"flat side", None, "not_comparable"),
+        ("nested_variant", b"nested side", b"nested side", "match"),
+    ],
+    ids=["ambiguous-nested-stamp", "flat-only", "nested-variant-tree"],
+)
+def test_pinned_root_layout_stamp_comparison(
+    tmp_path, layout, client_source, worker_source, status
+):
+    """Characterize the accepted client/worker layout asymmetry (#6522).
+
+    These synthetic installs have no store metadata. Run the actual payload:
+    unlike the client, it reads root/<variant>/SOURCES without resolving the
+    variant tree, so a non-variant nested stamp can mislead the comparison.
+    """
+    root = tmp_path / "pdk"
+    (root / "libs.tech").mkdir(parents=True)
+    (root / "SOURCES").write_text("flat side\n", encoding="utf-8")
+    if layout != "flat_only":
+        nested = root / "gf180mcuD"
+        nested.mkdir()
+        (nested / "SOURCES").write_text("nested side\n", encoding="utf-8")
+        if layout == "nested_variant":
+            (nested / "libs.tech").mkdir()
+
+    client = pdk_store.client_pdk_stamp("gf180mcuD", str(root))
+    doc = _run_capture_program(
+        tmp_path,
+        ngspice_script=None,
+        args=("", "gf180mcuD", "0"),
+        env={"PDK_ROOT": str(root), "HOME": str(tmp_path)},
+    )
+    worker = doc["pdk"]
+
+    assert client == {
+        "variant": "gf180mcuD",
+        "stamp_scheme": "sources-sha256",
+        "stamp_sha256": hashlib.sha256(client_source).hexdigest(),
+    }
+    assert worker["variant"] == "gf180mcuD"
+    comparison = sb._compare_pdk_stamps(worker, client)
+    assert comparison["status"] == status
+    if worker_source is None:
+        assert worker["stamp_scheme"] is None
+        assert worker["stamp_sha256"] is None
+        assert comparison["reason"] == "worker_stamp_unavailable"
+    else:
+        assert worker["stamp_scheme"] == "sources-sha256"
+        assert worker["stamp_sha256"] == hashlib.sha256(worker_source).hexdigest()
+        if status == "mismatch":
+            assert worker["stamp_sha256"] != client["stamp_sha256"]
+            assert comparison["warning"]
 
 
 def test_staged_model_comparison_carries_the_search_resolved_client_stamp(

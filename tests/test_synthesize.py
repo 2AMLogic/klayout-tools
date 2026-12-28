@@ -47,10 +47,16 @@ import subprocess
 import uuid
 import warnings
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from helpers.subprocess_fakes import _patch_yosys_run, fake_completed
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
+from helpers.subprocess_fakes import (
+    _patch_yosys_run,
+    fake_completed,
+    write_yosys_stats,
+)
 from klayout_tools import env_provenance, synthesize
 from klayout_tools import pdk as pdk_module
 from klayout_tools.cli import main
@@ -164,20 +170,6 @@ def _abs_path(field: dict, tmp_path: Path) -> str:
     assert field["scope"] == "repo", field
     assert field["path"] is not None, field
     return str(tmp_path / field["path"])
-
-
-def _isolate_pdk(monkeypatch, tmp_path: Path) -> None:
-    """Scrub PDK env vars and empty `pdk.py`'s search-space constants, so
-    `find_pdk()` only ever resolves what a test explicitly points it at
-    (mirrors `tests/test_pdk.py`'s `_isolate` fixture). Not autouse: the
-    real-PDK integration test below deliberately runs *without* this."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(pdk_module, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk_module, "CONVENTIONAL_PREFIXES", [])
 
 
 def _make_pdk_install(
@@ -710,8 +702,13 @@ def _stub_yosys_success(
     netlist_body: str | None = None,
     memory_evidence: tuple[dict, dict] | None = None,
     blackbox_listing: str = "",
+    pre_map_module_stats: dict | None = None,
 ) -> None:
     """Stub `synthesize.subprocess.run` for a successful `run_synthesize`.
+
+    ``pre_map_module_stats`` (issue #10775) is the pre-``dfflibmap``
+    ``stat -json`` module block ``structural.latches`` is read from; ``None``
+    writes the final block there too.
 
     ``memory_evidence`` (issue #2745) is ``(elaborated_modules,
     pre_lowering_modules)`` -- the `stat -json` ``modules`` dicts the side
@@ -785,9 +782,14 @@ def _stub_yosys_success(
             with open(stats_path, "w", encoding="utf-8") as handle:
                 json.dump({"modules": {f"\\{hdl_toplevel}": baseline_stats}}, handle)
             return fake_completed(returncode=0)
-        stats_path, netlist_path = _script_output_paths(script_path, cwd=cwd)
-        with open(stats_path, "w", encoding="utf-8") as handle:
-            json.dump({"modules": {f"\\{hdl_toplevel}": stats}}, handle)
+        _, netlist_path = _script_output_paths(script_path, cwd=cwd)
+        pre_map = pre_map_module_stats or stats
+        write_yosys_stats(
+            script_path,
+            {"modules": {f"\\{hdl_toplevel}": stats}},
+            {"modules": {f"\\{hdl_toplevel}": pre_map}},
+            cwd=cwd,
+        )
         with open(netlist_path, "w", encoding="utf-8") as handle:
             handle.write(netlist_text)
         abc_log_path = _script_abc_log_path(script_path, cwd=cwd)
@@ -850,13 +852,14 @@ def test_run_synthesize_stubbed_success(tmp_path, monkeypatch):
     # must degrade to `None`/`None`, never a fabricated/partial number.
     assert report["leakage_power_nw"] is report["leakage_by_type_nw"] is None
 
-    assert report["timing"] == {
-        "source": "abc_stime",
-        "wire_load": None,
-        "critical_path_ps": 2485.93,
-        "delay_target_ps": None,
-        "regions": [{"module": None, "critical_path_ps": 2485.93}],
-    }
+    timing = report["timing"]
+    assert timing["source"] == "abc_stime"
+    assert timing["scope"] == "region_local"
+    assert timing["wire_load"] is None
+    assert timing["wire_load_reported"] is True
+    assert timing["critical_path_ps"] == 2485.93
+    assert timing["delay_target_ps"] is None
+    assert timing["regions"] == [{"module": None, "critical_path_ps": 2485.93}]
 
     # The `sta` field (issue #925) always exists in the response shape, but
     # is `None` here: this tier's "netlist" is a fabricated stub, so the
@@ -1035,7 +1038,7 @@ def test_json_response_and_generated_script_are_leak_free_inside_a_repo(
     # (absolute, so Yosys could open it); issue #1870 replaced that with the
     # `$PDK_ROOT`-relative token, so no embedded path is absolute any more.
     script_text = Path(script_path).read_text(encoding="utf-8")
-    assert "read_verilog gcd.v" in script_text
+    assert "read_verilog -nowb gcd.v" in script_text
     assert f"write_verilog -noattr {report['netlist_path']['path']}" in script_text
     assert (
         "abc -liberty $PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/lib/"
@@ -1488,9 +1491,9 @@ def test_run_synthesize_leakage_power_nw_partial_coverage(tmp_path, monkeypatch)
 
 
 # --------------------------------------------------------------------------- #
-# Liberty leakage parsing -- direct unit tests for `_compute_leakage`'s own
-# helpers (issue #1626), mirroring `tests/test_restructure.py`'s own
-# `_parse_liberty_pins` unit-test tier.
+# Liberty cell facts -- the one walk behind `_compute_leakage` (issue #1626)
+# and `_cells_without_area` (issue #2635), one read since issue #8679: a
+# unit-test tier mirroring `tests/test_restructure.py`'s `_parse_liberty_pins`.
 # --------------------------------------------------------------------------- #
 
 
@@ -1514,7 +1517,7 @@ def test_leakage_unit_scale_to_nw_defaults_to_one_when_unrecognised():
     assert synthesize._leakage_unit_scale_to_nw("1Zw") == 1.0
 
 
-def test_parse_liberty_leakage_nw_multiple_cells():
+def test_parse_liberty_cell_facts_leakage_multiple_cells():
     liberty_text = (
         '    leakage_power_unit : "1nW";\n'
         "    cell (buf_1) {\n"
@@ -1524,14 +1527,14 @@ def test_parse_liberty_leakage_nw_multiple_cells():
         "        cell_leakage_power : 0.002;\n"
         "    }\n"
     )
-    leakage_by_cell = synthesize._parse_liberty_leakage_nw(_in_library(liberty_text))
-    assert leakage_by_cell == {
+    cell_facts = synthesize._parse_liberty_cell_facts(_in_library(liberty_text))
+    assert cell_facts.leakage_by_cell == {
         "buf_1": pytest.approx(0.001),
         "buf_2": pytest.approx(0.002),
     }
 
 
-def test_parse_liberty_leakage_nw_cell_without_scalar_is_absent():
+def test_parse_liberty_cell_facts_leakage_cell_without_scalar_is_absent():
     """A cell with only conditional `leakage_power () { when: ...; }` groups
     (gf180mcu's own shape) has no `cell_leakage_power` scalar -- it must be
     absent from the result, never assigned a guessed/averaged value."""
@@ -1547,12 +1550,12 @@ def test_parse_liberty_leakage_nw_cell_without_scalar_is_absent():
         "        }\n"
         "    }\n"
     )
-    leakage_by_cell = synthesize._parse_liberty_leakage_nw(_in_library(liberty_text))
-    assert leakage_by_cell == {"buf_1": pytest.approx(0.001)}
-    assert "buf_2" not in leakage_by_cell
+    cell_facts = synthesize._parse_liberty_cell_facts(_in_library(liberty_text))
+    assert cell_facts.leakage_by_cell == {"buf_1": pytest.approx(0.001)}
+    assert "buf_2" not in cell_facts.leakage_by_cell
 
 
-def test_parse_liberty_leakage_nw_last_definition_wins():
+def test_parse_liberty_cell_facts_leakage_last_definition_wins():
     liberty_text = (
         '    leakage_power_unit : "1nW";\n'
         "    cell (buf_1) {\n"
@@ -1562,11 +1565,11 @@ def test_parse_liberty_leakage_nw_last_definition_wins():
         "        cell_leakage_power : 0.005;\n"
         "    }\n"
     )
-    leakage_by_cell = synthesize._parse_liberty_leakage_nw(_in_library(liberty_text))
-    assert leakage_by_cell == {"buf_1": pytest.approx(0.005)}
+    cell_facts = synthesize._parse_liberty_cell_facts(_in_library(liberty_text))
+    assert cell_facts.leakage_by_cell == {"buf_1": pytest.approx(0.005)}
 
 
-def test_parse_liberty_leakage_nw_reads_unit_from_library_attribute():
+def test_parse_liberty_cell_facts_leakage_reads_unit_from_library_attribute():
     """The unit comes from the library's own `leakage_power_unit` (quoted or
     bare), converted to nW -- not from some later nested occurrence."""
     liberty_text = _in_library(
@@ -1575,12 +1578,12 @@ def test_parse_liberty_leakage_nw_reads_unit_from_library_attribute():
         "        cell_leakage_power : 0.5;\n"
         "    }\n"
     )
-    assert synthesize._parse_liberty_leakage_nw(liberty_text) == {
+    assert synthesize._parse_liberty_cell_facts(liberty_text).leakage_by_cell == {
         "buf_1": pytest.approx(500.0)
     }
 
 
-def test_parse_liberty_leakage_nw_quoted_cell_names():
+def test_parse_liberty_cell_facts_leakage_quoted_cell_names():
     """A real volare sky130 liberty quotes cell names."""
     liberty_text = _in_library(
         '    leakage_power_unit : "1nW";\n'
@@ -1588,17 +1591,17 @@ def test_parse_liberty_leakage_nw_quoted_cell_names():
         "        cell_leakage_power : 0.001;\n"
         "    }\n"
     )
-    assert synthesize._parse_liberty_leakage_nw(liberty_text) == {
+    assert synthesize._parse_liberty_cell_facts(liberty_text).leakage_by_cell == {
         "sky130_fd_sc_hd__buf_1": pytest.approx(0.001)
     }
 
 
-def test_parse_liberty_leakage_nw_later_cell_without_scalar_keeps_earlier_value():
+def test_parse_liberty_cell_facts_leakage_later_cell_without_scalar_keeps_value():
     liberty_text = _in_library(
         "    cell (buf_1) {\n        cell_leakage_power : 0.001;\n    }\n"
         "    cell (buf_1) {\n        area : 1.0;\n    }\n"
     )
-    assert synthesize._parse_liberty_leakage_nw(liberty_text) == {
+    assert synthesize._parse_liberty_cell_facts(liberty_text).leakage_by_cell == {
         "buf_1": pytest.approx(0.001)
     }
 
@@ -1611,10 +1614,9 @@ def test_parse_liberty_leakage_nw_later_cell_without_scalar_keeps_earlier_value(
         "library (t) {\n cell (buf_1) {\n cell_leakage_power : 0.001;\n }\n",
     ],
 )
-def test_parse_liberty_leakage_nw_malformed_is_empty_not_zero(malformed):
-    """Unparseable liberty yields no entries (so `_compute_leakage` reports
-    `None`), never a fabricated zero."""
-    assert synthesize._parse_liberty_leakage_nw(malformed) == {}
+def test_parse_liberty_cell_facts_malformed_is_none_not_empty(malformed):
+    """Unparseable liberty establishes nothing, so both callers report `None`."""
+    assert synthesize._parse_liberty_cell_facts(malformed) is None
 
 
 def test_liberty_cell_names_quoted_and_malformed(tmp_path):
@@ -1639,10 +1641,9 @@ def test_liberty_cell_names_survives_missing_semicolon_before_group(tmp_path):
 
 
 def test_compute_leakage_unreadable_liberty_degrades_to_none(tmp_path):
-    total, by_type = synthesize._compute_leakage(
-        str(tmp_path / "nope.lib"), {"buf_1": 1}
-    )
-    assert (total, by_type) == (None, None)
+    counts = {"buf_1": 1}
+    cell_facts = synthesize._read_liberty_cell_facts(str(tmp_path / "nope.lib"), counts)
+    assert synthesize._compute_leakage(cell_facts, counts) == (None, None)
 
 
 def test_compute_leakage_no_entries_at_all_degrades_to_none(tmp_path):
@@ -1650,8 +1651,8 @@ def test_compute_leakage_no_entries_at_all_degrades_to_none(tmp_path):
     liberty_path.write_text(
         _in_library('    leakage_power_unit : "1nW";\n'), encoding="utf-8"
     )
-    total, by_type = synthesize._compute_leakage(str(liberty_path), {"buf_1": 3})
-    assert (total, by_type) == (None, None)
+    cell_facts = synthesize._read_liberty_cell_facts(str(liberty_path), {"buf_1": 3})
+    assert synthesize._compute_leakage(cell_facts, {"buf_1": 3}) == (None, None)
 
 
 def test_compute_leakage_empty_instance_counts_is_zero_not_none(tmp_path):
@@ -1669,8 +1670,8 @@ def test_compute_leakage_empty_instance_counts_is_zero_not_none(tmp_path):
         ),
         encoding="utf-8",
     )
-    total, by_type = synthesize._compute_leakage(str(liberty_path), {})
-    assert (total, by_type) == (0.0, {})
+    cell_facts = synthesize._read_liberty_cell_facts(str(liberty_path), {})
+    assert synthesize._compute_leakage(cell_facts, {}) == (0.0, {})
 
 
 def test_run_synthesize_stubbed_success_default_corner(tmp_path, monkeypatch):
@@ -1943,8 +1944,8 @@ def test_wasi_hint_consistent_between_synthesize_and_equiv(tmp_path, monkeypatch
         f"ERROR: Can't open script file `{script}' for reading: "
         "No such file or directory"
     )
-    equiv_msg = equiv_module._yosys_error_message("", error + "\n", 1)
-    synth_msg = synthesize._synthesis_error_message(
+    equiv_msg = equiv_module.yosys_error_message("", error + "\n", 1)
+    synth_msg = synthesize.synthesis_error_message(
         fake_completed(returncode=1, stderr=error + "\n")
     )
     assert equiv_msg.removeprefix("yosys equivalence check failed: ") == (
@@ -2070,11 +2071,12 @@ def test_run_synthesize_stubbed_engine_version_unresolvable(tmp_path, monkeypatc
             script_path = cmd[2]
             if script_path.endswith("_memory_evidence.ys"):
                 return fake_completed(returncode=0)  # Issue #2745 side run.
-            stats_path, netlist_path = _script_output_paths(
-                script_path, cwd=kwargs.get("cwd")
+            _, netlist_path = _script_output_paths(script_path, cwd=kwargs.get("cwd"))
+            write_yosys_stats(
+                script_path,
+                {"modules": {"\\gcd": _GCD_MODULE_STATS}},
+                cwd=kwargs.get("cwd"),
             )
-            with open(stats_path, "w", encoding="utf-8") as handle:
-                json.dump({"modules": {"\\gcd": _GCD_MODULE_STATS}}, handle)
             with open(netlist_path, "w", encoding="utf-8") as handle:
                 handle.write("// fake netlist\n")
             abc_log_path = _script_abc_log_path(script_path, cwd=kwargs.get("cwd"))
@@ -2173,12 +2175,11 @@ def _stub_hierarchical_yosys(
         if script_path.endswith("_memory_evidence.ys"):
             return fake_completed(returncode=0)  # Issue #2745 side run.
         cwd = kwargs.get("cwd")
-        stats_path, netlist_path = _script_output_paths(script_path, cwd=cwd)
+        _, netlist_path = _script_output_paths(script_path, cwd=cwd)
         payload: dict = {"modules": modules}
         if design is not None:
             payload["design"] = design
-        with open(stats_path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle)
+        write_yosys_stats(script_path, payload, cwd=cwd)
         with open(netlist_path, "w", encoding="utf-8") as handle:
             handle.write("// fake mapped netlist\n")
         abc_log_path = _script_abc_log_path(script_path, cwd=cwd)
@@ -2586,8 +2587,8 @@ def test_generated_script_reads_sv_sources_with_sv_front_end(tmp_path, monkeypat
     script_text = Path(_abs_path(report["script_path"], tmp_path)).read_text(
         encoding="utf-8"
     )
-    assert "read_verilog gcd.v" in script_text
-    assert "read_verilog -sv c.sv" in script_text
+    assert "read_verilog -nowb gcd.v" in script_text
+    assert "read_verilog -nowb -sv c.sv" in script_text
 
 
 def _install_stub_sv2v(tmp_path, monkeypatch, *, exit_code=0):
@@ -2651,7 +2652,7 @@ def test_sv2v_frontend_converts_once_and_records_provenance(tmp_path, monkeypatc
         encoding="utf-8"
     )
     assert "_sv2v.v" in script_text
-    assert "read_verilog -sv" not in script_text
+    assert " -sv " not in script_text
     assert "c.sv" not in script_text
     assert report["provenance"]["sv_frontend"] == {
         "route": "sv2v",
@@ -3466,9 +3467,8 @@ def test_generated_script_maps_constants_to_tie_cells(tmp_path, monkeypatch):
 
 def test_hilomap_runs_after_mapping_and_before_stat(tmp_path, monkeypatch):
     """Ordering is load-bearing: `hilomap` can only see the constants ABC
-    left behind, so it must follow `abc`/`clean`, and the tie cells it
-    inserts are real instances, so it must precede `stat` (which populates
-    `instance_count`/`area_um2`) and `write_verilog`."""
+    left behind, so it follows `abc`/`clean`; the tie cells it inserts are real
+    instances, so it precedes `stat`/`write_verilog`; a `clean` (#9242) follows."""
     request_path = _setup_success_env(tmp_path, monkeypatch)
     _stub_yosys_success(monkeypatch)
 
@@ -3486,6 +3486,7 @@ def test_hilomap_runs_after_mapping_and_before_stat(tmp_path, monkeypatch):
     }
 
     assert index["clean"] < index["hilomap"] < index["stat"] < index["write_verilog"]
+    assert lines[index["hilomap"] + 1] == "clean" and lines.count("clean") == 2
 
 
 def test_generated_script_maps_constants_to_tie_cells_gf180mcu(tmp_path, monkeypatch):
@@ -3854,27 +3855,6 @@ def test_run_synthesize_leaves_netlist_untouched_when_no_signed(tmp_path, monkey
     assert netlist_text == "// fake mapped netlist\n"
 
 
-def test_timing_reports_the_maximum_over_every_stime_report(tmp_path, monkeypatch):
-    """Yosys invokes ABC once per combinational region, so a multi-region
-    run prints several `stime` summaries -- the reported critical path is
-    the largest of them, not whichever was mapped last."""
-    request_path = _setup_success_env(tmp_path, monkeypatch)
-    _stub_yosys_success(
-        monkeypatch,
-        abc_log_lines=(
-            _ABC_STIME_LINE
-            + "\n"
-            + _ABC_STIME_LINE.replace("2485.93 ps", "3910.55 ps")
-            + "\n"
-            + _ABC_STIME_LINE.replace("2485.93 ps", "1204.10 ps")
-        ),
-    )
-
-    report = run_synthesize(request_path)
-
-    assert report["timing"]["critical_path_ps"] == 3910.55
-
-
 def test_timing_echoes_a_non_none_wire_load(tmp_path, monkeypatch):
     """`wire_load` is ABC's own `WireLoad = "..."` echo, normalised to
     `None` only for its literal `"none"` -- the pre-layout caveat made
@@ -3890,7 +3870,7 @@ def test_timing_echoes_a_non_none_wire_load(tmp_path, monkeypatch):
     assert report["timing"]["wire_load"] == "5K"
 
 
-def test_timing_is_null_when_abc_printed_no_stime_line(tmp_path, monkeypatch):
+def test_timing_is_null_when_abc_printed_no_stime_line(tmp_path, monkeypatch, capsys):
     """No invented number when ABC's own summary is absent (e.g. a build
     whose `stime -p` output shape this parser does not recognise)."""
     request_path = _setup_success_env(tmp_path, monkeypatch)
@@ -3899,6 +3879,9 @@ def test_timing_is_null_when_abc_printed_no_stime_line(tmp_path, monkeypatch):
     report = run_synthesize(request_path)
 
     assert report["timing"] is None
+    assert main(["synthesize", request_path]) == 0
+    text = capsys.readouterr().out
+    assert "critical_path_ps:" not in text and "region-local" not in text
 
 
 # --------------------------------------------------------------------------- #
@@ -4036,12 +4019,13 @@ def test_cli_pdk_flag_pins_variant(tmp_path, monkeypatch, capsys):
 # `structural`/`warnings` (issue #1588): an additive pass/fail verdict over
 # inferred latches, combinational loops, and multiply-driven nets, plus a
 # bounded, deterministic summary of every `Warning: ` line in the captured
-# Yosys run log. `_compute_structural`/`_summarize_warnings` are exercised
-# both directly (against real, live-captured Yosys 0.68 log excerpts -- see
-# `_REAL_LATCH_LOG`/`_REAL_LOOP_LOG`/`_REAL_MULTI_DRIVEN_LOG` below, captured
-# from real `latch`/`comb-loop`/`multi-driven` RTL fixtures synthesized
-# against a real sky130 install) and through `run_synthesize`/the CLI via
-# `_stub_yosys_success`'s `yosys_log` parameter.
+# Yosys run log. `_summarize_warnings` and the end-to-end `structural` path
+# are exercised here (against real, live-captured Yosys 0.68 log excerpts --
+# see `_REAL_LATCH_LOG`/`_REAL_LOOP_LOG`/`_REAL_MULTI_DRIVEN_LOG` below,
+# captured from real `latch`/`comb-loop`/`multi-driven` RTL fixtures
+# synthesized against a real sky130 install) through `run_synthesize`/the
+# CLI via `_stub_yosys_success`'s `yosys_log` parameter;
+# `_compute_structural`'s direct tests are in `test_synthesize_structural.py`.
 # --------------------------------------------------------------------------- #
 
 #: A real Yosys 0.68 run's own `Warning: Latch inferred ...` line (captured
@@ -4090,73 +4074,15 @@ _REAL_MULTI_DRIVEN_LOG = (
     'Warning: Detected 9 multi-output cells (for example, "sky130_fd_sc_hd__fa_1").\n'
 )
 
-#: A real Yosys 0.68 `stat -json` `num_cells_by_type` block for the
-#: `latch_bad` fixture above (`always @(*) if (en) q = d;`), captured live
-#: against a real sky130 install: `dfflibmap` maps only flip-flops, so the
-#: inferred latch survives, unmapped, as the bare gate-level primitive
-#: `$_DLATCH_P_`.
+#: A real `stat -json` `num_cells_by_type` block for the `latch_bad` fixture
+#: above (`always @(*) if (en) q = d;`), captured live against a real sky130
+#: install: taken before `dfflibmap`, where the inferred latch is always the
+#: bare gate-level primitive `$_DLATCH_P_`, whichever Yosys version runs.
 _REAL_LATCH_MODULE_STATS = {
     "num_wires": 3,
     "num_cells": 1,
     "num_cells_by_type": {"$_DLATCH_P_": 1},
 }
-
-
-def test_compute_structural_real_latch_log_and_stats():
-    structural = synthesize._compute_structural(
-        _REAL_LATCH_MODULE_STATS, _REAL_LATCH_LOG, 0
-    )
-    assert structural == {
-        "latches": 1,
-        "expected_latches": 0,
-        "unexpected_latches": 1,
-        "comb_loops": 0,
-        "multi_driven": 0,
-        "has_critical": True,
-    }
-
-
-def test_compute_structural_expected_latches_suppresses_has_critical():
-    """`structural.expected_latches` (`request.structural.expected_latches`)
-    lets a caller declare an intentional latch, so it does not trip
-    `has_critical`."""
-    structural = synthesize._compute_structural(
-        _REAL_LATCH_MODULE_STATS, _REAL_LATCH_LOG, 1
-    )
-    assert structural["latches"] == 1
-    assert structural["unexpected_latches"] == 0
-    assert structural["has_critical"] is False
-
-
-def test_compute_structural_real_comb_loop_log():
-    structural = synthesize._compute_structural({}, _REAL_LOOP_LOG, 0)
-    assert structural["comb_loops"] == 1
-    assert structural["multi_driven"] == 0
-    assert structural["has_critical"] is True
-
-
-def test_compute_structural_real_multi_driven_log_deduplicates_repeats():
-    """`synth`'s own internal `check` sub-stages can reprint an unresolved
-    problem's identical warning text more than once (verified live: 2
-    occurrences for one real conflict) -- `structural.multi_driven` counts
-    *distinct* problems, not raw lines, so this must still be `1`."""
-    structural = synthesize._compute_structural({}, _REAL_MULTI_DRIVEN_LOG, 0)
-    assert structural["multi_driven"] == 1
-    assert structural["comb_loops"] == 0
-    assert structural["has_critical"] is True
-
-
-def test_compute_structural_clean_design_no_critical():
-    structural = synthesize._compute_structural(_GCD_MODULE_STATS, "", 0)
-    assert structural["has_critical"] is False
-    assert structural == {
-        "latches": 0,
-        "expected_latches": 0,
-        "unexpected_latches": 0,
-        "comb_loops": 0,
-        "multi_driven": 0,
-        "has_critical": False,
-    }
 
 
 def test_summarize_warnings_real_multi_driven_log_bounded_and_sorted():
@@ -5067,7 +4993,7 @@ def _setup_success_env_real(tmp_path: Path) -> str:
 
 
 #: `klt_statime_native` (issue #925, Epic #704 Phase 3) is an optional Rust
-#: extension -- same posture as `klt_mom_native`/`klt_congestion_native`/
+#: extension -- same posture as `klt_mom_native` and
 #: `klt_yield_native` (see `tests/test_mom.py`'s identical `importorskip`).
 #: Its absence must never fail this integration test; it means `sta` is
 #: `None` (asserted in the always-run tier above) and the extra checks below
@@ -5807,7 +5733,7 @@ def test_check_synthesize_report_clean_pass(tmp_path, monkeypatch):
     assert result["mode"] == "check"
     assert result["report"] == report_path
     assert result["status"] == "match"
-    assert len(result["checks"]) == 5
+    assert len(result["checks"]) == 6
     assert all(check["match"] for check in result["checks"])
     defines = [c for c in result["checks"] if c["field"] == "defines"]
     assert len(defines) == 1 and defines[0]["match"] is True
@@ -5909,21 +5835,19 @@ def _no_pdk(monkeypatch):
 
 
 def test_check_synthesize_report_skip_deck_matches_without_a_pdk(tmp_path, monkeypatch):
-    """Issue #4315: `skip_deck` runs with no resolvable PDK; the deck entry is
-    absent from `checks[]` and named in `skipped[]`."""
-    request_path, _report, report_path = _committed_netlist_report(
-        tmp_path, monkeypatch
-    )
+    """Check one request snapshot on a PDK-free host and report the skipped deck."""
+    request_path, _, report_path = _committed_netlist_report(tmp_path, monkeypatch)
     _no_pdk(monkeypatch)
+    with patch.object(synthesize, "load_request", wraps=load_request) as request_loader:
+        result = synthesize.check_synthesize_report(
+            report_path, request_path, skip_deck=True
+        )
 
-    result = synthesize.check_synthesize_report(
-        report_path, request_path, skip_deck=True
-    )
-
+    request_loader.assert_called_once_with(request_path)
     assert result["status"] == "match"
     fields = [c["field"] for c in result["checks"]]
     assert "provenance.deck.content_hash" not in fields
-    assert len(fields) == 4 and all(c["match"] for c in result["checks"])
+    assert len(fields) == 5 and all(c["match"] for c in result["checks"])
     assert result["skipped"] == [
         {
             "field": "provenance.deck.content_hash",
@@ -5940,7 +5864,7 @@ def test_check_synthesize_report_without_skip_deck_has_no_skipped_key(
     )
     result = synthesize.check_synthesize_report(report_path, request_path)
     assert "skipped" not in result
-    assert len(result["checks"]) == 5
+    assert len(result["checks"]) == 6
 
 
 def test_check_synthesize_report_skip_deck_detects_rtl_edit(tmp_path, monkeypatch):
@@ -6583,7 +6507,8 @@ def test_cells_without_area_reports_types_when_every_parsed_cell_lacks_area(
         "library(test) { cell(BUF) { pin(A) { direction : input; } } }\n",
         encoding="utf-8",
     )
-    missing = synthesize._cells_without_area(str(liberty), {"BUF": 1, "sram": 1})
+    facts = synthesize._read_liberty_cell_facts(str(liberty), {"BUF": 1, "sram": 1})
+    missing = synthesize._cells_without_area(facts, {"BUF": 1, "sram": 1})
 
     assert missing == ["BUF", "sram"]
     warning = synthesize._macro_area_warning(missing, frozenset({"sram"}))
@@ -6764,7 +6689,8 @@ def test_memory_mapping_production_script_has_no_evidence_passes(tmp_path, monke
     production = Path(_abs_path(report["run_script_path"], tmp_path)).read_text()
     assert "-run :fine" not in production
     assert "select -list" not in production
-    assert production.count(" stat ") == 1
+    assert production.count(" stat -json ") == 1
+    assert production.count(" stat -liberty ") == 1
     evidence = Path(_abs_path(report["memory_mapping"]["script_path"], tmp_path))
     evidence_text = evidence.read_text()
     assert "synth -top gcd -run :fine" in evidence_text
@@ -7140,7 +7066,7 @@ def test_run_synthesize_applies_and_echoes_defines(tmp_path, monkeypatch):
     assert report["defines"] == {"VARIANT_B": None, "WIDTH": "8"}
     assert report["provenance"]["defines"] == {"VARIANT_B": None, "WIDTH": "8"}
     text = Path(scripts[0]).read_text(encoding="utf-8")
-    assert "read_verilog -D VARIANT_B -D WIDTH=8 " in text
+    assert "read_verilog -nowb -D VARIANT_B -D WIDTH=8 " in text
 
 
 def test_run_synthesize_without_defines_emits_no_flag(tmp_path, monkeypatch):
@@ -7225,7 +7151,7 @@ _SV_PORT_ERROR = (
 
 
 def test_synthesis_error_sv_unpacked_array_port_gets_hint():
-    msg = synthesize._synthesis_error_message(
+    msg = synthesize.synthesis_error_message(
         fake_completed(stdout=_SV_PORT_ERROR, returncode=1)
     )
     assert _SV_PORT_ERROR in msg
@@ -7235,19 +7161,19 @@ def test_synthesis_error_sv_unpacked_array_port_gets_hint():
 
 def test_synthesis_error_plain_v_gets_no_sv_hint():
     line = _SV_PORT_ERROR.replace("t.sv", "t.v")
-    msg = synthesize._synthesis_error_message(fake_completed(stdout=line, returncode=1))
+    msg = synthesize.synthesis_error_message(fake_completed(stdout=line, returncode=1))
     assert msg == f"yosys synthesis failed: {line}"
 
 
 def test_synthesis_error_unrelated_sv_error_unchanged():
     line = "t.sv:3: ERROR: Module `foo' referenced but not defined"
-    msg = synthesize._synthesis_error_message(fake_completed(stderr=line, returncode=1))
+    msg = synthesize.synthesis_error_message(fake_completed(stderr=line, returncode=1))
     assert msg == f"yosys synthesis failed: {line}"
 
 
 def test_synthesis_error_svh_mixed_sources_path_gets_hint():
     line = "/tmp/a b/inc.svh:7: ERROR: syntax error, unexpected '[', expecting ')'"
-    msg = synthesize._synthesis_error_message(fake_completed(stderr=line, returncode=1))
+    msg = synthesize.synthesis_error_message(fake_completed(stderr=line, returncode=1))
     assert "unpacked-array port" in msg
 
 

@@ -1,3 +1,6 @@
+---
+description: "Session-only local /loom:sweep all + all --prs loop sized to this machine without a daemon"
+---
 # Accelerate
 
 Push **one project** forward fast with **this machine's** resources: an attended,

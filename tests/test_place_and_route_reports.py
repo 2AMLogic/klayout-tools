@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import place_and_route, place_and_route_reports
 from test_place_and_route import (
     _script_lines,
@@ -27,6 +28,14 @@ _REPORTED_RECORD = (
     "\tsrcs: net:_04497_ net:VSS\n"
     "\tbbox = (23.4600, 192.4620) - (23.6600, 192.7300) on Layer Metal2\n"
 )
+
+_PIN_ACCESS = {
+    "via_access_layer": "met2",
+    "via_in_pin_bottom_layer": "met1",
+    "via_in_pin_top_layer": "met2",
+    "min_access_points": 2,
+    "no_pin_access": True,
+}
 
 
 @pytest.mark.parametrize(
@@ -67,24 +76,24 @@ def _append_route_outputs(lines, metrics_path, final_records):
     stage_format = "{}"
     pass_index = 0
     for line in lines:
-        words = shlex.split(line)
         if line.startswith("file delete -force "):
-            for path in words[3:]:
+            for path in shlex.split(line)[3:]:
                 Path(path).unlink(missing_ok=True)
         elif line.startswith("utl::push_metrics_stage "):
-            stage_format = words[1]
+            stage_format = shlex.split(line)[1]
         elif line == "utl::pop_metrics_stage":
             stage_format = "{}"
         elif line.startswith("detailed_route "):
+            call = calls[pass_index]
             is_final = pass_index == len(calls) - 1
             records = (
                 final_records
                 if is_final
                 else [_REPORTED_RECORD.replace("_04497_", f"pass{pass_index}")]
             )
-            with Path(words[2]).open("a") as report:
+            with Path(call[2]).open("a") as report:
                 report.write("".join(record * 2 for record in records))
-            with Path(words[4]).open("a") as maze:
+            with Path(call[4]).open("a") as maze:
                 maze.write(f"pass {pass_index}\n")
             # Duplicate iteration keys can exist even within a pass; keep their
             # values inspectable instead of silently discarding the earlier one.
@@ -99,6 +108,20 @@ def _append_route_outputs(lines, metrics_path, final_records):
                 ]
             )
             pass_index += 1
+        elif line.startswith("check_antennas "):
+            remaining_nets = len(calls) - pass_index
+            metric_pairs.extend(
+                [
+                    (
+                        stage_format.replace("{}", "antenna__violating__nets"),
+                        remaining_nets,
+                    ),
+                    (
+                        stage_format.replace("{}", "antenna__violating__pins"),
+                        2 * remaining_nets,
+                    ),
+                ]
+            )
     # Keep other stage metrics intact, append the engine's duplicate pairs.
     metrics = json.loads(Path(metrics_path).read_text())
     metrics.pop("route__drc_errors", None)
@@ -112,11 +135,17 @@ def _append_route_outputs(lines, metrics_path, final_records):
 
 @pytest.mark.parametrize("repairs", [0, 1, 3])
 @pytest.mark.parametrize("final_count", [0, 2])
+@pytest.mark.parametrize("pin_access", [{}, _PIN_ACCESS])
 def test_final_route_artifacts_and_metrics_are_authoritative(
-    tmp_path, monkeypatch, repairs, final_count
+    tmp_path, monkeypatch, repairs, final_count, pin_access
 ):
+    """Pin-access arguments (issue #10349) follow the seed, so the report
+    and maze paths stay where the pass parsing reads them."""
     request = _setup_success_env(
-        tmp_path, monkeypatch, max_antenna_repair_iterations=repairs
+        tmp_path,
+        monkeypatch,
+        max_antenna_repair_iterations=repairs,
+        route_pin_access=pin_access,
     )
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
@@ -128,13 +157,13 @@ def test_final_route_artifacts_and_metrics_are_authoritative(
 
     def append_style_run(cmd, **kwargs):
         completed = base_run(cmd, **kwargs)
-        if len(cmd) > 5 and cmd[5].endswith("_route.tcl"):
+        if len(cmd) > 5 and cmd[-1].endswith("_route.tcl"):
             route_calls[:] = _append_route_outputs(
-                _script_lines(cmd[5]), cmd[4], final_records
+                _script_lines(cmd[-1]), cmd[-2], final_records
             )
         return completed
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", append_style_run)
+    patch_openroad_run(monkeypatch, append_style_run)
     result = place_and_route.run_place_and_route(request)
     assert result["route_drc_violation_count"] == final_count
     assert result["stages"][-1]["route_drc_violation_count"] == final_count
@@ -156,6 +185,10 @@ def test_final_route_artifacts_and_metrics_are_authoritative(
 
     metrics = json.loads(metrics_path.read_text(), object_pairs_hook=reject_duplicates)
     assert metrics["route__drc_errors"] == final_count
+    assert metrics["antenna__violating__nets"] == 0
+    assert metrics["antenna__violating__pins"] == 0
+    assert "antenna__violating__nets" not in metrics["klt__repeated_metrics"]
+    assert "antenna__violating__pins" not in metrics["klt__repeated_metrics"]
     assert metrics["klt__repeated_metrics"]["route__drc_errors"] == [
         final_count,
         2 * final_count,
@@ -165,6 +198,13 @@ def test_final_route_artifacts_and_metrics_are_authoritative(
         2 * final_count,
     ]
     for pass_index in range(repairs):
+        assert (
+            metrics[f"route_pass:{pass_index}__antenna__violating__nets"]
+            == repairs - pass_index
+        )
+        assert metrics[f"route_pass:{pass_index}__antenna__violating__pins"] == 2 * (
+            repairs - pass_index
+        )
         assert metrics[f"route_pass:{pass_index}__route__drc_errors"] == 2
         assert (
             metrics[f"route_pass:{pass_index}__route__wirelength"] == 100 + pass_index
@@ -181,17 +221,17 @@ def test_missing_final_report_does_not_fall_back_to_engine_or_earlier_pass(
 
     def missing_report_run(cmd, **kwargs):
         completed = base_run(cmd, **kwargs)
-        if len(cmd) > 5 and cmd[5].endswith("_route.tcl"):
+        if len(cmd) > 5 and cmd[-1].endswith("_route.tcl"):
             calls = [
                 shlex.split(line)
-                for line in _script_lines(cmd[5])
+                for line in _script_lines(cmd[-1])
                 if line.startswith("detailed_route ")
             ]
             Path(calls[0][2]).write_text(_REPORTED_RECORD)
             Path(calls[-1][2]).unlink()
         return completed
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", missing_report_run)
+    patch_openroad_run(monkeypatch, missing_report_run)
     result = place_and_route.run_place_and_route(request)
     assert result["route_drc_violation_count"] is None
     metrics_path = Path(_stage_script(request, "route")).with_name(

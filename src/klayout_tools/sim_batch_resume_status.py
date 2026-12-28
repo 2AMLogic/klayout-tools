@@ -1,0 +1,98 @@
+"""Status and contract probes before a resumed fleet is planned.
+
+The harvest probes a shard's ``status.json`` to learn whether the job is
+terminal, then collects a terminal one through the attach machinery -- whose
+poll opens by reading the same ``status.json`` again. :func:`reusing_status`
+answers that first poll read from the status the probe already holds, so each
+launched shard costs one remote read, not two. Done through the command-runner
+seam rather than a new parameter threaded down the poll path: ``sim_batch`` is
+at its file-size ceiling and cannot take the plumbing."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Callable
+from typing import Any
+
+from . import remote_transport, sim_batch, sim_batch_shard_map
+from ._broken_pipe import print_diagnostic
+from .sim_batch_launch_seen import observed_state
+from .sim_batch_resume_map import _entry_index, observe_resume_state
+
+
+def reusing_status(
+    status: dict[str, Any] | None, job_id: str
+) -> remote_transport.CommandRunner:
+    """A command runner that serves ``job_id``'s *first* ``status.json`` read
+    from ``status`` and sends every other call -- later status reads, the job
+    and output transfers -- to the live transport. Without a ``status`` (the
+    probe read nothing) it serves nothing and is the live transport.
+
+    The live transport is looked up per call, so a patched
+    ``sim_batch._run_subprocess`` is honoured exactly as for the default
+    runner. A read that does not match (a different job, or an argv shape this
+    does not recognise) is simply not served: the cost is the extra read this
+    exists to save, never a wrong answer."""
+    suffix = f"/{job_id}/status.json"
+    pending = [status is not None]
+
+    def run(argv: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:
+        if (
+            pending[0]
+            and len(argv) >= 2
+            and argv[-1] == "-"
+            and argv[-2].endswith(suffix)
+        ):
+            pending[0] = False
+            return subprocess.CompletedProcess(argv, 0, json.dumps(status), "")
+        return sim_batch._run_subprocess(argv, timeout_s)
+
+    return run
+
+
+def _skip_notice(entry: dict[str, Any], reason: str) -> None:
+    """One stderr line for a shard the harvest leaves for the dispatch
+    (issue #7115): a silent skip is indistinguishable from no probe."""
+    print_diagnostic(
+        f"klt sim: notice: --resume did not harvest shard "
+        f"{_entry_index(entry)} (job {entry.get('job_id')}): {reason}"
+    )
+
+
+def expired_interruption(config: sim_batch.BatchConfig, entry: dict[str, Any]) -> bool:
+    return config.interrupted_grace_s > 0 and bool(
+        entry.get(sim_batch_shard_map.INTERRUPTED_GRACE_EXPIRED)
+    )
+
+
+def terminal_resume_status(
+    config: sim_batch.BatchConfig,
+    entry: dict[str, Any],
+    probed: dict[str, str | None],
+    publish_map: Callable[[str], None],
+    replacement_jobs: set[str],
+    read_status: Callable[[sim_batch.BatchConfig, str], dict[str, Any] | None],
+) -> dict[str, Any] | None:
+    """Return a status to collect, or leave the outstanding job for dispatch."""
+    job_id = str(entry["job_id"])
+    recheck = expired_interruption(config, entry)
+    if recheck:
+        # Check the contract first so the subsequent status read can catch a
+        # fleet relaunch or completion before admitting a replacement.
+        sim_batch.require_recorded_job(config, job_id)
+    status = read_status(config, job_id)
+    state = observed_state(status)
+    observe_resume_state(entry, state, probed, publish_map)
+    if state in sim_batch.BATCH_TERMINAL_STATES:
+        return status
+    if recheck and state == "interrupted":
+        replacement_jobs.add(job_id)
+        _skip_notice(entry, "still interrupted after its grace; planning a replacement")
+    elif status is None:
+        if not recheck and not sim_batch_shard_map.given_up(entry, probed):
+            sim_batch.require_recorded_job(config, job_id)
+        _skip_notice(entry, "status unreadable")
+    else:
+        _skip_notice(entry, f"remote state {state}")
+    return None

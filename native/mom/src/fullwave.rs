@@ -204,7 +204,7 @@
 use num_complex::Complex64;
 
 use crate::contract::{ConductorRequest, FullWavePoint, PortRequest, SParameters};
-use crate::geometry::{self, FullWaveBarLayout};
+use crate::geometry::{self, FullWaveBarLayout, FullWaveConductorGeom};
 
 /// Vacuum permeability, H/m -- see `peec.rs`'s identical constant for the
 /// pre-/post-2019-SI note.
@@ -214,16 +214,14 @@ const MU0_H_PER_M: f64 = 4.0 * std::f64::consts::PI * 1e-7;
 const C0_M_PER_S: f64 = 299_792_458.0;
 
 /// Upper bound on the *total* axial segment count across every conductor.
-/// The retarded-kernel fill is `O(n^2)` per frequency point (a dense sum
-/// over every segment pair, mirroring `solver.rs`'s dense potential-
-/// coefficient fill), recomputed independently for every entry in
-/// `frequencies_hz` -- unlike the panel/filament counts this mirrors
-/// (`geometry::MAX_PANELS`/`MAX_FILAMENTS`), there is no `O(n^2)` *memory*
-/// allocation risk here (the accumulation is a running sum, not a stored
-/// matrix), but an unbounded segment count times an unbounded frequency
-/// count is still an unbounded amount of CPU work; this cap keeps a single
-/// request's cost bounded and fails fast with a clear message (name the knob
-/// to change) rather than hanging.
+/// The retarded-kernel fill is `O(n^2)` per frequency point (a dense sum over
+/// every segment pair, mirroring `solver.rs`'s dense potential-coefficient fill),
+/// recomputed independently for every entry in `frequencies_hz` -- unlike the
+/// panel/filament counts this mirrors (`geometry::MAX_PANELS`/`MAX_FILAMENTS`), there
+/// is no `O(n^2)` *memory* allocation risk here (the accumulation is a running sum,
+/// not a stored matrix), but an unbounded segment count times an unbounded frequency
+/// count is still an unbounded amount of CPU work; this cap keeps a single request's
+/// cost bounded and fails fast with a clear message (name the knob) rather than hanging.
 const MAX_TOTAL_SEGMENTS: usize = 4000;
 
 fn retarded_phase(k_r: f64) -> Complex64 {
@@ -250,21 +248,21 @@ fn distance_um(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// #2730) -- whose legs differ in direction, length and cross-section -- share
 /// one fill with the straight bars: a straight bar is simply every cell
 /// carrying the same values.
-struct Cell {
+pub(crate) struct Cell {
     /// Which straight run of its conductor the cell belongs to (always 0 for
     /// a straight bar, the leg's traversal index for a winding): the
     /// thin-wire reduced kernel regularises only pairs inside one run.
-    run: usize,
-    center_um: [f64; 3],
-    direction: [f64; 3],
-    delta_um: f64,
-    a_eff_um: f64,
+    pub(crate) run: usize,
+    pub(crate) center_um: [f64; 3],
+    pub(crate) direction: [f64; 3],
+    pub(crate) delta_um: f64,
+    pub(crate) a_eff_um: f64,
 }
 
 /// One conductor's mesh: a straight equivalent wire (one run), or a series
 /// winding's legs in traversal order (one run per leg).
-struct ConductorMesh {
-    cells: Vec<Cell>,
+pub(crate) struct ConductorMesh {
+    pub(crate) cells: Vec<Cell>,
 }
 
 /// Append the cells of one straight run from `start_um` to `end_um`
@@ -312,7 +310,7 @@ fn mesh_run(
     Ok(())
 }
 
-fn build_mesh(
+pub(crate) fn build_mesh(
     layout: &FullWaveBarLayout,
     segment_size_um: f64,
 ) -> Result<Vec<ConductorMesh>, String> {
@@ -324,12 +322,12 @@ fn build_mesh(
 
     let mut meshes: Vec<ConductorMesh> = Vec::with_capacity(layout.conductors.len());
     let mut total_segments: usize = 0;
-    for (c, winding) in layout.conductors.iter().zip(&layout.windings) {
+    for geom in &layout.conductors {
         let mut cells = Vec::new();
-        match winding {
+        match geom {
             // A series winding: every electrical leg is its own straight run,
             // centreline vertex to centreline vertex, in traversal order.
-            Some(path) => {
+            FullWaveConductorGeom::Winding(path) => {
                 for leg in &path.segments {
                     mesh_run(
                         leg.segment_index,
@@ -341,11 +339,11 @@ fn build_mesh(
                     )?;
                 }
             }
-            None => mesh_run(
+            FullWaveConductorGeom::Wire(wire) => mesh_run(
                 0,
-                c.start_um,
-                c.end_um,
-                c.area_um2,
+                wire.start_um,
+                wire.end_um,
+                wire.area_um2,
                 segment_size_um,
                 &mut cells,
             )?,
@@ -681,7 +679,7 @@ pub fn solve_full_wave_sweep(
         // A port position is an offset along one straight axial span, and the
         // de-embedding cascades uniform-line ABCD sections; neither has a
         // validated meaning on a bent path (issue #2730).
-        if layout.windings.iter().any(Option::is_some) {
+        if layout.conductors.iter().any(|c| c.winding().is_some()) {
             return Err(
                 "ports/S-parameter extraction and de-embedding are not supported for a series \
                  winding conductor -- a port position is an offset along one straight axial \
@@ -782,6 +780,8 @@ pub fn solve_full_wave_sweep(
             attenuation_np_per_m: two_conductor_line.map(|(_, gamma)| gamma.re),
             phase_rad_per_m: two_conductor_line.map(|(_, gamma)| gamma.im),
             s_parameters,
+            substrate_impedance_real_ohm: None,
+            substrate_impedance_imag_ohm: None,
         });
     }
 
@@ -796,11 +796,7 @@ mod tests {
     const EPS0_F_PER_M: f64 = 8.854_187_812_8e-12;
 
     fn bar_conductor(name: &str, b: BoxRequest) -> ConductorRequest {
-        ConductorRequest {
-            name: name.to_string(),
-            boxes: vec![b],
-            conductivity_s_per_m: None,
-        }
+        ConductorRequest::from_boxes(name.to_string(), vec![b], None)
     }
 
     fn wire_box(x1: f64, y1: f64, z1: f64) -> BoxRequest {
@@ -1060,9 +1056,9 @@ mod tests {
         // different transverse (y) positions -- classify_full_wave_bars
         // must combine them into a single equivalent thin wire: summed
         // cross-sectional area and an area-weighted transverse centroid.
-        let go = ConductorRequest {
-            name: "go".to_string(),
-            boxes: vec![
+        let go = ConductorRequest::from_boxes(
+            "go".to_string(),
+            vec![
                 BoxRequest {
                     x0_um: 0.0,
                     y0_um: 0.0,
@@ -1080,13 +1076,13 @@ mod tests {
                     z1_um: 2.0,
                 },
             ],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let conductors = [go];
         let layout = geometry::classify_full_wave_bars(&conductors).unwrap();
 
         assert_eq!(layout.conductors.len(), 1);
-        let geom = layout.conductors[0];
+        let geom = *layout.conductors[0].wire().unwrap();
         assert!(
             (geom.area_um2 - 12.0).abs() < 1e-9,
             "expected combined area 4 + 8 = 12um^2, got {}",
@@ -1129,9 +1125,9 @@ mod tests {
         // isolation) -- confirms the full solve, not just classification,
         // picks up the relaxation and still reports a per-*conductor* (not
         // per-box) impedance matrix.
-        let go = ConductorRequest {
-            name: "go".to_string(),
-            boxes: vec![
+        let go = ConductorRequest::from_boxes(
+            "go".to_string(),
+            vec![
                 BoxRequest {
                     x0_um: 0.0,
                     y0_um: 0.0,
@@ -1149,8 +1145,8 @@ mod tests {
                     z1_um: 2.0,
                 },
             ],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let ret = bar_conductor(
             "return",
             BoxRequest {
@@ -1193,15 +1189,15 @@ mod tests {
 
     /// Open U, 2 um legs (centrelines (0,100) -> (0,0) -> (120,0) -> (120,100)).
     fn u_winding() -> ConductorRequest {
-        ConductorRequest {
-            name: "u".to_string(),
-            boxes: vec![
+        ConductorRequest::from_boxes(
+            "u".to_string(),
+            vec![
                 flat_box(-1.0, 1.0, 1.0, 100.0),
                 flat_box(-1.0, -1.0, 121.0, 1.0),
                 flat_box(119.0, 1.0, 121.0, 100.0),
             ],
-            conductivity_s_per_m: Some(5.8e7),
-        }
+            Some(5.8e7),
+        )
     }
 
     /// Frequency-domain partial impedance matrix (ohms) for `conductors`.
@@ -1228,7 +1224,7 @@ mod tests {
     #[test]
     fn winding_is_classified_as_a_path_not_a_straight_wire() {
         let layout = geometry::classify_full_wave_bars(&[u_winding()]).unwrap();
-        assert_eq!(layout.windings[0].as_ref().unwrap().segments.len(), 3);
+        assert_eq!(layout.conductors[0].winding().unwrap().segments.len(), 3);
         assert!(layout.shared_axial_span.is_none());
         let meshes = build_mesh(&layout, 10.0).unwrap();
         // 100 + 120 + 100 um of centreline at 10 um cells.
@@ -1242,14 +1238,14 @@ mod tests {
     fn l_winding_equals_the_sum_of_its_perpendicular_legs() {
         // Perpendicular legs couple by exactly zero, so the L path's impedance
         // is the sum of its two legs' self impedances.
-        let l = ConductorRequest {
-            name: "l".to_string(),
-            boxes: vec![
+        let l = ConductorRequest::from_boxes(
+            "l".to_string(),
+            vec![
                 flat_box(0.0, -1.0, 301.0, 1.0),
                 flat_box(299.0, 1.0, 301.0, 200.0),
             ],
-            conductivity_s_per_m: None,
-        };
+            None,
+        );
         let legs = [
             bar_conductor("a", flat_box(0.0, -1.0, 300.0, 1.0)),
             bar_conductor("b", flat_box(299.0, 0.0, 301.0, 200.0)),

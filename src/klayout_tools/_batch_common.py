@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import math
 import os
-import sys
 import tarfile
 import uuid
 from collections.abc import Sequence
 from typing import Any, TypeVar
 
 from . import env_provenance
+from ._broken_pipe import print_diagnostic
+from .sim_errors import SimError
 
 # ``ExtractError``/``NetlistError`` share a ``code``/``job_id``/``details``
 # keyword shape that ``type[Exception]`` cannot express, so construction goes
@@ -95,7 +96,7 @@ def job_timeout_seconds(timeout_s: float) -> int:
     the fleet ceiling is each module's own concern."""
     from . import sim_batch
 
-    return int(math.ceil(sim_batch._default_batch_job_timeout_s(1, timeout_s)))
+    return int(math.ceil(sim_batch.default_batch_job_timeout_s(1, timeout_s)))
 
 
 def rewrite_runner_paths(value: Any, runner_roots: list[str], local_root: str) -> Any:
@@ -169,6 +170,18 @@ def job_failure_parts(
     return message, code, details
 
 
+def set_shared_launch_limit(
+    environment: dict[str, Any], shards: Sequence[dict[str, Any] | None]
+) -> None:
+    """Keep a fleet-wide limit only when every reported job has that limit."""
+    limits = {(entry or {}).get("max_launch_attempts") for entry in shards}
+    limit = limits.pop() if len(limits) == 1 else None
+    if limit is None:
+        environment.pop("max_launch_attempts", None)
+    else:
+        environment["max_launch_attempts"] = limit
+
+
 def resumable(
     environment: dict[str, Any] | None, manifest: Any
 ) -> dict[str, Any] | None:
@@ -226,11 +239,15 @@ def apply_unrun_signal(
     state = manifest if os.path.exists(manifest) else checkpoint_path
     environment, hint = with_unrun_signal(environment, unrun, state)
     if hint:
-        print(
+        collect = (
+            f" Collect finished jobs with --attach {manifest} --collect-partial."
+            if state == manifest
+            else ""
+        )
+        print_diagnostic(
             f"klt sim: {unrun} unit(s) never ran (lost or interrupted batch "
-            f"shard); rerun with --resume and the same outdir to finish them "
-            f"(state: {state})",
-            file=sys.stderr,
+            f"shard). For verifiable inputs, rerun with --resume and the same "
+            f"outdir to finish them (state: {state}).{collect}"
         )
     return environment
 
@@ -258,15 +275,17 @@ def resolve_backend_value(
 def resolve_batch_config(
     pdk: str, timeout_s: float, err_cls: type[_E], no_fallback: str
 ) -> Any:
-    """:func:`sim_batch._resolve_batch_config` fed a synthetic one-unit
+    """:func:`sim_batch.resolve_batch_config` fed a synthetic one-unit
     request, so the fleet config resolves exactly as for ``klt sim``. Its
     ``SimError``/``BatchError`` becomes ``err_cls``."""
     from . import sim_batch
-    from .sim import SimError
 
     try:
-        return sim_batch._resolve_batch_config(
-            {"models": {"pdk": pdk}}, corner_count=1, timeout_s=timeout_s
+        return sim_batch.resolve_batch_config(
+            {"models": {"pdk": pdk}},
+            corner_count=1,
+            timeout_s=timeout_s,
+            image_profiles=None,
         )
     except (SimError, sim_batch.BatchError) as exc:
         raise _ctor(err_cls)(
@@ -316,9 +335,15 @@ def job_failure(
         stderr_tail=stderr_tail,
         harness_log=harness_log,
     )
-    return _ctor(err_cls)(
+    error = _ctor(err_cls)(
         f"{message} {no_fallback}", code=code, job_id=job_id, details=details or None
     )
+    # The runner's diagnostic arrives as one string, without the fields that
+    # said which parts were the caller's: an error class with `carried` shows
+    # all of its control characters as escapes in text (issue #10859).
+    if runner_error is not None and hasattr(error, "carried"):
+        error.carried = (str(runner_error["message"]),)
+    return error
 
 
 # --------------------------------------------------------------------------- #
@@ -387,10 +412,10 @@ def build_job_command(
     from . import _provenance, sim_batch
 
     version = (
-        client_version if client_version is not None else _provenance._klt_version()
+        client_version if client_version is not None else _provenance.klt_version()
     )
     try:
-        preflight = sim_batch._runner_preflight_script(
+        preflight = sim_batch.runner_preflight_script(
             version, enforce=version_check == "enforce"
         )
     except Exception as exc:  # SimError: a client version unsafe to embed

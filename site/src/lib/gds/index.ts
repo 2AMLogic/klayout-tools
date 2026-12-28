@@ -32,5 +32,12 @@ export {
   zoomView,
 } from "./viewTransform";
 export type { View } from "./viewTransform";
-export { layerNamesFromRenders } from "./layerNames";
+export {
+  ALL_PDK_FAMILIES,
+  PDK_FAMILY_LABELS,
+  detectPdkFamilyFromLayers,
+  inferPdkFamilyFromName,
+  layerNamesFromRenders,
+  resolveViewerPdkFamily,
+} from "./layerNames";
 export type { PdkFamily } from "./layerNames";

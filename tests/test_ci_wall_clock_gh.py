@@ -13,6 +13,11 @@ These tests pin the fix: a 502 that clears returns the payload, a 502 that
 persists raises `FetchError` after the bound (and the fetcher still exits 0
 with an empty history), and a 403/404 is never retried. All against fake `gh`
 executables -- never a live Actions API.
+
+Also pins the budget counter's thread-safety (#8490): the history fetcher
+now issues its per-run `/jobs` reads concurrently through `get_many`, so
+`GhClient.get`'s check-and-increment runs from several threads at once and
+must stay exact.
 """
 
 from __future__ import annotations
@@ -20,6 +25,9 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote
 
@@ -29,11 +37,7 @@ REPO_ROOT = Path(__file__).parent.parent
 FETCH_SCRIPT = REPO_ROOT / "scripts" / "fetch_ci_wall_clock_history.py"
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from ci_wall_clock_gh import (  # noqa: E402
-    RETRY_ATTEMPTS,
-    FetchError,
-    GhClient,
-)
+from ci_wall_clock_gh import RETRY_ATTEMPTS, FetchError, GhClient  # noqa: E402
 
 SERVER_ERROR_502 = "gh: Server Error (HTTP 502)"
 
@@ -156,6 +160,7 @@ def _wf_run(run_id: int, sha: str, branch: str, start: str, end: str) -> dict:
         "id": run_id,
         "head_sha": sha,
         "head_branch": branch,
+        "event": "merge_group",
         "status": "completed",
         "conclusion": "success",
         "created_at": start,
@@ -231,8 +236,12 @@ def test_one_transient_502_does_not_lose_the_rolling_model(tmp_path: Path) -> No
     current = _wf_run(
         900, "current", "feature/x", "2026-09-29T19:39:56Z", "2026-09-29T20:00:04Z"
     )
-    older_main = _wf_run(
-        800, "older", "main", "2026-09-29T14:00:00Z", "2026-09-29T14:10:00Z"
+    older_group = _wf_run(
+        800,
+        "older",
+        "gh-readonly-queue/main/pr-1-abc",
+        "2026-09-29T14:00:00Z",
+        "2026-09-29T14:10:00Z",
     )
     jobs = {
         "jobs": [
@@ -248,8 +257,8 @@ def test_one_transient_502_does_not_lose_the_rolling_model(tmp_path: Path) -> No
     listing = f"repos/{repo}/actions/workflows/ci.yml/runs"
     responses = {
         f"repos/{repo}/actions/runs/900": current,
-        f"{listing}?branch=main&status=completed&per_page=20{created}": {
-            "workflow_runs": [older_main]
+        f"{listing}?event=merge_group&status=completed&per_page=20{created}": {
+            "workflow_runs": [older_group]
         },
         f"{listing}?per_page=40{created}": {"workflow_runs": []},
         f"repos/{repo}/actions/runs/800/jobs?per_page=100": jobs,
@@ -282,3 +291,123 @@ def test_a_persistent_502_still_yields_an_empty_history_and_exit_zero(
     assert payload["runs"] == []
     assert "HTTP 502" in payload["error"]
     assert "history unavailable" in result.stdout
+
+
+def test_fetcher_never_takes_a_push_run_as_a_baseline(tmp_path: Path) -> None:
+    """#8483: a covered push to `main` skips the measured jobs, so a push run
+    has nothing to compare against. The baseline listing is by event, and the
+    fetcher re-checks each run's `event`, so a listing that ignored the filter
+    and handed back the push run of a merge-group-tested SHA still cannot make
+    it a baseline; the merge-group runs keep their roles."""
+    repo = "owner/name"
+    current = _wf_run(
+        900, "current", "main", "2026-12-01T17:10:41Z", "2026-12-01T17:30:00Z"
+    )
+    group = _wf_run(
+        800,
+        "older",
+        "gh-readonly-queue/main/pr-1-abc",
+        "2026-12-01T16:00:00Z",
+        "2026-12-01T16:20:00Z",
+    )
+    push_run = _wf_run(
+        801, "older", "main", "2026-12-01T16:20:30Z", "2026-12-01T16:21:00Z"
+    )
+    push_run["event"] = "push"
+    own_group = _wf_run(
+        700,
+        "current",
+        "gh-readonly-queue/main/pr-2-def",
+        "2026-12-01T17:00:00Z",
+        "2026-12-01T17:05:00Z",
+    )
+    # Real durations for every run, so only the event check can keep the push
+    # run out (a run with no measured jobs is dropped for that reason alone).
+    measured = {
+        "jobs": [
+            {
+                "name": "Tests",
+                "started_at": "2026-12-01T16:00:00Z",
+                "completed_at": "2026-12-01T16:05:00Z",
+                "conclusion": "success",
+            }
+        ]
+    }
+    listing = f"repos/{repo}/actions/workflows/ci.yml/runs"
+    created = "&created=" + quote(">=2026-11-17T17:10:41Z")
+    responses = {
+        f"repos/{repo}/actions/runs/900": current,
+        f"{listing}?event=merge_group&status=completed&per_page=20{created}": {
+            "workflow_runs": [push_run, group]
+        },
+        f"{listing}?per_page=40{created}": {"workflow_runs": [own_group]},
+    }
+    for run_id in (801, 800, 700):
+        responses[f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"] = measured
+    _, payload = _run_fetcher(tmp_path, _table_gh(tmp_path, responses, "never"))
+    roles = {entry["run_id"]: entry["roles"] for entry in payload["runs"]}
+    assert payload["error"] is None
+    assert roles.get(800) == ["baseline"]
+    assert roles.get(700) == ["same-tree"]
+    assert 801 not in roles  # a push run is never a baseline, whatever the listing says
+
+
+# --------------------------------------------------------------------------
+# #8490: the budget counter under concurrent reads
+# --------------------------------------------------------------------------
+
+
+def test_concurrent_reads_keep_the_api_call_budget_exact() -> None:
+    """`get_many` runs `GhClient.get` from several threads at once, so the
+    budget check-and-increment must be atomic. Unlocked, two workers can
+    read the same `calls` and one increment is lost -- the fetch would then
+    make more `gh` calls than `--max-api-calls` allows. The window between
+    that read and write is too narrow for a test to hit by chance, so the
+    double widens it: incrementing its `calls` counter yields the GIL
+    between the read and the write, standing in for a preemption inside
+    the check, and every fake call waits for the other three workers so
+    all four land on it together, sixty rounds running. A budget four short
+    of the path count is spent to the last call in round 59, so round 60
+    must be refused whole.
+
+    The four threads call `client.get` directly rather than going through
+    `get_many`: since #8499 `get_many` never starts a read its budget
+    cannot see through, so it would not put four reads on a nearly spent
+    budget -- which is exactly the contention the lock has to survive."""
+    gate = threading.Barrier(4)
+
+    class _YieldingCounter(int):
+        def __add__(self, other: int) -> int:
+            time.sleep(0.001)
+            return int.__add__(self, other)
+
+    class _YieldingGh(GhClient):
+        def __init__(self, gh: str, timeout: int, max_calls: int) -> None:
+            super().__init__(gh, timeout, max_calls, retry_sleep=0)
+
+        @property
+        def calls(self) -> int:
+            return _YieldingCounter(self._calls)
+
+        @calls.setter
+        def calls(self, value: int) -> None:
+            self._calls = value
+
+        def _attempt(self, path: str) -> object:
+            gate.wait(timeout=10)
+            return {}
+
+    paths = [f"repos/o/n/actions/runs/{i}/jobs?per_page=100" for i in range(240)]
+    client = _YieldingGh("gh", 30, 236)
+
+    def _get(path: str) -> object | FetchError:
+        try:
+            return client.get(path)
+        except FetchError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_get, paths))
+    assert client.calls == 236
+    assert results[:236] == [{}] * 236
+    assert all(isinstance(r, FetchError) for r in results[236:])

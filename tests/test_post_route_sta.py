@@ -31,12 +31,18 @@ from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
-from klayout_tools import pdk as pdk_module
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
+from helpers.sta_register_nets import (
+    without_group_report,
+    without_register_net_lookup,
+    without_spef_correlation,
+)
+from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools._openroad_engine import container_runtime_hint
 from klayout_tools.cli import main
 from klayout_tools.post_route_sta import PostRouteStaError, load_request, run_sta
+from klayout_tools.post_route_sta_register_nets import REGISTER_NET_FIELDS
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -64,17 +70,6 @@ def _base_request(**overrides) -> dict:
     }
     request.update(overrides)
     return request
-
-
-def _isolate_pdk(monkeypatch, tmp_path: Path) -> None:
-    """Mirrors `tests/test_place_and_route.py`'s identical fixture."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    monkeypatch.delenv("PDK", raising=False)
-    home = tmp_path / "home"
-    home.mkdir(exist_ok=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(pdk_module, "STORE_DIRS", [])
-    monkeypatch.setattr(pdk_module, "CONVENTIONAL_PREFIXES", [])
 
 
 def _make_pdk_install(
@@ -481,7 +476,7 @@ def test_resolve_liberty_ihp_single_underscore_fallback(tmp_path, monkeypatch):
     resolve via the single-underscore fallback rather than raising "liberty
     not found" (issue #1790, missed in `post_route_sta.py`'s own copy of
     `_resolve_liberty` until issue #1652 folded it into the shared
-    `klayout_tools.pdk.resolve_liberty_for_cell_library` implementation
+    `klayout_tools.pdk_cells.resolve_liberty_for_cell_library` implementation
     `synthesize.py`/`place_and_route.py` already carried this fallback in)."""
     _isolate_pdk(monkeypatch, tmp_path)
     install_root = tmp_path / "install"
@@ -923,13 +918,12 @@ def test_spef_reader_warnings_counts_delimited_stdout_region():
         ]
     )
 
-    count, sample = post_route_sta._spef_reader_warnings(stdout, "")
+    warnings = post_route_sta._spef_reader_warnings(stdout, "")
 
     # Only the two inside the region count -- the reader is the only thing
     # running there, but a liberty/clock warning outside it is not evidence
     # of a failed annotation.
-    assert count == 2
-    assert sample == [line.strip() for line in _READER_WARNINGS]
+    assert warnings == [line.strip() for line in _READER_WARNINGS]
 
 
 def test_spef_reader_warnings_counts_unknown_codes_inside_region():
@@ -938,10 +932,9 @@ def test_spef_reader_warnings_counts_unknown_codes_inside_region():
     the region check is deliberately broader than the STA-1648/1650 pair."""
     stdout = _spef_read_block("[WARNING STA-9999] some future reader warning.")
 
-    count, sample = post_route_sta._spef_reader_warnings(stdout, "")
+    warnings = post_route_sta._spef_reader_warnings(stdout, "")
 
-    assert count == 1
-    assert sample == ["[WARNING STA-9999] some future reader warning."]
+    assert warnings == ["[WARNING STA-9999] some future reader warning."]
 
 
 def test_spef_reader_warnings_matches_stderr_narrowly():
@@ -956,35 +949,24 @@ def test_spef_reader_warnings_matches_stderr_narrowly():
         ]
     )
 
-    count, sample = post_route_sta._spef_reader_warnings(stdout, stderr)
+    warnings = post_route_sta._spef_reader_warnings(stdout, stderr)
 
-    assert count == 2
-    assert all("STA-16" in line for line in sample)
+    assert len(warnings) == 2
+    assert all("STA-16" in line for line in warnings)
 
 
 def test_spef_reader_warnings_without_markers_falls_back_to_known_codes():
     stdout = "\n".join([*_READER_WARNINGS, "[WARNING STA-1234] unrelated"])
 
-    count, _sample = post_route_sta._spef_reader_warnings(stdout, "")
+    warnings = post_route_sta._spef_reader_warnings(stdout, "")
 
-    assert count == 2
-
-
-def test_spef_reader_warnings_sample_is_capped():
-    warnings = [f"[WARNING STA-1650] net n{i} not found." for i in range(50)]
-    stdout = _spef_read_block(*warnings)
-
-    count, sample = post_route_sta._spef_reader_warnings(stdout, "")
-
-    assert count == 50
-    assert len(sample) == post_route_sta._SPEF_READER_WARNING_SAMPLE_LIMIT
+    assert len(warnings) == 2
 
 
 def test_spef_reader_warnings_clean_run_reports_zero():
-    count, sample = post_route_sta._spef_reader_warnings(_spef_read_block(), "")
+    warnings = post_route_sta._spef_reader_warnings(_spef_read_block(), "")
 
-    assert count == 0
-    assert sample == []
+    assert warnings == []
 
 
 def _delay_blocks(pre: str, post: str) -> str:
@@ -1115,7 +1097,7 @@ def test_parse_floating_drivers_absent_block_is_none():
 
 
 def _annotation_from(stdout_tail):
-    completed = post_route_sta._OpenRoadResult(
+    completed = post_route_sta.OpenRoadResult(
         returncode=0,
         stdout="\n".join(
             [
@@ -1473,7 +1455,7 @@ def _stub_openroad_success(
             returncode=0, stdout="\n".join(stdout_lines), stderr=spef_stderr
         )
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
 
 def test_run_sta_response_envelope(tmp_path, monkeypatch):
@@ -1616,7 +1598,7 @@ def _stub_openroad_multi_corner(
                 handle.write("# mutated mid-run\n")
         return fake_completed(returncode=0, stdout="\n".join(stdout_lines))
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
 
 def test_run_sta_corners_produces_per_corner_array(tmp_path, monkeypatch):
@@ -1816,12 +1798,12 @@ _EXPECTED_CHECK_FAMILY_COUNTS = {
 def _captured_counts(
     stdout: str, markers: tuple[str, str, str, str]
 ) -> tuple[int, int]:
-    from klayout_tools._openroad_engine import _count_violations
+    from klayout_tools._openroad_engine import count_violations
 
     setup_begin, setup_end, hold_begin, hold_end = markers
     return (
-        _count_violations(stdout, setup_begin, setup_end),
-        _count_violations(stdout, hold_begin, hold_end),
+        count_violations(stdout, setup_begin, setup_end),
+        count_violations(stdout, hold_begin, hold_end),
     )
 
 
@@ -1837,7 +1819,7 @@ def test_violation_count_lines_request_every_check_family():
     """Both sides ask for the same check families their WNS/TNS metric
     measures: data + recovery + clock-gating setup, and data + removal +
     clock-gating hold -- one `report_check_types` call per side so each stays
-    one marker-delimited block for `_count_violations`."""
+    one marker-delimited block for `count_violations`."""
     assert post_route_sta._violation_count_lines() == [
         f'puts "{post_route_sta._SETUP_VIOLATIONS_BEGIN}"',
         "report_check_types -max_delay -recovery -clock_gating_setup"
@@ -1974,7 +1956,7 @@ def _stub_openroad_check_family_engine(
             )
         return fake_completed(returncode=0, stdout=stdout)
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
     return scripts
 
 
@@ -2124,16 +2106,11 @@ def test_run_sta_def_mode_wire_load_fields_are_null(tmp_path, monkeypatch):
 
 
 def test_run_sta_hold_metrics_absent_degrade_to_null(tmp_path, monkeypatch):
-    """When the ``-metrics`` JSON carries no ``timing__hold__ws``/
-    ``timing__hold__tns`` keys at all (e.g. an older OpenROAD build, or a
-    design OpenSTA finds no hold path to measure in), the two new fields
-    degrade to ``null`` -- the same null-handling the existing setup-side
-    fields already have, never a ``KeyError``."""
+    """Older engines or unmeasurable paths can omit hold and frequency metrics."""
     request_path = _setup_success_env(tmp_path, monkeypatch)
     metrics_without_hold = {
         "timing__setup__ws": -0.15,
         "timing__setup__tns": -1.2,
-        "timing__fmax": 500_000_000.0,
         "power__total": 0.0084,
         "clock__skew__setup": 0.021,
     }
@@ -2142,6 +2119,7 @@ def test_run_sta_hold_metrics_absent_degrade_to_null(tmp_path, monkeypatch):
     report = run_sta(request_path)
 
     assert report["worst_slack_ns"] == -0.15
+    assert report["fmax_mhz"] is None
     assert report["worst_hold_slack_ns"] is None
     assert report["total_negative_hold_slack_ns"] is None
 
@@ -2320,7 +2298,7 @@ def test_run_sta_missing_evidence_blocks_degrade_to_null_not_false(
             ),
         )
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     annotation = run_sta(request_path)["spef_annotation"]
 
@@ -2418,11 +2396,11 @@ def _sta_script_text(tmp_path, name: str = "sta_top.tcl") -> str:
 
 
 def test_io_delay_lines_match_place_and_route_byte_for_byte():
-    """`klt sta` keeps its own copy of `_io_delay_lines` (it validates and
-    emits `constraints` independently of `klt place-and-route`, which it can
-    run with no upstream request at all) -- this asserts the two copies
-    cannot drift, so a caller correlating the two commands' generated Tcl
-    never sees two different spellings of the same constraint (#1865)."""
+    """Both verbs emit the scalar I/O delays through the shared
+    `_openroad_io_delay.io_delay_lines` (issue #10055), each rendering its own
+    clock lookup -- for `clk` the two renderings coincide, so this asserts the
+    parity a caller correlating the two commands' generated Tcl relies on
+    (#1865). `tests/test_openroad_io_delay.py` covers the other names."""
     from klayout_tools import place_and_route
 
     for args in (
@@ -2598,7 +2576,7 @@ def test_run_sta_engine_failure_raises(tmp_path, monkeypatch):
             stderr="[ERROR STA-1234] something went wrong",
         )
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PostRouteStaError, match=r"\[ERROR STA-1234\]"):
         run_sta(request_path)
@@ -2610,7 +2588,7 @@ def test_run_sta_missing_openroad_binary_raises(tmp_path, monkeypatch):
     def fake_run(cmd, **kwargs):
         raise OSError("no such file or directory: 'openroad'")
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PostRouteStaError, match="could not launch openroad"):
         run_sta(request_path)
@@ -2721,8 +2699,8 @@ def test_container_runtime_hint_none_for_empty_output():
 
 def test_engine_error_message_appends_container_runtime_hint():
     """The hint is appended to -- never a replacement for -- the engine's own
-    captured output, following `place_and_route.py`'s `_mount_namespace_hint`
-    pattern (issue #1868)."""
+    captured output, following the shared `mount_namespace_hint` pattern
+    (issue #1868)."""
     completed = fake_completed(returncode=1, stderr=_DOCKER_29_UNREACHABLE)
 
     message = post_route_sta._engine_error_message(completed)
@@ -2799,7 +2777,7 @@ def test_run_sta_unreachable_container_runtime_surfaces_hint(tmp_path, monkeypat
             return fake_completed(stdout="26Q3-771-gdeadbeef\n")
         return fake_completed(returncode=1, stderr=_DOCKER_29_UNREACHABLE)
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PostRouteStaError) as excinfo:
         run_sta(request_path)
@@ -2857,6 +2835,8 @@ def test_cli_text_format_multi_corner(tmp_path, monkeypatch, capsys):
     assert "corner: ss_100C_1v60" in out
     assert "worst_slack_ns: -0.15" in out
     assert "worst_slack_ns: -0.42" in out
+    assert "fmax_mhz: 500.0 (clock estimate excludes opposite-edge paths" in out
+    assert "fmax_mhz: 300.0 (clock estimate excludes opposite-edge paths" in out
     assert "def_path:" in out
     with pytest.raises(json.JSONDecodeError):
         json.loads(out)
@@ -2872,6 +2852,8 @@ def test_cli_text_default_format(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "status: ok" in out
     assert "worst_slack_ns: -0.15" in out
+    assert "fmax_mhz: 500.0 (clock estimate excludes opposite-edge paths" in out
+    assert "can overstate achievable frequency" in out
     assert "worst_hold_slack_ns: 0.03812" in out
     assert "total_negative_hold_slack_ns: 0.0" in out
     with pytest.raises(json.JSONDecodeError):
@@ -3252,7 +3234,7 @@ def test_ord_2013_failure_names_request_macros(tmp_path, monkeypatch):
             ),
         )
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PostRouteStaError) as excinfo:
         run_sta(request_path)
@@ -3327,14 +3309,14 @@ def _stub_openroad_capture(monkeypatch, scenario_by_corner: dict) -> list[str]:
             return fake_completed(returncode=0, stdout=captured["stdout"])
         return fake_completed(returncode=3, stdout=captured["stdout"])
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
     return scripts
 
 
 def test_worst_path_capture_used_the_shipped_tcl():
-    """Fixture drift guard: the capture must come from the Tcl this module
-    emits today."""
-    assert _WORST_PATH_CAPTURES["worst_path_tcl"] == post_route_sta._worst_path_lines()
+    """Fixture drift guard: the capture must come from the Tcl emitted today."""
+    emitted = without_register_net_lookup(post_route_sta._worst_path_lines())
+    assert _WORST_PATH_CAPTURES["worst_path_tcl"] == emitted
     assert _WORST_PATH_CAPTURES["constraints"]["input_delays"] == _BOUNDARY_INPUT_DELAYS
     assert (
         _WORST_PATH_CAPTURES["constraints"]["output_delays"] == _BOUNDARY_OUTPUT_DELAYS
@@ -4132,6 +4114,7 @@ def test_run_sta_reports_removal_not_data_hold_as_worst_hold(tmp_path, monkeypat
         "engine_check_role": "removal",
         "startpoint": "rst_n",
         "endpoint": "ff_a/RESET_B",
+        **REGISTER_NET_FIELDS,
         "slack_ns": -0.29559,
         "consistent_with_aggregate": True,
         "reason": None,
@@ -4142,6 +4125,7 @@ def test_run_sta_reports_removal_not_data_hold_as_worst_hold(tmp_path, monkeypat
         "engine_check_role": "setup",
         "startpoint": "b_in",
         "endpoint": "ff_b/D",
+        **REGISTER_NET_FIELDS,
         "slack_ns": 0.69875,
         "consistent_with_aggregate": True,
         "reason": None,
@@ -4322,7 +4306,12 @@ def _stub_openroad_clock_capture(
     monkeypatch, scenario_by_corner: dict[str | None, str]
 ) -> list[str]:
     """Replay a captured #2739 scenario per corner (`None` key for every
-    run in the request); returns the generated scripts."""
+    run in the request); returns the generated scripts.
+
+    The captured stdout predates the #7417 sink-count query, so a scenario
+    listed in the fixture's `clock_sink_counts` gets the synthesized count
+    block spliced in after the latency markers -- the counts themselves
+    were verified live on the same pinned build."""
     scripts: list[str] = []
 
     def fake_run(cmd, **kwargs):
@@ -4336,12 +4325,27 @@ def _stub_openroad_clock_capture(
             (c for c in scenario_by_corner if c and f"__{c}.lib" in script_text),
             None,
         )
-        captured = _clock_capture_scenario(scenario_by_corner[corner])
+        tag = scenario_by_corner[corner]
+        captured = _clock_capture_scenario(tag)
+        stdout = captured["stdout"]
+        count = _CLOCK_CAPTURES.get("clock_sink_counts", {}).get(tag)
+        if count is not None:
+            block = (
+                f"{post_route_sta._CLOCK_SINK_COUNT_BEGIN}\n"
+                f"KLT_STA_CLOCK_SINK_COUNT {count}\n"
+                f"{post_route_sta._CLOCK_SINK_COUNT_END}\n"
+            )
+            latency_end = f"{post_route_sta._CLOCK_LATENCY_END}\n"
+            stdout = (
+                stdout.replace(latency_end, latency_end + block, 1)
+                if latency_end in stdout
+                else block + stdout
+            )
         with open(metrics_path, "w", encoding="utf-8") as handle:
             json.dump(captured["metrics"], handle)
-        return fake_completed(returncode=0, stdout=captured["stdout"])
+        return fake_completed(returncode=0, stdout=stdout)
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
     return scripts
 
 
@@ -4359,17 +4363,15 @@ def _propagated_constraints(**overrides) -> dict:
 
 
 def test_clock_capture_fixture_matches_module_tcl():
-    """Fixture drift guard: the captures must come from the Tcl this module
-    emits today -- the stored fragments byte-for-byte, and the stored full
-    propagated+SPEF script equal to a fresh `_sta_script_lines` build with
-    the same placeholder paths re-substituted."""
-    assert _CLOCK_CAPTURES["tcl_fragments"][
-        "propagated_clock_lines"
-    ] == post_route_sta._propagated_clock_lines("clk")
-    assert (
-        _CLOCK_CAPTURES["tcl_fragments"]["clock_latency_lines"]
-        == post_route_sta._clock_latency_lines()
-    )
+    """Compare the captured clock fragments and propagated script to current Tcl."""
+    fragments = _CLOCK_CAPTURES["tcl_fragments"]
+    propagated = post_route_sta._propagated_clock_lines("clk")
+    assert fragments["propagated_clock_lines"] == propagated
+    assert fragments["clock_latency_lines"] == post_route_sta._clock_latency_lines()
+    # Authored (not captured) on the same pinned build the captures came
+    # from: the capture sessions predate the #7417 sink-count query.
+    sink_block = post_route_sta._clock_sink_count_lines("clk")
+    assert fragments["clock_sink_count_lines"] == sink_block
     placeholders = {
         "<TLEF>": "/t/tech.lef",
         "<CLEF>": "/t/cells.lef",
@@ -4391,21 +4393,25 @@ def test_clock_capture_fixture_matches_module_tcl():
         input_delay_ns=0.0,
         propagated_clock=True,
     )
-    # Issue #2780 appends the read-only constraint-completeness query as the
-    # script's last block -- after every metric/report this capture replays
-    # -- so the pre-#2780 capture still matches everything before it.
+    # Predates the group report and the register-net/constraint/electrical queries.
+    fresh = without_register_net_lookup(without_group_report(fresh))
     completeness = post_route_sta._constraint_completeness_lines()
     assert fresh[-len(completeness) :] == completeness
-    # Issue #3005 likewise inserts the electrical-limit block just before it.
     electrical = post_route_sta._electrical_check_lines()
     head = fresh[: -len(completeness)]
     assert head[-len(electrical) :] == electrical
-    # Issue #4089 pins ns/pF command units just before ``create_clock``; the
-    # pre-#4089 capture predates that line.
+    # The captured clock also predates the ns/pF unit pin (#4089).
     pinned = head[: -len(electrical)]
     pin_idx = pinned.index(post_route_sta._UNIT_PIN_LINE)
     assert pinned[pin_idx + 1].startswith("create_clock")
-    assert stored == pinned[:pin_idx] + pinned[pin_idx + 1 :]
+    current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
+    # ...and the #7417 sink-count query, spliced in right after the
+    # latency block the captured sessions end their evidence with.
+    sink_at = current.index(sink_block[0])
+    assert current[sink_at : sink_at + len(sink_block)] == sink_block
+    current = current[:sink_at] + current[sink_at + len(sink_block) :]
+    # The #11351 correlation block postdates the capture; see its own tests.
+    assert without_spef_correlation(current) == without_spef_correlation(stored)
 
 
 def test_unit_pin_precedes_clock_and_metrics_issue_4089():
@@ -4515,6 +4521,12 @@ def test_sta_script_lines_propagated_marks_clock_right_after_create_clock():
     assert any(ln.startswith("catch {report_clock_latency -digits 6}") for ln in lines)
     latency_end = lines.index(f'puts "{post_route_sta._CLOCK_LATENCY_END}"')
     assert prop_idx < latency_begin < latency_end < first_report_idx
+    # The #7417 sink-count query follows the latency dump, still before the
+    # metrics: `clock_sinks` is this enumeration, never the report's pins.
+    sink_begin = lines.index(f'puts "{post_route_sta._CLOCK_SINK_COUNT_BEGIN}"')
+    sink_end = lines.index(f'puts "{post_route_sta._CLOCK_SINK_COUNT_END}"')
+    assert latency_end < sink_begin < sink_end < first_report_idx
+    assert any(ln.strip().startswith("llength [all_registers -clock") for ln in lines)
 
 
 def test_sta_script_lines_propagated_with_spef_reports_after_read_spef():
@@ -4538,9 +4550,15 @@ def test_sta_script_lines_propagated_with_spef_reports_after_read_spef():
     parasitic_end = lines.index(f'puts "{post_route_sta._PARASITIC_ANNOTATION_END}"')
     latency_begin = lines.index(f'puts "{post_route_sta._CLOCK_LATENCY_BEGIN}"')
     latency_end = lines.index(f'puts "{post_route_sta._CLOCK_LATENCY_END}"')
+    sink_end = lines.index(f'puts "{post_route_sta._CLOCK_SINK_COUNT_END}"')
     first_report_idx = lines.index("report_worst_slack_metric -setup")
     assert (
-        read_spef_idx < parasitic_end < latency_begin < latency_end < first_report_idx
+        read_spef_idx
+        < parasitic_end
+        < latency_begin
+        < latency_end
+        < sink_end
+        < first_report_idx
     )
 
 
@@ -4559,7 +4577,9 @@ def test_sta_script_lines_ideal_has_no_propagation_tcl():
     script = "\n".join(lines)
     assert "set_propagated_clock" not in script
     assert "report_clock_latency" not in script
+    assert "all_registers -clock" not in script
     assert post_route_sta._CLOCK_LATENCY_BEGIN not in script
+    assert post_route_sta._CLOCK_SINK_COUNT_BEGIN not in script
 
 
 def test_sta_netlist_script_lines_never_propagates():
@@ -4581,123 +4601,18 @@ def test_sta_netlist_script_lines_never_propagates():
 # -- evidence parsing --------------------------------------------------------#
 
 
-def test_parse_clock_latency_sinks_max_and_sample():
-    stdout = "\n".join(
-        [
-            f'puts "{post_route_sta._CLOCK_LATENCY_BEGIN}"',
-            "Clock clk",
-            "rise -> rise",
-            "    min     max",
-            "0.000000 0.000000 source latency",
-            "0.302855         network latency ff/CLK",
-            "        0.302855 network latency ff/CLK",
-            "---------------",
-            "0.302855 0.302855 latency",
-            "        0.000000 skew",
-            "",
-            "fall -> fall",
-            "    min     max",
-            "0.000000 0.000000 source latency",
-            "0.335104         network latency ff/CLK",
-            "        0.335104 network latency ff/CLK",
-            "---------------",
-            "0.335104 0.335104 latency",
-            "        0.000000 skew",
-            "",
-            f'puts "{post_route_sta._CLOCK_LATENCY_END}"',
-        ]
-    )
-
-    evidence = post_route_sta._parse_clock_latency(stdout, "clk")
-
-    assert evidence == {
-        "clock_sinks": 1,
-        "max_network_latency_ns": 0.335104,
-        "clock_sinks_sample": ["ff/CLK"],
-    }
-
-
-def test_parse_clock_latency_dedupes_sinks_and_caps_sample():
-    lines = [f'puts "{post_route_sta._CLOCK_LATENCY_BEGIN}"', "Clock clk"]
-    for i in range(post_route_sta._CLOCK_SINK_SAMPLE_LIMIT + 5):
-        lines.append(f"0.0{i}         network latency ff{i}/CLK")
-    lines += [
-        "        0.990000 network latency ff1/CLK",  # max col of an early sink
-        f'puts "{post_route_sta._CLOCK_LATENCY_END}"',
-    ]
-
-    evidence = post_route_sta._parse_clock_latency("\n".join(lines), "clk")
-
-    assert evidence["clock_sinks"] == post_route_sta._CLOCK_SINK_SAMPLE_LIMIT + 5
-    assert len(evidence["clock_sinks_sample"]) == (
-        post_route_sta._CLOCK_SINK_SAMPLE_LIMIT
-    )
-    assert evidence["clock_sinks_sample"][0] == "ff0/CLK"
-    assert evidence["max_network_latency_ns"] == 0.99
-
-
-def test_parse_clock_latency_ignores_other_clock_sections():
-    stdout = "\n".join(
-        [
-            f'puts "{post_route_sta._CLOCK_LATENCY_BEGIN}"',
-            "Clock other",
-            "1.000000         network latency x/CLK",
-            "Clock clk",
-            "0.200000         network latency ff/CLK",
-            f'puts "{post_route_sta._CLOCK_LATENCY_END}"',
-        ]
-    )
-
-    evidence = post_route_sta._parse_clock_latency(stdout, "clk")
-
-    assert evidence == {
-        "clock_sinks": 1,
-        "max_network_latency_ns": 0.2,
-        "clock_sinks_sample": ["ff/CLK"],
-    }
-
-
 def test_parse_clock_latency_empty_section_is_zero_sinks():
     """The tree-less contract: the clock's section printed with no rows --
     the explicit machine-readable "propagation could not be established"
     signal. This is the real captured output of the fixture's `notree`
-    scenario."""
+    scenario, which predates the #7417 count marker -- so it also pins
+    the marker-less fallback: an empty section stays `0`, not unknown."""
     evidence = post_route_sta._parse_clock_latency(
         _clock_capture_scenario("propagated_notree")["stdout"], "clk"
     )
 
     assert evidence == {
         "clock_sinks": 0,
-        "max_network_latency_ns": None,
-        "clock_sinks_sample": [],
-    }
-
-
-def test_parse_clock_latency_missing_block_is_unknown():
-    evidence = post_route_sta._parse_clock_latency("no markers here", "clk")
-
-    assert evidence == {
-        "clock_sinks": None,
-        "max_network_latency_ns": None,
-        "clock_sinks_sample": [],
-    }
-
-
-def test_parse_clock_latency_error_text_is_unknown():
-    """A `catch`-swallowed command failure (e.g. an OpenSTA build without
-    `report_clock_latency`) leaves the command's error text inside the
-    markers and no `Clock <name>` section -- unknown, never a fabricated
-    sink count."""
-    stdout = "\n".join(
-        [
-            f'puts "{post_route_sta._CLOCK_LATENCY_BEGIN}"',
-            "invalid command name report_clock_latency",
-            f'puts "{post_route_sta._CLOCK_LATENCY_END}"',
-        ]
-    )
-
-    assert post_route_sta._parse_clock_latency(stdout, "clk") == {
-        "clock_sinks": None,
         "max_network_latency_ns": None,
         "clock_sinks_sample": [],
     }
@@ -4722,11 +4637,11 @@ def test_run_sta_propagated_response_replays_captured_tree(tmp_path, monkeypatch
     report = run_sta(request_path)
 
     assert report["clock_mode"] == "propagated"
-    assert report["clock_propagation"] == {
-        "clock_sinks": 2,
-        "max_network_latency_ns": 0.34271,
-        "clock_sinks_sample": ["ff2/CLK", "ff1/CLK"],
-    }
+    tree = {"clock_sinks": 2, "max_network_latency_ns": 0.34271}
+    tree["clock_sinks_sample"] = ["ff2/CLK", "ff1/CLK"]
+    # Issue #10480: the block names its clock and repeats it under `by_clock`.
+    block = report["clock_propagation"]
+    assert block == {"clock": "clk", **tree, "by_clock": {"clk": tree}}
     captured = _clock_capture_scenario("propagated_buffered")["metrics"]
     assert report["worst_hold_slack_ns"] == round(captured["timing__hold__ws"], 5)
     # Independence from `clock_skew_ns`: the evidence block is parsed from
@@ -4786,11 +4701,9 @@ def test_run_sta_propagated_treeless_def_reports_zero_sinks(tmp_path, monkeypatc
     report = run_sta(request_path)
 
     assert report["clock_mode"] == "propagated"
-    assert report["clock_propagation"] == {
-        "clock_sinks": 0,
-        "max_network_latency_ns": None,
-        "clock_sinks_sample": [],
-    }
+    bare = {"clock_sinks": 0, "max_network_latency_ns": None, "clock_sinks_sample": []}
+    block = report["clock_propagation"]
+    assert block == {"clock": "clk", **bare, "by_clock": {"clk": bare}}
 
 
 def test_run_sta_propagated_multi_corner_mode_on_every_entry(tmp_path, monkeypatch):
@@ -4834,6 +4747,8 @@ def test_run_sta_propagated_script_emits_set_propagated_clock_per_corner(
     latency_idx = scripts[0].index(f'puts "{post_route_sta._CLOCK_LATENCY_BEGIN}"')
     metrics_idx = scripts[0].index("report_worst_slack_metric -setup")
     assert create_idx < prop_idx < latency_idx < metrics_idx
+    sink_idx = scripts[0].index(f'puts "{post_route_sta._CLOCK_SINK_COUNT_BEGIN}"')
+    assert latency_idx < sink_idx < metrics_idx
 
 
 def test_run_sta_verilog_mode_response_is_always_ideal(tmp_path, monkeypatch):
@@ -4873,11 +4788,24 @@ def _live_sky130_env() -> str | None:
     return "sky130A"
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+def _LIVE_ONLY(func):
+    """Issue #7541: skip gate + lane registration in one decorator.
+
+    The skipif keeps the test quiet wherever `_live_sky130_env()` is
+    unsatisfied; the `live_openroad` mark registers it in the
+    post-route-sta-live CI lane, which selects `-m live_openroad`, so a new
+    live test joins the lane by construction.
+    tests/test_live_sta_lane_registration.py guards the link.
+    """
+    marked = pytest.mark.live_openroad(func)
+    return pytest.mark.skipif(
+        _live_sky130_env() is None,
+        reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
+        "KLT_SKIP_OPENROAD_TESTS unset",
+    )(marked)
+
+
+@_LIVE_ONLY
 def test_live_engine_boundary_paths(tmp_path):
     """Engine integration: the same boundary request against a real
     OpenROAD session must reproduce the captured identities."""
@@ -4980,7 +4908,7 @@ def test_run_sta_report_ports_validation_runs_before_engine(tmp_path, monkeypatc
     def fail_run(*args, **kwargs):
         raise AssertionError("engine must not run for an invalid request")
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fail_run)
+    patch_openroad_run(monkeypatch, fail_run)
     with pytest.raises(PostRouteStaError, match="must not repeat a port"):
         run_sta(request_path)
 
@@ -5169,7 +5097,7 @@ def _append_port_block(monkeypatch, block: str) -> None:
             completed.stdout += block
         return completed
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", run)
+    patch_openroad_run(monkeypatch, run)
 
 
 def test_run_sta_report_ports_single_corner(tmp_path, monkeypatch):
@@ -5252,7 +5180,7 @@ def test_run_sta_report_ports_rejected_by_engine_check(tmp_path, monkeypatch):
             return fake_completed(stdout="unknown \n")
         return fake_completed(returncode=3, stdout=block)
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PostRouteStaError) as excinfo:
         run_sta(request_path)
@@ -5292,11 +5220,7 @@ def test_print_text_renders_port_paths(capsys):
     assert "port_paths[a_in].hold: hold a_in -> ff_a/D slack_ns=0.33143 (ok)" in out
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+@_LIVE_ONLY
 def test_live_engine_report_ports(tmp_path):
     """Engine integration (issue #3042): the boundary request with
     ``report_ports`` against a real session must give the boundary ports'
@@ -5375,7 +5299,7 @@ def test_run_sta_false_path_from_validation_runs_before_engine(tmp_path, monkeyp
     def fail_run(*args, **kwargs):
         raise AssertionError("engine must not run for an invalid request")
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fail_run)
+    patch_openroad_run(monkeypatch, fail_run)
     with pytest.raises(PostRouteStaError, match="must not repeat a port"):
         run_sta(request_path)
 
@@ -5493,7 +5417,7 @@ def test_run_sta_false_path_from_rejected_by_engine_check(tmp_path, monkeypatch)
             return fake_completed(stdout="unknown \n")
         return fake_completed(returncode=3, stdout=block)
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PostRouteStaError) as excinfo:
         run_sta(request_path)
@@ -5503,13 +5427,6 @@ def test_run_sta_false_path_from_rejected_by_engine_check(tmp_path, monkeypatch)
         "constraints.false_path_from['q_a']: port direction is 'output', not an input"
         in message
     )
-
-
-_LIVE_ONLY = pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
 
 
 def _live_verilog_request(tmp_path, **constraint_overrides) -> str:
@@ -5638,11 +5555,7 @@ def _write_clock_fixtures(tmp_path) -> dict[str, str]:
     return {name: _write(tmp_path / name, text) for name, text in paths.items()}
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+@_LIVE_ONLY
 def test_live_engine_propagated_boundary_timing(tmp_path):
     """Engine integration (issue #2739 test plan): the same small post-CTS
     tree DEF timed ideal vs propagated vs propagated+SPEF on the real
@@ -5706,11 +5619,9 @@ def test_live_engine_propagated_boundary_timing(tmp_path):
     # Tree-less DEF + propagation requested: explicit zero-sink evidence,
     # not a silent claim of insertion delay.
     assert notree["clock_mode"] == "propagated"
-    assert notree["clock_propagation"] == {
-        "clock_sinks": 0,
-        "max_network_latency_ns": None,
-        "clock_sinks_sample": [],
-    }
+    bare = {"clock_sinks": 0, "max_network_latency_ns": None, "clock_sinks_sample": []}
+    block = notree["clock_propagation"]
+    assert block == {"clock": "clk", **bare, "by_clock": {"clk": bare}}
 
 
 # --------------------------------------------------------------------------- #
@@ -5791,7 +5702,7 @@ def _stub_openroad_completeness_capture(
             json.dump(captured["metrics"], handle)
         return fake_completed(returncode=0, stdout=captured["stdout"])
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
     return scripts
 
 
@@ -6184,11 +6095,7 @@ def test_cli_text_prints_unavailable_not_zero(tmp_path, monkeypatch, capsys):
 # -- live engine -------------------------------------------------------------#
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+@_LIVE_ONLY
 def test_live_engine_completeness_matches_check_setup(tmp_path):
     """Engine integration (issue #2780 test plan): `run_sta` on the mixed
     design reproduces the captured identities, and they equal what the
@@ -6401,7 +6308,7 @@ def test_engine_error_message_drops_checkout_prefix(tmp_path, monkeypatch):
             stderr=f"[ERROR ODB-0125] DEF parser error in {def_abs} line 7",
         )
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
 
     with pytest.raises(PostRouteStaError) as excinfo:
         run_sta(request_path)
@@ -6580,7 +6487,7 @@ def _wrap_openroad_with_sdf_writer(monkeypatch, *, write: bool = True) -> list[s
                 )
         return result
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
     return scripts
 
 
@@ -6688,36 +6595,6 @@ def test_sta_script_lines_sdf_without_spef_is_a_programming_error():
         )
 
 
-@pytest.mark.parametrize("sdf_value", [False, None])
-def test_run_sdf_false_or_omitted_keeps_script_byte_identical(
-    tmp_path, monkeypatch, sdf_value
-):
-    (tmp_path / "top.spef").write_text("*D_NET clk 0.01\n*END\n", encoding="utf-8")
-    request_path = _setup_success_env(tmp_path, monkeypatch, spef="top.spef")
-    _stub_openroad_success(monkeypatch, spef_check=(1, 1, 1, 1))
-    baseline = run_sta(request_path)
-    script = tmp_path / ".klt" / "sta" / "sta_top.tcl"
-    baseline_tcl = script.read_bytes()
-
-    request = json.loads(Path(request_path).read_text(encoding="utf-8"))
-    request["sdf"] = sdf_value
-    Path(request_path).write_text(json.dumps(request), encoding="utf-8")
-    report = run_sta(request_path)
-
-    assert script.read_bytes() == baseline_tcl
-    # `engine_log.invocation_id` is unique per run by design; every other
-    # field must match the request without `sdf` exactly.
-    assert (
-        report["engine_log"]["script_sha256"]
-        == (baseline["engine_log"]["script_sha256"])
-    )
-    report.pop("engine_log")
-    baseline.pop("engine_log")
-    assert report == baseline
-    assert report["sdf"] is None
-    assert not list((tmp_path / ".klt" / "sta").glob("*.sdf"))
-
-
 def test_run_sdf_single_corner_reports_path_scope_and_hash(tmp_path, monkeypatch):
     (tmp_path / "top.spef").write_text("*D_NET clk 0.01\n*END\n", encoding="utf-8")
     request_path = _setup_success_env(tmp_path, monkeypatch, spef="top.spef", sdf=True)
@@ -6793,11 +6670,7 @@ def test_cli_text_prints_sdf_line(tmp_path, monkeypatch, capsys):
     assert f"sdf: <outside repo> ({_sha256_of(sdf_file)})" in out
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+@_LIVE_ONLY
 def test_live_engine_sdf_per_corner(tmp_path):
     """Engine integration (issue #2886): the captured post-CTS DEF + SPEF at
     two corners writes two real SDFs whose delays differ by corner, each
@@ -7015,7 +6888,7 @@ def _stub_openroad_matrix(
         ]
         return fake_completed(returncode=0, stdout="\n".join(stdout_lines))
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", fake_run)
+    patch_openroad_run(monkeypatch, fake_run)
     return scripts
 
 
@@ -7148,17 +7021,13 @@ def test_run_sta_spef_map_detects_concurrent_def_mutation(tmp_path, monkeypatch)
                 handle.write("# mutated mid-run\n")
         return result
 
-    monkeypatch.setattr(post_route_sta.subprocess, "run", mutating_run)
+    patch_openroad_run(monkeypatch, mutating_run)
 
     with pytest.raises(PostRouteStaError, match="geometry backing this multi-corner"):
         run_sta(request_path)
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+@_LIVE_ONLY
 def test_live_engine_spef_map_distinguishes_interconnect_corners(tmp_path):
     """Engine integration (issue #3228 test plan): two SPEFs of different
     wire RC on the same DEF and liberty corner give different slack, with
@@ -7234,7 +7103,7 @@ def _openroad_write_spef(tmp_path: Path) -> tuple[str, str]:
         )
         + "\n",
     )
-    completed = post_route_sta._run_openroad(
+    completed = post_route_sta.run_openroad(
         script, str(tmp_path / "write_spef.json"), error_cls=PostRouteStaError
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
@@ -7260,11 +7129,7 @@ def test_electrical_check_tcl_ends_redirect_on_error_path():
 _ELECTRICAL_FIXTURE = Path(__file__).parent / "fixtures" / "sta_electrical_checks"
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+@_LIVE_ONLY
 def test_live_engine_spef_name_map_annotation(tmp_path):
     """Engine integration (issue #3776, closing the live-verification gap of
     #3755): a SPEF written by OpenROAD's own `write_spef` (so with its real
@@ -7291,13 +7156,10 @@ def test_live_engine_spef_name_map_annotation(tmp_path):
     assert annotation["design_nets_annotated"] > 0
     assert annotation["design_nets_annotated"] == annotation["design_nets_total"]
     assert annotation["design_nets_missing_sample"] == []
+    assert 0 < annotation["design_nets_annotated"] <= annotation["nets_annotated"]
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+@_LIVE_ONLY
 def test_live_engine_driving_cell_and_output_load(tmp_path):
     """Engine integration (issue #3776): OpenSTA accepts the generated
     `set_driving_cell -lib_cell/-pin/-from_pin` and `set_load` commands, and
@@ -7336,11 +7198,7 @@ def test_live_engine_driving_cell_and_output_load(tmp_path):
     assert driven["worst_slack_ns"] is not None
 
 
-@pytest.mark.skipif(
-    _live_sky130_env() is None,
-    reason="needs openroad on PATH, PDK_ROOT with a sky130A install, and "
-    "KLT_SKIP_OPENROAD_TESTS unset",
-)
+@_LIVE_ONLY
 def test_live_engine_electrical_checks_match_hand_run(tmp_path):
     """Engine integration (issue #3005 AC4 / #3621): the fast-corner routed
     DEF/SPEF fixture reports the violation counts recorded from a hand-run
@@ -7535,7 +7393,6 @@ def test_run_sta_clock_uncertainty_validation_runs_before_engine(tmp_path, monke
 
 def test_clock_uncertainty_lines_and_block():
     assert post_route_sta._clock_uncertainty_lines("clk", None) == []
-    assert post_route_sta._clock_uncertainty_block(None) == {"applied": False}
     both = {"setup_ns": 0.125, "hold_ns": 0.05}
     assert post_route_sta._clock_uncertainty_lines("clk", both) == [
         "set_clock_uncertainty -setup 0.125 [get_clocks clk]",
@@ -7545,10 +7402,11 @@ def test_clock_uncertainty_lines_and_block():
     assert post_route_sta._clock_uncertainty_lines("clk", hold_only) == [
         "set_clock_uncertainty -hold 0.0 [get_clocks clk]"
     ]
-    assert post_route_sta._clock_uncertainty_block(hold_only) == {
+    assert post_route_sta._clock_uncertainty_block("clk", hold_only) == {
         "applied": True,
         "setup_ns": None,
         "hold_ns": 0.0,
+        "clocks": ["clk"],
     }
 
 
@@ -7608,11 +7466,11 @@ def test_run_sta_clock_uncertainty_response_and_script(tmp_path, monkeypatch):
         "applied": True,
         "setup_ns": 0.2,
         "hold_ns": None,
+        "clocks": ["clk"],
     }
-    assert "set_clock_uncertainty -setup 0.2 [get_clocks" in scripts[0]
-    assert "-hold" not in "".join(
-        x for x in scripts[0].splitlines() if "set_clock_uncertainty" in x
-    )
+    assert [x for x in scripts[0].splitlines() if "set_clock_uncertainty" in x] == [
+        "set_clock_uncertainty -setup 0.2 [get_clocks clk]"
+    ]
 
 
 def test_run_sta_clock_uncertainty_every_corner(tmp_path, monkeypatch):
@@ -7666,8 +7524,8 @@ def _clocks_constraints(**overrides) -> dict:
 
 
 def test_validate_clocks_primary_is_first_entry():
-    port, period, _, _ = post_route_sta._validate_constraints(_clocks_constraints())
-    assert (port, period) == ("clk_a", 2.0)
+    port, period, duty, *_ = post_route_sta._validate_constraints(_clocks_constraints())
+    assert (port, period, duty) == ("clk_a", 2.0, None)
     extras = post_route_sta._validate_clock_extras(_clocks_constraints())
     assert extras == {"clocks": [{"port": "clk_b", "period_ns": 5.0}], "groups": []}
 

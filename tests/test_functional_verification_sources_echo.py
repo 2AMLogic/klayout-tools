@@ -94,7 +94,9 @@ def test_echo_duplicate_basenames_are_told_apart(tmp_path):
 
 def test_cocotb_report_echoes_resolved_sources(tmp_path, monkeypatch):
     _setup_inputs(tmp_path)
-    monkeypatch.setattr(fv, "find_repo_root", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(
+        fv, "checkout_roots", lambda *a, **k: (str(tmp_path), str(tmp_path))
+    )
     _stub_runner(monkeypatch, _FakeRunner(_RESULTS_XML_WITH_SKIP))
     request = _write_request(tmp_path / "request.json", _base_request())
 
@@ -111,7 +113,7 @@ def test_cocotb_absolute_source_in_request_is_not_leaked(tmp_path, monkeypatch):
     repo.mkdir()
     _setup_inputs(repo)
     outside = Path(_write(tmp_path / "ext.v", "module ext; endmodule\n"))
-    monkeypatch.setattr(fv, "find_repo_root", lambda *a, **k: str(repo))
+    monkeypatch.setattr(fv, "checkout_roots", lambda *a, **k: (str(repo), str(repo)))
     _stub_runner(monkeypatch, _FakeRunner(_RESULTS_XML_WITH_SKIP))
     request = _write_request(
         repo / "request.json", _base_request(sources=["gcd.v", str(outside)])
@@ -130,7 +132,9 @@ def test_cocotb_reports_differ_when_only_sources_differ(tmp_path, monkeypatch):
     _write(
         tmp_path / "gcd_gl.v", "module gcd(input wire clk); /* netlist */ endmodule\n"
     )
-    monkeypatch.setattr(fv, "find_repo_root", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(
+        fv, "checkout_roots", lambda *a, **k: (str(tmp_path), str(tmp_path))
+    )
     _stub_runner(monkeypatch, _FakeRunner(_RESULTS_XML_WITH_SKIP))
     rtl = run_functional_verification(
         _write_request(tmp_path / "rtl.json", _base_request())

@@ -4,8 +4,10 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
-from klayout_tools import sim_set
+from klayout_tools import sim_set, sim_set_runtime
 from klayout_tools.sim_batch_observer import current_job_observer
 from test_sim_batch import _fake_report, _write_set
 
@@ -46,11 +48,68 @@ def test_stuck_member_becomes_not_launched_entry(tmp_path, monkeypatch):
     assert stuck["exit_code"] == 4
     assert stuck["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
     assert "job-stuck" in stuck["error"]["message"]
+    assert "cancel or attach" not in stuck["error"]["message"]
+    assert "klt sim --job-status job-stuck" in stuck["error"]["message"]
+    assert "klt sim --cancel job-stuck" in stuck["error"]["message"]
+    assert "--attach" not in stuck["error"]["message"]
     assert stuck["job_ids"] == ["job-stuck"]
     assert report["status"] == "error"
     manifest = json.loads((tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text())
     assert manifest["requests"][2]["job_ids"] == ["job-stuck"]
     assert manifest["requests"][2]["error_code"] == sim_set.NOT_LAUNCHED_CODE
+
+
+def test_refused_member_locates_a_later_report_with_colliding_stems(
+    tmp_path, monkeypatch
+):
+    _fast_poll(monkeypatch)
+    path = _write_set(tmp_path, 1)[0]
+    out = tmp_path / "out"
+    late = out / "req0-1" / sim_set.REPORT_FILENAME
+    late.parent.mkdir(parents=True)
+    late.write_text(json.dumps(_fake_report(job_id="job-stale")))
+    release = threading.Event()
+    finished = threading.Event()
+
+    def run(path, *, artifacts_dir, **kwargs):
+        if Path(artifacts_dir) == late.parent:
+            observer = current_job_observer()
+            observer.on_job("job-late")
+            observer.on_state("job-late", "pending")
+            release.wait(10)
+            return _fake_report(job_id="job-late")
+        return _fake_report(job_id="job-first")
+
+    original = sim_set._run_one
+
+    def observe_completion(index, *args, **kwargs):
+        entry = original(index, *args, **kwargs)
+        if index == 1:
+            finished.set()
+        return entry
+
+    monkeypatch.setattr(sim_set, "_run_one", observe_completion)
+    try:
+        envelope = sim_set.run_sim_set(
+            [path, path], outdir=str(out), capacity_wait_s=0.05, run=run
+        )
+        first, refused = envelope["requests"]
+        assert first["status"] == "pass" and "expected_report" not in first
+        assert refused["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
+        assert refused["job_ids"] == ["job-late"] and refused["report"] is None
+        candidate = Path(refused["expected_report"])
+        assert candidate == late
+        assert json.loads(candidate.read_text())["environment"]["remote"]["job_id"] == (
+            "job-stale"
+        )
+    finally:
+        release.set()
+        assert finished.wait(10)
+    assert (
+        json.loads(candidate.read_text())["environment"]["remote"]["job_id"]
+        in (refused["job_ids"])
+    )
+    assert refused["report"] is None
 
 
 def test_never_launching_job_ends_unstarted_members_as_not_launched(
@@ -79,7 +138,12 @@ def test_never_launching_job_ends_unstarted_members_as_not_launched(
     for entry in entries[1:]:
         assert entry["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
         assert "job-stuck" in entry["error"]["message"]
+        assert "cancel or attach" not in entry["error"]["message"]
+        assert "klt sim --job-status job-stuck" in entry["error"]["message"]
+        assert "klt sim --cancel job-stuck" in entry["error"]["message"]
+        assert "--attach" not in entry["error"]["message"]
         assert entry["job_ids"] == []
+        assert "expected_report" not in entry
     assert report["status"] == "error"
     manifest = json.loads((tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text())
     for i in (1, 2):
@@ -95,8 +159,24 @@ def _manifest_entry(tmp_path, index: int) -> dict:
 def test_replacement_waits_for_held_pending_job_then_admits(tmp_path, monkeypatch):
     """Issue #5849: the admission gate. While an abandoned member's job is
     last seen ``pending``, no replacement is admitted; once it leaves
-    ``pending``, the set resumes and runs the rest."""
+    ``pending``, the set resumes and runs the rest.
+
+    The set reads a clock only this test advances, so the grace window that
+    would end the unstarted members as ``not_launched`` cannot elapse
+    underneath the assertions on a slow runner (#10888)."""
     _fast_poll(monkeypatch)
+    budget_s = 0.2
+    now = 0.0
+
+    def clock() -> float:
+        return now
+
+    class ClockedTracker(sim_set_runtime._ShardTracker):
+        def __init__(self, *, inventory) -> None:
+            super().__init__(clock, inventory=inventory)
+
+    monkeypatch.setattr(sim_set_runtime, "_ShardTracker", ClockedTracker)
+    monkeypatch.setattr(sim_set_runtime, "time", SimpleNamespace(monotonic=clock))
     paths = _write_set(tmp_path, 3)
     held = threading.Event()
     proceed = threading.Event()
@@ -121,13 +201,14 @@ def test_replacement_waits_for_held_pending_job_then_admits(tmp_path, monkeypatc
             outdir=str(tmp_path / "out"),
             max_in_flight=1,
             run=fake_run,
-            capacity_wait_s=0.2,
+            capacity_wait_s=budget_s,
         )
 
     worker = threading.Thread(target=drive, daemon=True)
     worker.start()
     try:
         assert held.wait(5)
+        now = 2 * budget_s
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if (
@@ -315,6 +396,35 @@ def test_single_member_set_stuck(tmp_path, monkeypatch):
     finally:
         release.set()
     assert report["requests"][0]["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
+
+
+def test_retries_off_neither_cancels_nor_resubmits_a_stuck_member(
+    tmp_path, monkeypatch
+):
+    """Issue #9993: the default (no ``--capacity-retries``) is unchanged -- one
+    run, the ``not_launched`` entry, and nothing withdraws the queued job."""
+    _fast_poll(monkeypatch)
+    paths = _write_set(tmp_path, 1)
+    release = threading.Event()
+    cancelled: list[str] = []
+
+    def cancel(path, job_id):
+        cancelled.append(job_id)
+
+    try:
+        report = sim_set.run_sim_set(
+            paths,
+            outdir=str(tmp_path / "out"),
+            run=_stuck_run(release, "req0"),
+            capacity_wait_s=0.05,
+            cancel=cancel,
+        )
+    finally:
+        release.set()
+    (entry,) = report["requests"]
+    assert entry["error"]["code"] == sim_set.NOT_LAUNCHED_CODE
+    assert "capacity_retries" not in entry
+    assert cancelled == []
 
 
 def test_keyboard_interrupt_mid_set_emits_partial_envelope(tmp_path, monkeypatch):

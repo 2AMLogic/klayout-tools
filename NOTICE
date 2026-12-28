@@ -35,3 +35,18 @@ code copied):
 
   fst-writer (https://github.com/ekiwi/fst-writer), BSD-3-Clause,
   Copyright (c) 2024 Cornell University (Kevin Laeufer)
+
+--------------------------------------------------------------------------
+benchmarks/macro-packing/routed/cryochar-witness/routing.json
+--------------------------------------------------------------------------
+
+A measurement record kept verbatim as data, not code:
+
+  2AMLogic/gf180-cryo-char (https://github.com/2AMLogic/gf180-cryo-char)
+  layout/selection/routing.json
+  Copyright (c) the 2AMLogic/gf180-cryo-char contributors
+  Licensed under the Apache License, Version 2.0
+  Source commit: 13d942fc0f37e44a5fb9cd2ead4b1455cbcbbc2b
+
+  A copy of the Apache License, Version 2.0 is available at
+  http://www.apache.org/licenses/LICENSE-2.0

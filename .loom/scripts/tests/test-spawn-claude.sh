@@ -488,6 +488,7 @@ echo "stub-claude got token=${CLAUDE_CODE_OAUTH_TOKEN}"
 echo "stub-claude args=$*"
 echo "stub-claude ceiling=${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-unset}"
 echo "stub-claude headless=${LOOM_HEADLESS_SESSION:-unset}"
+echo "stub-claude model-env=${LOOM_MODEL:-unset}"
 exit 0
 STUB
 chmod +x "$STUB_DIR/claude"
@@ -602,6 +603,87 @@ output=$(LOOM_WORKSPACE="$TEST_WS" LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR
     "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1 || true)
 assert_contains "stub-claude got token=caller-supplied" "$output" \
     "explicit CLAUDE_CODE_OAUTH_TOKEN is preserved"
+
+# Test: a seat-stored session resume pins its account (issue #14981). The
+# daemon exports LOOM_RESUME_ACCOUNT; spawn-claude.sh must hand it to
+# `tokens select --pin-account` (an exported LOOM_TOKEN_NAME would be
+# overwritten by the eval of the selection output) and must fail closed,
+# never run the resume in another account.
+PIN_WS="$(mktemp -d)"
+mkdir -p "$PIN_WS/.loom/tokens" "$PIN_WS/cfg"
+echo -n "fake-token-alpha" > "$PIN_WS/.loom/tokens/alpha.token"
+echo -n "fake-token-beta" > "$PIN_WS/.loom/tokens/beta.token"
+_pin_hits=0
+for _i in 1 2 3 4 5 6; do
+    output=$(LOOM_WORKSPACE="$PIN_WS" LOOM_SHARED_TOKENS_DIR="" LOOM_RESUME_ACCOUNT=beta \
+        LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR:$PATH" \
+        "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1 || true)
+    [[ "$output" == *"stub-claude got token=fake-token-beta"* ]] && _pin_hits=$((_pin_hits + 1))
+done
+assert_eq "6" "$_pin_hits" \
+    "LOOM_RESUME_ACCOUNT=beta selects beta on every draw, never alpha (#14981)"
+
+output=$(LOOM_WORKSPACE="$PIN_WS" LOOM_SHARED_TOKENS_DIR="" LOOM_RESUME_ACCOUNT=gone \
+    LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR:$PATH" \
+    "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1; echo "exit=$?")
+assert_contains "exit=78" "$output" \
+    "a pinned account that is missing fails the launch with EX_CONFIG (#14981)"
+assert_not_contains "stub-claude got token" "$output" \
+    "a pinned account that is missing does not fall back to another account (#14981)"
+
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) beta 401 unauthorized" > "$PIN_WS/.loom/tokens/.bad_tokens"
+output=$(LOOM_WORKSPACE="$PIN_WS" LOOM_SHARED_TOKENS_DIR="" LOOM_RESUME_ACCOUNT=beta \
+    LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR:$PATH" \
+    "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1; echo "exit=$?")
+assert_contains "exit=78" "$output" \
+    "a pinned account that is bad-marked fails the launch with EX_CONFIG (#14981)"
+assert_not_contains "stub-claude got token" "$output" \
+    "a pinned account that is bad-marked does not fall back to another account (#14981)"
+rm -f "$PIN_WS/.loom/tokens/.bad_tokens"
+
+# A caller-supplied credential skips selection, so the pin cannot be honoured
+# unless it already names that account.
+output=$(LOOM_WORKSPACE="$PIN_WS" LOOM_SHARED_TOKENS_DIR="" LOOM_RESUME_ACCOUNT=beta \
+    LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR:$PATH" \
+    CLAUDE_CODE_OAUTH_TOKEN="caller-supplied" LOOM_TOKEN_NAME=alpha \
+    "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1; echo "exit=$?")
+assert_contains "exit=78" "$output" \
+    "a pin is refused when a caller-supplied credential runs another account (#14981)"
+
+# The recorded session store must be the one this launch uses.
+output=$(LOOM_WORKSPACE="$PIN_WS" LOOM_SHARED_TOKENS_DIR="" LOOM_RESUME_ACCOUNT=beta \
+    LOOM_RESUME_SESSION_STORE="$PIN_WS/elsewhere" CLAUDE_CONFIG_DIR="$PIN_WS/cfg" \
+    LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR:$PATH" \
+    "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1; echo "exit=$?")
+assert_contains "exit=78" "$output" \
+    "a pinned session store that is not this launch's config dir is refused (#14981)"
+output=$(LOOM_WORKSPACE="$PIN_WS" LOOM_SHARED_TOKENS_DIR="" LOOM_RESUME_ACCOUNT=beta \
+    LOOM_RESUME_SESSION_STORE="$PIN_WS/cfg/" CLAUDE_CONFIG_DIR="$PIN_WS/cfg" \
+    LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR:$PATH" \
+    "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1 || true)
+assert_contains "stub-claude got token=fake-token-beta" "$output" \
+    "a pinned session store that matches this launch's config dir proceeds (#14981)"
+
+# A daemon whose `tokens select` predates --pin-account would silently draw
+# another account: refuse instead of degrading like --auto-unpin does.
+OLD_BIN_DIR="$(mktemp -d)"
+cat > "$OLD_BIN_DIR/loom-daemon" <<'OLDBIN'
+#!/usr/bin/env bash
+case "$*" in
+    "tokens select --help") echo "Usage: loom-daemon tokens select [--auto-unpin] [--model M]" ;;
+    "--version") echo "loom-daemon 0.0.0-old" ;;
+    *) echo "old daemon must not select: $*" >&2; exit 99 ;;
+esac
+OLDBIN
+chmod +x "$OLD_BIN_DIR/loom-daemon"
+output=$(LOOM_WORKSPACE="$PIN_WS" LOOM_SHARED_TOKENS_DIR="" LOOM_RESUME_ACCOUNT=beta \
+    LOOM_DAEMON_BIN="$OLD_BIN_DIR/loom-daemon" PATH="$STUB_DIR:$PATH" \
+    "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1; echo "exit=$?")
+assert_contains "needs a loom-daemon whose 'tokens select' supports --pin-account" "$output" \
+    "a daemon without --pin-account fails a pinned resume closed (#14981)"
+assert_contains "exit=78" "$output" \
+    "a daemon without --pin-account exits EX_CONFIG on a pinned resume (#14981)"
+rm -rf "$PIN_WS" "$OLD_BIN_DIR"
 
 # Test: missing tokens dir → exit 78 with helpful message.
 # LOOM_SHARED_TOKENS_DIR="" disables the #3938 shared-pool fallback so this
@@ -754,6 +836,18 @@ else
 fi
 assert_contains "spawn-claude: model=default" "$output" \
     "structured model=default log line emitted when nothing configured (#3482)"
+assert_contains "stub-claude model-env=unset" "$output" \
+    "a session-default spawn exports NO LOOM_MODEL (#13872 — an unknown model keeps the exhaustion mark class-less)"
+
+# Case 5 (#13872): an explicit --model argv — how the daemon dispatches a role
+# child (sweep_registry::dispatch) with no LOOM_MODEL in the environment — is
+# EXPORTED as LOOM_MODEL so claude-wrapper.sh's exhaustion mark can scope the
+# .bad_tokens entry to the model actually in flight. Without this, every
+# per-model ceiling on the 2026-11-13 fleet degraded to an account-wide mark.
+output=$(LOOM_WORKSPACE="$TEST_WS" LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR:$PATH" \
+    "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" --model fable 2>&1 || true)
+assert_contains "stub-claude model-env=fable" "$output" \
+    "an explicit --model argv is exported as LOOM_MODEL for the wrapper's model-class mark (#13872)"
 
 # Empty LOOM_MODEL is treated as unset — no --model emitted
 output=$(LOOM_WORKSPACE="$TEST_WS" LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR:$PATH" \
@@ -1352,6 +1446,7 @@ SYSTEMD_RUN_LOG="$CPU_DIR/systemd-run.log"
 cat > "$CPU_DIR/systemd-run" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >> "$SYSTEMD_RUN_LOG"
+[[ "\${STUB_NO_MANAGER:-0}" == 0 ]] || exit 1
 args=("\$@")
 skip=0
 for ((i = 0; i < \${#args[@]}; i++)); do
@@ -1364,19 +1459,10 @@ exec "\${args[@]:skip}"
 STUB
 chmod +x "$CPU_DIR/systemd-run"
 
-# `is_linux_systemd`'s LOOM_SYSTEMD_FORCE=1 branch still probes `command -v
-# systemctl`, so a stub must be on PATH for the forced branch to engage.
-cat > "$CPU_DIR/systemctl" <<'STUB'
-#!/usr/bin/env bash
-exit 0
-STUB
-chmod +x "$CPU_DIR/systemctl"
-
-# Test: with no systemd --user manager reachable (the default on this dev
-# host, and on every macOS worker in this fleet today), the budget is still
-# computed and exported, but nothing wraps the exec — advisory-only.
+# Test: without a reachable user manager, the budget is still computed and
+# exported, but nothing wraps the exec — advisory-only.
 output=$(LOOM_WORKSPACE="$TEST_WS" LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$CPU_DIR:$PATH" \
-    env -u LOOM_SYSTEMD_FORCE \
+    LOOM_SYSTEMD_FORCE=1 STUB_NO_MANAGER=1 \
     "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1 || true)
 assert_contains "CPU budget = 6 core(s) of 8 (reserved 2)" "$output" \
     "spawn-claude computes budget = total - reserved(2) with no env/config set (#5111)"
@@ -1560,7 +1646,7 @@ assert_eq "" "$(cat "$SYSTEMD_RUN_LOG")" \
 # to the user manager) degrades to advisory-only rather than replacing the
 # process with a failing exec — the spawn must never be blocked by this.
 FAIL_DIR="$(mktemp -d)"
-cp "$CPU_DIR/claude" "$CPU_DIR/nproc" "$CPU_DIR/systemctl" "$FAIL_DIR/"
+cp "$CPU_DIR/claude" "$CPU_DIR/nproc" "$FAIL_DIR/"
 cat > "$FAIL_DIR/systemd-run" <<'STUB'
 #!/usr/bin/env bash
 exit 1
@@ -1596,7 +1682,7 @@ echo "Testing spawn-claude.sh host-wide CPU budget sharing (#5979)..."
 # Test: two concurrent sweeps split the 6-core budget — advisory path (no
 # systemd --user manager, i.e. every macOS worker in this fleet today).
 output=$(LOOM_WORKSPACE="$TEST_WS" LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$CPU_DIR:$PATH" \
-    env -u LOOM_SYSTEMD_FORCE LOOM_SWEEP_INFLIGHT_SWEEPS=2 \
+    LOOM_SYSTEMD_FORCE=1 STUB_NO_MANAGER=1 LOOM_SWEEP_INFLIGHT_SWEEPS=2 \
     "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1 || true)
 assert_contains "CPU budget = 3 core(s) of 8 (reserved 2) divided across 2 in-flight sweep(s)" "$output" \
     "2 concurrent sweeps each get 3 of the 6 usable cores (#5979)"
@@ -1681,11 +1767,11 @@ STUB
 chmod +x "$CPU_DIR/claude"
 : > "$SYSTEMD_RUN_LOG"
 output=$(LOOM_WORKSPACE="$TEST_WS" LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$CPU_DIR:$PATH" \
-    env -u LOOM_SYSTEMD_FORCE LOOM_SWEEP_INFLIGHT_SWEEPS=3 \
+    LOOM_SYSTEMD_FORCE=1 STUB_NO_MANAGER=1 LOOM_SWEEP_INFLIGHT_SWEEPS=3 \
     "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" 2>&1 || true)
 assert_contains "oblivious-claude args=-p ping" "$output" \
     "a harness that ignores the budget runs exactly as before (#5979, advisory by default)"
-assert_eq "" "$(cat "$SYSTEMD_RUN_LOG")" \
+assert_not_contains "-p ping" "$(cat "$SYSTEMD_RUN_LOG")" \
     "nothing wraps the exec on an advisory-only platform, divided or not (#5979)"
 
 # --- The real production read path: `loom-daemon status --json` ----------
@@ -1961,8 +2047,8 @@ assert_contains "containerized dispatch ENABLED" "$output" \
 docker_log="$(cat "$DOCKER_LOG" 2>/dev/null)"
 assert_contains "-v $CONTAIN_WS:$CONTAIN_WS" "$docker_log" \
     "containerized dispatch: workspace mounted at path parity (MOUNT-CONTRACT.md §1, #7429)"
-assert_contains "ghcr.io/rjwalters/loom-worker:latest" "$docker_log" \
-    "containerized dispatch: defaults to the ghcr.io/rjwalters/loom-worker image (#7429)"
+assert_contains "ghcr.io/2amlogic/loom-worker:latest" "$docker_log" \
+    "containerized dispatch: defaults to the ghcr.io/2amlogic/loom-worker image (#7429)"
 assert_contains "$CONTAIN_WS/.loom/scripts/spawn-claude.sh" "$docker_log" \
     "containerized dispatch: re-execs spawn-claude.sh itself as the containerized command (#7429)"
 assert_contains "stub-claude ran, args=-p ping" "$output" \
@@ -2044,7 +2130,7 @@ assert_contains "--label loom.dispatch.cpus=3" "$docker_log" \
     "the applied CPU limit is surfaced as a docker label for observability (#7430)"
 assert_contains "--label loom.dispatch.memory=2g" "$docker_log" \
     "the applied memory limit is surfaced as a docker label for observability (#7430)"
-assert_contains "# LOOM_DISPATCH_MODE mode=container image=ghcr.io/rjwalters/loom-worker:latest cpus=3 memory=2g" "$output" \
+assert_contains "# LOOM_DISPATCH_MODE mode=container image=ghcr.io/2amlogic/loom-worker:latest cpus=3 memory=2g" "$output" \
     "the LOOM_DISPATCH_MODE marker names the exact applied cpus/memory values (#7430)"
 assert_contains "stub-claude ran, args=-p ping" "$output" \
     "the recursed invocation still reaches the claude stub with explicit resource limits applied (#7430)"
@@ -2759,6 +2845,70 @@ fi
 
 rm -rf "$PROVIDER_WS" "$PROVIDER_STUB_DIR"
 rm -f "$PROVIDER_ARGV_LOG"
+
+# ============================================================
+# Section: service tier (issue #14141)
+#
+#   1. LOOM_SERVICE_TIER=fast -> inline --settings '{"fastMode":true}'
+#      (priority is an alias; case-insensitive)
+#   2. an existing inline --settings is MERGED, a file path WINS (warning)
+#   3. standard / unset / empty -> no --settings at all
+#   4. an unknown tier -> one warning, no flag, no failure
+# ============================================================
+
+echo ""
+echo "Testing spawn-claude.sh service tier (#14141)..."
+
+run_tier() {
+    LOOM_WORKSPACE="$TEST_WS" LOOM_DAEMON_BIN="$DAEMON_BIN" PATH="$STUB_DIR:$PATH" \
+        "$@" 2>&1 || true
+}
+
+output=$(run_tier env LOOM_SERVICE_TIER=fast "$SCRIPTS_DIR/spawn-claude.sh" -p "ping")
+assert_contains "--settings {\"fastMode\":true}" "$output" \
+    "LOOM_SERVICE_TIER=fast injects fast mode via inline --settings (#14141)"
+assert_contains "spawn-claude: service_tier=fast" "$output" \
+    "applied tier is logged (#14141)"
+
+output=$(run_tier env LOOM_SERVICE_TIER=Priority "$SCRIPTS_DIR/spawn-claude.sh" -p "ping")
+assert_contains "--settings {\"fastMode\":true}" "$output" \
+    "LOOM_SERVICE_TIER=Priority (alias, any case) also enables fast mode"
+
+if command -v jq >/dev/null 2>&1; then
+    output=$(run_tier env LOOM_SERVICE_TIER=fast "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" --settings '{"a":1}')
+    assert_contains '"fastMode":true' "$output" "fast mode is merged into an existing inline --settings"
+    assert_contains '"a":1' "$output" "the existing inline --settings keys are preserved"
+    # Count flags on the stub's argv line only: the log lines name --settings too.
+    assert_eq_count=$(printf '%s\n' "$output" | grep '^stub-claude args=' | grep -o -- '--settings' | wc -l | tr -d ' ')
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [[ "$assert_eq_count" == "1" ]]; then
+        TESTS_PASSED=$((TESTS_PASSED + 1))
+        echo -e "  ${GREEN}PASS${NC}: merge keeps exactly one --settings flag"
+    else
+        TESTS_FAILED=$((TESTS_FAILED + 1))
+        echo -e "  ${RED}FAIL${NC}: merge keeps exactly one --settings flag (got $assert_eq_count)"
+        echo "    In: '$output'"
+    fi
+fi
+
+output=$(run_tier env LOOM_SERVICE_TIER=fast "$SCRIPTS_DIR/spawn-claude.sh" -p "ping" --settings /tmp/loom-14141-own-settings.json)
+assert_contains "explicit --settings in args wins over LOOM_SERVICE_TIER" "$output" \
+    "an explicit --settings FILE wins; one warning, no failure"
+assert_not_contains '{"fastMode"' "$(printf '%s\n' "$output" | grep '^stub-claude args=')" \
+    "no fast mode is forced over an explicit --settings file"
+
+output=$(run_tier env LOOM_SERVICE_TIER=standard "$SCRIPTS_DIR/spawn-claude.sh" -p "ping")
+assert_not_contains "--settings" "$output" "LOOM_SERVICE_TIER=standard emits no --settings"
+assert_contains "spawn-claude: service_tier=standard" "$output" "standard tier is logged"
+
+output=$(run_tier env LOOM_SERVICE_TIER= "$SCRIPTS_DIR/spawn-claude.sh" -p "ping")
+assert_not_contains "fastMode" "$output" "empty LOOM_SERVICE_TIER is unset (no flag)"
+assert_not_contains "service_tier" "$output" "empty LOOM_SERVICE_TIER logs nothing"
+
+output=$(run_tier env LOOM_SERVICE_TIER=turbo "$SCRIPTS_DIR/spawn-claude.sh" -p "ping")
+assert_contains "is not a Claude tier" "$output" "an unsupported tier warns once"
+assert_contains "stub-claude args=-p ping" "$output" "an unsupported tier still launches claude"
+assert_not_contains "fastMode" "$output" "an unsupported tier emits no flag"
 
 # ============================================================
 # Summary

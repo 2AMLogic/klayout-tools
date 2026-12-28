@@ -30,6 +30,7 @@ test-agent-destroy.sh
 test-app-permission-fallback.sh
 test-approval-history-per-issue-events.sh
 test-archive-transcripts.sh
+test-atomic-mkdir.sh
 test-blame-issue.sh
 test-branch-landed.sh
 test-body-repo-affinity.sh
@@ -38,8 +39,10 @@ test-build-gate-runner.sh
 test-build-gate-timeout.sh
 test-build-rs-watchset.sh
 test-build-slot.sh
+test-builder-tracker-marker-skip.sh
 test-cargo-test-daemon-guard.sh
 test-champion-capped-hold-routing.sh
+test-champion-capped-hold-setup.sh
 test-champion-ci-checks-no-checks-signal.sh
 test-champion-ci-workflow-blast.sh
 test-champion-critical-file-check.sh
@@ -48,6 +51,7 @@ test-champion-epic-child-discovery.sh
 test-champion-epic-escalation-evaluations.sh
 test-champion-epic-escalation-respects-human-hold.sh
 test-champion-epic-phase-marker-normalization.sh
+test-champion-epic-umbrella-hash-normalization.sh
 test-champion-epic-verdict-marker-scope.sh
 test-champion-followon-out-of-scope.sh
 test-champion-held-pr-health-pass.sh
@@ -57,14 +61,20 @@ test-champion-merged-before-hold.sh
 test-champion-merge-queue-step-no-fallthrough.sh
 test-champion-out-of-band-ac-gate-switch.sh
 test-champion-merge-risk-self-release.sh
+test-champion-pr-merge-aged-holds.sh
+test-champion-pr-merge-digest-dedup.sh
 test-champion-pr-merge-hold-release.sh
 test-champion-pr-merge-negation-guard.sh
+test-champion-pr-merge-unblock-gates.sh
+test-champion-park-marker-dedupe.sh
 test-champion-post-claim-recheck.sh
 test-champion-premise-false-close.sh
 test-champion-promotion-throughput.sh
+test-champion-protected-merge.sh
 test-champion-ratification-hold.sh
 test-doctor-champion-hold-conflict.sh
 test-champion-resync-waiver.sh
+test-champion-stack-root-notice.sh
 test-champion-standing-authorization.sh
 test-champion-targeted-modes.sh
 test-champion-terminal-verdicts.sh
@@ -86,16 +96,20 @@ test-check-promotion-landed.sh
 test-check-quarantine-stashes.sh
 test-check-runtime-capabilities.sh
 test-check-shell-syntax.sh
+test-check-shutdown.sh
 test-check-verified-corrections-preserved.sh
 test-claim-staleness.sh
 test-classify-ac-verification.sh
 test-classify-error.sh
 test-clean-stale-binary.sh
 test-clean-stale-building-labels.sh
+test-commit-attribution.sh
 test-config-resolver.sh
 test-config-tiers-cli-migration.sh
 test-cpu-budget.sh
+test-create-issue-body-at-path.sh
 test-create-issue-refuse-labels.sh
+test-create-pr-body-at-path.sh
 test-create-pr-priority-labels.sh
 test-create-pr-rate-limit-fallback.sh
 test-create-pr-review-gate.sh
@@ -103,6 +117,7 @@ test-create-pr-superseded-issue.sh
 test-create-pr-version-check.sh
 test-critical-file-hold-tick.sh
 test-curator-rightsizing.sh
+test-dco-gate-routing.sh
 test-default-branch.sh
 test-dependency-parse.sh
 test-detect-unlabeled-epics.sh
@@ -116,41 +131,60 @@ test-filing-lock.sh
 test-fleet-check.sh
 test-forge-helpers.sh
 test-forge-helpers-rate-limit-fallback.sh
+# #15793: forge_detect / _load_gitea_config fail closed with a diagnostic when
+# loom_resolve_config fails. Hermetic: stub jq under mktemp -d, no network.
+test-forge-helpers-resolve-failure.sh
 test-forge-transient-classification.sh
 test-gh-cached.sh
 test-github-app-token.sh
 test-gitignore-guard.sh
 test-guard-codex-bridge.sh
 test-guard-hook-schema.sh
+test-guide-docs-pinned-paths.sh
 test-guide-docs-pr-exclude-refresh.sh
-test-guide-docs-pr-race.sh
 test-guide-docs-telemetry.sh
 test-guide-operator-attention-fold.sh
 test-guide-awaiting-revision-park.sh
 test-guide-blocked-unblock-limit.sh
+test-guide-pr-unblock-conflict-handoff.sh
 test-guide-operator-hold-exclude.sh
 test-guide-plan-body-stable-sort.sh
 test-guide-pool-pressure-defer.sh
+# #13892: Guide docs tick runs a repo-provided post-stage hook and stages its
+# printed paths by exact path; any hook failure is fail-closed. Hermetic.
 test-guide-superseding-block-merge-state.sh
 test-guide-work-log-rotation.sh
-test-guide-unblock-merged-blocker.sh
+test-guide-unblock-open-crossrepo.sh
 test-guide-split-parent-unblock.sh
+test-guide-stack-roots.sh
+test-guide-skip-docs.sh
 test-guide-work-log-debounce.sh
 test-guide-work-log-issue-out-of-order.sh
 test-guide-work-log-issue-pagination.sh
 test-guide-work-log-out-of-order-merge.sh
 test-guide-work-log-pr-pagination.sh
+test-guide-work-log-provenance.sh
 test-guide-work-log-self-loop.sh
 test-guide-work-plan-approved-review-label-fidelity.sh
 test-guide-work-plan-debounce.sh
+test-guide-work-plan-held-approved-reason.sh
+test-guide-work-plan-held-issue-suffix.sh
+test-guide-work-plan-held-unbucketed-count.sh
+test-guide-work-plan-inventory-read-guard.sh
+test-guide-work-plan-never-list.sh
 test-guide-work-plan-operator-hold-exclude.sh
+test-guide-work-plan-provenance.sh
 test-guide-work-plan-ready-open-pr-exclude.sh
+test-guide-work-plan-roadmap-convention.sh
+test-guide-work-plan-stamp.sh
 test-hard-exclusion-labels.sh
+test-hermit-backlog-candidates.sh
 test-host-sleep-config.sh
 test-install-active-session.sh
 test-install-agents-md-reapply.sh
 test-install-full-reinstall-no-target-mutation.sh
 test-install-lock.sh
+test-install-package-json-stub.sh
 test-install-pr-markers.sh
 test-install-source-guard.sh
 test-install-stash-scope.sh
@@ -168,7 +202,6 @@ test-loom-status.sh
 test-mcp-config.sh
 test-mcp-pnpm-selfrepair.sh
 test-memory-budget.sh
-test-merge-admission-telemetry.sh
 test-merge-pr-app-permission-fallback.sh
 test-merge-pr-expected-head.sh
 test-merge-pr-pr-state.sh
@@ -187,24 +220,32 @@ test-random-file.sh
 test-rebase-stacked-children.sh
 test-record-noop-release.sh
 test-recover-orphaned-shepherds-diagnostics.sh
-test-repo-mismatch-fallback.sh
 test-require-daemon-bin.sh
 test-require-daemon-bin-provenance.sh
+test-resolve-config-checked.sh
+test-resync-conflict-union-gate.sh
 test-resync-installed-agent-skills-guard.sh
 test-resync-installed-agents-hooks.sh
 test-resync-installed-gh-config-guard.sh
+test-resync-installed-gitignore-stub.sh
 test-resync-installed-guard-check.sh
 test-resync-installed-host-optout.sh
 test-resync-installed-labels-block.sh
+test-resync-installed-linked-dirs.sh
 test-resync-installed-local-fix-guard.sh
+test-resync-installed-manifest-prune.sh
 test-resync-installed-retired-dry-run.sh
 test-resync-installed-retired-migrate.sh
 test-resync-installed-dogfood-symlink.sh
 test-resync-installed-stamp.sh
 test-resync-installed-agents-md-create.sh
 test-resync-installed-output-staging.sh
+test-resync-installed-source.sh
 test-resync-installed.sh
 test-resync-installed-payload-fallback.sh
+test-resync-installed-user-scope.sh
+test-resync-migrate-project-owned.sh
+test-resync-pr-upstream-defects.sh
 test-review-feedback-reconciliation.sh
 test-run-ci-suites-daemon-guard.sh
 test-run-ci-suites-failure-excerpt.sh
@@ -219,8 +260,12 @@ test-script-helper-version-floor.sh
 test-session-mode.sh
 test-spawn-codex-sandbox-noop.sh
 test-spawn-codex-session-down.sh
+# #17322: spawn-claude/spawn-codex missing-lib sandbox fallback stub refuses when the sandbox is enabled by env or config. Hermetic: temp tree, stubbed binaries, no network.
+test-spawn-sandbox-fallback.sh
+test-spawn-sandbox.sh
 test-stale-claim-standdown-suppression.sh
 test-stop-hook-subcommand-skew.sh
+test-strict-mode-entry-points.sh
 test-sweep-auto-stack.sh
 test-sweep-lease-convergence.sh
 test-sweep-experiment.sh
@@ -231,6 +276,7 @@ test-sweep-lease-renew.sh
 test-sweep-lease-renew-lifecycle.sh
 test-sweep-pr-mode.sh
 test-sweep-run-registry.sh
+test-sweep-sibling-no-arguments-placeholder.sh
 test-sweep-wave-judge-done-staleness.sh
 test-sync-labels-check.sh
 test-sync-labels-migrate-retired.sh
@@ -239,7 +285,10 @@ test-claude-wrapper-proxy-rotation.sh
 test-sync-labels-repo-flag.sh
 test-sync-labels-write-failures.sh
 test-verdict-staleness-guard.sh
+test-verify-install-newline-paths.sh
 test-verify-install-scope.sh
+test-verify-install-scope-tmpfail.sh
+test-version-bump-notify-failure.sh
 test-version-bump-workflow-identity.sh
 test-version-check-gate-callsites.sh
 test-version-check-gate.sh
@@ -251,6 +300,7 @@ test-worktree-hookspath.sh
 test-worktree-refused-claim-no-lease.sh
 test-worktree-root-override.sh
 test-worktree-sentinel.sh
+test-worktree-unclaimed-recovery.sh
 
 # tests/hooks/ (repo root) — Claude-path guard suites, wired since #4769.
 tests/hooks/test-guard-cross-tool-champion.sh
@@ -261,22 +311,30 @@ tests/hooks/test-guard-destructive-category-opt-ins.sh
 tests/hooks/test-guard-destructive-core.sh
 tests/hooks/test-guard-destructive-cp-mv-continuation.sh
 tests/hooks/test-guard-destructive-decision-log.sh
+tests/hooks/test-guard-destructive-dq-subst.sh
 tests/hooks/test-guard-destructive-force-scope.sh
 tests/hooks/test-guard-destructive-heredoc-subst.sh
 tests/hooks/test-guard-destructive-masking.sh
+tests/hooks/test-guard-destructive-masker-failed.sh
 tests/hooks/test-guard-destructive-matching-precision.sh
 tests/hooks/test-guard-destructive-mkdir-confinement.sh
 tests/hooks/test-guard-destructive-mktemp-canon.sh
+tests/hooks/test-guard-destructive-peer-worktree.sh
 tests/hooks/test-guard-destructive-primary-checkout.sh
 tests/hooks/test-guard-destructive-readonly-fastpath.sh
 tests/hooks/test-guard-destructive-rm-scope.sh
+tests/hooks/test-guard-destructive-rw-redirect.sh
 tests/hooks/test-guard-destructive-sed-operands.sh
+tests/hooks/test-guard-destructive-rust-shadow.sh
 tests/hooks/test-guard-destructive-session-scratch.sh
 tests/hooks/test-guard-destructive-stash-scope.sh
+tests/hooks/test-guard-destructive-verdict-telemetry.sh
 tests/hooks/test-guard-destructive-write-confinement.sh
+tests/hooks/test-guard-guide-step3-admissible.sh
 tests/hooks/test-guard-confinement-evidence.sh
 tests/hooks/test-guard-loom-workflow.sh
 tests/hooks/test-guard-worktree-edit-bash-parity.sh
+tests/hooks/test-guard-awk-portability.sh
 # Not a Claude-path guard, but the same repo-root tests/hooks/ location and
 # hermetic-fixture pattern (throwaway `git worktree add` trees, fake binaries,
 # no network/forge calls) — covers .loom/hooks/post-worktree.sh's redirected-
@@ -286,6 +344,14 @@ tests/hooks/test-post-worktree-target-dir.sh
 # — covers .githooks/pre-commit failing closed on a missing/failing formatter,
 # wired since #10123.
 tests/hooks/test-pre-commit-missing-formatter.sh
+# #15512: the destructive harness's hermetic env baseline — an `env -i` bash
+# sources the real harness with every baseline name exported and asserts each
+# one is unset. Hermetic: temp fixture + the harness's own throwaway repo.
+tests/hooks/test-guard-destructive-harness-baseline.sh
+# #17181: the guard parity corpus for the Rust rewrite (#17177) parses, the
+# runner judges correctly, and the bash guard matches every status=ok row;
+# open-bug rows are reported, never fatal. Hermetic: /var/tmp fixture tree.
+tests/hooks/test-guard-parity-corpus.sh
 
 # defaults/hooks/tests/ — remaining unwired guard-hook suites, wired since #4451.
 defaults/hooks/tests/test-guard-background-subagents.sh
@@ -297,6 +363,8 @@ defaults/hooks/tests/test-guard-worktree-paths.sh
 defaults/hooks/tests/test-hook-wiring.sh
 defaults/hooks/tests/test-methodology-inject.sh
 defaults/hooks/tests/test-skill-router.sh
+defaults/hooks/tests/test-guard-cdpath-root-resolution.sh
+defaults/hooks/tests/test-guard-agy-bridge.sh
 
 # tests/install/ — installer/uninstaller unit suites, wired since #5275 (were
 # previously orphaned entirely — appeared in ci.yml only as a paths-filter
@@ -310,8 +378,11 @@ tests/install/test-gitattributes-in-install-worktree.sh
 tests/install/test-git-repo-detection.sh
 tests/install/test-hooks-preserve.sh
 tests/install/test-initial-commit-credential-exclusion.sh
+tests/install/test-linked-install.sh
 tests/install/test-lint-ignore-configs.sh
+tests/install/test-main-worktree-resolution.sh
 tests/install/test-manifest-freshness-after-hook-wiring.sh
+tests/install/test-no-old-owner-slug.sh
 tests/install/test-pnpm-runnable-check.sh
 tests/install/test-provision-daemon.sh
 tests/install/test-provision-tools.sh
@@ -320,6 +391,7 @@ tests/install/test-setup-branch-protection-required-checks.sh
 tests/install/test-setup-repository-settings-merge-method.sh
 tests/install/test-uninstall-clean-preserves-unmanaged-hooks.sh
 tests/install/test-uninstall-labels-block.sh
+tests/install/test-uninstall-linked-mode.sh
 tests/install/test-uninstall-preserve-siblings.sh
 tests/install/test-uninstall-settings-permissions.sh
 tests/install/test-uninstall-shim-cleanup.sh
@@ -346,6 +418,12 @@ test-spawn-claude-oom-policy.sh
 # ram-scope-limit`. Hermetic: daemon/systemd-run/systemctl/claude stubs under
 # mktemp -d; no real daemon, forge or network.
 test-spawn-claude-memory-max.sh
+
+# #17085: headless `-p`/`--print` Claude launches default prompt-cache TTL to
+# 5m (preserving caller overrides) and capability-gate
+# `--exclude-dynamic-system-prompt-sections`. Hermetic: stub `claude` binaries
+# under mktemp -d; no real daemon, forge or network.
+test-spawn-claude-prompt-cache-ttl.sh
 # #11863: prompt-lint that targeted Judge/Curator/Builder invocations repeat
 # discovery gates before the first write. Hermetic: reads files only.
 test-targeted-role-invocation.sh
@@ -362,3 +440,31 @@ test-create-issue-curated.sh
 # #13414: guide unblock sweep honors a park record over AC checkboxes. Hermetic.
 test-guide-park-record-precedence.sh
 test-guide-transient-first-at.sh
+# #13956: resolve-role-model.sh — tools-first slice wiring, exit-3 data-code
+# passthrough, the 0.19.1312 version floor, and the resync-keeps-the-setting
+# recheck (agents stay unpinned, config survives). Hermetic: mocks only.
+test-resolve-role-model.sh
+# #15532: spawn-agy.sh's v0.20.41 mandatory-pool daemon floor via
+# spawn-worker.sh handoff, self-pin precedence, malformed/failing --version, and
+# skip-switch immunity. Hermetic: controlled daemon/CLI stubs only.
+test-spawn-agy-daemon-floor.sh
+# #16347: scripts/ci-result-gate.sh — the pass/fail rule behind `CI Result`,
+# the one required check. Runs the real gate with EVENT_NAME/NEEDS_JSON
+# fixtures and asserts exit code + the named problem line. Hermetic: bash +
+# jq only. SKIPs (exit 0) in an installed copy, where the repo-root gate is
+# not shipped.
+test-ci-result-gate.sh
+# #17331: spawn-freehand.sh / guard-freehand-bridge.sh contract and security
+# tests plus LOOM_PROMPT_PROFILE=minimal prompt expansion. Hermetic: the
+# `gh pr merge` string is a guard-input fixture, never executed; temp dirs only.
+test-spawn-freehand.sh
+# #17482: verify-install.sh check-links on a 603-file synthetic install under
+# ulimit -n 64, plus UTF-8 Create boundaries and 200-file batches with long
+# paths under a constrained argument limit. Hermetic: temp git repos.
+test-verify-install-check-links-fds.sh
+# #17482: scripts/install/manifest.sh _verify_installed_tree -- exit 6 keeps the
+# dangling-links message; every other checker exit (including 128 and 255)
+# is reported as "Link checker failed (exit N)". Hermetic: a
+# stub checker and stub reporters in temp dirs. Source-tree-only subject, so it
+# SKIPs in an installed copy.
+test-install-verify-tree-links.sh

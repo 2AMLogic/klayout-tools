@@ -1,0 +1,1 @@
+- A closed stderr reader now preserves the exit code for a CLI error envelope in JSON or text, an argparse usage error (`2`), and a PEX report with errored rows (`4`). This includes PEX measurement failures after live progress. Previously a failed write or shutdown flush could replace the expected status with `120` (#10317).

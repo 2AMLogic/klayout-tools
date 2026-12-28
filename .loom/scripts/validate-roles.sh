@@ -36,6 +36,16 @@
 
 set -euo pipefail
 
+# Usage record (#17622): this is an operator-manual tool with no in-repo
+# caller, so each run leaves one line in a host-local journal through
+# `loom-daemon script-invocation record`. Best-effort and silent: with no
+# daemon, an older one or an unwritable journal, this script's output and exit
+# code are the same.
+# shellcheck source=lib/script-helper.sh
+if source "$(dirname "${BASH_SOURCE[0]}")/lib/script-helper.sh" 2>/dev/null; then
+    loom_record_script_invocation "validate-roles.sh" >/dev/null 2>&1 || true
+fi
+
 # Colors for output
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
@@ -100,12 +110,14 @@ WORKSPACE_ROOT=$(find_workspace_root) || {
 # hand-rolled single-tier .loom/config.json read -- a workspace may supply
 # terminals entirely from .loom-project/project.json or .loom-local/local.json.
 # Resolved ONCE and reused below by get_configured_roles (Trap 2 -- never
-# re-merge the tier chain per key).
+# re-merge the tier chain per key). A failed resolve is fatal here, and the
+# checked wrapper names this step and the root in its one diagnostic line
+# instead of leaving jq's raw stderr as the only output (#15873).
 _LOOM_VALIDATE_ROLES_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib/config-resolver.sh
 source "$_LOOM_VALIDATE_ROLES_LIB_DIR/lib/config-resolver.sh"
 
-EFFECTIVE_CONFIG=$(loom_resolve_config "$WORKSPACE_ROOT")
+EFFECTIVE_CONFIG=$(loom_resolve_config_checked "$WORKSPACE_ROOT" "validate-roles") || exit $?
 
 # Retargeted hard-fail precondition (#4059/#4062): "no tier supplies a
 # non-empty terminals array" replaces "the legacy .loom/config.json file is
@@ -148,7 +160,7 @@ ROLE_DEPENDENCIES=(
 is_role_configured() {
     local role="$1"
     local configured_roles="$2"
-    echo "$configured_roles" | grep -q "^${role}$"
+    grep -q "^${role}$" <<< "$configured_roles"
 }
 
 # Main validation logic

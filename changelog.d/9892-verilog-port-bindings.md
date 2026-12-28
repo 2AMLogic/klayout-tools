@@ -1,0 +1,1 @@
+- `klt place-and-route` now reports an error naming the affected port bits and nets when it cannot verify a routed DEF port binding in the exported Verilog (#9892).

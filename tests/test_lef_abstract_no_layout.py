@@ -12,11 +12,11 @@ import klayout.db as kdb
 import pytest
 
 import test_lef_abstract as base
+from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from klayout_tools.cli import main
 from klayout_tools.lef_abstract import LefAbstractError, run_lef_abstract
 
 # Re-bind the base module's fixtures/helpers so pytest collects them here.
-_isolate_pdk = base._isolate_pdk
 _make_pdk_install = base._make_pdk_install
 _write_socket = base._write_socket
 _basic_descriptor = base._basic_descriptor
@@ -107,6 +107,21 @@ def test_no_layout_obs_covers_outline_minus_pins(tmp_path, monkeypatch):
             x0, y0, x1, y1 = (round(v * 1000) for v in pin["rects_um"][0])
             pin_total.insert(kdb.Box(x0, y0, x1, y1))
     assert ((obs_by_layer["met1"] + pin_total) ^ outline).is_empty()
+
+
+def test_no_layout_reports_coverage_but_cuts_no_openings(tmp_path, monkeypatch):
+    """Issue #10902: a black box blocks by design, so no pin-access opening
+    is cut into it -- but every pin still reports the higher layers whose
+    OBS covers its PORT, with one warning per covered pin."""
+    report, _lef, _ = _run_no_layout(tmp_path, monkeypatch)
+    assert report["self_check"]["status"] == "pass"
+    assert {o["layer"] for o in report["obs"]} == {"li1", "met1"}
+    pins = {p["name"]: p for p in report["pins"]}
+    assert pins["VOUT"]["obs_covering_layers"] == ["met1"]  # li1 pin; met1 above
+    assert pins["VDD"]["obs_covering_layers"] == []  # met1 is the top layer
+    assert [w for w in report["warnings"] if "covered by OBS" in w] == [
+        "pin 'VOUT': PORT on li1 is covered by OBS on higher layer(s): met1"
+    ]
 
 
 def test_no_layout_unresolvable_pin_layer_is_unroutable(tmp_path, monkeypatch):
@@ -235,3 +250,12 @@ def test_cli_no_layout_json(tmp_path, monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["file"] == {"path": None, "scope": "absent"}
     assert payload["obs_mode"] == "detailed"
+
+
+def test_no_layout_reports_zero_duplicate_shapes(tmp_path, monkeypatch):
+    """Issue #10113: the layout-free abstract synthesizes one port per
+    socket entry and merges each layer's OBS, so nothing is ever a repeated
+    statement -- the counter is present and ``0``."""
+    report, _lef, _ = _run_no_layout(tmp_path, monkeypatch)
+    assert report["duplicate_shapes_dropped"] == 0
+    assert report["obs_shape_count"] == sum(o["shape_count"] for o in report["obs"])

@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Champion: Critical-File Durable Hold (#6879, #9016)
 
 A sub-step of [`champion-pr-merge.md`](champion-pr-merge.md) → "Safety Criteria"
@@ -10,7 +13,7 @@ episode. It owns one label (`loom:blocked` + a reason-only park record,
 Rationale: `.loom/docs/critical-file-hold.md`.
 ## The rules
 
-- A critical-file FAIL is a **one-way terminal state**, so it gets a durable
+- A critical-file FAIL (one the protected-merge safeguards, below, did not admit) is a **one-way terminal state**, so it gets a durable
   `loom:blocked` hold on the `merge-risk` criterion's pattern — **never** the "Transient
   failures" template, nor the `merge-risk` criterion's sticky-hold machinery (#4742).
 - A FAIL skips Steps 2-3 for this PR **in every state, `released` included** —
@@ -24,6 +27,21 @@ Rationale: `.loom/docs/critical-file-hold.md`.
   through the Doctor round-trip).
 - The release is scoped to a **diff, not a commit id** (#9416): this verdict is a
   pure function of the file list, so the operator decided about that change.
+
+## Protected-merge safeguards (#16712)
+
+Operator ruling 2026-12-03 (#16708): a critical-file FAIL is no longer terminal by default.
+Before the check-loop can FAIL a hit, it asks `protected_merge_admits_critical`
+([`champion-protected-merge.md`](champion-protected-merge.md)). When the change is additive
+or cleanly revertible (`loom-daemon forge revert-safety`), widens no credential, App or token
+grant (`loom-daemon forge grant-widening`), has all required CI green and two Judge approvals
+from different runtimes on the pinned head, and the post-merge revert watch is registered,
+this tick receives `$CRITICAL_FILES_RESULT="PASS"`: an open episode closes through the
+ordinary PASS row, so a PR held before this rule is released the first tick its evidence is
+complete. Otherwise the FAIL and this machine apply as below, and the hold notice carries a
+`<!-- champion:protected-merge state=operator|waiting head=<sha> -->` line naming why:
+`operator` is the one human class (a grant widening), `waiting` clears on its own once the
+evidence exists. The operator's release below still works for either.
 
 ## Repo-declared critical paths (#13542)
 
@@ -95,7 +113,8 @@ matching row wins:
 | State | Action on FAIL |
 |---|---|
 | `released`, recorded head == current head | nothing at all: no label, no comment |
-| either, label present (a human put it back) | hold stands, silently — except that a changed standing-authorization digest is recorded once (#12933) |
+| either, label present AND the latest marker records the current head (a repeat tick) | hold stands, silently — except that a changed standing-authorization digest is recorded once (#12933) |
+| either, label present but the latest marker records an older head, or none (#14833) | re-hold at the current head: a fresh hold notice records `champion:hold-state head=<current>`; the label stays. No equivalence carry — the label's presence is the operator's standing decision, and the marker must name the head `--release-hold` reads |
 | `held`, label absent, recorded head == current head | **respect the release**: acknowledge once, do **not** re-add the label |
 | `none` | fresh hold: notice + `loom:blocked` |
 | either, head moved but the PR's own change provably did not (#9416), or only the operator's `release-scope:` paths changed (#13114) | **respect, re-recorded at the new head** with the equivalence kind |
@@ -132,6 +151,23 @@ CF_JSON=$(gh pr view "$PR_NUMBER" --json comments,labels,headRefOid)
 CF_TRUST=raw; T=$(loom-daemon forge trusted-comments --fetch "$PR_NUMBER" --gh-shape) && CF_JSON=$(jq --argjson c "$T" '.comments = $c' <<<"$CF_JSON") && CF_TRUST=ok
 HEAD_SHA=$(jq -r '.headRefOid' <<<"$CF_JSON")
 HOLD_LABEL_NOW=$(jq -r '[.labels[].name] | any(. == "loom:blocked")' <<<"$CF_JSON")
+# Digest of the effective standing authorizations, for the hold marker (#12933). A
+# private-clone seat knows the set only if its dispatching host passed it (#17695); otherwise its
+# own daemon would digest the committed set, so the hold is marked unresolved instead and the
+# daemon re-reads it until a run that knows the set records a digest.
+hold_auth_read() {
+  local tier
+  HOLD_AUTH=""; HOLD_AUTH_FIELD=""; HOLD_AUTH_UNRESOLVED=""
+  tier=$(loom-daemon config get champion.standingAuthorizations --json 2>/dev/null | jq -r '.tier // ""' 2>/dev/null)
+  if [ "$tier" = unresolved ] || { [ "${LOOM_PRIVATE_WORKSPACE:-}" = 1 ] && [ "$tier" != dispatcher ]; }; then
+    echo "Standing authorizations unresolved in this seat (#17695): no auth= digest recorded"
+    HOLD_AUTH_UNRESOLVED="
+<!-- champion:standing-auth state=unresolved -->"
+    return 0
+  fi
+  HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
+  [ -z "$HOLD_AUTH" ] || HOLD_AUTH_FIELD=" auth=$HOLD_AUTH"
+}
 cf_park() {
   LOOM_HOLD_EQUIVALENCE="${CF_EQUIV_CAUSE:-}" loom-daemon park-record apply --pr "$PR_NUMBER" --reason "champion critical-file hold" --by champion >/dev/null 2>&1 || true
   # #10937: an OPEN issue/PR the hold waits on, if the notice names one; inert (Guide skips a standing Champion hold)
@@ -160,7 +196,7 @@ CF_SCOPE=$(jq -r --arg h "$HOLD_MARKER" --arg r "$RELEASED_MARKER" '
   | [$c[($i + 1):][]
      | select((.author.login | test("\\[bot\\]$") | not) and (.body | test("^<!-- champion:|Automated by [A-Za-z]+ role") | not))
      | .body | split("\n")[] | capture("^release-scope:[ \\t]+(?<p>.+)$").p][-1] // ""
-  | split(" ")[] | select(test("^[A-Za-z0-9._/@+-]+$"))' <<<"$CF_JSON" 2>/dev/null | head -50 | paste -sd' ')
+  | split(" ")[] | select(test("^[A-Za-z0-9._/@+-]+$"))' <<<"$CF_JSON" 2>/dev/null | head -50 | paste -sd' ' -)   # explicit `-`: BSD paste (macOS) has no implicit stdin
 
 # Head moved; did the PR's change? Sets CF_EQUIV_KIND (empty => re-arm), CF_EQUIV_WHY,
 # CF_EQUIV_CAUSE (`unread`: the forge compare never answered, #13114; `base-unread`: the PR base branch was unreadable, #13149).
@@ -192,12 +228,18 @@ if [ "$CRITICAL_FILES_RESULT" = "FAIL" ]; then
   CF_EQUIV_KIND=""
   if [ "$CF_STATE" = released ] && [ "$STATE_HEAD" = "$HEAD_SHA" ]; then
     CF_ACTION=none          # released at this head, already acknowledged
-  elif [ "$HOLD_LABEL_NOW" = true ] && [ "$CF_STATE" != none ]; then
-    CF_ACTION=stands        # label back on: a human re-asserted the hold
+  elif [ "$HOLD_LABEL_NOW" = true ] && [ "$CF_STATE" != none ] && [ -n "$STATE_HEAD" ] && [ "$STATE_HEAD" = "$HEAD_SHA" ]; then
+    CF_ACTION=stands        # label on AND the latest marker is at this head: a repeat tick
   elif [ "$CF_STATE" = held ] && [ -n "$STATE_HEAD" ] && [ "$STATE_HEAD" = "$HEAD_SHA" ]; then
     CF_ACTION=respect
   elif [ "$CF_STATE" = none ]; then
     CF_ACTION=hold          # fresh episode
+  elif [ "$HOLD_LABEL_NOW" = true ]; then
+    CF_ACTION=hold          # label on but the marker is at an OLDER head (or legacy): this
+                            # FAIL re-holds the PR at a NEW head (#14833) — a fresh notice
+                            # records it, or `--release-hold` reads the stale head and refuses
+                            # a valid release. No equivalence carry: the label's presence is
+                            # the operator's standing decision (row order above).
   elif cf_change_unmoved; then
     CF_ACTION=respect       # head moved, the PR's own change did not (#9416)
   else
@@ -216,6 +258,9 @@ if [ "$CRITICAL_FILES_RESULT" = "FAIL" ]; then
       ;;
     defer) echo "#$PR_NUMBER: untrusted markers, no release honored (#10875)" ;;
     stands)
+      if [ "$CF_TRUST" = ok ]; then
+        protected_merge_record_hold "$PR_NUMBER" critical-file "$HEAD_SHA" "${CRITERION3_PROTECTED_RESULT:-}" "$CF_JSON"
+      fi
       # Idempotent; this and hold|rearm alone assert the hold.
       echo "Critical-file hold already posted for #$PR_NUMBER — hold stands, no comment"
       # #12933: the daemon drew this hold because the standing-authorization
@@ -224,7 +269,7 @@ if [ "$CRITICAL_FILES_RESULT" = "FAIL" ]; then
       # LAST trusted `champion:hold-state` record — or every later tick
       # redraws it (the #12901 no-op loop). Not one of the three state
       # markers, so LAST_STATE / STATE_HEAD are unchanged.
-      HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
+      hold_auth_read
       RECORDED_AUTH=$(jq -r '[.comments[].body | capture("<!-- champion:hold-state head=[0-9a-f]+(?: auth=(?<a>[0-9a-f]+))?")] | last | .a // ""' <<<"$CF_JSON")
       if [ -n "$HOLD_AUTH" ] && [ "$RECORDED_AUTH" != "$HOLD_AUTH" ]; then
         ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "<!-- champion:hold-state head=$HEAD_SHA auth=$HOLD_AUTH -->
@@ -255,6 +300,17 @@ if [ "$CRITICAL_FILES_RESULT" = "FAIL" ]; then
       [ -n "${CRITERION3_DECLARED_PATH:-}" ] &&
         CF_DECLARED_NOTE="
 - **Declared critical path** (\`champion.extraCriticalPaths\`): \`${CRITERION3_DECLARED_FILE}\` matches \`${CRITERION3_DECLARED_PATH}\`"
+      # #16712: the protected-merge safeguards did not admit this PR. Say whether it waits for
+      # the operator (a grant widening) or for evidence; the marker lets the census tell them apart.
+      CF_PROTECTED_NOTE=""
+      case "${CRITERION3_PROTECTED_RESULT:-}" in
+        OPERATOR) CF_PROTECTED_NOTE="
+<!-- champion:protected-merge state=operator head=$HEAD_SHA -->
+- **Permission increase (human approval, #16712)**: ${PROTECTED_MERGE_WHY}" ;;
+        WAIT) CF_PROTECTED_NOTE="
+<!-- champion:protected-merge state=waiting head=$HEAD_SHA -->
+- **Awaiting automatic safeguards (#16712)**: ${PROTECTED_MERGE_WHY}. $(case "$PROTECTED_MERGE_WHY" in "reversal not established"*) printf 'This waits for rework or evidence: Champion re-checks every tick, but a reversal that is not established does not resolve by itself.' ;; *) printf 'No operator action is needed; Champion re-checks every tick and the hold clears once the evidence exists.' ;; esac)" ;;
+      esac
       CF_WF_NOTE=""   # #10539
       gh pr diff "$PR_NUMBER" --name-only 2>/dev/null | grep -q '^\.github/workflows/' &&
         CF_WF_NOTE="
@@ -262,15 +318,14 @@ Merging workflow files needs the \`workflow\` token scope: \`gh auth refresh -h 
 "
       # Standing-authorization digest (#12933): a later change to
       # `champion.standingAuthorizations` differs from it and re-reads this hold once.
-      HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
-      HOLD_AUTH_FIELD=""; [ -n "$HOLD_AUTH" ] && HOLD_AUTH_FIELD=" auth=$HOLD_AUTH"
+      hold_auth_read
       ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$HOLD_MARKER
-<!-- champion:hold-state head=$HEAD_SHA${HOLD_AUTH_FIELD} -->
+<!-- champion:hold-state head=$HEAD_SHA${HOLD_AUTH_FIELD} -->${HOLD_AUTH_UNRESOLVED}
 **Champion: Holding for Human Merge — Critical File**
 
 ${CF_REARM_NOTE}This PR modifies a critical file and cannot be automatically merged:
 
-- **Critical File Exclusion Check**: <FILE_PATH> matches critical-file pattern \`<PATTERN>\`${CF_SUSPECT_NOTE}${CF_DECLARED_NOTE}
+- **Critical File Exclusion Check**: <FILE_PATH> matches critical-file pattern \`<PATTERN>\`${CF_SUSPECT_NOTE}${CF_DECLARED_NOTE}${CF_PROTECTED_NOTE}
 
 **Next steps** — to merge it yourself, one audited command (#13517):
 

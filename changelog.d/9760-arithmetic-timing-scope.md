@@ -1,0 +1,1 @@
+- `klt synthesize` reports the region-local scope of ABC delay estimates for arithmetic candidates and the selected architecture. The CLI shows that scope beside each candidate’s target result (#9760).

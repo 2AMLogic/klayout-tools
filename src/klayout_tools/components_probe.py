@@ -1,8 +1,6 @@
 """``klt components``' point-to-component probes (``--probe``, issue #5552).
 
-Split out of ``components.py``, which is over the repository's per-file line
-limit and may not grow. Three pieces, in the order the report uses them:
-validate the caller's probe specs, resolve each point against the live
+Validate the caller's probe specs, resolve each point against the live
 connectivity graph, and name the hit by the component id the report assigns.
 
 The lookup deliberately runs on the very ``LayoutToNetlist``
@@ -15,6 +13,8 @@ graph of its own.
 from __future__ import annotations
 
 from typing import Any
+
+from ._jsonnum import is_number
 
 
 def _require_probe_name(entry: Any, error_cls: type[Exception]) -> str:
@@ -66,7 +66,7 @@ def validate_probes(
         point: dict[str, float] = {}
         for axis in ("x", "y"):
             value = entry.get(axis)
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if not is_number(value):
                 raise error_cls(
                     f"probes entry {name!r} {axis!r} must be a number "
                     f"(micrometres), got {value!r}"

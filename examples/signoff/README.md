@@ -14,7 +14,7 @@ counterpart to the inline manifests
 | `drc.json` | The **real** `klt drc --format json` envelope for `block.gds` (`status: "clean"`), captured as emitted apart from [two normalized fields](#two-normalized-provenance-fields). Item 3's evidence. |
 | `schematic.spice` / `layout.spice` | The two sides of the LVS compare, in the schematic-equivalent plain-element form [`klt lvs`](../../docs/cli/lvs.md) requires. |
 | `lvs.request.json` | The `klt lvs` request binding that pair. |
-| `lvs.json` | The **real** `klt lvs --format json` envelope for that request (`status: "match"`), captured as emitted apart from [two normalized fields](#two-normalized-provenance-fields). Item 4's evidence. |
+| `lvs.json` | The **real** `klt lvs --format json` envelope for that request (`status: "match"`), captured as emitted apart from [two normalized fields](#two-normalized-provenance-fields) and the [per-run `timing` object](#the-dropped-timing-object). Item 4's evidence. |
 | `generate.py` | Regenerates every file above, byte-identically. |
 
 ```bash
@@ -163,11 +163,22 @@ checkout where it is genuinely `false` would be a fabricated release claim;
 writing the dev checkout's own `false` would publish a fact about that
 machine instead of about the block.
 
+## The dropped `timing` object
+
+`klt lvs` reports carry `timing`, the wall seconds of each run stage
+([#11432](https://github.com/2AMLogic/klayout-tools/issues/11432)). It is a
+measurement, never evidence, and no two runs agree on it, so `generate.py`
+removes it from `lvs.json`, as `klt evidence canonicalize --kind lvs` does.
+It is removed rather than set to `null` because the
+[response schema](../../docs/schemas/lvs-response.schema.json) makes the key
+optional but requires an object when it is present. A report you generate
+yourself will have it.
+
 **Nothing else is touched.** `generate.py` re-serializes the captured
 stdout with the CLI's own settings and fails the run unless it reproduces
-the verb's bytes exactly, so "everything but these two fields is real
-output" is enforced, not just claimed. Every verdict, count, content hash,
-and coverage entry below them is whatever `klt` emitted.
+the verb's bytes exactly, so "everything but those fields is real output" is
+enforced, not just claimed. Every verdict, count, content hash, and coverage
+entry is whatever `klt` emitted.
 
 ## Why synthetic
 
@@ -178,6 +189,11 @@ is a schematic-looking sketch (one `diff.drawing` region crossed by two
 genuine, clean run against the built-in `sky130` deck, not a manufacturable
 current mirror. `layout.spice` is likewise hand-written, standing in for
 `klt extract` output.
+
+In `lvs.json`, the `net_correspondence` rows for `VIN`, `VOUT`, and
+`VSS` name `CURRENT_MIRROR` as both the `layout_circuit` and the
+`reference_circuit`. Both inputs are SPICE netlists, so they supply no
+geometry and the `layout_anchor` and `reference_anchor` fields are `null`.
 
 That is the same trade `examples/drc/` and `examples/size/` make. A worked
 example only needs to exercise the contract shape — here, the manifest
@@ -203,8 +219,9 @@ recipe in [Regenerating signoff evidence in a consumer repo](../../docs/cli/sign
 Byte-identical from any checkout for a fixed `klt`/KLayout build: the GDS is
 written with timestamps suppressed (a default GDS write stamps modification
 times, which would move `block.gds`'s content hash — and therefore item 3's
-pin — on every run), the two checkout-dependent `provenance` fields are
-normalized (above), and the script rewrites `manifest.json`'s pinned hash
+pin — on every run), the checkout-dependent `provenance` fields are
+normalized and the per-run `timing` object is dropped (both above), and the
+script rewrites `manifest.json`'s pinned hash
 from the freshly captured `drc.json`, so the two can never drift apart. The
 captured envelopes do still embed `provenance.klayout_version`, which
 `uv.lock` pins — a KLayout bump legitimately changes them, and belongs in
@@ -221,3 +238,14 @@ anything they describe in prose. Before that check existed, these fixtures
 drifted a whole coverage-schema version behind reality while the README went
 on documenting the stale shape as current
 ([#2028](https://github.com/2AMLogic/klayout-tools/issues/2028)).
+
+## The `digital-in-place/` sub-example
+
+[`digital-in-place/`](digital-in-place/README.md) is a second, self-contained
+worked example beside this one (issue
+[#10244](https://github.com/2AMLogic/klayout-tools/issues/10244)): a
+`kind: "mixed-signal"` block manifest whose analog item 7 cites a **coupled**
+`klt pex` run — the analog cell and a switching digital inverter under one
+enclosing top — with `require_digital_in_place`, so `klt signoff` refuses an
+analog-only report. Its own `generate.py` regenerates it; nothing simulated
+is committed there, so this directory's round-trip check does not cover it.

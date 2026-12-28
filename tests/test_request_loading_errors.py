@@ -1,7 +1,7 @@
 """Regressions for `klt` verbs' JSON input loading (issues #5485, #5540).
 
 A family of hand-rolled "open a JSON file, `json.load` it, wrap the failure"
-readers kept drifting from the shared `_paths._load_request_json` by dropping
+readers kept drifting from the shared `_paths.load_request_json` by dropping
 one of its `except` clauses -- usually `UnicodeDecodeError`, which is a
 `ValueError` but neither an `OSError` nor a `json.JSONDecodeError`, so
 `except (OSError, json.JSONDecodeError)` lets it through. A non-UTF-8 input
@@ -20,8 +20,10 @@ parseable envelope naming the command from the CLI surface.
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import sys
 
 import pytest
 
@@ -35,7 +37,7 @@ from klayout_tools import (
     socket_check,
     tap_distance,
 )
-from klayout_tools._paths import _load_spec_json
+from klayout_tools._paths import load_spec_json
 from klayout_tools.cli import main
 from klayout_tools.cli._parsing import load_json_path_or_inline
 from klayout_tools.cli._request_file import RequestFileError, load_request_file
@@ -69,6 +71,44 @@ _skip_as_root = pytest.mark.skipif(
 def _error_envelope(capsys) -> dict:
     """Parse the JSON error envelope the CLI writes to stderr."""
     return json.loads(capsys.readouterr().err)
+
+
+@pytest.fixture(scope="module")
+def deeply_nested_request():
+    # Decoder depth limits vary by Python version and available stack space.
+    document = "[" * 1_000_000 + "]" * 1_000_000
+    with pytest.raises(RecursionError):
+        json.loads(document)
+    return document
+
+
+@pytest.mark.parametrize(
+    ("argv", "source"),
+    [
+        pytest.param(["route"], "file", id="route-file"),
+        pytest.param(["gen-compose"], "file", id="gen-compose-file"),
+        pytest.param(["layout-plan", "execute"], "file", id="layout-plan-execute-file"),
+        pytest.param(["eval"], "file", id="eval-file"),
+        pytest.param(["formal"], "stdin", id="formal-stdin"),
+        pytest.param(["formal"], "inline", id="formal-inline"),
+    ],
+)
+def test_cli_deeply_nested_request_emits_an_error_envelope(
+    argv, source, deeply_nested_request, tmp_path, monkeypatch, capsys
+):
+    request_arg = deeply_nested_request
+    if source == "file":
+        path = tmp_path / "deep.json"
+        path.write_text(deeply_nested_request, encoding="utf-8")
+        request_arg = str(path)
+    elif source == "stdin":
+        monkeypatch.setattr(sys, "stdin", io.StringIO(deeply_nested_request))
+        request_arg = "-"
+
+    assert main([*argv, request_arg, "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error"]["command"] == argv[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -180,13 +220,13 @@ def test_yield_sensitivity_still_names_a_missing_samples_file(tmp_path):
 
 
 def test_load_spec_json_non_utf8_raises_the_callers_error(tmp_path):
-    """`klt erc`/`power`/`mom` read their spec through `_load_spec_json` --
+    """`klt erc`/`power`/`mom` read their spec through `load_spec_json` --
     the one shared helper that still opened without `encoding=` and caught
     only `(OSError, json.JSONDecodeError)`."""
     path = tmp_path / "bad.json"
     path.write_bytes(_NON_UTF8)
     with pytest.raises(ValueError, match="could not read spec"):
-        _load_spec_json(str(path), ValueError)
+        load_spec_json(str(path), ValueError)
 
 
 def test_load_spec_json_malformed_json_raises_the_callers_error(tmp_path):
@@ -199,7 +239,7 @@ def test_load_spec_json_malformed_json_raises_the_callers_error(tmp_path):
     path.write_text("{not json")
     for error_cls in (ErcError, MomError, PowerError):
         with pytest.raises(error_cls, match="is not valid JSON"):
-            _load_spec_json(str(path), error_cls)
+            load_spec_json(str(path), error_cls)
 
 
 @pytest.mark.parametrize("verb", ["mom", "power"], ids=["mom", "power"])
@@ -245,7 +285,7 @@ def test_socket_descriptor_non_utf8_raises_socketcheckerror(tmp_path):
     path = tmp_path / "bad.json"
     path.write_bytes(_NON_UTF8)
     with pytest.raises(socket_check.SocketCheckError, match="could not read"):
-        socket_check._load_descriptor(str(path))
+        socket_check.load_socket_descriptor(str(path))
 
 
 def test_tap_distance_net_spec_non_utf8_raises_tapdistanceerror(tmp_path):
@@ -325,3 +365,55 @@ def test_cli_non_utf8_request_emits_an_error_envelope(argv, tmp_path, capsys):
     error = _error_envelope(capsys)["error"]
     assert error["command"] == argv[0]
     assert "could not read" in error["message"]
+
+
+# --------------------------------------------------------------------------- #
+# issue #10428 -- `klt draw`/`klt gen` --params nested deeper than the JSON
+# decoder will recurse. The decoder gives up with `RecursionError`, which is a
+# `RuntimeError`: no `ValueError` handler catches it, so it used to escape as
+# a traceback.
+# --------------------------------------------------------------------------- #
+
+#: One million unclosed arrays. Where CPython's decoder gives up depends on the
+#: interpreter: about 1,000 levels on 3.11, 10,000 on 3.12 and 3.13, and on
+#: 3.14 it follows the stack size (65,000 levels at 8 MB, 524,000 at 64 MB).
+#: A shallower document than that is a plain `JSONDecodeError`, which was
+#: always handled.
+_TOO_DEEP = "[" * 1_000_000
+
+
+def test_too_deep_document_makes_the_decoder_raise_recursionerror():
+    """Fixture guard. If this fails, `_TOO_DEEP` no longer reaches the
+    decoder's recursion limit on this interpreter, and the envelope test below
+    passes without exercising the `RecursionError` handlers."""
+    with pytest.raises(RecursionError):
+        json.loads(_TOO_DEEP)
+
+
+@pytest.mark.parametrize("form", ["file", "inline"])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["draw"], id="draw"),
+        pytest.param(["gen", "mos_array"], id="gen"),
+        pytest.param(["gen", "--pdk-pcell", "whatever"], id="gen-pdk-pcell"),
+    ],
+)
+def test_cli_too_deep_params_emits_an_error_envelope(argv, form, tmp_path, capsys):
+    """Every caller of the two `load_params_arg` loaders, through both of
+    their branches: a params file and an inline `--params` value. The params
+    are read before anything else, so no PDK is needed."""
+    value = _TOO_DEEP
+    if form == "file":
+        path = tmp_path / "deep.json"
+        path.write_text(_TOO_DEEP, encoding="utf-8")
+        value = str(path)
+    output = tmp_path / "out.gds"
+
+    exit_code = main([*argv, "--params", value, "-o", str(output), "--format", "json"])
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error"]["command"] == argv[0]
+    assert not output.exists()

@@ -26,7 +26,9 @@
 //! Algorithm (keep in sync with `scripts/native_source_fingerprint.py`):
 //!
 //! 1. Inputs are, relative to the crate directory: `Cargo.toml`, `build.rs`
-//!    (each when present) and every `*.rs` under `src/` recursively.
+//!    (each when present) and every `*.rs` under `src/` recursively. If the
+//!    crate has a `fingerprint-deps.txt`, include that file and the manifest
+//!    and Rust sources of each path dependency listed there.
 //! 2. Sort the relative paths (POSIX separators) lexicographically.
 //! 3. For each, feed `<relpath>\n<byte-length>\n<contents>` into FNV-1a-64.
 //! 4. Render the digest as 16 lowercase hex digits.
@@ -58,6 +60,18 @@ fn main() {
         .map(|name| (*name).to_string())
         .collect();
     collect_rust_sources(&crate_dir.join("src"), "src", &mut inputs);
+    let deps_file = "fingerprint-deps.txt";
+    if crate_dir.join(deps_file).exists() {
+        inputs.push(deps_file.to_owned());
+        let deps =
+            fs::read_to_string(crate_dir.join(deps_file)).expect("read fingerprint-deps.txt");
+        for dep in deps.lines() {
+            inputs.push(format!("{dep}/Cargo.toml"));
+            let src = format!("{dep}/src");
+            collect_rust_sources(&crate_dir.join(&src), &src, &mut inputs);
+            println!("cargo:rerun-if-changed={src}");
+        }
+    }
     inputs.sort();
 
     let mut digest = FNV_OFFSET_BASIS;

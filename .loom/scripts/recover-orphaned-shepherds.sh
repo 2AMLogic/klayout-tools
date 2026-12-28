@@ -45,6 +45,14 @@
 # it is suppressed here unless --verbose/-v was requested (the exec'd
 # subcommand's own dry-run/error output is the diagnostic line in every
 # other case; see the exit-code table above).
+#
+# Not in `loom_exec_script_helper` form (lib/script-helper.sh) on purpose
+# (#17624): the helper does not probe, has no trace suppression, and its
+# refusals are different text. tests/test-clean-stale-binary.sh pins the
+# probe and both refusals below, and
+# tests/test-recover-orphaned-shepherds-diagnostics.sh pins the trace
+# suppression. `/loom:sweep` also matches the no-binary refusal on stderr
+# (locked by loom-daemon/tests/sweep_md_doc_lint.rs).
 
 set -euo pipefail
 
@@ -52,8 +60,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=lib/locate-daemon-bin.sh
 source "$SCRIPT_DIR/lib/locate-daemon-bin.sh"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+REPO_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 
 # Quiet the resolution-success trace unless the caller asked for verbose
 # output -- see the header comment above (#6392).

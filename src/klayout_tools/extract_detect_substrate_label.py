@@ -1,10 +1,6 @@
 """``klt extract`` diode substrate-label divergence diagnostic (issue #5736).
 
-Split out of `extract.py` to keep it under its file-size ceiling. A move, not
-a rewrite: the code below is byte-for-byte what lived inline there. It reads
-``layout`` / ``top_cell`` / ``deck`` geometry after the extraction pass and
-only appends to ``warnings[]``. `extract.py` re-exports
-``_is_synthesized_substrate_net_name`` (used by `extract_parasitics.py`).
+This diagnostic reads extracted connectivity and appends to ``warnings[]``.
 """
 
 from __future__ import annotations
@@ -12,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .decks import DiodeDevice, ExtractionDeck
-from .extract_parasitics import spice_safe_net_name
+from .extract_base import spice_safe_net_name
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -29,10 +25,10 @@ def _is_synthesized_substrate_net(name: str, deck: ExtractionDeck) -> bool:
     so a net carrying one of these names is one that earned no label of its
     own anywhere in the layout.
     """
-    return _is_synthesized_substrate_net_name(name, deck.substrate_net)
+    return is_synthesized_substrate_net_name(name, deck.substrate_net)
 
 
-def _is_synthesized_substrate_net_name(name: str, substrate_net: str) -> bool:
+def is_synthesized_substrate_net_name(name: str, substrate_net: str) -> bool:
     """:func:`_is_synthesized_substrate_net`'s predicate, expressed against a
     bare ``substrate_net`` string rather than a whole
     :class:`ExtractionDeck`.
@@ -119,14 +115,11 @@ def _detect_diode_substrate_label_divergence(
     the device while the terminal keeps the synthesized global -- previously
     with no trace anywhere in ``klt extract``'s output.
 
-    The probe area is the deck's ``contact`` cuts landing inside the
-    terminal's own footprint: a tie can only carry a *name* if it is
-    contacted and routed up to a labelled conductor, and ``contact`` is one
-    of the layers :func:`_extract_netlist` registers with ``l2n``, which is
-    what ``probe_net`` requires (the deck's raw ``active`` region is not
-    registered, and is in any case already split by well/gate/flavour by the
-    time this runs). Subtracted from it first, so a *device's* own contacted
-    terminal inside the same mark is never mistaken for a substrate tie:
+    The probe area is the deck's ``contact`` cuts in the footprint components
+    that contain a recognised junction of this class. A tie can only carry a
+    *name* if it is contacted and routed up to a labelled conductor.
+    :func:`_extract_netlist` registers ``contact`` with ``l2n`` so that
+    ``probe_net`` can use it. The probe excludes the following geometry.
 
     - every drawn (non-substrate-formed) diode terminal region of every
       entry -- e.g. the nd2ps cathode inside its own ``diode_mk`` footprint,
@@ -193,12 +186,10 @@ def _detect_diode_substrate_label_divergence(
         if not unresolved:
             continue
 
-        # `sibling` is subtracted explicitly as well as via `drawn_terminals`
-        # to keep the intent readable: the other terminal of *this* junction
-        # is the one most likely to sit inside this footprint.
-        probe_region = (
-            ((region & contact) - sibling) - drawn_terminals - mos_source_drain - poly
-        )
+        # Voltage classes can share a marker layer. Keep the complete
+        # footprint components selected by this class's junction overlap.
+        footprint = region.merged().overlapping(region & sibling)
+        probe_region = (footprint & contact) - drawn_terminals - mos_source_drain - poly
         if probe_region.is_empty():
             continue
 

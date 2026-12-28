@@ -1,0 +1,1 @@
+- `klt sim` recovers graded corners and Monte Carlo samples from updated batch workers after a whole-job timeout, including their measured runtimes and retained artifacts. The job still reports its timeout (#10376).

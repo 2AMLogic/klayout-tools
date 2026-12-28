@@ -1,0 +1,4 @@
+* klt sim worked example: flat design-owned fragment (gf180mcuD 6 V)
+XA da ga vdd vdd pfet_06v0 w=10u l=1u par=1
+XB db gb vdd vdd pfet_06v0 w=10u l=1u par=1
+XC dc gc 0 0 nfet_06v0 w=10u l=1u par=1

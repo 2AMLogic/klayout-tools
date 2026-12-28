@@ -181,20 +181,9 @@ ok()   { echo -e "${GREEN}$*${NC}"; }
 # Prints the banner captured at startup above -- no filesystem access (#7794).
 show_help() { printf '%s\n' "$_LOOM_HELP_BANNER"; }
 
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then echo "$dir"; return 0; fi
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir main_repo
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then echo "$main_repo"; return 0; fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo ""
-}
+_LOOM_STOP_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" 2>/dev/null && pwd)"
+# shellcheck source=../lib/repo-root.sh
+source "$_LOOM_STOP_LIB_DIR/repo-root.sh"
 
 FORCE=false
 # Leave the autonomy-desired marker in place and record nothing? True for a
@@ -212,7 +201,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-REPO_ROOT=$(find_repo_root)
+REPO_ROOT="$(_find_workspace_root_from || true)"
 
 # ---------- machine-mode resolution (Epic #3835 Phase 3b, #4229) ----------
 # Mirrors loom-daemon-start.sh: LOOM_MACHINE_CHECKOUT (set by the dispatcher)

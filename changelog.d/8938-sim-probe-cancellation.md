@@ -1,0 +1,1 @@
+- Local simulation sweeps skip the host-memory read for corner diagnostics when the calibration probe cancels the sweep. The parallel backend still reports when the host caps the requested worker count (#8938).

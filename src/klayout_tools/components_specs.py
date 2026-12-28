@@ -6,10 +6,6 @@ normalised internal spec list ``components.run_components_report`` computes
 on, or raises :class:`~klayout_tools.components_errors.ComponentsError`. No
 KLayout API is touched -- a malformed request is rejected before the layout
 is even opened.
-
-Lives beside ``components.py`` rather than inside it because that module is
-over the repository's per-file line limit and may not grow; the move is
-verbatim, and ``components.py`` remains the only caller.
 """
 
 from __future__ import annotations

@@ -92,15 +92,16 @@ LAYER li1
   PITCH 0.46 0.34 ;
   OFFSET 0.23 0.17 ;
   WIDTH 0.17 ;
+  SPACING 0.23 ;
 END li1
 """
-    header = parse_lef_header(text)
-    assert header["layers"] == [
+    assert parse_lef_header(text)["layers"] == [
         {
             "name": "li1",
             "type": "ROUTING",
             "direction": "VERTICAL",
             "width_um": 0.17,
+            "spacing_um": 0.23,
             "pitch_x_um": 0.46,
             "pitch_y_um": 0.34,
             "offset_x_um": 0.23,
@@ -132,8 +133,7 @@ END met1
 
 def test_non_routing_layer_has_type_but_no_pitch_offset():
     text = "LAYER nwell\n  TYPE MASTERSLICE ;\nEND nwell\n"
-    header = parse_lef_header(text)
-    layer = header["layers"][0]
+    (layer,) = parse_lef_header(text)["layers"]
     assert layer["type"] == "MASTERSLICE"
     assert layer["pitch_x_um"] is None
     assert layer["offset_x_um"] is None
@@ -142,7 +142,7 @@ def test_non_routing_layer_has_type_but_no_pitch_offset():
 def test_layer_statements_not_confused_by_a_spacingtable_stanza():
     """A multi-line SPACINGTABLE statement (no nested block, just a
     multi-line statement ending in `;`) must not break the single-block
-    LAYER regex or leak WIDTH/PITCH from the wrong statement."""
+    LAYER regex or leak WIDTH/PITCH/SPACING from the wrong statement."""
     text = """\
 LAYER met1
   TYPE ROUTING ;
@@ -157,9 +157,9 @@ LAYER met1
   RESISTANCE RPERSQ 0.125 ;
 END met1
 """
-    header = parse_lef_header(text)
-    assert len(header["layers"]) == 1
-    assert header["layers"][0]["width_um"] == 0.14
+    (layer,) = parse_lef_header(text)["layers"]
+    assert layer["width_um"] == 0.14
+    assert layer["spacing_um"] is None
 
 
 def test_parses_thickness_current_density_and_resistance():
@@ -422,22 +422,21 @@ def test_read_lef_header_missing_file_raises_oserror(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_parse_lef_macro_pin_ports_single_rect():
+@pytest.mark.parametrize("mask", ["", "MASK 3 "])
+def test_parse_lef_macro_pin_ports_single_rect(mask):
     text = (
         "MACRO LEF_BUF\n"
         "  PIN A\n"
         "    PORT\n"
         "      LAYER li1 ;\n"
-        "        RECT 0.1 0.2 0.3 0.4 ;\n"
+        f"        RECT {mask}0.1 0.2 0.3 0.4 ;\n"
         "    END\n"
         "  END A\n"
         "END LEF_BUF\n"
     )
     macros = parse_lef_macro_pin_ports(text)
     assert macros == {
-        "LEF_BUF": {
-            "A": [{"layer": "li1", "bbox_um": [0.1, 0.2, 0.3, 0.4]}],
-        }
+        "LEF_BUF": {"A": [{"layer": "li1", "bbox_um": [0.1, 0.2, 0.3, 0.4]}]}
     }
 
 
@@ -466,13 +465,14 @@ def test_parse_lef_macro_pin_ports_multiple_port_blocks_per_pin():
     ]
 
 
-def test_parse_lef_macro_pin_ports_polygon_reduced_to_bounding_box():
+@pytest.mark.parametrize("mask", ["", "MASK 3 "])
+def test_parse_lef_macro_pin_ports_polygon_reduced_to_bounding_box(mask):
     text = (
         "MACRO m\n"
         "  PIN A\n"
         "    PORT\n"
         "      LAYER li1 ;\n"
-        "        POLYGON 0.0 0.0  0.5 0.2  0.3 0.9  0.0 0.5 ;\n"
+        f"        POLYGON {mask}0.0 0.0  0.5 0.2  0.3 0.9  0.0 0.5 ;\n"
         "    END\n"
         "  END A\n"
         "END m\n"

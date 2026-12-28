@@ -35,7 +35,7 @@ by this page; a discrepancy is pinned by a test or recorded, never silently
 | 1 | opamp `docs/guard-confinement-reproduction.md` | **taken** (as this page) + **not needed** for the 2026-10-11 run log | This page, "Evidence classes" and the case table below. The old per-run tables are superseded by the current-commit measurement. |
 | 2 | opamp `docs/fixtures/guard-confinement-cases.json` (29 cases) | **covered / taken**, per case | Case table below: every id maps to an existing suite or `tests/hooks/test-guard-confinement-evidence.sh`. The JSON is not copied: two overlapping runners/fixtures would drift from the guard suites. |
 | 3 | opamp `scripts/guard-confinement-repro.sh` | **not needed** | Superseded by the hermetic suites in `tests/hooks/` (isolated fixture repo, real linked worktrees, stdin-only payloads, ambient `LOOM_*` overrides scrubbed). The runner's classifier is reproduced by `tests/hooks/lib/guard-destructive-harness.sh` (`assert_allow` / `assert_deny`). |
-| 4 | opamp `docs/guard-confinement-handoff.md` | **taken** | The owner mapping is in "Owner notes" below. Handoff umbrella `rjwalters/loom#11113` is closed; it is a structural-analysis umbrella and does not receive these cases. F1-F4 and C2/C4 are dispositioned here instead. |
+| 4 | opamp `docs/guard-confinement-handoff.md` | **taken** | The owner mapping is in "Owner notes" below. Handoff umbrella `2AMLogic/loom#11113` is closed; it is a structural-analysis umbrella and does not receive these cases. F1-F4 and C2/C4 are dispositioned here instead. |
 | 5 | opamp `docs/sweep-baseline.md` | **covered** | The main-clean baseline helper is `defaults/scripts/check-main-clean.sh --snapshot/--baseline` with tests in `defaults/scripts/tests/test-check-main-clean.sh`. The recipe's rule (baseline path outside the repo, literal absolute path) is the A1-A3/D4 "allow" family below. |
 | 6 | opamp `scripts/test-sweep-baseline.sh` | **covered** | `defaults/scripts/tests/test-check-main-clean.sh` (snapshot/baseline detection and exit codes) plus the main-checkout deny controls E4-E6 in `tests/hooks/test-guard-confinement-evidence.sh` and `tests/hooks/test-guard-destructive-write-confinement.sh`. |
 | 7 | opamp README "Orchestration notes" (lines 142-152) | **not needed** | A pointer to items 5, 6 and 4 only; it has no content of its own. |
@@ -99,8 +99,9 @@ signal); nothing here changes a guard.
 - Bash write-confinement decisions live in `defaults/hooks/guard-destructive-generic.sh`
   in this repo (consumers receive it by resync). A canonical Repo Skills copy
   (`.claude/skills/repo/hooks/guard-destructive.sh`) takes over only if it passes
-  the dispatcher probes; this tree has none, so every measurement above is of the
-  vendored guard. Cases A-E and F1-F2 are therefore pinned here, and no separate
+  the dispatcher probes. This tree had none when the measurements above were
+  taken, so they are all of the vendored guard. It now links one, and keeps
+  running the vendored guard by setting `guards.genericGuard: "vendored"`. Cases A-E and F1-F2 are therefore pinned here, and no separate
   `rjwalters/repo` filing is required for them to have a named location.
 - Edit/Write decisions (F3-F5) are `guard-worktree-paths.sh`, Loom-owned.
 - Scan-tier safety of the masking copies the write-confinement reads is governed

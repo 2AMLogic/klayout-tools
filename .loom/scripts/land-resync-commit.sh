@@ -104,6 +104,7 @@
 #
 # Usage:
 #   ./.loom/scripts/land-resync-commit.sh              # commit + land
+#   ./.loom/scripts/land-resync-commit.sh --source <loom-checkout>  # same release as resync-installed.sh
 #   ./.loom/scripts/land-resync-commit.sh --dry-run     # preview only
 #   ./.loom/scripts/land-resync-commit.sh --allow-worktree  # see below
 #
@@ -155,9 +156,9 @@ else
     NC=''
 fi
 
-err()  { printf '%b\n' "${RED}ERROR: $*${NC}" >&2; }
-warn() { printf '%b\n' "${YELLOW}WARN: $*${NC}" >&2; }
-note() { printf '%b\n' "${BLUE}$*${NC}"; }
+err()  { printf '%bERROR: %s%b\n' "$RED" "$*" "$NC" >&2; }
+warn() { printf '%bWARN: %s%b\n' "$YELLOW" "$*" "$NC" >&2; }
+note() { printf '%b%s%b\n' "$BLUE" "$*" "$NC"; }
 
 EXIT_OK=0
 EXIT_ERROR=1
@@ -176,11 +177,17 @@ usage() {
 }
 
 DRY_RUN=0
+SOURCE_OVERRIDE=""
 ALLOW_WORKTREE=0
 [[ "${LOOM_RESYNC_ALLOW_WORKTREE:-}" == "1" ]] && ALLOW_WORKTREE=1
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --source)
+            [[ -n "${2:-}" && -d "$2/defaults" ]] || { err "--source needs a Loom source checkout"; exit "$EXIT_USAGE"; }
+            SOURCE_OVERRIDE="$(cd "$2" && pwd -P)" || exit "$EXIT_ERROR"
+            shift 2
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -297,18 +304,234 @@ fi
 # allowlist and is unaffected either way. `.github/labels.yml` (#11033) is
 # co-owned the same way and accepted for the same reason: resync refreshes its
 # Loom-managed label block, and a stranded block keeps declaring retired labels.
+#
+# #15519: `.loom/pricing.json` (the single-file rate card, #8177) was missing
+# from BOTH lists at once, so the parity test had nothing to disagree about,
+# while every resync that changed the rate card was refused here as
+# "non-resync dirt".
+#
+# #15718: `.loom/README.md` (the destination-gated copy of
+# `defaults/.loom-README.md`) joins the list with its sibling's own
+# `collect_resync_dirt()` arm, so the parity test keeps the two equal.
+#
+# The .agents entries and the .loom/AGENTS.md backfill require additional
+# evidence from their writers before staging.
 is_resync_surface_path() {
     case "$1" in
         .loom/hooks/* | .loom/scripts/* | .loom/roles/* | .loom/docs/* | \
             .loom/bin/* | .loom/runtimes/* | .agents/skills/* | \
             .claude/commands/loom/* | .claude/agents/* | .claude/README.md | .claude/biome.jsonc | \
-            .github/CONFIGURATION.md | .github/labels.yml | .loom/biome.jsonc | .loom/CLAUDE.md | \
-            .loom/install-metadata.json | .gitattributes | .gitignore)
+            .github/CONFIGURATION.md | .loom/README.md | .github/labels.yml | .loom/biome.jsonc | .loom/CLAUDE.md | \
+            .loom/AGENTS.md | .loom/install-metadata.json | .gitattributes | .gitignore | .loom/pricing.json | .agents/hooks.json)
             return 0
             ;;
         *)
             return 1
             ;;
+    esac
+}
+
+# Git status reports installed paths. A pin can also use the report label.
+loom_resync_path_pinned() {
+    local root="$1" path="$2" rel
+    [[ -f "$root/.loom/resync-ignore" ]] || return 1
+    case "$path" in
+        .agents/skills/*) rel="agents-skills/${path#.agents/skills/}" ;;
+        .claude/agents/*|.claude/commands/loom/*) rel="${path#.claude/}" ;;
+        .loom/*/*) rel="${path#.loom/}" ;;
+        *) rel="$path" ;;
+    esac
+    loom_installed_path_pinned "$root" "$rel" "$path"
+}
+
+# Compare writer output (a release file or stdin) with the entry Git would
+# commit. Both inputs pass through the installed path's clean filters. For
+# staged changes also verify the index. Status alone cannot distinguish a
+# distinct staged edit from a checkout with equivalent, filtered bytes.
+matches_resync_file() {
+    local path="$1" code="$2" source="${3:-}"
+    local entry expected_mode disk_mode=100644 executable expected_oid worktree_oid
+    entry="$(git --literal-pathspecs -C "$REPO_ROOT" ls-tree HEAD -- "$path")" || return 1
+    case "$code" in
+        '??'|'A '|'AM')
+            [[ -z "$entry" ]] || return 1
+            expected_mode=100644
+            ;;
+        ' M'|'M '|'MM')
+            expected_mode="${entry%% *}"
+            [[ "$expected_mode" == 100644 || "$expected_mode" == 100755 ]] || return 1
+            ;;
+        *) return 1 ;;
+    esac
+
+    # With core.fileMode=false Git preserves the tracked mode, and adds new
+    # files as 100644. Otherwise sync_one may also set +x from its source.
+    if [[ "$TRUST_FILEMODE" == true ]]; then
+        if [[ -n "$source" && -x "$source" ]]; then
+            expected_mode=100755
+        fi
+        executable="$(find "$REPO_ROOT/$path" -prune -perm -0100 -print)" || return 1
+        if [[ -n "$executable" ]]; then
+            disk_mode=100755
+        fi
+        [[ "$disk_mode" == "$expected_mode" ]] || return 1
+    fi
+    local input=(--stdin)
+    if [[ -n "$source" ]]; then
+        input=(-- "$source")
+    fi
+    expected_oid="$(git -C "$REPO_ROOT" hash-object --path="$path" "${input[@]}")" || return 1
+    worktree_oid="$(git -C "$REPO_ROOT" hash-object --path="$path" -- "$path")" || return 1
+    [[ "$worktree_oid" == "$expected_oid" ]] || return 1
+    if [[ "$code" == [AM]* ]]; then
+        entry="$(git --literal-pathspecs -C "$REPO_ROOT" ls-files --stage -- "$path")" || return 1
+        [[ "${entry%%$'\t'*}" == "$expected_mode $expected_oid 0" ]] || return 1
+    fi
+}
+
+# Recreate the writer's canonical merge from HEAD in working-tree form.
+# The landing commit includes the whole file, including any repo-owned keys.
+is_agents_hooks_resync() {
+    local code="$1" path=.agents/hooks.json file="$REPO_ROOT/.agents/hooks.json"
+    [[ -f "$file" && ! -L "$file" && ! -L "$REPO_ROOT/.agents" ]] || return 1
+    [[ -f "$REPO_ROOT/.loom/hooks/guard-agy-bridge.sh" ]] || return 1
+    case "$code" in
+        '??'|'A '|'AM') printf '{}\n' ;;
+        ' M'|'M '|'MM') git -C "$REPO_ROOT" cat-file --filters "HEAD:$path" ;;
+        *) return 1 ;;
+    esac | jq -es --indent 2 '
+        select(length == 1) | .[0] | objects
+        | {type: "command", command: "../.loom/hooks/guard-agy-bridge.sh"} as $hook
+        | {PreToolUse: [{matcher: "*", hooks: [$hook]}], Stop: [$hook]} as $bundle
+        | select(.["loom-guards"] != $bundle)
+        | . + {"loom-guards": $bundle}
+    ' | matches_resync_file "$path" "$code"
+}
+
+# Locate a candidate checkout. Its current files may belong to a different
+# release than the one selected by the last resync's --source.
+release_source_dir() {
+    local source_root
+    if [[ -n "$SOURCE_OVERRIDE" ]]; then
+        printf '%s\n' "$SOURCE_OVERRIDE"
+    elif [[ -d "$REPO_ROOT/defaults/hooks" || -d "$REPO_ROOT/defaults/scripts" ]]; then
+        printf '%s\n' "$REPO_ROOT"
+    elif [[ -f "$REPO_ROOT/.loom/loom-source-path" ]] \
+        && source_root="$(cat "$REPO_ROOT/.loom/loom-source-path")" \
+        && [[ -n "$source_root" && ( -d "$source_root/defaults/hooks" || -d "$source_root/defaults/scripts" ) ]]; then
+        printf '%s\n' "$source_root"
+    elif [[ -f "$REPO_ROOT/.loom/install-metadata.json" ]] \
+        && source_root="$(jq -er '.loom_source | strings | select(length > 0)' "$REPO_ROOT/.loom/install-metadata.json" 2>/dev/null)" \
+        && [[ -d "$source_root/defaults/hooks" || -d "$source_root/defaults/scripts" ]]; then
+        printf '%s\n' "$source_root"
+    fi
+}
+
+# Reuse the source-free writer in a disposable workspace. It verifies the
+# release before applying. Match its resulting stamp to the installation so
+# a different installed binary cannot supply evidence for this resync.
+# requires-daemon: resync-payload optional
+materialize_embedded_defaults() {
+    local dest="$1" installed_stamp
+    local metadata=.loom/install-metadata.json
+    local daemon="${LOOM_DAEMON_BIN:-$(command -v loom-daemon || echo "${LOOM_DAEMON_BIN_DIR:-$HOME/.local/bin}/loom-daemon")}"
+    installed_stamp="$(jq -ce '[.loom_version, .loom_commit] | select(all(.[]; type == "string" and length > 0))' \
+        "$REPO_ROOT/$metadata" 2>/dev/null)" || return 1
+    mkdir -p "$dest/.loom" && printf '{}\n' > "$dest/$metadata" || return 1
+    # The daemon refreshes a present guide. An empty seed supplies no proof
+    # if this release lacks the template or leaves the guide untouched.
+    : > "$dest/.loom/AGENTS.md" || return 1
+    "$daemon" resync-payload --workspace "$dest" >/dev/null 2>&1 || return 1
+    [[ "$(jq -ce '[.loom_version, .loom_commit]' "$dest/$metadata" 2>/dev/null)" == "$installed_stamp" ]]
+}
+
+# Check out the recorded commit's skills and guide into the scratch directory.
+# A private index also works for a sparse or locally edited source checkout,
+# without changing its index, branch or working files.
+materialize_checkout_defaults() (
+    local source_root="$1" dest="$2" recorded object git_dir
+    recorded="$(jq -er '.loom_commit | strings' "$REPO_ROOT/.loom/install-metadata.json" 2>/dev/null)" || return 1
+    [[ "$recorded" =~ ^[0-9a-f]{4,64}$ ]] || return 1
+    object="$(git -C "$source_root" rev-parse --quiet --verify "$recorded^{commit}")" || return 1
+    [[ "$object" == "$recorded"* ]] || return 1
+
+    git_dir="$(git -C "$source_root" rev-parse --absolute-git-dir)" || return 1
+    cd "$dest" || return 1
+    # Use the recorded tree's attributes as well. checkout-index otherwise
+    # falls back to .gitattributes in the source's current working tree.
+    export GIT_DIR="$git_dir" GIT_INDEX_FILE="$PWD/release-index" GIT_WORK_TREE="$PWD"
+    git read-tree "$object" || return 1
+    git ls-files -z -- defaults/.agents/skills/ defaults/.loom/AGENTS.md |
+        git checkout-index --ignore-skip-worktree-bits -z --stdin || return 1
+    [[ -d defaults/.agents/skills || -f defaults/.loom/AGENTS.md ]]
+)
+
+release_defaults() {
+    local dest="$1" source_root
+    source_root="$(release_source_dir)" || return 1
+    if [[ -n "$source_root" ]]; then
+        if [[ -n "$SOURCE_OVERRIDE" && ! -e "$REPO_ROOT/.loom/install-metadata.json" ]]; then
+            # An unstamped install can explicitly identify the source it used.
+            printf '%s\n' "$source_root/defaults"
+            return 0
+        fi
+        if materialize_checkout_defaults "$source_root" "$dest"; then
+            printf '%s\n' "$dest/defaults"
+            return 0
+        fi
+    fi
+    # Discovery may have found an old clone that lacks the recorded object.
+    # The installed daemon can still prove its own release from its stamp.
+    [[ -z "$SOURCE_OVERRIDE" ]] && materialize_embedded_defaults "$dest/payload" || return 1
+    printf '%s\n' "$dest/payload"
+}
+
+is_guide_backfill() {
+    local code="$1" path=.loom/AGENTS.md
+    local template="$RELEASE_DEFAULTS/$path" file="$REPO_ROOT/$path"
+    # The shell writer creates only a missing guide in an AGENTS.md install.
+    # matches_resync_file also requires an addition to be absent from HEAD.
+    [[ "$code" == '??' || "$code" == 'A ' || "$code" == 'AM' ]] || return 1
+    [[ -f "$REPO_ROOT/AGENTS.md" && -f "$file" && ! -L "$file" && ! -L "$REPO_ROOT/.loom" ]] || return 1
+    if [[ -z "$RELEASE_DEFAULTS" || ! -f "$template" || ! -s "$template" || -L "$template" ]]; then
+        err "Cannot verify $path against the release. Use the daemon release or --source checkout that performed the resync."
+        return 1
+    fi
+    # The writer copies the contents into a new regular, non-executable file.
+    matches_resync_file "$path" "$code" < "$template" || return 1
+    # Bind the staged blob to the verified bytes: re-reading the working file
+    # at `git add` time would let a concurrent save slip in unverified content.
+    GUIDE_VERIFIED_OID="$(git -C "$REPO_ROOT" hash-object -w --path="$path" -- "$template")" || return 1
+}
+
+is_agent_skill_resync() {
+    local path="$1" code="$2" marker='<!-- loom-managed-skill -->'
+    local file="$REPO_ROOT/$path" skill
+    if [[ -z "$RELEASE_DEFAULTS" || ! -d "$RELEASE_DEFAULTS/.agents/skills" ]]; then
+        err "Cannot verify $(printf '%q' "$path") against the release. Use the daemon release or --source checkout that performed the resync."
+        return 1
+    fi
+    case "$code" in
+        '??'|'A '|'AM'|' M'|'M '|'MM')
+            [[ -f "$file" && ! -L "$file" && -f "$RELEASE_DEFAULTS/$path" ]] || return 1
+            if [[ "$code" == ' M' || "$code" == M* ]]; then
+                # An installed skill without the marker was detached by its owner.
+                git --literal-pathspecs -C "$REPO_ROOT" grep -Fq "$marker" HEAD -- "$path" || return 1
+            fi
+            matches_resync_file "$path" "$code" "$RELEASE_DEFAULTS/$path"
+            ;;
+        ' D'|'D ')
+            # The writer retires only top-level loom-*/SKILL.md entries with
+            # a marker, with no source directory, in a populated skill release.
+            [[ "$path" == .agents/skills/loom-*/SKILL.md && "${path#.agents/skills/}" != */*/SKILL.md \
+                && ! -e "$file" && ! -L "$file" && ! -e "$RELEASE_DEFAULTS/${path%/*}" && ! -L "$RELEASE_DEFAULTS/${path%/*}" ]] || return 1
+            git --literal-pathspecs -C "$REPO_ROOT" grep -Fq "$marker" HEAD -- "$path" || return 1
+            for skill in "$RELEASE_DEFAULTS"/.agents/skills/loom-*/SKILL.md; do
+                [[ -f "$skill" ]] && grep -Fq "$marker" "$skill" && return 0
+            done
+            return 1
+            ;;
+        *) return 1 ;;
     esac
 }
 
@@ -386,39 +609,64 @@ is_pure_copy_surface_path() {
     esac
 }
 
-# Maps a path already matched by is_pure_copy_surface_path() to the defaults/
-# source path resync would have copied it from (mirrors
-# _loom_pure_copy_surface_source_path()). Only meaningful when this checkout
-# IS the Loom source repo (a local defaults/ tree exists) -- see the caller.
-pure_copy_surface_source_path() {
-    case "$1" in
-        .loom/hooks/*) printf '%s\n' "$REPO_ROOT/defaults/hooks/${1#.loom/hooks/}" ;;
-        .loom/scripts/*) printf '%s\n' "$REPO_ROOT/defaults/scripts/${1#.loom/scripts/}" ;;
-        .loom/roles/*) printf '%s\n' "$REPO_ROOT/defaults/roles/${1#.loom/roles/}" ;;
-        .loom/docs/*) printf '%s\n' "$REPO_ROOT/defaults/docs/${1#.loom/docs/}" ;;
-        .loom/runtimes/*) printf '%s\n' "$REPO_ROOT/defaults/runtimes/${1#.loom/runtimes/}" ;;
-        .loom/bin/*) printf '%s\n' "$REPO_ROOT/defaults/.loom/bin/${1#.loom/bin/}" ;;
-        *) return 1 ;;
-    esac
+# In the Loom source repo an untracked installed path is resync output only
+# when the copy walk ships its source (#17592). The answer comes from the
+# same inventory resync-installed.sh walks with (loom_source_ships in
+# lib/install-metadata-json.sh), so a consumer's own file beside an untracked
+# or ignored defaults/ copy is never committed. Loaded once, on first need;
+# without the shared inventory nothing here is committed on a guess.
+SOURCE_INVENTORY_READY=0
+load_source_inventory() {
+    [[ "$SOURCE_INVENTORY_READY" -eq 0 ]] || return 0
+    # shellcheck source=./lib/install-metadata-json.sh
+    if ! source "$SCRIPT_DIR/lib/install-metadata-json.sh" 2>/dev/null \
+        || ! declare -F loom_source_ships >/dev/null 2>&1; then
+        err "Cannot tell which files this Loom source ships: $SCRIPT_DIR/lib/install-metadata-json.sh is missing or predates the shared source inventory (#17592)."
+        return 1
+    fi
+    # Read by the loom_source_* functions in the sourced lib.
+    # shellcheck disable=SC2034
+    LOOM_SOURCE_ROOT="$(CDPATH='' cd -P -- "$REPO_ROOT" && pwd -P)" || return 1
+    LOOM_SOURCE_MODE="$(loom_source_mode)" || return 1
+    if [[ "$LOOM_SOURCE_MODE" == git ]]; then
+        loom_source_index_load || return 1
+    fi
+    SOURCE_INVENTORY_READY=1
 }
 
-STATUS="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all)"
+# Preserve literal pathnames. Classify both ends of a rename independently
+# so moving a pinned file cannot hide its deletion behind a managed destination.
+STATUS_DIR="$(mktemp -d)" || exit "$EXIT_ERROR"
+trap 'rm -rf -- "$STATUS_DIR"' EXIT
+STATUS_FILE="$STATUS_DIR/status"
+if ! git -C "$REPO_ROOT" status --porcelain=v1 --no-renames -z -uall > "$STATUS_FILE"; then
+    err "Could not read the primary checkout's status."
+    exit "$EXIT_ERROR"
+fi
 
 IS_LOOM_SOURCE_REPO=0
 [[ -d "$REPO_ROOT/defaults/hooks" || -d "$REPO_ROOT/defaults/scripts" ]] && IS_LOOM_SOURCE_REPO=1
 
+if [[ -f "$REPO_ROOT/.loom/resync-ignore" ]]; then
+    # shellcheck source=./lib/installed-file-guard.sh
+    source "$SCRIPT_DIR/lib/installed-file-guard.sh" || exit "$EXIT_ERROR"
+fi
+RELEASE_DEFAULTS=""
+TRUST_FILEMODE="$(git -C "$REPO_ROOT" config --bool --default true --get core.fileMode)" || exit "$EXIT_ERROR"
+RELEASE_PAYLOAD_CHECKED=0
 RESYNC_PATHS=()
+UNSTAGED_RESYNC_PATHS=()
+GUIDE_VERIFIED_OID=""
 FOREIGN_PATHS=()
 RETIRED_PATHS=()
 CREDENTIAL_PATHS=()
 TRACKED_CREDENTIAL_PATHS=()
-while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
+while IFS= read -r -d '' line; do
     code="${line:0:2}"
+    # Intent-to-add has no staged blob. Validate and add its working copy
+    # exactly as for an untracked file; AM still verifies the staged version.
+    [[ "$code" != ' A' ]] || code='??'
     path="${line:3}"
-    path="${path%\"}"
-    path="${path#\"}"
-    [[ "$path" == *" -> "* ]] && path="${path##* -> }"
     if is_credential_leak_path "$path"; then
         if is_tracked_path "$path"; then
             TRACKED_CREDENTIAL_PATHS+=("$path")
@@ -427,23 +675,49 @@ while IFS= read -r line; do
         fi
         continue
     fi
-    if ! is_resync_surface_path "$path"; then
+    if ! is_resync_surface_path "$path" || loom_resync_path_pinned "$REPO_ROOT" "$path"; then
         FOREIGN_PATHS+=("$path")
         continue
     fi
-    if [[ "$IS_LOOM_SOURCE_REPO" -eq 1 && "$code" == "??" ]] && is_pure_copy_surface_path "$path"; then
-        src="$(pure_copy_surface_source_path "$path")"
-        if [[ ! -e "$src" ]]; then
-            RETIRED_PATHS+=("$path")
+    if [[ "$RELEASE_PAYLOAD_CHECKED" -eq 0 && ( "$path" == .agents/skills/* || "$path" == .loom/AGENTS.md ) ]]; then
+        RELEASE_PAYLOAD_CHECKED=1
+        RELEASE_DEFAULTS="$(release_defaults "$STATUS_DIR")" || RELEASE_DEFAULTS=""
+    fi
+    case "$path" in
+        .agents/hooks.json) is_agents_hooks_resync "$code" ;;
+        .agents/skills/*)   is_agent_skill_resync "$path" "$code" ;;
+        .loom/AGENTS.md)    is_guide_backfill "$code" ;;
+    esac || {
+        FOREIGN_PATHS+=("$path")
+        continue
+    }
+    if [[ "$IS_LOOM_SOURCE_REPO" -eq 1 && "$code" == "??" ]] \
+        && { is_pure_copy_surface_path "$path" || [[ "$path" == .claude/commands/loom/* || "$path" == .claude/agents/* ]]; }; then
+        load_source_inventory || exit "$EXIT_ERROR"
+        if ! loom_source_ships "$path"; then
+            # Mirrors resync-installed.sh's staging recipe: an unshipped
+            # pure-copy path is left out (retired, or the consumer's own
+            # file); one among commands or agents is unrelated dirt.
+            if is_pure_copy_surface_path "$path"; then
+                RETIRED_PATHS+=("$path")
+            else
+                FOREIGN_PATHS+=("$path")
+            fi
             continue
         fi
     fi
     RESYNC_PATHS+=("$path")
-done <<< "$STATUS"
+    # A staged deletion no longer has a path to add. Other index-only
+    # changes are likewise ready to commit.
+    [[ "${code:1:1}" == ' ' || "$path" == .loom/AGENTS.md ]] || UNSTAGED_RESYNC_PATHS+=("$path")
+done < "$STATUS_FILE"
+rm -rf -- "$STATUS_DIR"
+trap - EXIT
 
 if [[ "${#CREDENTIAL_PATHS[@]}" -gt 0 ]]; then
     warn "Excluded from the commit — never staged, even if .gitignore is missing/stale (#7818):"
     for p in "${CREDENTIAL_PATHS[@]}"; do
+        printf -v p '%q' "$p"
         warn "    $p"
     done
     warn "  These are credential-bearing paths (token pool, account keys, harness auth,"
@@ -455,6 +729,7 @@ fi
 if [[ "${#TRACKED_CREDENTIAL_PATHS[@]}" -gt 0 ]]; then
     err "Refusing to land: a credential-bearing path is already TRACKED by git (#8004/#8005):"
     for p in "${TRACKED_CREDENTIAL_PATHS[@]}"; do
+        printf -v p '%q' "$p"
         err "    $p"
     done
     err "  This is NOT the untracked case above, and excluding it from this commit"
@@ -474,6 +749,7 @@ fi
 if [[ "${#FOREIGN_PATHS[@]}" -gt 0 ]]; then
     err "Refusing to land: the working tree has non-resync dirt alongside resync output:"
     for p in "${FOREIGN_PATHS[@]}"; do
+        printf -v p '%q' "$p"
         err "    $p"
     done
     err "  This script only ever commits the known resync-managed surfaces."
@@ -482,8 +758,9 @@ if [[ "${#FOREIGN_PATHS[@]}" -gt 0 ]]; then
 fi
 
 if [[ "${#RETIRED_PATHS[@]}" -gt 0 ]]; then
-    warn "Excluded from the commit (matches a pure-copy-surface path but has no defaults/ counterpart today -- presumed retired-but-unlisted, #6613/#7336):"
+    warn "Excluded from the commit (matches a pure-copy-surface path but has no defaults/ counterpart today that the source ships -- presumed retired-but-unlisted, #6613/#7336, or the checkout's own file beside an untracked source copy, #17592):"
     for p in "${RETIRED_PATHS[@]}"; do
+        printf -v p '%q' "$p"
         warn "    $p"
     done
     warn "  Add it to defaults/.loom-retired.list (or delete it) if it is genuinely retired."
@@ -508,12 +785,26 @@ require_identity() {
 RESYNC_SHA=""
 if [[ "${#RESYNC_PATHS[@]}" -gt 0 ]]; then
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        note "[dry-run] Would commit ${#RESYNC_PATHS[@]} resync-managed path(s) as '$RESYNC_COMMIT_SUBJECT',"
+        # Each path is listed (#17432) so a preview shows exactly what would
+        # be staged, as resync-installed.sh's --output recipe does.
+        note "[dry-run] Would commit ${#RESYNC_PATHS[@]} resync-managed path(s) as '$RESYNC_COMMIT_SUBJECT':"
+        for p in "${RESYNC_PATHS[@]}"; do
+            printf '%b[dry-run]     %q%b\n' "$BLUE" "$p" "$NC"
+        done
         note "[dry-run] then attempt to land it onto '$DEFAULT_BRANCH' (never rebasing, never force/bypass-pushing)."
         exit "$EXIT_OK"
     fi
     require_identity
-    git -C "$REPO_ROOT" add -- "${RESYNC_PATHS[@]}"
+    if [[ -n "$GUIDE_VERIFIED_OID" ]] \
+        && ! git --literal-pathspecs -C "$REPO_ROOT" update-index --add --cacheinfo "100644,$GUIDE_VERIFIED_OID,.loom/AGENTS.md"; then
+        err "Could not stage the verified .loom/AGENTS.md."
+        exit "$EXIT_ERROR"
+    fi
+    if [[ "${#UNSTAGED_RESYNC_PATHS[@]}" -gt 0 ]] \
+        && ! git --literal-pathspecs -C "$REPO_ROOT" add -- "${UNSTAGED_RESYNC_PATHS[@]}"; then
+        err "Could not stage the resync paths."
+        exit "$EXIT_ERROR"
+    fi
     # GIT_REFLOG_ACTION is inline (not exported, so it never reaches
     # create-pr.sh): git writes `loom:resync: ...`, which the daemon's
     # out-of-band checkout detector (#11566) recognises as Loom's own.

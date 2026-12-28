@@ -54,6 +54,21 @@ def add_economy_parser(
         help="cap on how many largest empty regions to report (default: 10)",
     )
     economy_parser.add_argument(
+        "--content-layers",
+        default=None,
+        dest="content_layers",
+        metavar="L/D[,L/D...]",
+        help=(
+            "layer set for the top-level drawn area, utilization, tightness, "
+            "dead margins, whitespace and AREA-EFF figures: comma-separated "
+            "layer/datatype pairs (e.g. 68/20,69/20), so a boundary or blanket "
+            "well layer covering the whole bbox no longer saturates them; the "
+            "full top-cell bbox stays the measurement frame and the selection "
+            "is echoed in 'content_layers' (default: every non-annotation "
+            "layer; issue #9940)"
+        ),
+    )
+    economy_parser.add_argument(
         "--budget-um2",
         type=float,
         default=None,
@@ -148,6 +163,93 @@ def add_economy_parser(
             "with --attribute, expand wrapper children (cells holding two or "
             "more instances) into leaf placements named by hierarchical path "
             "(issue #5179)"
+        ),
+    )
+    economy_parser.add_argument(
+        "--critical-paths",
+        action="store_true",
+        dest="critical_paths",
+        help=(
+            "add a 'critical_paths' block attributing tight_bbox_um's width "
+            "and height to ordered chains of child footprints (one per array "
+            "member, on the content layers), the top cell's own drawn pieces "
+            "and the gaps between them, with per-contributor slack_x_um/"
+            "slack_y_um; null when tight_bbox_um is (issue #11305)"
+        ),
+    )
+    economy_parser.add_argument(
+        "--footprint-boundary",
+        default=None,
+        dest="footprint_boundary",
+        metavar="X0,Y0,X1,Y1",
+        help=(
+            "placement boundary for a 'footprint_utilization' block: "
+            "x0,y0,x1,y1 (or a JSON array [left, bottom, right, top]) in "
+            "micrometres and top-cell coordinates, with positive area; needs "
+            "--footprint-select. For a negative first coordinate use "
+            "--footprint-boundary=-1,0,1,1 (issue #10496)"
+        ),
+    )
+    economy_parser.add_argument(
+        "--footprint-select",
+        action="append",
+        default=None,
+        dest="footprint_select",
+        metavar="SELECTOR",
+        help=(
+            "placement to measure inside the --footprint-boundary (repeatable): "
+            "a placement name such as LEAF[1] or WRAP[0]/LEAF[2] (every array "
+            "member and nesting level is named), or an fnmatch glob selecting "
+            "every match; adds 'footprint_utilization' with the merged bbox "
+            "area inside and outside the boundary (issue #10496)"
+        ),
+    )
+    economy_parser.add_argument(
+        "--device-classes",
+        action="store_true",
+        dest="device_classes",
+        help=(
+            "add a 'device_classes' block partitioning the top cell's bbox "
+            "into MOS, resistor, capacitor, tap, routing and spacing area, "
+            "read off an extraction deck or a caller-supplied class map "
+            "(issue #8990); needs exactly one of --deck or "
+            "--device-class-map"
+        ),
+    )
+    economy_parser.add_argument(
+        "--deck",
+        default=None,
+        metavar="NAME",
+        help=(
+            "extraction deck supplying the recognition layers for "
+            "--device-classes (the names klt extract --deck takes)"
+        ),
+    )
+    economy_parser.add_argument(
+        "--device-class-map",
+        default=None,
+        dest="device_class_map",
+        metavar="FILE",
+        help=(
+            "JSON device-class map for --device-classes, for a PDK with no "
+            "curated deck: the deck's own field names (active, poly, tap, "
+            "conductors, resistors[], capacitors[]) with layers as 'L/D'"
+        ),
+    )
+    economy_parser.add_argument(
+        "--leases",
+        default=None,
+        dest="leases",
+        metavar="LEASES_JSON",
+        help=(
+            "named-clearance check (issue #8991): judge each lease in "
+            "LEASES_JSON ({'leases': [{name, between: [<selector>, "
+            "<selector>], min_um?, max_um?}]}) against the layout and add a "
+            "'leases' block with per-lease measured_um and "
+            "pass/below_min/above_max; a failing lease is a recorded verdict. "
+            "A selector is <instance>.<edge>, bbox.<edge>, or "
+            "ring:<layer>/<datatype>.inner.<edge> (issue #8992: an edge of "
+            "the hole in the top cell's single-polygon geometry on that layer)"
         ),
     )
     _add_format_arg(economy_parser)

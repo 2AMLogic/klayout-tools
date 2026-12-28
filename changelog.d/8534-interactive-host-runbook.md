@@ -1,0 +1,1 @@
+- Retire the interactive cloud-host command and document tagged EC2 host reuse, launch and cleanup in the remote-compute guide (#8534).

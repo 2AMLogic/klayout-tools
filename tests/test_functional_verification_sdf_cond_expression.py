@@ -8,14 +8,12 @@ the rejected shapes and keeps everything else.
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 
 import pytest
 
+from helpers.tool_probes import SKIP_NO_ICARUS
 from klayout_tools import functional_verification_sdf_steps as fvs
-
-HAVE_ICARUS = shutil.which("iverilog") is not None and shutil.which("vvp") is not None
 
 _VERILOG = """\
 module cellx(input CLK, input D, input SETN, output reg Q);
@@ -71,6 +69,43 @@ def test_simple_cond_left_alone(tmp_path, cond):
     assert _drop(tmp_path, _sdf(f"(COND {cond} (IOPATH (posedge CLK) Q {_D}))")) is None
 
 
+#: Issue #9926: whitespace after the wrapper's and the entry's opening parens.
+_PADDINGS = [("", ""), (" ", ""), ("", " "), (" ", " ")]
+_PADDING_IDS = ["tight", "outer", "inner", "both"]
+
+
+@pytest.mark.parametrize(("outer", "inner"), _PADDINGS, ids=_PADDING_IDS)
+def test_expression_cond_spelled_with_whitespace_is_still_dropped(
+    tmp_path, outer, inner
+):
+    """Icarus rejects `( COND ~D ( IOPATH ...))` like the tight spelling, so an
+    entry the drop misses aborts the whole annotation."""
+    result = _drop(
+        tmp_path,
+        _sdf(
+            f"({outer}COND ~CLK&~D&SETN ({inner}IOPATH (posedge CLK) Q {_D}))",
+            f"(IOPATH (posedge CLK) Q {_D})",
+        ),
+    )
+    assert result is not None
+    text, count, arcs = result
+    assert count == 1
+    assert arcs == [{"celltype": "cellx", "from": "CLK", "to": "Q"}]
+    assert "COND" not in text
+    assert "(IOPATH (posedge CLK) Q" in text
+
+
+@pytest.mark.parametrize(("outer", "inner"), _PADDINGS, ids=_PADDING_IDS)
+def test_simple_cond_spelled_with_whitespace_is_left_alone(tmp_path, outer, inner):
+    assert (
+        _drop(
+            tmp_path,
+            _sdf(f"({outer}COND D ({inner}IOPATH (posedge CLK) Q {_D}))"),
+        )
+        is None
+    )
+
+
 def test_no_cond_is_noop(tmp_path):
     assert _drop(tmp_path, _sdf(f"(IOPATH (posedge CLK) Q {_D})")) is None
 
@@ -84,11 +119,12 @@ def test_only_entry_dropped_leaves_valid_cell(tmp_path):
     assert '(CELLTYPE "cellx")' in text
 
 
-@pytest.mark.skipif(not HAVE_ICARUS, reason="Icarus Verilog not installed")
-def test_icarus_annotates_after_drop(tmp_path):
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(("outer", "inner"), _PADDINGS, ids=_PADDING_IDS)
+def test_icarus_annotates_after_drop(tmp_path, outer, inner):
     (tmp_path / "t.v").write_text(_VERILOG)
     sdf = _sdf(
-        f"(COND ~CLK&~D&SETN (IOPATH (posedge CLK) Q {_D}))",
+        f"({outer}COND ~CLK&~D&SETN ({inner}IOPATH (posedge CLK) Q {_D}))",
         f"(IOPATH (posedge CLK) Q {_D})",
     )
     (tmp_path / "t.sdf").write_text(sdf)

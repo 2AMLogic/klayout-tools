@@ -20,7 +20,7 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HOOKS="$(cd "$HERE/.." && pwd)"
+HOOKS="$(CDPATH='' cd -- "$HERE/.." && pwd)"
 PASS=0
 FAIL=0
 pass() { PASS=$((PASS + 1)); printf '  PASS: %s\n' "$1"; }

@@ -16,6 +16,14 @@
 # script when you want pure token rotation in front of either `claude` or
 # the wrapper.
 #
+# Persistent seats (#14371): once an account has been adopted with
+# `accounts session start NAME --provider claude`, the host selects once
+# using the usual ranking, allowlist and bad-account rules. The selected
+# name determines the transport: an adopted account enters its own seat,
+# an unadopted account uses the configured host or ephemeral transport.
+# An unavailable adopted seat refuses the step. The container never rotates
+# accounts. LOOM_CLAUDE_SEAT_ROOT defaults to ~/.loom/claude-seats.
+#
 # Behavior on missing tokens:
 #   Token selection resolves the effective pool (issue #3938) to the shared
 #   machine-level pool at `~/.loom/tokens/` (override `LOOM_SHARED_TOKENS_DIR`;
@@ -70,6 +78,26 @@
 #                          the sweep escalation ladder's per-rung `@effort`
 #                          cannot be threaded here because the in-session Task
 #                          tool exposes no effort parameter (see sweep.md).
+#   LOOM_SERVICE_TIER      Runtime-neutral speed tier (issue #14141). `fast` (or
+#                          `priority`) turns on Claude fast mode via an inline
+#                          `--settings '{"fastMode":true}'`; `standard`/
+#                          `default` emit nothing; any other value is ignored
+#                          with one warning. Empty = unset. An existing
+#                          `--settings` is merged (inline JSON + jq) or wins.
+#   CLAUDE_CODE_PROMPT_CACHE_TTL  Prompt-cache TTL for headless `-p`/`--print`
+#                          sessions (defaults to `5m` instead of subscription
+#                          1h, cutting ephemeral intra-session cache-write cost
+#                          by 37.5%; issue #17085). An explicit caller value
+#                          (e.g. `1h`) is preserved. Interactive launches are
+#                          untouched.
+#   CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL  Subagent prompt-cache TTL for
+#                          headless `-p`/`--print` sessions (defaults to `5m`;
+#                          explicit caller value preserved).
+#   LOOM_CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT  Set `0`/`false`/`no`/`off` to
+#                          suppress `--exclude-dynamic-system-prompt-sections`
+#                          on headless `-p`/`--print` launches (default `1`:
+#                          appended only when `claude --help` advertises the
+#                          flag and no `--system-prompt*` flag is passed).
 #   LOOM_SWEEP_NICENESS    Scheduling niceness applied to this process (and
 #                          everything it execs/forks — claude, claude-wrapper,
 #                          cargo, rustc, test binaries) via a `nice -n N exec`
@@ -119,7 +147,10 @@
 #   LOOM_SWEEP_WALLCLOCK_CEILING_SECS  Optional hard wall-clock ceiling on
 #                          the ENTIRE spawned session (not each leaf process)
 #                          — enforced via the systemd scope's
-#                          `RuntimeMaxSec=` when a quota wrap applies.
+#                          `RuntimeMaxSec=` when a quota wrap applies; nested
+#                          in a running Loom scope, by `loom-daemon agent-deadline` around this
+#                          launch's own process tree, and the launch is
+#                          refused (78) when that cannot be set up (#16272).
 #                          Precedence: this env var ->
 #                          `autonomous.spawnWallClockCeilingSecs` config ->
 #                          default `0` (disabled). Off by default for the
@@ -170,8 +201,8 @@
 # CPU-quota enforcement mechanism (issue #5111 — nothing bounded a sweep's
 # CPU, so an agent-written driver ran 8 concurrent `ngspice` processes and
 # saturated an entire 8-core host with no overall wall-clock/CPU limit).
-# When a Linux host with a reachable `systemd --user` manager is detected
-# (see lib/systemd-user.sh), the final `claude`/`claude-wrapper.sh` exec is
+# When the Linux scope probe succeeds (see lib/agent-scope.sh),
+# the final `claude`/`claude-wrapper.sh` exec is
 # wrapped in `systemd-run --user --scope -p CPUQuota=<budget*100>%`, an
 # ACTUAL kernel cgroup quota: the whole process tree the sweep spawns (this
 # script's own descendants, however many leaf processes it forks) can never
@@ -216,13 +247,25 @@ log_info() { echo -e "${BLUE}[$(date -u '+%Y-%m-%dT%H:%M:%SZ')]${NC} $*" >&2; }
 log_warn() { echo -e "${YELLOW}[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] WARN${NC} $*" >&2; }
 log_error() { echo -e "${RED}[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ERROR${NC} $*" >&2; }
 
+_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The project-root resolver (lib/repo-root.sh, #16397), for _resolve_workspace's
+# fallback below. Best-effort: with the lib absent that fallback is the cwd.
+if [[ -f "${_script_dir}/lib/repo-root.sh" ]]; then
+    # shellcheck source=lib/repo-root.sh
+    source "${_script_dir}/lib/repo-root.sh" 2>/dev/null || true
+fi
+
 # --- Repo root resolution (handles worktrees) ---
 # If LOOM_WORKSPACE is set, trust it. Otherwise:
 #   1. Try `git rev-parse --git-common-dir` to find the canonical .git dir
 #      (works inside main checkouts and worktrees alike).
 #   2. The parent of `.git` (or of the common dir if it's not literally .git)
 #      is the canonical repo root.
-#   3. Fallback: walk up from the script's directory.
+#   3. Fallback (not a git checkout): the project root from lib/repo-root.sh —
+#      $LOOM_PROJECT_ROOT, else the cwd's git root — and failing that the cwd.
+#      Never this script's own location: in a linked install .loom/scripts is
+#      a symlink into the Loom payload, which would then be dispatched as the
+#      workspace (#16420).
 _resolve_workspace() {
     if [[ -n "${LOOM_WORKSPACE:-}" ]]; then
         printf '%s\n' "$LOOM_WORKSPACE"
@@ -243,13 +286,10 @@ _resolve_workspace() {
         return
     fi
 
-    # Fallback: relative to this script
-    cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd
+    _find_repo_root 2>/dev/null || echo "$PWD"
 }
 
 WORKSPACE="$(_resolve_workspace)"
-
-_script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # --- Sweep/role-runner spawn scheduling priority (issue #4233) ---
 #
@@ -425,97 +465,54 @@ if [[ "${LOOM_SWEEP_CPU_QUOTA:-1}" != "0" ]]; then
         unset LOOM_SWEEP_CPU_INFLIGHT
     fi
 
-    _systemd_user_lib="${_script_dir}/lib/systemd-user.sh"
-    if [[ -f "$_systemd_user_lib" ]]; then
-        # shellcheck source=./lib/systemd-user.sh
-        source "$_systemd_user_lib"
-    fi
-
-    if command -v is_linux_systemd >/dev/null 2>&1 && is_linux_systemd; then
-        # OOMPolicy=continue (issue #11076): the systemd default (stop) tears
-        # down the WHOLE scope when the kernel OOM-kills any one child (a
-        # `git`/`rustc`), SIGTERMing the claude CLI; the resilient wrapper then
-        # retries while the daemon has already released the sweep as dead. With
-        # `continue` only the offending command fails and the agent can react.
-        _cpu_quota_props=(-p "CPUQuota=${_cpu_quota_pct}%" -p "OOMPolicy=continue")
-        # MemoryMax from the daemon's observed per-repo peak (issue #11094):
-        # an over-budget build fails inside its own cgroup rather than the
-        # kernel's global OOM killer choosing a victim. The policy and the
-        # systemd probe live in `loom-daemon ram-scope-limit` (exit 0 apply,
-        # 3 rejected by systemd, anything else — incl. an older binary — no limit).
-        # Its stderr is one `ram-scope-limit: …` line naming the source that
-        # decided (env, config tier or default; issue #12246), so it is kept.
-        # requires-daemon: ram-scope-limit optional   #11094 — any non-0/3 exit (incl. an older binary's unknown-subcommand error) means the scope runs with no MemoryMax, exactly the pre-#11094 behaviour.
-        # shellcheck source=lib/locate-daemon-bin.sh
-        source "${_script_dir}/lib/locate-daemon-bin.sh"
-        _mem_bin="$(loom_locate_daemon_bin "$WORKSPACE" 2>/dev/null || true)"
-        _mem_rc=0
-        _mem_max_mb="$([[ -n "$_mem_bin" ]] && "$_mem_bin" ram-scope-limit --workspace "$WORKSPACE" --probe)" || _mem_rc=$?
-        case "$_mem_rc:$_mem_max_mb" in
-            0:[0-9]*) _cpu_quota_props+=(-p "MemoryMax=${_mem_max_mb}M")
-                log_info "spawn-claude: scope MemoryMax=${_mem_max_mb}M (autonomous.agentMemoryMax=off or LOOM_SWEEP_MEMORY_MAX=0 disables; issue #11094)" ;;
-            3:[0-9]*) log_warn "spawn-claude: MemoryMax=${_mem_max_mb}M rejected by systemd (memory controller not delegated?); scope runs without a memory limit (issue #11094)" ;;
-        esac
+    # The scope itself — slice, unit naming, MemoryMax (#11094),
+    # OOM policy (#11076/#17367), the probe and its fallbacks — is
+    # `lib/agent-scope.sh`, shared with spawn-codex.sh and spawn-generic.sh
+    # since #16272. What stays here is the CPU quota this launcher computes
+    # for it, and this launcher's own #5111 wording for the outcome. A missing
+    # helper is a broken install: degrade to the advisory-only path every
+    # host without a user manager already takes, loudly, rather than fail
+    # the launch.
+    LOOM_AGENT_SCOPE_OUTCOME="missing"
+    if [[ -f "${_script_dir}/lib/agent-scope.sh" ]]; then
+        # shellcheck source=./lib/agent-scope.sh
+        source "${_script_dir}/lib/agent-scope.sh"
+        _cpu_quota_props=(-p "CPUQuota=${_cpu_quota_pct}%")
         if [[ "$_cpu_wallclock" != "0" ]]; then
             _cpu_quota_props+=(-p "RuntimeMaxSec=${_cpu_wallclock}")
         fi
-        # Predictable unit naming + a dedicated slice (issue #6129): a
-        # `systemd-run --user --scope` invocation with no --unit= gets an
-        # opaque, systemd-generated name (`run-r<32-hex>.scope`, exactly the
-        # shape #6129's incident had to `grep` command lines to find), and
-        # with no --slice= it lands wherever the default policy places it. An
-        # operator draining a host — or this repo's own quiesce tooling
-        # (loom-daemon-quiesce.sh, #6129) — needs to enumerate every one of
-        # these scopes AS A GROUP without matching on `claude-wrapper.sh -p
-        # /loom:` argv text (fragile: breaks the moment a role/prompt name
-        # changes). `loom-agent-<pid>-<rand>.scope` is unique per spawn (pid
-        # is THIS spawn-claude.sh invocation's own pid, stable across the
-        # niceness re-exec above since exec preserves it; the random suffix
-        # guards a pid reused across two spawns in the same tick) and always
-        # starts with the greppable `loom-agent-` prefix; `loom-agents.slice`
-        # groups every one of them under one cgroup subtree for accounting
-        # and `systemctl --user list-units 'loom-agent-*.scope'` enumeration.
-        # A separate random suffix on the PROBE unit's own name (below) keeps
-        # it from ever colliding with the real unit this spawn will create,
-        # regardless of how quickly systemd garbage-collects the probe scope.
-        _scope_slice="loom-agents.slice"
-        _scope_unit="${LOOM_AGENT_SCOPE_UNIT:-loom-agent-$$-${RANDOM}${RANDOM}.scope}"
-        _scope_probe_unit="loom-agent-probe-$$-${RANDOM}${RANDOM}.scope"
-        _scope_props=(--slice="$_scope_slice")
-        # Probe with a trivial `true` invocation first: a real scope create +
-        # teardown, so a host where the properties above are rejected (e.g.
-        # the "cpu" controller isn't delegated to the user manager) is
-        # detected here rather than replacing this process with a failing
-        # `systemd-run` at the real exec below. Best-effort: probe failure
-        # never blocks the spawn, it just leaves CPU_QUOTA_WRAP empty.
-        #
-        # THREE-WAY outcome, not two (issue #6129): the naming/slice props are
-        # a #6129 ergonomics addition layered on top of #5111's *functional*
-        # quota enforcement, so a host that rejects `--unit=`/`--slice=` (an
-        # old systemd-run, a slice the user manager refuses to create, a
-        # policy that forbids naming transient units) must NOT silently cost
-        # this host its CPU quota — that would be a #5111 regression traded
-        # for an enumeration convenience. So a failed naming probe re-probes
-        # the pre-#6129 unnamed form before giving up: quota preserved,
-        # enumerability degraded to `loom-daemon-quiesce.sh`'s cross-platform
-        # process-pattern step (which was always the launchd mechanism and
-        # reaches an unnamed scope's processes just as well).
-        if systemd-run --user --scope --quiet --unit="$_scope_probe_unit" "${_scope_props[@]}" "${_cpu_quota_props[@]}" -- true >/dev/null 2>&1; then
-            CPU_QUOTA_WRAP=(systemd-run --user --scope --quiet --unit="$_scope_unit" "${_scope_props[@]}" "${_cpu_quota_props[@]}" --)
-            _cpu_quota_msg="spawn-claude: enforcing CPUQuota=${_cpu_quota_pct}% via systemd --user scope unit=${_scope_unit} slice=${_scope_slice} (issue #5111, naming/slice #6129)"
-            [[ "$_cpu_wallclock" != "0" ]] && _cpu_quota_msg+=", RuntimeMaxSec=${_cpu_wallclock}s"
-            log_info "$_cpu_quota_msg"
-        elif systemd-run --user --scope --quiet "${_cpu_quota_props[@]}" -- true >/dev/null 2>&1; then
-            CPU_QUOTA_WRAP=(systemd-run --user --scope --quiet "${_cpu_quota_props[@]}" --)
-            _cpu_quota_msg="spawn-claude: enforcing CPUQuota=${_cpu_quota_pct}% via an UNNAMED systemd --user scope — this host rejected --unit=/--slice= (issue #5111 quota preserved; #6129 scope enumeration unavailable, use loom-daemon-quiesce.sh's process scan to drain)"
-            [[ "$_cpu_wallclock" != "0" ]] && _cpu_quota_msg+=", RuntimeMaxSec=${_cpu_wallclock}s"
-            log_warn "$_cpu_quota_msg"
-        else
-            log_warn "spawn-claude: systemd-run --user --scope probe failed; CPU quota is NOT kernel-enforced this spawn (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores} remains advisory-only, issue #5111)"
-        fi
-    else
-        log_warn "spawn-claude: no reachable systemd --user manager on this host; CPU quota is advisory-only here (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores}, issue #5111)"
+        # Non-zero only when a nested launch's wall-clock ceiling cannot be
+        # enforced (the helper logged why): refuse rather than run unbounded.
+        loom_agent_scope_wrap spawn-claude "" "$WORKSPACE" --claude-limits "${_cpu_quota_props[@]}" || exit 78 # EX_CONFIG
     fi
+    _cpu_quota_msg="spawn-claude: enforcing CPUQuota=${_cpu_quota_pct}%"
+    case "$LOOM_AGENT_SCOPE_OUTCOME" in
+        enforced)
+            CPU_QUOTA_WRAP=("${LOOM_AGENT_SCOPE_WRAP[@]}")
+            _cpu_quota_msg+=" via systemd --user scope unit=${LOOM_AGENT_SCOPE_UNIT_NAME} slice=loom-agents.slice (issue #5111, naming/slice #6129)"
+            [[ "$_cpu_wallclock" != "0" ]] && _cpu_quota_msg+=", RuntimeMaxSec=${_cpu_wallclock}s"
+            log_info "$_cpu_quota_msg" ;;
+        # THREE-WAY outcome, not two (issue #6129): the helper re-probes the
+        # pre-#6129 unnamed form before giving up, so a host that rejects
+        # --unit=/--slice= keeps its quota. Quiesce can use the description.
+        unnamed)
+            CPU_QUOTA_WRAP=("${LOOM_AGENT_SCOPE_WRAP[@]}")
+            _cpu_quota_msg+=" via an UNNAMED systemd --user scope — this host rejected --unit=/--slice= (issue #5111 quota preserved). loom-daemon-quiesce.sh finds this scope by its 'Loom agent' description"
+            [[ "$_cpu_wallclock" != "0" ]] && _cpu_quota_msg+=", RuntimeMaxSec=${_cpu_wallclock}s"
+            log_warn "$_cpu_quota_msg" ;;
+        nested)
+            # Empty, or the agent-deadline prefix when a ceiling is set.
+            CPU_QUOTA_WRAP=(${LOOM_AGENT_SCOPE_WRAP[@]+"${LOOM_AGENT_SCOPE_WRAP[@]}"})
+            loom_agent_scope_report spawn-claude ;;
+        probe-failed)
+            log_warn "spawn-claude: systemd-run --user --scope probe failed; CPU quota is NOT kernel-enforced this spawn (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores} remains advisory-only, issue #5111)" ;;
+        disabled)
+            log_info "spawn-claude: agent scope disabled (LOOM_AGENT_SCOPE=0, issue #16272); CPU quota is advisory-only this spawn (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores})" ;;
+        missing)
+            log_warn "spawn-claude: lib/agent-scope.sh not found; running with NO scope (not memory-contained), CPU quota is advisory-only this spawn (issue #16272)" ;;
+        *)
+            log_warn "spawn-claude: systemd-run --user is unavailable on this host; CPU quota is advisory-only here (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores}, issue #5111)" ;;
+    esac
 else
     log_info "spawn-claude: CPU quota mechanism disabled (LOOM_SWEEP_CPU_QUOTA=0, issue #5111)"
 fi
@@ -597,7 +594,7 @@ fi
 # `runtimes.containment.enabled` (env override `LOOM_SWEEP_CONTAINERIZED`,
 # standard env > config > default-off precedence). When enabled, this script
 # re-execs ITSELF inside a `docker run` of the configured image (default
-# ghcr.io/rjwalters/loom-worker:latest — override with
+# ghcr.io/2amlogic/loom-worker:latest — override with
 # `LOOM_SWEEP_CONTAINER_IMAGE` or `runtimes.containment.image`), under the
 # path-parity mount contract (`docker/worker/MOUNT-CONTRACT.md`): the
 # resolved `$WORKSPACE` (repo root — covers the main checkout AND every
@@ -703,7 +700,7 @@ if [[ -z "${LOOM_SPAWN_CONTAINERIZED:-}" ]]; then
     esac
 fi
 
-if [[ "$CONTAINMENT_ENABLED" == "1" ]]; then
+_prepare_ephemeral() {
     if ! command -v docker >/dev/null 2>&1; then
         log_error "spawn-claude: containerized dispatch is enabled (runtimes.containment.enabled / LOOM_SWEEP_CONTAINERIZED) but 'docker' is not on PATH."
         log_error "Install docker, or disable containment (LOOM_SWEEP_CONTAINERIZED=0, or runtimes.containment.enabled=false in .loom/config.json)."
@@ -711,7 +708,7 @@ if [[ "$CONTAINMENT_ENABLED" == "1" ]]; then
     fi
 
     _containment_image="${LOOM_SWEEP_CONTAINER_IMAGE:-$(_containment_cfg image)}"
-    : "${_containment_image:=ghcr.io/rjwalters/loom-worker:latest}"
+    : "${_containment_image:=ghcr.io/2amlogic/loom-worker:latest}"
 
     # --- Credential egress proxy (issue #8697, follow-up to #8674) ---
     # Default OFF, and a SEPARATE switch from containment itself (env
@@ -769,63 +766,94 @@ if [[ "$CONTAINMENT_ENABLED" == "1" ]]; then
     fi
 
     _containment_cwd="$(pwd -P)"
-    _containment_mounts=(-v "${WORKSPACE}:${WORKSPACE}")
-
-    # --- Secrets mounts (MOUNT-CONTRACT.md §2) ---
-    # The per-repo token pool ($WORKSPACE/.loom/tokens) is already covered by
-    # the workspace mount above. The shared machine-level pool (the
-    # spawn-claude.sh fallback documented at the top of this file) lives
-    # outside $WORKSPACE and needs its own read-only parity mount — except
-    # under the credential egress proxy (#8697), where the container must hold
-    # no real credential on its filesystem either: the shared pool is not
-    # mounted, and `worker proxy-exec --docker-workspace` masks every pool
-    # directory the workspace mount would expose with an empty tmpfs.
-    _containment_shared_tokens="${LOOM_SHARED_TOKENS_DIR:-${HOME:-}/.loom/tokens}"
-    if [[ "$_CONTAINMENT_CRED_PROXY" != "1" && -n "$_containment_shared_tokens" && -d "$_containment_shared_tokens" \
-        && "$_containment_shared_tokens" != "${WORKSPACE}"/* ]]; then
-        _containment_mounts+=(-v "${_containment_shared_tokens}:${_containment_shared_tokens}:ro")
+    _containment_mounts=()
+    _containment_env=()
+    # shellcheck source=lib/locate-daemon-bin.sh
+    source "${_script_dir}/lib/locate-daemon-bin.sh"
+    _containment_plan_bin="$(loom_resolve_self_daemon_bin)"
+    # Use the same bind plan as step admission. Keep the shell path for
+    # standalone adapters paired with a daemon that predates the mount verb.
+    # requires-daemon: worker optional   `worker claude-ephemeral-mounts`
+    _mount_plan=()
+    _mount_plan_complete=false
+    if [[ -n "$_containment_plan_bin" ]]; then
+        _mount_proxy_flag=()
+        [[ "$_CONTAINMENT_CRED_PROXY" != "1" ]] || _mount_proxy_flag=(--credential-proxy)
+        while IFS= read -r -d '' _mount_arg; do
+            if [[ -z "$_mount_arg" ]]; then
+                _mount_plan_complete=true
+                break
+            fi
+            _mount_plan+=("$_mount_arg")
+        done < <("$_containment_plan_bin" worker claude-ephemeral-mounts --workspace "$WORKSPACE" ${_mount_proxy_flag[@]+"${_mount_proxy_flag[@]}"} 2>/dev/null)
     fi
-    # gh/git forge auth (docker/worker/README.md "Bootstrap seams"): prefer
-    # the env-var form already in this process's environment (forwarded by
-    # name); best-effort read-only bind of ~/.config/gh only when neither
-    # token env var is present.
+    if [[ "$_mount_plan_complete" == true ]]; then
+        _containment_mounts=("${_mount_plan[@]}")
+    else
+        _containment_mounts=(-v "${WORKSPACE}:${WORKSPACE}")
+
+        # --- Secrets mounts (MOUNT-CONTRACT.md §2) ---
+        # The per-repo token pool ($WORKSPACE/.loom/tokens) is already covered by
+        # the workspace mount above. The shared machine-level pool (the
+        # spawn-claude.sh fallback documented at the top of this file) lives
+        # outside $WORKSPACE and needs its own read-only parity mount — except
+        # under the credential egress proxy (#8697), where the container must hold
+        # no real credential on its filesystem either: the shared pool is not
+        # mounted, and `worker proxy-exec --docker-workspace` masks every pool
+        # directory the workspace mount would expose with an empty tmpfs.
+        _containment_shared_tokens="${LOOM_SHARED_TOKENS_DIR:-${HOME:-}/.loom/tokens}"
+        if [[ "$_CONTAINMENT_CRED_PROXY" != "1" && -n "$_containment_shared_tokens" && -d "$_containment_shared_tokens" \
+            && "$_containment_shared_tokens" != "${WORKSPACE}"/* ]]; then
+            _containment_mounts+=(-v "${_containment_shared_tokens}:${_containment_shared_tokens}:ro")
+        fi
+        # gh/git forge auth (docker/worker/README.md "Bootstrap seams"): prefer
+        # the env-var form already in this process's environment (forwarded by
+        # name); best-effort read-only bind of ~/.config/gh only when neither
+        # token env var is present.
+        if [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" && -n "${HOME:-}" && -d "${HOME}/.config/gh" ]]; then
+            _containment_mounts+=(-v "${HOME}/.config/gh:${HOME}/.config/gh:ro")
+        fi
+        # Gateway read profiles (#17271): bind read-only when present on the host
+        # (and a real directory shaped `…/.loom/gh-config-gateway`) so in-container
+        # `gh` and `loom-daemon forge` reads route through `github-read` even when
+        # the daemon root sits outside $WORKSPACE.
+        if [[ -n "${LOOM_GH_GATEWAY_DIR:-}" && -d "${LOOM_GH_GATEWAY_DIR}" && ! -L "${LOOM_GH_GATEWAY_DIR}" \
+            && "${LOOM_GH_GATEWAY_DIR}" == */.loom/gh-config-gateway ]]; then
+            _containment_mounts+=(-v "${LOOM_GH_GATEWAY_DIR}:${LOOM_GH_GATEWAY_DIR}:ro")
+        fi
+        # The agent `gh` front's ledger sink (#10607), read-write, so a contained
+        # worker's forge-call rows reach the daemon. Best-effort: no daemon, or one
+        # without the verb, mounts nothing.
+        # requires-daemon: gh-shim optional   `gh-shim container-mount`; an older binary prints usage on stderr and nothing on stdout, so no sink is mounted.
+        _containment_gh_bin="$(loom_locate_daemon_bin "$WORKSPACE" 2>/dev/null || true)"
+        if [[ -n "$_containment_gh_bin" ]]; then
+            while IFS= read -r _containment_gh_line; do # Bash 3.2: no mapfile
+                if [[ -n "$_containment_gh_line" ]]; then _containment_mounts+=("$_containment_gh_line"); fi
+            done < <("$_containment_gh_bin" gh-shim container-mount 2>/dev/null || true)
+        fi
+        # Git commit identity (check-git-identity.sh's global user.name/user.email).
+        if [[ -n "${HOME:-}" && -f "${HOME}/.gitconfig" ]]; then
+            _containment_mounts+=(-v "${HOME}/.gitconfig:${HOME}/.gitconfig:ro")
+        fi
+
+        # --- Build-cache placement (MOUNT-CONTRACT.md §4, issue #6013/#6014) ---
+        if [[ -f "${WORKSPACE}/Cargo.toml" && -f "${_script_dir}/lib/cargo-target-dir.sh" ]]; then
+            # shellcheck source=./lib/cargo-target-dir.sh
+            source "${_script_dir}/lib/cargo-target-dir.sh"
+            _containment_target_dir="$(loom_resolve_cargo_target_dir "$WORKSPACE")"
+            if [[ -n "$_containment_target_dir" ]]; then
+                if [[ "$_containment_target_dir" != "${WORKSPACE}"/* ]]; then
+                    mkdir -p "$_containment_target_dir" 2>/dev/null || true
+                    _containment_mounts+=(-v "${_containment_target_dir}:${_containment_target_dir}")
+                fi
+                _containment_env+=(-e "CARGO_TARGET_DIR=${_containment_target_dir}")
+            fi
+        fi
+    fi
+    # Forward the forge credential by name regardless of which plan was used.
     for _containment_var in GH_TOKEN GITHUB_TOKEN; do
         if [[ -n "${!_containment_var+x}" ]]; then _containment_mounts+=(-e "$_containment_var"); fi
     done
-    if [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" && -n "${HOME:-}" && -d "${HOME}/.config/gh" ]]; then
-        _containment_mounts+=(-v "${HOME}/.config/gh:${HOME}/.config/gh:ro")
-    fi
-    # The agent `gh` front's ledger sink (#10607), read-write, so a contained
-    # worker's forge-call rows reach the daemon. Best-effort: no daemon, or one
-    # without the verb, mounts nothing.
-    # requires-daemon: gh-shim optional   `gh-shim container-mount`; an older binary prints usage on stderr and nothing on stdout, so no sink is mounted.
-    # shellcheck source=lib/locate-daemon-bin.sh
-    source "${_script_dir}/lib/locate-daemon-bin.sh"
-    _containment_gh_bin="$(loom_locate_daemon_bin "$WORKSPACE" 2>/dev/null || true)"
-    if [[ -n "$_containment_gh_bin" ]]; then
-        while IFS= read -r _containment_gh_line; do # Bash 3.2: no mapfile
-            if [[ -n "$_containment_gh_line" ]]; then _containment_mounts+=("$_containment_gh_line"); fi
-        done < <("$_containment_gh_bin" gh-shim container-mount 2>/dev/null || true)
-    fi
-    # Git commit identity (check-git-identity.sh's global user.name/user.email).
-    if [[ -n "${HOME:-}" && -f "${HOME}/.gitconfig" ]]; then
-        _containment_mounts+=(-v "${HOME}/.gitconfig:${HOME}/.gitconfig:ro")
-    fi
-
-    # --- Build-cache placement (MOUNT-CONTRACT.md §4, issue #6013/#6014) ---
-    _containment_env=()
-    if [[ -f "${WORKSPACE}/Cargo.toml" && -f "${_script_dir}/lib/cargo-target-dir.sh" ]]; then
-        # shellcheck source=./lib/cargo-target-dir.sh
-        source "${_script_dir}/lib/cargo-target-dir.sh"
-        _containment_target_dir="$(loom_resolve_cargo_target_dir "$WORKSPACE")"
-        if [[ -n "$_containment_target_dir" ]]; then
-            if [[ "$_containment_target_dir" != "${WORKSPACE}"/* ]]; then
-                mkdir -p "$_containment_target_dir" 2>/dev/null || true
-                _containment_mounts+=(-v "${_containment_target_dir}:${_containment_target_dir}")
-            fi
-            _containment_env+=(-e "CARGO_TARGET_DIR=${_containment_target_dir}")
-        fi
-    fi
 
     # --- sccache-effective worker builds (issue #8456, parent #8453 §1) ---
     # CARGO_INCREMENTAL=0 rides the same docker boundary the build cache
@@ -928,15 +956,26 @@ if [[ "$CONTAINMENT_ENABLED" == "1" ]]; then
         "$_containment_image"
         "${WORKSPACE}/.loom/scripts/spawn-claude.sh" "$@")
     [[ "$_CONTAINMENT_CRED_PROXY" == "1" ]] || exec ${SLEEP_INHIBIT_WRAP[@]+"${SLEEP_INHIBIT_WRAP[@]}"} "${_containment_docker[@]}"
-else
-    # Bare-metal dispatch marker (issue #7430): symmetric counterpart to the
-    # container marker above, so a status/health reader can distinguish "this
-    # sweep ran bare-metal" from "this sweep predates the marker" — the
-    # recursed containerized invocation (LOOM_SPAWN_CONTAINERIZED=1 already
-    # set) falls into this branch too and correctly logs itself as running
-    # bare-metal *relative to itself*, which is accurate: from here on,
-    # inside the container, this process's own view of the world is
-    # unremarkable bare-metal dispatch.
+}
+
+# An adopted account is selected on the host before choosing a transport.
+# Keep the original argv for the in-container adapter; it resolves model,
+# resume, wrapper and MCP settings in the container's own filesystem.
+_spawn_args=("$@")
+_seat_root="${LOOM_CLAUDE_SEAT_ROOT-${HOME:-}/.loom/claude-seats}"
+_has_seats=false
+if [[ -z "${LOOM_SPAWN_CONTAINERIZED:-}" && -n "$_seat_root" ]]; then
+    for _marker in "$_seat_root"/*/.session-managed.json "$_seat_root"/.*/.session-managed.json; do
+        if [[ -f "$_marker" ]]; then _has_seats=true; break; fi
+    done
+fi
+if [[ -n "${LOOM_CLAUDE_EXPECTED_CONTAINER_ID:-}" && "$_has_seats" != true ]]; then
+    log_error "spawn-claude: the Claude seat verified at command admission is no longer registered for this launch"
+    exit 78
+fi
+if [[ "$CONTAINMENT_ENABLED" == "1" && "$_has_seats" == false ]]; then
+    _prepare_ephemeral "$@"
+elif [[ "$_has_seats" == false && -z "${LOOM_CLAUDE_SEAT_ACTIVE:-}" ]]; then
     echo "# LOOM_DISPATCH_MODE mode=bare-metal" >&2
 fi
 
@@ -945,6 +984,20 @@ fi
 # `loom-daemon` on PATH -> build-output-relative candidates under $WORKSPACE.
 # shellcheck source=lib/locate-daemon-bin.sh
 source "${_script_dir}/lib/locate-daemon-bin.sh"
+
+# Prepend the agent `gh` front shim inside containerized Claude runs (#17271)
+# when not already on PATH (seats already get it from `session-exec worker`,
+# ephemeral containment runs re-enter here without passing through worker_spawn).
+# requires-daemon: gh-shim optional   `gh-shim path`; an older binary prints usage and PATH is left untouched.
+if [[ "${LOOM_SPAWN_CONTAINERIZED:-}" == "1" && "${LOOM_GH_SHIM:-1}" != "0" ]]; then
+    _gh_shim_bin="$(loom_locate_daemon_bin "$WORKSPACE" 2>/dev/null || true)"
+    if [[ -n "$_gh_shim_bin" ]]; then
+        _gh_shim_dir="$("$_gh_shim_bin" gh-shim path 2>/dev/null || true)"
+        if [[ -n "$_gh_shim_dir" && -d "$_gh_shim_dir" && ":${PATH}:" != *":${_gh_shim_dir}:"* ]]; then
+            export PATH="${_gh_shim_dir}:${PATH}"
+        fi
+    fi
+fi
 
 # --- Daemon self-claim marker visibility (Issue #3823, observability #3967) ---
 # `loom-daemon`'s `SweepRegistry::spawn_child` exports
@@ -1035,6 +1088,21 @@ elif [[ -n "${LOOM_MODEL:-}" ]]; then
     _resolved_model="$LOOM_MODEL"
 else
     log_info "spawn-claude: model=default"
+fi
+
+# Export the RESOLVED model so everything downstream sees the model actually
+# in flight (#13872). The daemon dispatch path appends an explicit `--model`
+# argv (#4501) without setting LOOM_MODEL, and claude-wrapper.sh's exhaustion
+# mark reads ONLY `LOOM_MODEL` (`retry-classify model-class --model
+# "${LOOM_MODEL:-}"`) — so without this export a role child launched with
+# `--model <m>` wrote class-less `.bad_tokens` marks and one model's limit
+# blocked the whole pool for every model (the 2026-11-13 fleet incident).
+# Exporting the resolved value keeps env and argv in agreement by construction;
+# claude-wrapper.sh's own precedence block then sees `--model` already in its
+# args and appends no duplicate. A session-default spawn (nothing resolved)
+# exports nothing, preserving the account-wide mark for an unknown model.
+if [[ -n "$_resolved_model" ]]; then
+    export LOOM_MODEL="$_resolved_model"
 fi
 
 # --- Effort selection (issue #3705) ---
@@ -1172,7 +1240,7 @@ if [[ -z "${LOOM_SPAWN_NO_EXPORT:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; th
     # must intervene (e.g. `loom-daemon tokens unblock <name>`). Capability-probed
     # (issue #4228) so a daemon binary mid-roll that predates `--auto-unpin`
     # degrades to plain selection instead of a hard argument-parse failure.
-    if "$_daemon_bin" tokens select --help 2>&1 | grep -q -- '--auto-unpin'; then
+    if _select_help="$("$_daemon_bin" tokens select --help 2>&1)" && grep -q -- '--auto-unpin' <<< "$_select_help"; then
         _select_args+=(--auto-unpin)
     fi
     # Per-model-class selection (issue #8058): an account that hit its Opus
@@ -1189,21 +1257,39 @@ if [[ -z "${LOOM_SPAWN_NO_EXPORT:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; th
     # shellcheck disable=SC2206,SC2207
     _select_args+=($(loom_daemon_model_select_flag "$_daemon_bin" "$_resolved_model"))
 
-    # Prompt-cache affinity key (issue #8146): the account that last ran this
-    # (repo, role) is the one holding a warm prompt cache for it — a 65% full
-    # prefix-hit rate on same-account ticks vs 1.4% on cross-account ones.
-    # No shell-side passing needed — `tokens select`'s `--role` arg reads
-    # `LOOM_ROLE` straight from the environment (clap `env =`), which is
-    # already present here, so an older daemon binary that predates the
-    # field simply never reads it. No role set, or affinity unconfigured,
-    # selects exactly as before.
+    # Resume account pin (issue #14981): a Claude session resumed from a
+    # persistent seat only works in the account whose config dir holds the
+    # transcript. The daemon exports LOOM_RESUME_ACCOUNT for such a resume;
+    # it must reach `tokens select` as an explicit --pin-account, because an
+    # exported LOOM_TOKEN_NAME is overwritten by the `eval` below. NOT
+    # capability-degraded like --auto-unpin / --model: a binary that predates
+    # the flag would silently draw another account, so refuse instead.
+    if [[ -n "${LOOM_RESUME_ACCOUNT:-}" ]]; then
+        if ! { _select_help="$("$_daemon_bin" tokens select --help 2>&1)" && grep -q -- '--pin-account' <<< "$_select_help"; }; then
+            log_error "spawn-claude: resuming in account '$LOOM_RESUME_ACCOUNT' needs a loom-daemon whose 'tokens select' supports --pin-account (#14981); $_daemon_bin does not."
+            exit 78  # EX_CONFIG
+        fi
+        _select_args+=(--pin-account "$LOOM_RESUME_ACCOUNT")
+    fi
+
+    # `tokens select`'s `--role` arg reads `LOOM_ROLE` straight from the
+    # environment (clap `env =`), which is already present here; it narrows
+    # guarded Codex roles to hook-ready seats and no longer influences the
+    # Claude pick. The prompt-cache account affinity it once keyed
+    # (`tokens.cacheAffinity`, issue #8146) was removed by #17518.
 
     # Capture stdout (shell-evalable export lines) and stderr (errors /
     # advisories, e.g. a firing "[auto-unpin] ..." line) separately so log
     # output never contaminates what we're about to `eval`.
+    # #15418: LOOM_TOKENS_SELECT_FOR_LAUNCH marks this as THE draw of the
+    # launch's seat, so `tokens select` carries the account it resolved back
+    # to the launch's open `loom.runtime.run` span (`llm.account`). Only this
+    # call sets it: a manual `tokens select`, and claude-wrapper.sh's mid-run
+    # rotation reselect, draw a seat the launch did not start on. An older
+    # daemon ignores the variable.
     _selection_stderr_file="$(mktemp)"
     _selection_output=""
-    if ! _selection_output="$("$_daemon_bin" "${_select_args[@]}" 2>"$_selection_stderr_file")"; then
+    if ! _selection_output="$(LOOM_TOKENS_SELECT_FOR_LAUNCH=1 "$_daemon_bin" "${_select_args[@]}" 2>"$_selection_stderr_file")"; then
         log_error "Token selection failed:"
         cat "$_selection_stderr_file" >&2 || true
         rm -f "$_selection_stderr_file"
@@ -1240,6 +1326,73 @@ if [[ -z "${LOOM_SPAWN_NO_EXPORT:-}" && -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; th
     unset LOOM_TOKEN_MODE
 fi
 
+# --- Resume pin enforcement (issue #14981) ---
+# Whatever chose the account (the pinned `tokens select` above, or a caller-set
+# CLAUDE_CODE_OAUTH_TOKEN / LOOM_SPAWN_NO_EXPORT that skipped selection), a
+# resume must land in the pinned account and its recorded session store, or it
+# dies with "no conversation found". Fail closed; the daemon then re-dispatches
+# the step fresh.
+if [[ -n "${LOOM_RESUME_ACCOUNT:-}" && "${LOOM_TOKEN_NAME:-}" != "$LOOM_RESUME_ACCOUNT" ]]; then
+    log_error "spawn-claude: resume pinned to account '$LOOM_RESUME_ACCOUNT' but this launch runs as '${LOOM_TOKEN_NAME:-unknown}'; refusing (#14981)."
+    exit 78
+fi
+if [[ -n "${LOOM_RESUME_SESSION_STORE:-}" ]]; then
+    if [[ "$_has_seats" == true && -n "${LOOM_TOKEN_NAME:-}" && -f "$_seat_root/$LOOM_TOKEN_NAME/.session-managed.json" ]]; then
+        _resume_store_here="$_seat_root/$LOOM_TOKEN_NAME/home"
+    else
+        _resume_store_here="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"
+    fi
+    if [[ "${_resume_store_here%/}" != "${LOOM_RESUME_SESSION_STORE%/}" ]]; then
+        log_error "spawn-claude: resume pinned to session store '$LOOM_RESUME_SESSION_STORE' but this launch uses '$_resume_store_here'; refusing (#14981)."
+        exit 78
+    fi
+    unset _resume_store_here
+fi
+
+if [[ "$_has_seats" == true ]]; then
+    if [[ -n "${LOOM_TOKEN_NAME:-}" && -f "$_seat_root/$LOOM_TOKEN_NAME/.session-managed.json" ]]; then
+        case "${LOOM_SWEEP_CREDENTIAL_PROXY:-$(_containment_cfg claudeCredentialProxy)}" in
+            1|true|yes) log_error "Claude seats require process-environment OAuth; refusing a credential-proxied dispatch"; exit 78 ;;
+        esac
+        # Only an adopted seat reaches this call, but a daemon as old as 0.20.33 can
+        # adopt one (`accounts session start --provider claude`), and a missing verb
+        # refuses the step (exit 78) rather than degrading, so it is a floor (#15308).
+        # requires-daemon: session-exec >= 0.20.34   #14371 — `session-exec claude-seat` first ships in 0.20.34; v0.20.33 lacks it.
+        # The refusal quotes that marker rather than a second copy of the version, so
+        # the floor it names and the floor this gate enforces cannot drift (#15879).
+        # The read is lib/locate-daemon-bin.sh's `_loom_daemon_declared_floor` — the
+        # one marker parser carrying the gate's full whitespace grammar — and sits
+        # on the refusal path only, so a happy-path seat dispatch spawns no sed for
+        # it (#15995). An unreadable marker or ${BASH_SOURCE[0]} reads as nothing,
+        # which degrades the message to the version-less wording, never the
+        # refusal to an abort.
+        _seat_bin="$(loom_resolve_self_daemon_bin)"
+        if [[ -z "$_seat_bin" ]] || ! "$_seat_bin" session-exec claude-seat --help >/dev/null 2>&1; then
+            _seat_floor="$(_loom_daemon_declared_floor "${BASH_SOURCE[0]}" session-exec)"
+            log_error "The selected Claude seat requires an updated loom-daemon${_seat_floor:+ >= $_seat_floor} with session-exec claude-seat"
+            exit 78
+        fi
+        _seat_pin_args=()
+        if [[ -n "${LOOM_CLAUDE_EXPECTED_CONTAINER_ID:-}" ]]; then
+            _seat_pin_args=(--expected-container-id "$LOOM_CLAUDE_EXPECTED_CONTAINER_ID")
+        fi
+        exec ${SLEEP_INHIBIT_WRAP[@]+"${SLEEP_INHIBIT_WRAP[@]}"} "$_seat_bin" session-exec claude-seat \
+            --workspace "$WORKSPACE" ${_seat_pin_args[@]+"${_seat_pin_args[@]}"} -- ${_spawn_args[@]+"${_spawn_args[@]}"}
+    fi
+    if [[ -n "${LOOM_CLAUDE_EXPECTED_CONTAINER_ID:-}" ]]; then
+        log_error "spawn-claude: the Claude seat verified at command admission is no longer registered for this account"
+        exit 78
+    fi
+    # A retry inside an unadopted account's host/ephemeral wrapper must
+    # also return to host dispatch before it can switch to an adopted seat.
+    export LOOM_CLAUDE_HOST_SELECTS_ACCOUNT=1
+    if [[ "$CONTAINMENT_ENABLED" == "1" ]]; then
+        _prepare_ephemeral ${_spawn_args[@]+"${_spawn_args[@]}"}
+    else
+        echo "# LOOM_DISPATCH_MODE mode=bare-metal" >&2
+    fi
+fi
+
 # --- Print-mode background-task wait ceiling (issue #3943) ---
 # When the daemon spawns a sweep child as a headless `claude -p "/loom:sweep N"`
 # session, the Claude Code harness (print mode) terminates still-running
@@ -1269,13 +1422,234 @@ export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS
 # Env vars set before `exec` are inherited by the replacing process image, and
 # the harness passes its own environment down to hook subprocesses.
 _loom_print_mode=false
+_reply_role=""
 for _arg in ${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}; do
     case "$_arg" in
-        -p | --print | --print=*) _loom_print_mode=true; break ;;
+        -p | --print | --print=* | --prompt | --prompt=*) _loom_print_mode=true; break ;;
     esac
 done
 if [[ "$_loom_print_mode" == "true" ]]; then
+    _reply_role="${LOOM_ROLE:-}"
     export LOOM_HEADLESS_SESSION=1
+
+    # --- Headless prompt-cache TTL & static system prompt (issue #17085) ---
+    # Claude subscription seats default to 1h prompt-cache writes (2.0x input
+    # price vs 1.25x for 5m). In headless Loom steps, 88-99% of cache-write
+    # tokens are ephemeral intra-session tool outputs (turns 2..N, 5-30s apart)
+    # that no future session can read, while the static system-prompt + tools
+    # prefix stays warm through whatever launch on the same account comes
+    # within 5m (#17518: only 3% of consecutive same-role launches do, which is
+    # why the account-affinity preference meant to cover the rest was removed).
+    # Defaulting headless `-p` launches to
+    # `5m` cuts every cache-write token by 37.5% while preserving any explicit
+    # caller override (e.g. `CLAUDE_CODE_PROMPT_CACHE_TTL=1h`).
+    : "${CLAUDE_CODE_PROMPT_CACHE_TTL:=5m}"
+    : "${CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL:=5m}"
+    export CLAUDE_CODE_PROMPT_CACHE_TTL CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL
+
+    # --- Minimal / Freehand-style prompt & tool diet (issue #17331) ---
+    # Runs BEFORE `--exclude-dynamic-system-prompt-sections` so `freehand` mode's
+    # injected `--system-prompt` suppresses dynamic-section exclusion identically
+    # to a caller-supplied `--system-prompt`.
+    # `LOOM_PROMPT_PROFILE` or `.loom/config.json` `runtimes.promptProfile` /
+    # `runtimes.rolePromptProfiles.<role>` (`stock` | `slim-tools` | `minimal` | `freehand` | `auto`).
+    # Unset everywhere means `auto`: only a `/loom:<role>` launch whose role has a minimal
+    # contract changes (#17713); every other launch, and an explicit `stock`, is unchanged.
+    if [[ -f "${_script_dir}/lib/expand-role-prompt.sh" ]]; then
+        # shellcheck source=lib/expand-role-prompt.sh
+        source "${_script_dir}/lib/expand-role-prompt.sh"
+        _prof_prompt=""
+        _prof_model="${LOOM_MODEL:-}"
+        _prof_next=""
+        for _arg in ${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}; do
+            if [[ "$_prof_next" == "prompt" ]]; then
+                if [[ "$_arg" != -* ]]; then
+                    _prof_prompt="$_arg"
+                    _prof_next=""
+                    continue
+                fi
+                _prof_next=""
+            elif [[ "$_prof_next" == "model" ]]; then
+                _prof_model="$_arg"
+                _prof_next=""
+                continue
+            fi
+            case "$_arg" in
+                -p|--print|--prompt) _prof_next="prompt" ;;
+                --print=*) _prof_prompt="${_arg#--print=}" ;;
+                --prompt=*) _prof_prompt="${_arg#--prompt=}" ;;
+                -m|--model) _prof_next="model" ;;
+                --model=*) _prof_model="${_arg#--model=}" ;;
+                /loom:*) [[ "$_prof_prompt" != /loom:* ]] && _prof_prompt="$_arg" ;;
+            esac
+        done
+        _prof_role="$(loom_extract_prompt_role "$_prof_prompt")"
+        _reply_role="${_prof_role:-$_reply_role}"
+        _prof_req="$(loom_read_configured_prompt_profile "${WORKSPACE:-$(pwd)}" "$_prof_role")"
+        _prof_eff="$(loom_resolve_effective_prompt_profile "$_prof_req" "claude" "$_prof_model" "$_prof_prompt" "${WORKSPACE:-$(pwd)}")"
+        if [[ "$_prof_eff" == "slim-tools" || "$_prof_eff" == "minimal" || "$_prof_eff" == "freehand" ]]; then
+            # Pass $_prof_eff ("slim-tools", "minimal", or "freehand") directly so
+            # slim-tools keeps the stock role prompt body while receiving the 1-line
+            # truthful Time budget header (#17334), matching worker_spawn/prompt.rs.
+            #
+            # Linux MAX_ARG_STRLEN guard: Linux caps any single execve argv[i] at
+            # 131,072 B (128 KiB), whereas stock judge.md / guide-documents.md exceed
+            # 150 KB. When an expanded prompt exceeds LOOM_CLAUDE_MAX_ARGV_PROMPT_BYTES
+            # (default 100000 B), keep `/loom:<role> <args>` unexpanded so Claude Code
+            # loads `.claude/commands/loom/<role>.md` in-process, omit
+            # --disable-slash-commands, keep --strict-mcp-config + slim --tools, and
+            # deliver the 1-line Time budget signal via --append-system-prompt.
+            _exp_mode="$_prof_eff"
+            _max_argv_bytes="${LOOM_CLAUDE_MAX_ARGV_PROMPT_BYTES:-100000}"
+            [[ "$_max_argv_bytes" =~ ^[0-9]+$ ]] || _max_argv_bytes=100000
+            _min_rewritten=()
+            _min_expect_prompt=false
+            _min_has_mcp=false
+            _min_has_tools=false
+            _min_has_sys=false
+            _min_has_append_sys=false
+            _min_can_disable_slash=true
+            _min_need_budget_append=false
+            _loom_try_expand_argv() {
+                local _orig="$1" _cand _cbytes
+                _cand="$(loom_expand_role_prompt "$_orig" "${WORKSPACE:-$(pwd)}" "$_exp_mode")" || return 1
+                _cbytes="$(LC_ALL=C; printf '%d' "${#_cand}")"
+                # A missing role body leaves the slash invocation intact. Let
+                # Claude resolve it from project or user commands in that case.
+                if [[ "$_orig" == /loom:* && "$_cand" == "$_orig" ]]; then
+                    return 1
+                fi
+                if (( _cbytes <= _max_argv_bytes )); then
+                    printf '%s' "$_cand"
+                    return 0
+                fi
+                return 1
+            }
+            for _arg in ${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}; do
+                if [[ "$_min_expect_prompt" == "true" ]]; then
+                    if [[ "$_arg" != -* ]]; then
+                        _min_expect_prompt=false
+                        if _exp_ok="$(_loom_try_expand_argv "$_arg")"; then
+                            _arg="$_exp_ok"
+                        else
+                            _min_can_disable_slash=false
+                            _min_need_budget_append=true
+                        fi
+                        _min_rewritten+=("$_arg")
+                        continue
+                    fi
+                    _min_expect_prompt=false
+                fi
+                case "$_arg" in
+                    -p|--print|--prompt)
+                        _min_expect_prompt=true
+                        _min_rewritten+=("$_arg")
+                        ;;
+                    --print=*)
+                        _p_val="${_arg#--print=}"
+                        if _exp_ok="$(_loom_try_expand_argv "$_p_val")"; then
+                            _p_val="$_exp_ok"
+                        else
+                            _min_can_disable_slash=false
+                            _min_need_budget_append=true
+                        fi
+                        _min_rewritten+=("--print=$_p_val")
+                        ;;
+                    --prompt=*)
+                        _p_val="${_arg#--prompt=}"
+                        if _exp_ok="$(_loom_try_expand_argv "$_p_val")"; then
+                            _p_val="$_exp_ok"
+                        else
+                            _min_can_disable_slash=false
+                            _min_need_budget_append=true
+                        fi
+                        _min_rewritten+=("--prompt=$_p_val")
+                        ;;
+                    --mcp-config|--mcp-config=*)
+                        _min_has_mcp=true
+                        _min_rewritten+=("$_arg")
+                        ;;
+                    --tools|--tools=*)
+                        _min_has_tools=true
+                        _min_rewritten+=("$_arg")
+                        ;;
+                    --system-prompt|--system-prompt=*|--system-prompt-file|--system-prompt-file=*)
+                        _min_has_sys=true
+                        _min_rewritten+=("$_arg")
+                        ;;
+                    --append-system-prompt|--append-system-prompt=*|--append-system-prompt-file|--append-system-prompt-file=*)
+                        _min_has_append_sys=true
+                        _min_rewritten+=("$_arg")
+                        ;;
+                    /loom:*)
+                        if _exp_ok="$(_loom_try_expand_argv "$_arg")"; then
+                            _arg="$_exp_ok"
+                        else
+                            _min_can_disable_slash=false
+                            _min_need_budget_append=true
+                        fi
+                        _min_rewritten+=("$_arg")
+                        ;;
+                    *)
+                        _min_rewritten+=("$_arg")
+                        ;;
+                esac
+            done
+            PASSTHROUGH_ARGS=(${_min_rewritten[@]+"${_min_rewritten[@]}"})
+            if [[ "$_min_can_disable_slash" == "true" ]]; then
+                PASSTHROUGH_ARGS+=(--disable-slash-commands)
+            elif [[ "$_min_need_budget_append" == "true" && "$_min_has_append_sys" == "false" ]] \
+                && declare -F loom_format_time_budget_header >/dev/null 2>&1; then
+                _budget_append="$(loom_format_time_budget_header)"
+                [[ -n "$_budget_append" ]] && PASSTHROUGH_ARGS+=(--append-system-prompt "$_budget_append")
+                unset _budget_append
+            fi
+            [[ "$_min_has_mcp" == "true" ]] || PASSTHROUGH_ARGS+=(--strict-mcp-config)
+            if [[ "$_min_has_tools" == "false" ]]; then
+                if [[ "$_prof_eff" == "freehand" ]]; then
+                    PASSTHROUGH_ARGS+=(--tools "${LOOM_CLAUDE_MINIMAL_TOOLS:-Bash}")
+                else
+                    PASSTHROUGH_ARGS+=(--tools "${LOOM_CLAUDE_MINIMAL_TOOLS:-Bash,Read,Edit,Write,Grep,Glob}")
+                fi
+            fi
+            if [[ "$_prof_eff" == "freehand" && "$_min_has_sys" == "false" ]]; then
+                PASSTHROUGH_ARGS+=(--system-prompt "You are a coding agent running inside a minimal framework with one tool (Bash). Nothing else is decided for you: how you inspect files, test, manage context, and complete the task is yours to manage. Complete the task as accurately and efficiently as possible; when done, reply without calling a tool and state what was produced and verified.")
+            fi
+            unset -f _loom_try_expand_argv
+            unset _exp_mode _max_argv_bytes _exp_ok _min_rewritten _min_expect_prompt _min_has_mcp _min_has_tools _min_has_sys _min_has_append_sys _min_can_disable_slash _min_need_budget_append _p_val
+        fi
+        unset _prof_prompt _prof_model _prof_next _prof_role _prof_req _prof_eff
+    fi
+
+    # Move dynamic cwd/git-branch sections out of the system prompt into the
+    # first user message so cross-repo/cross-worktree launches on the same
+    # account share the ~24-29k static system-prompt + tool-schema prefix.
+    # Probed against `claude --help` so older Claude Code binaries never fail
+    # on an unrecognized flag, and skipped whenever `--system-prompt*` or the
+    # flag itself is already in PASSTHROUGH_ARGS.
+    _loom_excl_dyn="$(printf '%s' "${LOOM_CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT:-1}" | tr '[:upper:]' '[:lower:]')"
+    case "$_loom_excl_dyn" in
+        0 | false | no | off) ;;
+        *)
+            _loom_skip_excl_dyn=false
+            for _arg in ${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}; do
+                case "$_arg" in
+                    --exclude-dynamic-system-prompt-sections | --system-prompt | --system-prompt=* | --system-prompt-file | --system-prompt-file=*)
+                        _loom_skip_excl_dyn=true
+                        break
+                        ;;
+                esac
+            done
+            if [[ "$_loom_skip_excl_dyn" == "false" ]] \
+                && command -v claude >/dev/null 2>&1 \
+                && _claude_help="$(claude --help 2>&1)" \
+                && grep -q -- '--exclude-dynamic-system-prompt-sections' <<< "$_claude_help"; then
+                PASSTHROUGH_ARGS+=(--exclude-dynamic-system-prompt-sections)
+            fi
+            unset _loom_skip_excl_dyn
+            ;;
+    esac
+    unset _loom_excl_dyn
 fi
 unset _loom_print_mode
 
@@ -1317,6 +1691,54 @@ if [[ -n "${LOOM_CLAUDE_SESSION_ID:-}${LOOM_RESUME_SESSION_ID:-}" ]]; then
     while IFS= read -r -d '' _arg; do PASSTHROUGH_ARGS+=("$_arg"); done <"$_resume_args_file"
     rm -f "$_resume_args_file"
 fi
+# --- Service-tier / speed selection (issue #14141) ---
+# `LOOM_SERVICE_TIER` is Loom's one runtime-neutral speed knob. Claude's
+# equivalent is fast mode, a settings key (`fastMode`) with no dedicated CLI
+# flag, so it is delivered as an inline `--settings '{"fastMode":true}'`.
+#   fast | priority      -> fast mode on (priority is Codex's id for the same tier)
+#   standard | default   -> the runtime default; nothing is emitted
+#   anything else        -> one warning, ignored (never a failure)
+# An empty value is unset. Placed AFTER the resume block above because that
+# block may already have appended its own inline `--settings` (roll-pause hook,
+# #11049): two `--settings` flags would not reliably compose, so an existing
+# inline-JSON `--settings` is MERGED with fastMode (needs jq) and any other
+# existing `--settings` (a file path, or no jq) WINS with one log line.
+# Exactly one `spawn-claude: service_tier=<v>` line reports what was applied;
+# unset logs nothing and changes no argument.
+if [[ -n "${LOOM_SERVICE_TIER:-}" ]]; then
+    _tier_norm="$(printf '%s' "$LOOM_SERVICE_TIER" | tr '[:upper:]' '[:lower:]')"
+    case "$_tier_norm" in
+        fast|priority)
+            _tier_settings_idx=-1
+            _tier_i=0
+            for _arg in ${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}; do
+                if [[ "$_tier_i" -gt 0 && "${PASSTHROUGH_ARGS[$((_tier_i - 1))]}" == "--settings" ]]; then
+                    _tier_settings_idx="$_tier_i"
+                fi
+                _tier_i=$((_tier_i + 1))
+            done
+            if [[ "$_tier_settings_idx" -lt 0 ]]; then
+                PASSTHROUGH_ARGS+=(--settings '{"fastMode":true}')
+                log_info "spawn-claude: service_tier=fast (fastMode via --settings, from LOOM_SERVICE_TIER=$LOOM_SERVICE_TIER)"
+            elif [[ "${PASSTHROUGH_ARGS[$_tier_settings_idx]}" == "{"* ]] \
+                && command -v jq >/dev/null 2>&1 \
+                && _tier_merged="$(printf '%s' "${PASSTHROUGH_ARGS[$_tier_settings_idx]}" | jq -c '. + {fastMode: true}' 2>/dev/null)" \
+                && [[ -n "$_tier_merged" ]]; then
+                PASSTHROUGH_ARGS[_tier_settings_idx]="$_tier_merged"
+                log_info "spawn-claude: service_tier=fast (fastMode merged into the existing --settings, from LOOM_SERVICE_TIER=$LOOM_SERVICE_TIER)"
+            else
+                log_warn "spawn-claude: explicit --settings in args wins over LOOM_SERVICE_TIER='$LOOM_SERVICE_TIER'; fast mode not applied (set fastMode there, or pass inline JSON with jq available)"
+            fi
+            ;;
+        standard|default)
+            log_info "spawn-claude: service_tier=standard (runtime default; no flag emitted, from LOOM_SERVICE_TIER=$LOOM_SERVICE_TIER)"
+            ;;
+        *)
+            log_warn "spawn-claude: LOOM_SERVICE_TIER='$LOOM_SERVICE_TIER' is not a Claude tier (fast|priority|standard|default); ignoring it"
+            ;;
+    esac
+fi
+
 # The dispatch identity is consumed: left exported it would reach the agent's own
 # Bash calls, and a nested spawn-claude.sh would reuse the parent's session id and
 # collide on its scope unit (the scope was named at the systemd-run probe above).
@@ -1326,7 +1748,7 @@ fi
 # read here, but a nested spawn-codex.sh would write the parent's handle through
 # it. The proxied host half keeps
 # them: its in-container copy receives them by name and drops them itself.
-[[ "$_CONTAINMENT_CRED_PROXY" == "1" ]] || unset LOOM_AGENT_SCOPE_UNIT LOOM_RESUME_SESSION_ID LOOM_RESUME_PROMPT LOOM_RESUME_HANDLE_FILE
+[[ "$_CONTAINMENT_CRED_PROXY" == "1" ]] || unset LOOM_AGENT_SCOPE_UNIT LOOM_RESUME_SESSION_ID LOOM_RESUME_PROMPT LOOM_RESUME_HANDLE_FILE LOOM_RESUME_ACCOUNT LOOM_RESUME_SESSION_STORE
 
 # --- Optional safehouse MCP server injection (issue #3999) ---
 # When the `safehouse` config block is enabled and a socket + launch command
@@ -1398,7 +1820,7 @@ if [[ "$_CONTAINMENT_CRED_PROXY" != "1" && -f "$_mcp_config_lib" ]]; then
             # stale. Name that consequence here, and point at the standalone,
             # on-demand check (independent of a daemon restart) that answers
             # "is this drifted?" without reading any sweep log.
-            log_warn "spawn-claude: SAFEHOUSE DRIFT — safehouse.enabled is true but no socket resolves (safehouse.socket / \$LOOM_SAFEHOUSE_SOCKET / \$SAFEHOUSED_SOCKET); no safehouse narration will be recorded for this sweep — the public fleet pulse is fed exclusively from safehouse narration, so this host's activity will not appear there until the socket resolves. Run '.loom/scripts/check-safehouse-socket.sh' to check every managed repo on this host without reading sweep logs. Skipping safehouse MCP injection (loom MCP unaffected)."
+            log_warn "spawn-claude: SAFEHOUSE DRIFT — safehouse.enabled is true but no socket resolves (safehouse.socket / \$LOOM_SAFEHOUSE_SOCKET / \$SAFEHOUSED_SOCKET); no safehouse MCP tools are injected for this sweep, and this host's merged-PR report will not reach the fleet room until the socket resolves. Run '.loom/scripts/check-safehouse-socket.sh' to check every managed repo on this host without reading sweep logs. Skipping safehouse MCP injection (loom MCP unaffected)."
         elif ! command -v "$_sh_command" >/dev/null 2>&1; then
             log_warn "spawn-claude: safehouse launch command '$_sh_command' not found in PATH; skipping safehouse MCP injection (loom MCP unaffected)."
         else
@@ -1448,20 +1870,8 @@ fi
 # shipped default) treats `"${arr[@]}"` on a truly empty array as an
 # unbound-variable error without it.
 #
-# Process-group self-reap scope note (Issue #6192): both branches below end
-# in a plain `exec`, which REPLACES this process's image — nothing is left
-# alive afterward to trap the leaf command's exit and reap any children it
-# leaves behind, so `lib/reap-process-group.sh`'s self-reap cannot be wired in
-# here without restructuring `exec` into a fork+wait, a materially riskier
-# change to this script's signal/tty semantics than this issue's scope
-# justifies. This is not a gap in practice for the primary daemon-dispatch
-# path: `sweep_registry::dispatch` appends `--use-wrapper` by default (see
-# `dispatch_appends_use_wrapper_flag`), so daemon-dispatched sweeps take the
-# `USE_WRAPPER` branch into `claude-wrapper.sh`, which already runs `claude`
-# as a managed child (never exec-replaces itself) and carries the self-reap
-# trap directly (see its own header comment). Only a manual/interactive
-# invocation that explicitly omits `--use-wrapper` reaches the raw `exec`
-# below without that backstop.
+# The retry wrapper owns the process-group reap (#6192). Direct launches
+# preserve the caller's process group, including when they capture a reply.
 #
 # Proxied containment (#8697) dispatches first: the host-selected token is in
 # CLAUDE_CODE_OAUTH_TOKEN now, and `worker proxy-exec` overwrites it with a
@@ -1481,21 +1891,96 @@ if [[ "$_CONTAINMENT_CRED_PROXY" == "1" ]]; then
     exec ${SLEEP_INHIBIT_WRAP[@]+"${SLEEP_INHIBIT_WRAP[@]}"} "$_proxy_bin" worker proxy-exec \
         --docker-workspace "$WORKSPACE" -- "${_containment_docker[@]}"
 fi
+# Landlock write confinement (#17187, phase 2 of #17182), opt-in:
+# `runtimes.sandbox.enabled` (env override `LOOM_SWEEP_SANDBOX`). Wraps ONLY the
+# two host terminal execs below — the harness and its whole process tree — and
+# nothing above them; the container, seat and credential-proxy paths above are
+# their own boundary and are not wrapped. Off (the default): SANDBOX_WRAP is
+# empty and both execs keep today's argv byte for byte. See lib/sandbox-wrap.sh.
+# shellcheck source=lib/sandbox-wrap.sh
+if [[ -r "${_script_dir}/lib/sandbox-wrap.sh" ]]; then
+    source "${_script_dir}/lib/sandbox-wrap.sh"
+else
+    # An installed tree not yet resynced has no lib/sandbox-wrap.sh: fail soft
+    # (no wrap) so the refusal paths and exit codes below stay as designed. An
+    # operator who turned the sandbox on, by the env flag or by
+    # `runtimes.sandbox.enabled`, still must not get an unconfined session
+    # (#17322). The config tier is read only when lib/config-resolver.sh is
+    # readable and the read succeeds: refuse (78) on a positive read, pass on
+    # unknown, as lib/sandbox-wrap.sh treats an unreadable config as off. Kept
+    # inline: the lib is the thing that may be missing.
+    loom_sandbox_wrap() {
+        local _sb_flag="${LOOM_SWEEP_SANDBOX:-}" _sb_resolver="${_script_dir}/lib/config-resolver.sh"
+        SANDBOX_WRAP=()
+        if [[ -z "$_sb_flag" && -r "$_sb_resolver" ]]; then
+            # Subshell: sourcing the resolver must not leak into this script.
+            _sb_flag="$(source "$_sb_resolver" 2>/dev/null &&
+                loom_config_get "${1:-}" "runtimes.sandbox.enabled" "" 2>/dev/null)" || _sb_flag=""
+        fi
+        case "$_sb_flag" in
+            1 | true | yes)
+                echo "sandbox-wrap: LOOM_SWEEP_SANDBOX is on but lib/sandbox-wrap.sh is missing; update Loom (resync) or disable the sandbox." >&2
+                return 78 ;;
+        esac
+        return 0
+    }
+fi
+loom_sandbox_wrap "$WORKSPACE" || exit $?
+# Record the mode the CLI will use. Text replies may themselves contain JSON.
+_output_format=text
+_next_is_format=false
+for _arg in ${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"}; do
+    if [[ "$_next_is_format" == "true" ]]; then
+        _output_format="$_arg"
+        _next_is_format=false
+        continue
+    fi
+    case "$_arg" in
+        --output-format) _next_is_format=true ;;
+        --output-format=*) _output_format="${_arg#*=}" ;;
+        --) break ;;
+    esac
+done
+case "$_output_format" in
+    text|json|stream-json) ;;
+    *) _output_format=unknown ;;
+esac
+unset LOOM_CLAUDE_REPLY_ID LOOM_CLAUDE_CAPTURE_BIN
+_capture_bin=""
+if [[ "$_reply_role" == champion && "$_output_format" == text ]]; then
+    # requires-daemon: session-exec optional — older installs still launch Claude and write the ordinary text log.
+    _capture_bin="$(loom_resolve_self_daemon_bin)"
+    if [[ -n "$_capture_bin" ]] && "$_capture_bin" session-exec capture-claude --help >/dev/null 2>&1; then
+        # One id per launch, including all its wrapper retries. Only a
+        # successful CLI attempt writes the matching record.
+        _capture_id="$$-$RANDOM-$RANDOM-$RANDOM"
+    else
+        _capture_bin=""
+    fi
+fi
 if [[ "$USE_WRAPPER" == "true" ]]; then
     _wrapper="${WORKSPACE}/.loom/scripts/claude-wrapper.sh"
     if [[ ! -x "$_wrapper" ]]; then
         log_error "Cannot find executable claude-wrapper.sh at $_wrapper"
         exit 1
     fi
-    exec ${SLEEP_INHIBIT_WRAP[@]+"${SLEEP_INHIBIT_WRAP[@]}"} ${CPU_QUOTA_WRAP[@]+"${CPU_QUOTA_WRAP[@]}"} "$_wrapper" "${PASSTHROUGH_ARGS[@]}"
+    export LOOM_CLAUDE_OUTPUT_FORMAT="$_output_format"
+    if [[ -n "$_capture_bin" ]]; then
+        export LOOM_CLAUDE_CAPTURE_BIN="$_capture_bin" LOOM_CLAUDE_REPLY_ID="$_capture_id"
+    fi
+    exec ${SLEEP_INHIBIT_WRAP[@]+"${SLEEP_INHIBIT_WRAP[@]}"} ${CPU_QUOTA_WRAP[@]+"${CPU_QUOTA_WRAP[@]}"} ${SANDBOX_WRAP[@]+"${SANDBOX_WRAP[@]}"} "$_wrapper" "${PASSTHROUGH_ARGS[@]}"
 fi
 
-# Default: exec the `claude` CLI directly.
+# Direct dispatch, with reply capture when available.
 if ! command -v claude >/dev/null 2>&1; then
     log_error "'claude' command not found in PATH."
     log_error "Install Claude Code or pass --use-wrapper to invoke claude-wrapper.sh."
     exit 127
 fi
-echo "# LOOM_CLI_START runtime=claude" >&2
 unset LOOM_CLAUDE_SESSION_ID # #10830: pinned via --session-id above; must not reach nested spawns
-exec ${SLEEP_INHIBIT_WRAP[@]+"${SLEEP_INHIBIT_WRAP[@]}"} ${CPU_QUOTA_WRAP[@]+"${CPU_QUOTA_WRAP[@]}"} claude "${PASSTHROUGH_ARGS[@]}"
+if [[ -n "$_capture_bin" ]]; then
+    exec ${SLEEP_INHIBIT_WRAP[@]+"${SLEEP_INHIBIT_WRAP[@]}"} ${CPU_QUOTA_WRAP[@]+"${CPU_QUOTA_WRAP[@]}"} ${SANDBOX_WRAP[@]+"${SANDBOX_WRAP[@]}"} \
+        "$_capture_bin" session-exec capture-claude --id "$_capture_id" -- "${PASSTHROUGH_ARGS[@]}"
+fi
+echo "# LOOM_CLI_START runtime=claude output_format=$_output_format" >&2
+exec ${SLEEP_INHIBIT_WRAP[@]+"${SLEEP_INHIBIT_WRAP[@]}"} ${CPU_QUOTA_WRAP[@]+"${CPU_QUOTA_WRAP[@]}"} ${SANDBOX_WRAP[@]+"${SANDBOX_WRAP[@]}"} claude "${PASSTHROUGH_ARGS[@]}"

@@ -6,10 +6,7 @@ when parasitics were extracted (``--mom-net`` cross-check,
 and the additive ``parasitics_report[...]`` fields). Returns the
 ``parasitics_report`` (``None`` when parasitics were not requested).
 
-``warnings`` is mutated in place, exactly as the inline block did. The helpers
-it calls that still live in ``extract.py`` are imported inside the function
-body: ``extract.py`` imports this module at its top level, so a module-level
-``from .extract import ...`` would be a circular import.
+The stage appends diagnostics to ``warnings``.
 """
 
 from __future__ import annotations
@@ -18,7 +15,16 @@ import functools
 from collections.abc import Callable
 from typing import Any
 
+from .extract_base import (
+    PARASITIC_MODEL_SCOPE,
+    substrate_tie_mode,
+    substrate_tie_written_ohms,
+)
+from .extract_mom_crosscheck import _mom_ground_entry_for_crosscheck
+from .extract_netselect import SelectorWarning, _report_net_selectors, _selects_critical
 from .extract_progress import stage
+from .extract_star_leg_spread import attach_star_leg_spread
+from .extract_validate import _attach_resistance_paths
 
 
 def _in_parasitics_inject_stage(
@@ -51,6 +57,7 @@ def build_parasitics_report(
     deck_name: Any,
     distributed_rc: Any,
     emit_selected_resistance: Any,
+    emit_resistance_network: Any,
     mom_crosscheck: Any,
     mom_net: Any,
     mom_rlc_capacitance_ff: Any,
@@ -66,6 +73,7 @@ def build_parasitics_report(
     resistance_path_max_nodes: Any,
     resistance_path_max_resistors: Any,
     resistance_paths: Any,
+    safe_spice_names: Any,
     subcircuit_cell: Any,
     substrate_spreading: Any,
     substrate_tie_requested: Any,
@@ -74,21 +82,13 @@ def build_parasitics_report(
 ) -> dict[str, Any] | None:
     import klayout.db as kdb
 
-    from .extract import (
-        PARASITIC_MODEL_SCOPE,
-        _attach_resistance_paths,
-        _mom_ground_entry_for_crosscheck,
-        _report_net_selectors,
-        _selects_critical,
-        substrate_tie_mode,
-        substrate_tie_written_ohms,
-    )
     from .extract_parasitics import (
         PARASITICS_MODEL_REVISION,
         _inject_parasitics,
         spice_safe_net_name,
     )
-    from .extract_report import (
+    from .extract_report_checks import (
+        _critical_net_coupling_fields,
         _describe_parasitics_metal_gaps,
         _describe_parasitics_overlap_gaps,
     )
@@ -98,7 +98,7 @@ def build_parasitics_report(
     mom_crosscheck_report: dict[str, Any] | None = None
     parasitics_report: dict[str, Any] | None = None
     if parasitic_nets is not None:
-        ground_nets, coupled_pairs = parasitic_nets
+        ground_nets, coupled_pairs, _unmodelled_overlap_fields = parasitic_nets
         # `--mom-net` (issue #798): swap this one net's lumped-RC ground
         # capacitance for `klt mom`'s field-solved value *before*
         # `_inject_parasitics` reads `ground_nets` below, so both the
@@ -224,7 +224,10 @@ def build_parasitics_report(
                 record_slice_topology=subcircuit_cell is not None,
                 variants=variants,
                 emit_selected_resistance=emit_selected_resistance,
+                emit_resistance_network=emit_resistance_network,
+                safe_spice_names=bool(safe_spice_names),
             )
+            attach_star_leg_spread(parasitics_report, warnings, circuit)
         else:
             parasitics_report = {
                 "r_count": 0,
@@ -247,10 +250,9 @@ def build_parasitics_report(
                     "mode": substrate_tie_mode(substrate_tie_requested),
                     "nets": [],
                 },
-                # Additive field (issue #2764): no nets injected, so the
-                # integrity summary reports an all-zero check -- same shape
-                # as the checked branch's summary, per the schema-stability
-                # convention above.
+                # Additive field (issue #2764): no nets injected, so the integrity
+                # summary reports an all-zero check -- same shape as the checked
+                # branch's summary, per the schema-stability convention above.
                 "integrity": empty_integrity_summary(),
             }
         # `parasitics_deck` is only non-None when `--parasitics` was given
@@ -299,26 +301,25 @@ def build_parasitics_report(
             if _selects_critical(net_selectors)
             else (list(critical_nets) if critical_nets else [])
         )
-        # Additive field (issue #5742): machine-readable capability signal
-        # for the `--critical-net` lateral coupling pass -- "computed" when
-        # the deck curates a `metal_sidewalls` coefficient, "unmodelled"
-        # when it curates none, `null` when no critical-net selection was
-        # requested (requested-ness, not matched-ness; full contract in
-        # docs/cli/extract.md). Same `any(...)` predicate as the warning
-        # below, which only fires for a resolved critical set.
-        parasitics_report["lateral_coupling"] = (
-            ("computed" if any(parasitics_deck.metal_sidewalls) else "unmodelled")
-            if (_selects_critical(net_selectors) or bool(critical_nets))
-            else None
+        # Additive fields (issues #5742, #11237): the `--critical-net` coupling
+        # passes' capability signal and the cross-layer gap list. `null` /
+        # absent when no critical-net selection was requested; contract in
+        # docs/cli/extract.md.
+        parasitics_report.update(
+            _critical_net_coupling_fields(
+                deck,
+                parasitics_deck,
+                _selects_critical(net_selectors) or bool(critical_nets),
+            )
         )
         # Additive field (issue #1700): echoes the `--parasitics-net` request
         # back verbatim (as given, not sorted/deduplicated) -- `[]` when the
-        # flag was never given. Without it a scoped run's deliberately-short
-        # `parasitics.nets[]` would be indistinguishable from a layout whose
-        # other nets genuinely had no ground-eligible geometry.
+        # flag was never given, the resolved names once a selector was given.
+        # Without it a scoped run's deliberately-short `parasitics.nets[]` would
+        # be indistinguishable from a layout with no other ground-eligible net.
         parasitics_report["parasitics_nets"] = (
             sorted(parasitics_nets_set or ())
-            if net_selectors is not None and net_selectors.parasitics_patterns
+            if net_selectors is not None and net_selectors.resolves_parasitics
             else (list(parasitics_nets) if parasitics_nets else [])
         )
         # Additive fields (issue #2974): the requested selectors, present
@@ -347,14 +348,15 @@ def build_parasitics_report(
                     for n in parasitics_report.get("nets", [])
                     if n.get("rc_model") == "distributed"
                     and (
-                        variants.drops_r(n["net"]) or variants.drops_c_ground(n["net"])
+                        variants.drops_any_r(n["net"])
+                        or variants.drops_c_ground(n["net"])
                     )
                 }
             )
             if distributed_variant:
                 warnings.append(
-                    "--parasitic-variant drop-r/drop-c-ground does not apply "
-                    "to --distributed-rc net(s) "
+                    "--parasitic-variant drop-r/drop-r-body/drop-c-ground "
+                    "does not apply to --distributed-rc net(s) "
                     f"{', '.join(repr(name) for name in distributed_variant)} "
                     "-- their ladder is left unchanged."
                 )
@@ -375,11 +377,10 @@ def build_parasitics_report(
                     "docs/cli/extract.md's '--parasitics-net' section."
                 )
         if critical_nets_set:
+            selection: list[str] = []  # warnings about the selection itself
             # `ground_nets[].net` is the unescaped identity spelling (issue
-            # #1162, see `_net_identity_name`'s docstring); `critical_nets_set`
-            # is caller-supplied and named using the escaped spelling this
-            # module reports everywhere else, so the comparison set below
-            # re-escapes each entry.
+            # #1162, see `_net_identity_name`'s docstring), so each entry is
+            # re-escaped to compare with the caller's `critical_nets_set`.
             matched_net_names = {
                 spice_safe_net_name(entry["net"]) for entry in ground_nets
             }
@@ -397,7 +398,7 @@ def build_parasitics_report(
                 else []
             )
             if scoped_out_critical:
-                warnings.append(
+                selection.append(
                     "--critical-net name(s) "
                     f"{', '.join(repr(name) for name in scoped_out_critical)} "
                     "were not also named --parasitics-net -- that flag scopes "
@@ -409,7 +410,7 @@ def build_parasitics_report(
                 critical_nets_set - matched_net_names - set(scoped_out_critical)
             )
             if unmatched:
-                warnings.append(
+                selection.append(
                     "--critical-net name(s) "
                     f"{', '.join(repr(name) for name in unmatched)} match no "
                     "net with ground-eligible parasitics geometry in this "
@@ -417,14 +418,15 @@ def build_parasitics_report(
                     "them. See docs/cli/extract.md's '--critical-net' "
                     "section."
                 )
-            if not any(parasitics_deck.metal_sidewalls):
-                warnings.append(
+            if not parasitics_deck.has_sidewall:
+                selection.append(
                     f"'{deck_name}' deck's PARASITICS.metal_sidewalls curates "
                     "no lateral (same-layer) coupling coefficient for any "
                     "metal level -- --critical-net reports zero lateral "
                     "coupling capacitance for every requested net. See "
                     "docs/cli/extract.md's '--critical-net' section."
                 )
+            warnings.extend(map(SelectorWarning, selection))
         # Additive field (issue #977): `True` only when `--distributed-rc`
         # was given (always `False` otherwise, `--critical-net`-only runs
         # included) -- distinguishes "lateral coupling only" (Phase 2a) runs
@@ -470,9 +472,8 @@ def build_parasitics_report(
         # capacitance plus vertical-overlap net-to-net coupling, plus
         # `--critical-net`-scoped lateral coupling; single lumped series
         # resistance per net; quasi-static) -- present on every
-        # `parasitics` block regardless of whether any net actually carried
-        # non-zero parasitics, since the model's scope does not depend on
-        # what was found. See `PARASITIC_MODEL_SCOPE`'s docstring.
+        # `parasitics` block regardless of what was found, since the model's
+        # scope does not depend on it. See `PARASITIC_MODEL_SCOPE`'s docstring.
         parasitics_report["model"] = dict(PARASITIC_MODEL_SCOPE)
         # Additive field (issue #2957): the extraction model's own revision,
         # so a consumer can tell a model change from a mere tool bump.

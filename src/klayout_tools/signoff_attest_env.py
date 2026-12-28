@@ -22,7 +22,22 @@ rather than failing the attest. Only ``klt`` is re-exposed: ``python``,
 resolve to the caller's. The shim is created at most once per attest run
 (:func:`klt_shim_scope`) and removed when the run ends, so a run declaring
 several commands leaves no residue in the tempdir; the per-run path never
-enters the envelope."""
+enters the envelope.
+
+The same scope also owns the **candidate envelope** of a ``takes_candidate``
+command (issue #8413): a run that declares one stages the envelope it is
+about to mint to a run-scoped scratch file outside the repository
+(:func:`stage_candidate`), and :func:`command_env` hands its absolute path to
+each flagged command as ``$KLT_ATTEST_CANDIDATE`` -- and to no other, which
+never even inherits it. The file is removed with the shim when the run ends,
+on success, failure and timeout alike; its path never enters the envelope. In
+record format (issue #5945) the records lines about to be written are staged
+beside it as ``$KLT_ATTEST_CANDIDATE_RECORDS``, under the same rules.
+
+A declared ``argv`` may also name a per-launch scratch directory with the
+literal token ``{klt_scratch}`` (issue #11139): :func:`scratch_argv` replaces
+it at launch only, so the envelope, the ledger key and the ``--check`` diff
+keep the token and the per-run path never enters them."""
 
 from __future__ import annotations
 
@@ -30,17 +45,37 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from pathlib import Path
+
+from ._warn import warn
+from .signoff_base import AttestationError
 
 #: The one name the shim directory re-exposes from the stripped venv ``bin``.
 _KLT = "klt"
+
+#: The environment variable a ``takes_candidate`` command reads: the absolute
+#: path of this run's staged candidate envelope.
+CANDIDATE_ENV = "KLT_ATTEST_CANDIDATE"
+
+#: Its record-format companion (issue #5945): the staged records file.
+CANDIDATE_RECORDS_ENV = "KLT_ATTEST_CANDIDATE_RECORDS"
+
+#: The literal ``argv`` token, alone or inside a longer argument, that names a
+#: launch's scratch directory (issue #11139).
+SCRATCH_TOKEN = "{klt_scratch}"
 
 #: Memoised shim directory for the current attest run: ``None`` until (and
 #: unless) the first declared command needs it. Reset by
 #: :func:`klt_shim_scope`; created once per run, never per command.
 _shim_dir: str | None = None
 _shim_decided = False
+
+#: This run's staged candidate envelope (issue #8413): ``None`` until a run
+#: declares a ``takes_candidate`` command. Reset by :func:`klt_shim_scope`.
+_candidate_path: str | None = None
+_candidate_records_path: str | None = None
 
 
 def _entry_point() -> str | None:
@@ -86,27 +121,116 @@ def discard_shim() -> None:
     _shim_decided = False
 
 
+def stage_candidate(rendered: str, records: str | None = None) -> None:
+    """Write ``rendered`` -- the candidate envelope's exact ``--output``
+    bytes -- to this run's scratch file outside the repository (issue #8413),
+    replacing any staged earlier in the run, and ``records`` (record format,
+    issue #5945: the records file's exact bytes) to a second one.
+    :func:`command_env` hands their absolute paths to each flagged command.
+    A scratch file that cannot be created or written is a refused attest, not
+    a quiet degradation: a flagged command has nothing to audit without it."""
+    global _candidate_path, _candidate_records_path
+    discard_candidate()
+    _candidate_path = _scratch()
+    _fill(_candidate_path, rendered)
+    if records is not None:
+        _candidate_records_path = _scratch()
+        _fill(_candidate_records_path, records)
+
+
+def _scratch() -> str:
+    try:
+        descriptor, path = tempfile.mkstemp(prefix="klt-attest-candidate-")
+        os.close(descriptor)
+    except OSError as exc:
+        raise AttestationError(
+            f"could not stage the candidate envelope: {exc}"
+        ) from exc
+    return path
+
+
+def _fill(path: str, text: str) -> None:
+    try:
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+    except OSError as exc:
+        raise AttestationError(
+            f"could not stage the candidate envelope: {exc}"
+        ) from exc
+
+
+def discard_candidate() -> None:
+    """Remove the current run's staged candidate files (if any) and forget
+    them, so the next attest run stages fresh ones."""
+    global _candidate_path, _candidate_records_path
+    for path in (_candidate_path, _candidate_records_path):
+        if path is not None:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+    _candidate_path = _candidate_records_path = None
+
+
 @contextmanager
 def klt_shim_scope() -> Iterator[None]:
     """One attest run's declared-command sweep. Entering does nothing (the
     shim is built lazily by the first command that needs it); leaving
-    retires the shim (:func:`discard_shim`), so a run declaring several
-    commands shares one directory and leaves nothing behind."""
+    retires the shim (:func:`discard_shim`) and the staged candidate
+    (:func:`discard_candidate`), so a run declaring several commands shares
+    one directory and one candidate and leaves nothing behind."""
     try:
         yield
     finally:
         discard_shim()
+        discard_candidate()
 
 
-def command_env() -> dict[str, str]:
+@contextmanager
+def scratch_argv(root: str, argv: Sequence[str]) -> Iterator[list[str]]:
+    """``argv`` as one launch runs it: every :data:`SCRATCH_TOKEN` replaced by
+    the absolute path of one new, empty directory outside the repository
+    ``root``, removed with its contents when the block ends, however it ends.
+    An ``argv`` without the token is yielded unchanged and creates nothing.
+
+    Raises :class:`OSError` -- the caller's launch failure -- when no such
+    directory can be made, including when the system temp directory
+    (``TMPDIR``) lies inside ``root``."""
+    if not any(SCRATCH_TOKEN in arg for arg in argv):
+        yield list(argv)
+        return
+    with tempfile.TemporaryDirectory(
+        prefix="klt-attest-scratch-", ignore_cleanup_errors=True
+    ) as scratch:
+        if Path(scratch).resolve().is_relative_to(Path(root).resolve()):
+            message = (
+                f"{SCRATCH_TOKEN} needs a temp directory outside the repository; "
+                "point TMPDIR elsewhere"
+            )
+            warn(f"klt: warning: {message}")
+            raise OSError(message)
+        yield [arg.replace(SCRATCH_TOKEN, scratch) for arg in argv]
+
+
+def command_env(takes_candidate: bool = False) -> dict[str, str]:
     """Environment for a declared command: the caller's, minus the tool
     venv's ``bin`` directory on ``PATH`` when running inside a venv (as under
     ``uvx``/pipx), so a bare ``python3`` resolves to the repo's interpreter
     rather than the tool's (#4192) -- plus the run-scoped ``klt``-only shim
     prepended, so a bare ``klt`` resolves to the entry point of the very
     ``klt`` running the attestation (#5565). Outside a venv the environment
-    is unchanged."""
+    is unchanged, except for ``$KLT_ATTEST_CANDIDATE``: a ``takes_candidate``
+    command (issue #8413) gets the staged candidate's absolute path, and
+    every other command has the variable removed, so an inherited one (a
+    nested attest) never reaches a command that did not ask for it."""
     env = dict(os.environ)
+    for name, path in (
+        (CANDIDATE_ENV, _candidate_path),
+        (CANDIDATE_RECORDS_ENV, _candidate_records_path),
+    ):
+        env.pop(name, None)
+        if takes_candidate and path is not None:
+            env[name] = path
     if sys.prefix == sys.base_prefix or "PATH" not in env:
         return env
     venv_bin = os.path.normcase(os.path.dirname(sys.executable))

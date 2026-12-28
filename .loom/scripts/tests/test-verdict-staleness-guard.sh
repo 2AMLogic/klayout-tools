@@ -287,6 +287,14 @@ if [[ "$1" == "forge" && "$2" == "disable-auto-merge" ]]; then
   fi
   exit 0
 fi
+if [[ "$1" == "forge" && "$2" == "doctor-handback" ]]; then
+  if [[ -f "$STUB_DIR_FROM_ENV/held-recovery-$3" && " $* " == *" --recover-held "* ]]; then
+    echo "LOOM-DOCTOR-HANDBACK HELD-REVIEW loom:review-requested on; stale approval off; Champion hold retained"
+    exit 0
+  fi
+  echo "LOOM-DOCTOR-HANDBACK NO-HELD-REVIEW no eligible held repair"
+  exit 10
+fi
 echo "stub loom-daemon: unexpected invocation: $*" >&2
 exit 64
 STUB
@@ -1129,6 +1137,20 @@ assert_eq "" "$COMMENTS_POSTED" "(q8) No comment on a held PR with nothing armed
 assert_eq "0" "$(get_field "$OUT" AUTO_MERGE_DISARMED)" "(q8) AUTO_MERGE_DISARMED=0"
 assert_contains "$DAEMON" "--hold loom:blocked" "(q8) The hold label is still passed through"
 
+# (q8a) The installed guard delegates the already-recorded held repair. It
+# does not attempt a raw label edit or treat ordinary blocked as eligible.
+reset_state
+pr_json_unarmed 247 "$SHA_B" "loom:pr" "loom:blocked"
+{ echo "["; verdict_comment "2026-09-22T22:00:00Z" "$SHA_A" "approved"; echo "]"; } > "$STUB_DIR/comments-247.json"
+touch "$STUB_DIR/held-recovery-247"
+run_guard 247 --clear
+assert_eq "12" "$RC" "(q8a) A requeued stale approval still returns the stale exit"
+assert_eq "1" "$(get_field "$OUT" CLEARED)" "(q8a) Native held-review success was observed"
+assert_contains "$DAEMON" "--expected-head-sha $SHA_B --recover-held" "(q8a) Recovery is bound to the guard's exact head"
+assert_eq "" "$WRITES" "(q8a) Only the native recovery owns the held label writes"
+assert_eq "" "$COMMENTS_POSTED" "(q8a) The guard does not duplicate the native audit"
+rm "$STUB_DIR/held-recovery-247"
+
 # (q9) Idempotent re-run: the transition was already announced, so no duplicate
 #      comment — but the disarm is NOT skipped by that shortcut. An arm still
 #      standing on a retry is exactly the state that must not survive, which is
@@ -1601,6 +1623,289 @@ printf '[%s]' "${V_LABEL_OP/changes-requested/pr}" > "$STUB_DIR/timeline-287.jso
 run_guard 287
 assert_eq "12" "$RC" "(v7) loom:pr keeps the strict marker rule"
 assert_eq "" "$(cat "$STUB_DIR/timeline-calls.log" 2>/dev/null)" "(v7) timeline not even read for an approval"
+
+# (v8) the #14470 incident, verbatim — the fixture that pins this script's
+# step 4b to the daemon pass's twin (`loom-daemon/src/claim_reconciliation/
+# verdict_send_back.rs` and its `verdict_send_back_tests.rs`, #15068): a bot
+# verdict marker names 3efb454a, the head is bcf2c895 and has not moved since
+# 2026-11-19, and an operator's hand-applied changes-requested label (no
+# marker — a human does not go through post-verdict.sh) lands a day later.
+# Both implementations must answer FRESH with nothing written; a change to
+# either side's conditions must be mirrored in the other's suite.
+reset_state
+pr_json 295 "bcf2c895d92b25e1a286ae31b98542f5835a0bba" "loom:changes-requested"
+{ echo "["; verdict_comment "2026-11-20T09:00:00Z" "3efb454aff553b10483684e2bf4ffdf5a8628a02" "changes-requested"; echo "]"; } > "$STUB_DIR/comments-295.json"
+printf '[%s]' '{"event":"committed","sha":"bcf2c895d92b25e1a286ae31b98542f5835a0bba","committed_date":"2026-11-19T01:07:00Z"},{"event":"labeled","label":{"name":"loom:changes-requested"},"actor":{"login":"rjwalters"},"created_at":"2026-11-21T00:43:32Z"}' > "$STUB_DIR/timeline-295.json"
+echo write > "$STUB_DIR/perm-rjwalters"
+run_guard 295 --clear
+assert_eq "0/FRESH/0" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(v8) the #14470 shape: an operator's hand-applied rejection at an unmoved head is FRESH"
+assert_eq "" "$WRITES$COMMENTS_POSTED$DAEMON" "(v8) nothing cleared or written"
+
+# --- (w) a prepared commit pushed after the verdict (#14516) ----------------
+# The Doctor commits the correction locally BEFORE Judge's verdict, then
+# fast-forwards the branch AFTER it. The timeline lists the `committed` entry by
+# its commit date (before the label) and a fast-forward emits no event, so "no
+# commit after the label" is true of a head the label never described. The
+# verdict writer (post-verdict.sh) posts the marker and applies the label under
+# one identity; that label is the writer's, not an operator send-back. The marker
+# comment is authored by the fleet identity (verdict_comment); a send-back is only
+# recognised from a different login.
+FLEET_LOGIN='loom-fleet-dispatch[bot]'
+W_LABEL_JUDGE='{"event":"labeled","label":{"name":"loom:changes-requested"},"actor":{"login":"'"$FLEET_LOGIN"'"},"created_at":"2026-11-01T10:00:02Z"}'
+
+# (w1) the observed ordering: commit listed before the verdict + label, both by the
+# marker's author. The rejection names SHA_A, the head is SHA_B -> STALE, and the
+# normal --clear path re-queues it for review.
+v_case 290 "$V_COMMIT,$W_LABEL_JUDGE"; echo write > "$STUB_DIR/perm-$FLEET_LOGIN"
+run_guard 290 --clear
+assert_eq "12/STALE/1" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(w1) Judge's own label after a prepared commit -> STALE and cleared"
+assert_eq "$SHA_A" "$(get_field "$OUT" MARKER_SHA)" "(w1) the rejection names the earlier head"
+assert_contains "$WRITES" "--add-label loom:review-requested" "(w1) re-review label added"
+assert_contains "$WRITES" "--remove-label loom:changes-requested" "(w1) stale rejection removed"
+
+# (w2) same identity, spelled with different case -> still the writer's label.
+v_case 291 "$V_COMMIT,${W_LABEL_JUDGE/loom-fleet-dispatch/Loom-Fleet-Dispatch}"; echo write > "$STUB_DIR/perm-Loom-Fleet-Dispatch[bot]"
+run_guard 291
+assert_eq "12" "$RC" "(w2) label actor matches the marker author case-insensitively -> STALE"
+
+# (w2b) the mirror of (w2): now it is the MARKER's login that is mixed-case and
+# the label actor's that is lower — so the compare must lower-case BOTH sides,
+# not only the actor's. Trusted through its MEMBER association (the fleet-App
+# pattern in the trust stub is case-sensitive).
+reset_state
+pr_json 296 "$SHA_B" "loom:changes-requested"
+{ echo "["; authored_verdict_comment "2026-11-01T10:00:00Z" "$SHA_A" "changes-requested" "Operator-One" "MEMBER"; echo "]"; } > "$STUB_DIR/comments-296.json"
+printf '[%s]' "$V_COMMIT,${V_LABEL_OP/operator1/operator-one}" > "$STUB_DIR/timeline-296.json"; echo write > "$STUB_DIR/perm-operator-one"
+run_guard 296 --clear
+assert_eq "12/STALE/1" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(w2b) mixed-case marker author vs lower-case label actor -> same identity, not a send-back: STALE"
+
+# (w2c) the same mixed-case marker author, but a genuinely different login on
+# the label -> still a send-back.
+reset_state
+pr_json 297 "$SHA_B" "loom:changes-requested"
+{ echo "["; authored_verdict_comment "2026-11-01T10:00:00Z" "$SHA_A" "changes-requested" "Operator-One" "MEMBER"; echo "]"; } > "$STUB_DIR/comments-297.json"
+printf '[%s]' "$V_COMMIT,$V_LABEL_OP" > "$STUB_DIR/timeline-297.json"; echo write > "$STUB_DIR/perm-operator1"
+run_guard 297 --clear
+assert_eq "0/FRESH/0" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(w2c) mixed-case marker author, different label actor -> send-back: FRESH"
+assert_eq "" "$WRITES$COMMENTS_POSTED$DAEMON" "(w2c) nothing cleared or written"
+
+# (w3) an explicit hold still suppresses the clear on the new STALE path.
+v_case 292 "$V_COMMIT,$W_LABEL_JUDGE"; echo write > "$STUB_DIR/perm-$FLEET_LOGIN"
+pr_json 292 "$SHA_B" "loom:changes-requested" "loom:blocked"
+run_guard 292 --clear
+assert_eq "12/STALE/0" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(w3) hold label -> STALE reported, nothing cleared"
+assert_eq "" "$WRITES" "(w3) no label writes under a hold"
+
+# (w4) marker author unreadable (a trusted comment carrying no login) is insufficient
+# evidence: the operator send-back is not assumed -> STALE.
+reset_state
+pr_json 293 "$SHA_B" "loom:changes-requested"
+printf '[{"author_association":"MEMBER","created_at":"2026-11-01T10:00:00Z","body":"<!-- loom:verdict-sha sha=%s verdict=changes-requested -->"}]' "$SHA_A" > "$STUB_DIR/comments-293.json"
+printf '[%s]' "$V_COMMIT,$V_LABEL_OP" > "$STUB_DIR/timeline-293.json"; echo write > "$STUB_DIR/perm-operator1"
+run_guard 293
+assert_eq "12" "$RC" "(w4) marker author unknown -> STALE"
+
+# (w5) the real operator send-back is kept even when the judge labelled first: the
+# LATEST labeled event is a trusted human's, a different login than the marker's.
+v_case 294 "$V_COMMIT,$W_LABEL_JUDGE,$V_LABEL_OP"; echo write > "$STUB_DIR/perm-operator1"; echo write > "$STUB_DIR/perm-$FLEET_LOGIN"
+run_guard 294 --clear
+assert_eq "0/FRESH/0" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(w5) later trusted human send-back on the current head -> FRESH"
+assert_eq "" "$WRITES$COMMENTS_POSTED$DAEMON" "(w5) nothing cleared or written"
+
+# --- (x) a Champion-held stale approval is re-queued with the hold kept (#15867)
+# The deadlock this closes: Judge approved SHA_A, Champion held at SHA_A (a
+# trusted hold notice carrying `champion:hold-state head=<sha>`, `loom:blocked`
+# on), and the branch was refreshed to SHA_B. The guard reported STALE but
+# suppressed the clear because of the hold, so Judge never re-reviewed the new
+# head, Champion never reached its own hold re-bind (#14833), and `merge-pr.sh
+# --release-hold` refused forever on the head mismatch.
+#
+# Champion's own hold is the one exception to the hold suppression: the stale
+# approval is retired exactly as on an unheld PR (`loom:pr` ->
+# `loom:review-requested`, the old/new SHA comment, the auto-merge disarm), and
+# `loom:blocked` is never touched. Judge's queue serves a
+# `loom:review-requested` + `loom:blocked` PR with a standing hold marker
+# (`pr_planning::mark_champion_holds`, #11861), so the PR is reviewed again.
+# Every other park (a human's `loom:operator`, `loom:frozen`, a bare
+# `loom:blocked` with no Champion marker, a held rejection) is suppressed
+# exactly as before.
+hold_comment() {
+    # hold_comment <created_at> <head> [auth] : a trusted Champion merge-risk
+    # hold notice, as champion-pr-merge.md's hold template writes it.
+    local auth=""
+    [[ -n "${3:-}" ]] && auth=" auth=$3"
+    printf '{%s,"created_at":"%s","body":"<!-- champion:merge-risk-hold -->\\n<!-- champion:hold-state head=%s%s -->\\n**Champion: Holding for Human Merge**\\n\\nA kept-set file changed."}' "$FLEET_USER" "$1" "$2" "$auth"
+}
+held_pr() {
+    # held_pr <pr-number> <head-sha> <comments-json-body> [label ...] : an
+    # OPEN, unarmed PR with nothing armed (the stub answers DISARMED=0).
+    local n="$1" sha="$2" comments="$3"; shift 3
+    pr_json_unarmed "$n" "$sha" "$@"
+    printf '[%s]' "$comments" > "$STUB_DIR/comments-$n.json"
+}
+
+# (x1) Champion-held, stale, nothing armed: re-queued with the hold kept.
+reset_state
+held_pr 300 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A")" "loom:pr" "loom:blocked"
+run_guard 300 --clear
+assert_eq "12/STALE/1" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(x1) Champion-held stale approval -> STALE, cleared"
+assert_eq "$SHA_A" "$(get_field "$OUT" MARKER_SHA)" "(x1) the approval names the old head"
+assert_contains "$WRITES" "--add-label loom:review-requested --remove-label loom:pr --remove-label loom:changes-requested" "(x1) re-queued exactly as an unheld PR would be"
+assert_not_contains "$WRITES" "loom:blocked" "(x1) the hold label is never written"
+assert_contains "$COMMENTS_POSTED" "<!-- loom:verdict-stale from=$SHA_A to=$SHA_B -->" "(x1) the usual old/new SHA comment is posted"
+assert_contains "$COMMENTS_POSTED" "Champion's hold stays" "(x1) the comment says the hold is kept"
+assert_contains "$COMMENTS_POSTED" "hold-state head=$SHA_A" "(x1) the comment names the head the hold was recorded at"
+assert_contains "$OUT" "Champion's own hold kept" "(x1) REASON names the kept hold"
+assert_eq "0" "$(get_field "$OUT" AUTO_MERGE_DISARMED)" "(x1) nothing was armed"
+assert_contains "$DAEMON" "--hold loom:blocked" "(x1) the hold label is passed to the disarm for its audit comment"
+assert_eq "" "$GRAPHQL" "(x1) no inline forge mutation (PR #8990)"
+
+# (x2) The same PR with auto-merge armed: the disarm still fires first, and
+#      then the approval is retired with the hold kept.
+reset_state
+pr_json_armed 301 "$SHA_B" "loom:pr" "loom:blocked"
+printf '[%s]' "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A")" > "$STUB_DIR/comments-301.json"
+run_guard 301 --clear
+assert_eq "12/1/1" "$RC/$(get_field "$OUT" CLEARED)/$(get_field "$OUT" AUTO_MERGE_DISARMED)" "(x2) armed held PR -> STALE, cleared, disarmed"
+assert_contains "$DAEMON" "forge disable-auto-merge 301" "(x2) the disarm fired"
+assert_contains "$WRITES" "--remove-label loom:pr" "(x2) the stale approval is retired"
+
+# (x3) The sequence with a moved head, end to end: after (x1) Judge approves
+#      the new head (a fresh approved marker at SHA_B, `loom:pr` back beside the
+#      hold, the hold-state record still at SHA_A). The guard now answers FRESH
+#      and writes nothing, so Champion's pass proceeds past Part 2 to the
+#      criteria that re-record the hold at SHA_B (#14833) or release it, which
+#      is what lets `merge-pr.sh --release-hold` stop refusing.
+reset_state
+held_pr 302 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A"),$(plain_comment "2026-11-21T08:00:00Z" "<!-- loom:verdict-stale from=$SHA_A to=$SHA_B --> cleared"),$(verdict_comment "2026-11-21T09:00:00Z" "$SHA_B" "approved")" "loom:pr" "loom:blocked"
+run_guard 302 --clear
+assert_eq "0/FRESH/0" "$RC/$(get_field "$OUT" DECISION)/$(get_field "$OUT" CLEARED)" "(x3) Judge approved the new head -> FRESH, nothing cleared"
+assert_eq "$SHA_B" "$(get_field "$OUT" MARKER_SHA)" "(x3) the approval names the current head"
+assert_eq "" "$WRITES$COMMENTS_POSTED$DAEMON" "(x3) Champion's pass continues to its own hold criteria"
+
+# (x4) The head moves again before Judge reviews: no verdict label stands, so
+#      there is nothing to clear and the hold is left alone.
+reset_state
+held_pr 303 "$SHA_C" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A"),$(plain_comment "2026-11-21T08:00:00Z" "<!-- loom:verdict-stale from=$SHA_A to=$SHA_B --> cleared")" "loom:review-requested" "loom:blocked"
+run_guard 303 --clear
+assert_eq "10/NO_VERDICT" "$RC/$(get_field "$OUT" DECISION)" "(x4) re-queued PR with no verdict label -> NO_VERDICT"
+assert_eq "" "$WRITES$COMMENTS_POSTED$DAEMON" "(x4) nothing written"
+
+# (x5) A person's hold beside Champion's is still a person's: `loom:operator`
+#      (under any name) or `loom:frozen` keeps the whole clear suppressed,
+#      through the registry answer and through the older-daemon fallback.
+for park in loom:operator loom:frozen loom:operator-only loom:operator-blocked; do
+  for source in fallback registry; do
+    reset_state
+    rm -f "$STUB_DIR/hold-labels"
+    if [[ "$source" == "registry" ]]; then
+      if [[ -n "$LOOM_TEST_REAL_DAEMON" && -x "$LOOM_TEST_REAL_DAEMON" ]]; then
+        "$LOOM_TEST_REAL_DAEMON" labels list --property hold --with-retired > "$STUB_DIR/hold-labels"
+      else
+        printf '%s\n' loom:blocked loom:operator loom:frozen loom:operator-only loom:operator-decision \
+          loom:operator-mechanical loom:operator-blocked loom:needs-capability > "$STUB_DIR/hold-labels"
+      fi
+    fi
+    held_pr 304 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A")" "loom:pr" "loom:blocked" "$park"
+    run_guard 304 --clear
+    assert_eq "12" "$RC" "(x5) $park beside the hold ($source) -> exit 12"
+    assert_eq "0" "$(get_field "$OUT" CLEARED)" "(x5) $park beside the hold ($source) -> CLEARED=0"
+    assert_contains "$OUT" "clear suppressed" "(x5) $park beside the hold ($source) -> REASON names the suppression"
+    assert_eq "" "$WRITES$COMMENTS_POSTED" "(x5) $park beside the hold ($source) -> no label write, no comment"
+  done
+done
+rm -f "$STUB_DIR/hold-labels"
+
+# (x6) The registry answer alone (no other park) is enough: Champion's hold is
+#      recognised through `labels list` as well as through the fallback list.
+reset_state
+if [[ -n "$LOOM_TEST_REAL_DAEMON" && -x "$LOOM_TEST_REAL_DAEMON" ]]; then
+  "$LOOM_TEST_REAL_DAEMON" labels list --property hold --with-retired > "$STUB_DIR/hold-labels"
+else
+  printf '%s\n' loom:blocked loom:operator loom:frozen loom:operator-only loom:operator-decision \
+    loom:operator-mechanical loom:operator-blocked loom:needs-capability > "$STUB_DIR/hold-labels"
+fi
+held_pr 305 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A")" "loom:pr" "loom:blocked"
+run_guard 305 --clear
+assert_eq "12/1" "$RC/$(get_field "$OUT" CLEARED)" "(x6) registry hold list -> re-queued with the hold kept"
+assert_contains "$WRITES" "--remove-label loom:pr" "(x6) the stale approval is retired"
+rm -f "$STUB_DIR/hold-labels"
+
+# (x7) No Champion marker: a bare `loom:blocked` beside a stale approval is
+#      another actor's park (q8's shape) and stays suppressed, even when the
+#      verdict marker is present.
+reset_state
+held_pr 306 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(plain_comment "2026-11-20T10:00:00Z" "parked by a person")" "loom:pr" "loom:blocked"
+run_guard 306 --clear
+assert_eq "12/0" "$RC/$(get_field "$OUT" CLEARED)" "(x7) no Champion marker -> suppressed"
+assert_eq "" "$WRITES$COMMENTS_POSTED" "(x7) no Champion marker -> nothing written"
+
+# (x8) An untrusted author's hold-state marker is prose, not state (#9548): it
+#      does not turn a foreign park into Champion's hold.
+reset_state
+printf '[%s,%s]' "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved")" "$(printf '{"user":{"login":"someone-else"},"author_association":"NONE","created_at":"2026-11-20T10:00:00Z","body":"<!-- champion:merge-risk-hold -->\\n<!-- champion:hold-state head=%s -->"}' "$SHA_A")" > "$STUB_DIR/comments-307.json"
+pr_json_unarmed 307 "$SHA_B" "loom:pr" "loom:blocked"
+run_guard 307 --clear
+assert_eq "12/0" "$RC/$(get_field "$OUT" CLEARED)" "(x8) untrusted hold-state marker -> suppressed"
+assert_eq "" "$WRITES$COMMENTS_POSTED" "(x8) untrusted hold-state marker -> nothing written"
+
+# (x9) A documentation placeholder (`head=<sha>`) is not a record.
+reset_state
+held_pr 308 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(plain_comment "2026-11-20T10:00:00Z" "the hold records \`<!-- champion:hold-state head=<sha> -->\`")" "loom:pr" "loom:blocked"
+run_guard 308 --clear
+assert_eq "12/0" "$RC/$(get_field "$OUT" CLEARED)" "(x9) placeholder head -> suppressed"
+
+# (x10) A held REJECTION is not this case: Doctor owns `loom:changes-requested`
+#       beside `loom:blocked` (#11861), so the clear stays suppressed.
+reset_state
+held_pr 309 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "changes-requested"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A")" "loom:changes-requested" "loom:blocked"
+run_guard 309 --clear
+assert_eq "12/0" "$RC/$(get_field "$OUT" CLEARED)" "(x10) held rejection -> suppressed"
+assert_eq "" "$WRITES$COMMENTS_POSTED" "(x10) held rejection -> nothing written"
+
+# (x11) An approval with no verdict marker at all (#9258) is not re-queued on a
+#       held PR either: this path retires an approval that names a gone tree.
+reset_state
+held_pr 310 "$SHA_B" "$(plain_comment "2026-11-20T09:00:00Z" "@-"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A")" "loom:pr" "loom:blocked"
+run_guard 310 --clear
+assert_eq "12/0" "$RC/$(get_field "$OUT" CLEARED)" "(x11) unanchored approval on a Champion hold -> suppressed"
+assert_eq "" "$WRITES$COMMENTS_POSTED" "(x11) unanchored approval on a Champion hold -> nothing written"
+
+# (x12) The `auth=` digest Champion records beside the head (#12933) is accepted.
+reset_state
+held_pr 311 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A" 0123456789abcdef)" "loom:pr" "loom:blocked"
+run_guard 311 --clear
+assert_eq "12/1" "$RC/$(get_field "$OUT" CLEARED)" "(x12) marker with auth= digest -> re-queued with the hold kept"
+
+# (x13) A verified Doctor repair still goes through the native recovery: the
+#       daemon owns those label writes, and the guard adds nothing.
+reset_state
+held_pr 312 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A")" "loom:pr" "loom:blocked"
+touch "$STUB_DIR/held-recovery-312"
+run_guard 312 --clear
+assert_eq "12/1" "$RC/$(get_field "$OUT" CLEARED)" "(x13) native held recovery observed"
+assert_contains "$OUT" "verified held repair returned to Judge" "(x13) REASON names the native recovery, not the hold-kept path"
+assert_eq "" "$WRITES$COMMENTS_POSTED" "(x13) the guard writes nothing over the native recovery"
+rm -f "$STUB_DIR/held-recovery-312"
+
+# (x14) Idempotent: the transition already announced (a hand-re-added `loom:pr`),
+#       the flip is retried and no second comment is posted.
+reset_state
+held_pr 313 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A"),$(plain_comment "2026-11-21T08:00:00Z" "<!-- loom:verdict-stale from=$SHA_A to=$SHA_B --> already announced")" "loom:pr" "loom:blocked"
+run_guard 313 --clear
+assert_eq "12/1" "$RC/$(get_field "$OUT" CLEARED)" "(x14) retry -> re-queued again"
+assert_contains "$WRITES" "--remove-label loom:pr" "(x14) the label flip is retried"
+assert_eq "" "$COMMENTS_POSTED" "(x14) no duplicate comment"
+
+# (x15) The trusted listing is what the marker is read from: when the trust
+#       filter cannot run, a `loom:pr` reads UNVERIFIABLE (u6) and nothing here
+#       changes that.
+reset_state
+held_pr 314 "$SHA_B" "$(verdict_comment "2026-11-20T09:00:00Z" "$SHA_A" "approved"),$(hold_comment "2026-11-20T10:00:00Z" "$SHA_A")" "loom:pr" "loom:blocked"
+touch "$STUB_DIR/trust-verb-missing"
+run_guard 314 --clear
+assert_eq "11/0" "$RC/$(get_field "$OUT" CLEARED)" "(x15) unauthenticated markers -> UNVERIFIABLE, nothing cleared"
+assert_eq "" "$WRITES$COMMENTS_POSTED" "(x15) nothing written"
 
 # --- Summary -------------------------------------------------------------
 echo ""

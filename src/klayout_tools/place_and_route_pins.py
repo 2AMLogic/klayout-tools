@@ -23,6 +23,9 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_groups import FENCE, GUIDE, region_kind
+
 EDGE_TO_REGION = {
     "north": "top",
     "east": "right",
@@ -102,7 +105,6 @@ def check_pin_constraints(
 ) -> None:
     """Raise when a pattern matches no top-level port, or a port is matched by
     two entries. No-op when the port list is unknown."""
-    from .place_and_route_request import PlaceAndRouteError
 
     if ports is None:
         return
@@ -140,7 +142,8 @@ def pin_constraint_lines(constraints: list[dict[str, Any]]) -> list[str]:
         region = EDGE_TO_REGION[entry["edge"]]
         span = entry.get("range_um")
         interval = f"{span[0]:g}-{span[1]:g}" if span else "*"
-        names = " ".join(_tcl_word(p) for p in entry["pins"])
+        # Inside a braced word `[`/`]` are literal, which is what `a[3]` needs.
+        names = " ".join(entry["pins"])
         flags = " -group -order" if entry.get("ordered") else ""
         lines.append(
             f"set_io_pin_constraint -pin_names {{{names}}} "
@@ -189,11 +192,6 @@ def slot_shortage_hint(
         else:
             parts.append(match.group(0))
     return "; ".join(parts) + " -- widen range_um or drop it for those entries"
-
-
-def _tcl_word(pattern: str) -> str:
-    # Inside a braced word `[`/`]` are literal, which is what `a[3]` needs.
-    return pattern
 
 
 def read_def_pins(def_path: str) -> list[dict[str, Any]] | None:
@@ -324,19 +322,36 @@ def pin_abutment(
 _COMPONENTS_STMT_RE = re.compile(r"-\s+(\S+)\s+\S+([^;]*);")
 
 
+def _read_components(
+    text: str, start: int, end: int
+) -> list[tuple[str, int | None, int | None]]:
+    """``(name, x, y)`` per COMPONENT between ``start`` and ``end``."""
+    placed: list[tuple[str, int | None, int | None]] = []
+    if start >= 0 and end >= 0:
+        for name, rest in _COMPONENTS_STMT_RE.findall(text[start:end]):
+            at = _PIN_PLACED_RE.search(rest)
+            x, y = (int(at.group(1)), int(at.group(2))) if at else (None, None)
+            placed.append((name.replace("\\", ""), x, y))
+    return placed
+
+
 def read_def_instance_groups(
-    def_path: str, groups: list[dict[str, Any]]
+    def_path: str,
+    groups: list[dict[str, Any]],
+    fence_members: set[str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Placed-origin bounding box of each ``request.instance_groups`` entry,
     read from the DEF ``COMPONENTS`` section (issue #4344), or ``None`` when
     the DEF is unreadable or has no ``UNITS``.
 
     Each result is ``{name, matched, bbox, max_extent_um, within_extent}``:
-    ``matched`` counts the instances whose name matches any glob of the group;
-    ``bbox`` is ``{x_min_um, x_max_um, y_min_um, y_max_um}`` over the *origins*
-    of those that are placed (COMPONENTS carries no master size), or ``None``
-    when none are; ``within_extent`` is ``None`` unless ``max_extent_um`` was
-    given and a ``bbox`` exists.
+    ``matched`` counts the instances whose name matches any glob of the group
+    (for a hard fence, only the ``fence_members`` recorded at installation,
+    when given -- issue #11303); ``bbox`` is
+    ``{x_min_um, x_max_um, y_min_um, y_max_um}`` over the *origins* of the
+    placed ones or ``None`` when none is; ``within_extent`` is ``None`` unless
+    ``max_extent_um`` was given and a ``bbox`` exists. A guide group
+    additionally carries ``region_type`` and ``inside_fraction`` (#11289).
     """
     try:
         with open(def_path, encoding="utf-8", errors="replace") as handle:
@@ -348,21 +363,14 @@ def read_def_instance_groups(
         return None
     scale = int(units.group(1))
     start = text.find("\nCOMPONENTS ")
-    end = text.find("END COMPONENTS", start)
-    placed: list[tuple[str, int | None, int | None]] = []
-    if start >= 0 and end >= 0:
-        for name, rest in _COMPONENTS_STMT_RE.findall(text[start:end]):
-            at = _PIN_PLACED_RE.search(rest)
-            placed.append(
-                (
-                    name.replace("\\", ""),
-                    int(at.group(1)) if at else None,
-                    int(at.group(2)) if at else None,
-                )
-            )
-    names = [name for name, _, _ in placed]
+    placed = _read_components(text, start, text.find("END COMPONENTS", start))
+    all_names = [name for name, _, _ in placed]
+    members = all_names
+    if fence_members is not None:
+        members = [name for name in all_names if name in fence_members]
     results: list[dict[str, Any]] = []
     for group in groups:
+        names = members if region_kind(group) == FENCE else all_names
         hits = {
             hit for pattern in group["instances"] for hit in match_pins(pattern, names)
         }
@@ -397,16 +405,44 @@ def read_def_instance_groups(
         }
         region = group.get("region_um")
         if region is not None:
-            result["region_um"] = region
-            unmatched = any(not match_pins(pat, names) for pat in group["instances"])
-            result["within_region"] = (
-                None if unmatched else _within_region(origins, region, scale, hits)
-            )
+            result.update(_region_report(group, names, hits, origins, region, scale))
         order = group.get("order")
         if order is not None:
             result["order"] = _measure_order(group["instances"], placed, order, scale)
         results.append(result)
     return results
+
+
+def _region_report(
+    group: dict[str, Any],
+    names: list[str],
+    hits: set[str],
+    origins: Sequence[tuple[int | None, int | None]],
+    region: list[float],
+    scale: int,
+) -> dict[str, Any]:
+    """The ``region_um`` echo with ``within_region``; a guide group adds its
+    ``region_type`` and ``inside_fraction``, the share of its placed origins
+    inside the rectangle (``None`` when none is placed -- issue #11289)."""
+    unmatched = any(not match_pins(pat, names) for pat in group["instances"])
+    report: dict[str, Any] = {
+        "region_um": region,
+        "within_region": None
+        if unmatched
+        else _within_region(origins, region, scale, hits),
+    }
+    if region_kind(group) == GUIDE:
+        placed = [(x, y) for x, y in origins if x is not None and y is not None]
+        inside = sum(_inside_region(x, y, region, scale) for x, y in placed)
+        report["region_type"] = GUIDE
+        report["inside_fraction"] = round(inside / len(placed), 4) if placed else None
+    return report
+
+
+def _inside_region(x: int, y: int, region: list[float], scale: int) -> bool:
+    """Whether a placed origin in DEF units lies in the closed rectangle."""
+    x0, y0, x1, y1 = region
+    return x0 <= x / scale <= x1 and y0 <= y / scale <= y1
 
 
 def _within_region(
@@ -419,9 +455,8 @@ def _within_region(
     member is placed or any matched member is unplaced."""
     if not origins or len(origins) != len(hits):
         return None
-    x0, y0, x1, y1 = region
     return all(
-        x0 <= x / scale <= x1 and y0 <= y / scale <= y1
+        _inside_region(x, y, region, scale)
         for x, y in origins
         if x is not None and y is not None
     )

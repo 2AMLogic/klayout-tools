@@ -26,6 +26,7 @@ from klayout_tools.decks import (
     get_extraction_deck,
     get_parasitics_deck,
 )
+from klayout_tools.extract_cut_resistance import cut_resistance_resolver
 
 PDK_COMMIT = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
 
@@ -118,10 +119,28 @@ def test_sky130_cuts_are_not_uniform():
     assert len({c.nominal_ohm for c in get_parasitics_deck("sky130").cuts}) > 1
 
 
-@pytest.mark.parametrize("deck_name", ["sg13g2", "sg13cmos5l"])
-def test_uncurated_decks_report_every_pair_as_a_gap(deck_name):
-    ext = get_extraction_deck(deck_name)
-    par = get_parasitics_deck(deck_name)
+def test_sky130_poly_contact_matches_published_values():
+    """The poly->li1 contact (`pc`, issue #6917): `contact pc,xpc 152000` /
+    `252000` / `52000` (milliohm per cut) in sky130A.tech's nominal / high-R
+    / low-R blocks -- the same three blocks (L5131 / L5179 / L5227) as the
+    `cuts` rows above."""
+    pc = get_parasitics_deck("sky130").poly_contact
+    assert pc is not None
+    assert pc.nominal_ohm == pytest.approx(152000 / 1000)
+    assert pc.high_ohm == pytest.approx(252000 / 1000)
+    assert pc.low_ohm == pytest.approx(52000 / 1000)
+    assert pc.resistance(NOMINAL_CORNER) == pc.nominal_ohm
+
+
+def test_sg13cmos5l_leaves_the_poly_contact_uncurated():
+    deck = get_parasitics_deck("sg13cmos5l")
+    assert deck.poly_contact is None
+    assert deck.diffusion_contacts == ()
+
+
+def test_uncurated_sg13cmos5l_reports_every_pair_as_a_gap():
+    ext = get_extraction_deck("sg13cmos5l")
+    par = get_parasitics_deck("sg13cmos5l")
     assert par.cuts == ()
     gaps = describe_cut_resistance_gaps(par, len(ext.metals))
     assert gaps == [
@@ -129,6 +148,57 @@ def test_uncurated_decks_report_every_pair_as_a_gap(deck_name):
         for i in range(len(ext.metals) - 1)
     ]
     assert gaps
+
+
+# sg13g2 (issue #9895), nominal only: `contact` rows of the
+# `variants (),(lvs)` block, lines 90-97 of
+# `ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech` at IHP-Open-PDK
+# `5cccb161f7492697cfa52eb14dc03beb00bdca9e` (v0.3.0), in milliohm per cut.
+# `libs.tech/parasitics/itf/sg13g2_typ.itf` lines 45-53 publish the same
+# values as `RPV`.
+
+# magic `contact` row -> the deck landing it prices -> milliohm per cut
+SG13G2_NOMINAL_CUTS = (
+    ("pc", ("poly", "metal0"), 15000),
+    ("alldiffcont", ("nfet_sd", "metal0"), 17000),
+    ("alldiffcont", ("pfet_sd", "metal0"), 17000),
+    ("via1", ("metal0", "metal1"), 9000),
+    ("via2", ("metal1", "metal2"), 9000),
+    ("via3", ("metal2", "metal3"), 9000),
+    ("via4", ("metal3", "metal4"), 9000),
+    ("via5", ("metal4", "metal5"), 2200),
+    ("via6", ("metal5", "metal6"), 1100),
+)
+
+
+def test_sg13g2_landings_resolve_to_the_published_nominal_values():
+    """Every landing the resistance graph models on sg13g2 resolves to its
+    magic nominal per-cut value in ohms. Magic's `metal6`/`metal7` are the
+    deck's TopMetal1/TopMetal2, so `via5`/`via6` are TopVia1/TopVia2 and the
+    six `cuts` rows run `lower_metal_index` 0..5 over the seven metals. The
+    one drawn `Cont` layer is two rows, told apart by the role it lands on."""
+    ext = get_extraction_deck("sg13g2")
+    par = get_parasitics_deck("sg13g2")
+    assert len(ext.metals) == 7 and len(ext.vias) == 6
+    assert [cut.lower_metal_index for cut in par.cuts] == list(range(6))
+    assert par.poly_contact is not None
+    rows = {("poly", "metal0"): par.poly_contact}
+    rows.update(((role, "metal0"), cut) for role, cut in par.diffusion_contacts)
+    rows.update(
+        ((f"metal{cut.lower_metal_index}", f"metal{cut.lower_metal_index + 1}"), cut)
+        for cut in par.cuts
+    )
+    assert sorted(rows) == sorted(
+        landing for _row, landing, _mohm in SG13G2_NOMINAL_CUTS
+    )
+    resolve = cut_resistance_resolver(None, par)
+    for row, landing, mohm in SG13G2_NOMINAL_CUTS:
+        cut = rows[landing]
+        assert cut.name == row
+        assert cut.nominal_ohm == pytest.approx(mohm / 1000)
+        assert cut.resistance(NOMINAL_CORNER) == cut.nominal_ohm
+        assert resolve(*landing) == pytest.approx(mohm / 1000)
+    assert describe_cut_resistance_gaps(par, len(ext.metals)) == []
 
 
 def test_default_deck_has_no_cut_data_and_unpublished_corners_are_none():
@@ -210,4 +280,19 @@ def test_cut_rows_match_local_tech_file_when_available(deck_name):
                 deck_name,
                 cut.name,
                 corner,
+            )
+
+
+@pytest.mark.parametrize("deck_name", ["gf180mcu", "sky130"])
+def test_device_contacts_match_local_tech_file_when_available(deck_name):
+    path = _tech_file(deck_name)
+    if path is None:
+        pytest.skip("pinned PDK tech file not installed locally")
+    blocks = _contact_blocks(path.read_text())
+    deck = get_parasitics_deck(deck_name)
+    contacts = [deck.poly_contact, *(cut for _, cut in deck.diffusion_contacts)]
+    for cut in contacts:
+        for corner in (NOMINAL_CORNER, HIGH_CORNER, LOW_CORNER):
+            assert cut.resistance(corner) == pytest.approx(
+                blocks[corner][cut.name] / 1000
             )

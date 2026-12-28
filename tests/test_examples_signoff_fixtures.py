@@ -244,9 +244,16 @@ def test_committed_drc_envelope_carries_the_current_coverage_rollup():
     # `rules_skipped` disclosure still lists them all.
     assert coverage["skipped"] == []
     assert coverage["inapplicable"], "expected inapplicable absent-layer rules"
+    # One rule is inapplicable for another reason (#10366): `diff.angle.2`
+    # checks diff inside `areaid_en & uhvi`, and the block draws diff but
+    # neither marker, so that rule's own checked region is empty.
     for entry in coverage["inapplicable"]:
         assert set(entry) == {"id", "reason"}
-        assert entry["reason"] == "no_applicable_geometry"
+        assert entry["reason"] == (
+            "inapplicable_empty_checked_region"
+            if entry["id"] == "diff.angle.2"
+            else "no_applicable_geometry"
+        )
     assert [entry["id"] for entry in coverage["inapplicable"]] == (
         coverage["rules_skipped"]
     )
@@ -267,6 +274,14 @@ def test_committed_lvs_envelope_carries_the_current_check_blocks():
         assert lvs[block]["reason"], f"{block} must say why it checked nothing"
         assert lvs[block]["findings"] == []
     assert "hints_applied" in lvs
+    # Issue #8197: the effective top-level pin anchoring state is a named
+    # block on every report -- here off, since the fixture's plain-element
+    # reference form defaults anchoring off and the request does not opt in.
+    assert lvs["top_level_pin_anchoring"] == {
+        "enabled": False,
+        "anchored_pin_count": 0,
+    }
+    assert lvs["options"]["anchor_top_level_pins"] is None
 
 
 def test_manifest_pin_still_matches_the_committed_drc_envelope():

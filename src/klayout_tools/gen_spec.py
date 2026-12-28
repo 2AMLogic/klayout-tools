@@ -10,6 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .gen_base import GenError
+
 
 @dataclass(frozen=True)
 class _GeneratorSpec:
@@ -23,11 +25,12 @@ class _GeneratorSpec:
     name: str
     summary: str
     #: Fallback output database unit (um) -- used only when the resolved
-    #: PDK's own tech LEF declares no ``DATABASE MICRONS`` value (or ships
-    #: no readable tech LEF at all), since :func:`_produce` prefers
-    #: :func:`~klayout_tools.pdk.resolve_pdk_dbu`'s PDK-derived answer
-    #: (issue #1496). Every registered generator declares ``0.001``, the dbu
-    #: `klt gen` unconditionally wrote at before that change.
+    #: PDK resolves no output dbu at all (:func:
+    #: `~klayout_tools.pdk_output_dbu.resolve_output_dbu` returns ``None``: no family
+    #: stream requirement -- issue #5721 -- and no tech LEF ``DATABASE
+    #: MICRONS`` -- issue #1496). Every registered generator declares
+    #: ``0.001``, the dbu `klt gen` unconditionally wrote at before those
+    #: changes.
     dbu: float
     validate: Callable[[dict[str, Any]], None]
     describe: Callable[[dict[str, Any], float, dict[str, Any]], dict[str, Any]]
@@ -35,3 +38,16 @@ class _GeneratorSpec:
     #: Flatten the PCell variant into the top cell (``asap7_finfet``: ``klt
     #: extract``'s FinFET path finds no devices in a hierarchical stream).
     flatten_output: bool = False
+
+    def describe_checked(
+        self, params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Report failures through the generator's public error contract."""
+        try:
+            return self.describe(params, dbu, pdk_info)
+        except GenError:
+            raise
+        except Exception as exc:
+            raise GenError(
+                f"generator '{self.name}': could not describe layout: {exc}"
+            ) from exc

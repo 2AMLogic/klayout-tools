@@ -75,7 +75,7 @@ def _print_summary_text(report: dict) -> None:
     if not entries:
         return
 
-    rows = [
+    rows: list[tuple[str, ...]] = [
         (entry["id"] or "-", entry["title"] or "-", entry["spec_class"] or "-")
         for entry in entries
     ]
@@ -103,35 +103,43 @@ def _print_show_text(report: dict) -> None:
     if layout_idioms:
         print(f"layout_idioms: {', '.join(layout_idioms)}")
 
-    source = entry.get("source") or {}
+    _print_source_text(entry.get("source") or {})
+
+    notes = entry.get("notes")
+    if notes:
+        print(f"notes: {notes}")
+
+    if artifacts := entry.get("artifacts"):
+        _print_artifacts_text(artifacts)
+    if measured := entry.get("measured"):
+        _print_measured_text(measured)
+
+
+def _print_source_text(source: dict) -> None:
     print(f"source.citation: {source.get('citation')}")
     if source.get("url"):
         print(f"source.url: {source['url']}")
     if source.get("license_or_openness"):
         print(f"source.license_or_openness: {source['license_or_openness']}")
 
-    notes = entry.get("notes")
-    if notes:
-        print(f"notes: {notes}")
 
-    artifacts = entry.get("artifacts")
-    if artifacts:
-        if artifacts.get("netlist"):
-            print(f"artifacts.netlist: {artifacts['netlist']}")
-        if artifacts.get("layout"):
-            print(f"artifacts.layout: {artifacts['layout']}")
-        if artifacts.get("notes"):
-            print(f"artifacts.notes: {artifacts['notes']}")
+def _print_artifacts_text(artifacts: dict) -> None:
+    if artifacts.get("netlist"):
+        print(f"artifacts.netlist: {artifacts['netlist']}")
+    if artifacts.get("layout"):
+        print(f"artifacts.layout: {artifacts['layout']}")
+    if artifacts.get("notes"):
+        print(f"artifacts.notes: {artifacts['notes']}")
 
-    measured = entry.get("measured")
-    if measured:
-        print(f"measured.pdk: {measured.get('pdk')}")
-        print(f"measured.corner: {measured.get('corner')}")
-        if measured.get("supply_v") is not None:
-            print(f"measured.supply_v: {measured['supply_v']}")
-        for figure in measured.get("figures") or []:
-            value = f"{figure['name']}={figure['value']}{figure['unit']}"
-            print(f"measured.figures: {value}")
+
+def _print_measured_text(measured: dict) -> None:
+    print(f"measured.pdk: {measured.get('pdk')}")
+    print(f"measured.corner: {measured.get('corner')}")
+    if measured.get("supply_v") is not None:
+        print(f"measured.supply_v: {measured['supply_v']}")
+    for figure in measured.get("figures") or []:
+        value = f"{figure['name']}={figure['value']}{figure['unit']}"
+        print(f"measured.figures: {value}")
 
 
 def _print_validate_text(report: dict) -> None:

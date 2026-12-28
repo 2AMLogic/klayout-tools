@@ -6,6 +6,7 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools.decks import get_extraction_deck
+from klayout_tools.extract import run_extract
 from klayout_tools.pdk_models import (
     create_model_binding_delegate,
     resolve_device_bindings,
@@ -66,3 +67,27 @@ def test_other_pdk_has_no_fallback():
     deck = get_extraction_deck("gf180mcu")
     bindings = resolve_device_bindings("gf180mcu", "gf180mcu", deck)
     assert all(b.narrow_fallback is None for b in bindings.values())
+
+
+def test_no_netlist_reports_the_writers_model_substitution(tmp_path):
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+    top.shapes(layout.layer(65, 20)).insert(kdb.Box(0, 0, 1000, 360))  # active
+    top.shapes(layout.layer(66, 20)).insert(kdb.Box(400, -100, 550, 460))  # gate
+    path = tmp_path / "narrow.gds"
+    layout.write(str(path))
+    pdk_root = tmp_path / "pdks"
+    (pdk_root / "sky130A" / "libs.tech").mkdir(parents=True)
+
+    report = run_extract(
+        str(path),
+        "sky130",
+        pdk_variant="sky130A",
+        pdk_root=str(pdk_root),
+        no_netlist=True,
+    )
+
+    assert report["device_counts"] == {"nfet": 1}
+    assert any(SPECIAL in note and "0.36 um" in note for note in report["warnings"])
+    assert report["netlist_path"] is None
+    assert not path.with_suffix(".spice").exists()

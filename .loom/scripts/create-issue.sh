@@ -24,7 +24,10 @@
 # Flags are a subset of `gh issue create`'s, chosen so a role prompt's
 # existing invocation can be switched over by changing the command name:
 #   --title, -t TITLE     Issue title (required).
-#   --body, -b BODY       Issue body as literal text.
+#   --body, -b BODY       Issue body as literal text. A value that is a lone
+#                         `@path` / `@-` token is refused (exit 2, nothing
+#                         filed): `gh` would post it literally, not read it
+#                         from a file -- use --body-file instead.
 #   --body-file, -F PATH  Read the body from PATH ("-" = stdin). Mutually
 #                         exclusive with --body.
 #   --label, -l LABEL     Label to apply at creation. Repeatable. A single
@@ -71,6 +74,9 @@
 #       should defer this filing burst to its next tick and try again. This is
 #       deliberately fail-SAFE rather than fail-open: filing unserialized is
 #       what corrupted five issue bodies on 2026-08-08 (see lib/filing-lock.sh).
+#       Also returned when the github-write Worker is pacing the filing
+#       (#17593, forge.writeWorker.enabled) and every attempt was unwritten.
+#       A possibly created issue exits 1 and must be reconciled before re-filing.
 #
 # Graduated duplicate response (#8289, re-landed by #8360). The backstop used
 # to be a cliff: a hard exit 3 at >= 18% similarity and TOTAL SILENCE at 17%,
@@ -152,7 +158,7 @@ source "$SCRIPT_DIR/lib/filing-lock.sh"
 usage() {
   # Line range = the whole leading comment block (keep in sync when the header
   # grows; `--help` silently truncating its own docs is its own small #8289).
-  sed -n '2,142p' "${BASH_SOURCE[0]:-$0}" | sed 's/^# \{0,1\}//'
+  sed -n '2,148p' "${BASH_SOURCE[0]:-$0}" | sed 's/^# \{0,1\}//'
 }
 
 TITLE=""
@@ -262,6 +268,23 @@ if [[ -n "$BODY_FILE" ]]; then
     echo "create-issue.sh: cannot read --body-file: $BODY_FILE" >&2
     exit 2
   fi
+fi
+
+# --- Lone `@path` body guard (#14161) ---------------------------------------
+#
+# `gh issue create --body @path` files the literal string `@path` as the
+# whole body; the same pitfall documented for `gh pr comment` / `gh api -f
+# body=@path` (#9258, comment-body-literal-path.md). The script still exits 0
+# and prints the URL, so the filed issue silently loses its real body and
+# every label/marker check below runs against a path string. Refuse before
+# any forge call, the duplicate backstop or the filing lock when the ENTIRE
+# `--body` value is one `@`-token; a body that merely CONTAINS `@` (a
+# mention, an email-shaped token, a line starting with `@` inside a longer
+# body) passes, and `--body-file` content is the author's own text, never
+# inspected.
+if [[ "$HAVE_BODY" == "true" && "$BODY" =~ ^[[:space:]]*@[^[:space:]]*[[:space:]]*$ ]]; then
+  echo "create-issue.sh: refusing --body '${BODY:0:80}': a lone '@' token is posted literally, not read from a file. Use --body-file <path> (or --body-file -). Nothing was filed." >&2
+  exit 2
 fi
 
 # --- #11787: loom:curated is only ever set by `curation-complete` ------------
@@ -471,11 +494,12 @@ _create_args=(); _create_args+=(--title "$TITLE" --body-file -)
 for _l in "${LABELS[@]+"${LABELS[@]}"}"; do _create_args+=(--label "$_l"); done
 _create_rc=0; _create_err="$(mktemp)"
 ISSUE_URL="$(printf '%s' "$BODY" | "${LOOM_DAEMON_BIN:-loom-daemon}" forge create-issue "${_create_args[@]}" 2>"$_create_err")" || _create_rc=$?
-if [[ "$_create_rc" -ne 0 ]] && grep -qi "unrecognized subcommand" "$_create_err"; then
+if [[ "$_create_rc" -eq 2 ]] && grep -qi "unrecognized subcommand" "$_create_err"; then
   rm -f "$_create_err"
   ISSUE_URL="$(forge_gh_create_issue_rl_safe "$REPO_NWO" "$TITLE" "$BODY" "${LABELS[@]+"${LABELS[@]}"}")" || exit 1
 else
   cat "$_create_err" >&2; rm -f "$_create_err"
+  [[ "$_create_rc" -ne "$LOOM_FILING_LOCK_DEFER_RC" ]] || exit "$LOOM_FILING_LOCK_DEFER_RC"  # #17593: paced by the write Worker
   [[ "$_create_rc" -eq 0 && -n "$ISSUE_URL" ]] || exit 1
 fi
 echo "$ISSUE_URL"

@@ -5,6 +5,7 @@ Split out of :mod:`klayout_tools.drc` to satisfy the per-file size ratchet.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 # Check kinds that operate on a single region (no other_layer).
@@ -29,12 +30,16 @@ _SINGLE_LAYER_CHECKS = {"width", "space", "notch", "isolated"}
 # `_validate_threshold_max`/`_run_width_max_check` below.
 _MAX_BOUND_CHECKS = {"width"}
 # Check kinds that compare a region against another region (other_layer required).
+# "enclosing_adjacent" and "via_side_overlap" (issue #10348) are evaluated on
+# the cut's adjacent edges rather than by one `Region.*_check` call, both in
+# `drc_via_side_overlap`.
 _TWO_LAYER_CHECKS = {
     "separation",
     "enclosing",
     "enclosed",
     "overlap",
     "enclosing_adjacent",
+    "via_side_overlap",
 }
 # Single-layer check kind (issue #812) whose native primitive
 # (`Region.with_area`) returns violating *polygons* directly (a `Region`),
@@ -52,30 +57,32 @@ _DENSITY_CHECKS = {"density"}
 # antenna check.
 _ANTENNA_CHECKS = {"antenna"}
 
-# Single-layer *vertex* check kinds (issue #2642): where a polygon's corners
-# sit, rather than how far apart its edges are. Both return `EdgePairs` like
-# every distance check above, so `run_drc()` reports them through the same
-# edge-pair path -- but neither reads `threshold_dbu` (see `DrcRule.grid_um`/
-# `angle_limit_deg`), so they are dispatched ahead of `_run_check` rather
-# than inside it.
-#
-# `"ongrid"` is the manufacturing-grid check the open PDKs' own shipped
-# KLayout decks declare as an on-by-default rule group (sky130's
-# `OFFGRID = true`, emitting `layer.ongrid(0.005)` per layer) --
-# `_run_grid_check`. `"angle"` is that group's other half
-# (`layer.with_angle(0 .. limit)`), a minimum interior-corner-angle bound --
-# `_run_angle_check`.
+# Single-layer checks on merged polygon boundaries. Only the grid check
+# needs the layout dbu. Both angle measurements are dimensionless.
 _GRID_CHECKS = {"ongrid"}
-_ANGLE_CHECKS = {"angle"}
-# Their union, the set `run_drc` actually branches on -- one dispatch site for
-# both kinds (`_run_vertex_check`), so adding a third vertex check kind does
-# not add another branch to `run_drc` itself.
-_VERTEX_CHECKS = _GRID_CHECKS | _ANGLE_CHECKS
+_BOUNDARY_CHECKS = _GRID_CHECKS | {"angle", "edge_orientation"}
 # Region rules (issues #3587, #3607): a typed `DrcRule.region_spec` descriptor
 # evaluated by `_run_comp_coverage_check` / `_run_tap_distance_check`, not a
 # distance primitive.
 _COMP_COVERAGE_CHECKS = {"comp_coverage"}
 _TAP_DISTANCE_CHECKS = {"tap_distance"}
+# Two-mask checks (issue #10984), run by `drc_two_mask.run_mask_rule`: they
+# resolve their own layers, and `threshold_dbu` is a spacing in all three.
+_MASK_CHECKS = {"same_mask_space", "diff_mask_space", "mask_split"}
+# Clipped-operand checks (issue #11358), run by `drc_operand.run_operand_rule`
+# on a boolean clip of two or three layers (`DrcRule.region_spec`). The
+# threshold is an enclosure or a spacing in all but `edge_straddle`, an edge
+# difference that reads no distance.
+OPERAND_ENCLOSED = "operand_enclosed"
+EDGE_STRADDLE = "edge_straddle"
+EDGE_LENGTH_SPACE = "edge_length_space"
+OPERAND_SEPARATION = "operand_separation"
+_OPERAND_CHECKS = {
+    OPERAND_ENCLOSED,
+    EDGE_STRADDLE,
+    EDGE_LENGTH_SPACE,
+    OPERAND_SEPARATION,
+}
 
 # Check kinds that do not read ``DrcRule.threshold_dbu`` as a distance:
 # ``--list-rules`` reports ``threshold_um: null`` for these rather than the
@@ -84,9 +91,10 @@ _NON_DISTANCE_CHECKS = (
     _AREA_CHECKS
     | _DENSITY_CHECKS
     | _ANTENNA_CHECKS
-    | _VERTEX_CHECKS
+    | _BOUNDARY_CHECKS
     | _COMP_COVERAGE_CHECKS
     | _TAP_DISTANCE_CHECKS
+    | {EDGE_STRADDLE}
 )
 
 
@@ -103,3 +111,30 @@ def rule_threshold_fields(rule: Any, nominal_dbu_um: float) -> dict[str, float |
         "threshold_um": _dbu_to_um(rule.threshold_dbu, nominal_dbu_um),
         "threshold_max_um": _dbu_to_um(rule.threshold_max_dbu, nominal_dbu_um),
     }
+
+
+def derived_layer_fields(
+    derived: Any, fmt: Callable[[tuple[int, int] | None], str | None]
+) -> dict[str, Any] | None:
+    """The ``derived_layer`` / ``other_derived_layer`` object of a
+    ``--list-rules`` entry (issues #345, #1110, #11308): ``None`` when the
+    rule does not carry one. ``subtract`` (#11308) appears only when set, the
+    way the two well-context stages do."""
+    if derived is None:
+        return None
+    fields: dict[str, Any] = {
+        "mode": derived.mode,
+        "base": fmt(derived.base),
+        "intersect_with": fmt(derived.intersect_with),
+        "sized_by_um": derived.sized_by_um,
+    }
+    for stage in ("context", "context2"):
+        mode = getattr(derived, stage)
+        if mode is not None:
+            fields[stage] = mode
+            stage_layers = getattr(derived, f"{stage}_layers")
+            fields[f"{stage}_layers"] = [fmt(c) for c in stage_layers]
+            fields[f"{stage}_sized_by_um"] = getattr(derived, f"{stage}_sized_by_um")
+    if derived.subtract:
+        fields["subtract"] = [fmt(s) for s in derived.subtract]
+    return fields

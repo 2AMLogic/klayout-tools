@@ -31,9 +31,9 @@
 //! close-plate fixtures *away* from FastCap (they are the same discretised
 //! problem only in the refinement limit), while the collocation integral
 //! reproduces FastCap's own near-field kernel. The diagonal (self) entry
-//! stays on the closed form (`self_term_ln1p_sqrt2`): the self integral is
-//! genuinely singular, and a quadrature cannot integrate its own
-//! collocation point.
+//! stays on the closed form (`rectangle::kernel_average` over the panel's
+//! own rectangle): the self integral is genuinely singular, and a
+//! quadrature cannot integrate its own collocation point.
 //!
 //! ## The solve step: preconditioned Conjugate Gradient, not a direct LU
 //! (#799)
@@ -71,6 +71,9 @@
 //! a fill-in-based preconditioner (e.g. incomplete Cholesky on this fully
 //! dense matrix) would add.
 
+mod rectangle;
+pub(crate) mod shunt;
+
 use nalgebra::{DMatrix, DVector};
 
 use crate::geometry::Panel;
@@ -93,19 +96,7 @@ const ITERATIVE_REL_TOL: f64 = 1e-12;
 const ITERATIVE_MAX_ITER: usize = 8000;
 
 /// Vacuum permittivity, F/m (CODATA 2018 value).
-const EPS0_SI: f64 = 8.854_187_812_8e-12;
-
-/// Self-potential-coefficient constant for a square panel of side `s`:
-/// the potential at the center of a uniformly charged square lamina of side
-/// `s` and unit surface charge density, divided by `4 pi eps` -- a standard
-/// closed-form BEM self-term (see e.g. Nabors & White 1991, or any
-/// constant-panel BEM reference): `ln(1 + sqrt(2)) / (pi * eps * s)`.
-/// Non-square (rectangular) panels use the equivalent-area square
-/// approximation (`s = sqrt(area)`) -- standard practice in simple
-/// point-collocation BEM codes.
-fn self_term_ln1p_sqrt2() -> f64 {
-    (1.0 + std::f64::consts::SQRT_2).ln()
-}
+pub(crate) const EPS0_SI: f64 = 8.854_187_812_8e-12;
 
 /// How near is "near field": an off-diagonal pair uses the quadrature
 /// panel-to-panel integral when its centroid separation is below this
@@ -165,18 +156,19 @@ fn norm3(v: &[f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
-/// The near-field predicate: true when the pair's circumspheres come
-/// within `NEAR_FIELD_CIRCUMRADII_MULTIPLE` of each other, i.e. when the
-/// centroid separation is no longer large compared to the panel sizes.
+/// The production near-field threshold shared by the homogeneous and layered fills.
 fn panels_are_near_field(a: &Panel, b: &Panel) -> bool {
     panels_are_near_field_within(a, b, NEAR_FIELD_CIRCUMRADII_MULTIPLE)
 }
 
-/// [`panels_are_near_field`] at an arbitrary threshold multiple. The
-/// production predicate is this function at the constant; keeping the
-/// parameterised form here (not behind `#[cfg(test)]`) is what guarantees
-/// the boundary/sensitivity tests below exercise the *same* comparison the
-/// production fill makes, not a test-side copy of it (#2323).
+/// The near-field predicate at an arbitrary threshold multiple. The
+/// production predicate is this function at the constant -- it is what
+/// [`build_potential_matrix_with_kernel`] calls for every off-diagonal pair,
+/// and the sensitivity test calls it again to count the pairs a moved
+/// cutoff walks across the boundary; keeping the parameterised form here
+/// (not behind `#[cfg(test)]`) is what guarantees the boundary/sensitivity
+/// tests below exercise the *same* comparison the production fill makes,
+/// not a test-side copy of it (#2323, #10148).
 fn panels_are_near_field_within(a: &Panel, b: &Panel, multiple: f64) -> bool {
     distance(&a.center, &b.center)
         < multiple * (panel_circumradius_um(a) + panel_circumradius_um(b))
@@ -272,9 +264,17 @@ pub fn solve_capacitance_matrix_ff_with_stats(
 ) -> Result<(Vec<Vec<f64>>, IterativeSolveStats), String> {
     let eps = EPS0_SI * background_permittivity;
     let p = build_potential_matrix(panels, eps);
-    let rhs = build_rhs(panels, conductor_count);
+    solve_from_matrix(panels, conductor_count, &p)
+}
 
-    let (charge, stats) = pcg_solve(&p, &rhs, ITERATIVE_REL_TOL, ITERATIVE_MAX_ITER)?;
+/// The post-fill sequence behind the production solve and the fill-swapping tests.
+fn solve_from_matrix(
+    panels: &[Panel],
+    conductor_count: usize,
+    p: &DMatrix<f64>,
+) -> Result<(Vec<Vec<f64>>, IterativeSolveStats), String> {
+    let rhs = build_rhs(panels, conductor_count);
+    let (charge, stats) = pcg_solve(p, &rhs, ITERATIVE_REL_TOL, ITERATIVE_MAX_ITER)?;
     let c = assemble_capacitance_matrix_ff(panels, conductor_count, &charge)?;
     Ok((c, stats))
 }
@@ -295,31 +295,43 @@ pub fn solve_capacitance_matrix_ff_with_stats(
 /// and `pcg_solve` reports it as a singular/ill-conditioned matrix rather
 /// than dividing by the resulting `r = 0`.
 fn build_potential_matrix(panels: &[Panel], eps: f64) -> DMatrix<f64> {
-    build_potential_matrix_with_kernel(panels, eps, true)
+    build_potential_matrix_with_kernel(panels, eps, Some(NEAR_FIELD_CIRCUMRADII_MULTIPLE))
 }
 
-/// `use_quadrature_near_field = false` reinstates the pre-#2061 bare
-/// centroid point-charge kernel on every off-diagonal entry. No caller
-/// outside the tests wants that (it is the regression this module's
-/// near-field assertions exist to catch), so the flag lives behind this
-/// test-visible variant rather than in the public API.
+/// The one potential-matrix fill, behind the production solve, the
+/// threshold-sensitivity measurement and the centroid-only comparisons
+/// alike. `near_field_multiple` is the cutoff the off-diagonal split is
+/// made at: `Some(multiple)` puts the near/far boundary at `multiple`
+/// circumradii -- the production fill is the validated constant, and a
+/// different multiple moves the boundary and nothing else, which is the
+/// knob the sensitivity test walks -- while `None` leaves no near field at
+/// all, so every off-diagonal entry is the pre-#2061 bare centroid
+/// point-charge kernel, the regression the near-field assertions exist to
+/// catch. `None` also short-circuits past the near-field predicate, so the
+/// centroid-only fill never pays for circumradii or quadrature: that is
+/// what keeps its runtime and accuracy comparisons honest. No caller
+/// outside the tests wants either knob, so they live behind this
+/// test-visible variant rather than in the public API (#10148).
 fn build_potential_matrix_with_kernel(
     panels: &[Panel],
     eps: f64,
-    use_quadrature_near_field: bool,
+    near_field_multiple: Option<f64>,
 ) -> DMatrix<f64> {
     let n = panels.len();
-    let ln1p_sqrt2 = self_term_ln1p_sqrt2();
     let greens = 1.0 / (4.0 * std::f64::consts::PI * eps);
 
     let mut p = DMatrix::<f64>::zeros(n, n);
     for i in 0..n {
-        p[(i, i)] = ln1p_sqrt2 / (std::f64::consts::PI * eps * panels[i].area_um2.sqrt());
+        let (a, b) = rectangle::half_sides(&panels[i]);
+        p[(i, i)] = greens * rectangle::kernel_average(a, b, 0.0);
         for j in (i + 1)..n {
-            let r = if use_quadrature_near_field && panels_are_near_field(&panels[i], &panels[j]) {
-                panel_pair_near_field_kernel(&panels[i], &panels[j])
-            } else {
-                1.0 / distance(&panels[i].center, &panels[j].center)
+            let r = match near_field_multiple {
+                Some(multiple)
+                    if panels_are_near_field_within(&panels[i], &panels[j], multiple) =>
+                {
+                    panel_pair_near_field_kernel(&panels[i], &panels[j])
+                }
+                _ => 1.0 / distance(&panels[i].center, &panels[j].center),
             };
             let entry = greens * r;
             p[(i, j)] = entry;
@@ -417,7 +429,7 @@ fn pcg_solve(
 
     // Jacobi preconditioner: M^-1 = diag(1 / P_ii). Every diagonal entry is
     // strictly positive (it is the panel self-term, see
-    // `self_term_ln1p_sqrt2`), so no zero-guard is needed here.
+    // `rectangle::kernel_average`), so no zero-guard is needed here.
     let inv_diag: DVector<f64> = DVector::from_iterator(n, (0..n).map(|i| 1.0 / p[(i, i)]));
 
     let mut x = DMatrix::<f64>::zeros(n, k);
@@ -641,15 +653,22 @@ pub fn discretisation_warnings(panels: &[Panel], names: &[String]) -> Vec<String
 
 #[cfg(test)]
 mod tests {
+    mod cutoff;
+    mod layered_limit;
+    mod rectangular_self_term;
+    mod thin_layer;
+
+    use super::shunt::{GL8_NODES, GL8_WEIGHTS};
     use super::*;
     use crate::contract::{BoxRequest, ConductorRequest};
     use crate::geometry::discretize;
+    use crate::layered::Layer;
     use approx::assert_relative_eq;
 
     fn plate(name: &str, z: f64) -> ConductorRequest {
-        ConductorRequest {
-            name: name.to_string(),
-            boxes: vec![BoxRequest {
+        ConductorRequest::from_boxes(
+            name.to_string(),
+            vec![BoxRequest {
                 x0_um: 0.0,
                 y0_um: 0.0,
                 x1_um: 10.0,
@@ -657,9 +676,22 @@ mod tests {
                 z0_um: z,
                 z1_um: z,
             }],
-            conductivity_s_per_m: None,
+            None,
+        )
+    }
+
+    /// One lossless layer of a dielectric stack.
+    fn layer(z0_um: f64, z1_um: f64, permittivity: f64) -> Layer {
+        Layer {
+            z0_um,
+            z1_um,
+            permittivity,
+            conductivity_s_per_m: 0.0,
         }
     }
+
+    /// The frequency the layered fixtures are evaluated at.
+    const F_HZ: f64 = 1.0e9;
 
     #[test]
     fn two_plate_capacitance_is_positive_and_symmetric() {
@@ -808,9 +840,9 @@ mod tests {
         let mut conductors: Vec<ConductorRequest> = (0..count)
             .map(|i| {
                 let x0 = i as f64 * pitch_um;
-                ConductorRequest {
-                    name: format!("finger{i}"),
-                    boxes: vec![BoxRequest {
+                ConductorRequest::from_boxes(
+                    format!("finger{i}"),
+                    vec![BoxRequest {
                         x0_um: x0,
                         y0_um: 0.0,
                         x1_um: x0 + side_um,
@@ -818,14 +850,14 @@ mod tests {
                         z0_um: gap_um,
                         z1_um: gap_um,
                     }],
-                    conductivity_s_per_m: None,
-                }
+                    None,
+                )
             })
             .collect();
         let total_x = count as f64 * pitch_um;
-        conductors.push(ConductorRequest {
-            name: "ground".to_string(),
-            boxes: vec![BoxRequest {
+        conductors.push(ConductorRequest::from_boxes(
+            "ground".to_string(),
+            vec![BoxRequest {
                 x0_um: -pitch_um,
                 y0_um: -pitch_um,
                 x1_um: total_x + pitch_um,
@@ -833,8 +865,8 @@ mod tests {
                 z0_um: 0.0,
                 z1_um: 0.0,
             }],
-            conductivity_s_per_m: None,
-        });
+            None,
+        ));
         conductors
     }
 
@@ -1052,30 +1084,6 @@ mod tests {
             side_vectors: [[side, 0.0, 0.0], [0.0, side, 0.0]],
         }
     }
-
-    /// Gauss-Legendre order 8 on [-1, 1]: the near-field reference rule the
-    /// production order-4 rule is checked against. 16 significant digits,
-    /// straight from Abramowitz & Stegun table 25.4.
-    const GL8_NODES: [f64; 8] = [
-        -0.960_289_856_497_536_3,
-        -0.796_666_477_413_626_7,
-        -0.525_463_096_128_398_2,
-        -0.183_434_642_495_649_8,
-        0.183_434_642_495_649_8,
-        0.525_463_096_128_398_2,
-        0.796_666_477_413_626_7,
-        0.960_289_856_497_536_3,
-    ];
-    const GL8_WEIGHTS: [f64; 8] = [
-        0.101_228_536_290_376_3,
-        0.222_381_034_453_374_5,
-        0.313_706_645_877_887_3,
-        0.362_683_783_378_362,
-        0.362_683_783_378_362,
-        0.313_706_645_877_887_3,
-        0.222_381_034_453_374_5,
-        0.101_228_536_290_376_3,
-    ];
 
     #[test]
     fn panel_pair_quadrature_matches_high_order_reference() {
@@ -1331,47 +1339,9 @@ mod tests {
         );
     }
 
-    /// Builds the potential matrix exactly like
-    /// [`build_potential_matrix_with_kernel`] but with the near-field
-    /// threshold moved to `multiple` -- the ±20%-threshold knob the
-    /// sensitivity test below measures with.
-    fn build_potential_matrix_with_near_multiple(
-        panels: &[Panel],
-        eps: f64,
-        multiple: f64,
-    ) -> DMatrix<f64> {
-        let n = panels.len();
-        let ln1p_sqrt2 = self_term_ln1p_sqrt2();
-        let greens = 1.0 / (4.0 * std::f64::consts::PI * eps);
-        let mut p = DMatrix::<f64>::zeros(n, n);
-        for i in 0..n {
-            p[(i, i)] = ln1p_sqrt2 / (std::f64::consts::PI * eps * panels[i].area_um2.sqrt());
-            for j in (i + 1)..n {
-                let r = if panels_are_near_field_within(&panels[i], &panels[j], multiple) {
-                    panel_pair_near_field_kernel(&panels[i], &panels[j])
-                } else {
-                    1.0 / distance(&panels[i].center, &panels[j].center)
-                };
-                let entry = greens * r;
-                p[(i, j)] = entry;
-                p[(j, i)] = entry;
-            }
-        }
-        p
-    }
-
-    /// Solves the capacitance matrix from a pre-built potential matrix --
-    /// the same pipeline [`solve_capacitance_matrix_ff_with_stats`] runs,
-    /// test-visible so the threshold-sensitivity test can swap the fill.
-    fn solve_from_matrix(
-        panels: &[Panel],
-        conductor_count: usize,
-        p: &DMatrix<f64>,
-    ) -> Vec<Vec<f64>> {
-        let rhs = build_rhs(panels, conductor_count);
-        let (charge, _stats) = pcg_solve(p, &rhs, ITERATIVE_REL_TOL, ITERATIVE_MAX_ITER)
-            .expect("threshold-sensitivity solve");
-        assemble_capacitance_matrix_ff(panels, conductor_count, &charge).unwrap()
+    /// The capacitance matrix from a pre-built potential matrix.
+    fn capacitance_from_matrix(panels: &[Panel], k: usize, p: &DMatrix<f64>) -> Vec<Vec<f64>> {
+        solve_from_matrix(panels, k, p).expect("test solve").0
     }
 
     #[test]
@@ -1421,9 +1391,11 @@ mod tests {
 
     /// The ±20%-threshold measurement core shared by the default gate above
     /// and the release-mode report below: solve one fixture at threshold
-    /// multiples 2.4 / 3.0 / 3.6 and return the worst solved-entry movement
-    /// the ±20% perturbation causes, filling `switches` with how many panel
-    /// pairs each direction of the perturbation walks across the boundary.
+    /// multiples 2.4 / 3.0 / 3.6 -- the nominal solve on the production
+    /// fill, the perturbed ones on that same fill with its cutoff moved --
+    /// and return the worst solved-entry movement the ±20% perturbation
+    /// causes, filling `switches` with how many panel pairs each direction
+    /// of the perturbation walks across the boundary.
     fn threshold_perturbation_worst_entry_movement(
         conductors: &[ConductorRequest],
         panel_size_um: f64,
@@ -1432,11 +1404,7 @@ mod tests {
     ) -> f64 {
         let panels = discretize(conductors, panel_size_um).unwrap();
         let k = conductors.len();
-        let nominal = solve_from_matrix(
-            &panels,
-            k,
-            &build_potential_matrix_with_near_multiple(&panels, eps, 3.0),
-        );
+        let nominal = capacitance_from_matrix(&panels, k, &build_potential_matrix(&panels, eps));
         *switches = (0, 0);
         for i in 0..panels.len() {
             for j in (i + 1)..panels.len() {
@@ -1457,10 +1425,10 @@ mod tests {
         }
         let mut worst = 0.0_f64;
         for threshold in [2.4, 3.6] {
-            let shifted = solve_from_matrix(
+            let shifted = capacitance_from_matrix(
                 &panels,
                 k,
-                &build_potential_matrix_with_near_multiple(&panels, eps, threshold),
+                &build_potential_matrix_with_kernel(&panels, eps, Some(threshold)),
             );
             for (row_nom, row_shift) in nominal.iter().zip(&shifted) {
                 for (v_nom, v_shift) in row_nom.iter().zip(row_shift) {
@@ -1552,7 +1520,7 @@ mod tests {
         let conductors = vec![plate("top", 1.0), plate("bottom", 0.0)];
         let panels = discretize(&conductors, 1.0).unwrap();
         let with_split = build_potential_matrix(&panels, EPS0_SI);
-        let seeded = build_potential_matrix_with_kernel(&panels, EPS0_SI, false);
+        let seeded = build_potential_matrix_with_kernel(&panels, EPS0_SI, None);
 
         let n = panels.len();
         let mut worst_off_diagonal = 0.0_f64;
@@ -1589,9 +1557,9 @@ mod tests {
         z0: f64,
         z1: f64,
     ) -> ConductorRequest {
-        ConductorRequest {
-            name: name.to_string(),
-            boxes: vec![BoxRequest {
+        ConductorRequest::from_boxes(
+            name.to_string(),
+            vec![BoxRequest {
                 x0_um: x0,
                 y0_um: y0,
                 x1_um: x1,
@@ -1599,8 +1567,8 @@ mod tests {
                 z0_um: z0,
                 z1_um: z1,
             }],
-            conductivity_s_per_m: None,
-        }
+            None,
+        )
     }
 
     /// The FastCap oracle's largest fixture verbatim (coupled lines over a
@@ -1642,7 +1610,7 @@ mod tests {
         let split_fill = t_split_fill.elapsed();
 
         let t_old_fill = std::time::Instant::now();
-        let p_centroid = build_potential_matrix_with_kernel(&panels, EPS0_SI, false);
+        let p_centroid = build_potential_matrix_with_kernel(&panels, EPS0_SI, None);
         let centroid_fill = t_old_fill.elapsed();
 
         let t_split_solve = std::time::Instant::now();

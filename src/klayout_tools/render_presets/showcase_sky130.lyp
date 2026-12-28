@@ -1,0 +1,1030 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The `showcase` preset for the sky130 deck: `klt render` with its
+  `preset` and `pdk` options (klayout-tools issue #9383).
+
+  A curated palette for community-shareable top-level chip artwork: a
+  distinct I/O padring, core substrate and metal stack, with the deck's
+  marker layers hidden. The colors are klayout-tools' own; only the layer
+  numbers and names come from the PDK.
+
+  Cross-checked against open_pdks 1.0.605, the open_pdks release this
+  repo pins (commit f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7,
+  `pdk_compat.OPEN_PDKS_PIN`; its sky130/sky130.json records
+  klayout_sky130 = 4ea0975391feacbdac697bf07029d8908d292613):
+    fossi-foundation/sky130_klayout_pdk @ 4ea09753
+      tech/sky130/sky130.lyp - every entry's name and layer/datatype
+      tech/sky130/sky130.map - li1, met1..met5, via..via4, mcon,
+                               nwell/pwell labels
+    An open_pdks install places both at
+    sky130A/libs.tech/klayout/tech/sky130A.lyp and sky130A.map.
+  Both files are Apache-2.0 open-PDK data; nothing here is NDA'd.
+
+  Hidden ("marker:" entries, <visible>false</visible>) are the deck's
+  marker layers, as they exist in sky130:
+    */5    the 13 *.label text layers
+    */10   the six *.blockage layers and areaid.moduleCut
+    plus   the other layer-81 area markers (areaid.* and padCenter.drawing)
+  areaid.core and areaid.frame are area markers too but stay visible, as
+  the core substrate they outline. sky130 has no *_MK or */222 layers.
+
+  Entry names lead with their role - substrate, feol, via, metal, padring,
+  outline, marker - and draw order is file order, the
+  last entry on top. The outline role uses the hollow dither I1 (frame only).
+-->
+<layer-properties>
+ <properties>
+  <frame-color>#9d998f</frame-color>
+  <fill-color>#efe8da</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>substrate: areaid.core - 81/2</name>
+  <source>81/2@1</source>
+ </properties>
+ <properties>
+  <frame-color>#958f82</frame-color>
+  <fill-color>#e3d9c6</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>substrate: areaid.frame - 81/3</name>
+  <source>81/3@1</source>
+ </properties>
+ <properties>
+  <frame-color>#889685</frame-color>
+  <fill-color>#cfe4cb</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>substrate: nwell.drawing - 64/20</name>
+  <source>64/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#968e97</frame-color>
+  <fill-color>#e4d8e6</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>substrate: pwell.drawing - 64/44</name>
+  <source>64/44@1</source>
+ </properties>
+ <properties>
+  <frame-color>#6d8d66</frame-color>
+  <fill-color>#a6d69c</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: diff.drawing - 65/20</name>
+  <source>65/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#8b9980</frame-color>
+  <fill-color>#d4e8c2</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: tap.drawing - 65/44</name>
+  <source>65/44@1</source>
+ </properties>
+ <properties>
+  <frame-color>#8b9980</frame-color>
+  <fill-color>#d4e8c2</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: nsdm.drawing - 93/44</name>
+  <source>93/44@1</source>
+ </properties>
+ <properties>
+  <frame-color>#8b9980</frame-color>
+  <fill-color>#d4e8c2</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: psdm.drawing - 94/20</name>
+  <source>94/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#995f59</frame-color>
+  <fill-color>#e89088</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>feol: poly.drawing - 66/20</name>
+  <source>66/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: licon1.drawing - 66/44</name>
+  <source>66/44@1</source>
+ </properties>
+ <properties>
+  <frame-color>#745b3c</frame-color>
+  <fill-color>#b08a5c</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: li1.drawing - 67/20</name>
+  <source>67/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: mcon.drawing - 67/44</name>
+  <source>67/44@1</source>
+ </properties>
+ <properties>
+  <frame-color>#3c5e8e</frame-color>
+  <fill-color>#5b8fd8</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: met1.drawing - 68/20</name>
+  <source>68/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: via.drawing - 68/44</name>
+  <source>68/44@1</source>
+ </properties>
+ <properties>
+  <frame-color>#57498e</frame-color>
+  <fill-color>#8470d8</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: met2.drawing - 69/20</name>
+  <source>69/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: via2.drawing - 69/44</name>
+  <source>69/44@1</source>
+ </properties>
+ <properties>
+  <frame-color>#8e4b7e</frame-color>
+  <fill-color>#d873c0</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: met3.drawing - 70/20</name>
+  <source>70/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: via3.drawing - 70/44</name>
+  <source>70/44@1</source>
+ </properties>
+ <properties>
+  <frame-color>#935353</frame-color>
+  <fill-color>#e07f7f</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: met4.drawing - 71/20</name>
+  <source>71/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#484848</frame-color>
+  <fill-color>#6e6e6e</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>via: via4.drawing - 71/44</name>
+  <source>71/44@1</source>
+ </properties>
+ <properties>
+  <frame-color>#977c32</frame-color>
+  <fill-color>#e6bd4c</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: met5.drawing - 72/20</name>
+  <source>72/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#844530</frame-color>
+  <fill-color>#c86a4a</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>metal: rdl.drawing - 74/20</name>
+  <source>74/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#a8935b</frame-color>
+  <fill-color>#ffe08a</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>padring: pad.drawing - 76/20</name>
+  <source>76/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#404040</frame-color>
+  <fill-color>#ffffff</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I1</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>true</visible>
+  <transparent>false</transparent>
+  <width>2</width>
+  <name>outline: prBoundary.boundary - 235/4</name>
+  <source>235/4@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.seal - 81/1</name>
+  <source>81/1@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.standardc - 81/4</name>
+  <source>81/4@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: pwelliso.label - 44/5</name>
+  <source>44/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: nwell.label - 64/5</name>
+  <source>64/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: tap.label - 65/5</name>
+  <source>65/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: poly.label - 66/5</name>
+  <source>66/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: li1.label - 67/5</name>
+  <source>67/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met1.label - 68/5</name>
+  <source>68/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met2.label - 69/5</name>
+  <source>69/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met3.label - 70/5</name>
+  <source>70/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met4.label - 71/5</name>
+  <source>71/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met5.label - 72/5</name>
+  <source>72/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: rdl.label - 74/5</name>
+  <source>74/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: pad.label - 76/5</name>
+  <source>76/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: npn.label - 82/5</name>
+  <source>82/5@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.sigPadDiff - 81/6</name>
+  <source>81/6@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.sigPadWell - 81/7</name>
+  <source>81/7@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.sigPadMetNtr - 81/8</name>
+  <source>81/8@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: li1.blockage - 67/10</name>
+  <source>67/10@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met1.blockage - 68/10</name>
+  <source>68/10@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met2.blockage - 69/10</name>
+  <source>69/10@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met3.blockage - 70/10</name>
+  <source>70/10@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met4.blockage - 71/10</name>
+  <source>71/10@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: met5.blockage - 72/10</name>
+  <source>72/10@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.moduleCut - 81/10</name>
+  <source>81/10@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.dieCut - 81/11</name>
+  <source>81/11@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.frameRect - 81/12</name>
+  <source>81/12@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.waffleWindow - 81/13</name>
+  <source>81/13@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.lowTapDensity - 81/14</name>
+  <source>81/14@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.notCritSide - 81/15</name>
+  <source>81/15@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.injection - 81/17</name>
+  <source>81/17@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.esd - 81/19</name>
+  <source>81/19@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: padCenter.drawing - 81/20</name>
+  <source>81/20@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.diode - 81/23</name>
+  <source>81/23@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.rdlprobepad - 81/27</name>
+  <source>81/27@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.deadZon - 81/50</name>
+  <source>81/50@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.critCorner - 81/51</name>
+  <source>81/51@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.critSid - 81/52</name>
+  <source>81/52@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.substrateCut - 81/53</name>
+  <source>81/53@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.opcDrop - 81/54</name>
+  <source>81/54@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.extendedDrain - 81/57</name>
+  <source>81/57@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.lvNative - 81/60</name>
+  <source>81/60@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.hvnwell - 81/63</name>
+  <source>81/63@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.analog - 81/79</name>
+  <source>81/79@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.photo - 81/81</name>
+  <source>81/81@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.etest - 81/101</name>
+  <source>81/101@1</source>
+ </properties>
+ <properties>
+  <frame-color>#545454</frame-color>
+  <fill-color>#808080</fill-color>
+  <frame-brightness>0</frame-brightness>
+  <fill-brightness>0</fill-brightness>
+  <dither-pattern>I0</dither-pattern>
+  <line-style>C0</line-style>
+  <valid>true</valid>
+  <visible>false</visible>
+  <transparent>false</transparent>
+  <width>1</width>
+  <name>marker: areaid.rfdiode - 81/125</name>
+  <source>81/125@1</source>
+ </properties>
+</layer-properties>

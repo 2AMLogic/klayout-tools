@@ -1,0 +1,137 @@
+{
+  "completed_at": "2026-12-03T19:31:36Z",
+  "conclusion": "success",
+  "name": "Native engines (Rust) — static timing",
+  "started_at": "2026-12-03T19:28:44Z",
+  "status": "completed",
+  "steps": [
+    {
+      "completed_at": "2026-12-03T19:28:47Z",
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "started_at": "2026-12-03T19:28:45Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:28:50Z",
+      "conclusion": "success",
+      "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "number": 2,
+      "started_at": "2026-12-03T19:28:47Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:28:51Z",
+      "conclusion": "success",
+      "name": "cargo --version",
+      "number": 3,
+      "started_at": "2026-12-03T19:28:50Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:28:58Z",
+      "conclusion": "success",
+      "name": "Cache cargo registry + build output",
+      "number": 4,
+      "started_at": "2026-12-03T19:28:51Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:28:59Z",
+      "conclusion": "success",
+      "name": "cargo fmt --check",
+      "number": 5,
+      "started_at": "2026-12-03T19:28:58Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:29:23Z",
+      "conclusion": "success",
+      "name": "cargo clippy",
+      "number": 6,
+      "started_at": "2026-12-03T19:28:59Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:29:26Z",
+      "conclusion": "success",
+      "name": "cargo test",
+      "number": 7,
+      "started_at": "2026-12-03T19:29:23Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:29:29Z",
+      "conclusion": "success",
+      "name": "Set up uv",
+      "number": 8,
+      "started_at": "2026-12-03T19:29:26Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:29:43Z",
+      "conclusion": "success",
+      "name": "Build + install the klt_statime_native extension",
+      "number": 9,
+      "started_at": "2026-12-03T19:29:29Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:29:43Z",
+      "conclusion": "success",
+      "name": "Assert klt_statime_native is this checkout's (freshness gate)",
+      "number": 10,
+      "started_at": "2026-12-03T19:29:43Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:30:06Z",
+      "conclusion": "success",
+      "name": "Run the klt sta tests",
+      "number": 11,
+      "started_at": "2026-12-03T19:29:43Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:30:06Z",
+      "conclusion": "success",
+      "name": "Smoke-test the pyo3 boundary end to end",
+      "number": 12,
+      "started_at": "2026-12-03T19:30:06Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:30:06Z",
+      "conclusion": "success",
+      "name": "Post Set up uv",
+      "number": 22,
+      "started_at": "2026-12-03T19:30:06Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:30:06Z",
+      "conclusion": "success",
+      "name": "Post Cache cargo registry + build output",
+      "number": 23,
+      "started_at": "2026-12-03T19:30:06Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:30:06Z",
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+      "number": 24,
+      "started_at": "2026-12-03T19:30:06Z",
+      "status": "completed"
+    },
+    {
+      "completed_at": "2026-12-03T19:30:06Z",
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 25,
+      "started_at": "2026-12-03T19:30:06Z",
+      "status": "completed"
+    }
+  ]
+}

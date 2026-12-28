@@ -2,25 +2,22 @@
 
 Several ``klt`` subcommands accept a "path-or-inline-JSON" value for
 flags like ``--layers``/``--allowed-layers``/``--conductors`` (a path to a
-JSON file, or an inline JSON string) and/or an inline-JSON ``--region``
-micrometre tuple. These conventions were hand-rolled independently in each
-command module; this module is the single implementation they all delegate
-to, each supplying its own exception class and ``--flag`` name so error
-messages stay command-specific.
+JSON file, or an inline JSON string). These conventions were hand-rolled
+independently in each command module; this module is the single
+implementation they all delegate to, each supplying its own exception
+class and ``--flag`` name so error messages stay command-specific.
+``load_region`` is also available here for CLI callers and is implemented
+in :mod:`klayout_tools._region_box` alongside the grid conversion.
 
 The same applies to the extraction-flag pair ``--deck-option``/``--pins``
 (:func:`parse_deck_options`/:func:`parse_declared_pins`), which both
 ``klt extract`` and ``klt pex`` accept and forward to the *same*
-``run_extract`` parameters -- issue #1558 added the ``klt pex`` half, and
-factored the parsing here rather than duplicating it, so the two commands
-cannot drift on what they accept or on the message a malformed entry
-produces.
+``run_extract`` parameters -- parsed here (issue #1558) so the two cannot
+drift on what they accept or on the message a malformed entry produces.
 
 :func:`parse_label_layers` (``klt extract --label-layer``, issue #2656) sits
 alongside them: only ``klt extract`` accepts it today, but it resolves into
-the *same* ``run_extract`` parameter (``label_layers``) those two already
-share a path into, so it is parsed here from the start rather than in one
-command module a second adopter would have to copy out of.
+a ``run_extract`` parameter too, so a second adopter can share it.
 
 Private to the :mod:`klayout_tools.cli` package -- not part of the public
 ``klayout_tools`` API.
@@ -28,12 +25,13 @@ Private to the :mod:`klayout_tools.cli` package -- not part of the public
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from collections.abc import Callable
 from typing import Any
 
-from .._jsonnum import is_number
+from .._region_box import load_region as load_region
 
 ErrorFactory = Callable[[str], Exception]
 
@@ -62,12 +60,12 @@ def load_json_path_or_inline(
                 data = json.load(handle)
         except (OSError, UnicodeDecodeError) as exc:
             raise error_cls(f"could not read {flag} file '{value}': {exc}") from exc
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise error_cls(f"{flag} file '{value}' is not valid JSON: {exc}") from exc
     else:
         try:
             data = json.loads(value)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise error_cls(
                 f"{flag} must be a path to a JSON file or {inline_hint}: {exc}"
             ) from exc
@@ -118,50 +116,6 @@ def parse_layer_pairs(
     return layers
 
 
-def load_region(
-    value: str | None,
-    error_cls: ErrorFactory,
-    flag: str = "--region",
-) -> tuple[float, float, float, float] | None:
-    """Resolve an optional inline-JSON ``--region``-style value into a
-    micrometre ``(left, bottom, right, top)`` tuple, or ``None`` when
-    ``value`` is ``None``.
-
-    ``value`` is an inline JSON array of four numbers in micrometres, e.g.
-    ``[0, 0, 100, 100]``. ``flag`` and ``error_cls`` behave as in
-    :func:`load_json_path_or_inline`.
-    """
-    if value is None:
-        return None
-
-    try:
-        data = json.loads(value)
-    except json.JSONDecodeError as exc:
-        raise error_cls(
-            f"{flag} must be an inline JSON array of four numbers "
-            f"[left, bottom, right, top] in micrometres: {exc}"
-        ) from exc
-
-    if (
-        not isinstance(data, list)
-        or len(data) != 4
-        or not all(is_number(v) for v in data)
-    ):
-        raise error_cls(
-            f"{flag} must be a JSON array of four numbers "
-            f"[left, bottom, right, top] in micrometres, got {data!r}"
-        )
-
-    left, bottom, right, top = (float(v) for v in data)
-    if right <= left or top <= bottom:
-        raise error_cls(
-            f"{flag} must have right > left and top > bottom, got "
-            f"[{left}, {bottom}, {right}, {top}]"
-        )
-
-    return (left, bottom, right, top)
-
-
 def parse_deck_options(
     raw: list[str] | None,
     error_cls: ErrorFactory,
@@ -172,8 +126,11 @@ def parse_deck_options(
 
     Shared by ``klt extract`` and ``klt pex`` (issue #1558) -- both forward
     the result to ``run_extract``'s own ``deck_options`` parameter, so the
-    accepted spelling must stay identical between them. ``flag`` and
-    ``error_cls`` behave as in :func:`load_json_path_or_inline`.
+    accepted spelling must stay identical between them. It is also the one
+    parser behind the repeatable ``--deck-var NAME=VALUE`` flag of ``klt
+    drc``, ``klt lvs`` and ``klt extract`` (``flag="--deck-var"``, issue
+    #6738); do not fork it per verb. ``flag`` and ``error_cls`` behave as in
+    :func:`load_json_path_or_inline`.
 
     Raises ``error_cls`` for a malformed entry (no ``=``, or a blank key) --
     a likely typo, not a meaningful "no options" request. A later ``KEY``
@@ -472,3 +429,25 @@ def parse_declared_pins(
             f"e.g. {flag} A,B,VDD,VSS"
         )
     return names
+
+
+def parse_resistance_graph_caps(
+    args: argparse.Namespace,
+) -> dict[str, int] | None:
+    """The ``--resistance-graph-max-*`` flags of a parsed ``args`` as the
+    ``{builder keyword: value}`` mapping ``run_extract``'s
+    ``resistance_graph_caps`` parameter takes (issue #6964), or ``None`` when
+    no flag was given -- the exact call every site that predates them makes.
+
+    Shared by ``klt extract`` and ``klt pex``, like :func:`parse_deck_options`
+    above. A flag's ``dest`` is ``resistance_graph_<builder keyword>``, so the
+    mapping needs no second table. The values themselves are validated by
+    ``run_extract`` (``validate_run_extract_args``), where the flag,
+    request-document and library forms meet.
+    """
+    caps = {
+        dest.removeprefix("resistance_graph_"): value
+        for dest, value in vars(args).items()
+        if dest.startswith("resistance_graph_max_") and value is not None
+    }
+    return caps or None

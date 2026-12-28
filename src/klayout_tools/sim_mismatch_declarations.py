@@ -23,6 +23,7 @@ module and the gate's own instance-line rewriting read netlists with.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 from ._spice_tokens import split_spice_tokens
@@ -33,6 +34,12 @@ from .sim_errors import SimError
 #: unbounded read. Mirrors the posture of the netlist closure's own limits.
 _MAX_LIB_FILES = 128
 _MAX_LIB_DEPTH = 16
+
+#: What :func:`scan_library_declared_params` hands its ``visit`` callback for
+#: each logical line of a region the deck pulls in: ``(path, raw_lines, first,
+#: last, code)`` -- the file, its physical lines, the 0-based indexes of the
+#: logical line's first and last physical line, and its folded, comment-free code.
+Visit = Callable[[str, list[str], int, int, str], None]
 
 
 def split_eol_comment(line: str) -> tuple[str, str]:
@@ -222,15 +229,25 @@ def scan_declared_params(text: str, acc: dict[str, set[str]]) -> dict[str, set[s
 
 
 def scan_library_declared_params(
-    path: str, section: str | None, acc: dict[str, set[str]]
+    path: str,
+    section: str | None,
+    acc: dict[str, set[str]],
+    visit: Visit | None = None,
 ) -> dict[str, set[str]]:
     """Like :func:`scan_declared_params`, for the model library ``path`` as
     the deck's ``.lib <path> <section>`` card pulls it in: only the named
     section's content (and the ``.include``/``.lib`` closure it reaches) is
     scanned. Unreadable files are skipped rather than raised on -- a missing
     declaration refuses the instance downstream, which is the safe direction.
+
+    ``visit`` (issue #9655), when given, also sees every scanned line as a
+    :data:`Visit` tuple, so another reader of the same closure -- one reading
+    ``gauss``/``agauss`` calls, not declarations -- walks exactly the regions
+    ngspice reads instead of keeping a second walk.
     """
-    _scan_file(path, section, acc, seen=set(), budget=[_MAX_LIB_FILES], depth=0)
+    _scan_file(
+        path, section, acc, seen=set(), budget=[_MAX_LIB_FILES], depth=0, visit=visit
+    )
     return acc
 
 
@@ -242,6 +259,7 @@ def _scan_file(
     seen: set[tuple[str, str]],
     budget: list[int],
     depth: int,
+    visit: Visit | None = None,
 ) -> None:
     if depth > _MAX_LIB_DEPTH or budget[0] <= 0:
         return
@@ -264,6 +282,8 @@ def _scan_file(
         seen=seen,
         budget=budget,
         depth=depth,
+        path=real,
+        visit=visit,
     )
 
 
@@ -291,14 +311,17 @@ def _scan(
     seen: set[tuple[str, str]] | None,
     budget: list[int] | None,
     depth: int,
+    path: str | None = None,
+    visit: Visit | None = None,
 ) -> None:
     """Walk ``text``'s logical lines, recording parameter declarations from
     the regions a ``.lib <section>`` card (or a plain include, ``section is
     None``) would actually pull in."""
     lib_stack: list[bool] = []
     subckt_stack: list[str] = []
-    refs = _Refs(acc, base_dir, seen, budget, depth)
-    for _first, _last, joined, _comment, _folded in logical_lines_with_comments(text):
+    refs = _Refs(acc, base_dir, seen, budget, depth, visit)
+    raw = text.split("\n") if visit is not None else []
+    for first, last, joined, _comment, _folded in logical_lines_with_comments(text):
         stripped = joined.strip()
         low = stripped.lower()
         if low.startswith((".lib", ".endl")):
@@ -306,6 +329,8 @@ def _scan(
             continue
         if not _is_active(lib_stack, section):
             continue
+        if visit is not None:
+            visit(path or "", raw, first, last, joined)
         if low.startswith((".include", ".inc ")):
             tokens = split_spice_tokens(stripped)
             refs.follow(tokens[1] if len(tokens) >= 2 else None, None)
@@ -325,12 +350,14 @@ class _Refs:
         seen: set[tuple[str, str]] | None,
         budget: list[int] | None,
         depth: int,
+        visit: Visit | None = None,
     ) -> None:
         self._acc = acc
         self._base_dir = base_dir
         self._seen = seen
         self._budget = budget
         self._depth = depth
+        self._visit = visit
 
     def follow(self, ref: str | None, into: str | None) -> None:
         if ref is None or self._seen is None or self._budget is None:
@@ -344,6 +371,7 @@ class _Refs:
                 seen=self._seen,
                 budget=self._budget,
                 depth=self._depth + 1,
+                visit=self._visit,
             )
 
 
@@ -406,13 +434,11 @@ def collect(
     ``{}`` when no ``instance_param`` mode is in play (the wrapper mode needs
     no definitions, and must keep costing nothing extra).
 
-    Two sources, matching what ngspice is handed: the request netlist with its
-    ``.include`` closure, and -- for each ``(library, section)`` pair the
-    corner points' ``.lib`` cards name (:meth:`CornerPoint.section_lib`) --
-    only that section's content. ``resolve`` maps a declared library ref to an
-    absolute path (or ``None`` when it does not resolve: an unreadable library
-    contributes no declarations, which refuses the affected instance
-    downstream rather than turning a gating request into a different error).
+    Scan the netlist, its ``.include`` closure, and only the ``.lib`` sections
+    named by the corner points (:meth:`CornerPoint.section_lib`), as ngspice
+    does. ``resolve`` returns an absolute path or ``None`` for an unreadable library.
+    An unreadable library contributes no declarations, refusing the affected
+    instance downstream without raising a model-resolution error.
     """
     declared: dict[str, set[str]] = {}
     if instance_param is None:
@@ -427,9 +453,9 @@ def collect(
 def library_sections(
     corner_points: list[Any], models_lib: str | None, resolve: Any
 ) -> list[tuple[str, str]]:
-    """The distinct ``(library path, section)`` pairs this run's decks pull in
-    -- the same ``.lib <path> <section>`` cards ``sim_param_file`` writes."""
+    """Distinct deck ``(path, section)`` pairs, resolving refs once (#10187)."""
     pairs: list[tuple[str, str]] = []
+    resolved_refs: dict[str, str | None] = {}
     for point in corner_points:
         sections = (
             point.process_sections
@@ -440,7 +466,9 @@ def library_sections(
             ref = point.section_lib(index, models_lib)
             if not ref or not section:
                 continue
-            resolved = resolve(ref)
+            if ref not in resolved_refs:
+                resolved_refs[ref] = resolve(ref)
+            resolved = resolved_refs[ref]
             if resolved and (resolved, section) not in pairs:
                 pairs.append((resolved, section))
     return pairs
@@ -458,9 +486,9 @@ def gate_context(
     declarations -- which refuses the affected instance, the safe direction --
     rather than turning a gating request into a model-resolution error.
 
-    ``models`` is used as-is: :func:`sim._model_resolution_models`' staged-ref
-    view cannot apply here, because a staged worker request is off-host and
-    ``monte_carlo.instances`` is refused on off-host backends.
+    ``models`` is used as-is: ``sim._model_resolution_models``' staged-ref
+    view cannot apply here: this runs on the orchestrating host, before any
+    worker request exists (a worker never sees a selection, issue #10175).
     """
 
     def resolve(ref: str | None) -> str | None:

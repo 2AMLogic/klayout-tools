@@ -135,7 +135,7 @@ def _antenna_fixture(
     independently configurable li1/met1/met2 areas, used to build golden
     antenna-ratio violate/pass pairs against the real sky130 MAX_EGAR
     limits (li1: 75, met1: 400, met2: 400 -- see
-    ``klayout_tools.erc._SKY130_ANTENNA_RATIO_MAX_EGAR``).
+    ``klayout_tools.erc_antenna._SKY130_ANTENNA_RATIO_MAX_EGAR``).
 
     Every configured level's box starts at the origin with a fixed 1um
     height, so its area equals its width directly
@@ -832,8 +832,8 @@ def test_status_clean_partial_when_met3_5_ungraded_but_all_graded_levels_pass(
         for gate in report["gates"]
         for level in gate["levels"]
     )
-    skipped_ids = {entry["id"] for entry in report["coverage"]["skipped"]}
-    assert len(skipped_ids) == 3  # met3, met4, met5
+    skipped = report["coverage"]["skipped"]
+    assert [entry["count"] for entry in skipped] == [3]  # met3, met4, met5
     assert all(
         entry["reason"] == "missing_antenna_limit"
         for entry in report["coverage"]["skipped"]
@@ -2593,10 +2593,7 @@ def test_extractor_global_spec_errors(tmp_path, entry, fragment):
     gds = tmp_path / "bad.gds"
     layout.write(str(gds))
     spec = tmp_path / "bad.erc.json"
-    _write_spec(
-        spec,
-        _nets_spec(nets=[{"name": "SUB", **entry}, {"name": "OTHER"}]),
-    )
+    _write_spec(spec, _nets_spec(nets=[{"name": "SUB", **entry}, {"name": "OTHER"}]))
 
     with pytest.raises(ErcError, match=re.escape(fragment)):
         run_erc(str(gds), str(spec))
@@ -5776,23 +5773,24 @@ def test_cli_json_contract(tmp_path, capsys):
     spec = tmp_path / "basic.erc.json"
     _basic_fixture(gds)
     _basic_spec(spec)
-
     assert main(["erc", str(gds), str(spec), "--format", "json"]) == 3
     data = json.loads(capsys.readouterr().out)
-
-    assert set(data.keys()) == {
+    assert set(data) == {
         "coverage",
         "erc_coverage",
         "schema_version",
         "file",
+        "top",
         "spec",
         "pdk",
         "findings_only",
         "antenna_tables_omitted",
         "gate_role",
         "gate_count",
+        "gate_population",
         "gates",
         "nets",
+        "same_net_groups",
         "erc_findings",
         "erc_finding_count",
         "erc_status",
@@ -7501,7 +7499,7 @@ def test_deck_auto_detected_resistor_reported_in_provenance(tmp_path):
             "on": "poly",
             # `poly & RES_MK & Pplus & SAB`, not the marker's own raw area
             # (unlike a hand-declared `devices[]` entry, which subtracts
-            # its `body_layer` region directly -- see `_device_body_cuts`):
+            # its `body_layer` region directly -- see `device_body_cuts`):
             # poly spans x=[1,9]/y=[0.2,0.8] (8 x 0.6 um), the requires-
             # narrowed marker spans x=[2,8]/y=[0.1,0.9] (6 x 0.8 um), so
             # the overlap is 6 x 0.6 = 3.6 um^2.
@@ -8212,7 +8210,7 @@ def test_compact_without_findings_only_raises(tmp_path):
 
 
 def test_cli_compact_json_and_signoff_classifier(tmp_path, capsys):
-    from klayout_tools.signoff import _is_erc_shape
+    from klayout_tools.signoff_classify import _is_erc_shape
 
     gds = tmp_path / "basic.gds"
     spec = tmp_path / "basic.erc.json"
@@ -8734,31 +8732,6 @@ def test_omit_antenna_tables_without_findings_only_no_pdk(tmp_path, capsys):
     assert code_omit == code_full
 
 
-def test_omit_antenna_tables_with_pdk_without_findings_only_raises(tmp_path):
-    gds = tmp_path / "basic.gds"
-    spec = tmp_path / "basic.erc.json"
-    _basic_fixture(gds)
-    _basic_spec(spec)
-
-    with pytest.raises(ErcError, match="--pdk"):
-        run_erc(str(gds), str(spec), pdk="sky130", omit_antenna_tables=True)
-    assert (
-        main(
-            [
-                "erc",
-                str(gds),
-                str(spec),
-                "--pdk",
-                "sky130",
-                "--omit-antenna-tables",
-                "--format",
-                "json",
-            ]
-        )
-        == 1
-    )
-
-
 def test_omit_antenna_tables_graded_antenna_limits_raises(tmp_path):
     gds = tmp_path / "basic.gds"
     _basic_fixture(gds)
@@ -8807,7 +8780,7 @@ def test_omit_antenna_tables_pdk_still_rejected(tmp_path):
 
 
 def test_omit_antenna_tables_cli_exit_code_and_signoff_shape(tmp_path, capsys):
-    from klayout_tools.signoff import _is_erc_shape
+    from klayout_tools.signoff_classify import _is_erc_shape
 
     gds = tmp_path / "basic.gds"
     spec = tmp_path / "basic.erc.json"
@@ -9192,7 +9165,7 @@ def test_a_well_covering_the_whole_die_leaves_no_substrate_to_grade(tmp_path):
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
-        ({"well_boxes": [[0.0, 0.0, 4.0, 4.0]]}, "well_boxes and well_complement_of"),
+        ({"well_layer": "10/0", "well_boxes": [[0, 0, 4, 4]]}, "must be null"),
         ({"well_layer": "10/0"}, r"well_layer must be null"),
         ({"well_complement_of": []}, "non-empty array"),
         ({"well_complement_of": 5}, "non-empty array"),

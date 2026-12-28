@@ -18,10 +18,11 @@ Two directions, two gates:
 - **Ingestion** (:func:`diode_lookup_bindings`, issue #4319) -- every curated
   subcircuit name is recognised when reading a reference netlist back, for
   every deck in :data:`DIODE_MODEL_TABLE`.
-- **Writing** (:func:`diode_write_bindings`, issue #5491) -- additionally
-  gated on :data:`DIODE_PARAM_STYLE`, which is what records that the family's
-  cells state their junction as a call-site ``l``/``w`` rectangle the writer
-  can fill from the extractor's measured area+perimeter.
+- **Writing** (:func:`diode_write_bindings`, issues #5491, #9882) --
+  additionally gated on :data:`DIODE_PARAM_STYLE` (``l``/``w`` rectangle
+  filled from the extractor's measured area+perimeter, sg13g2) or
+  :data:`DIODE_AREA_PERIM_FAMILIES` (measured ``area``/``perim`` forwarded
+  directly in the family's geometry style, sky130).
 """
 
 from __future__ import annotations
@@ -78,20 +79,17 @@ DIODE_MODEL_TABLE: dict[tuple[str, str], dict[str, str]] = {
 
 #: Per-PDK-family diode subcircuit length/width parameter spellings -- the
 #: diode counterpart of ``pdk_models``' own ``_RESISTOR_PARAM_STYLE``/
-#: ``_CAPACITOR_PARAM_STYLE``, and the gate on *forward* (``klt extract
-#: --pdk``) diode binding (issue #5491).
+#: ``_CAPACITOR_PARAM_STYLE``, and one of the two gates on *forward*
+#: (``klt extract --pdk``) diode binding (issue #5491).
 #:
-#: A family listed here states its junction geometry at the call site as a
-#: rectangle (``l``/``w``), which :func:`diode_write_bindings` fills from the
-#: extractor's measured area+perimeter via ``pdk_models``'
-#: ``equivalent_rectangle_um`` -- exactly as the capacitor binding already
-#: does for a MiM plate. A family *not* listed here is ingestion-only: its
-#: subcircuits are still recognised when reading a reference netlist back,
-#: but ``klt extract --pdk`` keeps writing their bare ``D`` card. sky130 is
-#: deliberately absent: its diode cells take ``area``/``perim`` rather than
-#: ``l``/``w``, and whether its class-named bare ``D`` cards resolve against
-#: that PDK was not re-verified here (issue #5491 scoped the forward
-#: direction to sg13g2) -- adding a row is all that is needed once it is.
+#: This is the ``l``/``w`` **rectangle** call shape: a family listed here
+#: states its junction geometry at the call site as a rectangle (``l``/``w``),
+#: which :func:`diode_write_bindings` fills from the extractor's measured
+#: area+perimeter via ``pdk_models``' ``equivalent_rectangle_um`` -- exactly
+#: as the capacitor binding already does for a MiM plate. A family in neither
+#: this table nor :data:`DIODE_AREA_PERIM_FAMILIES` is ingestion-only: its
+#: subcircuits are still recognised when reading a reference netlist back, but
+#: ``klt extract --pdk`` keeps writing their bare ``D`` card.
 #:
 #: Why the equivalent rectangle is exact for sg13g2 rather than an
 #: approximation: both subcircuits use ``l``/``w`` *only* through
@@ -104,6 +102,28 @@ DIODE_PARAM_STYLE: dict[str, tuple[str, str]] = {
     "sg13g2": ("l", "w"),
 }
 
+#: PDK families whose diode subcircuits take the junction's measured area and
+#: perimeter as call-site parameters directly, rather than an ``l``/``w``
+#: rectangle -- the second forward-binding gate (issue #9882). sky130's eight
+#: ``sky130_fd_pr__diode_*`` wrappers are each `.subckt
+#: sky130_fd_pr__diode_<class> N P area=1e12 perim=1e6` in
+#: `libs.tech/ngspice/sky130_fd_pr__model__r+c.model.spice` (reached from
+#: `sky130.lib.spice`'s `tt` corner through `r+c/res_typical__cap_typical`),
+#: forwarding `area` to the internal `D` card's `area` and `perim` to its
+#: `pj`. Those internal cards name the ``sky130_fd_pr__``-prefixed `.model`s
+#: (`libs.ref/sky130_fd_pr/spice/*.model.spice`), which pre-scale `cj`/`cjsw`
+#: by `1e-12`/`1e-6` -- so an instance's `area` is in um^2 and its `perim` in
+#: um, and the internal card's first node is the anode. sky130A defines no
+#: bare `diode_pw2nd_05v5`-style model, so the unbound `D` card could not
+#: load; prefixing its model name alone would not have been enough, since the
+#: `area=1p` of the PEX copy's #5178 rewrite is SI m^2 -- 1e-12x too small.
+DIODE_AREA_PERIM_FAMILIES = frozenset({"sky130"})
+
+#: The call-site spellings every :data:`DIODE_AREA_PERIM_FAMILIES` member
+#: shares: `area` then `perim`, standing in for the `l`/`w` pair a
+#: :data:`DIODE_PARAM_STYLE` binding carries.
+DIODE_AREA_PERIM_PARAMS = ("area", "perim")
+
 
 def diode_lookup_bindings(deck_name: str, family: str) -> dict[str, DeviceLookup]:
     """``<subckt-name> -> DeviceLookup("diode", ...)`` for every junction-diode
@@ -113,9 +133,9 @@ def diode_lookup_bindings(deck_name: str, family: str) -> dict[str, DeviceLookup
     Resolved purely by subcircuit name, like bipolar. A family with a
     :data:`DIODE_PARAM_STYLE` row (sg13g2) additionally carries that row's
     ``l``/``w`` spellings, so the ingestion direction can recover the card's
-    ``A``/``P`` from a geometry-parameterized call (issue #5491); a family
-    without one keeps the ``None``/``None`` pair #4319 established, whose
-    calls state ``area``/``perim`` instead.
+    ``A``/``P`` from a geometry-parameterized call (issue #5491); any other
+    family keeps the ``None``/``None`` pair #4319 established, whose calls
+    state ``area``/``perim`` instead -- sky130's forward-bound cards included.
     """
     from .pdk_models import DeviceLookup
 
@@ -138,21 +158,26 @@ def diode_write_bindings(
 ) -> dict[str, DeviceBinding]:
     """``{device-class name -> DeviceBinding("diode", ...)}`` for every
     junction-diode class ``deck`` declares that this module can write as an
-    ``X`` call (issue #5491); empty for every other deck.
+    ``X`` call (issues #5491, #9882); empty for every other deck.
 
     Two curated facts must agree before a class is bound: a
-    :data:`DIODE_MODEL_TABLE` row naming its real subcircuit, and a
-    :data:`DIODE_PARAM_STYLE` row for the family, which is what says the
-    subcircuit states its junction as a call-site ``l``/``w`` rectangle the
-    writer can fill from the extractor's measured area+perimeter. sky130 has
-    the first and deliberately not the second -- see that table's docstring --
-    so its diodes stay ingestion-only and keep their bare ``D`` card here,
-    the same "never guess a card shape" discipline the bipolar and
-    ``res_metal*`` carve-outs follow.
+    :data:`DIODE_MODEL_TABLE` row naming its real subcircuit, and a curated
+    call shape for the family, which is what says how the subcircuit states
+    its junction at the call site. A :data:`DIODE_PARAM_STYLE` row (sg13g2)
+    is an ``l``/``w`` rectangle the writer fills from the extractor's measured
+    area+perimeter; membership in :data:`DIODE_AREA_PERIM_FAMILIES` (sky130)
+    passes that measured area and perimeter through directly. A family with
+    the first and neither of the other two stays ingestion-only and keeps its
+    bare ``D`` card here, the same "never guess a card shape" discipline the
+    bipolar and ``res_metal*`` carve-outs follow.
     """
     from .pdk_models import DeviceBinding
 
-    style = DIODE_PARAM_STYLE.get(family)
+    style: tuple[str, str] | None
+    if family in DIODE_AREA_PERIM_FAMILIES:
+        style, states_area_perim = DIODE_AREA_PERIM_PARAMS, True
+    else:
+        style, states_area_perim = DIODE_PARAM_STYLE.get(family), False
     if style is None:
         return {}
     length_param, width_param = style
@@ -165,6 +190,7 @@ def diode_write_bindings(
             length_param,
             width_param,
             geometry_style=geometry_style,
+            states_area_perim=states_area_perim,
         )
         for diode in getattr(deck, "diodes", ())
         if diode.name in table

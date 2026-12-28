@@ -37,7 +37,7 @@ SCRIPTS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$SCRIPTS_DIR/../.." && pwd)"
 
 PR_WORKTREE_SH="$SCRIPTS_DIR/pr-worktree.sh"
-POST_WORKTREE_HOOK="$REPO_ROOT/.loom/hooks/post-worktree.sh"
+POST_WORKTREE_HOOK="$REPO_ROOT/.loom-project/hooks/post-worktree.sh"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -64,18 +64,18 @@ fi
 echo "Test 1: pr-worktree.sh wires up run_post_worktree_hook"
 assert_grep "run_post_worktree_hook\(\)" "$PR_WORKTREE_SH" \
     "pr-worktree.sh defines a run_post_worktree_hook helper"
-assert_grep '\.loom/hooks/post-worktree\.sh' "$PR_WORKTREE_SH" \
-    "pr-worktree.sh references .loom/hooks/post-worktree.sh"
-HOOK_CALL_COUNT="$(grep -c 'run_post_worktree_hook "\$WORKTREE_PATH"' "$PR_WORKTREE_SH" || true)"
+assert_grep '\.loom-project/hooks/post-worktree\.sh' "$PR_WORKTREE_SH" \
+    "pr-worktree.sh references .loom-project/hooks/post-worktree.sh"
+HOOK_CALL_COUNT="$(grep -cE '^[[:space:]]*run_post_worktree_hook([[:space:]]|$)' "$PR_WORKTREE_SH" || true)"
 if [[ "$HOOK_CALL_COUNT" -ge 2 ]]; then
     pass "run_post_worktree_hook is called at least twice (reuse path + fresh-creation path)"
 else
     fail "expected run_post_worktree_hook to be called at least twice, found $HOOK_CALL_COUNT"
 fi
 
-# --- Test 2: .loom/hooks/post-worktree.sh exists and syncs uv ---
+# --- Test 2: .loom-project/hooks/post-worktree.sh exists and syncs uv ---
 echo ""
-echo "Test 2: .loom/hooks/post-worktree.sh exists and runs uv sync"
+echo "Test 2: .loom-project/hooks/post-worktree.sh exists and runs uv sync"
 if [[ -x "$POST_WORKTREE_HOOK" ]]; then
     pass "post-worktree.sh exists and is executable"
 else
@@ -178,13 +178,13 @@ git remote add origin "$TMP/origin.git"
 git push -q origin main
 
 # Scratch repo gets its own copy of the real hook, so the full pr-worktree.sh
-# run resolves $REPO_ROOT/.loom/hooks/post-worktree.sh to THIS file, not the
-# real repo's.
-mkdir -p ".loom/hooks"
-cp "$POST_WORKTREE_HOOK" ".loom/hooks/post-worktree.sh"
-chmod +x ".loom/hooks/post-worktree.sh"
+# run resolves $REPO_ROOT/.loom-project/hooks/post-worktree.sh to THIS file,
+# not the real repo's.
+mkdir -p ".loom-project/hooks"
+cp "$POST_WORKTREE_HOOK" ".loom-project/hooks/post-worktree.sh"
+chmod +x ".loom-project/hooks/post-worktree.sh"
 echo '[project]' > pyproject.toml
-git add pyproject.toml .loom/hooks/post-worktree.sh
+git add pyproject.toml .loom-project/hooks/post-worktree.sh
 git commit -q -m "scratch fixture"
 git push -q origin main
 

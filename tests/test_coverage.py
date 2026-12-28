@@ -430,3 +430,12 @@ def test_validation_and_reasons_tolerate_non_object_and_unusable_blocks(monkeypa
     monkeypatch.setattr(coverage, "coverage_nothing_checked", lambda envelope: True)
     envelope = {"coverage": {"nothing_checked_reasons": "not-a-list"}}
     assert coverage.coverage_nothing_checked_reasons(envelope) == []
+
+
+def test_validation_pins_a_non_list_reasons_message():
+    """The ``isinstance`` guard in ``_coverage_consistency_error`` must keep the
+    message the work-list validator produced before the guard existed."""
+    block = {**_full(), "nothing_checked_reasons": "not-a-list"}
+    assert coverage.coverage_validation_error(block) == (
+        "nothing_checked_reasons: work must be an array"
+    )

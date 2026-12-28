@@ -275,7 +275,10 @@ export function FieldViewer({ data, parameterIndex, onParameterIndexChange, widt
     if (indexData.length > 0) {
       gl.drawElements(gl.TRIANGLES, indexData.length, indexType, 0);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // The redraw follows the mesh, the displayed frame, the triangle
+    // indices, the orbit camera, the bounds and the viewport size. The WebGL
+    // resources are read through `glStateRef` (set once by the init effect
+    // above), so they are not dependencies.
   }, [mesh, frame, triangleIndices, orbit, bounds, width, height]);
 
   function handlePointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
@@ -347,7 +350,7 @@ export function FieldViewer({ data, parameterIndex, onParameterIndexChange, widt
     <div className="flex items-center gap-2" data-testid="field-viewer-legend">
       <span className="font-mono text-[0.75rem] text-fog-dim">{formatMagnitude(frameDomain(frame)[0])}</span>
       <span
-        className="h-2.5 w-32 rounded-full border border-border"
+        className="h-2.5 w-32 rounded-[2px] border border-border"
         style={{ background: legendGradientCss() }}
         aria-hidden="true"
       />
@@ -371,7 +374,7 @@ export function FieldViewer({ data, parameterIndex, onParameterIndexChange, widt
         {parameterControl}
         {legend}
         <p className="text-fog-dim" data-testid="field-viewer-fallback">
-          3D preview unavailable — WebGL is not supported in this browser.
+          3D preview unavailable: WebGL is not supported in this browser.
         </p>
       </div>
     );
@@ -384,7 +387,7 @@ export function FieldViewer({ data, parameterIndex, onParameterIndexChange, widt
         <button
           type="button"
           onClick={resetView}
-          className="rounded-lg border border-border bg-panel px-2.5 py-1 text-[0.8rem] text-fog hover:border-cyan"
+          className="rounded-[3px] border border-border bg-panel px-2.5 py-1 font-mono text-[0.78rem] text-fog hover:border-cyan"
         >
           Reset view
         </button>
@@ -395,8 +398,8 @@ export function FieldViewer({ data, parameterIndex, onParameterIndexChange, widt
         height={height}
         data-testid="field-viewer-canvas"
         role="img"
-        aria-label="3D field viewer — drag to orbit, scroll to zoom"
-        className="w-full cursor-grab touch-none rounded-lg border border-border bg-night active:cursor-grabbing"
+        aria-label="3D field viewer: drag to orbit, scroll to zoom"
+        className="w-full cursor-grab touch-none rounded-[3px] border border-border bg-night active:cursor-grabbing"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

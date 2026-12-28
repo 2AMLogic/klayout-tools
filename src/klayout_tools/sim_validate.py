@@ -2,9 +2,9 @@
 
 Validates the ``measurements[]`` / ``options.fail_on_diagnostic`` request fields
 and raises :class:`~klayout_tools.sim_errors.SimError`; nothing depends on
-``run_sim`` or the corner runner. ``sim.py`` re-exports every name (self-aliased)
-and ``sim_steps`` imports from here directly (issue #3689; precedent
-``sim_remote.py``, #1764)."""
+``run_sim`` or the corner runner. ``sim.py`` re-exports the still-referenced
+names (self-aliased) and ``sim_steps`` imports from here directly (issue #3689;
+precedent ``sim_remote.py``, #1764)."""
 
 from __future__ import annotations
 
@@ -14,8 +14,11 @@ from typing import Any
 from . import (
     sim_crossings,
     sim_cycle_mean,
+    sim_derive,
     sim_energy,
     sim_eye,
+    sim_forms,
+    sim_measurement_limits,
     sim_noise,
     sim_search,
     sim_settled,
@@ -25,17 +28,20 @@ from . import (
     sim_stress,
     sim_tian,
     sim_transfer_meas,
+    sim_transition,
+    sim_windowed,
 )
-from .sim_case_names import validate_case_variant_names
+from ._meas_lint import check_meas_signal_position
+from .sim_case_names import validate_case_variant_names, validate_measurement_shapes
 from .sim_errors import SimError
+from .sim_fail_on_diagnostic import require_selectable_code
 
 #: A `.meas` card's declared analysis type (the token right after
 #: ``.meas``/``.measure``), e.g. ``tran`` in ``.meas tran vout find v(out)``.
 _MEAS_CARD_TYPE_RE = re.compile(r"^\s*\.meas(?:ure)?\s+(\S+)", re.IGNORECASE)
 
-#: A value position in a `.meas` card: an identifier right after ``=`` that is
-#: not a function call (``v(x)``/``i(x)`` never match -- the negative
-#: lookahead rejects a following ``(``). Issue #3038.
+#: A value position in a `.meas` card: an identifier right after ``=`` that
+#: is not a function call (the negative lookahead rejects ``(``). Issue #3038.
 _MEAS_VALUE_REF_RE = re.compile(r"=\s*([A-Za-z_]\w*)\b(?!\s*\()")
 
 #: ngspice's own ``.MEASURE`` statement only implements these analysis types
@@ -62,27 +68,26 @@ _EXPR_MEAS_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ON_UNREACHED_VALUES = ("error", "null")
 
 
-def _validate_meas_card(name: str, spice: str) -> None:
+def _validate_meas_card(name: str, spice: str, control_scope: bool = False) -> None:
     """Reject a ``.meas`` card declaring an analysis type ngspice's own
     ``.MEASURE`` statement does not implement.
 
-    Most notably ``"op"``: it is a legitimate ``analysis.kind`` (ngspice's
+    Most notably ``"op"``: a legitimate ``analysis.kind`` (ngspice's
     operating-point analysis runs fine as a plain ``op`` control-block
-    command), but there is no such thing as ``.MEASURE OP`` -- an operating
-    point has no sweep variable for a measurement to search over the way
-    DC/AC/TRAN/SP do. Pairing ``analysis.kind: "op"`` with a ``.meas op``
-    card fails with ngspice's own
-    ``Error: unrecognized analysis type 'op' for the following .meas
-    statement`` (verified against ngspice 46, see issue #205) -- this
-    catches it before the request ever reaches ngspice, with an actionable
-    message instead of a raw parser error. Applies to every ``.meas`` card
-    regardless of the request's own ``analysis.kind``: a ``.meas`` type
-    ngspice does not implement is invalid on its own terms, not just when
-    paired with a mismatched analysis.
+    command), but there is no ``.MEASURE OP`` -- an operating point has no
+    sweep variable to search over the way DC/AC/TRAN/SP do. Pairing
+    ``analysis.kind: "op"`` with a ``.meas op`` card fails with ngspice's
+    own ``Error: unrecognized analysis type 'op' for the following .meas
+    statement`` (ngspice 46, issue #205); caught here before the request
+    reaches ngspice. Applies to every ``.meas`` card regardless of the
+    request's ``analysis.kind``: an unimplemented ``.meas`` type is
+    invalid on its own terms, not just with a mismatched analysis.
 
-    A card this function does not recognise as a ``.meas``/``.measure``
-    line (unexpected shape) is left alone -- validating hand-written SPICE
-    syntax in general is out of scope here.
+    It also refuses a signal-position arithmetic expression (issue #5651)
+    before any corner runs -- see ``klayout_tools._meas_lint``.
+
+    A card this function does not recognise as a ``.meas``/``.measure`` line
+    (unexpected shape) is left alone: hand-written SPICE syntax is out of scope.
     """
     match = _MEAS_CARD_TYPE_RE.match(spice)
     if match is None:
@@ -98,6 +103,7 @@ def _validate_meas_card(name: str, spice: str) -> None:
             'its own `.control` block -- or use analysis.kind: "tran" with '
             "a short single-step transient and `.meas tran ... at=<t>`"
         )
+    check_meas_signal_position(name, spice, control_scope)
 
 
 def _validate_no_dependent_meas_cards(measurements_spec: list[dict[str, Any]]) -> None:
@@ -151,9 +157,9 @@ def _validate_noise_measurement(
     if has_other_form or name is None:
         raise SimError(
             f"measurement '{name}' declares 'noise' together with "
-            "another form (or has no name): declare a 'name' and "
-            "exactly one of 'spice', 'expr', 'crossings', 'cycle_mean', "
-            "'energy', 'stress' or 'noise'"
+            "another form (or has no name): they are alternative "
+            "forms of a measurement -- declare exactly one (use a "
+            "separate measurements[] entry, with a 'name', for 'noise')"
         )
     sim_noise.validate_noise_spec(name, spec["noise"])
     if not _EXPR_MEAS_NAME_RE.match(str(name)):
@@ -172,21 +178,20 @@ def _validate_measurement_forms(measurements_spec: list[dict[str, Any]]) -> None
     block), and that an ``expr`` entry's name/expression are emittable and
     harvestable.
 
-    Why ``expr`` exists at all (issue #2533): a top-level ``.meas`` card is
-    the *only* measurement shape ngspice's batch mode accepts at file scope,
-    and ``.MEASURE`` implements no ``op`` analysis type
-    (:data:`_SUPPORTED_MEAS_TYPES`) -- so an operating-point quantity, or any
-    quantity that is a reduction/combination of saved vectors rather than a
-    single card's search, had no expression in a request at all. The
-    *harvesting* side already tolerated it: a ``print``ed scalar lands in the
-    log as ``<name> = <value>``, the shape :data:`_MEAS_VALUE_RE` reads (see
-    that pattern's own note about the print fallback). Only the emitting side
-    was closed, because the netlist convention gives ``klt sim`` sole
-    ownership of the deck's single ``.control`` block (see this module's
-    docstring). ``expr`` is that block's caller-facing seam -- declarative
-    (one expression bound to one response name), so it composes with
-    ``corners.*``/``monte_carlo`` exactly like a ``.meas`` card does rather
-    than needing its own reduction contract.
+    Why ``expr`` exists at all (issue #2533): a top-level ``.meas`` card is the
+    *only* measurement shape ngspice's batch mode accepts at file scope, and
+    ``.MEASURE`` implements no ``op`` analysis type (:data:`_SUPPORTED_MEAS_TYPES`)
+    -- so an operating-point quantity, or any quantity that is a
+    reduction/combination of saved vectors rather than a single card's search, had
+    no expression in a request at all. The *harvesting* side already tolerated it:
+    a ``print``ed scalar lands in the log as ``<name> = <value>``, the shape
+    :data:`_MEAS_VALUE_RE` reads (see that pattern's own note about the print
+    fallback). Only the emitting side was closed, because the netlist convention
+    gives ``klt sim`` sole ownership of the deck's single ``.control`` block (see
+    this module's docstring). ``expr`` is that block's caller-facing seam --
+    declarative (one expression bound to one response name), so it composes with
+    ``corners.*``/``monte_carlo`` exactly like a ``.meas`` card does rather than
+    needing its own reduction contract.
 
     Validation rules, and why each is a hard error rather than a best-effort:
 
@@ -207,17 +212,16 @@ def _validate_measurement_forms(measurements_spec: list[dict[str, Any]]) -> None
       (issue #6289, by :func:`validate_case_variant_names`) -- before that
       issue, a spice-only duplicate crashed coverage as an unhandled ``ValueError``.
 
-    Does **not** validate the expression's ngspice syntax or that it reduces
-    to a scalar: neither is knowable without running the engine, and both
-    surface at harvest time as the measurement's own ``status: "error"``
-    (with the ``expr``-specific hint :func:`_run_corner` attaches). Same
-    boundary ``spice`` already has -- hand-written SPICE is passed through,
-    not parsed.
+    Does **not** validate the expression's ngspice syntax or that it reduces to a
+    scalar: neither is knowable without running the engine, and both surface at
+    harvest time as the measurement's own ``status: "error"`` (with the
+    ``expr``-specific hint :func:`_run_corner` attaches). Same boundary ``spice``
+    already has -- hand-written SPICE is passed through, not parsed.
 
     Split into helpers so no one function carries the whole rule set's
     branch count (see ``scripts/check_complexity_baseline.py``).
     """
-    for spec in measurements_spec:
+    for spec in validate_measurement_shapes(measurements_spec):
         _validate_measurement_form(spec)
     _validate_expr_names_unique(measurements_spec)
     validate_case_variant_names(measurements_spec)
@@ -284,23 +288,20 @@ def _validate_rawfile_form(
 
 
 def _require_measurement_form(name: Any, has_form: bool) -> None:
-    """A ``measurements[]`` entry needs a ``name`` and one declared form."""
+    """A ``measurements[]`` entry needs a ``name`` and one declared form.
+
+    List the forms from the registry so every accepted form is discoverable."""
     if name is None or not has_form:
+        forms = ", ".join(f"'{form}'" for form in sim_forms.FORMS)
         raise SimError(
-            "each request.measurements[] entry requires 'name' and exactly one of "
-            "'spice' (a verbatim .meas card), 'expr' (an ngspice expression evaluated "
-            "after the analysis), 'crossings' (a threshold-crossing time series), "
-            "'cycle_mean' (a mean over whole reference cycles), 'energy' (a source's "
-            "energy over a transient window), 'stress' (a node pair's worst |V| over a "
-            "transient window), 'noise' (a spot/band-integrated noise-spectrum value) "
-            "or 'transfer' (an AC return-ratio metric), 'tian' (a dual-injection AC "
-            "stability metric) or 'snm' (a butterfly static noise margin of a DC "
-            "sweep) or 'slope_band' (a local-slope-band run over a DC sweep) or "
-            "'search' (a bisection boundary over a source value)"
+            "each request.measurements[] entry requires 'name' and "
+            f"exactly one of {forms}"
         )
 
 
+# `derive` is last: the first validator to see a conflict names its form first.
 _EXCLUSIVE_FORM_VALIDATORS = (
+    sim_windowed.validate_form_exclusive,
     sim_slope_band_meas.validate_form_exclusive,
     sim_settled.validate_form_exclusive,
     sim_step_resolution.validate_form_exclusive,
@@ -309,14 +310,14 @@ _EXCLUSIVE_FORM_VALIDATORS = (
     sim_snm_meas.validate_form_exclusive,
     sim_tian.validate_form_exclusive,
     sim_transfer_meas.validate_form_exclusive,
+    sim_transition.validate_form_exclusive,
+    sim_derive.validate_form_exclusive,
 )
 
 
 def _validate_measurement_form(spec: dict[str, Any]) -> None:
-    """One ``request.measurements[]`` entry's form: a ``name`` plus exactly
-    one of ``spice``/``expr``, and -- for an ``expr`` -- a name that survives
-    the round trip through the deck and back out of the log. See
-    :func:`_validate_measurement_forms` for why each rule exists."""
+    """Validate a measurement's ``limits``, form and name."""
+    sim_measurement_limits.validate(spec.get("name"), spec)
     for validator in _EXCLUSIVE_FORM_VALIDATORS:
         if validator(spec):
             return
@@ -385,10 +386,9 @@ def _validate_measurement_form(spec: dict[str, Any]) -> None:
 
 
 def _validate_on_unreached(name: Any, spec: dict[str, Any], *, has_spice: bool) -> None:
-    """``measurements[].on_unreached`` (issue #3108): ``"error"`` | ``"null"``,
-    and only on a ``spice`` (``.meas``) measurement -- an ``expr`` or
-    ``crossings`` entry has no "target" to leave unreached, so it is rejected
-    rather than silently ignored."""
+    """``measurements[].on_unreached`` (issue #3108): ``"error"`` | ``"null"``, and only
+    on a ``spice`` (``.meas``) measurement -- an ``expr`` or ``crossings`` entry has no
+    "target" to leave unreached, so it is rejected rather than silently ignored."""
     if "on_unreached" not in spec:
         return
     value = spec["on_unreached"]
@@ -467,20 +467,18 @@ def _validate_expr_names_unique(measurements_spec: list[dict[str, Any]]) -> None
 
 def _measurement_name_key(name: Any) -> Any:
     """A ``measurements[].name`` reduced to the identity ngspice actually
-    round-trips: the lower-cased string. A non-string name is returned
-    unchanged so this stays total (``_validate_measurement_form`` is what
-    rejects one)."""
+    round-trips: the lower-cased string. A non-string name is returned unchanged
+    so this stays total (``_validate_measurement_form`` is what rejects one)."""
     return name.lower() if isinstance(name, str) else name
 
 
 def _expr_measurements(
     measurements_spec: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """The ``measurements[]`` entries declared as an ``expr`` (issue #2533),
-    in the caller's own declaration order -- which is also the order their
-    ``let`` lines are emitted in, so a later expression may reference an
-    earlier one's name (verified against ngspice 46: ``let b = a * 2`` after
-    ``let a = ...`` resolves)."""
+    """The ``measurements[]`` entries declared as an ``expr`` (issue #2533), in the
+    caller's own declaration order -- which is also the order their ``let`` lines are
+    emitted in, so a later expression may reference an earlier one's name (verified
+    against ngspice 46: ``let b = a * 2`` after ``let a = ...`` resolves)."""
     return [
         spec
         for spec in measurements_spec
@@ -506,9 +504,11 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
     exists to remove. Listing a *valid* code that simply never occurs in
     this run is fine and stays a no-op: that is a legitimate standing
     policy, not a mistake.
-    """
-    from .sim import DIAGNOSTIC_CODES  # defined in sim.py, which imports this module
 
+    An emitted code outside the selectable vocabulary (``_GRADING_MARKER_CODES``,
+    issue #8552) is an application error too: see
+    :func:`~klayout_tools.sim_fail_on_diagnostic.require_selectable_code`.
+    """
     if value is None:
         return ()
     if isinstance(value, str) or not isinstance(value, (list, tuple)):
@@ -524,11 +524,7 @@ def _validate_fail_on_diagnostic(value: Any) -> tuple[str, ...]:
                 "diagnostic code strings"
             )
         code = entry.strip()
-        if code not in DIAGNOSTIC_CODES:
-            raise SimError(
-                f"options.fail_on_diagnostic names an unknown diagnostic code "
-                f"{code!r} (known codes: {', '.join(sorted(DIAGNOSTIC_CODES))})"
-            )
+        require_selectable_code(code)
         if code not in codes:
             codes.append(code)
     return tuple(codes)

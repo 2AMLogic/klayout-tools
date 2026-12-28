@@ -17,10 +17,14 @@ module never imports ``lef_abstract`` -- no import cycle.
 - :func:`seed_outline_obs` seeds the layout-free black-box OBS: the whole
   outline blocks every routing layer, with the declared pin ports
   subtracted back out by the caller.
+- :func:`tech_lef_reference` spells the resolved tech LEF for the report's
+  ``tech_lef`` field: a ``$PDK_ROOT/<relative>`` token, never the
+  producing host's absolute path (issue #9155).
 """
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from .lef_header import read_lef_header
@@ -31,6 +35,7 @@ from .pdk import (
     load_gds_to_lef_layer_map,
     resolve_klayout_layer_map,
 )
+from .pdk_root_token import PDK_ROOT_TOKEN, tokenise_pdk_path
 
 
 def resolve_tech_context(
@@ -50,7 +55,9 @@ def resolve_tech_context(
 
     Returns ``(pdk_info, tech_lef, tech_header, routing_layers,
     gds_to_lef)``. Raises ``error`` for an unresolvable PDK, a missing tech
-    LEF for ``cell_library``, or a missing KLayout layer map.
+    LEF for ``cell_library``, or a missing KLayout layer map. ``layers`` in
+    ``tech_header``, and so ``routing_layers``, keep the tech LEF's
+    declaration order (bottom to top) rather than a name sort.
     """
     try:
         pdk_info = find_pdk(variant=pdk_variant, root=pdk_root)
@@ -65,7 +72,11 @@ def resolve_tech_context(
             f"under resolved PDK install '{pdk_info['variant']}' at "
             f"'{pdk_info['root']}'"
         )
-    tech_header = read_lef_header(tech_lef)
+    tech_header = read_lef_header(tech_lef, sort_layers=False)
+    # Declaration order -- a tech LEF declares its stack bottom to top, the
+    # convention `klt place-and-route`'s route layer ranges rely on too -- is
+    # what "above a pin's layer" means for issue #10902's pin-access report;
+    # every consumer of this mapping looks layers up by name or sorts them.
     routing_layers = {
         layer["name"]: layer
         for layer in tech_header["layers"]
@@ -102,6 +113,50 @@ def resolve_dbu_um(
             "determine a database unit without a layout"
         )
     return 1.0 / database_microns
+
+
+def tech_lef_reference(tech_lef: str, pdk_info: dict[str, Any]) -> str:
+    """The report's ``tech_lef`` string (issue #9155): the resolved tech LEF
+    as ``$PDK_ROOT/<relative>`` when it sits inside the root ``find_pdk``
+    resolved (``pdk_info["root"]``, used whether or not ``$PDK_ROOT`` is
+    set), so a committed report does not move with the PDK's mount point.
+    It is the token ``klt drc``/``klt lvs`` write for a deck inside the
+    install (#8493), which ``klt env-provenance lint-envelope`` accepts where
+    it rejects an absolute host path. Expanded against the run's own root,
+    the token names the file the run read; ``provenance.deck.content_hash``
+    still identifies the bytes.
+
+    :func:`~klayout_tools.pdk_root_token.tokenise_pdk_path` compares real
+    paths. A variant tree, or a tech LEF, that an install exposes through an
+    in-root symlink into a store *outside* the root realpaths elsewhere, so
+    that comparison finds no relation and the producing host's absolute path
+    would stay in the report. The path is still spelled inside the root and
+    reaches the same bytes through the link, so that spelling is kept.
+
+    Anything else is returned as given: a relative path, a value that is
+    already a token, a file outside the root, or no resolved root at all.
+    """
+    pdk_root = pdk_info.get("root")
+    token = tokenise_pdk_path(tech_lef, pdk_root)
+    if token is not None and token != tech_lef:
+        return token
+    relative = _spelled_under_root(tech_lef, pdk_root)
+    if relative is None:
+        return tech_lef
+    return f"{PDK_ROOT_TOKEN}/{relative}"
+
+
+def _spelled_under_root(path: str, root: str | None) -> str | None:
+    """``path`` relative to ``root`` as the two are spelled, symlinks left
+    alone; ``None`` when ``path`` is not an absolute path inside ``root``.
+    Where :func:`~klayout_tools.pdk_root_token.path_under_root` resolves
+    both sides first, this asks only whether the spelling sits in the root."""
+    if not root or not os.path.isabs(path):
+        return None
+    base = root.rstrip(os.sep)
+    if not path.startswith(base + os.sep):
+        return None
+    return path[len(base) + 1 :].replace(os.sep, "/")
 
 
 def seed_outline_obs(

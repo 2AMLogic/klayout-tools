@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "case_id": "routed_candidates",
+  "units": "nm",
+  "source": {
+    "generator": "make_cells.py",
+    "path": "cells.gds",
+    "sha256": "2046bd995a34736dda3c07a6154b16ae6a84af6ae54e209d132e3118fc020734"
+  },
+  "core_nm": [
+    0,
+    0,
+    30600,
+    10000
+  ],
+  "regions_nm": {},
+  "clearance_nm": 300,
+  "target": {
+    "open_fraction_max": [
+      3,
+      100
+    ],
+    "comparison": "strict"
+  },
+  "pdk": {
+    "variant": "sky130A"
+  },
+  "connectivity": [
+    {
+      "net": "sig",
+      "pins": [
+        {
+          "block": "src",
+          "port": "out"
+        },
+        {
+          "block": "sink",
+          "port": "in"
+        }
+      ]
+    }
+  ],
+  "router": {
+    "layer_role": "metal2",
+    "width_um": 0.42
+  },
+  "checks": {
+    "drc": {
+      "deck": "sky130"
+    }
+  },
+  "footprints": {
+    "cap": {
+      "kind": "decap",
+      "width_nm": 10000,
+      "height_nm": 10000,
+      "layout": {
+        "gds_path": "cells.gds",
+        "cell_name": "cap"
+      }
+    },
+    "sink": {
+      "kind": "macro",
+      "width_nm": 10000,
+      "height_nm": 10000,
+      "layout": {
+        "gds_path": "cells.gds",
+        "cell_name": "sink"
+      },
+      "ports": [
+        {
+          "name": "in",
+          "x_nm": 0,
+          "y_nm": 5500,
+          "layer": {
+            "layer": 68,
+            "datatype": 20
+          },
+          "direction_deg": 180
+        }
+      ]
+    },
+    "src": {
+      "kind": "macro",
+      "width_nm": 10000,
+      "height_nm": 10000,
+      "layout": {
+        "gds_path": "cells.gds",
+        "cell_name": "src"
+      },
+      "ports": [
+        {
+          "name": "out",
+          "x_nm": 10000,
+          "y_nm": 5000,
+          "layer": {
+            "layer": 68,
+            "datatype": 20
+          },
+          "direction_deg": 0
+        }
+      ]
+    }
+  }
+}

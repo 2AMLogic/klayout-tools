@@ -1,5 +1,5 @@
 """``klt array-check`` command: assert mirror/translation symmetry and
-pitch-matched abutment of a cell array and serialise the result as text or JSON.
+pitch-matched placements, and serialise the result as text or JSON.
 
 Output goes through the shared envelope helpers in :mod:`.output`, as with
 every other ``klt`` subcommand -- see ``docs/json-contract.md``.
@@ -35,6 +35,8 @@ def run(args: argparse.Namespace) -> int:
             layers,
             top=args.top,
             cell=args.cell,
+            cells=_load_cells(args.cells),
+            orientation=args.orientation,
             mirror_axis=args.mirror_axis,
             at_um=_number(args.at, "--at"),
             translate_um=_load_translate(args.translate),
@@ -48,6 +50,12 @@ def run(args: argparse.Namespace) -> int:
 
     emit_success(report, args.format, _print_text)
     return EXIT_VIOLATED if report["status"] == "violated" else EXIT_CLEAR
+
+
+def _load_cells(groups: list[str] | None) -> list[str] | None:
+    if groups is None:
+        return None
+    return [name.strip() for group in groups for name in group.split(",")]
 
 
 def _load_layers(value: str) -> list[tuple[int, int]]:
@@ -98,7 +106,16 @@ def _print_text(report: dict) -> None:
     print(f"file: {render_path_field(report['file'])}")
     if report["layers"] is not None:
         print(f"layers: {', '.join(f'{layer}/{dt}' for layer, dt in report['layers'])}")
-    for key in ("cell", "mirror_axis", "at_um", "translate_um", "pitch_um", "count"):
+    for key in (
+        "cell",
+        "cells",
+        "orientation",
+        "mirror_axis",
+        "at_um",
+        "translate_um",
+        "pitch_um",
+        "count",
+    ):
         if report[key] is not None:
             print(f"{key}: {json.dumps(report[key])}")
     print(f"dbu_um: {report['dbu_um']}")

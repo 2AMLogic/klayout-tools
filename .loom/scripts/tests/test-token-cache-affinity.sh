@@ -18,6 +18,11 @@
 # `env -u LOOM_ROLE` on the three `tokens select` invocations in the wrapper;
 # this suite is what stops that coupling silently returning.
 #
+# Since #17518 the prompt-cache account affinity itself is gone (it was granted
+# on 0 of 2,381 fleet draws and could not have bought first-turn reuse under
+# the 5-minute cache TTL), so the unset is now hygiene rather than
+# load-bearing; the suite stays as the guard for any future role-scoped rule.
+#
 # Hermetic: no network, no live pool, no real `claude`. A stub `loom-daemon`
 # records whether LOOM_ROLE was present in the environment of each
 # `tokens select` call it received.

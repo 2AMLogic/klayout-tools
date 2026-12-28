@@ -1,7 +1,8 @@
 """Async submit/attach for ``klt pex`` on the ``batch`` backend (issue #4619).
 
 A pex run is several ``run_sim`` calls -- a schematic leg and an extracted leg
-per testbench -- so no single job id can address it. ``--submit-only`` runs
+per testbench, plus a device-only leg under ``--device-only-leg`` (issue
+#9558) -- so no single job id can address it. ``--submit-only`` runs
 each leg with ``run_sim(submit_only=True)`` and records what every leg
 returned (its ``job_id``, or the ``batch-shards.json`` path of a sharded leg)
 in a ``pex-submit.json`` manifest under the run's artifact root.
@@ -13,14 +14,24 @@ produces the normal report unchanged.
 
 import json
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
+
+from .pex_errors import PexError
+from .sim_errors import SimError
 
 #: File name of the submit manifest, written under the pex artifact root.
 MANIFEST_NAME = "pex-submit.json"
 
 #: Schema of the manifest and of the ``submitted`` status payload.
 ASYNC_SCHEMA_VERSION = 2
+
+#: The ``side`` of every testbench's two measured legs, in submission order.
+MEASURED_SIDES = ("schematic", "extracted")
+
+#: The ``side`` of the parasitic-free third leg ``--device-only-leg`` adds
+#: (issue #9558), submitted and collected like the two measured legs.
+DEVICE_ONLY_SIDE = "device-only"
 
 #: ``PexError.code`` values this module raises.
 MANIFEST_INVALID_CODE = "pex_manifest_invalid"
@@ -29,6 +40,16 @@ LEG_MISSING_CODE = "pex_attach_leg_missing"
 MANIFEST_INCOMPLETE_CODE = "pex_manifest_incomplete"
 ASYNC_UNSUPPORTED_CODE = "pex_async_unsupported"
 MANIFEST_NO_REQUEST_CODE = "pex_manifest_no_request"
+
+#: Diagnostic codes of a corner whose collected results a required PDK
+#: revision check withheld (``options.require_pdk_match``, issue #3462): its
+#: shard job ran and was collected, but the corner came back unrun-style,
+#: coded ``pdk_stamp_mismatch`` (a proven different revision) or
+#: ``pdk_stamp_not_comparable`` (missing or unusable evidence). Such a leg
+#: leaves its shard jobs to collect again (issue #10812). Deliberately not in
+#: ``sim_batch_resume.UNRUN_BATCH_CODES``, which also decides what a
+#: checkpoint records and which units ``--resume`` submits again.
+WITHHELD_BATCH_CODES = frozenset({"pdk_stamp_mismatch", "pdk_stamp_not_comparable"})
 
 
 def validate_async_flags(
@@ -39,12 +60,9 @@ def validate_async_flags(
     resume: bool | None,
     measure_command: Sequence[str] | None,
     extract_only: bool,
-    device_only_leg: bool,
 ) -> None:
     """Refuse every combination the async forms cannot represent, by name,
     before anything is extracted or written."""
-    from .pex import PexError
-
     if not submit_only and attach is None:
         return
     flag = "--submit-only" if submit_only else "--attach"
@@ -62,8 +80,6 @@ def validate_async_flags(
         reason = f"{flag} cannot be combined with --measure-command"
     elif extract_only:
         reason = f"{flag} cannot be combined with --extract-only (nothing is simulated)"
-    elif device_only_leg:
-        reason = f"{flag} cannot be combined with --device-only-leg"
     if reason is not None:
         raise PexError(reason, code=ASYNC_UNSUPPORTED_CODE)
 
@@ -73,8 +89,6 @@ def validate_capacity_wait(capacity_wait_s: float | None, backend: str | None) -
     resolver ``klt sim`` applies per leg."""
     if capacity_wait_s is None:
         return
-    from .pex import PexError
-    from .sim import SimError
     from .sim_batch import resolve_capacity_wait_s
 
     try:
@@ -92,12 +106,38 @@ def batch_shard_flags(**flags: int | float | bool | None) -> dict[str, Any]:
     return {key: value for key, value in flags.items() if value is not None}
 
 
+def _leg_names(legs: Iterable[tuple[str, str]]) -> str:
+    """``testbench/side`` per leg, sorted and comma-joined, for an error."""
+    return ", ".join(f"{testbench}/{side}" for testbench, side in sorted(legs))
+
+
+def _unfinished(testbench: str, side: str, report: Mapping[str, Any]) -> bool:
+    """Whether an attach leg's report leaves work to collect (issue #10804): it
+    yields an ``unfinished[]`` entry, by the rule the report itself is built
+    with, or has a corner that never ran. The latter covers a poll timeout or a
+    Spot-interrupted job, which return such corners instead of raising and may
+    still be running. So does a corner whose collected results a required PDK
+    revision check withheld (issue #10812): the jobs ran, and a repeated
+    ``--attach`` that reads a matching stamp collects them.
+    ``pex_sim_evidence`` is imported lazily: it may import this module back
+    (#10797), which a module-level import here would turn into a cycle."""
+    from . import pex_sim_evidence
+    from .sim_batch_resume import UNRUN_BATCH_CODES
+
+    if pex_sim_evidence.unfinished_leg(testbench, side, report) is not None:
+        return True
+    uncollected = UNRUN_BATCH_CODES | WITHHELD_BATCH_CODES
+    return any(
+        diagnostic.get("code") in uncollected
+        for corner in report.get("corners") or []
+        for diagnostic in corner.get("diagnostics") or []
+    )
+
+
 def load_request(manifest_path: str) -> dict[str, Any]:
     """The ``klt pex`` request a ``--submit-only`` run recorded in its
     manifest, for a bare ``--attach`` (issue #4692). A manifest without one
     (written before schema 2) is refused by name."""
-    from .pex import PexError
-
     manifest = AsyncLegs._load(manifest_path)
     request = manifest.get("request")
     if not isinstance(request, dict):
@@ -123,8 +163,11 @@ class AsyncLegs:
         attach: str | None,
         work_dir: str,
         request: Mapping[str, Any] | None = None,
+        device_only_leg: bool = False,
     ) -> None:
         self._request = dict(request) if request is not None else None
+        # Issue #9558: the manifest's expected leg set follows --device-only-leg.
+        self._sides = MEASURED_SIDES + ((DEVICE_ONLY_SIDE,) if device_only_leg else ())
         self.mode = "submit" if submit_only else "attach" if attach else None
         self.submitting = self.mode == "submit"
         self.manifest_path = (
@@ -137,8 +180,11 @@ class AsyncLegs:
         self._legs: list[dict[str, Any]] = []
         self._recorded: dict[tuple[str, str], dict[str, Any]] = {}
         self._manifest: dict[str, Any] = {}
+        self._schematic_top: str | None = None
+        self._bind_pins_by_name = False
         self._extracted_netlist_sha256: str | None = None
         self._request_sha256: dict[str, str] = {}
+        self._collected: set[tuple[str, str]] = set()
         # Issue #4686: a re-run of an interrupted --submit-only replays the
         # legs the earlier run recorded instead of submitting them again.
         if self.mode == "attach" or (
@@ -156,8 +202,6 @@ class AsyncLegs:
 
     @staticmethod
     def _load(path: str | None, *, flag: str = "--attach") -> dict[str, Any]:
-        from .pex import PexError
-
         try:
             with open(path or "", encoding="utf-8") as handle:
                 manifest = json.load(handle)
@@ -169,21 +213,40 @@ class AsyncLegs:
             raise PexError(
                 f"{flag}: cannot read pex submit manifest '{path}': {exc!r}",
                 code=MANIFEST_INVALID_CODE,
+                carried=(path,) if path else (),
             ) from exc
         return manifest
 
     def verify(
-        self, *, extracted_netlist_sha256: str | None, request_sha256: Mapping[str, str]
+        self,
+        *,
+        extracted_netlist_sha256: str | None,
+        request_sha256: Mapping[str, str],
+        schematic_top: str | None = None,
+        bind_pins_by_name: bool = False,
     ) -> None:
         """Refuse a manifest recorded for different inputs than this
-        invocation extracted/loaded (the sim ``--attach`` precedent), and an
+        invocation extracted/loaded (the sim ``--attach`` precedent), one
+        whose leg set is not this invocation's (issue #9558), and an
         ``--attach`` of a manifest whose submit never finished."""
-        from .pex import PexError
-
+        self._schematic_top = (
+            schematic_top.lower() if schematic_top is not None else None
+        )
+        self._bind_pins_by_name = bind_pins_by_name
         self._extracted_netlist_sha256 = extracted_netlist_sha256
         self._request_sha256 = dict(request_sha256)
         if not self._manifest:
             return
+        if self._manifest.get("schematic_top") != self._schematic_top:
+            raise PexError(
+                f"{self._flag()}: schematic DUT selection differs from the manifest",
+                code=FINGERPRINT_MISMATCH_CODE,
+            )
+        if self._manifest.get("bind_pins_by_name", False) != bind_pins_by_name:
+            raise PexError(
+                f"{self._flag()}: --bind-pins-by-name differs from the manifest",
+                code=FINGERPRINT_MISMATCH_CODE,
+            )
         recorded = {
             tb["label"]: tb["request_sha256"] for tb in self._manifest["testbenches"]
         }
@@ -197,19 +260,53 @@ class AsyncLegs:
                 "or submit again into a fresh --outdir",
                 code=FINGERPRINT_MISMATCH_CODE,
             )
-        if self.mode == "attach" and not self._manifest.get("complete", True):
-            missing = [
-                f"{label}/{side}"
-                for label in request_sha256
-                for side in ("schematic", "extracted")
-                if (label, side) not in self._recorded
-            ]
+        self._refuse_unrequested_legs()
+        if self.mode == "attach":
+            self._refuse_missing_legs()
+
+    def _expected(self) -> set[tuple[str, str]]:
+        """Every ``(testbench, side)`` leg this invocation requests."""
+        return {(label, side) for label in self._request_sha256 for side in self._sides}
+
+    def _refuse_unrequested_legs(self) -> None:
+        """Issue #9558: a recorded leg this invocation does not request -- a
+        device-only leg, without ``--device-only-leg`` -- would be silently
+        dropped by an attach, so the manifest/flag mismatch is refused like
+        any other manifest written for a different command."""
+        unrequested = set(self._recorded) - self._expected()
+        if unrequested:
             raise PexError(
-                f"--attach: manifest '{self.manifest_path}' is incomplete -- the "
+                f"{self._flag()}: manifest '{self.manifest_path}' was submitted "
+                "with legs this invocation does not request ("
+                f"{_leg_names(unrequested)}): re-run the same klt pex command "
+                "that produced it, passing the flags it was submitted with "
+                "(--device-only-leg), or submit again into a fresh --outdir",
+                code=FINGERPRINT_MISMATCH_CODE,
+            )
+
+    def _refuse_missing_legs(self) -> None:
+        """``--attach`` of a manifest lacking a leg this invocation requests:
+        an interrupted submit, or one made without ``--device-only-leg``.
+        Nothing is simulated to fill the gap."""
+        missing = self._expected() - set(self._recorded)
+        names = _leg_names(missing) or "unknown"
+        path = self.manifest_path
+        if not self._manifest.get("complete", True):
+            raise PexError(
+                f"--attach: manifest '{path}' is incomplete -- the "
                 "--submit-only run that wrote it was interrupted before every "
-                "leg was submitted (missing legs: "
-                f"{', '.join(missing) or 'unknown'}); re-run the same "
+                f"leg was submitted (missing legs: {names}); re-run the same "
                 "`klt pex --submit-only` command to finish submitting",
+                code=MANIFEST_INCOMPLETE_CODE,
+            )
+        if missing:
+            raise PexError(
+                f"--attach: manifest '{path}' was submitted without every leg "
+                f"this attach requests (missing legs: {names}); re-run the "
+                "same `klt pex --submit-only` command with this attach's "
+                "flags -- the legs already recorded are kept, only the "
+                "missing ones are submitted -- or attach with the flags it "
+                "was submitted with",
                 code=MANIFEST_INCOMPLETE_CODE,
             )
 
@@ -224,9 +321,6 @@ class AsyncLegs:
         **kwargs: Any,
     ) -> dict[str, Any]:
         """One leg. Blocking mode is exactly the plain ``run_sim`` call."""
-        from .pex import PexError
-        from .sim import SimError
-
         if self.mode is None:
             return run_sim(request_path, artifacts_dir=artifacts_dir, **kwargs)
         if self.mode == "attach":
@@ -241,12 +335,15 @@ class AsyncLegs:
             # `sim` refuses the flag with --attach, but "re-run the same
             # command" must stay true (issue #5683). Validation already ran.
             kwargs.pop("capacity_wait_s", None)
-            return run_sim(
+            report = run_sim(
                 request_path,
                 artifacts_dir=artifacts_dir,
                 attach_job_id=leg["attach"],
                 **kwargs,
             )
+            if not _unfinished(testbench, side, report):
+                self._collected.add((testbench, side))
+            return report
         replayed = self._recorded.get((testbench, side))
         if replayed is not None:
             # Already submitted by an earlier, interrupted run: no new job.
@@ -281,14 +378,29 @@ class AsyncLegs:
         """After a fully successful ``--attach`` (issue #4721): drop every
         sharded leg's ``batch-shards.json``. ``run_sim`` keeps the map of a
         sharded attach so an interrupted multi-leg attach can be re-run;
-        only now is nothing left to re-attach to. A no-op outside attach."""
-        if self.mode != "attach":
+        only now is nothing left to re-attach to.
+
+        All or nothing (issue #10804): unless every leg of the manifest was
+        collected clean during this attach, every map is kept -- a leg that
+        raised, lost shards, left corners unrun or had its collected results
+        withheld by a required PDK revision check (issue #10812), or was never
+        attempted (a device-only leg behind a failed extracted leg) leaves its
+        shard jobs to be collected by a repeated ``--attach``, which runs every
+        leg again and refuses a map it cannot read. A no-op outside attach."""
+        if self.mode != "attach" or not self._every_leg_collected():
             return
         for leg in self._legs_to_clean():
             try:
                 os.remove(leg)
             except OSError:
                 pass
+
+    def _every_leg_collected(self) -> bool:
+        """Issue #10804: whether every leg the manifest records returned a
+        report with no unfinished shards or unrun corners during this attach.
+        A leg whose ``run_sim`` call raised, or that was never attempted, is
+        not among ``_collected``."""
+        return set(self._recorded) <= self._collected
 
     def _legs_to_clean(self) -> list[str]:
         return [
@@ -300,6 +412,12 @@ class AsyncLegs:
     def _write(self, *, complete: bool) -> None:
         payload: dict[str, Any] = {
             "schema_version": ASYNC_SCHEMA_VERSION,
+            **(
+                {"schematic_top": self._schematic_top}
+                if self._schematic_top is not None
+                else {}
+            ),
+            **({"bind_pins_by_name": True} if self._bind_pins_by_name else {}),
             "complete": complete,
             "extracted_netlist_sha256": self._extracted_netlist_sha256,
             "testbenches": [
@@ -331,12 +449,10 @@ class AsyncLegs:
         missing = [
             f"{label}/{side}"
             for label in self._request_sha256
-            for side in ("schematic", "extracted")
+            for side in self._sides
             if (label, side) not in recorded
         ]
         if missing:
-            from .pex import PexError
-
             raise PexError(
                 "--submit-only: refusing to mark the manifest complete -- "
                 f"missing legs: {', '.join(missing)}",

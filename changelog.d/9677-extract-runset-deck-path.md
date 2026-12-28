@@ -1,0 +1,1 @@
+- `klt extract --engine klayout-runset` schema version 8 records `deck_file` and `provenance.runset.deck_file` as `{path, scope}` envelopes (#9677). In-checkout deck paths are repo-relative, and external decks carry a null path. `klt extract --check` verifies repo-scoped decks from the saved report's checkout and continues to read older string paths.

@@ -11,11 +11,9 @@ scripts, invoked directly instead of through the script runner. This keeps
 Deck data lives in per-PDK sibling modules (``sky130.py``, ``gf180mcu.py``);
 this module only aggregates them into a name -> deck registry.
 
-The domain dataclasses/exceptions themselves live in three sibling modules
-split out of this one (issue #1821), grouped by independent domain -- none
-of the three references either of the others, except that ``extraction.py``
-reuses ``rules.py``'s :class:`RuleProvenance` for its own devices'
-provenance fields:
+The domain dataclasses/exceptions live in sibling modules split out of this one
+(issue #1821), by domain: none of the three device domains references another,
+except ``extraction.py``'s reuse of ``rules.py``'s :class:`RuleProvenance`:
 
 - :mod:`klayout_tools.decks.rules` -- the DRC rule domain
   (:class:`DerivedLayer`, :class:`RuleProvenance`, :class:`DrcRule`,
@@ -23,25 +21,27 @@ provenance fields:
 - :mod:`klayout_tools.decks.extraction` -- the extraction device domain
   (:class:`ResistorDevice`, :class:`ResistorFlavour`, :class:`MOSFlavour`,
   :class:`ExtractionDeck`, :class:`BipolarDevice`, :class:`TerminalRelation`,
-  :class:`CapacitorDevice`,
-  :class:`CapacitorFlavour`, :class:`MomCapacitorDevice`,
-  :class:`DiodeDevice`, :class:`LayerExpr`, :class:`SizeFilter`,
-  :class:`InvalidLabelLayerError`).
+  :class:`CapacitorDevice`, :class:`CapacitorFlavour`,
+  :class:`MomCapacitorDevice`, :class:`DiodeDevice`, :class:`InductorDevice`,
+  :class:`LayerExpr`, :class:`SizeFilter`).
 - :mod:`klayout_tools.decks.parasitics` -- the parasitics domain
   (:class:`LayerRC`, :class:`CutRC`, :class:`ParasiticsDeck`,
-  :class:`UnknownExtractionDeckError`, :class:`InvalidDeckOptionError`).
+  :class:`UnknownExtractionDeckError`).
 
-Every public name from those three modules is re-exported below, so
-existing ``from klayout_tools.decks import X`` call sites are unaffected --
-no caller in this repo imports from a submodule path directly.
+:class:`InvalidDeckOptionError` and :class:`InvalidLabelLayerError` come from
+``klayout_tools._deck_refusal``: module names here are reserved from user decks.
+This module re-exports all of those public names for existing callers.
 """
 
 from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Mapping
+from importlib import import_module
+from pathlib import Path
 from typing import Any
 
+from .._deck_refusal import InvalidDeckOptionError, InvalidLabelLayerError
 from .extraction import (
     BipolarDevice,
     CapacitorDevice,
@@ -49,7 +49,6 @@ from .extraction import (
     CapacitorVariant,
     DiodeDevice,
     ExtractionDeck,
-    InvalidLabelLayerError,
     LayerExpr,
     MomCapacitorDevice,
     MosCapacitorDevice,
@@ -61,6 +60,7 @@ from .extraction import (
     UnmodelledDeviceFamily,
     UnsupportedDeviceMarker,
 )
+from .extraction_inductor import InductorDevice
 from .finfet import FinFETExtractionDeck, FinFETFlavour, FinFETPassiveCapacitor
 from .parasitics import (
     HIGH_CORNER,
@@ -68,7 +68,6 @@ from .parasitics import (
     NOMINAL_CORNER,
     RESISTANCE_CORNERS,
     CutRC,
-    InvalidDeckOptionError,
     LayerRC,
     ParasiticsDeck,
     UnknownExtractionDeckError,
@@ -83,6 +82,7 @@ from .rules import (
     TapDistanceSpec,
     UnknownDeckError,
 )
+from .user_deck import registered_decks
 
 __all__ = [
     "BipolarDevice",
@@ -100,6 +100,7 @@ __all__ = [
     "FinFETFlavour",
     "FinFETPassiveCapacitor",
     "HIGH_CORNER",
+    "InductorDevice",
     "InvalidDeckOptionError",
     "InvalidLabelLayerError",
     "LayerExpr",
@@ -123,6 +124,7 @@ __all__ = [
     "UnsupportedDeviceMarker",
     "deck_names",
     "describe_cut_resistance_gaps",
+    "deck_content_hash",
     "deck_source_path",
     "get_deck",
     "get_extraction_deck",
@@ -140,48 +142,34 @@ __all__ = [
 
 
 def deck_source_path(name: str) -> str | None:
-    """Absolute path to the Python module source that defines deck ``name``.
-
-    Our decks are declarative Python tables in per-PDK sibling modules
-    (``sky130.py``, ``gf180mcu.py``) rather than standalone rule-deck files,
-    so the "deck file" whose content hash pins a run's rule set (see
-    :func:`klayout_tools._provenance.build_provenance`) is that module's
-    source. Deck names map 1:1 to those sibling module names (see the
-    registries below). Returns ``None`` when the module can't be located.
-    """
-    from importlib import import_module
-
-    try:
-        module = import_module(f"{__package__}.{name}")
-    except ImportError:
+    """Absolute path to the primary Python source for this deck, if available."""
+    if not isinstance(name, str) or not name.isidentifier():
         return None
-    return getattr(module, "__file__", None)
+    primary = Path(__file__).with_name(f"{name}.py")
+    return str(primary) if primary.is_file() else None
+
+
+def deck_content_hash(name: str) -> str | None:
+    """Identity of the installed primary module and its curated rule sources."""
+    from .._deck_hash import source_file_hash
+
+    return source_file_hash(deck_source_path(name))
+
+
+# Keep name lookup independent of rule execution: a missing hook still has
+# to produce a structured "hash unavailable" from `klt deck hash`.
+_CURATED_DECKS = ("sky130", "gf180mcu", "sg13g2", "sg13cmos5l")
+_EXTRACTION_DECKS = ("sky130", "gf180mcu", "sg13g2", "sg13cmos5l", "asap7")
 
 
 def deck_names() -> list[str]:
-    """Every built-in deck name *this build* ships, sorted.
-
-    The union of the DRC registry (:func:`get_deck`) and the extraction
-    registry (:func:`get_extraction_deck`) -- deliberately separate rule
-    tables that happen to share PDK-family names, so a name registered in
-    either is a real deck a run can name. Used to validate a deck name before
-    :func:`deck_source_path` imports it (issue #1202): every deck name maps to
-    a sibling module, but not every sibling module is a deck, so an unchecked
-    name would happily hash ``history.py``.
-
-    Note this answers "what does this build ship", which is a different
-    question from :func:`klayout_tools.decks.history.known_deck_names`'s "what
-    have past releases shipped".
-    """
-    return sorted(set(_registry()) | set(_extraction_registry()))
+    """Every registered built-in DRC or extraction deck in this build."""
+    return sorted(set(_CURATED_DECKS) | set(_EXTRACTION_DECKS))
 
 
 def drc_deck_names() -> list[str]:
-    """Every deck name :func:`get_deck` accepts (a curated Python rule table),
-    sorted -- the subset of :func:`deck_names` that ``klt drc --deck`` and
-    ``klt deck rules --deck`` can run (issue #3783). ``asap7`` is absent: its
-    DRC is a KLayout script, not a curated rule table (#2760)."""
-    return sorted(_registry())
+    """Names with curated DRC rules. ASAP7 ships a standalone KLayout script."""
+    return sorted(_CURATED_DECKS)
 
 
 def deck_provides(name: str) -> list[str]:
@@ -203,13 +191,8 @@ def deck_provides(name: str) -> list[str]:
 
 
 def _registry() -> dict[str, list[DrcRule]]:
-    from . import gf180mcu, sg13cmos5l, sg13g2, sky130
-
     return {
-        "sky130": sky130.DECK,
-        "gf180mcu": gf180mcu.DECK,
-        "sg13g2": sg13g2.DECK,
-        "sg13cmos5l": sg13cmos5l.DECK,
+        name: import_module(f"{__package__}.{name}").DECK for name in _CURATED_DECKS
     }
 
 
@@ -224,16 +207,14 @@ def _layer_name_registry() -> dict[str, dict[tuple[int, int], str]]:
     }
 
 
-def get_deck(name: str) -> list[DrcRule]:
-    """Return the rule list for a registered deck name.
-
-    Raises :class:`UnknownDeckError` (which the caller in ``drc.py`` turns
-    into a :class:`~klayout_tools.drc.DrcError`) if ``name`` is not a
-    registered deck.
+def get_deck(name: str, pdk_variant: str | None = None) -> list[DrcRule]:
+    """Return deck ``name``'s rules, rebound to PDK variant ``pdk_variant`` where the
+    deck defines ``deck_for_variant`` (issue #10758; ``None``: the static deck).
+    Raises :class:`UnknownDeckError` (``drc.py`` maps it to a DrcError) if unknown.
     """
     decks = _registry()
     try:
-        return decks[name]
+        deck = decks[name]
     except KeyError:
         available = ", ".join(sorted(decks))
         if name in _extraction_registry():
@@ -245,6 +226,8 @@ def get_deck(name: str) -> list[DrcRule]:
         raise UnknownDeckError(
             f"unknown deck '{name}' (available: {available})"
         ) from None
+    hook = getattr(import_module(f"{__package__}.{name}"), "deck_for_variant", None)
+    return deck if pdk_variant is None or hook is None else hook(deck, pdk_variant)
 
 
 def get_layer_names(name: str) -> dict[tuple[int, int], str]:
@@ -369,12 +352,12 @@ def get_unchecked_rules(name: str) -> dict[str, tuple[tuple[int, int], str]]:
 
 def get_marker_blind_layers(name: str) -> list[tuple[int, int]]:
     """Return the sorted ``(layer, datatype)`` area-marker layers whose
-    rule-switching ``name``'s deck does not model (issue #3815).
+    foundry rules the deck models only partially or omits (issue #3815).
 
-    A marker such as sky130's ``areaid.ce`` (81/2) is accepted in a stream but
-    changes no rule's result; ``drc.py`` and ``klt deck rules`` surface the
-    declaration so that is discoverable. Decks that declare none (and
-    unregistered names) return an empty list.
+    Sky130's five latch-up / ESD markers affect no curated rule. Its core
+    marker ``areaid.ce`` (81/2) limits the ordinary mcon size check to the
+    periphery, while other core-specific rules are unmodeled. Decks that
+    declare none (and unregistered names) return an empty list.
     """
     from . import sky130
 
@@ -413,18 +396,10 @@ def get_nominal_dbu(name: str) -> float:
 
 
 def _extraction_registry() -> dict[str, ExtractionDeck]:
-    from . import asap7, gf180mcu, sg13cmos5l, sg13g2, sky130
-
     return {
-        "sky130": sky130.EXTRACTION_DECK,
-        "gf180mcu": gf180mcu.EXTRACTION_DECK,
-        "sg13g2": sg13g2.EXTRACTION_DECK,
-        "sg13cmos5l": sg13cmos5l.EXTRACTION_DECK,
-        # Issue #2761: extraction-only FinFET deck. ASAP7 is deliberately
-        # absent from the DRC registries above (#2760); its first-order
-        # parasitics table is registered in `_parasitics_registry` (#4558).
-        "asap7": asap7.EXTRACTION_DECK,
-    }
+        name: import_module(f"{__package__}.{name}").EXTRACTION_DECK
+        for name in _EXTRACTION_DECKS
+    } | registered_decks()
 
 
 def known_extraction_deck_names() -> tuple[str, ...]:
@@ -437,7 +412,7 @@ def known_extraction_deck_names() -> tuple[str, ...]:
     first tagged release). Used as the default deck set for ``klt deck
     info`` (issue #1209) when no ``--deck`` is given.
     """
-    return tuple(sorted(_extraction_registry()))
+    return tuple(sorted(_EXTRACTION_DECKS))
 
 
 def get_extraction_deck(
@@ -500,24 +475,24 @@ def get_extraction_deck(
 
 
 def resolve_deck_option_values(
-    name: str, deck_options: Mapping[str, str] | None = None
+    name: str,
+    deck_options: Mapping[str, str] | None = None,
+    *,
+    parasitics: bool = False,
 ) -> dict[str, str]:
-    """The **fully resolved** deck-option mapping for deck ``name`` under
-    ``deck_options`` -- every caller-selectable option key the deck declares,
-    including the ones ``deck_options`` never mentions, mapped to the value
-    actually wired for this call (issue #2394).
+    """Return the selected device options, including their defaults.
 
-    Exactly :attr:`ExtractionDeck.resolved_option_values` read off the deck
-    :func:`get_extraction_deck` resolves for the same arguments, so it can
-    never drift from what the run itself extracted with. ``{}`` for a deck
-    that declares no ``flavour_option`` at all.
-
-    Raises the same :class:`UnknownExtractionDeckError`/
-    :class:`InvalidDeckOptionError` :func:`get_extraction_deck` raises -- a
-    caller recording provenance *after* a successful run (``_provenance.py``)
-    has already passed that validation, so neither can fire there; a caller
-    that has not should let them surface rather than record a guess.
+    RC extraction also records its interconnect corner. Other uses of the
+    extraction deck retain their device-only option set. Validation errors
+    from device selection propagate to the caller.
     """
+    if parasitics:
+        from .parasitics import device_deck_options, parasitic_corner
+
+        device = get_extraction_deck(name, device_deck_options(deck_options))
+        return device.resolved_option_values | {
+            "parasitic_corner": parasitic_corner(name, deck_options)
+        }
     return get_extraction_deck(name, deck_options).resolved_option_values
 
 
@@ -540,9 +515,13 @@ def _resolve_capacitor_variant(
     variant = next((v for v in deck.capacitor_variants if v.value == value), None)
     if variant is None:
         available = ", ".join(v.value for v in deck.capacitor_variants)
-        raise InvalidDeckOptionError(
-            f"deck '{name}' option '{option}={value}' is not one of this "
-            f"deck's declared values (available: {available})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, f"' option '{option}="),
+            (
+                value,
+                f"' is not one of this deck's declared values (available: {available})",
+            ),
         )
     return dataclasses.replace(
         deck, capacitors=variant.capacitors, capacitor_variant_selected=value
@@ -556,14 +535,8 @@ def _resolve_device_flavours(
     ``capacitors`` (issue #1151) -- see :func:`get_extraction_deck` for the
     contract.
 
-    A single combined validation pass runs first, over every
-    ``flavour_option`` declared across *both* device families, so a key
-    that is only valid for a capacitor (say) is never misreported as
-    "unknown" while resolving the unrelated resistor family, or vice versa
-    -- :func:`_resolve_resistor_flavours` (issue #595's original,
-    single-family resolver this generalises) validated only against
-    ``deck.resistors``, which was correct back when capacitors had no
-    ``flavour_option`` field to collide with.
+    Validate keys against both device families before resolving either,
+    so options belonging to one family are recognised in the same pass.
     """
     selectable_keys = {
         device.flavour_option
@@ -576,9 +549,10 @@ def _resolve_device_flavours(
     unknown_keys = sorted(set(deck_options) - selectable_keys)
     if unknown_keys:
         available = ", ".join(sorted(selectable_keys)) or "none"
-        raise InvalidDeckOptionError(
-            f"deck '{name}' has no selectable option(s) named "
-            f"{', '.join(unknown_keys)} (available: {available})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, "' has no selectable option(s) named "),
+            (", ".join(unknown_keys), f" (available: {available})"),
         )
 
     resolved_resistors = tuple(
@@ -622,16 +596,9 @@ def _resolve_flavour(
     unchanged when this entry has no ``flavour_option`` or its key was not
     given (issues #595, #1151).
 
-    ``replace_fields`` maps the matched flavour object
-    (:class:`ResistorFlavour`/:class:`CapacitorFlavour`) to the
-    ``dataclasses.replace`` kwargs for ``device``'s own dataclass shape --
-    the one piece the two device families do not share, so this stays a
-    small per-call closure rather than a third dataclass field both families
-    would need to carry. The raised :class:`InvalidDeckOptionError` still
-    names the *matched entry itself* (``device.name``), not a generic
-    "device", preserving the per-device-kind clarity
-    :func:`_resolve_resistor_flavours` (issue #595's original single-family
-    version of this function) had before this generalisation.
+    ``replace_fields`` maps the matched resistor or capacitor flavour to the
+    keyword arguments for that device's dataclass. A refusal names the device
+    and the specific option value it rejected.
     """
     option_key = device.flavour_option
     if option_key is None or option_key not in deck_options:
@@ -640,10 +607,14 @@ def _resolve_flavour(
     flavour = next((f for f in device.flavours if f.value == value), None)
     if flavour is None:
         available = ", ".join(f.value for f in device.flavours) or "none"
-        raise InvalidDeckOptionError(
-            f"deck '{name}' option '{option_key}={value}' is not one of "
-            f"this deck's declared flavours for '{device.name}' "
-            f"(available: {available})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, f"' option '{option_key}="),
+            (
+                value,
+                f"' is not one of this deck's declared flavours for '{device.name}' "
+                f"(available: {available})",
+            ),
         )
     return dataclasses.replace(device, **replace_fields(flavour))
 

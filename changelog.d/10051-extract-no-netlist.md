@@ -1,0 +1,1 @@
+- Clarified that `klt extract --no-netlist` writes and discards a temporary SPICE deck and skips the persistent deck's case-collision checks (#10051).

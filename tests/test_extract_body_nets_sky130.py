@@ -4,9 +4,8 @@ Split out of `tests/test_extract.py` (issue #5596), which held all five
 per-PDK body/substrate-tap sections as banner-delimited mirrors of one
 another; each now has its own `test_extract_body_nets_*` module. The
 derived-tap siblings that mirror these tests on decks drawing no distinct
-`tap` layer are `test_extract_body_nets_gf180mcu.py` (issue #1084),
-`test_extract_body_nets_sg13g2.py` (issue #1273) and
-`test_extract_body_nets_sg13cmos5l.py` (issue #1414);
+`tap` layer share one parameterized module,
+`test_extract_body_nets_derived_tap.py` (issues #1084, #1273 and #1414);
 `test_extract_body_nets_isolated_region.py` covers per-island substrate
 scoping (issue #1128).
 """

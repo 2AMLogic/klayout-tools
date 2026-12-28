@@ -91,12 +91,12 @@ Provenance, not an opaque constant
 substrate entry (:func:`klayout_tools.pdk_stackup.substrate`, issue #2560)
 and every report echoes ``resistivity_ohm_cm``, ``substrate_thickness_um``,
 ``pdk_family`` **and that entry's full ``source`` string** -- which, for
-both curated families today, says in as many words that the figure is a
-textbook typical value for a lightly-doped p-epi layer rather than anything
-the open PDK itself states. A reviewer can therefore trace the reported ohms
-back to its input and judge it, instead of trusting a number. A deck whose
-family has no curated stackup reports ``resistivity_ohm_cm: null`` and no
-resistances at all rather than substituting a guess.
+sky130 and gf180mcu, says in as many words that the figure is a textbook
+typical value for a lightly-doped p-epi layer rather than anything the open
+PDK itself states (IHP's states its published bulk figure, asap7's that none
+is published -- issue #10062), so a reviewer can trace the reported ohms
+back to their input and judge it. A deck whose family has no curated stackup
+reports ``resistivity_ohm_cm: null`` and no resistances rather than a guess.
 """
 
 from __future__ import annotations
@@ -270,13 +270,13 @@ def resolve_substrate_model(deck_name: str) -> dict[str, Any]:
     ``"gf180mcu"``), which is exactly what ``pdk_stackup``'s variant-prefix
     matching resolves, so no separate mapping table is introduced here.
 
-    A family with no curated stackup (``"sg13g2"`` today) is **not** an
-    error and is **not** given a substituted default: the returned block
-    carries ``resistivity_ohm_cm: null`` plus a ``warnings`` entry naming
-    the gap, and :func:`substrate_spreading_report` then reports the tap
-    geometry it found with no resistance attached. Inventing a resistivity
-    for an uncurated process would produce exactly the opaque constant this
-    issue's provenance requirement exists to prevent.
+    A family with no curated stackup, or a curated one that states no
+    resistivity (asap7, issue #10062), is **not** an error and is **not**
+    given a substituted default: the returned block carries
+    ``resistivity_ohm_cm: null`` plus a ``warnings`` entry naming the gap,
+    and :func:`substrate_spreading_report` then reports the tap geometry it
+    found with no resistance attached. Inventing a resistivity would produce
+    exactly the opaque constant this issue's provenance requirement prevents.
     """
     block: dict[str, Any] = {
         "pdk_family": None,

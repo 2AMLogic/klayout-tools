@@ -20,19 +20,9 @@ grown past the point one module should hold request/response orchestration
 ``klayout`` engine branch) is deliberately **not** part of this split -- it
 stays in ``lvs.py``.
 
-Dependency surface mirrors ``lvs_mismatch.py``'s discipline: this module
-calls out to ``lvs.py``'s ``LvsError`` and ``CATEGORY_*`` constants, imported
-*inside* the handful of functions that use them (never at module scope), so
-this module never has a load-time dependency back on ``lvs.py`` -- only
-``lvs.py`` depends on this module at import time. ``lvs.py`` in turn imports
-this module's entry points (:func:`_resolve_netgen_setup`,
-:func:`_resolve_netgen_binary`, :func:`_run_netgen_lvs`, plus
-:data:`_NETGEN_DEFAULT_TIMEOUT_S`) back at
-module scope, preserving ``klayout_tools.lvs.<name>`` as a working import
-path for every name the test suite/callers used before this split.
-:func:`_mismatch` is imported from ``lvs_mismatch.py`` at module scope
-instead, since that module carries no load-time dependency on either this
-module or ``lvs.py``.
+The Netgen helpers use ``lvs_base`` for errors and finding categories and
+``lvs_mismatch`` to build findings. The engine branch in ``lvs_netgen_branch``
+imports these helpers and the default timeout directly.
 """
 
 from __future__ import annotations
@@ -45,13 +35,22 @@ import tempfile
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from ._paths import _resolve_relative
+from ._paths import resolve_relative
+from .lvs_base import (
+    CATEGORY_DEVICE_PROPERTY,
+    CATEGORY_DEVICE_UNMATCHED,
+    CATEGORY_NET_UNMATCHED,
+    CATEGORY_PIN_UNMATCHED,
+    CATEGORY_TOPOLOGY,
+    LvsError,
+)
 from .lvs_mismatch import _mismatch
+from .lvs_netgen_pins import read_netgen_pin_pairs, top_level_pin_findings
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-#: Default ``netgen -batch lvs`` wall-clock budget -- the same idiom as
+#: Default Netgen LVS wall-clock budget -- the same idiom as
 #: ``sim.py``'s ``DEFAULT_TIMEOUT_S``/``options.timeout_s``, but a separate,
 #: larger default: an LVS graph-match on a real block can run longer than a
 #: single SPICE corner. Overridable per request via ``options.netgen_timeout_s``.
@@ -195,26 +194,8 @@ _NETGEN_PROPERTY_ERROR_MARKERS: tuple[str, ...] = (
     "had property errors",
 )
 
-#: Side-by-side report section headers netgen prints ahead of a topology
-#: mismatch, and the ``mismatches[]`` category/label each buckets into when
-#: this module does not attempt to parse the column-aligned table itself
-#: (see ``_parse_netgen_section_blocks``'s docstring for why: a fixed-width,
-#: pipe-delimited table with filler cells like ``"(no matching net)"`` is
-#: brittle to parse precisely across netgen versions, so the raw block is
-#: preserved in ``details.raw`` instead of guessing at a per-net/per-device
-#: split that could be wrong in an unbounded way). Built inside
-#: :func:`_parse_netgen_section_blocks` itself (rather than as a module-level
-#: constant) since its category values are ``lvs.py`` constants, imported
-#: with the same deferred discipline as everything else this module needs
-#: from ``lvs.py``.
-_NETGEN_SECTION_HEADER_TEXT: tuple[tuple[str, str], ...] = (
-    ("NET mismatches:", "net mismatch(es)"),
-    ("DEVICE mismatches:", "device mismatch(es)"),
-)
-
-#: Boundary markers used to find the end of a
-#: :data:`_NETGEN_SECTION_HEADER_TEXT` block: the next section (of either
-#: kind), the "Subcircuit pins:" report that always follows the mismatch
+#: The net or device mismatch table ends at the next section of either
+#: kind, the "Subcircuit pins:" report that always follows the mismatch
 #: tables, or the terminal verdict line (either wording -- see
 #: :data:`_NETGEN_VERDICT_MARKERS`) -- whichever appears first.
 _NETGEN_SECTION_BOUNDARIES: tuple[str, ...] = (
@@ -284,7 +265,6 @@ def _resolve_netgen_binary(options: dict[str, Any], request_dir: str) -> str:
     needed the message (Debian/Ubuntu, with ``netgen-lvs`` already installed)
     was told to install what it already had.
     """
-    from .lvs import LvsError
 
     for value, source in (
         (options.get("netgen_binary"), "options.netgen_binary"),
@@ -294,7 +274,7 @@ def _resolve_netgen_binary(options: dict[str, Any], request_dir: str) -> str:
             continue
         candidate = value
         if os.sep in value or (os.altsep and os.altsep in value):
-            candidate = _resolve_relative(value, request_dir)
+            candidate = resolve_relative(value, request_dir)
         resolved = shutil.which(candidate)
         if resolved is None:
             raise LvsError(
@@ -334,12 +314,11 @@ def _resolve_netgen_setup(options: dict[str, Any], request_dir: str) -> str | No
     setup" -- device/net comparison still works, but PDK-specific device-class
     merging/property tolerances from the setup script do not apply).
     """
-    from .lvs import LvsError
 
     value = options.get("netgen_setup")
     if value is None:
         return None
-    resolved = _resolve_relative(value, request_dir)
+    resolved = resolve_relative(value, request_dir)
     if not os.path.isfile(resolved):
         raise LvsError(f"options.netgen_setup not found: {resolved}")
     return resolved
@@ -381,7 +360,6 @@ def _write_exclusion_setup(
     then deletes each proven placeholder property from *both* circuits' device
     class -- netgen reports a property present on only one side as an error,
     so a one-sided delete would not suppress anything. Returns its path."""
-    from .lvs import LvsError
 
     lines = ["# klt lvs -- generated placeholder-value exclusions (issue #2673)"]
     if caller_setup:
@@ -414,17 +392,17 @@ def _run_netgen_lvs(
     timeout_s: float,
     binary: str,
     excluded_properties: Sequence[tuple[str, str, str]] = (),
+    source_inputs: Any = None,
 ) -> tuple[str, list[dict[str, Any]], str | None]:
-    """Invoke ``netgen -batch lvs`` headlessly in netlist-vs-netlist mode and
+    """Invoke Netgen headlessly in netlist-vs-netlist mode and
     return ``(status, mismatches, engine_version)``.
 
     Writes ``layout_netlist``/``reference_netlist`` (already selected,
     pruned, and -- when ``options.combine_devices`` was set -- combined,
     identically to what the ``klayout`` engine compares) to temporary SPICE
-    files via ``klayout.db.NetlistSpiceWriter``, then runs::
-
-        <binary> -batch lvs "<layout.spice> <top>" "<reference.spice> <top>" \\
-            <setup_file_or_""> <log_path>
+    files via ``klayout.db.NetlistSpiceWriter`` unless using the direct-source
+    route. A Tcl script runs the comparison once and saves its structured
+    top-level pin correspondence alongside the text log.
 
     ``binary`` is the already-resolved netgen executable -- the caller passes
     :func:`_resolve_netgen_binary`'s result (issue #2373) rather than this
@@ -432,13 +410,6 @@ def _run_netgen_lvs(
     installs it as ``netgen-lvs`` is reachable without a ``PATH`` shim, and
     so ``environment.netgen_binary`` can record which executable actually
     produced the verdict.
-
-    -- the syntax ``netgen::lvs`` (``tcltk/netgen.tcl.in``) expects: a
-    ``"<file> <cell>"`` pair per side (a single argv token containing a
-    space, which Tcl's ``eval $argv`` re-splits into the 2-element list the
-    proc parses), an empty string for "no setup file" (netgen's own
-    documented behaviour, verified directly against a from-source build for
-    this issue), and the report log path.
 
     Never trusts the subprocess's exit code alone: like ``sim.py``'s
     ``_run_corner``, netgen exits ``0`` regardless of match/mismatch/most
@@ -454,9 +425,7 @@ def _run_netgen_lvs(
     silently produce a false match on unparseable output" requirement this
     issue exists to satisfy).
     """
-    import klayout.db as kdb
-
-    from .lvs import LvsError
+    from .lvs_netgen_sources import prepare_netgen_command
 
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-netgen-")
     try:
@@ -464,33 +433,21 @@ def _run_netgen_lvs(
             setup_file = _write_exclusion_setup(
                 work_dir, setup_file, excluded_properties
             )
-        layout_path = os.path.join(work_dir, "layout.spice")
-        reference_path = os.path.join(work_dir, "reference.spice")
         log_path = os.path.join(work_dir, "comp.out")
-
-        writer = kdb.NetlistSpiceWriter()
-        writer.use_net_names = True
-        try:
-            layout_netlist.write(
-                layout_path, writer, "klt lvs -- netgen engine layout netlist"
-            )
-            reference_netlist.write(
-                reference_path, writer, "klt lvs -- netgen engine reference netlist"
-            )
-        except Exception as exc:
-            raise LvsError(
-                f"could not write a netlist for the netgen engine: {exc}"
-            ) from exc
-
-        cmd = [
-            binary,
-            "-batch",
-            "lvs",
-            f"{layout_path} {layout_circuit.name}",
-            f"{reference_path} {reference_circuit.name}",
-            setup_file or "",
-            log_path,
-        ]
+        pin_path = os.path.join(work_dir, "pins.tsv")
+        cmd = prepare_netgen_command(
+            work_dir=work_dir,
+            binary=binary,
+            layout_netlist=layout_netlist,
+            layout_circuit=layout_circuit,
+            reference_netlist=reference_netlist,
+            reference_circuit=reference_circuit,
+            setup_file=setup_file,
+            log_path=log_path,
+            pin_path=pin_path,
+            source_inputs=source_inputs,
+            tcl_word=_tcl_word,
+        )
         try:
             completed = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=timeout_s
@@ -523,15 +480,15 @@ def _run_netgen_lvs(
             # anything (e.g. a malformed netlist file) -- verified empirically
             # for this issue (see the design-doc addendum). No report file at
             # all means no trustworthy verdict is possible; surface netgen's
-            # own stdout (its errors go there, not to the log file) rather
-            # than a bare "no report" message.
+            # own output rather than a bare "no report" message -- BOTH streams
+            # (issue #8717: `-batch` always banners stdout, so the old stdout-
+            # preferring `or` chain hid every stderr-only diagnostic). Issue
+            # #1969: this text becomes the error envelope's `message`, so each
+            # stream gets the same `_strip_ansi` fold-in sanitization.
+            streams = (completed.stdout or "", completed.stderr or "")
             raise LvsError(
-                "netgen did not produce a report file -- it likely failed to "
-                "read one of the input netlists. netgen's own output:\n"
-                # Issue #1969: netgen's text reaches the caller here too (as
-                # the error envelope's `message`), so it gets the same
-                # fold-in sanitization `_parse_netgen_report` applies.
-                + _strip_ansi(completed.stdout or completed.stderr or "").strip()
+                "netgen did not produce a report file. netgen's own output:\n"
+                + "\n".join(text for s in streams if (text := _strip_ansi(s).strip()))
             )
         try:
             with open(log_path, encoding="utf-8", errors="replace") as handle:
@@ -540,7 +497,10 @@ def _run_netgen_lvs(
             raise LvsError(f"could not read netgen report '{log_path}': {exc}") from exc
 
         status, mismatches = _parse_netgen_report(
-            log_text, stdout=completed.stdout, engine_version=engine_version
+            log_text,
+            stdout=completed.stdout,
+            engine_version=engine_version,
+            pin_pairs=read_netgen_pin_pairs(pin_path, _strip_ansi),
         )
         return status, mismatches, engine_version
     finally:
@@ -573,6 +533,7 @@ def _parse_netgen_report(
     *,
     stdout: str | None = None,
     engine_version: str | None = None,
+    pin_pairs: list[tuple[str, str]] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Classify netgen's ``comp.out`` log text into ``(status, mismatches)``.
 
@@ -629,12 +590,6 @@ def _parse_netgen_report(
     on some other version is distinguishable at a glance from a genuinely
     malformed netlist, without re-running netgen by hand.
     """
-    from .lvs import (
-        CATEGORY_DEVICE_PROPERTY,
-        CATEGORY_PIN_UNMATCHED,
-        CATEGORY_TOPOLOGY,
-        LvsError,
-    )
 
     # Issue #1969: strip ANSI escapes from *both* netgen text sources before
     # anything is parsed out of them, so every field this function can
@@ -694,9 +649,8 @@ def _parse_netgen_report(
         "port errors" not in tail
     )
     if is_clean_unique_match:
-        if mismatches:
-            return "mismatch", mismatches
-        return "match", []
+        mismatches.extend(top_level_pin_findings(log_text, pin_pairs))
+        return ("mismatch", mismatches) if mismatches else ("match", [])
 
     mismatches.extend(_parse_netgen_section_blocks(log_text))
 
@@ -812,7 +766,6 @@ def _parse_netgen_property_errors(log_text: str) -> list[dict[str, Any]]:
     (issue #343 review); the caller's marker-based guard is the backstop, and
     this is the per-line half of the same rule.
     """
-    from .lvs import CATEGORY_DEVICE_PROPERTY
 
     entries: list[dict[str, Any]] = []
     for block_match in _NETGEN_PROPERTY_BLOCK_RE.finditer(log_text):
@@ -883,7 +836,6 @@ def _parse_netgen_section_blocks(log_text: str) -> list[dict[str, Any]]:
     don't map cleanly onto that shape go into a mismatch-level `details`
     object, not a schema fork"), this module buckets instead of guessing.
     """
-    from .lvs import CATEGORY_DEVICE_UNMATCHED, CATEGORY_NET_UNMATCHED
 
     headers = (
         ("NET mismatches:", CATEGORY_NET_UNMATCHED, "net mismatch(es)"),

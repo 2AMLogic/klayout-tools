@@ -104,6 +104,13 @@ machine dispatcher. The dispatcher resolves this by **detecting** a nearby
 - **git worktree** (under `.loom/worktrees/…`) → `repo: git-worktree (main checkout: …)`
 - **non-repo directory** (e.g. `/tmp`) → `repo: non-repo (no .loom/ found from cwd)`
 
+When `loom-tools` is on PATH, `status` also includes its session gateway
+report (`loom-tools gateway status`, #14884): current / due-for-refresh /
+missing / stray profiles per owner, no credentials. The binary decides
+whether there is anything to report — a non-session host with no publication
+prints nothing — so the dispatcher adds no logic of its own. See
+[`session-mode.md`](session-mode.md) § "Gateway read profiles".
+
 ## Config resolution (AC5)
 
 `loom status` resolves configuration through the Phase 2 tier resolver
@@ -373,7 +380,8 @@ Why the two shapes differ:
   Loom-owned namespace, so a single link is the minimal surface, keeps
   `.claude/commands/` itself a real directory (a co-installed tool can still
   write sibling namespaces into it), and preserves the relative cross-references
-  between skill files (e.g. one skill `@`-including `probe-protocol.md`).
+  between skill files (e.g. a role prompt's relative link to a sibling sub-doc
+  such as `judge-reference.md`).
 - **Agents are per-file symlinks.** `~/.claude/agents/` is **shared** with the
   operator's own agents, so it cannot be wholesale-symlinked; each
   `loom-<role>.md` is linked individually and non-Loom agents are untouched.
@@ -500,7 +508,7 @@ boundary no matter where it is invoked. What one pass does:
    re-run rather than being re-derived. For a host whose dirt has *already* been
    committed (migration is a one-time pass, not an ongoing per-field fixer), the
    by-hand per-key procedure is
-   [`docs/design/config-resolution-tiers.md`](https://github.com/rjwalters/loom/blob/main/docs/design/config-resolution-tiers.md)
+   [`docs/design/config-resolution-tiers.md`](https://github.com/2AMLogic/loom/blob/main/docs/design/config-resolution-tiers.md)
    §5 (in the Loom checkout — this doc ships into consumer repos, which have no
    `docs/design/`).
 3. **Untrack the committed implementation** per the manifest — `git rm --cached`

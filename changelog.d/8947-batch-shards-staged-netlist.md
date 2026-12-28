@@ -1,0 +1,1 @@
+- A sharded `batch` simulation stages the netlist and its include closure once per request instead of once per shard: every fresh shard's job is built from the snapshot the whole-request preflight validated, so an include edited while the shards are being submitted does not reach them, and an unstageable include or model input still refuses the submit before any upload (#8947).

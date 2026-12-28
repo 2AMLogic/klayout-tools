@@ -7,7 +7,7 @@ These were private helpers of :mod:`klayout_tools.power` (issues #2171,
 (:mod:`klayout_tools.extract_resistance_graph`, issue #2980, Stage 3.D of
 ``docs/design/extract-fidelity-roadmap.md``) can reuse them without importing
 ``klt power``. The moved functions are unchanged except that
-:func:`_decomposition_grid` / :func:`_decompose_manhattan_polygon` take
+:func:`decomposition_grid` / :func:`decompose_manhattan_polygon` take
 optional extra cut coordinates, defaulting to none, which reproduces the
 original vertex grid exactly.
 """
@@ -21,10 +21,10 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 
-def _polygon_cut_coordinates(polygon: kdb.Polygon) -> tuple[list[int], list[int]]:
+def polygon_cut_coordinates(polygon: kdb.Polygon) -> tuple[list[int], list[int]]:
     """The sorted, deduplicated x/y coordinates of every vertex of a merged
     polygon (hull **and** holes) -- the cut lines of the rectangular grid
-    :func:`_decompose_manhattan_polygon` carves it into."""
+    :func:`decompose_manhattan_polygon` carves it into."""
     xs: set[int] = set()
     ys: set[int] = set()
     for point in polygon.each_point_hull():
@@ -37,7 +37,7 @@ def _polygon_cut_coordinates(polygon: kdb.Polygon) -> tuple[list[int], list[int]
     return sorted(xs), sorted(ys)
 
 
-def _decomposition_grid(
+def decomposition_grid(
     polygon: kdb.Polygon,
     max_cells: int,
     extra_x: Iterable[int] = (),
@@ -51,7 +51,7 @@ def _decomposition_grid(
     Only those strictly inside the polygon's own vertex extent are added, so
     a coordinate that cannot cut it neither adds cells nor changes the grid;
     with none given the grid is exactly the vertex grid."""
-    xs, ys = _polygon_cut_coordinates(polygon)
+    xs, ys = polygon_cut_coordinates(polygon)
     if xs and ys:
         xs = sorted({*xs, *(x for x in extra_x if xs[0] < x < xs[-1])})
         ys = sorted({*ys, *(y for y in extra_y if ys[0] < y < ys[-1])})
@@ -70,7 +70,7 @@ def _decomposition_grid(
     return xs, ys, None
 
 
-def _decompose_manhattan_polygon(
+def decompose_manhattan_polygon(
     polygon: kdb.Polygon,
     max_cells: int,
     extra_x: Iterable[int] = (),
@@ -89,12 +89,12 @@ def _decompose_manhattan_polygon(
 
     ``extra_x`` / ``extra_y`` (dbu, default none) add cut lines at port
     positions -- a landing or terminal edge -- so a port always lies on a
-    cell boundary (see :func:`_decomposition_grid`). With none the result is
+    cell boundary (see :func:`decomposition_grid`). With none the result is
     the plain vertex grid ``klt power`` consumes.
     """
     import klayout.db as kdb
 
-    xs, ys, reason = _decomposition_grid(polygon, max_cells, extra_x, extra_y)
+    xs, ys, reason = decomposition_grid(polygon, max_cells, extra_x, extra_y)
     if xs is None or ys is None:
         return None, reason
     columns = {x: index for index, x in enumerate(xs)}
@@ -125,7 +125,7 @@ def _decompose_manhattan_polygon(
     return cells, None
 
 
-def _rails_under_via(
+def rails_under_via(
     rails: list[dict[str, Any]], via_region: kdb.Region, via_box: kdb.Box
 ) -> list[dict[str, Any]]:
     """The rails (merged polygons of one metal role, as recorded by

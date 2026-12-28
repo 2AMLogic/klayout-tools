@@ -15,7 +15,7 @@
   "options": {
     "combine_devices": false,
     "combine_devices_per_circuit": null,
-    "combine_devices_max_attempts": 5,
+    "combine_devices_max_attempts": 25,
     "flatten_layout": false,
     "flatten_reference": false,
     "netgen_setup": null,
@@ -34,7 +34,8 @@
       "VPWR",
       "VSS"
     ],
-    "finfet_bulk": null
+    "finfet_bulk": null,
+    "normalize_stacks": false
   },
   "hints_applied": null,
   "constant_nets_applied": null,
@@ -48,6 +49,8 @@
     "expected_nets": null,
     "unchecked_expected_pins": [],
     "excluded_pins": [],
+    "well_pin_method": null,
+    "substrate_pin_method": null,
     "findings": [],
     "finding_count": 0
   },
@@ -56,8 +59,13 @@
     "reason": "no request.layout.deck was given (the pre-extracted request.layout.netlist form), so nothing establishes this layout's substrate/well-tap convention and no synthesized body net can be told apart from a real one -- this run verified nothing about the device bodies either way",
     "device_classes": [],
     "device_count": 0,
+    "inspected_count": 0,
     "findings": [],
     "finding_count": 0
+  },
+  "top_level_pin_anchoring": {
+    "enabled": false,
+    "anchored_pin_count": 0
   },
   "device_parameter_coverage": [
     {
@@ -86,9 +94,11 @@
           "parameter": "PD",
           "reason": "secondary"
         }
-      ]
+      ],
+      "warning_absent_reason": "The ['AD', 'AS', 'PD', 'PS'] parameter(s) of this mos class are *secondary* -- KLayout declares them non-primary and kdb.NetlistComparer compares primary parameters only -- so none of them took part in this compare and each is NOT verified: they could differ between the two sides by any amount and this run would still report 'match'. No device.geometry_not_compared entry is raised for them. That warning is reserved for resistor and capacitor classes, whose whole geometry sits outside a default compare; a MOS class's L/W are primary and compared by default, so a warning here would land on essentially every klt lvs run. The compared parameter(s) in this run were ['L', 'W']. Only this block names these secondary parameters: mismatches[] and category_counts carry nothing about them, so a gate that must reject an unverified parameter has to read not_compared (see docs/cli/lvs.md, 'device.geometry_not_compared')."
     }
   ],
+  "mismatches_omitted": false,
   "mismatch_count": 0,
   "error_count": 0,
   "category_counts": {},
@@ -110,20 +120,45 @@
       "matched": 3
     }
   },
+  "pin_set_difference": {
+    "deck_synthesized_layout_pins": [],
+    "layout_only_pins": [],
+    "layout_only_pins_count": 0,
+    "layout_only_pins_truncated": false,
+    "reference_only_pins": [],
+    "reference_only_pins_count": 0,
+    "reference_only_pins_truncated": false
+  },
+  "ignored_layers": [],
+  "warnings": [],
   "device_classes": null,
   "environment": {
     "engine": "klayout",
-    "engine_version": "0.30.12",
+    "engine_version": "0.30.14",
     "netgen_binary": null,
     "layout_sha256": "1bc1899ad636c1bac4c903b45d7fecd99112056a2bf633cf50c13b5bd93ba692",
+    "layout_netlist_closure": [
+      {
+        "path": "examples/signoff/layout.spice",
+        "scope": "repo",
+        "sha256": "1bc1899ad636c1bac4c903b45d7fecd99112056a2bf633cf50c13b5bd93ba692"
+      }
+    ],
     "reference_sha256": "b3db003a75370b595c42edd12c525cfec7d6595b0b63fb312c1c46fd70aacb99",
+    "reference_netlist_closure": [
+      {
+        "path": "examples/signoff/schematic.spice",
+        "scope": "repo",
+        "sha256": "b3db003a75370b595c42edd12c525cfec7d6595b0b63fb312c1c46fd70aacb99"
+      }
+    ],
     "extracted_netlist": null
   },
   "provenance": {
     "klt_version": null,
     "klt_git_commit": null,
     "klt_reinstall_spec": null,
-    "klayout_version": "0.30.12",
+    "klayout_version": "0.30.14",
     "pdk": null,
     "deck": null,
     "input": {
@@ -137,23 +172,115 @@
     {
       "layout": "VIN",
       "layout_id": 0,
+      "layout_structural_id": "A.d,A.g,B.g",
+      "layout_circuit": "CURRENT_MIRROR",
+      "layout_anchor": null,
       "reference": "VIN",
       "reference_id": 0,
+      "reference_structural_id": "1.d,1.g,2.g",
+      "reference_circuit": "CURRENT_MIRROR",
+      "reference_anchor": null,
       "pin": true
     },
     {
       "layout": "VOUT",
       "layout_id": 1,
+      "layout_structural_id": "B.d",
+      "layout_circuit": "CURRENT_MIRROR",
+      "layout_anchor": null,
       "reference": "VOUT",
       "reference_id": 1,
+      "reference_structural_id": "2.d",
+      "reference_circuit": "CURRENT_MIRROR",
+      "reference_anchor": null,
       "pin": true
     },
     {
       "layout": "VSS",
       "layout_id": 2,
+      "layout_structural_id": "A.b,A.s,B.b,B.s",
+      "layout_circuit": "CURRENT_MIRROR",
+      "layout_anchor": null,
       "reference": "VSS",
       "reference_id": 2,
+      "reference_structural_id": "1.b,1.s,2.b,2.s",
+      "reference_circuit": "CURRENT_MIRROR",
+      "reference_anchor": null,
       "pin": true
+    }
+  ],
+  "device_correspondence": [
+    {
+      "reference": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "1",
+        "members": [
+          {
+            "name": "1",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "1",
+              "instance": "M1"
+            }
+          }
+        ]
+      },
+      "layout": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "A",
+        "members": [
+          {
+            "name": "A",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "A",
+              "instance": "MA"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "reference": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "2",
+        "members": [
+          {
+            "name": "2",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "2",
+              "instance": "M2"
+            }
+          }
+        ]
+      },
+      "layout": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "B",
+        "members": [
+          {
+            "name": "B",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "B",
+              "instance": "MB"
+            }
+          }
+        ]
+      }
     }
   ]
 }

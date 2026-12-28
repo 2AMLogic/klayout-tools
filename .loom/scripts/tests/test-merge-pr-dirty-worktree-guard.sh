@@ -66,20 +66,6 @@ loom_test_require_daemon_bin "$SCRIPTS_DIR" "merge-pr" \
     "merge-pr worktree-find-by-branch" "merge-pr worktree-teardown"
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
-YELLOW='\033[1;33m'
-
-# An assertion that CANNOT survive the port to Rust, retired under the
-# three-part test in defaults/docs/verification-recipes.md §6. Printed, not
-# deleted: a reader must be able to see what was removed, why it could not
-# survive, and what proves the property now. Counted as run so the totals stay
-# honest.
-retired() { # <what> <property> <why-structural> <successor>
-    TESTS_RUN=$((TESTS_RUN + 1)); TESTS_PASSED=$((TESTS_PASSED + 1))
-    echo -e "  ${YELLOW}RETIRED${NC}: $1"
-    echo "      property:   $2"
-    echo "      structural: $3"
-    echo "      successor:  $4"
-}
 
 [[ -f "$MERGE_PR" ]] || { echo "ERROR: $MERGE_PR not found" >&2; exit 1; }
 
@@ -380,6 +366,89 @@ if [[ $rc_j -eq 0 ]] \
     pass "(j) exit 0 without the clean sentinel is not consent — the removal is still refused"
 else
     fail "(j) expected fail-closed refusal for a silent exit-0 daemon; rc=$rc_j, dir=$([[ -d "$WT_J" ]] && echo yes || echo no), out: $out_j"
+fi
+
+# --- Test 11 (k/l/m): a worktree CREATED AFTER the merge is not this PR's (#15959) ---
+#
+# The #5031 guard protects a worktree's contents; this one protects a worktree
+# that has none yet. Post-merge cleanup names its target by branch, and for a
+# multi-increment issue the same `feature/issue-<N>` is claimed again after the
+# merge — so the convention path can hold a later Builder's fresh, CLEAN
+# checkout of origin/main, which the dirty guard above waves through. The
+# orchestrator dates the worktree's .loom-managed sentinel against the merge
+# instant merge-pr.sh passes it (`--merged-at`, from the forge's post-merge
+# read): not at the merged head AND newer than the merge → preserved.
+#
+# The harness leaves $VERIFY_JSON unset, so every case above ran unarmed — the
+# same decision a forge that reports no merged_at still gets.
+echo ""
+echo "Test 11: a worktree created after the merge survives the cleanup of that merge (#15959)"
+
+# shellcheck disable=SC2016  # the pattern is a single-quoted ERE: `\$` is a literal `$`
+assert_grep 'base\+=\(--merged-at "\$merged_at"\)' "$MERGE_PR" \
+    "merge-pr.sh passes the forge's merged_at to post-merge-cleanup"
+assert_grep 'provenance\(&i\.pr_head_sha, merged_at' "$RUST_DIR/post_merge_cleanup.rs" \
+    "the orchestrator dates the worktree against the merged head and the merge instant"
+
+MERGED_AT_JSON='{"merged":true,"merged_at":"2026-11-21T10:00:00Z"}'
+# A head the worktree is NOT at: the merged PR's, from a merge this checkout
+# has since moved past.
+OTHER_HEAD="0000000000000000000000000000000000000001"
+
+# (k) The next increment's Builder re-created the worktree after the merge:
+#     at main (not the merged head), clean, its sentinel dated now — well
+#     after the pinned merge instant.
+WT_K="$(make_worktree 819103)"
+
+set +e
+out_k="$(PR_HEAD_SHA="$OTHER_HEAD" VERIFY_JSON="$MERGED_AT_JSON" pmc_run_issue 819103 2>&1)"
+rc_k=$?
+set -e
+
+if [[ $rc_k -eq 0 ]] \
+   && [[ "$out_k" == *"created after the merge of PR #1"* ]] \
+   && [[ "$out_k" == *"#15959"* ]] \
+   && [[ "$out_k" != *"Removing worktree"* ]] \
+   && [[ -d "$WT_K" ]] \
+   && git -C "$PRIMARY" worktree list --porcelain | grep -q "issue-819103"; then
+    pass "(k) a worktree created after the merge is preserved, and one warning explains the skip"
+else
+    fail "(k) expected preserve-and-explain for a post-merge worktree; rc=$rc_k, dir=$([[ -d "$WT_K" ]] && echo yes || echo no), out: $out_k"
+fi
+
+# (l) Control, same merge instant: the worktree AT the merged head is the
+#     merged PR's own checkout whatever its sentinel says — removed as before.
+WT_L="$(make_worktree 819104)"
+
+set +e
+out_l="$(PR_HEAD_SHA="$(git -C "$WT_L" rev-parse HEAD)" VERIFY_JSON="$MERGED_AT_JSON" pmc_run_issue 819104 2>&1)"
+rc_l=$?
+set -e
+
+if [[ $rc_l -eq 0 ]] \
+   && [[ "$out_l" == *"Removing worktree"* ]] \
+   && [[ "$out_l" != *"#15959"* ]] \
+   && [[ ! -d "$WT_L" ]]; then
+    pass "(l) the merged PR's own worktree is still removed (no regression of #4100/#6694)"
+else
+    fail "(l) expected removal at the merged head; rc=$rc_l, dir=$([[ -d "$WT_L" ]] && echo yes || echo no), out: $out_l"
+fi
+
+# (m) A forge that reports no merged_at leaves the gate unarmed: today's
+#     decision stands, and the verb is not given a flag it may not know.
+WT_M="$(make_worktree 819105)"
+
+set +e
+out_m="$(PR_HEAD_SHA="$OTHER_HEAD" pmc_run_issue 819105 2>&1)"
+rc_m=$?
+set -e
+
+if [[ $rc_m -eq 0 ]] \
+   && [[ "$out_m" == *"Removing worktree"* ]] \
+   && [[ ! -d "$WT_M" ]]; then
+    pass "(m) with no merge instant the gate is not armed — the pre-#15959 decision stands"
+else
+    fail "(m) expected removal without a merge instant; rc=$rc_m, dir=$([[ -d "$WT_M" ]] && echo yes || echo no), out: $out_m"
 fi
 
 # --- Summary ---

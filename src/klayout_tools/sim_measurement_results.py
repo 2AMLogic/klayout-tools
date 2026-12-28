@@ -5,10 +5,13 @@ result-dict assembly that turns one corner's harvested values and sidecar
 outcomes into ``measurement_results`` entries. Behaviour-preserving move; the
 JSON contract is untouched.
 
-The grading and log-parsing helpers it shares with the rest of the runner still
-live in :mod:`klayout_tools.sim`, which imports this module at load time. To
+The log-parsing helpers it shares with the rest of the runner still live
+in :mod:`klayout_tools.sim`, which imports this module at load time. To
 avoid a circular import they are reached through a function-local
-``from . import sim as _sim`` rather than a module-level import.
+``from . import sim as _sim`` rather than a module-level import. The
+grading primitives and shared response builders this module's entries call
+live in the stdlib-only leaf :mod:`klayout_tools.sim_measurement_grading`
+(issue #7320), imported at module scope below.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ from . import (
     sim_cycle_mean,
     sim_energy,
     sim_eye,
+    sim_noise_contributors,
+    sim_noise_mechanism,
     sim_search,
     sim_settled,
     sim_slope_band_meas,
@@ -30,6 +35,15 @@ from . import (
     sim_stress,
     sim_tian,
     sim_transfer_meas,
+    sim_transition,
+)
+from .sim_expr_log import discard_stale_expr_prints
+from .sim_measurement_grading import (
+    _INCONCLUSIVE_STATUS,
+    _grade_measurement_value,
+    _tian_measurement_result,
+    _transition_measurement_result,
+    _vector_measurement_result,
 )
 from .sim_measurement_template import expand_request as expand_request
 
@@ -45,8 +59,8 @@ from .sim_measurement_template import expand_request as expand_request
 NOT_REACHED_DIAGNOSTIC_CODE = "measurement_not_reached"
 
 #: The marker diagnostic :func:`_margin_measurement_result` attaches to a
-#: ``transfer`` margin measurement (issue #3088) whose limit was met but whose
-#: AC band cannot support a pass -- so the corner grades
+#: ``transfer`` or ``tian`` margin measurement (issue #3088) whose limit was
+#: met but whose AC band cannot support a pass -- so the corner grades
 #: ``sim._INCONCLUSIVE_STATUS`` and the message lists the
 #: ``MarginReport.ambiguity`` reasons.
 MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE = "margin_ambiguous"
@@ -71,9 +85,13 @@ def _corner_measurement_results(
     step_resolutions: (
         dict[int, sim_step_resolution.StepResolutionOutcome] | None
     ) = None,
+    transitions: dict[int, sim_transition.TransitionOutcome] | None = None,
     settleds: dict[int, sim_settled.SettledOutcome] | None = None,
     searches: dict[int, sim_search.SearchOutcome] | None = None,
     tians: dict[int, sim_tian.TianOutcome] | None = None,
+    noise_mechanisms: (
+        dict[int, sim_noise_mechanism.NoiseMechanismOutcome] | None
+    ) = None,
     engine_diagnostics: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """One corner's ``(measurement_results, diagnostics, extra_corner_fields)``
@@ -96,11 +114,13 @@ def _corner_measurement_results(
     ``engine_diagnostics`` (issue #3108) are the corner's diagnostics so far
     (solver/timeout classification); a ``spice`` measurement declaring
     ``on_unreached: "null"`` is graded :data:`NOT_REACHED_STATUS` instead of
-    ``error`` only when none of them is error-severity. Not applied to an
-    ``analysis_steps[]`` corner.
+    ``error`` only when none of them is error-severity. The same guard
+    reaches ``analysis_steps[]`` corners through the step grader (#7072).
     """
     from . import sim as _sim
 
+    if not is_xyce:
+        discard_stale_expr_prints(measurement_values, log_text, measurements_spec)
     if sim_steps.is_steps_analysis(analysis):
         return sim_steps.grade_step_measurements(
             measurement_values,
@@ -108,6 +128,8 @@ def _corner_measurement_results(
             analysis=analysis,
             log_text=log_text,
             save_mode=save_mode,
+            engine_diagnostics=engine_diagnostics,
+            eyes=eyes,
         )
     measurement_results: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
@@ -138,7 +160,7 @@ def _corner_measurement_results(
             cycle_means,
         ),
         (sim_transfer_meas.is_transfer, _transfer_measurement_result, transfers),
-        (sim_tian.is_tian, _sim._tian_measurement_result, tians),
+        (sim_tian.is_tian, _tian_entry_result, tians),
         (sim_snm_meas.is_snm, sim_snm_meas.snm_measurement_result, snms),
         (
             sim_slope_band_meas.is_slope_band,
@@ -151,8 +173,14 @@ def _corner_measurement_results(
             _sim._step_resolution_measurement_result,
             step_resolutions,
         ),
+        (sim_transition.is_transition, _transition_measurement_result, transitions),
         (sim_settled.is_settled, _sim._settled_measurement_result, settleds),
         (sim_search.is_search, _search_measurement_result, searches),
+        (
+            sim_noise_mechanism.is_mechanism,
+            sim_noise_mechanism.measurement_result,
+            noise_mechanisms,
+        ),
     )
     for position, spec in enumerate(measurements_spec):
         sidecar = next(
@@ -180,6 +208,7 @@ def _corner_measurement_results(
             spec,
             unreached_names=unreached_names,
             diagnostics=engine_diagnostics or [],
+            log_text=log_text,
         ):
             attributed.add(str(name).lower())
             measurement_results.append(
@@ -216,9 +245,7 @@ def _corner_measurement_results(
         # `_grade_measurement_value` owns the plausibility-pre-check ->
         # `limits` ordering (issue #2493) in one place, so there is no
         # second grading path where the pre-check could be skipped.
-        m_status, margin, grading_diagnostics = _sim._grade_measurement_value(
-            spec, value
-        )
+        m_status, margin, grading_diagnostics = _grade_measurement_value(spec, value)
         measurement_results.append(
             {
                 "name": name,
@@ -250,6 +277,10 @@ def _corner_measurement_results(
     # from a `{case}` template carries its `case` on every result entry, the
     # same additive move `grade_step_measurements` makes with `step`.
     _attach_provenance(measurements_spec, measurement_results)
+    # `noise.top_n` on a total entry (issue #5558): additive, value untouched.
+    sim_noise_contributors.attach(
+        measurements_spec, measurement_results, noise_mechanisms, diagnostics, save_mode
+    )
     return measurement_results, diagnostics, {}
 
 
@@ -288,51 +319,25 @@ def _transfer_measurement_result(
 
     The all-crossing margin tokens (issue #3088) are graded by
     :func:`_margin_measurement_result`."""
-    from . import sim as _sim
-
-    name = spec["name"]
-    unit = spec.get("unit")
     if outcome is not None and outcome.margins is not None:
         return _margin_measurement_result(spec, outcome)
-    if outcome is None or outcome.value is None:
-        message = (
-            outcome.error
-            if outcome is not None and outcome.error is not None
-            else f"measurement '{name}' produced no transfer value"
-        )
-        reason = (
-            outcome.code
-            if outcome is not None and outcome.code is not None
-            else "transfer_vector_missing"
-        )
-        if save_mode == "netlist" and reason == "transfer_vector_missing":
-            message += _sim.SAVE_MODE_NETLIST_NO_VALUE_HINT
-        result = {
-            "name": name,
-            "value": None,
-            "unit": unit,
-            "status": "error",
-            "margin": None,
-        }
-        return result, [
-            {
-                "severity": "error",
-                "code": "measurement",
-                "message": f"[{reason}] {message}",
-            }
-        ]
-    m_status, margin, grading_diagnostics = _sim._grade_measurement_value(
-        spec, outcome.value
+    return _vector_measurement_result(
+        spec, outcome, save_mode=save_mode, key="transfer", report_with_spec=True
     )
-    result = {
-        "name": name,
-        "value": outcome.value,
-        "unit": unit,
-        "status": m_status,
-        "margin": margin,
-        "transfer": outcome.report(spec),
-    }
-    return result, grading_diagnostics
+
+
+def _tian_entry_result(
+    spec: dict[str, Any],
+    outcome: sim_tian.TianOutcome | None,
+    *,
+    save_mode: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """One ``tian`` measurement's response entry: the all-crossing margin tokens
+    are graded as ``transfer``'s are (issue #11163), every other token by
+    :func:`_tian_measurement_result`."""
+    if outcome is not None and outcome.margins is not None:
+        return _margin_measurement_result(spec, outcome, form="tian")
+    return _tian_measurement_result(spec, outcome, save_mode=save_mode)
 
 
 def _search_measurement_result(
@@ -350,57 +355,33 @@ def _search_measurement_result(
     limit) with a ``code: "measurement"`` diagnostic whose message starts with
     a ``[<reason>]`` token from
     :data:`klayout_tools.sim_search.ERROR_CODES`."""
-    from . import sim as _sim
-
-    name = spec["name"]
-    unit = spec.get("unit")
-    if outcome is None or outcome.value is None:
-        message = (
-            outcome.error
-            if outcome is not None and outcome.error is not None
-            else f"measurement '{name}' produced no search value"
-        )
-        reason = (
-            outcome.code
-            if outcome is not None and outcome.code is not None
-            else "search_no_result"
-        )
-        if save_mode == "netlist" and reason == "search_probe_failed":
-            message += _sim.SAVE_MODE_NETLIST_NO_VALUE_HINT
-        result: dict[str, Any] = {
-            "name": name,
-            "value": None,
-            "unit": unit,
-            "status": "error",
-            "margin": None,
-        }
-        if outcome is not None and outcome.iterations is not None:
-            result["search"] = outcome.report(spec)
-        return result, [
-            {
-                "severity": "error",
-                "code": "measurement",
-                "message": f"[{reason}] {message}",
-            }
-        ]
-    m_status, margin, grading_diagnostics = _sim._grade_measurement_value(
-        spec, outcome.value
+    result, diagnostics = _vector_measurement_result(
+        spec,
+        outcome,
+        save_mode=save_mode,
+        key="search",
+        default_reason="search_no_result",
+        hint_reason="search_probe_failed",
+        report_with_spec=True,
     )
-    result = {
-        "name": name,
-        "value": outcome.value,
-        "unit": unit,
-        "status": m_status,
-        "margin": margin,
-        "search": outcome.report(spec),
-    }
-    return result, grading_diagnostics
+    # The one-off that stays here: an errored search that still ran
+    # iterations echoes its report so the bracket is visible.
+    if (
+        result["value"] is None
+        and outcome is not None
+        and outcome.iterations is not None
+    ):
+        result["search"] = outcome.report(spec)
+    return result, diagnostics
 
 
 def _margin_measurement_result(
-    spec: dict[str, Any], outcome: sim_transfer_meas.TransferOutcome
+    spec: dict[str, Any],
+    outcome: sim_transfer_meas.MarginOutcome,
+    *,
+    form: str = "transfer",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """A ``transfer`` margin-metric entry (issue #3088).
+    """A ``transfer`` (issue #3088) or ``tian`` (``form``) margin-metric entry.
 
     ``value`` is graded through :func:`_grade_measurement_value` like any
     scalar, then the AC band's verdict is applied: a limit that is *met* on a
@@ -412,11 +393,9 @@ def _margin_measurement_result(
     Without ``limits`` the entry is report-only and the band never downgrades
     it; a valueless metric is then an ordinary ``transfer_metric_unavailable``
     error."""
-    from . import sim as _sim
-
     assert outcome.margins is not None
     name = spec["name"]
-    metric = spec["transfer"]["metric"]
+    metric = spec[form]["metric"]
     limits = spec.get("limits") or {}
     has_limits = limits.get("min") is not None or limits.get("max") is not None
     ambiguity = outcome.margins.ambiguity
@@ -425,10 +404,10 @@ def _margin_measurement_result(
     margin: float | None = None
     downgrade = False
     if outcome.value is None:
-        if has_limits and sim_transfer_meas.is_vacuous(outcome, spec):
+        if has_limits and sim_transfer_meas.is_vacuous(outcome, spec, form=form):
             status = "pass"
         elif has_limits and ambiguity:
-            status, downgrade = _sim._INCONCLUSIVE_STATUS, True
+            status, downgrade = _INCONCLUSIVE_STATUS, True
         else:
             reason = sim_transfer_meas.unavailable_reason(outcome, metric)
             return (
@@ -438,27 +417,27 @@ def _margin_measurement_result(
                     "unit": spec.get("unit"),
                     "status": "error",
                     "margin": None,
-                    "transfer": outcome.report(spec),
+                    form: outcome.report(spec),
                 },
                 [
                     {
                         "severity": "error",
                         "code": "measurement",
                         "message": (
-                            f"[transfer_metric_unavailable] measurement "
+                            f"[{form}_metric_unavailable] measurement "
                             f"'{name}': {metric} is unavailable ({reason})"
                         ),
                     }
                 ],
             )
     else:
-        status, margin, diagnostics = _sim._grade_measurement_value(spec, outcome.value)
+        status, margin, diagnostics = _grade_measurement_value(spec, outcome.value)
         if (
             has_limits
             and ambiguity
             and (status == "pass" or (status == "fail" and outcome.verdict != "fail"))
         ):
-            status, margin, downgrade = _sim._INCONCLUSIVE_STATUS, None, True
+            status, margin, downgrade = _INCONCLUSIVE_STATUS, None, True
     if downgrade:
         diagnostics.append(
             {
@@ -467,7 +446,7 @@ def _margin_measurement_result(
                 "message": (
                     f"measurement {name!r}: {metric} cannot be graded -- the AC "
                     f"band is ambiguous ({', '.join(ambiguity)}) -- graded "
-                    f"{_sim._INCONCLUSIVE_STATUS} rather than pass/fail"
+                    f"{_INCONCLUSIVE_STATUS} rather than pass/fail"
                 ),
             }
         )
@@ -478,7 +457,7 @@ def _margin_measurement_result(
             "unit": spec.get("unit"),
             "status": status,
             "margin": margin,
-            "transfer": outcome.report(spec),
+            form: outcome.report(spec),
         },
         diagnostics,
     )

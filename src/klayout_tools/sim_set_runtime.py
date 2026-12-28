@@ -1,7 +1,9 @@
 """Runtime pieces of ``klt sim --batch-set``: the incremental manifest, the
-per-member shard tracker and the worker-thread scheduler (split out of
-:mod:`klayout_tools.sim_set` to keep that module under the file-size ceiling;
-issues #3520, #5014, #5324, #5849)."""
+recovery advice for a job that never launched and the worker-thread scheduler
+(split out of :mod:`klayout_tools.sim_set` to keep that module under the
+file-size ceiling; issues #3520, #5014, #5324, #5849). The per-member shard
+tracker lives in :mod:`klayout_tools.sim_set_tracker` and is re-exported
+here."""
 
 from __future__ import annotations
 
@@ -9,8 +11,58 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
+
+from . import sim_batch_launch_process as launch_process
+from ._broken_pipe import print_diagnostic
+from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchClientInterrupted
+from .sim_batch_failure import BATCH_JOB_FAILED_CODE
+from .sim_batch_observer import FleetAllocations
+from .sim_errors import SimError
+from .sim_set_tracker import _ShardTracker  # (re-exported for sim_set)
+
+#: Report written in each member's assigned directory once collection succeeds.
+REPORT_FILENAME = "report.json"
+
+
+def _check_aggregate_destination(
+    aggregate_path: str | None, dirs: list[str], *, reports: bool
+) -> None:
+    """Refuse, before any member is launched, an aggregate report that would
+    replace a member's job records, without which its ``--resume`` pays for the
+    jobs again (issue #10669), or with ``reports`` a member's report."""
+    if not aggregate_path:
+        return
+    from .sim_batch import BATCH_RECEIPT_FILENAME, BATCH_SHARDS_FILENAME
+    from .sim_decks_jobs import EARLIER_JOBS_FILENAME, REPORT_OUT_COLLISION_CODE
+
+    protected: list[tuple[str, str, str | None]] = [
+        (name, "job record", REPORT_OUT_COLLISION_CODE)
+        for name in (
+            BATCH_RECEIPT_FILENAME,
+            BATCH_SHARDS_FILENAME,
+            EARLIER_JOBS_FILENAME,
+        )
+    ]
+    if reports:
+        protected.append((REPORT_FILENAME, "report", None))
+    aggregate = os.path.realpath(aggregate_path)
+    for directory in dirs:
+        for name, kind, code in protected:
+            member = os.path.join(directory, name)
+            if aggregate == os.path.realpath(member) or (
+                os.path.exists(aggregate)
+                and os.path.exists(member)
+                and os.path.samefile(aggregate, member)
+            ):
+                raise SimError(
+                    f"--report-out '{aggregate_path}' would overwrite "
+                    f"member {kind} '{member}'",
+                    code=code,
+                    carried=(aggregate_path, member),
+                )
+
 
 #: Schema version of the manifest file.
 MANIFEST_SCHEMA_VERSION = 1
@@ -21,6 +73,38 @@ NOT_LAUNCHED_CODE = "not_launched"
 
 #: Issue #5324: a member still unfinished when the client was interrupted.
 SET_INTERRUPTED_CODE = "set_interrupted"
+
+#: Issue #9993: how long the set keeps a stalled member for its
+#: ``--capacity-retries`` re-submit before ending it ``not_launched`` as
+#: before. The poll can yield early, but a worker blocked in a fleet call
+#: still has a bounded window to return.
+STALL_RETRY_GRACE_S = _BATCH_LAUNCH_TIMEOUT_S
+
+
+def _pending_job_advice(job_id: str) -> str:
+    """Recovery text for a job that never launched (issues #8359, #9993).
+    Re-verified against 2am's ``batch-fleet-provision.sh`` ``cmd_cancel``:
+    since 2am#8954 the fleet's cancel verb reaches a queued job too (it marks
+    ``status.json`` ``cancelled``, and no later launch can create an
+    instance), and on a saturated fleet the recovery that ran was a cancel
+    followed by a fresh submit, while ``--attach`` waits on a job no instance
+    boots. Name the status read, the cancel and the fresh submit -- a set's
+    own ``--capacity-retries`` does both itself, but only against a
+    provisioner with queued-only withdrawal (``cancel-queued``, issue #10053);
+    with any other the job stays queued for the manual recovery."""
+    return (
+        f"check it with klt sim --job-status {job_id}; cancel it with "
+        f"klt sim --cancel {job_id}, then submit the request again -- a set's "
+        "--capacity-retries does this itself only when the fleet's provisioner "
+        "supports queued-only withdrawal (cancel-queued, klayout-tools#10053)"
+    )
+
+
+def not_launched_message(job_id: str, budget_s: float) -> str:
+    return (
+        f"batch job {job_id} was accepted but did not launch "
+        f"within {budget_s:g}s (still pending) -- {_pending_job_advice(job_id)}"
+    )
 
 
 class _Manifest:
@@ -51,13 +135,36 @@ class _Manifest:
             self._entries[index].update(fields)
             self._flush()
 
-    def finalize(self, index: int, **fields: Any) -> None:
-        """Write a member's last state, then ignore later writes from its
-        abandoned worker thread."""
+    def record_error(self, index: int, entry: dict[str, Any]) -> None:
+        """Keep the recovery IDs of a worker that returned an error."""
+        fields: dict[str, Any] = {"status": "error"}
+        if entry["job_ids"]:
+            fields.update(job_id=entry["job_id"], job_ids=entry["job_ids"])
+        if entry["error"]["code"] == NOT_LAUNCHED_CODE:
+            fields["error_code"] = NOT_LAUNCHED_CODE
+        self.update(index, **fields)
+
+    def finalize(
+        self, index: int, *, extra_job_ids: Iterable[str] = (), **fields: Any
+    ) -> dict[str, Any]:
+        """Freeze a member and return the recorded state at that instant.
+        ``extra_job_ids`` -- ids seen elsewhere (the shard tracker) but not
+        yet recorded -- are appended before the freeze (issue #8567).
+        Issue #8585: the scalar ``job_id`` is then derived from the final id
+        list, as ``_unfinished_entry`` does for the envelope -- ``_record_job``
+        writes the list and the scalar in two flushed steps, so a freeze
+        between them would otherwise keep a scalar that contradicts
+        ``job_ids``."""
         with self._lock:
-            self._entries[index].update(fields)
+            entry = self._entries[index]
+            entry.update(fields)
+            ids = entry["job_ids"]
+            added = [job_id for job_id in extra_job_ids if job_id not in ids]
+            ids.extend(added)
+            entry["job_id"] = ids[0] if len(ids) == 1 else None
             self._frozen.add(index)
             self._flush()
+            return dict(entry)
 
     def job_ids(self, index: int) -> list[str]:
         with self._lock:
@@ -104,86 +211,6 @@ def _record_job(manifest: _Manifest | None, index: int) -> Callable[[str], None]
     return _on_job
 
 
-class _ShardTracker:
-    """Issue #5014: what this client observed of each batch job (shard) of one
-    member -- last state and how many times it saw ``interrupted``. Observed
-    only; relaunches by the fleet's ``reconcile`` are never inferred.
-
-    Issue #5324: also when each job was first seen / last changed state, so the
-    set can tell a job that was accepted but never launched (still ``pending``)."""
-
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._lock = threading.Lock()
-        self._clock = clock
-        self._jobs: dict[str, dict[str, Any]] = {}
-
-    def on_job(self, job_id: str) -> None:
-        with self._lock:
-            self._jobs.setdefault(
-                job_id,
-                {
-                    "last_state": "pending",
-                    "interrupted_observations": 0,
-                    "since": self._clock(),
-                },
-            )
-
-    def on_state(self, job_id: str, state: str) -> None:
-        with self._lock:
-            job = self._jobs.setdefault(
-                job_id,
-                {
-                    "last_state": state,
-                    "interrupted_observations": 0,
-                    "since": self._clock(),
-                },
-            )
-            if job["last_state"] != state:
-                job["since"] = self._clock()
-            job["last_state"] = state
-            if state == "interrupted":
-                job["interrupted_observations"] += 1
-
-    def stalled_job(self, budget_s: float) -> str | None:
-        """A job id that has sat in ``pending`` for more than ``budget_s``."""
-        now = self._clock()
-        with self._lock:
-            for job_id, job in self._jobs.items():
-                if job["last_state"] == "pending" and now - job["since"] > budget_s:
-                    return job_id
-        return None
-
-    def pending_job(self) -> str | None:
-        """A job id last seen ``pending``, in first-sight order (issue
-        #5849). Last *seen*: once the member's worker stops observing (its
-        ``run`` returned), the frozen state is what the gate acts on."""
-        with self._lock:
-            for job_id, job in self._jobs.items():
-                if job["last_state"] == "pending":
-                    return job_id
-        return None
-
-    def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:
-        """Per-shard rows (job id order of first sight); shards a
-        ``--collect-partial`` read left unfinished carry the state it read."""
-        with self._lock:
-            jobs = {
-                k: {x: y for x, y in v.items() if x != "since"}
-                for k, v in self._jobs.items()
-            }
-        remote = ((report or {}).get("environment") or {}).get("remote") or {}
-        for shard in remote.get("unfinished_shards") or ():
-            if isinstance(shard, dict) and shard.get("job_id"):
-                jobs.setdefault(
-                    str(shard["job_id"]),
-                    {
-                        "last_state": str(shard.get("state") or "unknown"),
-                        "interrupted_observations": 0,
-                    },
-                )
-        return [{"job_id": job_id, **row} for job_id, row in jobs.items()]
-
-
 def _unfinished_entry(
     index: int,
     path: str,
@@ -193,10 +220,19 @@ def _unfinished_entry(
     message: str,
 ) -> dict[str, Any]:
     """An ``error`` entry for a member that never produced a report. Its job
-    ids come from the manifest so the caller can cancel or attach them."""
-    job_ids = list(manifest.job_ids(index))
-    manifest.finalize(index, status="error", error_code=code)
-    return {
+    ids come from the manifest -- with every job the tracker saw merged in
+    at the freeze (issue #8567: one sighted before the manifest recorded it
+    would otherwise be dropped while ``shards`` still names it) -- so the
+    caller can check on or re-attach them."""
+    shards = tracker.summary(None)
+    member = manifest.finalize(
+        index,
+        status="error",
+        error_code=code,
+        extra_job_ids=[shard["job_id"] for shard in shards],
+    )
+    job_ids = member["job_ids"]
+    entry = {
         "index": index,
         "request": path,
         "status": "error",
@@ -205,8 +241,23 @@ def _unfinished_entry(
         "job_ids": job_ids,
         "report": None,
         "error": {"message": message, "code": code},
-        "shards": tracker.summary(None),
+        "shards": shards,
     }
+    if code == NOT_LAUNCHED_CODE and job_ids:
+        entry["expected_report"] = os.path.join(member["dir"], REPORT_FILENAME)
+    if spent := tracker.retries_spent:
+        entry["capacity_retries"] = spent
+    return entry
+
+
+def _launch_budget(capacity_wait_s: Any) -> float | None:
+    """The pending-job budget (issue #5324): ``capacity_wait_s`` when it is a
+    positive number, else ``None`` (no bound -- the pre-existing behaviour)."""
+    if isinstance(capacity_wait_s, bool) or not isinstance(
+        capacity_wait_s, int | float
+    ):
+        return None
+    return float(capacity_wait_s) if capacity_wait_s > 0 else None
 
 
 class _MemberScheduler:
@@ -219,13 +270,16 @@ class _MemberScheduler:
         launch_budget: float | None,
         poll_interval_s: float,
         run_member: Callable[[int, _ShardTracker], dict[str, Any]],
+        capacity_retries: int = 0,
     ) -> None:
         self.paths = paths
         self.manifest = manifest
         self.launch_budget = launch_budget
         self.poll_interval_s = poll_interval_s
         self.run_member = run_member
-        self.trackers = [_ShardTracker() for _ in paths]
+        self.capacity_retries = capacity_retries
+        inventory = FleetAllocations()
+        self.trackers = [_ShardTracker(inventory=inventory) for _ in paths]
         self.results: list[dict[str, Any] | None] = [None] * len(paths)
         self.started: set[int] = set()
         self.abandoned: set[int] = set()
@@ -238,6 +292,7 @@ class _MemberScheduler:
     def _finish(self, index: int, code: str, message: str) -> None:
         """Record an unfinished member (caller holds ``cond``)."""
         self.abandoned.add(index)
+        self.trackers[index].close()
         self.results[index] = _unfinished_entry(
             index, self.paths[index], self.trackers[index], self.manifest,
             code, message,
@@ -245,18 +300,17 @@ class _MemberScheduler:
 
     def _next_index(self) -> int | None:
         """Take the next pending member (caller holds ``cond``)."""
-        if self.stopping or not self.pending:
+        if self.stopping or not self.pending or launch_process.stop_requested():
             return None
         index = self.pending.pop(0)
         self.started.add(index)
         return index
 
-    def _worker(self) -> None:
-        with self.cond:
-            index = self._next_index()
+    def _worker(self, index: int | None) -> None:
         while index is not None:
             try:
                 entry = self.run_member(index, self.trackers[index])
+                self.trackers[index].finish_allocation_records()
             except BaseException as exc:  # never lose the member's slot
                 entry = _unfinished_entry(
                     index, self.paths[index], self.trackers[index], self.manifest,
@@ -265,35 +319,57 @@ class _MemberScheduler:
             with self.cond:
                 if index in self.abandoned:
                     return  # superseded: a replacement worker took this slot
+                if entry.get("status") == "error" and launch_process.stop_requested():
+                    return  # the interrupt's own flush records this member
                 self.results[index] = entry
                 self.cond.notify_all()
+                if self.trackers[index].outstanding_jobs:
+                    self._hold_replacement(index)
+                    return
                 # Issue #6278: record this result and take the next member
                 # under one hold of ``cond``, so a concurrent scan never sees
                 # an instant where no live member exists yet this worker is
                 # about to drain ``self.pending``.
                 index = self._next_index()
 
+    def _hold_replacement(self, index: int) -> None:
+        """Put a vacated slot back under the admission gate (holds ``cond``)."""
+        self.abandoned.add(index)
+        self.abandoned_at[index] = time.monotonic()
+        self.replacement_debt += 1
+
     def _spawn(self) -> None:
-        threading.Thread(target=self._worker, daemon=True).start()
+        """Start a worker on the next pending member, claimed here under
+        ``cond`` rather than on thread entry, so no scan can take a spawned
+        but not-yet-run worker for an absent one (issue #8567)."""
+        index = self._next_index()
+        if index is None:
+            return
+        worker = launch_process.scoped(self._worker)
+        threading.Thread(target=worker, args=(index,), daemon=True).start()
 
     def _held_job(self) -> str | None:
-        """A job of an abandoned member last seen ``pending`` -- fleet
-        capacity the set still holds beyond its live members (issue #5849)."""
+        """A pending job or an unwithdrawn live shard still occupying a slot."""
         for index in sorted(self.abandoned):
-            job_id = self.trackers[index].pending_job()
+            job_id = self.trackers[index].held_job()
             if job_id is not None:
                 return job_id
         return None
 
-    def _admit_replacements(self, budget: float) -> None:
+    def _admit_replacements(self, budget: float | None) -> None:
         """Issue #5849: a replacement member is admitted only while no
         abandoned member still holds a ``pending`` job, so the set's fleet
         footprint matches its thread footprint instead of growing once per
         abandonment under congestion. A job that never launches cannot starve
         the rest: once one stays ``pending`` a further ``budget`` (the launch
-        budget, narrowed by the caller) past its member's abandonment, the
+        budget, narrowed by the caller) past its grace window -- measured from
+        the later of its acceptance and its member's abandonment, so a shard
+        accepted after the abandonment gets a full window of its own instead
+        of inheriting whatever was left of its member's (issue #6324) -- the
         unstarted members become ``not_launched`` entries naming the held job
-        rather than being submitted (caller holds ``cond``).
+        rather than being submitted. With no launch budget, a pending job
+        that the worker could not withdraw holds its slot without a grace wait
+        (caller holds ``cond``).
 
         Issue #6278: that conversion fires only once no live member remains
         (a started member whose result is still ``None``). While one is live,
@@ -306,19 +382,27 @@ class _MemberScheduler:
                 self.replacement_debt -= 1
                 self._spawn()
             return
-        now = time.monotonic()
-        for index in sorted(self.abandoned):
-            abandoned_at = self.abandoned_at.get(index)
-            job_id = self.trackers[index].pending_job()
-            if abandoned_at is None or job_id is None or now - abandoned_at <= budget:
-                continue  # inside the grace window, or not scan-abandoned
+        for index, abandoned_at in sorted(self.abandoned_at.items()):
+            tracker = self.trackers[index]
+            job_id = tracker.held_job(budget, since_floor=abandoned_at)
+            if job_id is None:
+                continue  # every held job is still inside its grace window
             if any(self.results[i] is None for i in self.started):
                 return  # a live worker is still draining self.pending (#6278)
+            grace = f" past its {budget:g}s grace window" if budget is not None else ""
+            state = "still pending"
+            advice = _pending_job_advice(job_id)
+            if job_id in tracker.outstanding_jobs:
+                state = "still outstanding"
+                advice = (
+                    f"check it with klt sim --job-status {job_id}. If it is still "
+                    f"pending, cancel it with klt sim --cancel {job_id}, then "
+                    "submit the request again"
+                )
             message = (
-                f"batch job {job_id} of abandoned member {index} is still "
-                f"pending {budget:g}s after its abandonment; "
+                f"batch job {job_id} of abandoned member {index} is {state}{grace}; "
                 "not submitting the remaining members while it holds fleet "
-                "capacity -- cancel or attach it by job id"
+                f"capacity -- {advice}"
             )
             while self.pending:
                 self._finish(self.pending.pop(0), NOT_LAUNCHED_CODE, message)
@@ -326,43 +410,67 @@ class _MemberScheduler:
             return
 
     def _scan_stalled(self) -> None:
-        """Abandon members whose job sat pending past the budget, then apply
-        the admission gate (holds ``cond``)."""
+        """Abandon members whose job sat pending past the budget -- unless a
+        ``--capacity-retries`` pass can still re-submit the member (issue
+        #9993: it is then held for its worker to cancel the stuck job and
+        submit again) -- then apply the admission gate (holds ``cond``)."""
         if self.launch_budget is None:
+            self._admit_replacements(None)
             return
         for index in sorted(self.started):
             if self.results[index] is not None:
                 continue
-            job_id = self.trackers[index].stalled_job(self.launch_budget)
-            if job_id is None:
-                continue
-            self._finish(
-                index,
-                NOT_LAUNCHED_CODE,
-                f"batch job {job_id} was accepted but did not launch "
-                f"within {self.launch_budget:g}s (still pending); cancel or "
-                "attach it by job id",
+            tracker = self.trackers[index]
+            stall = tracker.scan_stall(
+                self.launch_budget, STALL_RETRY_GRACE_S, self.capacity_retries
             )
-            self.abandoned_at[index] = time.monotonic()
-            self.replacement_debt += 1
+            if stall is None or stall.held:
+                continue
+            job_id = stall.job_id
+            if stall.failure is None:
+                self._finish(
+                    index,
+                    NOT_LAUNCHED_CODE,
+                    not_launched_message(job_id, self.launch_budget),
+                )
+            else:
+                failed_id, error = stall.failure
+                message = f"batch job {failed_id} failed"
+                if error:
+                    message += f": {error['message']}"
+                self._finish(index, error.get("code") or BATCH_JOB_FAILED_CODE, message)
+            self._hold_replacement(index)
         self._admit_replacements(self.launch_budget)
 
     def _flush_interrupted(self, exc: BaseException) -> None:
+        signalled = isinstance(exc, BatchClientInterrupted)
+        cause = str(exc) if signalled else type(exc).__name__
         with self.cond:
             self.stopping = True
-            reason = f"{type(exc).__name__} before the member finished"
+            reason = f"{cause} before the member finished"
+            job_ids: list[str] = []
             for index, result in enumerate(self.results):
                 if result is None:
                     self._finish(index, SET_INTERRUPTED_CODE, reason)
+                    job_ids += self.manifest.job_ids(index)
+        if signalled:
+            print_diagnostic(
+                f"klt sim: {cause}; jobs of unfinished members: "
+                f"{', '.join(job_ids) or 'none submitted'} (check klt sim "
+                "--job-status, withdraw with klt sim --cancel)"
+            )
+            launch_process.wait_for_launchers()
 
     def run(self, workers: int) -> list[dict[str, Any]]:
-        try:
-            for _ in range(workers):
-                self._spawn()
-            with self.cond:
-                while any(r is None for r in self.results):
-                    self.cond.wait(timeout=self.poll_interval_s)
-                    self._scan_stalled()
-        except BaseException as exc:
-            self._flush_interrupted(exc)
+        # Members run on daemon threads, so a signal is handled here (#11158).
+        with launch_process.interrupts(lambda name: f"client terminated by {name}"):
+            try:
+                with self.cond:
+                    for _ in range(workers):
+                        self._spawn()
+                    while any(r is None for r in self.results):
+                        self.cond.wait(timeout=self.poll_interval_s)
+                        self._scan_stalled()
+            except BaseException as exc:
+                self._flush_interrupted(exc)
         return [r for r in self.results if r is not None]

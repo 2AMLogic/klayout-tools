@@ -15,10 +15,10 @@
 # So the #6133 fix batches pending entries via TWO knobs evaluated together
 # (mirroring `LOOM_WORK_PLAN_DEBOUNCE_SECS`'s shape, plus an entry-count
 # escape hatch WORK_PLAN has no equivalent of):
-#   - `LOOM_WORK_LOG_MIN_ENTRIES` (default 5): a pending delta at or above
-#     this size writes IMMEDIATELY, debounce window or not -- the
-#     "no starvation" guarantee for a large accumulated delta.
-#   - `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 1800 = 30 min): below the
+#   - `workLogMinEntries` (default 1000): a pending delta at or above
+#     this size writes IMMEDIATELY, debounce window or not -- a backstop
+#     for an extraordinary burst, not a routine trigger.
+#   - `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 86400 = 24h): below the
 #     min-entries threshold, a pending delta waits until at least this long
 #     has elapsed since WORK_LOG.md was last actually WRITTEN by a merged
 #     docs-maintenance PR, anchored via `last_work_log_write_epoch()` (mirrors
@@ -31,8 +31,8 @@
 #      AND filters merged PRs down to ones whose `files` include
 #      `WORK_LOG.md` (mirrors #5929's WORK_PLAN.md filter).
 #   2. guide.md's `update_work_log()` gates the write behind BOTH
-#      `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 1800) and
-#      `LOOM_WORK_LOG_MIN_ENTRIES` (default 5).
+#      `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 86400) and
+#      the repository threshold (default 1000, environment override supported).
 #   3. THE REGRESSION, executed rather than grepped: a reconstruction of the
 #      debounce arithmetic, run against fixture timelines --
 #        a. a tick within the debounce window with a small pending delta
@@ -58,15 +58,15 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-# guide.md is shipped (installed at .claude/commands/loom/guide.md), so
+# guide.md is shipped (installed at .claude/commands/loom/guide-documents.md), so
 # resolve it the way each layout actually lays it out: the installed path
 # first (consumer repos, and Loom's own dogfooded checkout), falling back
 # to the defaults/ source-tree path (a bare source checkout with no
 # .claude/commands/loom/ copy yet). See issue #6194 / #6241.
-if [[ -f "$REPO_ROOT/.claude/commands/loom/guide.md" ]]; then
-    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide.md"
+if [[ -f "$REPO_ROOT/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_MD="$REPO_ROOT/.claude/commands/loom/guide-documents.md"
 else
-    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide.md"
+    GUIDE_MD="$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md"
 fi
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
@@ -95,10 +95,10 @@ assert_grep 'index\(\\"WORK_LOG\.md\\"\)' "$GUIDE_MD" \
     "last_work_log_write_epoch() filters merged PRs to ones whose files include WORK_LOG.md"
 assert_grep 'LOOM_WORK_LOG_DEBOUNCE_SECS:-\$\(jq -r' "$GUIDE_MD" \
     "update_work_log() reads LOOM_WORK_LOG_DEBOUNCE_SECS, falling back to a config read (#6327)"
-assert_grep 'guide\.docsMaintenance\.workLogDebounceSecs // 1800' "$GUIDE_MD" \
-    "update_work_log() reads guide.docsMaintenance.workLogDebounceSecs from .loom/config.json with a 1800s (30 min) default (#6327)"
-assert_grep 'LOOM_WORK_LOG_MIN_ENTRIES:-5' "$GUIDE_MD" \
-    "update_work_log() reads LOOM_WORK_LOG_MIN_ENTRIES with a 5-entry default"
+assert_grep 'guide\.docsMaintenance\.workLogDebounceSecs // 86400' "$GUIDE_MD" \
+    "update_work_log() reads guide.docsMaintenance.workLogDebounceSecs from .loom/config.json with an 86400s (24h) default (#6327)"
+assert_grep 'guide\.docsMaintenance\.workLogMinEntries' "$GUIDE_MD" \
+    "update_work_log() reads the repository's work-log threshold"
 assert_grep 'update_work_log\(\) \{' "$GUIDE_MD" \
     "update_work_log() is defined"
 
@@ -173,7 +173,7 @@ fi
 # ---------------------------------------------------------------------------
 # Test 2b (#6327): config-key precedence for the debounce window --
 # env var (if set) always wins; config value used when env var unset;
-# hardcoded 1800 default when neither is present. Extracts the EXACT
+# hardcoded 86400 default when neither is present. Extracts the EXACT
 # assignment line from guide.md and evals it in a sandbox, rather than
 # reimplementing the precedence logic, so the test and the prompt can never
 # drift apart.
@@ -185,7 +185,7 @@ if ! command -v jq >/dev/null 2>&1; then
     echo "SKIP: jq not available"
 else
     # Grab BOTH the assignment line and its empty-string fallback guard (the
-    # jq call yields "" rather than the intended 1800 default when
+    # jq call yields "" rather than the intended 86400 default when
     # .loom/config.json is absent or unparsable -- the guard line is what
     # turns that into a real fallback).
     DEBOUNCE_LINE="$(awk '/debounce_secs="\$\{LOOM_WORK_LOG_DEBOUNCE_SECS/{print; getline; print; exit}' "$GUIDE_MD")"
@@ -210,12 +210,12 @@ else
         printf '%s' "$out"
     }
 
-    # No .loom/config.json at all -- falls back to the hardcoded 1800 default
+    # No .loom/config.json at all -- falls back to the hardcoded 86400 default
     # (the common case for most Loom-managed repos today).
     rm -f "$SANDBOX/.loom/config.json"
     RESULT="$(run_debounce_line "")"
-    assert_eq "$RESULT" "1800" \
-        "no guide.docsMaintenance block at all falls back to the hardcoded 1800s default"
+    assert_eq "$RESULT" "86400" \
+        "no guide.docsMaintenance block at all falls back to the hardcoded 86400s default"
 
     # Config value present, no env var -- config wins over the default.
     cat > "$SANDBOX/.loom/config.json" <<'JSON'
@@ -223,7 +223,7 @@ else
 JSON
     RESULT="$(run_debounce_line "")"
     assert_eq "$RESULT" "5400" \
-        "guide.docsMaintenance.workLogDebounceSecs in .loom/config.json overrides the 1800s default"
+        "guide.docsMaintenance.workLogDebounceSecs in .loom/config.json overrides the 86400s default"
 
     # Both config AND env var present -- env var always wins.
     RESULT="$(run_debounce_line "900")"
@@ -235,6 +235,64 @@ JSON
     RESULT="$(run_debounce_line "600")"
     assert_eq "$RESULT" "600" \
         "LOOM_WORK_LOG_DEBOUNCE_SECS env var wins over the default when no config block is present"
+
+    echo ""
+    echo "Test 2c: resolve the repo threshold and execute the actual WORK_LOG gate"
+    WORK_LOG_GATE="$(printf '%s\n' "$UWL_BODY" | awk '
+        /if \[ "\$total_new" -eq 0 \]; then/ { in_gate = 1 }
+        /^  if \[ "\$total_new" -lt "\$min_entries" \]; then/ { in_threshold = 1 }
+        in_gate { print }
+        in_threshold && /^  fi$/ { exit }
+    ')"
+
+    run_threshold_gate() (
+        cd "$SANDBOX" || exit 1
+        local total_new="$1" anchor="${4:-1000000}"
+        export LOOM_WORK_LOG_DEBOUNCE_NOW="$2"
+        export LOOM_WORK_LOG_MIN_ENTRIES="${3:-}"
+        unset LOOM_WORK_LOG_DEBOUNCE_SECS
+
+        # The extracted Guide gate calls this stub.
+        # shellcheck disable=SC2329
+        last_work_log_write_epoch() { printf '%s\n' "$anchor"; }
+        guide_gate() { eval "$WORK_LOG_GATE"; }
+        if guide_gate >/dev/null; then
+            echo "WRITE"
+        else
+            echo "SUPPRESS"
+        fi
+    )
+
+    assert_eq "$(run_threshold_gate 999 1000300)" "SUPPRESS" "missing config defaults to 1000"
+    assert_eq "$(run_threshold_gate 1000 1000300)" "WRITE" "the default threshold is inclusive"
+    assert_eq "$(run_threshold_gate 50 1086399)" "SUPPRESS" "a busy day's delta waits out the default 24h window"
+    assert_eq "$(run_threshold_gate 1 1086400)" "WRITE" "any delta publishes once the default 24h window elapses"
+
+    cat > "$SANDBOX/.loom/config.json" <<'JSON'
+{"guide":{"docsMaintenance":{"workLogDebounceSecs":7200,"workLogMinEntries":12}}}
+JSON
+    assert_eq "$(run_threshold_gate 11 1001800)" "SUPPRESS" "11 entries batch inside the repo window"
+    assert_eq "$(run_threshold_gate 12 1001800)" "WRITE" "12 entries reach the repo threshold"
+    assert_eq "$(run_threshold_gate 6 1007199)" "SUPPRESS" "six entries wait one second before the boundary"
+    assert_eq "$(run_threshold_gate 6 1007200)" "WRITE" "six entries publish at the boundary"
+    assert_eq "$(run_threshold_gate 6 1001800 6)" "WRITE" "the environment overrides a higher repo threshold"
+    assert_eq "$(run_threshold_gate 1 1001800 0)" "WRITE" "the existing zero environment override still works"
+    assert_eq "$(run_threshold_gate 0 1007200)" "SUPPRESS" "an empty delta still skips an update"
+    assert_eq "$(run_threshold_gate 1 1001800 "" 0)" "WRITE" "a missing merge anchor still allows a real delta"
+
+    for exact_threshold in 12.0 1e2 9223372036854775807 9.223372036854775807e18; do
+        printf '{"guide":{"docsMaintenance":{"workLogMinEntries":%s}}}\n' "$exact_threshold" > "$SANDBOX/.loom/config.json"
+        assert_eq "$(run_threshold_gate 6 1000300)" "SUPPRESS" "integral repo threshold $exact_threshold retains its exact value"
+    done
+
+    for invalid_threshold in 0 -1 5.5 12.0000000000000001 9223372036854775808 '"12"' true null 1e100; do
+        printf '{"guide":{"docsMaintenance":{"workLogMinEntries":%s}}}\n' "$invalid_threshold" > "$SANDBOX/.loom/config.json"
+        assert_eq "$(run_threshold_gate 999 1000300)" "SUPPRESS" "invalid repo threshold $invalid_threshold uses the default"
+        assert_eq "$(run_threshold_gate 1000 1000300)" "WRITE" "invalid repo threshold $invalid_threshold leaves the default inclusive"
+    done
+    echo '{"guide":' > "$SANDBOX/.loom/config.json"
+    assert_eq "$(run_threshold_gate 999 1000300)" "SUPPRESS" "malformed config uses the default threshold and time window"
+    assert_eq "$(run_threshold_gate 1000 1000300)" "WRITE" "malformed config leaves the default inclusive"
 
     trap - EXIT
     cleanup_sandbox_wl
@@ -265,6 +323,7 @@ work_log_decision() {
     echo "WRITE"
 }
 
+# Fixture values, not the shipped defaults (Tests 2b and 2c cover those).
 DEBOUNCE=1800
 MIN_ENTRIES=5
 

@@ -16,6 +16,13 @@
 # not exist yet at all — the same "unconditional" posture .loom/runtimes/ has,
 # #4688).
 #
+# Group 6 adds #17583: the walk covers what Git TRACKS under
+# defaults/.agents/skills/ in a Git-backed source, so a locally ignored or
+# untracked file stays in the checkout — proven through the self-resync rung
+# with every behavior above re-checked on that dirty source in the same run.
+# (The explicit `--source` form is covered by
+# test-resync-installed-source.sh.)
+#
 # Usage:
 #   ./.loom/scripts/tests/test-resync-installed-agent-skills-guard.sh
 
@@ -169,6 +176,118 @@ if [[ -f "$REPO5/.agents/skills/loom-old/SKILL.md" ]]; then
     pass "(#12507) an empty source skill set never triggers removal"
 else
     fail "(#12507) skills removed against an empty source; out=$OUT"
+fi
+
+# --- group 6: only Git-tracked skill files leave a dirty source checkout (#17583) ---
+# Same shape as the 2AMLogic/2am report, on the self-resync rung: the checkout
+# carries an IGNORED file under the retired repo/references/ layout and an
+# UNTRACKED one beside a tracked reference inside a shipped skill.
+echo "Test group 6: a dirty Git source ships only the skill files Git tracks (#17583)"
+REPO6="$(make_fixture)"
+mkdir -p "$REPO6/defaults/.agents/skills/loom-foo/references" "$REPO6/defaults/.agents/skills/repo/references"
+printf 'shipped reference\n' > "$REPO6/defaults/.agents/skills/loom-foo/references/shipped.md"
+git -C "$REPO6" add -A >/dev/null 2>&1
+git -C "$REPO6" commit -qm "ship a reference" >/dev/null 2>&1
+printf 'defaults/.agents/skills/repo/\n' > "$REPO6/.gitignore"
+printf 'ignored\n' > "$REPO6/defaults/.agents/skills/repo/references/ignored.md"
+printf 'untracked\n' > "$REPO6/defaults/.agents/skills/loom-foo/references/untracked.md"
+# Installed state: a stale skill to refresh, a retired one to remove, and a
+# reference the consumer owns at a path of its own. Only these are committed:
+# `add -A` would track the untracked source file and void the fixture.
+mkdir -p "$REPO6/.agents/skills/loom-foo" "$REPO6/.agents/skills/loom-retired" \
+         "$REPO6/.agents/skills/repo/references"
+printf '%s\n%s\n' "---" "$MARK" > "$REPO6/.agents/skills/loom-foo/SKILL.md"
+printf '%s\n%s\n' "---" "$MARK" > "$REPO6/.agents/skills/loom-retired/SKILL.md"
+printf 'consumer-owned\n' > "$REPO6/.agents/skills/repo/references/mine.md"
+git -C "$REPO6" add -- .agents .gitignore >/dev/null 2>&1
+git -C "$REPO6" commit -qm fixture >/dev/null 2>&1
+DIRTY_STATUS="$(git -C "$REPO6" status --porcelain --ignored -uall -- defaults/.agents/skills)"
+if grep -q '^!! defaults/.agents/skills/repo/references/ignored.md$' <<<"$DIRTY_STATUS" \
+    && grep -q '^?? defaults/.agents/skills/loom-foo/references/untracked.md$' <<<"$DIRTY_STATUS"; then
+    pass "(#17583) fixture precondition: one source reference is ignored, one untracked"
+else
+    fail "(#17583) fixture precondition unmet; status=$DIRTY_STATUS"
+fi
+OUT="$(cd "$REPO6" && bash "$SCRIPT" 2>&1)"
+S6="$REPO6/.agents/skills"
+if diff -q "$REPO6/defaults/.agents/skills/loom-foo/SKILL.md" "$S6/loom-foo/SKILL.md" >/dev/null 2>&1 \
+    && cmp -s "$REPO6/defaults/.agents/skills/loom-foo/references/shipped.md" "$S6/loom-foo/references/shipped.md" \
+    && [[ ! -e "$S6/loom-foo/references/untracked.md" ]] \
+    && [[ ! -e "$S6/repo/references/ignored.md" ]] \
+    && [[ "$OUT" != *untracked.md* && "$OUT" != *ignored.md* ]]; then
+    pass "(#17583) the stale skill is refreshed and the tracked reference backfilled; neither local file is copied or reported"
+else
+    fail "(#17583) a local source file left the checkout, or a tracked one did not; out=$OUT"
+fi
+if [[ "$(cat "$S6/repo/references/mine.md" 2>/dev/null)" == "consumer-owned" ]]; then
+    pass "(#17583) a consumer-owned reference under repo/ stays byte-for-byte intact"
+else
+    fail "(#17583) a consumer-owned reference was disturbed; out=$OUT"
+fi
+if [[ ! -e "$S6/loom-retired" ]] && grep -q "retired generated skill" <<<"$OUT"; then
+    pass "(#12507) retirement still removes a marker-carrying skill with no source counterpart on a dirty source"
+else
+    fail "(#12507) retirement misbehaved on a dirty source; out=$OUT"
+fi
+
+# --- group 7: the direct-resync staging hint uses the same source boundary ---
+echo "Test group 7: matching a checkout-local file does not make it resync output (#17583)"
+REPO7="$(make_fixture)"
+NOTES=.agents/skills/loom-foo/references/notes.md
+printf '/defaults/%s\n' "$NOTES" >> "$REPO7/.gitignore"
+git -C "$REPO7" add -- .gitignore &&
+    git -C "$REPO7" commit -qm "ignore local notes" || exit 1
+
+# Without foreign dirt, the ordinary direct-resync landing hint still works.
+OUT="$(cd "$REPO7" && bash "$SCRIPT" 2>&1)"
+RC=$?
+if [[ $RC -eq 0 && "$OUT" == *"tree is dirty with only resync output"* \
+    && "$OUT" == *"git --literal-pathspecs add --"*".agents/skills/loom-foo/SKILL.md"* ]]; then
+    pass "(#17583) a clean source still suggests staging the backfilled generated skill"
+else
+    fail "(#17583) the clean-source staging hint is missing (rc=$RC); out=$OUT"
+fi
+
+# Simulate a checkout-local reference left under the installed skill by an
+# earlier resync. Byte equality alone is insufficient to authorize staging.
+mkdir -p "$(dirname "$REPO7/defaults/$NOTES")" "$(dirname "$REPO7/$NOTES")"
+printf 'local notes\n' > "$REPO7/defaults/$NOTES"
+cp "$REPO7/defaults/$NOTES" "$REPO7/$NOTES"
+if [[ "$(git -C "$REPO7" status --porcelain --ignored -uall -- "defaults/$NOTES" "$NOTES")" == \
+    "?? $NOTES"$'\n'"!! defaults/$NOTES" ]]; then
+    pass "(#17583) fixture precondition: the matching source is ignored and installed copy untracked"
+else
+    fail "(#17583) staging hint fixture precondition unmet"
+fi
+OUT="$(cd "$REPO7" && bash "$SCRIPT" 2>&1)"
+RC=$?
+if [[ $RC -eq 0 && "$OUT" != *"tree is dirty with only resync output"* \
+    && "$OUT" != *"git --literal-pathspecs add --"* && "$OUT" != *"land-resync-commit.sh"* ]] \
+    && cmp -s "$REPO7/defaults/$NOTES" "$REPO7/$NOTES" \
+    && [[ "$(git -C "$REPO7" status --porcelain -uall -- "$NOTES")" == "?? $NOTES" ]]; then
+    pass "(#17583) the matching local file is untouched and suppresses the direct-resync landing hint"
+else
+    fail "(#17583) a checkout-local file was treated as resync output (rc=$RC); out=$OUT"
+fi
+
+# A tracked link is also ineligible for copying. The same classifier must
+# withhold advice when the installed file equals its dereferenced contents.
+REPO8="$(make_fixture)"
+LINK=.agents/skills/loom-foo/references/link.md
+mkdir -p "$(dirname "$REPO8/defaults/$LINK")" "$(dirname "$REPO8/$LINK")"
+ln -s ../SKILL.md "$REPO8/defaults/$LINK"
+git -C "$REPO8" add -- "defaults/$LINK" &&
+    git -C "$REPO8" commit -qm "track a linked reference" || exit 1
+cp "$REPO8/defaults/$LINK" "$REPO8/$LINK"
+OUT="$(cd "$REPO8" && bash "$SCRIPT" 2>&1)"
+RC=$?
+if [[ $RC -eq 0 && "$OUT" == *"Not shipping defaults/$LINK"* \
+    && "$OUT" != *"tree is dirty with only resync output"* && "$OUT" != *"git --literal-pathspecs add --"* ]] \
+    && cmp -s "$REPO8/defaults/$LINK" "$REPO8/$LINK" \
+    && [[ "$(git -C "$REPO8" status --porcelain -uall -- "$LINK")" == "?? $LINK" ]]; then
+    pass "(#17583) a matching regular copy of a tracked source link stays outside the staging hint"
+else
+    fail "(#17583) a skipped source symlink authorized staging (rc=$RC); out=$OUT"
 fi
 
 # --- summary ------------------------------------------------------------

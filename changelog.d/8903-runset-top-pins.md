@@ -1,0 +1,1 @@
+- Native LVS reports a mismatch for each missing declared top-level reference pin when `deck_vars.top_lvl_pins` is enabled (#8903).

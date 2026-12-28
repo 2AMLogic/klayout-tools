@@ -2,21 +2,74 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from .lvs_composite_report import environment_block, report_conversion_echo
+from .lvs_derived_anchors import derived_net_anchors_block
+from .lvs_extraction_deck import extraction_deck_provenance
+from .lvs_ignore_devices import ignore_devices_echo
+from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
+from .lvs_options_echo import options_echo
+from .lvs_reference_parameters import coverage_block
+from .lvs_replay import _same_nets_echo
+
+if TYPE_CHECKING:
+    from .lvs_gate_level_preparation import _GateLevelPreparation
+
+
+def _implicit_connect_disclosure(
+    enabled: bool, mismatches: list[dict[str, Any]]
+) -> dict[str, bool]:
+    """Disclose the policy even for labels on physically connected nets."""
+    if not enabled:
+        return {}
+    from .lvs_mismatch import _mismatch
+
+    mismatches.append(
+        _mismatch(
+            "layout.join_same_named_nets_applied",
+            "warning",
+            "Inline extraction joined same-named top-level nets by their labels. "
+            "Verify drawn metal continuity between those labels independently.",
+            "layout",
+        )
+    )
+    return {"join_same_named_nets": True}
+
+
+def _deck_module_echo(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
+    """The report echo of a deck module (issue #11060): ``deck_file`` as the
+    committable `{path, scope}` input, the shape ``klt extract`` records a
+    deck module under. ``{}`` for a built-in deck."""
+    if user_deck is None:
+        return {}
+    from . import env_provenance
+
+    return {
+        "deck_file": env_provenance.repo_relative_path(
+            user_deck.path, repo_root=repo_root
+        )
+    }
 
 
 def assemble_lvs_report(
     *,
     mismatches: Any,
+    omit_mismatches: bool = False,
+    passive_pairing: dict[str, Any] | None = None,
     status: Any,
     engine: Any,
     engine_version: Any,
     netgen_binary: Any,
     layout_deck_name: Any,
+    extraction_deck: Any = None,
     layout_hash_source: Any,
+    layout_coverage: dict[str, Any],
     layout_input_role: Any,
     layout_circuit: Any,
     layout_abstracted_cells: Any,
+    layout_ignored_device_cells: Any = (),
+    layout_pin_options_echo: dict[str, Any] | None = None,
     reference_circuit: Any,
     reference_form: Any,
     reference_spec: Any,
@@ -24,30 +77,53 @@ def assemble_lvs_report(
     reference_pin_order_sources: Any,
     reference_pin_order_files: Any,
     reference_netlist_path: Any,
+    prepared_reference: _GateLevelPreparation | None = None,
     extracted_netlist_path: Any,
     equivalent_pins_applied: Any,
     constant_bindings: Any,
+    same_nets_hints: Any = (),
+    same_nets_declared: Any = None,
     power_connectivity: Any,
     body_verification: Any,
+    anchor_top_level_pins: Any,
+    anchored_pins: Any,
+    derived_anchors: Any = None,
     device_parameter_coverage: Any,
+    reference_parameter_coverage: list[dict[str, Any]] | None = None,
+    ungraded_cells: list[dict[str, Any]] | None = None,
     counts: Any,
     device_classes: Any,
     net_correspondence: Any,
+    device_correspondence: Any = None,
     portable_paths: Any,
     request_dir: Any,
     opts: Any,
 ) -> dict[str, Any]:
     """Final stage of :func:`run_lvs` (issue #5162): tally ``mismatches[]``
     per category, build provenance, assemble the report and apply the
-    ``portable_paths`` rewrite. Pure extraction -- no logic of its own."""
+    ``portable_paths`` rewrite. Pure extraction -- no logic of its own.
+
+    ``omit_mismatches`` (issue #5610, the ``klt lvs --omit-mismatches`` /
+    ``request.omit_mismatches`` opt-in, mirroring ``klt erc
+    --omit-antenna-tables``) blanks the emitted ``mismatches[]`` to ``[]``
+    so a failing flat compare's report stays small enough to commit
+    verbatim. The tally loop above always runs over the *full* list first,
+    so ``mismatch_count``/``error_count``/``category_counts``/
+    ``category_error_counts`` are byte-identical with and without the flag
+    -- the compare itself is never skipped, only the per-entry echo.
+    """
     # Deferred: these helpers live in ``lvs`` (which imports this module).
     from . import env_provenance
     from ._provenance import build_provenance, sha256_file
-    from .decks import deck_source_path
+    from .decks.user_deck import (
+        deck_provenance_fixup,
+        deck_provenance_overrides,
+        registered_deck,
+        resolved_deck_source,
+    )
     from .env_provenance_walk import common_repo_root
     from .lvs import (
         SCHEMA_VERSION,
-        _compare_timeout_replay_options,
         _constant_nets_echo,
         _finish_response,
         _label_layers_echo,
@@ -55,8 +131,11 @@ def assemble_lvs_report(
         _reference_conversion_echo,
     )
     from .lvs_finfet_power import derive_finfet_gate_level_power
+    from .lvs_include_closure import closure_environment, reference_closure
+    from .lvs_label_coverage import pin_set_difference
     from .verilog_module_names import reference_module_names
 
+    join_echo = _implicit_connect_disclosure(opts.join_same_named_nets, mismatches)
     category_counts: dict[str, int] = {}
     # Issue #1132: `category_counts` alone collapses `error`/`warning`
     # entries of the same category into one number (e.g. `"topology": 8`
@@ -80,7 +159,7 @@ def assemble_lvs_report(
 
     provenance = build_provenance(
         deck_name=layout_deck_name,
-        deck_path=(deck_source_path(layout_deck_name) if layout_deck_name else None),
+        deck_path=resolved_deck_source(layout_deck_name),
         # Issue #1901: populated only for a `gate-level-verilog`
         # reference whose `reference.pdk`/`reference.pdk_root` resolved
         # a PDK (see `reference_pdk_info` above) -- `None` for a plain
@@ -114,18 +193,30 @@ def assemble_lvs_report(
         input_role=layout_input_role,
         # Issue #600: echo the resolved `layout.deck_options` mapping
         # under `provenance.deck.options`, matching `klt extract`'s
-        # shape exactly (`_deck_block` omits the key entirely when
+        # shape exactly (`deck_block` omits the key entirely when
         # `deck_options` is `None`/empty).
         deck_options=opts.deck_options,
         # Issue #2394: ...and, identically to `klt extract`, record the
         # *fully resolved* option set (the deck's own defaults for every
         # key `layout.deck_options` did not pin) plus `options_explicit`/
         # `options_hash`. `layout_deck_name` is `None` for the
-        # pre-extracted `layout.netlist` shape, where `_deck_block`
+        # pre-extracted `layout.netlist` shape, where `deck_block`
         # returns `None` and this has no effect.
         resolve_deck_options=True,
         include_klayout_version_mismatch=True,
+        **deck_provenance_overrides(layout_deck_name),
     )
+    provenance = deck_provenance_fixup(provenance, layout_deck_name)
+    # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
+    # field by git's verdict on that path (a `.git`-less copy of a checkout
+    # under an unrelated repository reports `external`); `common_repo_root`
+    # still picks the one root per report (#5631).
+    repo_root = common_repo_root(
+        [layout_hash_source, reference_netlist_path],
+        find_repo_root=env_provenance.find_checkout_root,
+    )
+    provenance.update(extraction_deck_provenance(extraction_deck, repo_root))
+    pdk_root = (reference_pdk_info or {}).get("root")
     if reference_pin_order_sources:
         # Issue #2693: *which* pin-order sources this compare's cell pin
         # orders came from -- one record per file read, in read order. A
@@ -134,13 +225,11 @@ def assemble_lvs_report(
         # instantiated SRAM macro), so `provenance.pdk` alone cannot answer
         # "where did this cell's pin order come from". Omitted entirely for
         # every other `reference.form`, which reads no pin-order source at
-        # all -- never a spuriously present empty list.
-        provenance["pin_order_sources"] = reference_pin_order_sources
-
-    repo_root = common_repo_root(
-        [layout_hash_source, reference_netlist_path],
-        find_repo_root=env_provenance.find_repo_root,
-    )
+        # all -- never a spuriously present empty list. Issue #9778: paths in
+        # the `$PDK_ROOT`/repo-relative spelling, like `reference_conversion`.
+        provenance["pin_order_sources"] = portable_pin_order_sources(
+            reference_pin_order_sources, pdk_root, repo_root
+        )
     report = {
         "schema_version": SCHEMA_VERSION,
         "engine": engine,
@@ -159,15 +248,19 @@ def assemble_lvs_report(
         # see `_label_layers_echo`. Absent when no override was applied, so
         # those reports stay byte-identical to before.
         **_label_layers_echo(opts.label_layers),
+        **join_echo,
         # Issue #4347: the applied `layout.def_net_names`/`def_pins` DEF-name
         # options. Absent when not requested (byte-identical reports).
         **({"def_net_names": True} if opts.def_net_names else {}),
         **({"def_pins": opts.def_pins_echo} if opts.def_pins_echo is not None else {}),
-        # Issue #2853: the applied `layout.abstract_cells`/
-        # `abstract_cell_lef` black-box abstraction and its per-cell report
-        # -- see `_layout_abstraction_echo`. Absent when no abstraction was
-        # requested, so those reports stay byte-identical to before.
+        # Issues #2853/#9874: abstraction and ignored-device-cell echoes.
         **_layout_abstraction_echo(opts.layout_abstraction, layout_abstracted_cells),
+        **ignore_devices_echo(
+            opts.ignore_devices_in_cells, layout_ignored_device_cells
+        ),
+        **(layout_pin_options_echo or {}),
+        # Issue #8306: the applied `layout.form` conversion context, for replay.
+        **opts.layout_conversion_echo,
         "reference": env_provenance.repo_relative_path(
             reference_netlist_path, repo_root=repo_root
         ),
@@ -182,12 +275,31 @@ def assemble_lvs_report(
         # with "top cell/subcircuit not found in reference netlist" -- see
         # `_reconstruct_lvs_request`.
         "reference_top": reference_circuit.name,
+        # Issue #11060: the deck module the layout-side deck was loaded from,
+        # as the committable `{path, scope}` input, so `--check` can find
+        # it. Absent for a built-in deck (byte-identical reports).
+        **_deck_module_echo(registered_deck(layout_deck_name), repo_root),
         # Issue #2673: the reference-conversion context `--rerun` needs to
         # replay a `reference.form: "subckt-call"` reference -- see
         # `_reference_conversion_echo`. Absent for every other form, so those
-        # reports stay byte-identical to before.
-        **_reference_conversion_echo(
-            reference_form, reference_spec, reference_pin_order_files
+        # reports stay byte-identical to before -- except (issue #9183) a
+        # `reference.source_cards` policy and (issue #9362) a
+        # `reference.device_bulk` map, which ride the same block so `--rerun`
+        # replays them.
+        # Issue #11156: a composite reference adds its Verilog inputs here.
+        **report_conversion_echo(
+            prepared_reference,
+            _reference_conversion_echo(
+                reference_form,
+                reference_spec,
+                portable_pin_order_files(
+                    reference_pin_order_files, pdk_root, repo_root
+                ),
+                source_cards=opts.source_cards,
+            ),
+            reference_spec,
+            pdk_root,
+            repo_root,
         ),
         # Issue #589: the effective `options.parameter_tolerance`, echoed so a
         # consumer reading only the response can tell whether a `"match"` was
@@ -195,80 +307,10 @@ def assemble_lvs_report(
         # the option was omitted (today's exact-compare behaviour).
         "parameter_tolerance": opts.parameter_tolerance,
         # Issue #1205: every request option that shapes *what was compared*,
-        # echoed as resolved, so a committed report round-trips back into the
-        # request it came from (`_reconstruct_lvs_request`) instead of being
-        # re-run as a differently-shaped compare whose difference is then
-        # reported as drift. Keys are always present with their effective
-        # values (never omitted), matching `parameter_tolerance`'s own
-        # always-present discipline -- `parameter_tolerance` is repeated here
-        # so this block is a complete request-side view, while the top-level
-        # field above stays exactly where it has always been.
-        #
-        # Deliberately *not* echoed here: `options.keep_extracted` (an
-        # output-side flag -- it only controls whether the intermediate
-        # netlist is also written to disk, and is already visible as
-        # `environment.extracted_netlist`) and `options.netgen_timeout_s` (a
-        # runtime guard, not a compare input). Neither can change a verdict.
-        #
-        # `combine_devices` echoes the *resolved* request value, so it is a
-        # boolean for the bool shape and the (normalised) list of device-class
-        # names for issue #1370's list shape -- the same round-trip discipline
-        # every other key here follows.
-        "options": {
-            "combine_devices": opts.combine_devices,
-            # Issue #1552: `null` when the option was omitted, else the
-            # resolved `{<circuit-name-glob>: <bool>}` mapping -- the same
-            # always-present-but-nullable convention `netgen_setup` already
-            # follows, since (unlike `combine_devices`) there is no
-            # meaningful default value to echo instead of the option being
-            # absent.
-            "combine_devices_per_circuit": opts.combine_devices_per_circuit,
-            # Issue #2682: the resolved retry budget (the parser's default
-            # when omitted), echoed even when combining is off -- it
-            # describes the configured budget, not retries consumed.
-            "combine_devices_max_attempts": opts.combine_devices_max_attempts,
-            "flatten_layout": opts.flatten_layout,
-            "flatten_reference": opts.flatten_reference,
-            # Issue #4165: present only when the caller set it, so a request
-            # without the option produces a byte-identical report.
-            **_compare_timeout_replay_options(
-                {"compare_timeout_s": opts.compare_timeout_s}
-            ),
-            "netgen_setup": opts.netgen_setup_echo,
-            "parameter_tolerance": opts.parameter_tolerance,
-            # Issue #1928: `null` when the option was omitted, else the
-            # resolved `{<device-class>: [<parameter>, ...]}` mapping -- the
-            # same always-present-but-nullable convention
-            # `combine_devices_per_circuit`/`netgen_setup` already follow.
-            "compare_parameters": opts.compare_parameters,
-            # Issue #1952: `null` when the option was omitted (the check
-            # still runs -- omitting it is the default-on case), else the
-            # caller's own `true`/`false`/`{"expected_nets": {...}}` value
-            # verbatim. Same always-present-but-nullable convention
-            # `combine_devices_per_circuit`/`netgen_setup` follow; echoed
-            # unresolved so a committed report round-trips back into the
-            # request document it came from.
-            "power_connectivity": opts.power_connectivity_echo,
-            # Issue #2692: `null` when the option was omitted (the
-            # form-dependent default applies -- on for
-            # `reference.form: "gate-level-verilog"`, off elsewhere), else the
-            # caller's own boolean verbatim. Same always-present-but-nullable
-            # convention `power_connectivity` above follows, echoed unresolved
-            # so a committed report round-trips back into the request document
-            # it came from; what this run actually *did* is reported as the
-            # `topology.top_level_pins_anchored` disclosure in `mismatches[]`.
-            "anchor_top_level_pins": opts.anchor_top_level_pins_echo,
-            # Issue #2845: the effective boolean (`false` when omitted).
-            "strict_top_level_pin_count": opts.strict_top_level_pin_count,
-            # Issue #3650: the effective boolean (`false` when omitted).
-            "compare_mos_flavour": opts.compare_mos_flavour,
-            "ignore_mos_bulk": opts.ignore_mos_bulk,
-            "supply_nets": opts.supply_nets,
-            # Issue #2813: `null` when omitted, else the resolved
-            # `{"nmos": <net>, "pmos": <net>}` bulk-tie policy (opt-in; the
-            # applied ties are disclosed in `mismatches[]`).
-            "finfet_bulk": opts.finfet_bulk,
-        },
+        # as resolved -- see `lvs_options_echo.options_echo`, which
+        # `--backend batch` also uses to bind a collected report to the
+        # request it staged (issue #10076).
+        "options": options_echo(opts),
         # Issue #1998: every `hints.equivalent_pins` grouping actually passed
         # to `NetlistComparer.equivalent_pins()` for this run, keyed by
         # (reference-side) subcircuit name -- unlike `hints.same_nets`,
@@ -282,10 +324,11 @@ def assemble_lvs_report(
         # always-present-but-nullable convention for an optional dict-shaped
         # echo -- never a spuriously present empty `{}`.
         "hints_applied": (equivalent_pins_applied if equivalent_pins_applied else None),
-        # Issue #3014: the `hints.constant_nets` bindings applied
-        # (`{constant: layout net}`), `null` when none -- the echo `--rerun`
-        # replays, like `hints_applied` above.
+        # Issues #3014/#8670: the applied `hints.constant_nets` bindings
+        # (`{constant: layout net}`) and the declared `hints.same_nets` pairs
+        # -- the echoes `--rerun` replays; `null`/absent when none.
         "constant_nets_applied": _constant_nets_echo(constant_bindings),
+        **_same_nets_echo(same_nets_hints, same_nets_declared),
         "status": status,
         # Issue #1952: the power/ground half of a `reference.form:
         # "gate-level-verilog"` compare, reported as its own verdict beside
@@ -302,7 +345,10 @@ def assemble_lvs_report(
         # place the final `status` and the `net_correspondence` are both in
         # scope -- so a matched compare whose requested supplies paired
         # reports the evidence the compare itself produced. Every
-        # non-deriving path returns the block unchanged (byte-identical).
+        # non-deriving path returns the block unchanged (byte-identical),
+        # except the one a device-less macro withholds (issue #11263):
+        # `ungraded_cells` names the reference cells whose pins took no part,
+        # read off the reference before any flatten removed them.
         "power_connectivity": derive_finfet_gate_level_power(
             power_connectivity,
             status,
@@ -311,6 +357,7 @@ def assemble_lvs_report(
             reference_form=reference_form,
             power_connectivity_enabled=opts.power_connectivity_enabled,
             supply_nets=opts.supply_nets,
+            ungraded_cells=ungraded_cells,
         ),
         # Issue #1983: whether this layout's MOS body terminals were resolved
         # from real drawn/labelled geometry or from a deck-synthesized net --
@@ -321,6 +368,30 @@ def assemble_lvs_report(
         # layout with unverified bodies still reports `status: "match"` when
         # the compare matched. See `_body_verification_report`.
         "body_verification": body_verification,
+        # Issue #8197: the *effective* top-level pin anchoring state, a named
+        # block beside `status` like `power_connectivity`/`body_verification`
+        # above. `options.anchor_top_level_pins` stays the request echo
+        # (`null` when omitted) so a committed report round-trips into
+        # `--rerun`, which left "did anchoring run?" answerable only by
+        # pinning the `topology.top_level_pins_anchored` informational entry
+        # in `mismatches[]` -- a safety check coupled to an entry's shape and
+        # to the engine's current default rather than to a field.
+        # `enabled` is the setting `run_lvs` resolved (`anchor_top_level_pins`
+        # there, `ref_stage.anchor_top_level_pins`: the caller's boolean, else
+        # the form-dependent default), and `false` on the netgen engine, which
+        # has no `same_nets` hook to anchor through whatever the form
+        # resolved to. `anchored_pin_count` is how many pin names were
+        # asserted on the comparer for the reported pass -- the disclosure
+        # entry's own `details.pin_count` in a named place, `0` when enabled
+        # but the two sides share no anchorable pin name. The entry itself is
+        # unchanged; after a `compare.timeout` only the timeout is reported,
+        # so a nonzero count there states what was asserted before the
+        # compare ran out of time (`status: "inconclusive"`).
+        "top_level_pin_anchoring": {
+            "enabled": anchor_top_level_pins and engine == "klayout",
+            "anchored_pin_count": len(anchored_pins),
+        },
+        **derived_net_anchors_block(derived_anchors),
         # Issue #2461: per participating resistor/capacitor device class,
         # which of its declared parameters this compare actually covered and
         # why each of the others did not -- the gradeable form of the
@@ -332,11 +403,30 @@ def assemble_lvs_report(
         # matched -- that is precisely the disclosure gap this answers. `null`
         # for `"engine": "netgen"`. See `_device_parameter_coverage`.
         "device_parameter_coverage": device_parameter_coverage,
+        # Issue #10538: per device class of a `subckt-call` reference, the
+        # instance parameters its conversion read and the ones it dropped --
+        # the gradeable form of the `reference.parameter_dropped` finding.
+        # Absent for every other reference form.
+        **coverage_block(reference_parameter_coverage),
+        "mismatches_omitted": omit_mismatches,
         "mismatch_count": len(mismatches),
         "error_count": sum(category_error_counts.values()),
         "category_counts": dict(sorted(category_counts.items())),
         "category_error_counts": dict(sorted(category_error_counts.items())),
         "counts": counts,
+        "pin_set_difference": pin_set_difference(
+            layout_circuit,
+            reference_circuit,
+            layout_coverage.get("substrate_net"),
+            mismatches,
+        ),
+        "ignored_layers": layout_coverage.get("ignored_layers", []),
+        "warnings": layout_coverage.get("warnings", []),
+        **(
+            {"sg13g2_passive_pairing": passive_pairing}
+            if passive_pairing is not None
+            else {}
+        ),
         "device_classes": device_classes,
         "environment": {
             "engine": engine,
@@ -349,18 +439,36 @@ def assemble_lvs_report(
             # launches no subprocess.
             "netgen_binary": netgen_binary,
             "layout_sha256": sha256_file(layout_hash_source),
-            "reference_sha256": sha256_file(reference_netlist_path),
+            # Issue #8424: a `layout.netlist`'s `.include` closure (or why not).
+            **closure_environment(
+                layout_hash_source, layout_input_role, repo_root=repo_root
+            ),
+            "reference_sha256": (
+                prepared_reference and prepared_reference.source_sha256
+            )
+            or sha256_file(reference_netlist_path),
+            **reference_closure(reference_netlist_path, reference_form, repo_root),
+            **environment_block(prepared_reference, repo_root),
             "extracted_netlist": extracted_netlist_path,
-            **reference_module_names(reference_netlist_path, reference_form),
+            **(
+                prepared_reference.module_names
+                if prepared_reference is not None
+                else reference_module_names(reference_netlist_path, reference_form)
+            ),
         },
         # Issue #2693: built above the return (per-form `pin_order_sources`).
         "provenance": provenance,
-        "mismatches": mismatches,
+        # Issue #5610: `--omit-mismatches` blanks the list (the key stays a
+        # list, and stays present -- `mismatches` is schema-required); every
+        # summary field above was tallied from the full list before this.
+        "mismatches": [] if omit_mismatches else mismatches,
         "net_correspondence": net_correspondence,
+        # Issue #10568: `null` (not reported) on the netgen engine.
+        "device_correspondence": device_correspondence,
     }
     return _finish_response(
         report,
         portable=portable_paths,
         request_dir=request_dir,
-        pdk_root=(reference_pdk_info or {}).get("root"),
+        pdk_root=pdk_root,
     )

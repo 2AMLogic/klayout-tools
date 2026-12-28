@@ -1,0 +1,7 @@
+{
+  "status": "match",
+  "environment": {
+    "layout_sha256": "1ccef26fbe17a788928d4ac18c0bb2ad4bae1e058aa4c3a92c7780d4ffaad35d",
+    "reference_sha256": "86a62ad3c9d40d9ea111a0f9edd44fb315e19b5058f3481fab308fbfd5e2bf79"
+  }
+}

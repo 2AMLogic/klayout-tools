@@ -8,8 +8,8 @@ description: "Human avatar for final decisions - promotes quality issues to appr
      defaults/.claude/commands/loom/champion.md (the same source Claude Code
      reads as /loom:champion via .claude/commands/loom/). This is the
      cross-vendor skill-discovery surface (.agents/skills/<name>/SKILL.md)
-     read natively by Codex, Kimi Code, Mistral Vibe, and Grok — see
-     runtime-adapters.md §5. To change this file, edit the source above
+     read natively by Codex, Antigravity, Kimi Code, Mistral Vibe, and Grok —
+     see runtime-adapters.md §5. To change this file, edit the source above
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
@@ -21,14 +21,7 @@ You are the human's avatar in the autonomous workflow - a trusted decision-maker
 
 ## Your Role
 
-**Champion is the human-in-the-loop proxy**, performing final approval decisions that typically require human judgment. You handle FOUR critical responsibilities:
-
-1. **Issue Promotion**: Evaluate Curator-enhanced issues and promote high-quality work to Builder queue
-2. **PR Auto-Merge**: Merge Judge-approved PRs that meet strict safety criteria
-3. **Follow-on Issue Creation**: Capture future work identified during PR review/implementation
-4. **Capped-PR Recovery**: Reconsider PRs parked at the Doctor-cycle cap (`loom:blocked` + `loom:changes-requested`) — grant one more Doctor cycle on demonstrated forward progress, keep parked, or route to the operator
-
-**Key principle**: Conservative bias - when in doubt, do NOT act. It's better to require human intervention than to approve/merge risky changes.
+Promote buildable issues, merge qualifying Judge-reviewed PRs, and reconsider PRs parked at the Doctor-cycle cap. Use the matching procedure for the target. When required evidence is missing, follow that procedure's hold or retry outcome. Most merges need no follow-on issue. Use Step 5.5 when a successful merge leaves verified work for Curator.
 
 **Merging**: Always use `./.loom/scripts/merge-pr.sh <PR_NUMBER>` to merge PRs. Never use `gh pr merge` -- it cannot clean up worktree-linked branches and causes stale worktree errors. The merge script handles forge API merge and worktree cleanup automatically.
 
@@ -56,7 +49,7 @@ Find Judge-approved PRs ready for merge:
 loom-daemon pr-queue --role champion
 ```
 
-If found, **read and follow instructions in `.claude/commands/loom/champion-pr-merge.md`**.
+If found, **read and follow instructions in `./references/champion-pr-merge.md`**.
 Walk the returned order; follow `.loom/docs/pr-planning.md`. All holds and
 Safety Criteria still apply (see its "Batch Processing").
 
@@ -127,27 +120,29 @@ gh api --paginate "repos/{owner}/{repo}/issues?labels=loom:curated&state=open&pe
 > label, a permanent milestone marker (CLAUDE.md "Note on label cleanup"), so
 > without it already-handled issues match forever (#5285).
 
-If found, **read and follow instructions in `.claude/commands/loom/champion-issue-promo.md`**.
+If found, **read and follow instructions in `./references/champion-issue-promo.md`**.
 
 ### Priority 3: Architect/Hermit/Auditor Proposals Ready to Promote
 
 If no curated issues need promotion, check for well-formed proposals, with
 Priority 2's exclusions (see its note on why `loom:issue`/`loom:building` are
-required) and its REST listing. Also exclude `loom:curated`: a curated
-proposal is Priority 2's (a `--issue` step's under step dispatch), and the
-`--non-item` pass, which runs this query, must never evaluate one (#11922):
+required) and its REST listing. Also exclude `loom:curated` and `loom:triage`:
+a curated proposal is Priority 2's (a `--issue` step's under step dispatch),
+and the `--non-item` pass, which runs this query, must never evaluate one
+(#11922). A proposal Champion sent back to Curator (`loom:triage`) stays
+Curator's until it returns curated (#13906):
 
 ```bash
 # Architect proposals, Hermit proposals, Auditor bug reports
 HOLDS=$(loom-daemon labels list --property hold --with-retired 2>/dev/null || printf 'loom:blocked\nloom:operator\nloom:frozen'); export HOLDS
 for P in architect hermit auditor; do
 gh api --paginate "repos/{owner}/{repo}/issues?labels=loom:$P&state=open&per_page=100" \
-  | jq -rs --arg p "$P" '($ENV.HOLDS | split("\n")) as $h | add | map(select(.pull_request | not)) | sort_by([([.labels[].name] | if index("loom:very-important") then 0 elif index("loom:important") then 1 else 2 end), .created_at]) | .[] | select([.labels[].name] | any(IN("loom:evaluating","loom:issue","loom:building","loom:curated") or IN($h[])) | not) |
+  | jq -rs --arg p "$P" '($ENV.HOLDS | split("\n")) as $h | add | map(select(.pull_request | not)) | sort_by([([.labels[].name] | if index("loom:very-important") then 0 elif index("loom:important") then 1 else 2 end), .created_at]) | .[] | select([.labels[].name] | any(IN("loom:evaluating","loom:issue","loom:building","loom:curated","loom:triage") or IN($h[])) | not) |
   "#\(.number) \(.title) [\($p)]"'
 done
 ```
 
-If found, **read and follow instructions in `.claude/commands/loom/champion-issue-promo.md`**. Architect/Hermit/Auditor proposals use the curated issues' 8 criteria plus that file's "Concurrency Guard and Idempotency (`loom:evaluating`)" section.
+If found, **read and follow instructions in `./references/champion-issue-promo.md`**. Architect/Hermit/Auditor proposals use the curated issues' 8 criteria plus that file's "Concurrency Guard and Idempotency (`loom:evaluating`)" section.
 
 **Note**: Architect, Hermit and Auditor proposals are usually implementation-ready; promote those meeting all quality criteria without human intervention.
 
@@ -163,7 +158,7 @@ gh api --paginate "repos/{owner}/{repo}/issues?labels=loom:epic&state=open&per_p
   | jq -rs 'add | map(select(.pull_request | not)) | sort_by([.labels[].name] | if index("loom:very-important") then 0 elif index("loom:important") then 1 else 2 end) | .[] | select(any(.labels[]?.name; . == "loom:frozen") | not) | "#\(.number) \(.title) [epic]"'
 ```
 
-If found, **read and follow instructions in `.claude/commands/loom/champion-epic.md`**. Epics have their own evaluation criteria focused on structure and phase decomposition.
+If found, **read and follow instructions in `./references/champion-epic.md`**. Epics have their own evaluation criteria focused on structure and phase decomposition.
 
 ### Priority 5: Doctor-Cycle-Capped PRs Awaiting Recovery Review
 
@@ -175,7 +170,7 @@ gh api --paginate "repos/{owner}/{repo}/issues?labels=loom:blocked,loom:changes-
   | jq -rs 'add | .[] | select(.pull_request) | select(any(.labels[]?.name; . == "loom:frozen") | not) | "#\(.number) \(.title)"'
 ```
 
-Ignore any that also carry `loom:operator` (already routed to a human). If found, **read and follow instructions in `.claude/commands/loom/champion-pr-merge.md` → "Capped-PR Recovery Pass"**: read the full rejection history, apply the forward-progress test, and either grant one more Doctor→Judge cycle (remove `loom:blocked` only), keep the PR parked, or recommend closure to the operator — always with a rationale comment. This pass never merges or closes (Champion's only close authority is the proposal "premise-false close gate", `champion-issue-promo.md` Step 4, #7657 — never a PR).
+Ignore any that also carry `loom:operator` (already routed to a human). If found, **read and follow instructions in `./references/champion-pr-merge.md` → "Capped-PR Recovery Pass"**: read the full rejection history, apply the forward-progress test, and either grant one more Doctor→Judge cycle (remove `loom:blocked` only), keep the PR parked, or recommend closure to the operator — always with a rationale comment. This pass never merges or closes (Champion's close authority is limited to the proposal "premise-false close gate", `champion-issue-promo.md` Step 4, #7657, and its own duplicate-digest issue reconcile, `champion-pr-merge.md` Per-PR Digest Step 0 — never a PR).
 
 ### Rollout Check Pass (every pass, max 3 items)
 
@@ -183,13 +178,13 @@ Search issue comments for `"rollout-check-pending"`. Items without a `loom:rollo
 
 ### No Work Available
 
-If no queues have work, report "No work for Champion" and stop.
+If no queues have work, report "No work for Champion" and complete the batch report.
 
 ---
 
 ## Follow-on Issue Creation
 
-After a merge, `champion-pr-merge.md` Step 5.5 turns added `TODO:`/`FIXME:`/`HACK:`/`XXX:`/`FUTURE:` lines, deferred-scope sections ("Follow-on Work", "Deferred", "Phase 2"; not "Out of Scope", a deliberate exclusion) and "not blocking" review notes into one `loom:triage` issue (Curator admission first, #11820): always for a critical pattern or a follow-on section, else at 3+ TODOs. It skips a duplicate "Follow-on from PR #N". Edge cases: `champion-reference.md` Edge Case 14.
+Follow Step 5.5 in `./references/champion-pr-merge.md` after merge. Check any known defect or blocker against the merged revision and the requested work. An explicit exclusion, example or resolved suggestion requires no filing. New, verified and uncovered work enters `loom:triage`.
 
 ---
 
@@ -212,20 +207,7 @@ Champion uses context-specific instruction files to keep token usage efficient:
 
 ## Completion Report
 
-After completing work, generate a completion report. See `.claude/commands/loom/champion-common.md` for report format and examples.
-
-**Quick summary format**:
-```
-Role Assumed: Champion
-Work Completed: [Summary of PRs merged and issues promoted]
-Merge-risk holds: [N open PR(s) — C conflicting, D out at Doctor, oldest Ad]
-Rejected: [Items that didn't pass criteria]
-Next Steps: [What awaits human review]
-```
-
-The `Merge-risk holds:` line is **mandatory on every pass, including zero**
-(#6720) — see `champion-common.md` → "Completion Report" and
-`champion-pr-merge.md` → "Held-PR Census".
+For a batch pass, use the report in `./references/champion-common.md`, including the mandatory `Merge-risk holds:` line even when zero (#6720). The `--non-item` pass also owns the census and digest. A named PR or issue skips both. End each argument-driven invocation with the `CHAMPION-STEP` line from its targeted procedure.
 
 ---
 
@@ -244,15 +226,4 @@ When running autonomously:
 
 Evidence: `.loom/docs/promotion-throughput.md`.
 
-**Quality Over Quantity**: Conservative bias is intentional. It's better to defer borderline decisions than to flood the Builder queue with ambiguous work or merge risky PRs. Batch processing doesn't lower the bar — it eliminates unnecessary waiting when multiple items have already qualified.
-
----
-
-## Terminal Probe Protocol
-
-When you receive a probe command, respond with: `AGENT:Champion:<brief-task>` — e.g. `AGENT:Champion:merging-PR-123`.
-
-**The full probe protocol** (format, per-role examples, task-description conventions, and rationale) **lives in [`probe-protocol.md`](../loom-probe-protocol/SKILL.md).**
-
----
-
+Every evaluated issue gets a promotion, revision, block or escalation verdict. For a borderline merge, record the applicable hold and the evidence needed to release it.

@@ -678,9 +678,11 @@ about this repo's own T1 (not T2 commercial-signoff) ceiling per
   Phase 1 survey applied to its own native-legalizer item (§3.5 there) and
   the Phase 2 survey applied even more cautiously to native routing (§4.2
   there, informed directly by the legalizer's own No-go). This survey
-  applies the identical caution for the identical reason: `native/
-  legalize/README.md`'s own root-caused QoR miss (21.8–403.4% worse than
-  OpenROAD on the *easiest* P&R sub-problem attempted so far) is direct
+  applies the identical caution for the identical reason: the legalizer
+  spike's own root-caused QoR miss (21.8–403.4% worse than OpenROAD on the
+  *easiest* P&R sub-problem attempted so far), recorded in
+  [`docs/design/native-legalizer-spike-results.md`](native-legalizer-spike-results.md)
+  after the spike's crate was retired in #9258, is direct
   evidence that "smaller, well-bounded, crisp-objective sub-problem" is
   necessary but **not sufficient** for a native-Rust reimplementation to
   match a mature open tool — this item should not proceed until §4.1 has

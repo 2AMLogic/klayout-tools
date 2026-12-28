@@ -66,8 +66,8 @@ the next person to add one will have an equally good argument.
    "must NOT be path-filtered — the corruption can land in any file, including
    one whose path group the PR did not otherwise touch."
 
-   A push to `main` runs every job with no path filter, with **one
-   operator-approved exception** (#10825, 2026-10-07): the image jobs
+   A push to `main` runs every job with no path filter, with an
+   operator-approved image exception (#10825, 2026-10-07): the image jobs
    (`worker-base-image` and the three `*-image-smoke` jobs). On push they run
    only when `Detect Changes` finds an image input in the diff, as defined by
    `scripts/ci-image-inputs.sh`, the one definition the PR filter shares.
@@ -82,8 +82,18 @@ the next person to add one will have an equally good argument.
    turn `CI Result` red. The loom-daemon **source** is deliberately not an
    image input, though the images ship it. That observation is owed to
    `ci-daily.yml`'s `docker-smokes`, which builds the daemon from the commit
-   and runs every smoke unfiltered (rule 10). Adding a second push-time
-   filter needs its own operator approval.
+   and runs every smoke unfiltered (rule 10).
+
+   The second operator-approved exception (#14823, 2026-11-20) lets a
+   successful shared docs-only classifier skip designated heavy steps inside
+   required jobs. It compares the exact tested Git trees against a proven
+   green base. Required job contexts, conflict marker checks, applicable
+   Markdown and link checks, and existing repo-wide guards keep running.
+   A false or missing decision runs the full suites. A failed or cancelled
+   classifier also turns `CI Result` red while the workflow is active.
+   Keep the policy shared and require operator approval for another
+   exception. See [Docs-only CI](merge-queue-ci.md#docs-only-ci) for adoption
+   and verification.
 
 4. **One mechanism per behaviour.** If two mechanisms implement cancellation,
    skipping, or retry, their interaction is owned by nobody and will surprise
@@ -116,7 +126,11 @@ the next person to add one will have an equally good argument.
    a PR (a cancelled / never-acquired runner otherwise skips every filtered
    job while the always-run required checks stay green, as on #10403), when
    any job failed or was cancelled, or when a job was skipped only because its
-   upstream did not succeed. A skip the path filter decided still passes. The
+   upstream did not succeed. A skip the path filter decided still passes. A
+   transient GitHub diff-API outage inside the filter step itself is retried
+   once and then falls **open**: the path-group outputs resolve to `true` and
+   every filtered job runs under a `::warning::`, so an outage costs CI
+   minutes instead of a red run that verifies nothing (#13969). The
    rule lives in `scripts/ci-result-gate.sh`. `merge-pr.sh` no longer
    re-checks the `CI` run itself (#12063): `CI Result` as the required
    context is what GitHub gates the merge on. Remedy: `gh run rerun --failed
@@ -150,12 +164,18 @@ the next person to add one will have an equally good argument.
     Its run is never cancelled once started (rule 2). Its concurrency group is
     keyed on its own head SHA, so no other run can supersede it while it is
     still pending. Without that key the queue would wait on a check that never
-    reports. A suite that is skipped on `merge_group` is not coverage
-    (rule 6), and path filters do not apply there (rule 3). `merge_group` runs
-    the full suite: everything `push` runs, plus the image jobs that `push`
-    path-filters under rule 3's one exception. `loom-daemon merge-group-ci audit` checks all of
-    this statically, and it counts any suite it cannot prove runs as
-    uncovered. See [merge-queue-ci](merge-queue-ci.md).
+    reports. A suite that is skipped on `merge_group` is not coverage (rule 6).
+    Merge groups run the full image suites. The second exception
+    (#14823, 2026-11-20) allows the same designated docs-only steps to skip
+    on a proven `ALLGREEN` merge-queue first parent, including a recognized
+    speculative predecessor whose required checks must pass before landing.
+    Missing policy, an unrecognized predecessor, or a failed classifier
+    runs the full suites. Required contexts and merge authorization still
+    apply. `loom-daemon merge-group-ci audit` checks static job eligibility
+    and reports any supported docs-only guards as conditional coverage. Equal unknown
+    step conditions can pass that comparison even when runtime outputs differ.
+    Verify full-suite execution from the actual job and step results on the
+    merge-group SHA. See the [step comparison example](merge-queue-ci.md#reproduce-the-step-comparison).
 
 ## The daily backstop and its tracking issues
 
@@ -176,7 +196,7 @@ of those artifacts is caught here within a day, not pre-merge.
 Since #11966 `Release Build Check` runs on a PR only when image inputs
 changed, so a non-image PR's release-profile observation is owed by the
 `push` run of its merge commit and the daily `release-matrix` (and
-`merge_group` where a queue is enabled; dormant on `rjwalters/loom`).
+`merge_group` where a queue is enabled; dormant on `2AMLogic/loom`).
 
 One job is not a speed trade-off paid back but a proof `ci.yml` cannot make
 (#10868): `Compatibility Floor (SUPPORTS_INSTALLED)` runs the compatibility
@@ -193,6 +213,14 @@ alias where it still appears), and the former PR-gate step for
 **A red daily run nobody reads is worse than none**, because it trains people
 to ignore red. So the `report` job is part of the mechanism, not a nicety:
 
+- **Only a run on the default branch writes tracking issues.** Every
+  scheduled run does. A manual `workflow_dispatch` does only when it was
+  dispatched on the default branch; on any other branch or tag it exercises
+  that one commit, not the backstop `main` runs, so its `report` job is
+  `skipped` and it neither opens, comments on nor closes a tracking issue
+  (#17817: a branch dispatch had opened an issue for a failure `main` had
+  already fixed, and closed a standing one on the strength of the branch's
+  green). The run's own job results are unaffected; read them on the run.
 - **One tracking issue per failing job**, never per run and never per failing
   step. Title is exactly `[ci-daily] <job name>`; the lookup is an exact
   title match against **all** open issues (not a label query), so a second
@@ -205,11 +233,25 @@ to ignore red. So the `report` job is part of the mechanism, not a nicety:
   one.** `skipped`, `cancelled` and `neutral` leave any open issue exactly as
   it is — rule 6 applied to the reporter itself: a job that did not run is
   not a job that passed, and must not close a standing failure.
-- **`(warn-only)` in a job's name is a contract**, not decoration: the
-  reporter never files for such a job. `continue-on-error: true` alone is not
-  enough, because the job still reports a `failure` conclusion to the jobs
-  API. Rust beta is the only job that carries it today — an upcoming-toolchain
-  regression is information, not a defect in this repo.
+- **`(warn-only)` in a job's name is a contract**, not decoration, and it has
+  two halves. The reporter never files for such a job. And the job never
+  reports a red check for what it measured: its build-and-test step is
+  `continue-on-error: true` at **step** level, and a following `always()`
+  step turns a failed outcome into a `::warning::` annotation and a
+  step-summary entry, so the job's check-run concludes `success`. Rust beta is
+  the only job that carries it today — an upcoming-toolchain regression is
+  information, not a defect in this repo. `continue-on-error: true` on the job
+  alone is enough for neither half: the job still reports a `failure`
+  conclusion, and the exact-head all-CI gate (#10485) refuses on any red
+  check, required or not, with no exemption by name. A `workflow_dispatch` of
+  this workflow on a PR head attaches every job to that head, so a red
+  warn-only job would block that head's approval for as long as the
+  regression stands — a rerun cannot clear it (#17812). Only the measurement
+  is warn-only: a failed setup step (checkout, toolchain install, a non-beta
+  rustc) still fails the job, because that is an infrastructure failure a
+  rerun clears or a defect in this workflow, not a finding about the
+  toolchain. `ci_daily_warn_only_tests.rs` runs the workflow's own step
+  scripts over a stubbed failing `cargo`.
 - **The tracking issues use an existing label, never a new one.** They are
   filed with `loom:triage` — the ordinary intake label — so they enter the
   normal pipeline like any other filed issue. The workflow creates no labels:
@@ -217,8 +259,8 @@ to ignore red. So the `report` job is part of the mechanism, not a nicety:
   Identity lives in the title, which is why the lookup ignores labels and the
   issue body asks that the title be left unchanged.
 
-SigNoz needs nothing workflow-side: `loom-daemon ci-telemetry` captures every
-run of every workflow of the configured owners by auto-discovery, so the daily
+SigNoz needs nothing workflow-side: the `github-events` path captures every
+run of every workflow of the captured owners, so the daily
 run's durations, outcomes and logs are queryable from the day it lands
 ([`ci-observability.md`](ci-observability.md)).
 

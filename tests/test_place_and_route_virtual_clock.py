@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools.place_and_route_request import _validate_constraints
 from test_place_and_route import (
     _REAL_SKY130_PNR_VARIANT,
     HAVE_OPENROAD,
@@ -96,10 +97,38 @@ def test_virtual_clock_lines_and_io_delays():
     ]
     # No period, no port: nothing (unchanged behavior).
     assert _io_delay_lines(None, None, None) == []
-    # Clocked flows keep the pre-existing Tcl.
+    # The real clock binds to its resolved port.
     assert _clock_lines("clk", 5.0)[-1] == (
-        "create_clock -name clk -period 5.0 [get_ports clk]"
+        "create_clock -name clk -period 5.0 $klt_root"
     )
+    # Issue #11014: a declared duty adds -waveform {0 <period * duty / 100>}.
+    assert _clock_lines(None, 5.0, 45.0)[-1] == (
+        "create_clock -name klt_virtual_clk -period 5.0 -waveform {0 2.25}"
+    )
+    assert _clock_lines("clk", 5.0, 45.0)[-1] == (
+        "create_clock -name clk -period 5.0 -waveform {0 2.25} $klt_root"
+    )
+    assert _clock_lines(None, None, 45.0) == []
+
+
+def test_virtual_clock_duty_requires_a_period():
+    """A duty qualifies a clock: alone it names no clock to apply to."""
+    with pytest.raises(
+        PlaceAndRouteError,
+        match=r"clock_duty_pct requires request\.constraints\.clock_period_ns",
+    ):
+        _validate_constraints({"clock_duty_pct": 45})
+    # Omitted or null, the period-only virtual clock is unchanged.
+    for constraints in (
+        {"clock_period_ns": 10.0},
+        {"clock_period_ns": 10.0, "clock_duty_pct": None},
+    ):
+        clocks, *_ = _validate_constraints(constraints)
+        assert clocks.virtual_clock_response() == {}
+        assert clocks.declaration_lines() == [
+            "set_cmd_units -time ns -capacitance pF",
+            "create_clock -name klt_virtual_clk -period 10.0",
+        ]
 
 
 def test_run_constraints_period_alone_is_accepted(tmp_path, monkeypatch):

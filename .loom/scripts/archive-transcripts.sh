@@ -139,8 +139,11 @@ if [[ -n "${REPO_ROOT:-}" ]] && command -v jq >/dev/null 2>&1; then
   # Resolve the merged effective config ONCE (config-resolver, #4062) — then
   # extract both keys from that single resolved JSON via jq, rather than two
   # loom_config_get calls that would each re-merge all four config tiers.
-  # Best-effort: a malformed tier soft-fails to {} -> disabled default preserved.
-  _archive_cfg="$(loom_resolve_config "$REPO_ROOT")"
+  # Best-effort: a malformed tier soft-fails to {} -> disabled default
+  # preserved, and so is a resolver failure (jq itself): the checked wrapper
+  # adds its one diagnostic line and `|| true` keeps that default, whatever
+  # errexit state the caller is in (#15873).
+  _archive_cfg="$(loom_resolve_config_checked "$REPO_ROOT" "archive-transcripts" || true)"
   CFG_ENABLED="$(echo "$_archive_cfg" | jq -r '.loom.transcriptArchive.enabled // false' 2>/dev/null || echo false)"
   CFG_DIR="$(echo "$_archive_cfg" | jq -r '.loom.transcriptArchive.dir // ""' 2>/dev/null || echo "")"
 fi

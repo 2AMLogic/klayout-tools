@@ -36,7 +36,9 @@ trap 'rm -rf "$STUB_DIR"' EXIT
 # --- Stub gh on PATH ---------------------------------------------------------
 #   pr list                                  -> no open PR (adopt-first misses)
 #   pr create                                -> fails with create-err.txt on
-#                                               stderr when present, else a URL
+#                                               stderr when present (exit code
+#                                               from create-exit, default 1),
+#                                               else a URL
 #   api repos/owner/repo --jq .default_branch -> "trunk" (fails: default-fail)
 #   api --method POST repos/owner/repo/pulls  -> stdin -> payload-pulls.json;
 #                                               html_url + number (fails: rest-fail)
@@ -48,7 +50,7 @@ D="${LOOM_TEST_STUB_DIR:?stub gh: LOOM_TEST_STUB_DIR not set}"
 echo "$*" >> "$D/gh-calls.log"
 if [[ "$1" == "pr" && "$2" == "list" ]]; then exit 0; fi
 if [[ "$1" == "pr" && "$2" == "create" ]]; then
-  if [[ -f "$D/create-err.txt" ]]; then cat "$D/create-err.txt" >&2; exit 1; fi
+  if [[ -f "$D/create-err.txt" ]]; then cat "$D/create-err.txt" >&2; exit "$(cat "$D/create-exit" 2>/dev/null || echo 1)"; fi
   echo "https://github.com/owner/repo/pull/1111"; exit 0
 fi
 if [[ "$1" == "api" && "$2" == "repos/owner/repo" ]]; then
@@ -76,6 +78,10 @@ chmod +x "$STUB_DIR/gh"
 # falls back to the origin-only-checkout rule.
 cat > "$STUB_DIR/daemon" <<'STUB'
 #!/usr/bin/env bash
+if [[ "$1 $2" == "forge journal-pr-opened" ]]; then
+  echo "$3" >> "$LOOM_TEST_STUB_DIR/created"
+  exit 0
+fi
 echo "error: unrecognized subcommand" >&2
 exit 2
 STUB
@@ -87,6 +93,8 @@ exit 0
 STUB
 chmod +x "$STUB_DIR/version-check-ok.sh"
 
+ln -s "$STUB_DIR/daemon" "$STUB_DIR/loom-daemon"
+export LOOM_TRACE_CONTEXT_FILE="$STUB_DIR/trace"
 export LOOM_TEST_STUB_DIR="$STUB_DIR"
 export PATH="$STUB_DIR:$PATH"
 export LOOM_FORGE_TYPE=github
@@ -106,8 +114,9 @@ RATE_LIMIT_ERR="GraphQL: API rate limit already exceeded for installation ID 1"
 
 reset_fixtures() {
   rm -f "$STUB_DIR"/gh-calls.log "$STUB_DIR"/create-err.txt "$STUB_DIR"/payload-*.json
-  rm -f "$STUB_DIR"/default-fail "$STUB_DIR"/rest-fail "$STUB_DIR"/labels-fail
+  rm -f "$STUB_DIR"/default-fail "$STUB_DIR"/rest-fail "$STUB_DIR"/labels-fail "$STUB_DIR"/create-exit
   : > "$STUB_DIR/gh-calls.log"
+  : > "$STUB_DIR/created"
 }
 
 run_create_pr() {
@@ -147,6 +156,8 @@ assert_eq '["loom:review-requested"]' "$(jq -c .labels "$STUB_DIR/payload-labels
 assert_contains "$STDERR" "$RATE_LIMIT_ERR" "T1: the GraphQL rejection is still surfaced on stderr"
 assert_contains "$STDERR" "#9226" "T1: stderr announces the REST retry"
 
+assert_eq "4242" "$(cat "$STUB_DIR/created")" "REST creation credited despite footer failure"
+
 # T2: explicit --base and --draft carry through to the REST payload.
 reset_fixtures
 echo "$RATE_LIMIT_ERR" > "$STUB_DIR/create-err.txt"
@@ -154,7 +165,7 @@ run_create_pr --title "t" --body "b" --head feature/issue-78 --base release --dr
 assert_eq "0" "$EXIT_CODE" "T2: rate-limited --draft create -> exit 0"
 assert_eq "release" "$(payload .base)" "T2: --base is used verbatim"
 assert_eq "true" "$(payload .draft)" "T2: --draft -> draft:true"
-assert_eq "0" "$(calls_matching '^api repos/owner/repo --jq')" "T2: no default-branch lookup when --base is given"
+assert_eq "0" "$(calls_matching '^api repos/owner/repo --jq \.default_branch')" "T2: no default-branch lookup when --base is given"
 assert_eq "0" "$(calls_matching '/labels')" "T2: no labels requested -> no labels POST"
 
 # T3/T4: a NON-rate-limit failure makes no REST call and keeps today's exit 1.
@@ -198,6 +209,19 @@ assert_eq "1" "$EXIT_CODE" "T7: default-branch lookup failure -> exit 1"
 assert_eq "0" "$(calls_matching 'api --method POST')" "T7: no pulls POST without a base"
 assert_contains "$STDERR" "Bad Gateway" "T7: stderr names the lookup failure"
 
+# T9 (#17578): the agent `gh` front held the create for the fleet write
+#     budget (exit 75, nothing sent) -> create-pr.sh keeps 75 ("retry later"),
+#     never the REST fallback and never the generic exit 1.
+reset_fixtures
+echo "gh (loom front): pr create --title t not sent — the captain said to wait (write_held; retry after 60s) (#17578); retry later" > "$STUB_DIR/create-err.txt"
+echo 75 > "$STUB_DIR/create-exit"
+run_create_pr --title "t" --body "b" --head feature/issue-84 --label loom:review-requested
+assert_eq "75" "$EXIT_CODE" "T9: a held create -> exit 75, not 1"
+assert_eq "" "$STDOUT" "T9: no URL on stdout"
+assert_eq "0" "$(calls_matching 'api --method POST')" "T9: no REST fallback for a held create"
+assert_contains "$STDERR" "Re-run this script later" "T9: stderr says to retry later"
+assert_contains "$STDERR" "the captain said to wait" "T9: the front's own message is surfaced"
+
 # T8: the GraphQL path still works untouched (no rate limit -> no REST).
 reset_fixtures
 run_create_pr --title "t" --body "b" --head feature/issue-83 --label loom:review-requested
@@ -206,6 +230,7 @@ assert_eq "https://github.com/owner/repo/pull/1111" "$STDOUT" "T8: stdout is gh 
 assert_eq "0" "$(calls_matching 'api --method POST')" "T8: no REST POST on success"
 
 echo ""
+assert_eq "1111" "$(cat "$STUB_DIR/created")" "GraphQL creation credited despite footer failure"
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"
 if [[ "$TESTS_FAILED" -gt 0 ]]; then
   echo -e "${RED}$TESTS_FAILED test(s) failed${NC}"

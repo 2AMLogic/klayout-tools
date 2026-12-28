@@ -72,7 +72,7 @@ export interface WaveformViewerProps {
   onCursorXChange?: (x: number) => void;
 }
 
-const CORNER_COLORS = ["#3ee0e8", "#ffa028", "#ff6a5c", "#9d7cf2", "#6adf7f", "#f2c94c"];
+const CORNER_COLORS = ["#ffa028", "#3ee0e8", "#c6cdd6", "#cc7d1a", "#2aa8b0", "#ff4d4d"];
 const NODE_DASH: Array<string | undefined> = [undefined, "6 3", "2 3", "1 4"];
 
 type LoadState = "loading" | "error";
@@ -102,7 +102,7 @@ function statusColor(status: SignalsCorner["status"]): string {
  */
 function SignalsMeasurementsTable({ corners }: { corners: SignalsCorner[] }) {
   return (
-    <div className="overflow-x-auto rounded-lg border border-border" data-testid="signals-measurements-table">
+    <div className="overflow-x-auto rounded-[3px] border border-border" data-testid="signals-measurements-table">
       <table className="w-full border-collapse text-sm">
         <thead>
           <tr className="border-b border-border">
@@ -132,10 +132,10 @@ function SignalsMeasurementsTable({ corners }: { corners: SignalsCorner[] }) {
                     <td className={`px-3.5 py-2 text-left ${statusColor(corner.status)}`}>{corner.status}</td>
                     <td className="px-3.5 py-2 text-left font-mono text-fog">{m.name}</td>
                     <td className="px-3.5 py-2 text-left font-mono text-fog">
-                      {m.value === null ? "—" : formatEngineering(m.value, m.unit ?? undefined)}
+                      {m.value === null ? "--" : formatEngineering(m.value, m.unit ?? undefined)}
                     </td>
                     <td className="px-3.5 py-2 text-left font-mono text-fog">
-                      {m.margin === null ? "—" : formatEngineering(m.margin, m.unit ?? undefined)}
+                      {m.margin === null ? "--" : formatEngineering(m.margin, m.unit ?? undefined)}
                     </td>
                   </tr>
                 ))
@@ -226,7 +226,9 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
       const missing = nodeNames(liveWaveform.data).filter((n) => !base.has(n));
       return missing.length === 0 ? prev : new Set([...base, ...missing]);
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Keyed to `liveWaveform` alone: a new live waveform seeds the overlay
+    // and selects its nodes. `allNodes` is only read as the fallback base
+    // when no node selection exists yet, so it does not retrigger this effect.
   }, [liveWaveform]);
 
   // Fetch any selected corner's waveform artifact that isn't cached yet.
@@ -254,7 +256,11 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Keyed to `selectedCorners` and `slug`: a change to either fetches the
+    // artifacts that are not cached yet. `waveforms` is read only to skip
+    // cached and in-flight entries. It is not a dependency because this
+    // effect's own cache writes ("loading", then the data) must not restart
+    // it: the cleanup would cancel the requests it just started.
   }, [selectedCorners, slug]);
 
   const loadedWaveforms = useMemo(
@@ -280,9 +286,12 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
   }, [loadedWaveforms]);
 
   // Default node selection: once the first waveform(s) load, show every node.
+  // The checkboxes render one commit before this effect runs, so a toggle
+  // can already be queued by then; a functional update keeps it, while a
+  // plain value (read from this stale `selectedNodes === null`) overwrites it.
   useEffect(() => {
     if (selectedNodes === null && allNodes.length > 0) {
-      setSelectedNodes(new Set(allNodes));
+      setSelectedNodes((prev) => prev ?? new Set(allNodes));
     }
   }, [allNodes, selectedNodes]);
 
@@ -429,7 +438,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
           return (
             <label
               key={corner.corner_id}
-              className="flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-panel px-2.5 py-1 text-[0.78rem]"
+              className="flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-border bg-panel px-2.5 py-1 text-[0.78rem]"
             >
               <input
                 type="checkbox"
@@ -438,7 +447,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
                 aria-label={`Toggle corner ${displayLabel}`}
               />
               <span
-                className="inline-block h-2.5 w-2.5 rounded-full"
+                className="inline-block h-2.5 w-2.5 rounded-[2px]"
                 style={{ background: CORNER_COLORS[i % CORNER_COLORS.length] }}
               />
               <span className="font-mono text-fog">{displayLabel}</span>
@@ -457,7 +466,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
           {allNodes.map((name, i) => (
             <label
               key={name}
-              className="flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-panel px-2.5 py-1 text-[0.78rem]"
+              className="flex cursor-pointer items-center gap-1.5 rounded-[3px] border border-border bg-panel px-2.5 py-1 text-[0.78rem]"
             >
               <input
                 type="checkbox"
@@ -487,7 +496,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
           type="button"
           onClick={() => zoom(0.5)}
           disabled={bounds === null}
-          className="rounded-lg border border-border bg-panel px-2.5 py-1 text-[0.8rem] text-fog hover:border-cyan disabled:opacity-40"
+          className="rounded-[3px] border border-border bg-panel px-2.5 py-1 font-mono text-[0.78rem] text-fog hover:border-cyan disabled:opacity-40"
         >
           Zoom in
         </button>
@@ -495,7 +504,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
           type="button"
           onClick={() => zoom(2)}
           disabled={bounds === null}
-          className="rounded-lg border border-border bg-panel px-2.5 py-1 text-[0.8rem] text-fog hover:border-cyan disabled:opacity-40"
+          className="rounded-[3px] border border-border bg-panel px-2.5 py-1 font-mono text-[0.78rem] text-fog hover:border-cyan disabled:opacity-40"
         >
           Zoom out
         </button>
@@ -503,7 +512,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
           type="button"
           onClick={resetZoom}
           disabled={bounds === null}
-          className="rounded-lg border border-border bg-panel px-2.5 py-1 text-[0.8rem] text-fog hover:border-cyan disabled:opacity-40"
+          className="rounded-[3px] border border-border bg-panel px-2.5 py-1 font-mono text-[0.78rem] text-fog hover:border-cyan disabled:opacity-40"
         >
           Reset zoom
         </button>
@@ -527,7 +536,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
           viewBox={`0 0 ${width} ${height}`}
           aria-label="Waveform plot"
           data-testid="waveform-plot"
-          className="w-full cursor-crosshair rounded-lg border border-border bg-night"
+          className="w-full cursor-crosshair rounded-[3px] border border-border bg-night"
           onClick={handlePlotClick}
         >
           {Array.from(selectedCorners).map((cornerId) => {
@@ -563,7 +572,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
       )}
 
       {effectiveCursorX !== null && (
-        <div className="overflow-x-auto rounded-lg border border-border" data-testid="cursor-readout">
+        <div className="overflow-x-auto rounded-[3px] border border-border" data-testid="cursor-readout">
           <table className="w-full border-collapse text-sm">
             <tbody>
               <tr className="border-b border-border">
@@ -588,7 +597,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
                         {cornerLabel(cornerId)} · {variable.name}
                       </th>
                       <td className="px-3.5 py-2 text-left font-mono text-fog">
-                        {value === undefined ? "—" : formatEngineering(value, variable.type === "voltage" ? "V" : "")}
+                        {value === undefined ? "--" : formatEngineering(value, variable.type === "voltage" ? "V" : "")}
                       </td>
                     </tr>
                   );
@@ -611,7 +620,7 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
                     <Badge variant={m.status === "pass" ? "default" : "warn"} className="gap-1.5">
                       <span className="text-[0.64rem] tracking-wide text-fog-dim uppercase">{m.name}</span>
                       <span className="font-semibold text-fog">
-                        {m.value === null ? "—" : formatEngineering(m.value, m.unit ?? undefined)}
+                        {m.value === null ? "--" : formatEngineering(m.value, m.unit ?? undefined)}
                       </span>
                     </Badge>
                   </li>

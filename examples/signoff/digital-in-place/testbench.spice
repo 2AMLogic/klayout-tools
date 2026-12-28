@@ -1,0 +1,13 @@
+* klt pex testbench for the digital-in-place example (issue #10244): an
+* analog RC (R1 into VOUT) driven by a digital inverter whose input
+* switches. Both cells are placed under MIXED_TOP, so the one `.include`
+* below is the schematic DUT and nothing else.
+.model nfet nmos level=1 kp=1.5e-4 vto=0.5
+.model pfet pmos level=1 kp=1.5e-4 vto=-0.5
+.model res_generic_po r
+.options rshunt=1e12
+.include "schematic.spice"
+Vpwr VPWR 0 DC 1.8
+Vgnd VGND 0 DC 0
+Vsw A 0 PULSE(0 1.8 2n 0.5n 0.5n 40n 80n)
+Xdut A VPWR VGND VOUT MIXED_TOP

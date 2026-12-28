@@ -233,9 +233,21 @@ written to every block.
    `require_coverage_disclosure: true` and enumerates its gaps on item 3's
    evidence entry (`coverage_disclosed`) has the comparison graded — a
    declaration that is not set-equal to the reported coverage renders the
-   item `unmet` / `coverage_undisclosed`. The default remains
-   claimant-enforced; the tool-enforced form is something a project opts
-   into per manifest.
+   item `unmet` / `coverage_undisclosed`. `require_full_coverage_disclosure`
+   (#10182) widens that comparison to the deck's `unmodeled_rules` and
+   `approximated_rules` as well, which this item's text does not name. The
+   default remains claimant-enforced; the tool-enforced form is something a
+   project opts into per manifest. **Confidential decks** (operator ruling
+   2026-12-24, #11001): a project whose deck is under a confidentiality
+   agreement may not commit those names, and satisfies this item with the
+   redacted disclosure form instead — per coverage field, a count and a
+   salted SHA-256 digest of the entries, declared under the manifest key
+   `redact_coverage_names` — which `klt signoff` grades by count and digest
+   and marks as redacted in its report. The claimant keeps the full list
+   (the private `klt drc` report) and shows it, with the salt, to every
+   reviewer entitled to the deck; the public record states the size of each
+   gap and no name, and cannot be checked against names without them
+   (`docs/cli/signoff.md` → "DRC coverage is reported, not graded").
    **Disclosed exception for unmodified foundry cells** (operator ruling
    2026-10-28): DRC violations inside an unmodified foundry-library cell
    (a stock I/O pad, a foundry SRAM macro) do not block `met`, provided all
@@ -247,7 +259,14 @@ written to every block.
    nothing about the internals of those cells. `klt signoff` grades this from
    a `foundry_cell_exceptions` list on the item 3 evidence entry
    (`docs/cli/signoff.md` → "Foundry-cell DRC exceptions") and lists each
-   applied exception in item 3's citation.
+   applied exception in item 3's citation. A stock cell the block places
+   more than once is one exception that also names that placement count
+   (`instances`); the counts it names are the cell's own, checked alone, and
+   the block's counts must be that multiple of them. A report capped by
+   `--max-violations` (`violations_truncated: true`) cannot carry the
+   exception: only its first N violations are serialized, so the dropped
+   ones cannot be checked against the excepted cells, and the item stays
+   `unmet` (`violations_truncated`) until an uncapped report is cited.
 4. **LVS clean** — latest LVS report (or, per cell, a list of reports — all must
    pass) `status: match`, fresh, engine named,
    checked against the netlist from item 1 (schematic netlist for analog,
@@ -263,10 +282,13 @@ written to every block.
    than the tool that grades it. What the check verifies is
    per-standard-cell-instance *pin-to-net* correctness: on every abstracted
    instance, each pin the PDK library declares power/ground must reach the
-   net the caller declared (`options.power_connectivity.expected_nets`) or,
-   absent a declaration, the same net every other instance's same-named pin
-   reaches; a disagreement renders `power.inconsistent_pin_net` /
-   `power.unexpected_pin_net`, and a pin on no net at all renders
+   net the caller declared (`options.power_connectivity.expected_nets`), or
+   the net of the power domain an `options.power_connectivity.domains`
+   entry claims it for (issue #8996), or, absent a declaration, the same net
+   every other instance's same-named pin reaches; a disagreement renders
+   `power.inconsistent_pin_net` / `power.unexpected_pin_net`, a declared
+   domain sharing its net with the instances outside it renders
+   `power.merged_domains`, and a pin on no net at all renders
    `power.unconnected_pin`. **The check's reach is narrower than "the power
    grid is verified", and a claim must not say otherwise.** A
    `power_connectivity.status` of `"unchecked"` — every `reference.form`
@@ -288,7 +310,12 @@ written to every block.
    the compare mismatched, the check was opted out, the allowlist is empty
    (`options.supply_nets: []` proves nothing), or no requested supply net
    pairs (a reference whose expanded rails float on internal nets under
-   other names proves nothing about the top-level grid). A derived
+   other names proves nothing about the top-level grid) — and, since
+   issue #11263, when a cell beneath the reference top holds no device,
+   its own or through its sub-calls, and declares a pin that is neither a
+   rail pin nor an entry of that allowlist: a hard macro's pins took no
+   part in the compare, so the `reason` names each such cell and all of
+   its pins instead. A derived
    `"match"` is this item's
    `"match"` for every purpose below, including item 11's requirement. And
    even where it does run it is *not* a geometric rail/grid
@@ -310,18 +337,26 @@ written to every block.
    same `--check` re-hash guarantees as a curated-deck report (layout hash,
    reference netlist hash, plus the runset hash); (3) the report names its
    engine, and `klt signoff` carries `engine` and the runset hash distinctly in
-   the check detail and the `met` citation; (4) every device is recognised — a
-   non-empty `coverage.declared_not_recognized`, or a `device_census` whose
-   per-class layout and reference counts differ, is a failure
+   the check detail and the `met` citation; (4) every device is recognised —
+   a `device_census` whose per-class layout and reference counts differ
+   (compared case-insensitively; issue #6902), a report without the
+   reference-source device evidence (`device_census.reference_source`,
+   emitted by `klt lvs` since #6902 — a pre-#6902 report fails closed), or a
+   source class with too few converted devices after accounting for
+   documented runset renames on the affected cards, is a failure
    (`runset_unrecognised_device`), never a warning, even when `status` reads
-   `match`. A report from a runset that is not in the allowlist is refused
+   `match`. Classes the runset declares with zero instances anywhere are not
+   graded — `coverage.declared_not_recognized` is disclosure only (issue
+   #6902: no real block instantiates every class a PDK runset declares; the
+   2026-10-08 ruling itself — every device recognised, nothing dropped — is
+   unchanged). A report from a runset that is not in the allowlist is refused
    `runset_not_pinned`; one whose runset file changed since the run,
    `runset_hash_mismatch`. **This does not change** the default: curated decks
    stay the route wherever they recognise every device in the block, and a
    block may not choose the runset to avoid a curated-deck finding. The
    allowlist (`signoff_runset.PINNED_RUNSETS`, listed by
    `klt signoff --describe-grader` under `pinned_runsets`) holds the SG13G2,
-   SG13CMOS5L and gf180mcu `*.lvs` runsets as of 2026-10-27.
+   SG13CMOS5L, gf180mcu and sky130 `*.lvs` runsets as of 2026-11-21.
    **Adding an entry** is a reviewed trust decision, never a copy of a hash
    from a report: fetch the PDK's runset file from its upstream repo at a
    named commit, `sha256` it (the same digest `_provenance.sha256_file`
@@ -338,8 +373,9 @@ written to every block.
      envelope passes and every declared row is covered, and rows no
      envelope can express are declared gaps that keep it unmet.
      A row defined by an analytical/linear-model run may instead cite a
-     committed `model-run` envelope (same per-row, limits-bearing
-     coverage rule; `klt` does not execute the model).
+     committed `model-run` envelope (same per-row coverage rule: a
+     passing measurement with a recognised, non-null `min`/`max` bound;
+     `klt` does not execute the model).
    - *Digital* — multi-corner static timing analysis (setup and hold
      across the PVT corner set) plus a bit-exact functional test suite,
      with per-corner and per-test pass/fail recorded. For the full-custom
@@ -393,10 +429,10 @@ written to every block.
    verb needs the `yield` extra.** Unlike every other T1 item's
    evidence verb (`drc`, `lvs`, `extract`, `sim`, `pex`, `sta`,
    `functional-verification`, `erc`, `place-and-route`), `klt yield`
-   requires the `klt_yield_native` Rust extension: install it with the
-   `[yield]` extra (`pip install 'klayout-tools[yield]'`). As of 2026-11-06 the
-   prebuilt `klt-yield-native` 0.1.0 wheel (Linux x86_64, macOS arm64) is on
-   PyPI and the extra resolves for klayout-tools 0.9.1 and later. A bare
+   requires the Rust extension `klt-yield-native>=0.2.0,<0.3`. Install it
+   with `pip install --upgrade 'klayout-tools[yield]'`. Regenerate evidence
+   that relied on count entries or per-corner sigma limits with the 0.1.0
+   wheel, which could silently ignore them. A bare
    `pip install klayout-tools` and the git-pinned form do not include it. A
    consumer on another platform (Linux aarch64, Windows, Intel macOS) needs a
    repo checkout with a Rust toolchain; see
@@ -416,6 +452,11 @@ written to every block.
    partition only; an analog partition (including the analog half of a
    mixed-signal block) always requires Monte Carlo evidence. `klt signoff`
    reports it as `not_applicable`, never as `met`.
+   For a mixed-signal block sharing one ratified spec, `spec_rows."6.digital"`
+   scopes this statement and scan to the digital rows. Every spec row must be
+   assigned under `6.digital` or `6.analog`. A statistical row assigned to the
+   digital partition still prevents this outcome. Analog rows are graded
+   independently against their yield evidence.
    **Analog partitions** (issue #4183, operator ruling 2026-10-28): this
    restriction is intentional. Analog performance is inherently statistical
    (offset, mismatch, bias spread), so an analog spec with no statistical row
@@ -448,12 +489,16 @@ written to every block.
    row set under `spec_rows."6"` and cite one `klt yield` report per row set
    (`rows` on each citation). Item 6 grades `met` only when every declared
    row is covered by a passing citation against a ratified target. A row with
-   no citation (`uncovered_rows`), a row declared a `gap` because no evidence
-   can exist yet (`declared_gaps`), or a row declared `ratified: false`
-   (`unratified_rows`, evidence against a proposed limit is provisional)
-   grades `unmet` / `partial_coverage`, never `met`. Without a declaration
-   the item grades as before; a `not_applicable` entry contradicts a declared
-   row set and is `invalid_evidence`.
+   no citation (`uncovered_rows`), a row declared a `gap` (`declared_gaps` —
+   pending work that a named issue should close, never a permanent pass;
+   issue #5599 adds a justified form carrying a hash-bound rationale
+   artifact and the issue that would close the gap, and an operator ruling
+   on #5858, 2026-11-17 settled that a gap keeps blocking T1), or a row
+   declared `ratified: false` (`unratified_rows`, evidence against a
+   proposed limit is provisional) grades `unmet` / `partial_coverage`, never
+   `met`. Without a declaration the item grades as before; a
+   `not_applicable` entry contradicts a declared row set and is
+   `invalid_evidence`.
 7. **Post-layout verification**
    - *Analog* — the spec suite re-run against the netlist extracted from
      the layout, not only the drawn schematic (#252). Parasitic extraction
@@ -476,7 +521,22 @@ written to every block.
      proof" section) — every `delta[]` row is explainable directly from the
      extracted netlist's own added R/C, not merely reported, including the
      (measured, not assumed) no-degradation rows that canary's current
-     topology produces.
+     topology produces. For a block whose core device family only the PDK's
+     own LVS runset recognises (the case `klt pex --engine
+     klayout-runset` exists for, #6559), the citation must carry parasitics:
+     `klt signoff` refuses a `parasitics_carried: false` leg with
+     `no_parasitics` (#6606) — the merged route (`klt pex --engine
+     klayout-runset --deck <curated>`, which attaches the curated deck's
+     parasitics to the runset devices through the measured geometric net
+     correspondence of
+     `docs/design/runset-pex-net-correspondence.md`) is the runset-engine
+     shape that grades. The report's two legs must also be the same devices:
+     `klt signoff` refuses a report that says `pass` beside a `model_set`
+     `model_mismatch` (#10462) with `model_set_mismatch`, because the
+     schematic and extracted netlists instantiated different device models
+     and every `delta[]` row compared two circuits, not a parasitic effect.
+     #9443 makes `klt pex` report such a run `not_checked` itself; the
+     remedy is to re-run it once both legs carry the same models.
    - *Digital* — the functional test suite re-run against the post-route
      gate-level netlist with back-annotated SDF timing, not only the
      pre-layout RTL/gate simulation. The machine-checkable evidence is a
@@ -510,6 +570,35 @@ written to every block.
      `body_verification` block says whether the compare verified the body
      ties at all, and `"unchecked"` (a pre-extracted netlist) is not
      `"verified"`.
+    - For a `mixed-signal` block the Analog column's claim is read with the
+      digital partition in place: the analog partition's spec suite re-run
+      on parasitics extracted with the routed digital partition placed,
+      while the digital logic switches. A `klt pex` of the analog cell alone
+      does not make that claim. `klt pex --digital-in-place` (#10244) does:
+      one enclosing top holding both blocks, a testbench that switches the
+      digital inputs, and a report whose `digital_in_place` block states the
+      placement, the stimulus and which boundary paths the model covered
+      (neither a shared supply or ground path between the blocks nor the
+      substrate is modelled) — a declaration with a static check on the
+      source cards, not a measurement that the logic toggled.
+      `klt signoff` quotes that block on an analog item-7 citation and,
+      under the entry's `require_digital_in_place`, grades the coupled
+      report `met` and an analog-only one `unmet` /
+      `digital_not_in_place`. The entry names the digital cell it expects
+      (`digital_in_place_cell`), since `klt pex` accepts any placed cell;
+      a report declaring another one, or quoting a source card that never
+      switches during the run, is `digital_not_in_place` too, and the
+      opt-in is read on a `mixed-signal` block only (#10301). The static
+      check does not read the nodes a source drives, so that a named source
+      reaches the digital cell remains the claimant's to show.
+      A block whose stream does not yet have the
+      digital neighbour placed records the shortfall as a declared gap
+      beside its `klt pex` citation (a `spec_rows."7"` row in the gap forms
+      item 5 uses), and `klt signoff` keeps item 7 `unmet` /
+      `partial_coverage`, naming both the cited report and the gap. The
+      declaration **records** the missing claim and never satisfies it
+      (#9559; see [`docs/cli/signoff.md`](cli/signoff.md)'s "Item 7: a
+      declared gap records the claim it cannot make" section).
 8. **Characterization report** — one aggregated, current artifact
    summarizing per-spec-row performance across conditions, with the
    evidence record each verdict rests on (#309 tracks the aggregation
@@ -592,8 +681,10 @@ written to every block.
       satisfy this item, unlike item 4 itself, where it means "the question
       does not apply here". On the FinFET `gate-level-verilog` route the
       `"match"` is the verdict derived from the expanded-cell compare
-      (issue #5757; the compare matched and a requested supply net —
-      `options.supply_nets` — paired in `net_correspondence`) — it
+      (issue #5757; the compare matched, a requested supply net —
+      `options.supply_nets` — paired in `net_correspondence`, and no
+      device-less cell beneath the reference top declares a pin the
+      compare could not grade, issue #11263) — it
       satisfies this item exactly as a
       stub-form `"match"` does, and the report's own `reason` says which
       form it took. For a hand-captured full-custom digital
@@ -661,9 +752,11 @@ written to every block.
       entry `klt erc` reports as degenerate (`erc_coverage.skipped[]`,
       reason `degenerate_tap_declaration`, issue #2199,
       `degenerate_well_assertion`, issue #2255,
-      `degenerate_well_selection`, issue #2339, or `empty_well_region`,
+      `degenerate_well_selection`, issue #2339, `empty_well_region`,
       issue #2377 — a drawn `well_layer` with no geometry at all in the
-      stream) returns zero for a
+      stream — or `degenerate_connect_target`, issue #7419 — a
+      through-less tie whose `connect_to` role touches none of its tap
+      sites, so it cannot pass by construction) returns zero for a
       reason that has nothing to do with taps, and renders
       `supply_spec_incomplete` rather than a met item — the same rule that
       already rejects a spec declaring no `ties[]` at all. **A stream with
@@ -693,9 +786,11 @@ written to every block.
       provenance, not a weaker bar: a met citation's
       `power_delivery.ties_checked_by_well_assertion` names which ties
       rested on the caller's word about the well side, beside
-      `ties_checked_by_assertion` for the tap side — two distinct claims,
-      reported distinctly, so "the well itself was the caller's word" never
-      hides inside "a tap box was asserted".
+      `ties_checked_by_assertion`, which names those whose tap region or
+      net did (`ties[].tap_boxes`, issue #2234, or `ties[].anchor`, issue
+      #9067) — two distinct claims, reported distinctly, so "the well
+      itself was the caller's word" never hides inside "a tap box or a net
+      was asserted".
       **A block whose one drawn tub layer carries two differently-biased
       well classes** — device-body wells on one rail beside a vertical
       bipolar's base tub on the other, ordinary for a bandgap/bias block on
@@ -786,7 +881,11 @@ written to every block.
       (`uncovered_tap_area_um2` / `uncovered_tap_fraction`). Zero
       `erc.missing_tie` covers only what the assertion covers; tap geometry
       outside it was never examined, and a non-zero uncovered fraction means
-      the assertion no longer spans the drawn device contacts. Reporting
+      the assertion no longer spans the drawn device contacts. Both figures
+      are over the substrate side of the `tap_layer` — the geometry outside
+      every drawn well a sibling tie declares (issue #9344) — so a block
+      with a drawn n-well beside its asserted substrate carries none of the
+      well-side diffusion in either number. Reporting
       only — `klt signoff` does not grade it.
       **The spec's own coverage of the layout must be disclosed, not
       assumed** (issue #2389), on the same principle item 3 applies to a
@@ -1142,11 +1241,20 @@ than the disclosure. The rule binds the writer, from now on.
   `provenance.input.content_hash` (a mismatch renders the item `unmet`),
   and that self-report is then checked against the **artifact itself** by
   re-hashing the input the envelope names — reported per citation as
-  `input_verified: true | false | null` (issue #2196), never graded on. A
-  `null` there means the freshness claim was only ever compared to another
-  claim: two statements about a revision, neither of which is the revision.
-  Committing evidence beside the artifact it names (so the path resolves
-  from the repo) is what turns that `null` into a real check.
+  `input_verified: true | false | null` (issue #2196). For a report that
+  re-hashes the layout it ran on — a `klt drc`, `lvs`, `extract` or `erc`
+  report, on every item that accepts it (items 2, 3, 4 and 11) — that answer
+  is graded (issues #9705, #10181, #10212): a layout that no longer matches
+  (`false`) renders the item `unmet` with `stale_evidence`, the
+  stale-evidence case this rule names, while `true` and `null` keep the
+  grade. The digital-flow reports are graded the same way (issue #10460), on
+  items 5 and 7: a `klt sta` report whose DEF or netlist changed, and a `klt
+  functional-verification` report one of whose recorded sources changed. For
+  every other kind it is disclosure only. A `null` there means the
+  freshness claim was only ever compared to another claim: two statements
+  about a revision, neither of which is the revision. Committing evidence
+  beside the artifact it names (so the path resolves from the repo) is what
+  turns that `null` into a real check.
 - **Coverage honesty.** A verdict's blind spots (deck holes, warning-level
   mismatches, uncombined evidence legs) are part of the claim and travel
   with it.

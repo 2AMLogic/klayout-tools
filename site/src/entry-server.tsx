@@ -4,6 +4,7 @@ import { loadLayouts } from "./data/loadLayouts";
 import { getBuildSha, commitUrl } from "./data/buildInfo";
 import type { Layout } from "./data/types";
 import type { FooterProps } from "./components/Footer";
+import { cleanCopy } from "./lib/utils";
 
 /**
  * Server-only entry point (issue #92 migration from Astro).
@@ -14,12 +15,9 @@ import type { FooterProps } from "./components/Footer";
  *   - `vite.config.ts`'s dev middleware calls `server.ssrLoadModule` on this
  *     same file so `npm run dev` serves real (HMR'd) content instead of a
  *     placeholder.
- *
- * `loadLayouts`/`getBuildSha` touch `node:fs`/`node:child_process` — safe
- * here, but must never be imported from client-bundled code (see
- * `src/components/Footer.tsx`'s doc comment).
  */
 const REPO_URL = "https://github.com/2AMLogic/klayout-tools";
+const SITE_ORIGIN = "https://klayout-tools.org";
 
 export function getLayouts(): Layout[] {
   return loadLayouts();
@@ -40,14 +38,29 @@ export function renderPage(data: PageData): string {
 }
 
 export const INDEX_META = {
-  title: "klayout-tools — IC layout for AI agents",
+  title: "klayout-tools · IC layout for AI agents",
   description:
-    "Headless, JSON-first tools that let AI agents parse, check, generate and verify chip layouts on open PDKs: a klt CLI and an MCP server built on KLayout. The kicad-tools playbook, one layer down the stack.",
+    "Agent-native IC design on open PDKs: headless schematic, SPICE, GDSII layout, DRC/LVS, 3D PEX, and place-and-route via the klt CLI and MCP server.",
+  canonicalUrl: `${SITE_ORIGIN}/`,
+  ogImage: `${SITE_ORIGIN}/og.png`,
 };
 
-export function detailMeta(layout: Layout): { title: string; description?: string } {
+export function detailMeta(layout: Layout): {
+  title: string;
+  description?: string;
+  canonicalUrl: string;
+  ogImage: string;
+} {
+  const renders = layout.renders;
+  const primaryRender = renders ? renders["overview"] ?? Object.values(renders)[0] : undefined;
+  const ogImage = primaryRender
+    ? `${SITE_ORIGIN}/blocks/${layout.slug}/${primaryRender.replace(/^\.?\//, "")}`
+    : `${SITE_ORIGIN}/og.png`;
+
   return {
-    title: `${layout.name} — klayout-tools`,
-    description: layout.description,
+    title: `${layout.name} · klayout-tools`,
+    description: layout.description ? cleanCopy(layout.description) : undefined,
+    canonicalUrl: `${SITE_ORIGIN}/${layout.slug}/`,
+    ogImage,
   };
 }

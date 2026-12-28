@@ -51,9 +51,13 @@ Design notes:
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Sequence
 from typing import Any
+
+from ._text import read_text
+from .place_and_route_blockage_audit import IN_BLOCKAGE_UNMEASURED, in_blockage_counts
 
 #: ``power.placed.evidence`` when the DEF was read and parsed: every count
 #: in the block is a real measurement, and a ``0`` means zero.
@@ -110,20 +114,6 @@ _WIRING_KEYWORDS = frozenset({"ROUTED", "FIXED", "COVER", "SHIELD"})
 #: its orientation). Excluded so an orientation is never miscounted as a
 #: second via.
 _DEF_ORIENTATIONS = frozenset({"N", "S", "E", "W", "FN", "FS", "FE", "FW"})
-
-
-def read_def_text(def_path: str) -> str | None:
-    """Return ``def_path``'s text, or ``None`` if it cannot be read.
-
-    ``errors="replace"`` matches the existing DEF scans in this package: a
-    stray non-UTF-8 byte in a comment must not turn a readable file into
-    "no evidence".
-    """
-    try:
-        with open(def_path, encoding="utf-8", errors="replace") as handle:
-            return handle.read()
-    except OSError:
-        return None
 
 
 def parse_def_component_masters(text: str) -> dict[str, int] | None:
@@ -416,6 +406,8 @@ def audit_power_delivery(
     power_net: str | None,
     ground_net: str | None,
     expect_fillers: bool,
+    blockages: Sequence[tuple[float, float, float, float]] = (),
+    cell_lef: str | None = None,
 ) -> dict[str, Any]:
     """Measure what power delivery the run at ``def_path`` actually placed.
 
@@ -437,6 +429,11 @@ def audit_power_delivery(
     places them (``"route"``); a ``"place"``-stage DEF legitimately has
     none, and reporting that as a hole would be a false alarm.
 
+    ``blockages`` (issue #10925) are the ``macros[].halo``/``keepout``
+    rectangles in microns and ``cell_lef`` the LEF that sizes the tap/endcap
+    masters; they yield ``tapcells_in_blockage``/``endcaps_in_blockage``
+    (:mod:`klayout_tools.place_and_route_blockage_audit`).
+
     Returns the ``power.placed`` response block -- see
     ``docs/cli/place-and-route.md`` for the field contract.
     """
@@ -447,14 +444,13 @@ def audit_power_delivery(
     special_nets = parse_def_special_nets(text)
     if special_nets is None:
         # A `SPECIALNETS` section that is present but structurally broken
-        # (record count disagrees with its header, or the file stops
-        # mid-record). Its grid cannot be measured, and a short read of it
-        # would grade as a *smaller but complete-looking* grid -- so the
-        # whole block is unavailable evidence, not a measurement.
+        # (count vs header mismatch, or a file stopped mid-record) is
+        # unavailable evidence, not a measurement -- a short read grades as
+        # a smaller-but-complete-looking grid; ``or ''`` narrows the type.
         return _unavailable_block(
             def_path,
-            f"DEF at {def_path} has a truncated or miscounted SPECIALNETS "
-            "section (its power grid cannot be measured)",
+            f"DEF '{os.path.basename(def_path or '')}' has a truncated or "
+            "miscounted SPECIALNETS section (its power grid cannot be measured)",
         )
     tapcells = masters.get(tapcell_master, 0) if tapcell_master else 0
     endcaps = masters.get(endcap_master, 0) if endcap_master else 0
@@ -485,6 +481,7 @@ def audit_power_delivery(
         "endcaps": endcaps,
         "fillers": fillers,
         "special_nets": special_nets,
+        **in_blockage_counts(text, blockages, cell_lef, tapcell_master, endcap_master),
     }
 
 
@@ -500,15 +497,15 @@ def _read_placed_masters(
     """
     if def_path is None:
         return None, None, unavailable_reason or "no DEF was written by this run"
-    text = read_def_text(def_path)
+    text = read_text(def_path)
     if text is None:
-        return None, None, f"DEF at {def_path} could not be read"
+        return None, None, f"DEF '{os.path.basename(def_path)}' could not be read"
     masters = parse_def_component_masters(text)
     if masters is None:
         return (
             None,
             None,
-            f"DEF at {def_path} declares no COMPONENTS section "
+            f"DEF '{os.path.basename(def_path)}' declares no COMPONENTS section "
             "(truncated or not a DEF)",
         )
     return text, masters, None
@@ -527,6 +524,7 @@ def _unavailable_block(def_path: str | None, reason: str | None) -> dict[str, An
         "endcaps": None,
         "fillers": None,
         "special_nets": None,
+        **IN_BLOCKAGE_UNMEASURED,
     }
 
 

@@ -11,6 +11,12 @@
 # only ever produce `No module named loom_tools.clean`. A stale binary now
 # fails loudly with a rebuild remedy instead (#4384).
 #
+# Not in `loom_exec_script_helper` form (lib/script-helper.sh) on purpose
+# (#17624): the helper does not probe, and its refusals are different text.
+# tests/test-clean-stale-binary.sh pins the probe and both refusals below (it
+# stages only lib/locate-daemon-bin.sh and lib/repo-root.sh), and
+# tests/test-repo-root-alias.sh pins the `Searched:` root.
+#
 # Usage:
 #   clean.sh             # Interactive cleanup
 #   clean.sh --force     # Non-interactive cleanup
@@ -25,8 +31,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=lib/locate-daemon-bin.sh
 source "$SCRIPT_DIR/lib/locate-daemon-bin.sh"
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+REPO_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 DAEMON_BIN="$(loom_locate_daemon_bin "$REPO_ROOT")"
 
 # Capability-probe before committing to the native path: a host mid-roll can

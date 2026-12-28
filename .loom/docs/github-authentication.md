@@ -272,8 +272,9 @@ exploration) starves the daemon.
   as `gh --paginate` does. GraphQL cursor pagination is never walked and
   stays `pu`. The walk changes how reads that gate decisions are fetched,
   so validate it on one host before enabling it more widely: with the
-  switch on, compare each site's `gh` spawn count (the `invoke github`
-  spans per operation) and each bucket's `x-ratelimit-used` delta over the
+  switch on, compare each site's `gh` spawn count (from `forge calls --by
+  caller`, not the `invoke github` spans: clean successful reads are sampled
+  ~1 in 10 since #16167, and a page walk is all reads) and each bucket's `x-ratelimit-used` delta over the
   same window against what `forge calls --by caller|bucket` charged. With
   the walk on, every page's `x-ratelimit-*` reading also feeds the bucket
   book (`forge_bucket_book::observe`). A walk never passes a partial
@@ -495,7 +496,11 @@ Every host is configured the same way. There is no per-host pinning:
   `github-app-token.sh`, so with it set credential delivery, agent writes and
   `merge-pr.sh` use that one App for every owner, while `forge token` (lease
   posting) ignores the env and follows `writers[]`. `forge identities` warns
-  when both are present.
+  when both are present. `forge may-write --repo acme/x` agrees with
+  `forge token --repo acme/x` (#13929): the probe mints the listed owner's
+  writer credential the same way before answering, so a writer-covered owner
+  reads as writable when the mint works, and a failed mint is refused with
+  the mint failure named (never a guess).
 
   Each withdrawal is exported as a `forge.reader.withdrawn` span
   ([`telemetry-schema.md`](telemetry-schema.md)), and `loom-daemon status`
@@ -561,6 +566,11 @@ silently, so it would send the key to GitHub instead.
   "keyRefs": {
     "example-org": "ssm:///github-proxy/profiles/relay-host-example-org/key",
     "other-org":   "ssm:///github-proxy/profiles/relay-host-other-org/key"
+  },
+  "git": {
+    "keyRefs": {
+      "example-org": "ssm:///github-proxy/profiles/loom-fleet-git-example-org/key"
+    }
   }
 } }
 ```
@@ -572,7 +582,7 @@ silently, so it would send the key to GitHub instead.
   grant), so no key file sits on the host. It is always read with an
   explicit `--region`: `region`, else `AWS_REGION`, else
   `AWS_DEFAULT_REGION`. With none of these set, `ssm://` refs are refused
-  (logged once) and that owner keeps today's routing. The read runs as the
+  (logged once) and reads for that owner require a reader or shed. The read runs as the
   host's instance role: `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, the static key
   variables, the web-identity and container-credential variables
   (`AWS_ROLE_ARN`, `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_CONTAINER_CREDENTIALS_*`)
@@ -588,6 +598,23 @@ silently, so it would send the key to GitHub instead.
   default credential chain. A failed read logs the exit code and the CLI's first stderr line. `file:<path>` must be an
   owner-only file outside every checkout. An owner with no ref keeps
   today's routing.
+- **`git.keyRefs`** (`git.key_refs` accepted too, #14935): owner → where
+  that owner's **Git-read** key is read, for private-seat preparation
+  clones and fetches through the relay's git transport. This is a
+  *separate* key from `keyRefs`: the relay serves `git-upload-pack` only to
+  a Git-enabled read profile — a routed `read` profile on the Worker with a
+  `repos` list naming the repositories — while every relay API profile
+  (`mode: relay`, no `repos`) has no Git access, and the Worker refuses
+  `git-receive-pack` for every profile, so pushes always stay on the direct
+  owner-authorized path. Rollout is therefore: a manifest profile edit on
+  the relay (`{profile, backend, permission: "read", repos: [...]}` with
+  its own key), then the external key reference here. With an entry for
+  the repository's owner, the daemon hands each `prepare` exec the relay's
+  `/<owner>/<repo>.git` URL and the key's Bearer header (never in argv,
+  repository configuration or logs); the Git processes carry no
+  installation token, and a refused profile, repository or key is an
+  actionable refusal, never a silent switch to a direct fetch. An owner
+  with no entry — or no `git` block at all — keeps today's direct Git path.
 
 The daemon re-reads this block every minute. When it is set and `gh` is new
 enough, it publishes `.loom/gh-config-gateway/<owner>/` and rewrites it
@@ -600,46 +627,45 @@ never be committed. The key never appears in argv, logs or spans. From then
 on:
 
 - **Daemon reads** (facade reads and conditional ETag reads) try the
-  gateway profile before any reader App. A gateway refusal withdraws it like
-  a reader. Any gateway attempt that times out, gets a transport error, or
-  fails with a `5xx` is run once more on the readers, then the writer. That
-  includes a `5xx` GitHub relayed, which cannot always be told apart.
-  The gateway is **withdrawn** everywhere for five minutes only on its own
-  evidence: a transport error, a `5xx` it marked (`x-github-proxy-refusal`,
-  or its opaque `{error, request_id}` body), or one that never reached it
-  (no `x-github-proxy-version`, or an edge status `520`–`530`). A `gh` that
-  failed before sending is neither rerun nor an outage. Either way the
-  read continues to the readers, then the writer. A page walk under a
+  gateway profile before any reader App. When a gateway attempt times out,
+  encounters a transport error or returns a relayed `5xx`, available readers
+  can retry it. With no reader available, the read is shed. A gateway-signalled
+  outage withdraws the gateway for five minutes. Three consecutive rerun
+  failures within one process also trigger withdrawal. A page walk under a
   gateway profile follows next links only on its `api_host`.
 - **Agent `gh` calls**: the front sends a read to the gateway only when it
   can classify it *and* name its owner for certain.
   - The reads it classifies: `issue|pr view|list`, `pr checks|diff`,
-    `repo view`, `run|workflow view|list`, `label list`, and `gh api <path>`
-    that is not `graphql`, has no method, field or input flag, and uses only
-    flags that shape is known to take.
+    `repo view`, `run|workflow view|list`, `label list`, `gh search
+    issues|prs` confined to exactly one `--repo owner/repo`, and
+    `gh api <path>` that is not `graphql`, has no method, field or input
+    flag, and uses only flags that shape is known to take.
   - A call whose `--json`/`--jq`/`--template` names a `viewer*` value is
     answered for the caller, so it stays on the caller, as do `issue|pr
     status`.
-  - The owner comes from the last `-R` (attached `-Rowner/repo` too), a
-    `repos/<o>/<r>` path, a positional `github.com` URL, `GH_REPO`, or a lone
-    `origin` remote. A flag's value is never read as a URL, and when two
+  - The owner comes from the last `-R` (attached `-Rowner/repo` and
+    `github.com/owner/repo` too), a `repos/<o>/<r>` path, a positional
+    `github.com` URL, `GH_REPO`, or a lone `origin` remote. A flag's value is never read as a URL, and when two
     sources disagree the call stays direct.
   - Everything else stays on the session's credential: every mutation,
-    `gh api -X …`, GraphQL, search, `gh release`, `gh auth git-credential`,
+    `gh api -X …`, GraphQL, any other search (it could come back short on a
+    credential that sees less), `gh release`, `gh auth git-credential`,
     `--watch`, `run view --log`, and any call on a TTY.
   - If the gateway attempt fails with a `5xx` or a transport error, the
-    front runs the same call direct and books it as direct. On the
-    gateway's own evidence (as above) it also skips the gateway for five
-    minutes.
+    front tries an available reader or sheds. Separate one-shot fronts do
+    not accumulate consecutive failures. Once a front records a gateway
+    outage, later fronts sharing its cache honor the hold.
 - **Writes, git and releases** are unchanged: the writer App, no `api_host`.
 - **`GH_NO_UPDATE_NOTIFIER=1`** is set for the daemon and every agent,
   whether or not a gateway is configured.
 
 **Break-glass.** Unset `forge.gateway`. Within a minute the profiles are
 removed, agents stop being offered them, and routing is exactly what it was
-before. The same holds below gh 2.100.0, which is logged once. The fleet
-store fetch never goes through the gateway, so the store can always be read
-to unset it.
+before. To unset the gateway independently of the fleet store, set
+`forge.gateway` to `null` in the host-local `.loom-local/local.json`.
+A failed daemon version probe or an incompatible `gh` withdraws the gateway
+credentials and keeps the owner policy. Cacheable store reads for those
+owners use an available reader or shed until the gateway recovers.
 
 **Measuring it.** `loom.forge.calls` carries `route`: `gateway`,
 `direct_read` (a read that went to GitHub directly, through a reader App or
@@ -647,9 +673,35 @@ the writer), `direct` (writes and unclassified calls) or `none` (shed).
 The writer's read share is `route = direct_read` on the writer's `account`
 over all reads. A rise means a classifier gap, not an outage.
 
-Discovery listings can also skip GitHub, and the gateway, entirely: with a
-state mirror configured (`forge.mirror`), the work finder
-reads fresh listings from it and fall back to the paths above. See
+**`direct_read` from a read that is gateway-first.** A `direct_read` row
+does not mean the read is exempt or was never offered the gateway.
+`pr_planning` (the open-PR list, `pulls/{n}` mergeability, comment and CI
+reads of the role queues) and `stage_occupancy` (one issue listing per stage
+label) are both offered the gateway first, and neither is exempt (#15103).
+Their `direct_read` rows are a fallback, and the daemon log says which kind:
+
+- **Withdrawn.** The gateway was withdrawn when the read was routed, so a
+  reader App served it. The daemon log has `forge_identity: reader app
+  gateway withdrawn from <owner> <scope> for <n>s` or `forge_gateway: the
+  gateway did not answer (<caller>)` at the start of the window. A
+  withdrawal is not scoped to the caller that caused it: one caller's
+  refused request takes the gateway away from every read of that owner
+  until the window ends (#15134).
+- **Rerun.** The gateway's own attempt faulted: a `route=gateway` row with
+  `o=error` just before, then the read on a reader.
+- **No profile.** The process adopted none (a CLI run without
+  `LOOM_GH_GATEWAY_DIR`), the owner has no `keyRefs` entry, or the repo is
+  unresolved and the writer is the only credential.
+
+Correlate the rows with those log lines before reading a `direct_read` share
+as a classifier gap. On one gateway host on 2026-11-23, 99.98% of these two
+callers' `direct_read` rows fell inside a logged withdrawal window; outside
+one, all but one row per caller were `gateway` (#15134).
+
+Discovery listings can also skip GitHub and the gateway entirely. With a state
+mirror configured (`forge.mirror`) and `forge.mirror.discovery = "worklist"`,
+the step tick reads one worklist from it and falls back to the paths above
+for a repo it could not answer. See
 [`forge-events.md`](forge-events.md#the-state-mirror-forgemirror-discovery-reads-and-the-change-stream).
 
 ### The cached-permission window: `403 … not accessible by integration` (#6074)
@@ -715,58 +767,6 @@ rather than failing with "no uncommitted or unpushed changes" — so a 403 that
 lands between `git push` and PR creation costs one retry, not a full rebuild.
 If you find a `feature/issue-N` branch with no PR, re-run
 `./.loom/scripts/create-pr.sh` from it; do not rebuild.
-
-### Wrong-repo `GH_CONFIG_DIR`: `HTTP 404` / "could not resolve to a Repository" (2am#446)
-
-A **different** failure from the cached-permission window above: the
-credential isn't missing a scope, it's scoped to an entirely different
-repository. Observed live 2026-08-21 (a daemon-dispatched sweep on
-`loom-worker-2`): the dispatch environment's `GH_CONFIG_DIR` pointed at a
-different owner's flat `<workspace>/.loom/gh-config/` (a daemon workspace's
-own credential, minted for a different org), so every `gh` call against the
-target repo failed outright with one of:
-
-```
-GraphQL: Could not resolve to a Repository with the name '<owner>/<repo>'. (repository)
-gh: Not Found (HTTP 404)
-```
-
-`forge_gh_perm_safe`'s #6074 ladder above never fires for this signature — its
-classifier only matches the "not accessible by integration" wording, so rung 1
-(ambient) just fails outright. `sweep-lease-renew.sh`'s renewal loop failing
-on every cycle as a direct result was the incident's original symptom.
-
-`forge_gh_repo_safe` (also in `.loom/scripts/lib/forge-helpers.sh`) adds one
-more rung **on top of** — not instead of — the #6074 ladder: it tries
-`forge_gh_perm_safe` first (so a permission-scope 403 still recovers exactly
-as before), and only on a confirmed `is_repo_mismatch_error` signature
-escalates further:
-
-| Rung | Credential | Why |
-|---|---|---|
-| 1–3 | `forge_gh_perm_safe`'s own ladder (table above), tried first | an app-permission 403 recovers here, unrelated to this rung |
-| 4 | the **owner-partitioned** credential directory, `<daemon_workspace>/.loom/gh-config-by-owner/<owner>/` (owner parsed from `git remote get-url origin`, zero API calls) | a GitHub-App daemon workspace already maintains this directory *alongside* its flat `gh-config/` — see "Delivery mechanism (#4458)" above and FLEET.md's "Private-repo clones over ssh" contract — so the correctly scoped credential is usually already on disk right next to the wrong one that got exported |
-| 5 | `env -u GH_CONFIG_DIR` (drop it entirely) | when rung 4's directory doesn't exist, or also fails |
-
-Rung 4's directory is **derived from the current (wrong) `GH_CONFIG_DIR`
-itself** — no `hosts.yml` lookup, no hardcoded `loom` — by recognizing the
-flat `<X>/.loom/gh-config` shape and substituting
-`gh-config-by-owner/<owner>` for its final segment
-(`LOOM_GH_CONFIG_BY_OWNER_ROOT` overrides this for testing). The whole rung is
-**skipped** when `GH_CONFIG_DIR` was never set to begin with — there is
-nothing to escalate away from, and `env -u GH_CONFIG_DIR` would just replay
-rung 1 verbatim, the same "don't replay an identical attempt" rule rung 3 of
-the #6074 ladder already applies to itself.
-
-`is_repo_mismatch_error` is intentionally loose on the REST side (a plain
-`HTTP 404` on a genuinely missing issue/PR on a *correctly* scoped repo also
-matches) — safe here because `forge_gh_repo_safe` only ever retries the SAME
-call under a different credential and returns the last attempt's real error
-on failure, so an over-firing match costs one extra local `gh` call, never a
-wrong result.
-
-Wired call sites: none today. Its one caller, the tier-2.5 issue-body fetch,
-was deleted with tier-2.5 routing (#11665).
 
 ### Long-running sweep children and credential snapshots (#4458)
 
@@ -901,11 +901,120 @@ stopped it, and why it was hard to diagnose:
   The classifier does match secondary-limit phrasing, which is why the
   daemon's own every-workspace passes are gated on the breaker and a shell
   loop is not.
+- **A content-creation block is the fleet's, and the captain holds it
+  (#17575).** When GitHub refuses a step's lease comment with "temporarily
+  blocked from content creation", the step is refused
+  `content_creation_blocked` and the host tells the fleet-dispatch captain,
+  which refuses every host's claim `write_held` until `Retry-After` (or
+  `fleet-dispatch serve --write-hold-secs`, default 60) passes, then lets one
+  probe write through; its refusal re-arms the hold, its landing lifts it.
+  Before this every host kept claiming through the 2026-12-21 block (92
+  attempts in 30 minutes). The hold is soft state: a captain restart forgets
+  it, and the next refused lease comment reports it again.
+- **The captain budgets content creation (#17578, sized by #17602).** Behind
+  the same gate as the hold, the captain grants a permit per content-creating
+  write, from one bucket for the fleet's writer, at the fleet store's
+  `fleetDispatch.writeBudgetPerHour` (default 1800, any rate up to 10000, or
+  `off` to stop pacing while the hold stands; a malformed value falls to the
+  default and never switches pacing off). The default allows headroom over
+  the 21:00Z replay workload, an estimate from spawn counts, command counts
+  and assumed merges. It exceeds GitHub's published 500 an hour for one
+  actor. The App's own limit is unknown. In fleet mode a claim spends one on
+  its lease comment and is refused `write_queued` with `retry_after_s` when
+  none is free; a direct write asks on `/v1/write-permit`
+  (`loom-daemon fleet-dispatch write-permit acquire`). Which writes ask, and
+  which still go unpaced: [content-creation-budget.md](content-creation-budget.md).
 
 If you do have to visit several repositories from a shell, pace the
 invocations, and stop the whole loop at the first rate-limit refusal instead
 of moving on to the next repository. A partial answer with a healthy
 credential is better than a complete one that throttles the host.
+
+### Content-creating writes through the write Worker (#17593)
+
+GitHub limits how fast one identity may create content (comments, issues,
+pull requests, reviews), separately from the hourly quota. Until #17593 every
+such write from every host went direct to GitHub as the one dispatch App.
+On 2026-12-21 from 16:20 to 17:20 UTC, telemetry counted 598 invocations of
+four commands (`issue comment`, `issue create`, `pr create` and `pr comment`).
+How many succeeded is unknown. The first reported content-creation refusals
+came around 17:22 UTC, and dispatch stopped for about 30 minutes (#17573).
+
+The operator ruled on 2026-12-21 (recorded on #17593) that the writes which
+need no trusted author go through the `github-write` Worker, which writes
+as its own Apps and paces per App.
+
+**Off by default.** `forge.writeWorker.enabled: true` turns the route on
+(`LOOM_FORGE_WRITE_WORKER=1` / `0` overrides it either way for one process
+tree). With it off, nothing below runs: no key is read and no connection is
+opened. The client is the one `curation-complete` already uses
+(`fleet_curation_broker`): `GITHUB_WRITE_BROKER_URL`, and the host's
+`fleet-roles` caller key from `FLEET_ROLES_GITHUB_WRITE_KEY` or the `0600`
+file `~/.config/2am/github-write-fleet-roles.key`. With the route on and no
+usable key on a host, that host's writes stay direct and each says so on
+stderr.
+
+**Routed** (when the route is on):
+
+| Write | How it is made | Worker operation |
+|---|---|---|
+| An ordinary issue comment | `gh issue comment N --body/--body-file` through the agent `gh` front; `loom-daemon forge comment N` (`post-comment.sh`) | `comment` |
+| An ordinary PR conversation comment | `gh pr comment N …` through the front; `loom-daemon forge comment N --pr` | `comment_pr` |
+| An ordinary issue filing with only priority labels in the Loom namespace | `loom-daemon forge create-issue` (`create-issue.sh`) | `create_issue` |
+
+**Direct**, on the dispatch credential and under the captain's budget
+(#17578), each with its reason:
+
+| Write | Why it stays direct |
+|---|---|
+| Any comment carrying a Loom control marker: a lease or claim record, a verdict, a park or hold record, an operator decision or resolution, any other `<!-- loom:… -->` or role-namespaced (`<!-- champion:… -->`) marker, any other HTML comment, a `decision` code fence, a bare `loom:name=value` or `champion:token` record, a hold-release instruction (including “Clear the hold” and “Proceed with the merge”), a control phrase or role signature (`Champion Review:`, `Changes Requested`, `Automated by … role`, a line opening with ✅ or ❌), or a dependency declaration naming an issue (`Blocked by #12`, `Depends on #3`) | Loom reads control text by author ([`comment-trust.md`](comment-trust.md)). The Worker's Apps are not trusted authors, so a marker they posted would read as prose: the lease would not hold and the verdict would not count. The test is wide on purpose and does not look at quoting; an ambiguous body stays direct |
+| Every comment the daemon composes itself (lease records, stale-verdict notices, quarantine and watchdog notes) | They are the control surface above, and are not offered to the route at all |
+| PR creation (`create-pr.sh`, `gh pr create`) | It needs `pull_requests: write` on a pushed branch, which the Worker's issue and PR-comment Apps do not hold (operator ruling) |
+| Reviews (`gh pr review`, `post-verdict.sh`) | A verdict is control text, and the Worker offers no review operation |
+| Comment edits and deletes (`--edit-last`, `--delete-last`), issue and PR body edits, labels | Not content creation, and the Worker offers no edit operation to this route |
+| `gh issue comment` shapes the front does not reproduce exactly: a body on stdin or a one-shot stream (`--body-file -`, a pipe-backed `/dev/stdin`, or a FIFO), an editor or browser, a PR named by branch, a host-qualified repository, a raw `gh api …/comments` | The front routes only what it can parse without guessing. Use `--body` or `--body-file <path>` with a number |
+| A comment or filing whose target this checkout may not write ([`comment-trust.md`](comment-trust.md) § "Loom writes only to repos it manages") | The Worker's key reaches every repository its policy admits. The route asks the same managed-repository and WRITE question a direct write is asked, before any request, so it never widens where a role can write; the direct path then answers as it does today |
+| `gh issue create` typed directly | Roles file through `create-issue.sh`; a raw create keeps `gh`'s own behaviour |
+| A filing from Architect, Hermit or Auditor, or any filing with a Loom stage label, including `loom:triage`, `loom:architect`, `loom:hermit` and `loom:auditor` | Promotion checks the issue author. The Worker's basic issue App cannot supply the trusted provenance that gate requires. Proposal routing needs both Worker label support and provenance accepted by the existing promotion gate. Adding a stage label to `forge.writeWorker.createLabels` alone keeps the filing direct |
+| An ordinary filing requesting a priority label outside `forge.writeWorker.createLabels` | The operator's list restricts which priority labels the Worker may set |
+| A comment or filing past the Worker's limits (body over 60,000 characters, title over 256, more than 10 labels, an empty body) | The Worker would refuse it; no request is made |
+| GitHub Enterprise, Gitea, a host-qualified repository argument, or a checkout whose effective origin and selected target cannot be verified as the same github.com repository | The Worker addresses github.com by owner and repository name. A permission grant on another host cannot authorize sending it the body |
+
+**Worker responses**
+
+| Response | Action |
+|---|---|
+| `2xx` with the expected result | Print the URL or the requested JSON. The Worker can confirm an earlier write by replaying its result. |
+| `429` or `503 pacing_unavailable` | Wait within the 45-second budget, or exit `75` when every attempt is known to have been refused before writing. A daily cap immediately defers. The filing wrapper passes this exit code to its caller. |
+| Transport failure, timeout or other `5xx` | Retry in this command with the same caller, payload and key. After at most four attempts, an unresolved write exits `1` and requires reconciliation. |
+| A recognized pre-write policy refusal, such as `403 repo_not_allowed`, `403 label_refused`, `400 not_a_pull_request` or `503 not_configured` | Use the direct path only when every attempt is known to be unwritten. |
+| Unknown response, unreadable success, or a refusal after any possibly committed attempt | Exit `1` and reconcile. A later throttle or policy refusal settles only its own attempt. Issue JSON reports `may_exist: true`. |
+| `401` or `409` | Exit `1`. Inspect the credential or key conflict. An earlier uncertain attempt still requires reconciliation. |
+
+**Retries and handoff.** The content key covers the operation, repository,
+target and payload. It survives a change of sweep. The Worker retains replay
+records for 24 hours **per authenticated caller**. Two hosts with different
+caller keys cannot replay each other's records. Before a new submission, Loom
+reads the target's GitHub comments or issues over that window. A matching
+Worker App author, fleet attribution, operation, marker key and payload recover
+the existing URL across callers. An incomplete read or an edited matching write
+stops the command for reconciliation.
+
+Only exit `75` schedules a later attempt. After an uncertain exit, stop
+automatic submission. Carry the reported operation, repository and marker key
+into the handoff. Inspect the target's comments or filed issues on GitHub for
+the Worker App's matching `<!-- 2am-bot-issues <caller> <op> <key> -->` and
+payload. Use the existing URL if present. If the original attempt is still
+outstanding or its outcome cannot be established, keep the write stopped.
+Resubmit only after confirming that it finished without creating the content.
+
+**What a routed write looks like.** The comment or issue is authored by the
+Worker's App (`2am-bot-issues-…[bot]` or `2am-pr-write-…[bot]`), ends with
+the Worker's attribution footer, and an issue also carries `bot-filed`. Its
+author is not a trusted one, so it is prose to every Loom reader: it is not a
+trusted input to a step's fingerprint and cannot carry a marker. It does not
+appear as an `invoke github` write on the dispatch credential; the Worker's
+own telemetry (`service.name = github-write`) records it per host key.
 
 ## Filing issues under GraphQL exhaustion
 
@@ -915,6 +1024,12 @@ issues with `./.loom/scripts/create-issue.sh`, never a bare `gh issue create`.
 Full recipe, the atomic create+label requirement, the scripted
 `forge_gh_create_issue_rl_safe` equivalent, and why `loom-daemon forge issue
 create` is NOT a fallback: [`gh-issue-create-rest-fallback.md`](gh-issue-create-rest-fallback.md).
+
+**Exception (#13978): a foreign public repo the App is not installed on.** There
+`create-issue.sh` and `forge create-issue` are refused (`NOT_IN_INSTALLATION`, the
+#9548 guard, unchanged) and a raw `gh issue create -R <repo>` is the sanctioned
+interim route; do not park the report for an operator. When and how:
+[`gh-issue-create-rest-fallback.md`](gh-issue-create-rest-fallback.md#foreign-public-repo-not_in_installation---raw-gh-issue-create--r-interim-13978).
 
 ### The duplicate backstop, and what makes it refuse (exit 3)
 

@@ -1,6 +1,6 @@
 # Fleet Observability: end-to-end reference
 
-> Epic [#4702](https://github.com/rjwalters/loom/issues/4702), Phase 4
+> Epic [#4702](https://github.com/2AMLogic/loom/issues/4702), Phase 4
 > (#4860). This is the single entry point tying the whole pipeline together —
 > **daemon config → wire schema → exporter → Cloudflare backend → dashboard
 > views** — matching the map-plus-links pattern `daemon-reference.md` and
@@ -24,7 +24,6 @@
 - [4. The backend: deploy your own Cloudflare Worker](#4-the-backend-deploy-your-own-cloudflare-worker)
 - [5. Authenticated vs. public: two views, one redaction policy](#5-authenticated-vs-public-two-views-one-redaction-policy)
 - [5b. Doc-maintenance throughput (Guide, local-only, issue #6136)](#5b-doc-maintenance-throughput-guide-local-only-issue-6136)
-- [5c. Merge-admission-recheck outcomes (merge-pr.sh, local-only, issue #6978)](#5c-merge-admission-recheck-outcomes-merge-prsh-local-only-issue-6978)
 - [5d. Non-daemon emitters onto the same backend (2am elastic compute, Issue #8304)](#5d-non-daemon-emitters-onto-the-same-backend-2am-elastic-compute-issue-8304)
 - [6. The operator reference instance](#6-the-operator-reference-instance)
 - [Map of every detail doc](#map-of-every-detail-doc)
@@ -83,11 +82,31 @@ Precedence is **env > config > default**, the same rule every other
 | `endpoint` | `LOOM_OBSERVABILITY_ENDPOINT` | unset (disables export) |
 | `ingestKeyFile` | `LOOM_OBSERVABILITY_INGEST_KEY_FILE` | `$HOME/.loom/observability/ingest.key` |
 | `batchSize` | `LOOM_OBSERVABILITY_BATCH_SIZE` | 50 |
+| `maxBatchBytes` | `LOOM_OBSERVABILITY_MAX_BATCH_BYTES` | 4,194,304 bytes (4 MiB) |
 | `flushIntervalSecs` | `LOOM_OBSERVABILITY_FLUSH_INTERVAL_SECS` | 30 |
 | `queueCapacity` | `LOOM_OBSERVABILITY_QUEUE_CAPACITY` | 2000 |
 | `exporter` | `LOOM_OBSERVABILITY_EXPORTER` | unset ⇒ no exporter; `"otlp"` (§3). The retired `"https"` is skipped with a warning (#12813) |
 | `exporters` | — (config only) | unset ⇒ `exporter` (§3); an `otlp` entry may carry `headers_file` (§3) |
+| `seatVolumeSampleIntervalSecs` | `LOOM_OBSERVABILITY_SEAT_VOLUME_SAMPLE_INTERVAL_SECS` | 900 — seconds between private workspace volume walks; whole seconds 180–86,400 accepted (§3c, #17497) |
 | `claudeCodeTelemetry` | `LOOM_CLAUDE_CODE_TELEMETRY_*` | off — a nested, separately-resolved block (#9215) |
+
+`batchSize` limits the number of queued envelopes considered per flush.
+`maxBatchBytes` limits the **encoded OTLP JSON body** of each HTTP request,
+including its resource and scope wrappers. The first valid positive integer
+wins in this order: `LOOM_OBSERVABILITY_MAX_BATCH_BYTES`, the selected
+`observability.exporters[].maxBatchBytes` object field, the shared
+`observability.maxBatchBytes` field, then 4 MiB. A singular exporter or a
+string entry uses the shared field. For a receiver that caps requests at
+one MiB, set `"maxBatchBytes": 1048576` next to `batchSize` or on its exporter
+object.
+
+The queued exporter splits requests over the configured limit and requests
+explicitly refused for size (HTTP 413 or an explicit HTTP 400 size message).
+It processes the resulting groups in order. An irreducible oversized
+envelope records `request_too_large` in the durable loss ledger. Ordinary
+HTTP 400 responses keep their existing `status_400` behavior. This byte
+setting applies to the queued exporter. Raw worker relay forwarding keeps
+its own request policy.
 
 `claudeCodeTelemetry` is the one sub-block that configures **someone else's**
 exporter: the OTel environment a spawned worker's own Claude Code session needs
@@ -163,7 +182,7 @@ exporter is configured**):
 
 OTLP is the only exporter (#12813 removed the native JSON-over-HTTPS `POST
 /ingest` one). `OtlpExporter` (epic Phase 4, issue
-[#4858](https://github.com/rjwalters/loom/issues/4858)) translates
+[#4858](https://github.com/2AMLogic/loom/issues/4858)) translates
 `TelemetryEnvelope` batches into OTLP logs (`/v1/logs`) and metrics
 (`/v1/metrics`) requests, batched (`batchSize`), retried with jitter, and
 backed by the durable disk queue so a sink outage or a sleeping host never
@@ -668,6 +687,89 @@ values) is applied at emit, before the durable queue, and again at export;
 labels are listed in
 [`telemetry-schema.md` → `metric.points`](telemetry-schema.md#metricpoints).
 
+**Private workspace volume walks (#14678, #17497).** `loom.host.codex_workspace_volume.used_bytes{account}`
+and `.total_used_bytes` report the allocated bytes of the host's managed seat
+volumes. One **pass** measures **one** seat: it lists the inventory, re-checks
+the identity of every volume that still backs a retained reading, verifies the
+chosen volume's ownership and Docker-managed backing path, and runs `du -skx`
+on that one directory inside a short-lived, read-only, network-less container
+that never pulls an image. The cost is a metadata and directory-tree traversal
+— many small reads and no file data — so a cold walk of a 3 TB network volume
+has been recorded at 33–147 s while a warm one takes seconds. One read is
+capped at 175 s and the whole pass ends within 180 s whatever happens. Passes
+run off the host-health loop and never overlap: a tick that finds the previous
+pass still running is skipped, not queued, and ticks missed while the collector
+was busy are not replayed. The sampler therefore reads for at most 175 s of
+each interval — 19% at the default cadence, where the former fixed
+three-minute cadence allowed up to 97% and let slow walks keep the host's
+disk-busy gauge high for most of each interval.
+
+The cadence is `observability.seatVolumeSampleIntervalSecs`: a whole number of
+seconds from 180 (one pass budget — a faster timer would only tick while a
+pass is still running, and would scan tightly whenever a pass fails at once)
+to 86,400 (one pass a day leaves a many-seat total incomplete for days),
+default 900 (15 min). It resolves **env > config > default** like every other
+`observability.*` key. A whole number of seconds outside that range is named
+in a warning and gives way to the next tier, and a config value that is not a
+whole number at all is dropped when the block is read, so a typo can neither
+stop the walks nor run them back to back. The collector builds its
+timer from the resolved value once at startup, so a change takes effect at the
+next daemon start; the setting is independent of `flushIntervalSecs`, of the
+fixed 5 s host-status sample and of the 5 min `host.health` cadence. Two
+periods follow from it: one **pass** per interval, and one re-measurement of a
+**given seat** per `interval × seats`, because each pass advances one seat. A
+15-seat host therefore needs 15 × 900 s = 3 h 45 min to produce its first
+complete `total_used_bytes` at the default (45 min at the old cadence), and
+that rotation is also the freshness window: the total is emitted only when
+every volume in the latest inventory has a successful reading no older than one
+rotation, and a failed, replaced or unverified volume withholds it until that seat is
+measured again (a removed volume leaves the roster at once, and the remaining
+seats can produce a total on that pass). A per-seat gauge is a point at measurement
+time, not a series renewed every interval; alert on its absence over
+`interval × seats` plus one interval, not over a few minutes.
+
+**Reading `disk_io_busy` during a walk.** `loom.host.disk_io_busy` is derived
+from the cumulative I/O-milliseconds counter in `/proc/diskstats`. Each sample
+takes the **maximum of that counter across whole disks** and the gauge is the
+difference between consecutive maxima over elapsed time. It is therefore not
+"the busiest disk during the window": if disk A stays at 10,000 ms while disk
+B advances from 0 to 5,000 ms in five seconds, the maximum does not move and
+the gauge reads zero although B was busy throughout. Check the device that
+holds the seat volumes individually (`/proc/diskstats` or `iostat -x`) when
+it is not the disk with the largest counter, as part of the 24-hour
+observation. `loom.host.disk_io_busy_ewma_30s` smooths the gauge over 30 s. The sampler's own
+reads count toward it like any other workload's. A metadata walk issues
+thousands of small reads back to back, which keeps a request in flight nearly
+continuously even when each completes in well under a millisecond and
+throughput is a few MB/s, so the gauge reads 0.6–0.8 at low latency. A high
+busy fraction means "I/O in flight most of the time", not "saturated": read it
+alongside `loom.host.disk_read_bytes_per_sec`, the device's own latency and
+the host's I/O pressure-stall `full` line. At the default cadence the EWMA
+rises during a cold walk and decays within roughly two minutes of its end,
+about every 15 minutes.
+
+**The other routine walk: seat reclaim.** The sampler is not the host's only
+periodic walk of the seat volumes. The private-workspace seat-reclaim walk
+(`private-workspace seat-reclaim`, see
+[`private-session-dispatch.md`](private-session-dispatch.md)) runs Git's
+status over every linked checkout of every clone in every seat volume, seat
+after seat, and reads the same metadata the sampler does. On a 14-seat crew
+host a walk took 351–1,178 s and held the device at about 0.9 busy with
+8–12 MB/s of reads; at its former 30-minute cooldown that was 38% of the
+day, and once the sampler had slowed it alone held the daily median on
+crew-1 to crew-4 at 0.48–0.58. Since #17497 the scheduled reaper's routine
+tick waits for `scratchReclaim.seatWalkIntervalSecs` (6 h by default), which
+makes the walk 3–5% of the day on that host, while the eager pass below the
+free-space floor still starts one per 30 minutes. The sampler's bound and the
+walk's measured share are what the #17497 target rests on: the daily
+**median** on an otherwise idle host is expected to stay below 0.10, to be
+confirmed by a day of samples on a deployed host. The daemon log names each
+walk's cost — `private_workspace seat_reclaim: off-tick walk from … finished
+in <seconds>s — <n> seat(s): …` — so a host's seat-walk duty cycle is those
+durations summed over a day and divided by 86,400. A daily median near 0.8
+means something else is reading, or a walk is running far more often than
+configured: read that line first.
+
 **Queue dwell and starvation (#8856).** Each multi-workspace tick also emits
 `loom.queue.*` from the same per-issue ready-queue rows that `loom-daemon queue`
 shows (#8852). A row is *waiting* in one of two states. `ready` means only
@@ -717,10 +819,11 @@ sweep finishing to the next issue-sweep dispatch
 (`loom.dispatch.slot_turnaround` / `.samples`). The tick adds idle slots
 (`loom.dispatch.idle_slots`) and the slot-seconds left idle while ready work
 waited (`loom.dispatch.idle_slot_seconds`). Busy slots by role (#11847,
-`loom.dispatch.busy_slots{role}`) split the load: `role="sweep"` is the issue
-sweeps (so `busy_slots{role="sweep"} + idle_slots = max_concurrent`), and each
-role-runner role has its own series, with the role pool's ceiling and spare
-in `loom.dispatch.role_max_concurrent` and `loom.dispatch.role_idle_slots`.
+`loom.dispatch.busy_slots{role}`) split the load under one host budget
+(#17548): `role="sweep"` is the steps, and each role-runner role has its own
+series, so `Σ busy_slots + idle_slots = max_concurrent`. The budget itself is
+`loom.dispatch.role_max_concurrent`, and `loom.dispatch.role_idle_slots` is
+what a role run could take now, the steps' slots deducted.
 Forge label-stage dwell is not exported by the daemon (the sampler and
 `loom.forge.stage_dwell` / `loom.forge.stage_items` were deleted in #12316):
 dwell is a consumer's computation over the mirror's per-item label times.
@@ -728,14 +831,24 @@ The fleet-captain gauge producer (`fleet.captainGauges`, `loom.captain.*`) was
 removed in #11406: every host reads the snapshot's `loom:blocked` listing itself.
 Details are in [`telemetry-schema.md`](telemetry-schema.md#metricpoints).
 
-**Merge-chain re-date pressure (#10163).** Three gauges track the #8508
-re-date remedy over a trailing 24 h (retired by #12063; the gauges stay to show
-it reaching zero, #10888): `loom.merge.redate_prs{state}`
-(`landed`, `pending`, `stuck`), `loom.merge.redates_max{state}` and
-`loom.merge.time_to_land_max`. They are read from local `git log` on the
-`host.health` cadence, with no forge call. A non-zero `stuck` series is a
-merge-chain head that `main` keeps moving under. Details are in
+**Capacity waits, eligible work and holds (#17721).** The waits that stop a
+runnable candidate are five `loom.dispatch.decisions` reasons, not one:
+`capacity` (a full slot), `rate_limited`, `spawn_wait`, `write_held` and
+`draw_stopped`. Beside the listed backlog (`loom.dispatch.candidates`),
+`loom.dispatch.eligible` is the part that passed every per-item skip reason,
+and `loom.dispatch.held{reason}` is `1` while a rate limit or a workspace
+hold (an exhausted account pool's `token_pool` among them) keeps work out of
+the tick's reasons entirely — on a breaker-skipped tick too, which exports
+nothing else. The pool-limited share of a host's time is the time-average of
+`held{reason="token_pool"}`; the definitions, the partial-hold case and what
+a reader of the old single `capacity` reason must sum are in
 [`telemetry-schema.md`](telemetry-schema.md#metricpoints).
+
+**Merge-chain re-date pressure (#10163).** The `loom.merge.redate_prs{state}`,
+`loom.merge.redates_max{state}` and `loom.merge.time_to_land_max` gauges that
+tracked the #8508 re-date remedy were removed in #15776: the remedy was retired
+by #12063 and the #10888 before/after measurement is closed, so no host samples
+them any more.
 
 **Retried fleet dispatches (#12875).** When the fleet-dispatch captain
 grants an item and step again after an earlier assignment of the same repo,
@@ -757,16 +870,18 @@ out earlier (`workspace_halted`, `parked`,
 `host_constraint`, a backoff, a cooldown, …) had no per-issue SigNoz record
 at all before this. Every ready-queue row now gets a `loom.dispatch.disposition`
 span on a disposition transition (including first sight), on a periodic
-refresh (`LOOM_DISPATCH_DISPOSITION_REFRESH_SECS`, default 600s = 10 min), or
-once as a terminal `left_queue` record when it leaves a repo whose listing
-succeeded. Sampled from the collector's periodic pass (the same cadence as
-the other queue samples), never the tick loop, so a disposition lasting less than one
-collector interval can be missed; a 10-minute-or-longer lookback still always
-contains the current state of every queued issue. Every queued row becomes a
-span (no volume cap: a cap would make which items carry facts depend on
-iteration order), and a row whose repo root never resolved to a forge slug is
-dropped and counted as `reason="unresolved"` rather than exported with a local
-path. `loom.dispatch.admission` also gained `loom.repo`/`loom.repo.visibility`
+refresh (`LOOM_DISPATCH_DISPOSITION_REFRESH_SECS`, default 150 seconds of
+source time), or once as a terminal `left_queue` record when it leaves a repo
+whose listing succeeded. A 30-second timer checks for a newer completed tick
+using cached identities. It shares the collector loop with host snapshots and
+backfill, whose work can delay the check. The existing five-minute host snapshot
+pass resolves repo identities and counts unresolved rows. The span
+timestamp is the source tick's completion time; the envelope records when
+the collector offered it. Warm repos can refresh while other identities are
+unresolved. Missing rows in failed or incomplete listings keep their last
+observation. The export has no row cap. Rows without a resolved forge slug
+are counted as `reason="unresolved"` and omit any local path from telemetry.
+`loom.dispatch.admission` also gained `loom.repo`/`loom.repo.visibility`
 in the same change, so `loom.issue` is no longer ambiguous on a multi-repo
 host. Full attribute table in
 [`telemetry-schema.md`](telemetry-schema.md#loomdispatchdisposition-issue-9222-per-issue-why-is-it-waiting).
@@ -794,8 +909,10 @@ vocabulary (`loom.queue.disposition`'s wire values):
 A `workspace_halted` row names its cause on `loom.queue.halt_cause` (#9673):
 the closed-vocabulary `work_finder::halt_cause` token (#9017) — `main_red`,
 `gate_pending`, `token_pool`, `preflight_advisory`, `drain`,
-`write_scope` (#9548), `ci_billing`, `install_incompatible`, `daemon_too_old`,
-`maintain_only`, `weight_zero` (`breaker` and `disk_reservation` were removed
+`write_scope` (#9548), `install_incompatible`, `daemon_too_old`,
+`maintain_only`, `weight_zero`, `link_root_missing` (#16408: the checkout is
+a linked install whose link root is missing on this host) (`breaker` and
+`disk_reservation` were removed
 by #12406) — so
 "which hold is this repo under" is filterable straight from the span, no
 join needed. The attribute is absent on a cause-less legacy row (a
@@ -890,7 +1007,26 @@ every span also names the endpoint: `github.route` (a template such as
 `/repos/{owner}/{repo}/pulls/{n}`, from the same finite table as gh-shim's
 `github.api.route`), `http.request.method`, and `github.command` (`pr view`
 for an agent front read), so `api.rest` and `agent_gh_front` spend can be
-ranked by route. Role steps emit a
+ranked by route. Since #17574 every span also carries `github.write_class`
+(`content_creating` for a comment, an issue, a PR or a review, a closing or
+reopening comment included; `other_write` for any other write; `read`), so
+content creation can be counted on its own. One creation is one
+`content_creating` span: when a facade invocation runs `gh` through the agent
+front, the front's nested span of that call is `other_write`, and a creation
+is never sampled out. A GraphQL mutation an agent sends itself is not counted.
+Count those spans and nothing else, front or no front
+(full rule in [`telemetry-schema.md`](telemetry-schema.md)):
+
+```sql
+SELECT toStartOfMinute(timestamp) AS minute, count() AS content_creations
+FROM signoz_traces.signoz_index_v3
+WHERE name = 'invoke github'
+  AND attributes_string['github.write_class'] = 'content_creating'
+  AND timestamp >= now() - INTERVAL 1 HOUR
+GROUP BY minute ORDER BY minute
+```
+
+Role steps emit a
 `pass.verdict` per artifact; Champion
 steps add `pass.verdict` rows with `mechanism=step:champion` (Judge steps and
 verdict-writing Judge ticks add `mechanism=step:judge`, #12362) and a
@@ -950,7 +1086,19 @@ cadence. Two more per-account gauges ride the same pass:
 `loom.codex_session.record{account,kind,container}` (`hold`, `drift_removal`:
 1 while that on-disk record stands) and
 `loom.codex_session.mount_drift{account,kind,container}` (`missing`, `extra`,
-`denied`: path counts). `loom-daemon status` shows the same per-account view
+`denied`: path counts). Seat signals (#15292) ride the same pass:
+`loom.codex_session.login` (1 signed in, 0 signed out), `hold_age` (seconds,
+`reason` ∈ `operator_stop`, `other`), `hook_trust` (`state` ∈ `recorded`,
+`sealed`, `missing`), and the latest rate limits (`quota_used` as a 0-1
+fraction and `quota_resets_at` by `kind` ∈ `5h`, `7d`, `quota_observed_at`,
+`reset_credits`, and `reset_credit_expires_at`: when the earliest `available`
+reset credit lapses, #16308). Login, live limits and the reset-credit reading
+come from one bounded in-container `codex app-server` round trip per running
+seat; hold, hook trust and the local
+rollout snapshot are files and still export while docker is down. A source that
+cannot be read emits nothing for its field, never a false value, so a held or
+signed-out seat with weekly quota left is a join of `record{kind=hold}` or
+`login=0` with `quota_used{kind=7d}`. `loom-daemon status` shows the same per-account view
 (state, mounts, posture, hold, removal record, the reconciler's last action)
 under `Session containers:`. If docker cannot be queried at all
 (CLI missing, Docker daemon unreachable, timeout), nothing about any container
@@ -993,16 +1141,20 @@ override for a stopped daemon or an opted-out reconciler.
 
 **Uncovered `gh` callers (#10343, tracked in #10618).** Spend from `safehouse.rs`,
 `auto_update`/`release_resolve`, `credential_preflight`, `sweep-lease-renew.sh`,
-`peer_coord.rs` and `main_health_gate` bypasses the `invoke github` span, so it
-reads as shadow spend. The span-vs-`/rate_limit` hourly reconciliation is an
-operational check on a fleet host (shadow recipe above), not a CI check.
+and `main_health_gate` bypasses the `invoke github` span, so it
+reads as shadow spend. Since #16167 clean successful reads are also
+exported for only ~1 in 10 executions by design, so the span-vs-`/rate_limit`
+hourly reconciliation must scale span-derived read counts by 10 (or use the
+unsampled ledger, `forge calls --by caller|bucket`) before reading a gap as
+shadow spend. It is an operational check on a fleet host (shadow recipe
+above), not a CI check.
 
 **Long-running task liveness and self-update decisions (#10414).** Each
 long-running daemon loop beats a process-global liveness registry
 (`crate::task_liveness`) once per finished iteration. The loops are the
-self-update loop (`auto_update`), the CI telemetry poller (`ci_telemetry`, #12793;
-its per-cycle outcome metrics are in `telemetry-schema.md`) and each role-runner
-loop (`role_runner.<role>`). Every 60 s, on its own ticker independent of the
+self-update loop (`auto_update`), the GitHub App writer-token refresh loop
+(`github_app_refresh`, #15327) and each role-runner loop
+(`role_runner.<role>`). Every 60 s, on its own ticker independent of the
 collector pass, the daemon exports `loom.daemon.task_alive{task}`. The value
 is `1` while the loop has beaten within its staleness window. That window is
 two intervals plus 60 s, and the self-update loop adds its 35-minute tick
@@ -1049,6 +1201,20 @@ faster than the build completes. A non-zero `panic` count means status
 callers received error frames; the cause is one ERROR line per build in
 `daemon.log`.
 
+**OpenCode start path (#16377).** Every OpenCode start logs `bootstrapping`
+and `init`; the daemon pairs them by `run` id in every `opencode.log` it can
+see and exports `loom.native.opencode_bootstrap_bucket{le}` (cumulative over
+`1|5|20|60|+inf` s), `loom.native.opencode_bootstrap_seconds` and
+`loom.native.opencode_bootstrap_seconds_max` every 60 s. Before the fix a warm
+guarded start waited on a per-launch `npm install` through registry.npmjs.org
+(median ~5 s, p99 in the tens of seconds, no `init` at all with a stalled
+registry); after it ~0.2 s. `bucket{le="1"} / bucket{le="+inf"}` is the share
+of starts that no longer touch the registry; a rising `_seconds_max` means the
+registry is back on the start path. A bootstrap over 20 s is also logged at
+WARN. See [`telemetry-schema.md`](telemetry-schema.md) and
+[`guardrail-parity-native.md`](guardrail-parity-native.md) § "OpenCode start
+path".
+
 To add a signal, add a `MetricName` or `SpanName` variant. If it needs a new
 label or attribute key, extend `OPS_METRIC_LABEL_KEYS` or
 `OPS_SPAN_ATTRIBUTE_KEYS` and the gateway collector's `keep_keys` in
@@ -1066,7 +1232,16 @@ ride the `loom.queue.*` span attributes:
   `loom.queue.listing_failed_repos` and `loom.queue.listing_incomplete_repos`
   (#11139, a partial listing). These use the labels already on the
   allowlist, so no gateway change is needed. They never carry an issue number
-  or a repo.
+  or a repo. A slow draw can also publish the pre-spawn pool, with
+  `reason=undrawn` for rows awaiting their first draw. The publisher waits
+  for the listing's UTC minute to close. A completion in that minute takes
+  precedence, so Fleet reads a single set of dispositions for the tick in
+  its 60-second bucket. Both queue batches carry `loom.queue.seen` and
+  `loom.dispatch.candidates`, the latter being Fleet's listed count.
+  The completion line records `listed_at` when the early batch went out
+  (#14560). Update the imported stale-finder alert to the
+  [completion-only rule](https://github.com/2AMLogic/loom/blob/main/defaults/observability/signoz/alerts/work-finder-stale.json)
+  before deploying paired queue emissions.
 
 ### Which host and runtime ran a role tick? (#12342)
 
@@ -1099,18 +1274,37 @@ totals match by construction. `loom.dispatch.step` is an instant span emitted
 at spawn and cannot carry them; `loom.llm.tokens.*` metrics stay unlabelled by
 repo/issue to bound cardinality.
 
+Since #14048 the record also carries the step's **launch identity**, read back
+off the step's own per-item log (`step-<role>-<item>.log`) and anchored to the
+step's `sweep_id=` dispatch header — never the per-role log a role-runner tick
+reads, which a step never writes. A native runtime's token rows are narrowed to
+the **exact session ids that log names** (OpenCode's `--format json` event
+stream `sessionID`, Codex's `session id: <uuid>` banner), which is strictly
+more precise than directory+window: two concurrent same-role steps in one
+workspace overlap in time by construction, so only the id can separate them.
+OpenCode's id is the whole key; the Codex arm still ANDs the ids with the
+workspace directory and window (the window bounds the rollout scan).
+Claude steps keep the transcript scan; a Kimi step has no id source yet and
+keeps directory+window.
+
 | Key | Meaning |
 |---|---|
 | `loom.repo`, `loom.sweep_id`, `loom.role` | the repo, step and role |
+| `loom.stage` | the step-engine stage (`builder`, `judge`, `champion_promote`, `champion_merge`, …) — finer than `loom.role`, which folds Champion's two stages to `champion` (#14048) |
+| `loom.runtime`, `loom.provider`, `loom.profile` | the launch's own `# LOOM_LAUNCH` identity (#14048): absent for a Claude/legacy-adapter spawn, never a guessed `claude` |
 | `loom.issue` / `loom.pr_number` | the step's item: a PR for Judge / Champion-merge-style steps, else an issue |
 | `loom.models_used`, `loom.tokens_by_model` | observed models and per-model rows (never inferred from config) |
 | `loom.tokens.input` / `.output` / `.cache_read` / `.cache_write` | flat sums of the rows (`cache_write` = 5m + 1h) |
 
-A step with no readable transcript carries no token keys: absent, never zero.
+A step with no readable transcript or launch record carries no token or
+identity keys: absent, never zero. Each host's daemon emits its own steps'
+records, so a **cross-host per-stage join** is `repo + issue/PR + stage` over
+these rows — the narrating host's completion envelope no longer has to see the
+other hosts' sessions.
 **Known gap:** summing per-step counts undercounts `loom.llm.tokens.*` by the
-tokens used outside steps (role-runner ticks, which have no item) and by
-runtimes whose transcripts the scan does not read. The hourly comparison
-against `loom.llm.tokens.*` is a post-roll live check and has not been run.
+tokens used outside steps (role-runner ticks, which have no item). Kimi steps
+key on directory+window, not session id. The hourly comparison against
+`loom.llm.tokens.*` is a post-roll live check and has not been run.
 
 ### Resync landings: who, which path, what result (#13674)
 
@@ -1248,14 +1442,17 @@ sender resources are merged, so a request normally carries one bound
 
 **Redaction.** Every string the sender controls passes through the same
 scrubber as live session output ([`session-output.md`](session-output.md),
-policy `producer/v1`): log bodies, attribute values at any depth, span and
-event names, status messages, metric descriptions. An attribute value is
-scrubbed together with its key, so `password = …` is caught even though the
-value alone has no shape to match — numbers included (`password = 123456789`
-becomes the marker). An attribute whose *key* is secret-shaped is dropped
-whole. A `schema_url` the scrubber would change is cleared. A `bytes` value is
-replaced by its length. This scrubs secret *shapes*; it is not a content
-filter — which is why the content gates above stay off.
+policy `producer/v3`, which since #17521 also replaces the password of a
+`scheme://user:password@host` URL, up to its last `@` since #17544): log
+bodies, attribute values at any depth, span and event names, status
+messages, metric descriptions. An
+attribute value is scrubbed together with its key, so `password = …` is
+caught even though the value alone has no shape to match — numbers included
+(`password = 123456789` becomes the marker). An attribute whose *key* is
+secret-shaped is dropped whole. A `schema_url` the scrubber would change is
+cleared. A `bytes` value is replaced by its length. This scrubs secret
+*shapes*; it is not a content filter — which is why the content gates above
+stay off.
 
 **Back-pressure.** The receiver acknowledges a request as soon as it is
 scrubbed and queued; it never waits on your endpoint. Each `otlp` sink has its
@@ -1344,7 +1541,6 @@ transition.
 | `fleet.<condition>` (`dispatch-halted`, `roles-persistent`, `output-missing`; `star-backlog` retired by #11510, `capacity-limited` by #12406) | `fleet_alert` | condition started (and each reminder) / cleared |
 | `daemon.down` (critical) | the watchdog, a separate process | recovery exhausted / any tick ending the outage |
 | `watchdog.peer-coord-degraded` (critical) | the watchdog (see note below) | coordination degraded / green |
-| `safehouse.unreachable` (critical) | narration sink state | unreachable over 5 minutes / reconnected |
 | `fleet.floor-unsatisfiable` | `auto_update` | the floor ERROR line / floor met |
 | `fleet.floor-malformed` | fleet-sync pass | `loom_min_version` malformed / a valid (or no) floor |
 | `fleet.sync-error` | fleet-sync pass | 3 erroring passes in a row / a clean pass |
@@ -1383,7 +1579,7 @@ an upgraded daemon finds them), so a restarted daemon resolves one
 the previous process opened once it finds the condition gone, and keeps one
 open (and its heartbeat going) while its failure count (process memory)
 builds up again; a daemon that finds the output off removes those files. The
-single-key watches (safehouse, breaker, llm-monitor) send one `resolved` on
+single-key watches (breaker, llm-monitor) send one `resolved` on
 their first healthy sample instead. Alerts raised before the output starts
 (credential preflight, the fleet-sync startup pass) are held (at most 256) and
 go out once the exporters are up. llm-monitor's quota step-change alert is not
@@ -1411,11 +1607,11 @@ Guards: `kind_producer.rs` fails when a kind loses its last producer; `kind_expo
 | `session.summary` | observability/session_summary.rs | daemon | logs |  |
 | `session.analysis` | observability/session_analysis.rs | daemon | logs |  |
 | `daemon.event` | observability/daemon_event.rs, observability/daemon_lifecycle.rs | daemon | logs |  |
-| `trace.span` | ci_telemetry/records.rs, ci_telemetry/nextest.rs | daemon | spans |  |
-| `ci.run` | ci_telemetry/records.rs | daemon | logs |  |
-| `ci.job` | ci_telemetry/records.rs | daemon | logs |  |
-| `ci.duration` | ci_telemetry/records.rs | daemon | metrics (histogram) |  |
-| `ci.job.log` | ci_telemetry/logs.rs | daemon | logs | Gated off by default: `autonomous.ciTelemetry.logCaptureEnabled` (see [ci-observability](ci-observability.md)). Zero rows on a host without it is expected. |
+| `trace.span` | observability/ops.rs, observability/lifecycle.rs | daemon | spans |  |
+| `ci.run` | *(none: no longer emitted since #17199)* | daemon | logs | The CI telemetry poller was the only producer; CI telemetry reaches the store through the github-events path. The kind stays registered so pre-removal journals still decode and export. |
+| `ci.job` | *(none: no longer emitted since #17199)* | daemon | logs | Same as `ci.run`. |
+| `ci.duration` | *(none: no longer emitted since #17199)* | daemon | metrics (histogram) | Same as `ci.run`. |
+| `ci.job.log` | *(none: no longer emitted since #17199)* | daemon | logs | Same as `ci.run`; the gateway's scrub stage for this kind stays (see [ci-observability](ci-observability.md)). |
 | `metric.points` | observability/ops.rs | daemon | metrics (grouped points) |  |
 | `session.output` | observability/session_output.rs | daemon | logs | Gated off by default: `observability.liveOutput.enabled` / `LOOM_OBSERVABILITY_LIVE_OUTPUT=1`, and needs an OTLP exporter (see [session-output](session-output.md)). Zero rows on a host without it is expected. |
 | `auto_update.tick` | auto_update/tick_telemetry.rs | daemon | logs |  |
@@ -1424,10 +1620,12 @@ Guards: `kind_producer.rs` fails when a kind loses its last producer; `kind_expo
 | `token_ranking.refresh` | token_ranking_refresh/telemetry.rs | daemon | logs |  |
 | `host.export` | observability/collector.rs | daemon | logs |  |
 | `checkout.external_change` | fleet_sync/checkout_ff/external_change.rs | daemon | logs |  |
+| `checkout.fast_forward` | fleet_sync/checkout_ff.rs, fleet_sync/checkout_ff/external_change.rs | daemon | logs |  |
+| `checkout.branch_parked` | fleet_sync/checkout_ff/self_heal.rs, fleet_sync/checkout_ff.rs | daemon | logs |  |
 | `roster.change` | fleet_sync/roster_clone.rs | daemon | logs |  |
 | `issue.estimate` | telemetry/kinds/issue_estimate/observe.rs | daemon | logs | Observed from curated issues by the intake pass (#12118). |
 | `stage.work_started` | observability/work_started.rs | daemon | logs |  |
-| `completion.narrated` | safehouse/completion_runtime.rs | daemon | logs |  |
+| `completion.narrated` | *(none: no longer emitted since #13946)* | daemon | logs |  |
 | `write_scope.refused` | write_scope.rs | daemon | logs |  |
 | `daemon.exit` | observability/daemon_exit.rs | daemon | logs |  |
 | `daemon.run_state_request` | observability/run_state_request.rs | daemon | logs |  |
@@ -1441,11 +1639,14 @@ Guards: `kind_producer.rs` fails when a kind loses its last producer; `kind_expo
 | `champion.run` | observability/step_verdict.rs | daemon | logs |  |
 | `merge.queue.observed` | forge_merge_queue/group_github.rs | daemon | logs |  |
 | `merge.queue.regime` | forge_merge_queue/group_run.rs | daemon | logs |  |
+| `main_ci_watch.event` | main_ci_watch/telemetry.rs | daemon | logs | One record per protected-merge landing, revert or unresolved watch (#16710); emitted once per event per workspace. |
 | `eta.dispatch_eligibility` | observability/dispatch_eligibility.rs | daemon | logs |  |
 | `eta.dispatch_state` | observability/dispatch_state.rs | daemon | logs |  |
 | `alert.transition` | alerts/mod.rs, observability/standalone_ops.rs | daemon | logs |  |
 | `eta.stage_occupancy` | observability/stage_occupancy.rs | daemon | logs |  |
 | `eta.stage_entry` | observability/stage_entry_fact.rs | daemon | logs |  |
+| `step.stderr` | sweep_registry/step_spawn/failure_facts.rs | daemon | logs | Bounded (2,000 B), producer-redacted diagnostic stderr tail of a failed step, joined to its `loom.sweep` span (#16734). |
+| `loom.fleet.sync` | fleet_sync/telemetry.rs | daemon | logs | One per fleet-sync pass (#17854) on a host that reads a fleet store: `ok` / `error`, a closed-set reason, whether the store came from the cache, and the store commit read. A host with no `fleet.repo` runs no pass and emits none. |
 
 
 ## 4. The backend: deploy your own Cloudflare Worker
@@ -1499,7 +1700,7 @@ local telemetry surface — deliberately **not** wired into the
 `SweepRegistry` machinery would be a much larger change than this issue's
 visibility-only scope:
 
-- **Emission**: `create_docs_pr()` (Step 5) calls
+- **Emission**: `loom-daemon guide create-docs-pr` (Step 5, #15851) calls
   `./.loom/scripts/guide-docs-telemetry.sh record --pr <N> --duration-sec <N>
   --files <csv>` right before releasing the docs-guide lock, appending one
   JSON line — `{schema_version, emitted_at, emitted_at_epoch, host_id,
@@ -1522,59 +1723,6 @@ visibility-only scope:
   host is running Guide. A fleet-wide, dashboard-integrated version of this
   (real per-account token attribution, multi-host aggregation) is a natural
   follow-up, not required by #6136's acceptance criteria.
-
-## 5c. Merge-admission-recheck outcomes (merge-pr.sh, local-only, issue #6978)
-
-`merge-pr.sh`'s synchronous-merge path calls `_recheck_mergeable_before_refusal()`
-(#6104/#6118) whenever the forge's cached `.mergeable` reads `false` — it
-re-queries (uncached) after a short backoff and, if still unresolved,
-corroborates with a local `git merge-tree` check before deciding whether to
-proceed with the merge anyway, refuse a confirmed conflict, or refuse an
-unresolved/stale state. Like Guide's Document Maintenance phase (§5b above),
-`merge-pr.sh` is a bash script invoked directly (by Champion's `--auto`, and
-interactively) — never a tracked `loom-daemon` `SweepRegistry` sweep — so it
-has no attachment point to the `sweep.*`/`tokens.snapshot` pipeline above
-without a much larger change. #6156's efficacy review of that recheck found
-this was the one actionable gap: the decision was only ever `echo`ed to
-stdout/stderr, with nothing durable anywhere to answer (in retrospect) how
-often the forge's cache lied, how often local corroboration confirmed a real
-conflict vs. came back unresolved, or what the backoff cost in aggregate.
-
-This closes that gap with the same small, decoupled local-telemetry pattern
-as §5b, mirroring `guide-docs-telemetry.sh`:
-
-- **Emission**: the mergeability gate calls
-  `./.loom/scripts/merge-admission-telemetry.sh record --repo <owner/repo>
-  --pr <N> --action <merge|refuse-conflict|refuse-stale> --reason <text>
-  --retries-used <N> --backoff-delay-sec <N>` right after
-  `_recheck_mergeable_before_refusal()` returns its decision and BEFORE
-  branching on it with `info`/`error` (the `error` branch exits the script,
-  so telemetry must be emitted first or it would never fire on a refusal).
-  The call is wrapped so a failure here (unwritable log dir, missing `jq`,
-  etc.) can never abort the merge path — this is observability-only, and the
-  recheck's actual decision logic is unchanged. One JSON line —
-  `{schema_version, emitted_at, emitted_at_epoch, host_id, record: {kind:
-  "merge.admission_recheck", repo, pr_number, action, reason, retries_used,
-  backoff_delay_sec}}` — is appended to
-  `.loom/logs/merge-admission-telemetry.jsonl` (gitignored, host-local, same
-  directory `sweep-outcome-telemetry.jsonl` and `guide-docs-telemetry.jsonl`
-  already live in). `retries_used`/`backoff_delay_sec` are `null` when not
-  supplied or non-numeric, never coerced to 0.
-- **Query**: `./.loom/scripts/merge-admission-telemetry.sh report --since 7d`
-  (accepts `7d`/`24h`/`30m`/`90s`/a bare integer of seconds; `--json` for a
-  machine-readable summary) prints the invocation count broken down by
-  `merge`/`refuse-conflict`/`refuse-stale` over the window, from one command
-  — a zero-activity window renders "No merge-admission-recheck invocations in
-  this window." rather than erroring.
-- **What this does NOT do**: it does not add a `merge.*` kind to the wire
-  schema in `.loom/docs/telemetry-schema.md`, does not export anywhere, and
-  does not appear in the Cloudflare-backed dashboard — it is a purely local,
-  single-host-at-a-time journal an operator queries directly on whichever
-  host ran the merge. A fleet-wide, dashboard-integrated version of this
-  (multi-host aggregation) is a natural follow-up, not required by #6978's
-  observability-only scope. It also does not change
-  `_recheck_mergeable_before_refusal()`'s actual decision logic in any way
-  (#6156 recommended keeping that behavior as-is).
 
 ## 5d. Non-daemon emitters onto the same backend (2am elastic compute, Issue #8304)
 
@@ -1674,7 +1822,7 @@ capture, and why) so you can produce the equivalent for your own instance.
 |---|---|
 | [`.loom/docs/telemetry-schema.md`](telemetry-schema.md) | Wire envelope, record kinds, visibility contract, local journal |
 | [`.loom/docs/telemetry-fixtures.md`](telemetry-fixtures.md) | Offline synthetic graphs, expected query manifest, and live-comparison limits |
-| [`.loom/docs/ci-observability.md`](ci-observability.md) | Standing policy: every `2amlogic` GitHub Actions run/job/duration/outcome/log captured in SigNoz — poller (#8824; phase-1 reference: config, exactly-once ledger contract, local journal schema, `loom.ci.*` allowlist), completed-job log capture (#8825; phase-2 reference: `ci.job.log` chunking contract, per-job cap + truncation marker, independent `logs_done` idempotency, and why the **gateway** is the redaction boundary), retro surfaces + retention (#8826) |
+| [`.loom/docs/ci-observability.md`](ci-observability.md) | Standing policy: every `2amlogic` GitHub Actions run/job/duration/outcome/log captured in SigNoz — now through the `github-events` path (the daemon poller, #8824/#8825, was retired by #17199); the record vocabulary it defined (`loom.ci.*` allowlist, `ci.job.log` chunking contract, and why the **gateway** is the redaction boundary), retro surfaces + retention (#8826) |
 | [`.loom/docs/telemetry-overhead.md`](telemetry-overhead.md) | What lifecycle instrumentation costs on a representative run, realised attribute/event bounds, and what the measurement excludes |
 | [`.loom/docs/session-output.md`](session-output.md) | Live agent output (`session.output`, #9764): the opt-in live producer contract — schema, content boundary (why a prompt cannot leak and why this cannot enable a managed-cloud export), ordering/de-duplication, gap + truncation signalling, the p95 ≤ 10 s latency budget and why a historical timestamp is not a latency, consumer queries, supported runtimes, rollout |
 | `loom-ui:docs/deploy-runbook.md` | Deploy your own Cloudflare backend end to end |
@@ -1683,7 +1831,6 @@ capture, and why) so you can produce the equivalent for your own instance.
 | `defaults/observability/cycle-time-questions.md` | Cycle-time analytics on the OTLP sinks: the canonical question set (CT1–CT8), the rollup-vs-raw-TTL retention decision, and what it deliberately cannot answer |
 | `loom-ui:docs/token-analytics.md` | Burn curves, forecasting, per-repo attribution |
 | `defaults/scripts/guide-docs-telemetry.sh` | Local doc-maintenance throughput telemetry (§5b) — record + report, no daemon/Cloudflare involvement |
-| `defaults/scripts/merge-admission-telemetry.sh` | Local merge-admission-recheck outcome telemetry (§5c) — record + report, no daemon/Cloudflare involvement |
 | `loom-ui:migrations/0003_ephemeral_compute.sql` | `ephemeral_compute` schema decision + hostless-ingest provisioning rationale (§5d) |
 | `loom-ui:docs/reference-deployment.md` | Generic guidance/template for recording your own instance's deployment identity in your own infrastructure repo — carries no operator identity here |
 | `loom-daemon/src/observability/mod.rs` | Config resolution, collector/queue/exporter/sender source of truth |

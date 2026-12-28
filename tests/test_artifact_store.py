@@ -264,7 +264,7 @@ def test_reput_is_a_noop_success(broker, report, tmp_path, capsys):
 def test_get_by_manifest_entry_writes_verified_bytes(broker, report, tmp_path, capsys):
     manifest = tmp_path / "m.json"
     _put(report, manifest, capsys)
-    out_path = tmp_path / "fetched.json"
+    out_path = tmp_path / "a" / "b" / "fetched.json"
 
     code, out, _ = _run(
         [
@@ -624,7 +624,7 @@ def test_transfer_failure_names_status_and_code_only(broker, report):
         headers={"x-amz-checksum-sha256": "wrong"},
     )
     with open(report, "rb") as handle, pytest.raises(store.ArtifactError) as excinfo:
-        store._transfer(answer, "PUT", handle, size, None)
+        av._transfer(answer, "PUT", handle, size, None)
     assert excinfo.value.code == "transfer_failed"
     assert str(excinfo.value) == "presigned PUT was rejected: HTTP 400 (BadDigest)"
     assert "fake0secret" not in repr(answer)
@@ -957,7 +957,7 @@ def test_delete_keep_refuses_all_then_force_overrides(broker, report, tmp_path, 
 
 def test_delete_refusal_and_missing_selector(broker, report, tmp_path, capsys):
     manifest, sha = _stored(broker, report, tmp_path, capsys)
-    broker.refuse["delete"] = (404, "not_found", "no delete op")
+    broker.refuse["delete"] = (403, "not_granted", "not your repo")
     code, _, err = _run(
         ["artifact", "delete", sha, "--repo", REPO, "--yes", "--format", "json"],
         capsys,

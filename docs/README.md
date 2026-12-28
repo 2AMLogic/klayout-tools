@@ -14,10 +14,10 @@ changed here — one entry per resource, with impact links — is indexed in
 **`cli/` reflects `main`, not necessarily the latest PyPI release.** A verb
 documented under `cli/` can land on `main` before it ships in a tagged
 release — check [`RELEASING.md`](../RELEASING.md)'s "Release cadence"
-section for the policy bounding that gap, and
-[`CHANGELOG.md`](../CHANGELOG.md)'s `## Unreleased` section for exactly
-what has landed since the latest tag, before assuming a `cli/` page
-describes what `pip install`/`uv tool install klayout-tools` gives you today.
+section for the policy bounding that gap. Pending changes are recorded in
+[`changelog.d/`](../changelog.d/) and in existing `## Unreleased` entries in
+[`CHANGELOG.md`](../CHANGELOG.md). Release preparation folds both into the
+new version's `CHANGELOG.md` section.
 
 ## Layout
 
@@ -30,10 +30,12 @@ docs/
   cli/                   # per-verb CLI reference
     arith-gen.md
     artifact.md
+    cell-hash.md
     cells.md
     characterize.md
     clip.md
     components.md
+    cut.md
     deck.md
     design-centering.md
     draw.md
@@ -49,6 +51,8 @@ docs/
     functional-verification.md
     gen-compose.md
     gen.md
+    inspect.md
+    polygons.md
     kb.md
     array-check.md
     fill.md
@@ -58,6 +62,7 @@ docs/
     layout-plan.md
     layout-plan-execute.md
     lef-abstract.md
+    liberty.md
     lvs.md
     mom.md
     netlist.md
@@ -71,10 +76,12 @@ docs/
     render.md
     report.md
     reset-coverage.md
+    rescale.md
     ring-check.md
     seam-check.md
     signoff.md
     sim.md
+    sim-replay.md
     size.md
     interface-check.md
     socket-check.md
@@ -94,6 +101,7 @@ docs/
     yield.md
   design/                # design notes, spikes, and upstream surveys
     analog-resource-survey.md
+    chip-assembly.md
     co-simulation-approach-survey.md
     cocotb-verification-spike.md
     critical-net-mom-fidelity-phase2c.md
@@ -103,6 +111,7 @@ docs/
     digital-fleet-unit-abstraction-decision.md
     em-field-sim-spike.md
     em-site-export-format.md
+    em-validation.md
     extract-fidelity-roadmap.md
     fastcap-oracle.md
     flute-congestion-precheck-results.md
@@ -126,6 +135,7 @@ docs/
     mom-validation.md
     mutation-testing-spike.md
     native-extension-freshness.md
+    native-legalizer-spike-results.md
     native-routing-survey.md
     netlist-driven-layout-spike.md
     numeric-fixture-comparison-convention.md
@@ -148,6 +158,7 @@ docs/
     siliconcompiler-core-survey.md
     sim-corner-reached-s.md
     sim-evidence-discipline-spike.md
+    site-eslint-evaluation.md
     sky130-modexp-canary-openroad-ground-truth.md
     sky130-modexp-canary-signoff-status.md
     spice-corner-runner-spike.md
@@ -193,5 +204,8 @@ docs/
     pdk-family-port-checklist.md
     remote-evidence-runs.md
     rtl-mutation-testing.md
+    tinytapeout-benchmark.md
     waveform-first-debugging.md
+  reports/               # measured run records: outcomes, provenance, cost
+    tt-gf180mcu-corpus-run.md
 ```

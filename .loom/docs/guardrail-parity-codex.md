@@ -369,9 +369,11 @@ it explicitly when sizing a multi-account Codex pool):
 #    The session reconciler does NOT restart a running container because its
 #    control files changed: restart it by hand, see "Restarting or recreating
 #    session containers by hand" below.
+# (--entrypoint codex: the session entrypoint ignores a trailing command; CODEX_HOME pins trust by the hooks.json path under its runtime CODEX_HOME)
 docker run --rm -it --user 1000:1000 -w /tmp \
+  -e CODEX_HOME=/home/loom/.codex-profile --entrypoint codex \
   -v ~/.loom/codex-profiles/alice:/home/loom/.codex-profile \
-  ghcr.io/rjwalters/loom-worker-session:latest codex          # session-managed
+  ghcr.io/2amlogic/loom-worker-session:latest                # session-managed
 CODEX_HOME=~/.loom/codex-profiles/alice codex                 # bare-metal only
 
 # 3. gate the pool: exit 0 only when EVERY profile is ready
@@ -383,10 +385,19 @@ sealed verdict (`trustSignal: "sealed-registration"`, `bypassHookTrust: true`).
 Without it, `verify` reports only recorded trust, as it always has. Only a
 caller that will pass the waiver may opt in.
 
-Step 3 succeeding (`ready: true` for every profile) is what unblocks
-`LOOM_ROLE=builder .loom/scripts/spawn-codex.sh` against that profile — without
-it, the mutable-role preflight in `spawn-codex.sh` (`defaults/scripts/spawn-codex.sh:635-693`)
-exits 78 before the CLI starts. Test coverage for the readiness signal itself:
+Builder, Doctor, Champion and Judge draw from the shared profiles that report
+`ready: true`. The selector names each skipped profile. If none is eligible,
+the runtime preference can fall through to its next tap. The adapter verifies
+the selected profile again before starting Codex.
+
+The work finder probes Builder preferences for step dispatch (#13983).
+An untrusted shared Codex seat cannot make a host-admitted Builder tap
+available. A workspace with no available Builder tap holds until an eligible
+tap recovers. A rejection that private containment could lift still leaves
+dispatch eligible, and the legacy `sweep-lifecycle` preference table does
+not participate in the step hold.
+
+Test coverage for the readiness signal itself:
 `defaults/scripts/tests/test-provision-codex-hooks.sh` (trust-baseline
 scenarios). Coverage that trust is waived only behind the sealed verdict:
 `test-provision-codex-hooks.sh`'s credential-hygiene section and
@@ -517,18 +528,17 @@ spawn-codex: hooks=<ready|not-ready|unavailable|verified-in-private-session> rol
   when this launch inherited a private account lease **and** session-exec mode
   is active, and the identical obligation is then proven inside the session by
   `loom-daemon private-workspace execute`, against the image-owned bridge and
-  the read-only-bound profile controls. The trust waiver is never used for a
-  private-clone session.
+  the read-only-bound profile controls. This script never passes the waiver for
+  a private-clone session; `private-workspace execute` adds it itself, inside
+  the container, only for a sealed registration (#14105, "Sealed registration
+  in a private clone" below).
 - **Merging roles (`champion`, `judge`)** do not write the repository and keep
   the read-only sandbox, but they merge or issue the verdict a merge relies on,
   which is what `guard-loom-workflow.sh` and `guard-destructive.sh` police. They
   exit **78** unless `hooks=ready` (or `verified-in-private-session`, where
   `private-workspace execute` re-proves the registration and trust in-container
-  for them as for a mutable role). This is the backstop: the daemon's runtime
-  preference (`runtime_preference::codex_guard`) already treats Codex as
-  *unavailable* to these roles while any enabled shared profile fails `verify`
-  for the workspace, so the walk falls through to the next tap (Claude) instead
-  of selecting Codex and failing the tick (#9390).
+  for them as for a mutable role). The runtime preference skips the Codex
+  tap when no guard-ready seat is eligible for the workspace (#9390).
 - **Read-only roles** keep the conservative sandbox fallback but are told
   explicitly that hook parity was unavailable, and are never reported as
   Builder-capable.
@@ -684,7 +694,7 @@ own trust prompts. Both "Trust this folder?" for a folder not yet in
 not suppress the folder prompt. Already-trusted folders open normally. For now,
 take both decisions in a throwaway container with the profile writable
 (procedure above), then restart the session. Private sessions need the same
-step. This is the current procedure for as long as hook trust is an
+step only when their registration cannot be sealed (#14105). This is the current procedure for as long as hook trust is an
 interactive step. The in-container hash comparison above is meant to let a
 later change prove the frozen files are Loom's own registration without that
 step.
@@ -991,6 +1001,158 @@ proves, append the evidence links to this document, and leave `mcp`,
 `subagents`, and `skills` untouched. `subagents` stays `no` regardless — native
 Codex agents remain prohibited (gap 9).
 
+### 2am replay launch qualification and admission
+
+The pinned 2am replay supervisor can request either a **qualification-only**
+check (`LOOM_2AM_REPLAY=qualify-v1`) or an **admitted replay launch**
+(`LOOM_2AM_REPLAY=admit-v1`) for one Linux Builder or Judge process. It execs
+the packaged `spawn-worker.sh` in the disposable clone with `-p PROMPT` (or
+`--prompt PROMPT`), optionally followed by the stage runner's
+`--dangerously-skip-permissions` flag.
+
+- `LOOM_2AM_REPLAY=qualify-v1` always exits 78 before starting an adapter. A
+  matching record produces
+  `replay qualification: launch record verified; replay admission is pending`.
+- `LOOM_2AM_REPLAY=admit-v1` verifies the same signed record and returns a
+  bound `ReplayProof` that satisfies Builder's `worktreeIsolation` requirement
+  for the verified clone (without changing static `defaults/runtimes/codex.json`
+  `worktreeIsolation: "partial"`). It emits `# LOOM_RUNTIME_CONTAINMENT
+  mode=replay-boundary ...`, keeps the verified bindings intact through exec,
+  and re-verifies the process, workspace, forge, runtime files, adapter path,
+  and arguments immediately before `exec`. The selector preserves the
+  supervisor's executable search path and uses the reserved Codex profile
+  as its sole credential source, even if the checkout declares a pool.
+- For Builder and Judge, `spawn-codex.sh` requires a sealed replay verdict
+  from the packaged `loom-daemon codex-hooks verify --allow-sealed` before
+  invoking Codex. The verifier authenticates fd 3 and walks its process
+  ancestry only as far as the signed worker. Recorded hook trust cannot
+  substitute for the replay seal. The adapter keeps the supervisor's model
+  pin and skips login and model-catalog probes. It passes the stage prompt
+  literally, including role invocations and trailing newlines. The session invocation
+  passes `--dangerously-bypass-hook-trust -c features.plugins=false`.
+- Refusals identify the failed check without echoing record contents and exit
+  78 before Codex. An unset `LOOM_2AM_REPLAY` selects the ordinary worker path.
+  Any other supplied value exits 78.
+
+**Issuer responsibilities.** The host provisions a dedicated Ed25519 key for
+the pinned supervisor. Its private key stays outside the stage's readable
+paths and inherited descriptors. Loom reads the raw 32-byte public key from
+`/etc/loom/2am-replay/supervisor.pub`. The file and every ancestor must be
+root-owned and free of symlinks. The file is non-writable by group or other.
+A writable ancestor must be sticky so the stage cannot replace a
+root-owned name within it.
+
+Before signing, the supervisor checks the planned runtime archive's SHA-256,
+the job's exclusive workspace and account reservation, the loaded confinement
+policy, isolation from peer jobs' files and processes, the scoped loopback
+forge and the host's proxy-only egress policy. It
+takes identities from the actual staged files and its own child process. It
+hashes the provisioned Codex OAuth credential file before releasing the child.
+These are issuer attestations. The selector independently checks the live
+bindings described below. The supervisor must keep the job's mount and
+network policy, reservation and trusted launch inputs under its control.
+
+**Wire format.** File descriptor 3 carries a Linux memfd of at most 16 KiB.
+Its first 64 bytes are an Ed25519 signature over the ASCII bytes
+`loom.2am-replay.launch.v1`, one NUL byte and the exact remaining bytes of
+the file (a UTF-8 JSON object). Seal it with all of `F_SEAL_WRITE`,
+`F_SEAL_GROW`, `F_SEAL_SHRINK` and `F_SEAL_SEAL` before releasing the child
+to exec. A supervisor can create the memfd before fork, synchronize after
+the clone and child exist, then sign and seal its retained descriptor. The
+child preserves descriptor 3 and its PID through the selector's exec chain.
+The verifier reopens the descriptor at offset zero. Unknown record fields
+are refused.
+
+| V1 fields | Contents and checks |
+| --- | --- |
+| `version`, `job`, `attempt`, `role` | Integer 1, supervisor job and attempt identifiers, and `builder` or `judge`. Match `LOOM_REPLAY_JOB`, `LOOM_REPLAY_ATTEMPT`, `LOOM_ROLE` and `LOOM_RUNTIME=codex`. Job and attempt use 1–128 ASCII letters, digits, periods, underscores or hyphens, excluding `.` and `..`. |
+| `issued_at`, `expires_at`, `reservation_expires_at` | Unix seconds. The launch interval includes issuance, excludes expiry, spans at most 120 seconds and ends within the seat reservation. |
+| `process`, `stage_uid` | Process object with `boot_id`, `pid`, `start_ticks` (field 22 of proc stat), and inode numbers `pid_namespace`, `mount_namespace`, `net_namespace`. The selector must match the record exactly. The hook verifier matches the boot and namespaces and proves descent from the recorded PID and start ticks. Its kernel label must be `eda-replay-model-v1 (enforce)`, with all four UIDs equal to the nonzero stage UID, zero permitted, effective and ambient capabilities, and `NoNewPrivs` set. |
+| `workspace`, `git_dir`, `forge_port`, `repository`, `base` | Locations of the cwd and its own `.git` directory, a nonzero TCP port, `owner/name` and a lowercase 40-hex commit. Check the top level, common directory, HEAD and the sole effective fetch and push origin against `http://127.0.0.1:<port>/<owner>/<name>.git`. The clone must own its object store. V1 allows no object alternates or object directory overrides. The supervisor sets `LOOM_FORGE_TYPE=gitea` and `GITEA_URL=http://127.0.0.1:<port>` with an optional trailing slash. |
+| `account`, `codex_home`, `auth_file`, `auth_sha256` | Reserved account name, process-mode profile directory outside all checkouts, the location of its `auth.json`, and the SHA-256 of the exact credential bytes as 64 lowercase hex digits. Both paths require owner-only permissions. Match `LOOM_ACCOUNT_NAME`, the canonical `CODEX_HOME`, and the opened file's identity and digest. The verifier accepts a file from 1 byte to 1 MiB. Omit alternative profile selectors, private leases and `LOOM_SPAWN_NO_EXPORT`. |
+| `bundle_sha256`, `daemon`, `selector`, `adapter` | Supervisor-verified archive digest (64 lowercase hex digits) and locations of the running daemon, packaged `spawn-worker.sh` and `spawn-codex.sh`. These three files require the same protected ancestry as the public key. |
+
+Each location is an object with the canonical absolute `path` and numeric
+`device` and `inode` from stat. Keep the credential digest in the sealed
+launch record and exclude it from logs. The record carries no credential bytes.
+The supervisor must invoke the protected selector with a clean environment
+and the packaged daemon pinned. The scripts-directory argument lets Loom
+compare the selected files, while the supervisor controls what executed
+before Loom started. The downstream profile needs read access to the public
+key, sealed descriptor, its own kernel identity and protected bundle.
+The verifier and the exec'd adapter use system Git with global and system
+config disabled and `safe.directory` scoped to the signed clone. The adapter
+receives these settings in place of inherited Git configuration overrides.
+It also receives `branch.autoSetupMerge=false` so Builder can create a fresh
+worktree from a remote-tracking ref without attempting to modify the protected
+local configuration. The selector pins `LOOM_REPO=owner/name` to the signed
+repository for the adapter's default forge API target. A conflicting
+repository override refuses admission.
+Each directory in the worker's `PATH` must be supervisor-protected.
+The protected bundle must contain an executable regular file at
+`<bundle>/bin/codex`, alongside the bundle's `scripts/` and `hooks/`
+directories. The supervisor verifies this file as part of the archive digest.
+Admission and hook verification require its protected ancestry, and the
+adapter invokes that absolute file regardless of any other Codex on `PATH`.
+
+**Session inputs for admission.** The supervisor prepares the following
+files and paths before releasing the worker:
+
+- Keep the location of the stage-owned, owner-only `CODEX_HOME` stable by
+  placing it directly under a protected root-owned directory. Give the
+  stage-owned `auth.json` owner-only permissions and set `FS_IMMUTABLE_FL`.
+  Provision a credential valid through the reserved session, since the
+  stage cannot replace it during a refresh. Set
+  `cli_auth_credentials_store = "file"` in the protected Codex config and
+  use the OpenAI provider. Only the session state in the profile needs to
+  remain writable.
+- Make `hooks.json`, `config.toml` and `loom-codex-hooks.json` root-owned
+  regular files, non-writable by group or other, with `FS_IMMUTABLE_FL`.
+  Register one `PreToolUse` handler using the protected runtime bundle.
+  With each path single-quoted and any internal quote shell-escaped, the
+  command is:
+
+  ```sh
+  exec /usr/bin/env -u BASH_ENV -u ENV -u CDPATH LOOM_DAEMON_SELF_BIN='<daemon>' LOOM_ROLE='<role>' /bin/bash '<bundle>/hooks/guard-codex-bridge.sh' --project-root '<clone>' --loom-hook-version 1 --replay-protected
+  ```
+
+  Substitute the signed role (`builder` or `judge`). Put the exact command's
+  SHA-256 in the Loom receipt. The bridge loads the packaged generic
+  destructive guard and its packaged dependencies. Both command and
+  file-write guards consult only the protected bundle's role JSON. A
+  workspace role declaration cannot replace the sealed policy.
+  Every required script and policy file in the bundle must be readable under
+  the unprivileged stage identity. Optional sourced helpers, including the
+  adapter's capture-path `scripts/lib/classify-error.sh`, must have the same
+  protection and readability when installed.
+- Keep `/etc` supervisor-protected and `/etc/codex` absent in the stage's
+  mount namespace. Replay refuses any existing or uninspectable system Codex
+  configuration layer before granting the sealed hook-trust waiver.
+- Keep the clone root, `.git` directory, `.git/HEAD` marker and `.git/config`
+  root-owned. A stage-writable directory in this chain must be sticky.
+  Keep `.git/HEAD` read-only to the stage so Codex always finds the same
+  project root. Finalize the local transport and credential-helper settings
+  in `.git/config` before issuance and keep the file read-only to the stage.
+  Declare `remote.origin.url` there so Git cannot fall back to legacy
+  remote files. It must be self-contained: `include`, `includeIf` and
+  `extensions.worktreeConfig` are refused, including inactive conditionals.
+  When `.git` itself is stage-writable, install a protected, root-owned
+  read-only `.git/commondir` file containing `.` to pin the common directory.
+  A non-writable `.git` may omit that marker.
+  This preserves the verified origin throughout handoff while permitting
+  ordinary ref and object updates. Grant the stage write access to the clone
+  and remaining Git metadata as needed. Supply an empty, root-owned
+  `.codex` directory with `FS_IMMUTABLE_FL` at the clone root so project hook
+  sources cannot appear after verification. The signed clone root is the
+  Codex launch directory.
+
+Process-mode admission still requires downstream packaged-stage evidence
+that the same invocation retains these bindings through exec, protects the
+selected account and all consumed hook controls throughout the session, and
+runs the managed hook under pinned Codex for both roles. Track that handoff
+in [Loom #17399](https://github.com/2AMLogic/loom/issues/17399) and
+[2am #9668](https://github.com/2AMLogic/2am/issues/9668).
+
 ## Verified private-clone containment (issue #8787)
 
 **This section describes an execution-specific admission, not a capability
@@ -1046,13 +1208,102 @@ silently waived.
 
 | Obligation | Mechanism | Where it is enforced |
 |---|---|---|
-| Host, sibling and peer repository isolation | Account-private named volume, independent Git root with no object alternates, no host repository/Docker socket/daemon socket mounted; Docker's own mount and ownership inventory re-validated by container ID | `docker::validate` at preparation **and** again in `Selection::contain`; the worker re-checks `/workspace/repo` is an owned clone |
+| Host, sibling and peer repository isolation | Account-private named volume, independent Git root whose only possible object alternate is its own read-only origin mirror (#14680; no alternate at all is the pre-#14680 shape and stays admitted), no host repository/Docker socket/daemon socket mounted; Docker's own mount and ownership inventory re-validated by container ID | `docker::validate` at preparation **and** again in `Selection::contain`; the worker re-checks `/workspace/repo` is an owned clone and that its alternate is exactly the repository's canonical read-only mirror bind |
 | Exclusive writer, stale-context refusal | `flock`-owned account lease carried to the child as an inherited file descriptor, plus the durable job identity (container ID + control identity) | `lease::Lease`, `dispatch::inherited_lease`, `Selection::contain`, `transport::run` |
-| **Protected remote operations** | The managed `pre_tool_use` bridge, executed from the **image-owned sealed bundle**, with the forced guard policy (`LOOM_FORCE_SCOPE=protected`, …) applied by the host to the Codex process itself. Admission additionally requires the clone to *have* a managed registration (`Report::managed`) **and** the profile to have established Codex hook trust — an untrusted hook is read and then silently ignored by the pinned CLI, so "registered" is not "enforcing" | `bundle::accept` / `bundle::rebind`, `containment::enforcing`, `bundle::apply_policy` |
+| **Protected remote operations** | The managed `pre_tool_use` bridge, executed from the **image-owned sealed bundle**, with the forced guard policy (`LOOM_FORCE_SCOPE=protected`, …) applied by the host to the Codex process itself. Admission additionally requires the clone to *have* a managed registration (`Report::managed`) **and** Codex to run it: hook trust recorded for the profile, or a registration Loom has sealed (#14105) — an untrusted hook is read and then silently ignored by the pinned CLI, so "registered" is not "enforcing" | `bundle::accept` / `bundle::rebind`, `containment::enforcing`, `bundle::apply_policy` |
 | Loom lifecycle controls | Same bridge (`guard-loom-workflow.sh` in the sealed bundle); `private-workspace` refuses the SSH/host/Docker `run-job` executor; MCP/plugin/alternate-profile/agent config audit and argv audit before exec | `control::audit`, `control::audit_args`, `worker_setup::check_host_job` |
 | Credential boundary | Per-account external profile, narrow fixed child environment (host model/cache/control/executor locations are never forwarded), redacted durable records; no credential byte enters the bundle, the manifest, the clone or an export | `transport::child_env`, `export`, asserted by the integration tests |
 | Control/guard integrity | #8839's boundary: guard code root-owned and `chmod a-w` on a read-only rootfs, effective policy forced through `docker exec --env` (unreachable from any config tier), the three profile control files bound **read-only over their own paths**, all hashed into one identity that is rechecked at admission, at spawn and in-container before exec | `bundle.rs`, `docker::recheck_control`, `worker_setup::control_boundary` |
 | Secondary mutation channels | Shell, patch and helper calls all route through the bridge; `write_stdin` stays denied outright; argv-level profile/path/remote-executor selectors refused | `guard-codex-bridge.sh`, `control::audit_args` |
+
+### Host repository object mirrors (#14680)
+
+Each host keeps ONE object mirror per registered forge repository
+(`~/.loom/mirrors/<slug>/`, `LOOM_MIRROR_ROOT` to relocate), populated and
+refreshed solely from that repository's canonical origin under the #14716
+read-authority contract. The operator ruling of 2026-11-19 (option b) sets
+five conditions; the host-side store and the seat-side borrowing implement
+them as follows:
+
+- **Origin only.** A mirror is created and fetched by the host daemon
+  through `forge_auth::ProvedReader` — the exact verified route and the
+  exact verified credential, in a child environment cleared wholesale (an
+  inherited `GIT_CONFIG_PARAMETERS` cannot inject `url.*.insteadOf`), with
+  `GIT_ALLOW_PROTOCOL=https`, against a mirror config verified to carry
+  only the keys the store itself wrote (`mirror::verify_mirror_config`).
+  Seat clones, seat refs and unpublished seat objects are never inputs, and
+  nothing a seat produces ever enters the mirror. A failed verification is
+  never fatal: the session keeps the fully private legacy clone path.
+- **Read-only into every seat.** A container is created with one read-only
+  bind per authorized repository, at exactly `MIRRORS/<slug>/objects` from
+  the host mirror root, only when the host opts in via
+  `accounts.session.objectMirrors`; the slugs it was created with are
+  recorded in the seat's state and re-verified against Docker's own mount
+  inventory on every reuse (`docker::validate_settings`: exact source,
+  destination and read-only mode, no extra bind). A clone's sole possible
+  alternate is that path for exactly its own repository
+  (`repository::verify_alternates` at preparation,
+  `containment::in_bound_container` at admission — which also refuses a
+  symlinked or indirect mirror, a writable mount, and
+  `GIT_ALTERNATE_OBJECT_DIRECTORIES`), and a clone with no alternate stays
+  supported. An operator extra mount can never squat the `/mirrors`
+  namespace. A borrowed-from clone whose mirror bind cannot be restored
+  refuses the recreation rather than dangling (`mirror::ensure_bound`).
+  A seat prepared without a bind can recover a clone that borrows its own
+  canonical mirror (#17459). Under the account lease, the worker stages
+  objects from all refs advertised through the verified origin route. The
+  worker checks local refs, every saved stash, and each worktree's HEAD, index,
+  and pending Git operation state, root-level refs (a standalone `ORIG_HEAD`
+  included) and reflog entries (#17513, the `protect-reflogs` ruling). It
+  refuses on a Git metadata entry it cannot read, and keeps borrowing if a
+  registered worktree is offline or its operation cannot be verified. For
+  each origin tracking ref the recovery transaction moves or prunes, the
+  proof uses the new tip if present and the transaction discards that ref's
+  obsolete reflog. Other reflogs, including logs for unchanged origin
+  tracking refs and other remotes, must remain readable. Recovery keeps the
+  alternate if a symbolic root ref points to a tracking ref the transaction
+  would move or prune. The worker stages tracking ref changes under
+  Git-compatible locks and installs the proven objects before
+  publishing the refs. It removes the alternate last. If a required object is
+  unavailable, the clone keeps borrowing and preparation refuses. Restore the bind if the
+  host mirror still has the missing objects, or inspect the local work before
+  removing references or replacing the clone. Any other alternate — another repository's
+  mirror, a second entry, an arbitrary path — is refused fail-closed at
+  preparation (`repository::verify_alternates`) — "workspace must own a
+  real clone and private Git objects; its object alternate is not
+  authorized for this session (a clone that already borrows needs its
+  mirror bind back: restore the mirror, or re-enable
+  accounts.session.objectMirrors)".
+- **Migration, in place and retryable.** At preparation, a fresh clone
+  borrows from creation and an existing clone migrates in place
+  (`repository::borrow_published`): the alternate is verified and written,
+  a local-only `repack -a -d -l` drops the local duplicates of published
+  objects while every unpublished commit, ref, index, identity record and
+  linked worktree stays local, and `fsck --full` proves connectivity
+  before a completion marker makes the step a no-op. Interruptions are
+  safe to retry; a repository registered after the container's creation
+  keeps its private clone until the next idle recreation installs and
+  verifies the new bind.
+- **Never pruned.** The fetch is `--no-prune`, the mirror sets `gc.auto=0`
+  and `fetch.prune=false`, and no code path repacks or deletes mirror
+  objects: an object whose upstream ref moved or vanished stays readable
+  for every seat that may still reference it. A failed fetch leaves the
+  previous object set and every borrower record exactly as it was.
+- **Contract rewritten, not bypassed.** Publication and admission are
+  separate fail-closed decisions (`read_authority::publish` /
+  `admit_borrower`): a store pins the FIRST proved grant it was created
+  under, rotation under the same authority passes, and a different
+  authority, scope or replacement repository (a moved provider ID at the
+  same slug) never inherits the store. A proof with no durable expiry
+  (Gitea) is in-flight only: the store persists no credential and no
+  proof, so every publication starts from a fresh verification.
+- **Measurement.** `MirrorStore::objects_bytes` reports the store's size
+  for the one-host before/after comparison this issue requires and the
+  recurring seat-volume metric of #14678.
+
+Two seats refreshing the same repository converge on one usable store
+(per-store `flock`, bounded wait), and an unproved route is skipped with a
+log line — never a refusal of the session.
 
 ### Supported combinations and evidence requirements
 
@@ -1060,10 +1311,10 @@ silently waived.
 |---|---|
 | Control protocol | `loom-private-control-v1`, `control_version` 2 (exact match on both sides) |
 | Workspace protocol | `loom-private-workspace-v1` |
-| Session image | `ghcr.io/rjwalters/loom-worker-session:<version>` built from `docker/session/Dockerfile`, bundle sealed and digest-intact |
+| Session image | `ghcr.io/2amlogic/loom-worker-session:<version>` built from `docker/session/Dockerfile`, bundle sealed and digest-intact |
 | Codex CLI | as pinned by `CODEX_VERSION` (tracks upstream latest via `harness-pins.yml`; 0.160.0 at 2026-10-02); floor `0.146.0`, recorded by `seal-control` from the CLI observed in the image |
 | Codex hook schema | `pre_tool_use`, pinned at `0.146.0` in `guard-codex-bridge.sh`; the 0.149.1 wire evidence is in [private-control-bundle.md](private-control-bundle.md) |
-| Hook trust | Operator-attested, once per profile (#5005), measured by the install-time trust-baseline diff |
+| Hook trust | Recorded once per profile (#5005, measured by the install-time trust-baseline diff), **or** a registration Loom seals (#14105, below) |
 
 The hook-trust rule is implemented twice — in
 `provision-codex-hooks.sh verify` (shell, host sessions) and in
@@ -1077,6 +1328,68 @@ of the bound control identity, the trust verdict is a pure function of state
 that is already re-hashed at spawn and at exec. It therefore needs no separate
 recheck: an identity that still matches is a trust decision that still holds.
 
+### Sealed registration in a private clone (issue #14105)
+
+Until #14105 a private-clone session was the one place that still needed the
+interactive hook-trust prompt, although it is the only kind of session on which
+a mutating contained role (Builder) is admitted. The sealed-registration vetting
+of #10102 ([Sealed registration](#sealed-registration-no-trust-prompt-in-a-session-container-issue-10102))
+now applies to it too. Nothing in containment ever depended on the prompt: the
+private layout uses the same `CODEX_HOME` (`/home/loom/.codex-profile`) and the
+same three read-only profile controls the seal already vets.
+
+**Why the hook is still required in a private clone.** Each layer protects
+something the others do not:
+
+| Layer | Protects | Does not protect |
+|---|---|---|
+| **Container** (private volume, no host mounts, read-only rootfs) | The host filesystem, sibling worktrees, peer accounts' repositories and the operator's subscription | Anything done with the credential the step carries: an authenticated force-push, a merge, a Loom lifecycle mutation |
+| **Hook** (the managed `pre_tool_use` bridge, image-owned and sealed) | Protected remote operations and Loom lifecycle controls made with that credential: it denies them before the call runs | Files or processes outside the clone (that is the container's job) |
+| **Transport** (`loom-private-control-v1`, `control::audit*`, no SSH/Docker executor) | Which control routes exist at all (no MCP, plugin, alternate profile or remote executor), and that the boundary measured at admission is the one exec'd | Which forge operations the credential may perform through a route that does exist |
+
+So the hook stays and the *trust step* goes: a hook-free private mode is not
+offered, and a profile whose registration cannot be proven is refused as before.
+
+**What changes.** Admission accepts either recorded trust (unchanged, and it
+wins) or a proven seal (`containment::enforcing` returns `Trust::Recorded` or
+`Trust::Sealed`):
+
+- **On the host**, at admission, `codex_hooks::seal::vet_profile` vets the
+  profile controls: `hooks.json` is exactly Loom's one `PreToolUse` entry
+  carrying the image-owned bridge command (`bundle::registration()`), the
+  receipt pins that command, `config.toml` adds no hook source and does not
+  disable Loom's. The host cannot see the clone (it lives on a docker volume),
+  so it does not vet project layers.
+- **In the container**, immediately before the model is exec'd,
+  `containment::waiver_args` runs the full `seal::vet` from the clone: the same
+  profile checks, plus the launch's own argv (no `-c hooks…`, `--enable`,
+  `--profile`, `-C`, or a caller's own waiver) and every project layer Codex
+  would load from the clone upward (`.codex/hooks.json`, a `.codex/config.toml`
+  touching hooks, features or plugins). Only then does it add
+  `--dangerously-bypass-hook-trust -c features.plugins=false` to the Codex
+  argv, after the argv audit so Loom's own flags never pass through it.
+  `containment::in_container` runs the same project-layer vetting when it is
+  the seal, rather than recorded trust, that admits the role.
+
+**Fail closed.** Any clause that cannot be proven (an extra hook source, a
+project-layer `.codex/` entry, an unreadable control, a byte mismatch against
+the bound identity) keeps the `UNTRUSTED` refusal, now naming the clause that
+failed; the manual procedure below is then the fallback. The waiver is only
+ever added for a guarded role (`builder`, `doctor`, `sweep-lifecycle`,
+`champion`, `judge`), and never when trust is already recorded.
+
+**What an operator sees.** `loom-daemon accounts list` and `accounts session status` (host-mode and
+private-clone alike) report each profile's
+`hook_trust` as `recorded` (Codex has a trust decision for Loom's entry at the
+session key), `sealed` (none, but the registration vets, so launches pass the
+waiver) or `missing` (neither: run the manual procedure above, with
+`--entrypoint codex` as shown). `sealed` is profile-level: a clone's project
+layers are vetted when a session launches.
+
+A seat refused for missing trust is no longer re-attempted every tick (#14032,
+PR #14053), so `accounts session stop` does not race the daemon while you fix
+trust.
+
 ### Remaining limitations
 
 - **`worktreeIsolation` inside the clone is coarser than Claude's.** The proof
@@ -1084,10 +1397,12 @@ recheck: an identity that still matches is a trust decision that still holds.
   Issue branches and worktrees remain the workflow, but a local edit to the
   clone's own base checkout is not a host-main edit and is not denied as one.
   This is deliberate and is exactly why the native capability stays `partial`.
-- **Hook trust is still operator-attested per profile.** It must be established
-  on the host *before* `session start`, because `config.toml` is bound by inode:
-  a trust step taken while a session runs is invisible inside it and the next
-  admission refuses on the profile digest. Stop and start the session.
+- **A profile that cannot be sealed still needs operator-attested trust.** A
+  registration that vets (#14105) needs no trust step. For one that does not,
+  trust must be established on the host *before* `session start`, because
+  `config.toml` is bound by inode: a trust step taken while a session runs is
+  invisible inside it and the next admission refuses on the profile digest.
+  Stop and start the session.
 - **A clone that ships no Loom surface is refused for mutable roles.** With no
   hook provisioner there is no managed bridge to enforce with; such a session
   keeps its pre-#8787 behaviour (read-only roles only).
@@ -1148,7 +1463,8 @@ loom-daemon accounts add codex alice --device-auth
 loom-daemon accounts provision --all          # populate every pooled profile
 loom-daemon accounts import codex bob --auth-file ~/.codex/auth.json
 loom-daemon accounts status codex alice --json
-loom-daemon accounts disable codex alice
+loom-daemon accounts disable codex alice --shared   # across workspaces on this host
+loom-daemon accounts enable codex alice --shared    # lift the machine-wide disable
 loom-daemon accounts reauth codex alice --device-auth
 loom-daemon accounts remove codex alice       # recoverable quarantine
 loom-daemon accounts remove codex alice --purge
@@ -1160,6 +1476,7 @@ host: the repo-local one belonging to a checkout, and the **shared**
 machine-level one at `~/.loom/accounts.json` (override the root with
 `LOOM_SHARED_ACCOUNTS_ROOT`; an explicitly empty value disables it). Resolution:
 
+- `disable --shared` and `enable --shared` act on the machine-level registry from any checkout. A shared disable also covers locally enabled entries backed by the same profile. Local disables still apply after a shared enable.
 - An explicit `--workspace <path>` is honoured literally.
 - Otherwise the nearest enclosing Loom workspace (the first ancestor directory
   holding a `.loom/`) wins, so running from a subdirectory of a checkout still
@@ -1280,7 +1597,7 @@ itself and rewrites `auth.json` in place. Consequences:
 ## References
 
 - [`runtime-adapters.md`](runtime-adapters.md) — the seven-point contract and tier policy
-- [ADR-0012](https://github.com/rjwalters/loom/blob/main/docs/adr/0012-runtime-adapter-contract.md) — runtime adapter contract
+- [ADR-0012](https://github.com/2AMLogic/loom/blob/main/docs/adr/0012-runtime-adapter-contract.md) — runtime adapter contract
 - [`guard-hooks.md`](guard-hooks.md) — the Loom guard catalog this maps against
 - `defaults/scripts/spawn-codex.sh` — the adapter
 - `defaults/scripts/lib/classify-error.sh` — the `codex` provider table

@@ -1,0 +1,1 @@
+- Abstract-cell extraction keeps the net under a substrate-layer LEF pin (`pwell`/`psub`/`subs`, sky130 `VNB`) separate from the rail the pin binds to: the conductor under such a `PORT` box is another pin's pad or rail, not a landing of this pin, so the pair is reported as kept separate again (#10174).

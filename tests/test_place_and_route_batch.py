@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed, replay_upload
+from helpers.subprocess_fakes import fake_completed, patch_openroad_run, replay_upload
 from klayout_tools import _provenance, place_and_route, sim_batch
 from klayout_tools import place_and_route_batch as par_batch
 from klayout_tools.cli import main
@@ -155,7 +155,7 @@ def fake(tmp_path, monkeypatch) -> _FakeRunner:
     monkeypatch.delenv(par_batch.BACKEND_ENV, raising=False)
     monkeypatch.delenv(sim_batch.PROFILE_ENV, raising=False)
     monkeypatch.delenv(sim_batch.MAX_JOB_SECONDS_ENV, raising=False)
-    monkeypatch.setattr(_provenance, "_klt_version", lambda: CLIENT_VERSION)
+    monkeypatch.setattr(_provenance, "klt_version", lambda: CLIENT_VERSION)
     keep = tmp_path / "uploads"
     keep.mkdir()
     deck_hash = {}
@@ -170,7 +170,7 @@ def fake(tmp_path, monkeypatch) -> _FakeRunner:
     def _no_openroad(cmd, **kwargs):
         raise AssertionError(f"OpenROAD launched on the batch path: {cmd}")
 
-    monkeypatch.setattr(place_and_route.subprocess, "run", _no_openroad)
+    patch_openroad_run(monkeypatch, _no_openroad)
     runner.request_path = request_path  # type: ignore[attr-defined]
     return runner
 
@@ -233,7 +233,7 @@ def test_env_batch_with_one_element_list_runs_locally(tmp_path, monkeypatch):
     report = run_place_and_route(request_path)
 
     assert report["status"] == "ok"
-    assert "environment" not in report
+    assert report["corner_runs"][0]["environment"]["threads"] == 1
 
 
 def test_flag_local_beats_env_batch(fake, monkeypatch):
@@ -436,7 +436,7 @@ def test_manifest_with_only_a_pre_backend_runner_refuses_before_any_cloud_call(
     fake, monkeypatch
 ):
     monkeypatch.setattr(
-        "klayout_tools.sim_batch_contract_worker.published_runner_identities",
+        "klayout_tools.sim_batch.BatchConfig.runner_identities",
         lambda *a, **k: [_image("0.7.1.dev1000")],
     )
 
@@ -452,7 +452,7 @@ def test_manifest_runner_at_or_after_the_floor_or_unreadable_proceeds(
     fake, monkeypatch, version
 ):
     monkeypatch.setattr(
-        "klayout_tools.sim_batch_contract_worker.published_runner_identities",
+        "klayout_tools.sim_batch.BatchConfig.runner_identities",
         lambda *a, **k: [_image(version)],
     )
 
@@ -464,7 +464,7 @@ def test_manifest_runner_at_or_after_the_floor_or_unreadable_proceeds(
 
 def test_mixed_manifest_falls_through_to_the_runner_side_check(fake, monkeypatch):
     monkeypatch.setattr(
-        "klayout_tools.sim_batch_contract_worker.published_runner_identities",
+        "klayout_tools.sim_batch.BatchConfig.runner_identities",
         lambda *a, **k: [_image("0.7.1.dev1000"), _image("0.7.1.dev1200")],
     )
 
@@ -530,7 +530,7 @@ def _run_job_cmd(tmp_path: Path, runner_version: str, version_check: str = "enfo
 def test_pre_backend_runner_exits_87_with_the_capability_code(
     tmp_path, monkeypatch, runner_version, version_check
 ):
-    monkeypatch.setattr(_provenance, "_klt_version", lambda: "0.7.1.dev1127")
+    monkeypatch.setattr(_provenance, "klt_version", lambda: "0.7.1.dev1127")
 
     result, out = _run_job_cmd(tmp_path, runner_version, version_check)
 
@@ -545,7 +545,7 @@ def test_pre_backend_runner_exits_87_with_the_capability_code(
 def test_runner_at_or_after_the_floor_passes_the_capability_gate(
     tmp_path, monkeypatch, runner_version
 ):
-    monkeypatch.setattr(_provenance, "_klt_version", lambda: runner_version)
+    monkeypatch.setattr(_provenance, "klt_version", lambda: runner_version)
 
     result, out = _run_job_cmd(tmp_path, runner_version)
 

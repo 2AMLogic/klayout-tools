@@ -6,11 +6,11 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/equiv.md`` for the full table):
     0 - proven equivalent (``status: "equivalent"``)
-    1 - failed to run at all (bad request, unresolvable/unreadable RTL
+    1 - failed to run (bad request, unresolvable/unreadable RTL
         source, unsupported engine, a sequential design in this
-        combinational-only MVP's scope, a Yosys elaboration/miter error, or
-        a missing ``yosys`` binary) -- returned by ``emit_error`` as
-        ``output.ERROR_EXIT_CODE``
+        combinational-only engine, a Yosys elaboration/miter error, a missing
+        ``yosys`` binary, or an output lock failure). Returned by
+        ``emit_error`` as ``output.ERROR_EXIT_CODE``.
     3 - ran successfully, proven non-equivalent (``status: "counterexample"``)
     4 - ran but the proof is inconclusive -- solver or process timeout
         (``status: "inconclusive"``); never ``0``
@@ -83,7 +83,9 @@ def run(args: argparse.Namespace) -> int:
             resume=args.resume,
         )
     except EquivError as exc:
-        return emit_error("equiv", str(exc), args.format)
+        return emit_error(
+            "equiv", str(exc), args.format, code=exc.code, details=exc.details
+        )
 
     emit_success(report, args.format, _print_text)
 
@@ -93,8 +95,8 @@ def run(args: argparse.Namespace) -> int:
 def _run_check(args: argparse.Namespace) -> int:
     """``--check <report>`` (and ``--rerun``): verify committed evidence
     (issues #2224 + #2280) instead of running a fresh proof. Cheap mode
-    re-hashes the request's sources against the report's recorded
-    ``provenance.input.content_hash`` with no engine run; full mode
+    re-hashes the request's sources and liberty/blackbox files against the
+    report's recorded input hashes with no engine run; full mode
     (``--rerun``) re-runs the proof and diffs verdict-bearing fields. The
     same wiring ``synthesize_cmd._run_check`` established, mirrored rather
     than reinvented."""
@@ -109,7 +111,9 @@ def _run_check(args: argparse.Namespace) -> int:
         else:
             result = check_equiv_report(args.check, args.request)
     except EquivError as exc:
-        return emit_error("equiv", str(exc), args.format)
+        return emit_error(
+            "equiv", str(exc), args.format, code=exc.code, details=exc.details
+        )
 
     emit_success(
         result, args.format, render_rerun_drift if args.rerun else render_check_text
@@ -137,55 +141,81 @@ def _print_text(report: dict) -> None:
     print(f"gate: top={report['gate']['top']}  sources={report['gate']['sources']}")
     if report.get("port_map"):
         print(f"port_map: {report['port_map']}")
+    if report.get("fsm_encoding") is not None:
+        print(f"fsm_encoding: {report['fsm_encoding']}")
     print(f"status: {report['status']}")
+    _print_opaque_cut(report["gold"].get("opaque_cut"))
     print(f"timeout_s: {report['timeout_s']}  elapsed_s: {report['elapsed_s']}")
     _print_resume_line(report.get("resume"))
+    _print_reset_check(report.get("reset_check"))
 
     for diag in report["diagnostics"]:
         print(f"  diagnostic: {diag['code']} - {diag['message']}")
 
-    counterexample = report["counterexample"]
-    if counterexample is not None and "cycles" in counterexample:
+    _print_counterexample(report["counterexample"])
+    _print_artifacts(report["artifacts"])
+
+
+def _print_opaque_cut(cut: dict | None) -> None:
+    """Issue #10869: a verdict around a cut instance is relative to it, so name
+    the instance and the assumption next to the status."""
+    if cut is None:
+        return
+    print(
+        f"opaque_cut: instance={cut['instance']}  module={cut['module']}  "
+        "(verdict assumes both sides instantiate the same macro)"
+    )
+
+
+def _print_vectors(entry: dict, prefix: str = "") -> None:
+    """One input vector and its diverging outputs; ``prefix`` is ``"t=N "``
+    for a sequential cycle, empty for the combinational single vector."""
+    for name, value in entry["inputs"].items():
+        print(f"  {prefix}in  {name} = {value['bin']}b ({value['value']})")
+    for name in entry["diverging_outputs"]:
+        gold_entry = entry["gold_outputs"][name]
+        gate_entry = entry["gate_outputs"][name]
+        print(
+            f"  {prefix}out {name}: gold={gold_entry['bin']}b "
+            f"({gold_entry['value']})  gate={gate_entry['bin']}b "
+            f"({gate_entry['value']})"
+        )
+
+
+def _print_reset_check(reset: dict | None) -> None:
+    """Issue #10176: present only for a map-based run. The block's own
+    ``reason`` explains every status but ``proven``."""
+
+    if reset is None:
+        return
+    print(f"reset_check: {reset['status']}  signals={reset['signals']}", end="")
+    if reset["resets"] is not None:
+        print(f"  resets={reset['resets']}", end="")
+    print()
+    if reset["reason"] is not None:
+        print(f"  reason: {reset['reason']}")
+
+
+def _print_counterexample(counterexample: dict | None) -> None:
+    if counterexample is None:
+        return
+    print()
+    if "cycles" in counterexample:
         # "yosys-sequential" engine's own multi-cycle shape (issue #1313) --
         # see docs/cli/equiv.md's "Sequential equivalence" section.
-        print()
         first_diverging = counterexample["first_diverging_cycle"]
         print(f"counterexample (first diverging cycle: {first_diverging}):")
         for cycle in counterexample["cycles"]:
-            for name, entry in cycle["inputs"].items():
-                print(
-                    f"  t={cycle['time']} in  {name} = {entry['bin']}b "
-                    f"({entry['value']})"
-                )
-            for name in cycle["diverging_outputs"]:
-                gold_entry = cycle["gold_outputs"][name]
-                gate_entry = cycle["gate_outputs"][name]
-                print(
-                    f"  t={cycle['time']} out {name}: gold={gold_entry['bin']}b "
-                    f"({gold_entry['value']})  gate={gate_entry['bin']}b "
-                    f"({gate_entry['value']})"
-                )
-        confirmed = counterexample["confirmed_by_simulation"]
-        print(f"  confirmed_by_simulation: {confirmed}")
-        _print_cross_check(counterexample)
-    elif counterexample is not None:
-        print()
+            _print_vectors(cycle, f"t={cycle['time']} ")
+    else:
         print("counterexample:")
-        for name, entry in counterexample["inputs"].items():
-            print(f"  in  {name} = {entry['bin']}b ({entry['value']})")
-        for name in counterexample["diverging_outputs"]:
-            gold_entry = counterexample["gold_outputs"][name]
-            gate_entry = counterexample["gate_outputs"][name]
-            print(
-                f"  out {name}: gold={gold_entry['bin']}b "
-                f"({gold_entry['value']})  gate={gate_entry['bin']}b "
-                f"({gate_entry['value']})"
-            )
-        confirmed = counterexample["confirmed_by_simulation"]
-        print(f"  confirmed_by_simulation: {confirmed}")
-        _print_cross_check(counterexample)
+        _print_vectors(counterexample)
+    confirmed = counterexample["confirmed_by_simulation"]
+    print(f"  confirmed_by_simulation: {confirmed}")
+    _print_cross_check(counterexample)
 
-    artifacts = report["artifacts"]
+
+def _print_artifacts(artifacts: dict) -> None:
     print()
     print(f"script: {artifacts['script_path']}")
     if artifacts["netlist_path"]:
@@ -196,6 +226,8 @@ def _print_text(report: dict) -> None:
         print(f"stage2 script: {artifacts['stage2_script_path']}")
     if artifacts.get("stage2_log_path"):
         print(f"stage2 log: {artifacts['stage2_log_path']}")
+    if artifacts.get("reset_script_path"):
+        print(f"reset script: {artifacts['reset_script_path']}")
 
 
 def _print_cross_check(counterexample: dict) -> None:

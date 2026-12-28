@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests spawn-claude.sh's container gh credentials and ledger-sink mount
-# (rjwalters/loom#11790). Hermetic: stub docker and a
+# (2AMLogic/loom#11790). Hermetic: stub docker and a
 # stub daemon under mktemp -d; no network, forge or real daemon binary.
 #
 # Pins (a) the forge auth block: GH_TOKEN/GITHUB_TOKEN forwarded by NAME, and
@@ -90,6 +90,21 @@ check "older daemon (verb fails): no sink mount, usage text not passed" \
     '! grep -q "/sink\|usage:" "$DOCKER_LOG"'
 
 check "no mapfile in spawn-claude.sh (Bash 3.2)" '! grep -qE "^[^#]*\bmapfile\b" "$SCRIPTS_DIR/spawn-claude.sh"'
+
+echo "gateway dir mount (#17271)"
+GW_DIR="$T/daemon/.loom/gh-config-gateway"
+mkdir -p "$GW_DIR"
+run GH_TOKEN=x LOOM_GH_GATEWAY_DIR="$GW_DIR"
+check "gateway dir set: mounted read-only at path parity" \
+    'grep -q -- "-v $GW_DIR:$GW_DIR:ro" "$DOCKER_LOG"'
+check "gateway dir set: LOOM_GH_GATEWAY_DIR forwarded by name" \
+    'grep -q -- "-e LOOM_GH_GATEWAY_DIR" "$DOCKER_LOG"'
+
+GW_LINK="$T/linked/.loom/gh-config-gateway"
+mkdir -p "$T/linked/.loom"
+ln -s "$GW_DIR" "$GW_LINK"
+run GH_TOKEN=x LOOM_GH_GATEWAY_DIR="$GW_LINK"
+check "symlinked gateway dir: not mounted" '! grep -q "$GW_LINK" "$DOCKER_LOG"'
 
 echo "passed=$PASS failed=$FAIL"
 [[ $FAIL -eq 0 ]]

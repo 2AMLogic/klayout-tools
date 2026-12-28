@@ -6,8 +6,10 @@
 # none of the just-installed .loom/scripts/lib/*.sh files are matched by
 # a .gitignore rule. When any are matched, the guard must:
 #
-#   1. Use `git check-ignore -v` to print the offending file along with
-#      the originating `<gitignore-file>:<line>:<pattern>` triple.
+#   1. Decide with plain `git check-ignore` (no `-v`: a path re-included by a
+#      `!` negation rule is also printed under `-v`, see #17481), then use
+#      `git check-ignore -v` to print the offending file along with the
+#      originating `<gitignore-file>:<line>:<pattern>` triple.
 #   2. Emit a context-aware "Suggested fix" message:
 #        - unanchored single-segment dir (e.g. `lib/`) -> anchor it (`/lib/`)
 #        - .loom-shaped pattern (e.g. `.loom/`, `.loom*`) -> remove it
@@ -59,6 +61,23 @@ assert_contains() {
     fi
 }
 
+assert_not_contains() {
+    local haystack="$1"
+    local needle="$2"
+    local msg="$3"
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if [[ "$haystack" != *"$needle"* ]]; then
+        TESTS_PASSED=$((TESTS_PASSED + 1))
+        echo -e "  ${GREEN}PASS${NC}: $msg"
+    else
+        TESTS_FAILED=$((TESTS_FAILED + 1))
+        echo -e "  ${RED}FAIL${NC}: $msg"
+        echo "    Not expected: '$needle'"
+        echo "    In output:"
+        echo "$haystack" | sed 's/^/      /'
+    fi
+}
+
 assert_nonzero_exit() {
     local actual="$1"
     local msg="$2"
@@ -100,7 +119,9 @@ fi
 
 cat >"$HARNESS_FILE" <<'PROLOGUE'
 #!/usr/bin/env bash
-set -uo pipefail
+# Same shell flags as install-loom.sh, so an errexit regression in the block
+# is caught here.
+set -euo pipefail
 # Stub helpers so the extracted block runs standalone.
 RED=''; GREEN=''; BLUE=''; YELLOW=''; CYAN=''; NC=''
 error() { echo "Error: $*" >&2; exit 1; }
@@ -112,8 +133,13 @@ PROLOGUE
 printf '%s\n' "$GUARD_BLOCK" >>"$HARNESS_FILE"
 
 # Helper: run the harness inside a fresh git repo and capture stderr + exit.
+# Optional $2: a command run afterwards in the same repo; its output is
+# prefixed with `__POST__ ` (used to check what `git add -A` really stages).
+# Optional $3: basename of the second lib file.
 run_guard_in_repo() {
     local gitignore_content="$1"
+    local post_cmd="${2:-}"
+    local second_lib_name="${3:-forge-helpers.sh}"
     local tmp
     tmp=$(mktemp -d /tmp/loom-gitignore-guard-test.XXXXXX)
     (
@@ -121,12 +147,16 @@ run_guard_in_repo() {
         git init -q .
         git config user.email "test@example.com"
         git config user.name "Test"
+        git config core.quotePath true
         mkdir -p .loom/scripts/lib
         : > .loom/scripts/lib/classify-error.sh
-        : > .loom/scripts/lib/forge-helpers.sh
+        : > ".loom/scripts/lib/$second_lib_name"
         printf '%s\n' "$gitignore_content" > .gitignore
         bash "$HARNESS_FILE" 2>&1
         echo "__EXIT__=$?"
+        if [[ -n "$post_cmd" ]]; then
+            eval "$post_cmd" 2>&1 | sed 's/^/__POST__ /'
+        fi
     )
     rm -rf "$tmp"
 }
@@ -211,6 +241,55 @@ OUTPUT_CLEAN=$(printf '%s' "$OUTPUT" | grep -v '^__EXIT__=')
 
 assert_contains "$OUTPUT_CLEAN" "classify-error.sh" "Case 5: first lib file listed"
 assert_contains "$OUTPUT_CLEAN" "forge-helpers.sh" "Case 5: second lib file listed"
+echo ""
+
+# ---------------------------------------------------------------------------
+# Case 6 (#17481): `lib/` plus `!` negation rules that re-include Loom's lib
+# files. `git check-ignore -v` still prints the re-included paths (last
+# matching pattern is the `!` rule), but they are not ignored: the guard must
+# pass and `git add -A` must stage them.
+# ---------------------------------------------------------------------------
+echo "Case 6: negation re-include -> success path"
+OUTPUT=$(run_guard_in_repo $'lib/\n!.loom/scripts/lib/\n!.loom/scripts/lib/*.sh\n' 'git add -A && git ls-files .loom/scripts/lib')
+EXIT_CODE=$(printf '%s' "$OUTPUT" | grep -oE '__EXIT__=[0-9]+' | tail -1 | cut -d= -f2)
+OUTPUT_CLEAN=$(printf '%s' "$OUTPUT" | grep -v -e '^__EXIT__=' -e '^__POST__ ')
+POST_OUTPUT=$(printf '%s' "$OUTPUT" | grep '^__POST__ ')
+
+assert_contains "$OUTPUT_CLEAN" $'\nlib/*.sh files are not gitignored' "Case 6: success message printed"
+assert_not_contains "$OUTPUT_CLEAN" "gitignored —" "Case 6: no gitignored error"
+TESTS_RUN=$((TESTS_RUN + 1))
+if [[ "$EXIT_CODE" == "0" ]]; then
+    echo -e "  ${GREEN}PASS${NC}: Case 6: exits 0 when negation re-includes lib files"
+    TESTS_PASSED=$((TESTS_PASSED + 1))
+else
+    echo -e "  ${RED}FAIL${NC}: Case 6: expected exit 0, got $EXIT_CODE"
+    TESTS_FAILED=$((TESTS_FAILED + 1))
+fi
+assert_contains "$POST_OUTPUT" "__POST__ .loom/scripts/lib/classify-error.sh" "Case 6: git add -A stages re-included classify-error.sh"
+assert_contains "$POST_OUTPUT" "__POST__ .loom/scripts/lib/forge-helpers.sh" "Case 6: git add -A stages re-included forge-helpers.sh"
+echo ""
+
+# ---------------------------------------------------------------------------
+# Case 7 (#17481): mixed. `*.sh` ignores every lib file except the one a `!`
+# rule re-includes. Git quotes the ignored filename, and the guard must still
+# report it with its rule and suggest fixing that rule.
+# ---------------------------------------------------------------------------
+echo "Case 7: mixed ignore + negation -> Git-quoted ignored file reported"
+OUTPUT=$(run_guard_in_repo $'# pad\n*.sh\n!.loom/scripts/lib/classify-error.sh\n' \
+    'git add -A && git ls-files .loom/scripts/lib' 'café.sh')
+EXIT_CODE=$(printf '%s' "$OUTPUT" | grep -oE '__EXIT__=[0-9]+' | tail -1 | cut -d= -f2)
+OUTPUT_CLEAN=$(printf '%s' "$OUTPUT" | grep -v -e '^__EXIT__=' -e '^__POST__ ')
+POST_OUTPUT=$(printf '%s' "$OUTPUT" | grep '^__POST__ ')
+
+QUOTED_PATH='".loom/scripts/lib/caf\303\251.sh"'
+assert_contains "$OUTPUT_CLEAN" "$QUOTED_PATH" "Case 7: lists Git-quoted ignored file"
+assert_contains "$OUTPUT_CLEAN" ".gitignore:2 pattern '*.sh'" "Case 7: shows gitignore:line pattern"
+assert_contains "$OUTPUT_CLEAN" "Suggested fix: remove or narrow the pattern '*.sh' at .gitignore:2." "Case 7: generic narrow guidance"
+assert_not_contains "$OUTPUT_CLEAN" "classify-error.sh" "Case 7: re-included file not reported"
+assert_not_contains "$OUTPUT_CLEAN" "pattern '!." "Case 7: never names a '!' pattern"
+assert_contains "$POST_OUTPUT" "__POST__ .loom/scripts/lib/classify-error.sh" "Case 7: fixture is mixed (git add -A stages classify-error.sh)"
+assert_not_contains "$POST_OUTPUT" "__POST__ $QUOTED_PATH" "Case 7: fixture is mixed (git add -A skips café.sh)"
+assert_nonzero_exit "$EXIT_CODE" "Case 7: exits non-zero"
 echo ""
 
 # --- Summary ---

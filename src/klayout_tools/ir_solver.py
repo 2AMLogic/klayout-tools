@@ -39,8 +39,9 @@ Method (stated plainly, because "the solver is right" is the whole claim):
   CG applies and (in exact arithmetic) terminates in at most ``n`` steps. No
   numpy/scipy: ``klayout-tools``'s runtime dependency set is deliberately
   just ``klayout``/``jsonschema``, and a power grid is sparse enough that
-  pure-Python CG over adjacency lists is the honest trade. The achieved
-  relative residual is reported per component, never hidden.
+  pure-Python CG over adjacency lists is the honest trade. The kernel lives
+  in :mod:`klayout_tools._ir_solver_pcg`; the achieved relative residual is
+  reported per component, never hidden.
 - **A component with no pad is reported unsolved, never guessed.** An
   un-strapped power island has no DC path to a supply and genuinely has no
   operating point; ``power.py`` turns that into a warning naming the island
@@ -52,8 +53,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, NamedTuple
 
+from ._ir_solver_pcg import pcg
 from ._unionfind import UnionFind
 
 #: Relative residual the conjugate-gradient iteration aims for.
@@ -84,69 +87,275 @@ class IRSolverError(Exception):
     """
 
 
-def _pcg(
-    diag: list[float],
-    neighbours: list[list[tuple[int, float]]],
-    b: list[float],
-    tolerance: float,
-    max_iterations: int,
+@dataclass(frozen=True)
+class _SupernodeGraph:
+    """The network with its zero-resistance edges collapsed into supernodes.
+
+    ``super_of[i]`` is the supernode node ``i`` belongs to; ``adjacency``,
+    ``injection`` and ``pads`` are indexed by supernode; ``component_of`` maps
+    a supernode to its index in ``components``.
+    """
+
+    super_of: list[int]
+    adjacency: list[dict[int, float]]
+    injection: list[float]
+    pads: list[list[float]]
+    component_of: list[int]
+    components: list[list[int]]
+
+
+class _DirichletSystem(NamedTuple):
+    """One component's unknowns, pinned pads and reduced Laplacian."""
+
+    reference: float
+    pinned: dict[int, float]
+    unknowns: list[int]
+    local: dict[int, int]
+    diag: list[float]
+    neighbours: list[list[tuple[int, float]]]
+    rhs: list[float]
+
+
+def _index_nodes(
+    node_ids: Iterable[str],
+    pads: Mapping[str, float],
+    injections: Mapping[str, float],
+) -> tuple[list[str], dict[str, int]]:
+    """Number the nodes in first-seen order and reject duplicate ids or a
+    pad/injection naming a node that does not exist."""
+    node_list = list(node_ids)
+    index: dict[str, int] = {}
+    for node_id in node_list:
+        if node_id in index:
+            raise IRSolverError(f"duplicate node id {node_id!r}")
+        index[node_id] = len(index)
+    for node_id in pads:
+        if node_id not in index:
+            raise IRSolverError(f"pad references unknown node {node_id!r}")
+    for node_id in injections:
+        if node_id not in index:
+            raise IRSolverError(
+                f"current injection references unknown node {node_id!r}"
+            )
+    return node_list, index
+
+
+def _parse_resistors(
+    edges: Iterable[Mapping[str, Any]],
+    index: Mapping[str, int],
+    node_count: int,
+) -> tuple[UnionFind, list[tuple[str, int, int, float]], list[str]]:
+    """Validate every edge and return the union-find over nodes (zero-
+    resistance edges already unioned), the ``(id, a, b, resistance)`` tuples
+    and the ids of the shorted edges."""
+    uf = UnionFind(range(node_count))
+    resistors: list[tuple[str, int, int, float]] = []
+    shorted: list[str] = []
+    for edge in edges:
+        edge_id = str(edge["id"])
+        for key in ("from", "to"):
+            if edge[key] not in index:
+                raise IRSolverError(
+                    f"edge {edge_id!r} references unknown node {edge[key]!r}"
+                )
+        resistance = float(edge["resistance_ohm"])
+        if resistance < 0 or math.isnan(resistance):
+            raise IRSolverError(
+                f"edge {edge_id!r} has a negative/NaN resistance ({resistance!r})"
+            )
+        a, b = index[edge["from"]], index[edge["to"]]
+        if resistance == 0.0:
+            uf.union(a, b)
+            shorted.append(edge_id)
+        resistors.append((edge_id, a, b, resistance))
+    return uf, resistors, shorted
+
+
+def _find_components(
+    adjacency: list[dict[int, float]],
+) -> tuple[list[int], list[list[int]]]:
+    """Connected components of an adjacency-list graph: the component index
+    of every node, and each component's sorted member list."""
+    component_of = [-1] * len(adjacency)
+    components: list[list[int]] = []
+    for start in range(len(adjacency)):
+        if component_of[start] != -1:
+            continue
+        comp_index = len(components)
+        stack = [start]
+        component_of[start] = comp_index
+        members = []
+        while stack:
+            u = stack.pop()
+            members.append(u)
+            for v in adjacency[u]:
+                if component_of[v] == -1:
+                    component_of[v] = comp_index
+                    stack.append(v)
+        components.append(sorted(members))
+    return component_of, components
+
+
+def _build_supernode_graph(
+    node_count: int,
+    uf: UnionFind,
+    resistors: list[tuple[str, int, int, float]],
+    index: Mapping[str, int],
+    pads: Mapping[str, float],
+    injections: Mapping[str, float],
+) -> _SupernodeGraph:
+    """Collapse the union-find into supernodes, aggregate conductances and
+    injections onto them, and split the result into components."""
+    super_of: list[int] = []
+    super_index: dict[int, int] = {}
+    for i in range(node_count):
+        root = uf.find(i)
+        if root not in super_index:
+            super_index[root] = len(super_index)
+        super_of.append(super_index[root])
+    super_count = len(super_index)
+
+    adjacency: list[dict[int, float]] = [{} for _ in range(super_count)]
+    for _edge_id, a, b, resistance in resistors:
+        if resistance == 0.0:
+            continue
+        sa, sb = super_of[a], super_of[b]
+        if sa == sb:
+            # A self-loop (or a loop closed by a short): carries no current
+            # in a nodal formulation and contributes nothing to the matrix.
+            continue
+        g = 1.0 / resistance
+        adjacency[sa][sb] = adjacency[sa].get(sb, 0.0) + g
+        adjacency[sb][sa] = adjacency[sb].get(sa, 0.0) + g
+
+    injection = [0.0] * super_count
+    for node_id, current in injections.items():
+        injection[super_of[index[node_id]]] += float(current)
+    super_pads: list[list[float]] = [[] for _ in range(super_count)]
+    for node_id, voltage in pads.items():
+        super_pads[super_of[index[node_id]]].append(float(voltage))
+
+    component_of, components = _find_components(adjacency)
+    return _SupernodeGraph(
+        super_of, adjacency, injection, super_pads, component_of, components
+    )
+
+
+def _assemble_dirichlet_system(
+    graph: _SupernodeGraph, members: list[int], pad_supers: list[int]
+) -> _DirichletSystem:
+    """Build the reduced Laplacian of one component: pads are pinned and
+    eliminated into the right-hand side, every other supernode is an unknown
+    expressed as a deviation from the largest pad voltage."""
+    reference = max(max(graph.pads[u]) for u in pad_supers)
+    pinned = {u: max(graph.pads[u]) for u in pad_supers}
+    unknowns = [u for u in members if u not in pinned]
+    local = {u: i for i, u in enumerate(unknowns)}
+
+    diag = [0.0] * len(unknowns)
+    neighbours: list[list[tuple[int, float]]] = [[] for _ in unknowns]
+    rhs = [0.0] * len(unknowns)
+    for u in unknowns:
+        i = local[u]
+        rhs[i] = graph.injection[u]
+        for v, g in graph.adjacency[u].items():
+            diag[i] += g
+            if v in pinned:
+                rhs[i] += g * (pinned[v] - reference)
+            else:
+                neighbours[i].append((local[v], g))
+    return _DirichletSystem(reference, pinned, unknowns, local, diag, neighbours, rhs)
+
+
+def _solve_component(
+    system: _DirichletSystem, tolerance: float, max_iterations: int | None
 ) -> tuple[list[float], int, float]:
-    """Jacobi-preconditioned conjugate gradients on the reduced (Dirichlet)
-    Laplacian. Returns ``(solution, iterations, relative_residual)`` where the
-    residual is recomputed exactly at the end rather than carried from the
-    iteration's own recurrence (which drifts)."""
-    n = len(b)
-    x = [0.0] * n
-    if n == 0:
-        return x, 0, 0.0
+    """Run the preconditioned CG on one component's reduced system. The
+    iteration budget defaults to ``max(500, 10 * unknowns)``."""
+    iters = max_iterations
+    if iters is None:
+        iters = max(500, 10 * len(system.unknowns))
+    return pcg(system.diag, system.neighbours, system.rhs, tolerance, iters)
 
-    b_norm = math.sqrt(sum(v * v for v in b))
-    if b_norm == 0.0:
-        # Every injection is zero and every pad sits at the reference
-        # voltage: the network is uniformly at the reference, exactly.
-        return x, 0, 0.0
 
-    def matvec(vec: list[float]) -> list[float]:
-        out = [diag[i] * vec[i] for i in range(n)]
-        for i, row in enumerate(neighbours):
-            acc = 0.0
-            for j, g in row:
-                acc += g * vec[j]
-            out[i] -= acc
-        return out
+def _compute_pad_current(
+    graph: _SupernodeGraph,
+    pinned: dict[int, float],
+    super_voltage: list[float | None],
+) -> float:
+    """What the pads together deliver into a solved component."""
+    # KCL at a pinned node ``u`` reads ``P_u + I_u = sum_v g_uv (V_u - V_v)``:
+    # the pad sources ``P_u`` and the current model injects ``I_u``, and
+    # together they supply what leaves ``u`` through the resistors. So the
+    # pad's own contribution is the resistive outflow *minus* any injection
+    # attached to that same node -- dropping that second term silently loses
+    # every load whose nearest node happens to be the pad's own (common on a
+    # short rail fed at one end), which is exactly the conservation law
+    # `power.py` reports per island.
+    pad_current = 0.0
+    for u in pinned:
+        v_u = super_voltage[u]
+        assert v_u is not None
+        pad_current -= graph.injection[u]
+        for v, g in graph.adjacency[u].items():
+            v_v = super_voltage[v]
+            assert v_v is not None
+            pad_current += g * (v_u - v_v)
+    return pad_current
 
-    m_inv = [(1.0 / d if d > 0.0 else 1.0) for d in diag]
-    r = list(b)
-    z = [m_inv[i] * r[i] for i in range(n)]
-    p = list(z)
-    rz = sum(r[i] * z[i] for i in range(n))
-    iterations = 0
 
-    for _ in range(max_iterations):
-        if math.sqrt(sum(v * v for v in r)) <= tolerance * b_norm:
-            break
-        ap = matvec(p)
-        pap = sum(p[i] * ap[i] for i in range(n))
-        if pap <= 0.0:
-            # Not possible for an SPD system in exact arithmetic; bail out
-            # rather than dividing by a non-positive curvature.
-            break
-        alpha = rz / pap
-        for i in range(n):
-            x[i] += alpha * p[i]
-            r[i] -= alpha * ap[i]
-        iterations += 1
-        z = [m_inv[i] * r[i] for i in range(n)]
-        rz_next = sum(r[i] * z[i] for i in range(n))
-        if rz == 0.0:
-            break
-        beta = rz_next / rz
-        rz = rz_next
-        p = [z[i] + beta * p[i] for i in range(n)]
+def _build_solution(
+    node_list: list[str],
+    index: Mapping[str, int],
+    graph: _SupernodeGraph,
+    resistors: list[tuple[str, int, int, float]],
+    shorted: list[str],
+    super_voltage: list[float | None],
+    super_reference: list[float | None],
+    component_reports: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Map the per-supernode results back onto nodes and edges, attach each
+    component's node list to its report, and return the result dict."""
+    voltages: dict[str, float | None] = {}
+    deviations: dict[str, float | None] = {}
+    node_component: dict[str, int] = {}
+    for node_id in node_list:
+        u = graph.super_of[index[node_id]]
+        node_component[node_id] = graph.component_of[u]
+        voltage = super_voltage[u]
+        voltages[node_id] = voltage
+        reference = super_reference[u]
+        deviations[node_id] = (
+            None if voltage is None or reference is None else voltage - reference
+        )
 
-    true_r = [b[i] - v for i, v in enumerate(matvec(x))]
-    residual = math.sqrt(sum(v * v for v in true_r)) / b_norm
-    return x, iterations, residual
+    shorted_set = set(shorted)
+    edge_currents: dict[str, float | None] = {}
+    for edge_id, a, b, resistance in resistors:
+        if edge_id in shorted_set:
+            edge_currents[edge_id] = None
+            continue
+        v_a = super_voltage[graph.super_of[a]]
+        v_b = super_voltage[graph.super_of[b]]
+        edge_currents[edge_id] = (
+            None if v_a is None or v_b is None else (v_a - v_b) / resistance
+        )
+
+    component_nodes: list[list[str]] = [[] for _ in graph.components]
+    for node_id in node_list:
+        component_nodes[node_component[node_id]].append(node_id)
+    for comp_index, member_nodes in enumerate(component_nodes):
+        component_reports[comp_index]["node_ids"] = member_nodes
+        component_reports[comp_index]["node_count"] = len(member_nodes)
+
+    return {
+        "voltages": voltages,
+        "deviations": deviations,
+        "edge_currents": edge_currents,
+        "components": component_reports,
+        "node_component": node_component,
+        "shorted_edge_ids": shorted,
+    }
 
 
 def solve_ir_drop(
@@ -188,106 +397,26 @@ def solve_ir_drop(
     pads = dict(pads or {})
     injections = dict(injections or {})
 
-    node_list = list(node_ids)
-    index: dict[str, int] = {}
-    for node_id in node_list:
-        if node_id in index:
-            raise IRSolverError(f"duplicate node id {node_id!r}")
-        index[node_id] = len(index)
-    for node_id in pads:
-        if node_id not in index:
-            raise IRSolverError(f"pad references unknown node {node_id!r}")
-    for node_id in injections:
-        if node_id not in index:
-            raise IRSolverError(
-                f"current injection references unknown node {node_id!r}"
-            )
+    node_list, index = _index_nodes(node_ids, pads, injections)
+    uf, resistors, shorted = _parse_resistors(edges, index, len(node_list))
+    graph = _build_supernode_graph(
+        len(node_list), uf, resistors, index, pads, injections
+    )
 
-    uf = UnionFind(range(len(node_list)))
-    resistors: list[tuple[str, int, int, float]] = []
-    shorted: list[str] = []
-    for edge in edges:
-        edge_id = str(edge["id"])
-        for key in ("from", "to"):
-            if edge[key] not in index:
-                raise IRSolverError(
-                    f"edge {edge_id!r} references unknown node {edge[key]!r}"
-                )
-        resistance = float(edge["resistance_ohm"])
-        if resistance < 0 or math.isnan(resistance):
-            raise IRSolverError(
-                f"edge {edge_id!r} has a negative/NaN resistance ({resistance!r})"
-            )
-        a, b = index[edge["from"]], index[edge["to"]]
-        if resistance == 0.0:
-            uf.union(a, b)
-            shorted.append(edge_id)
-        resistors.append((edge_id, a, b, resistance))
-
-    # --- collapse to supernodes (zero-resistance edges merged) ------------
-    super_of: list[int] = []
-    super_index: dict[int, int] = {}
-    for i in range(len(node_list)):
-        root = uf.find(i)
-        if root not in super_index:
-            super_index[root] = len(super_index)
-        super_of.append(super_index[root])
-    super_count = len(super_index)
-
-    adjacency: list[dict[int, float]] = [{} for _ in range(super_count)]
-    for _edge_id, a, b, resistance in resistors:
-        if resistance == 0.0:
-            continue
-        sa, sb = super_of[a], super_of[b]
-        if sa == sb:
-            # A self-loop (or a loop closed by a short): carries no current
-            # in a nodal formulation and contributes nothing to the matrix.
-            continue
-        g = 1.0 / resistance
-        adjacency[sa][sb] = adjacency[sa].get(sb, 0.0) + g
-        adjacency[sb][sa] = adjacency[sb].get(sa, 0.0) + g
-
-    super_injection = [0.0] * super_count
-    for node_id, current in injections.items():
-        super_injection[super_of[index[node_id]]] += float(current)
-    super_pads: list[list[float]] = [[] for _ in range(super_count)]
-    for node_id, voltage in pads.items():
-        super_pads[super_of[index[node_id]]].append(float(voltage))
-
-    # --- connected components over the supernode graph --------------------
-    component_of = [-1] * super_count
-    components: list[list[int]] = []
-    for start in range(super_count):
-        if component_of[start] != -1:
-            continue
-        comp_index = len(components)
-        stack = [start]
-        component_of[start] = comp_index
-        members = []
-        while stack:
-            u = stack.pop()
-            members.append(u)
-            for v in adjacency[u]:
-                if component_of[v] == -1:
-                    component_of[v] = comp_index
-                    stack.append(v)
-        components.append(sorted(members))
-
+    super_count = len(graph.component_of)
     super_voltage: list[float | None] = [None] * super_count
     super_reference: list[float | None] = [None] * super_count
     component_reports: list[dict[str, Any]] = []
 
-    for comp_index, members in enumerate(components):
-        member_set = set(members)
-        pad_supers = [u for u in members if super_pads[u]]
-        injected = sum(super_injection[u] for u in members)
+    for comp_index, members in enumerate(graph.components):
+        pad_supers = [u for u in members if graph.pads[u]]
         report: dict[str, Any] = {
             "index": comp_index,
             "solved": False,
             "reason": None,
             "reference_voltage_v": None,
-            "pad_count": sum(len(super_pads[u]) for u in members),
-            "injected_current_a": injected,
+            "pad_count": sum(len(graph.pads[u]) for u in members),
+            "injected_current_a": sum(graph.injection[u] for u in members),
             "pad_current_a": None,
             "unknown_count": 0,
             "iterations": 0,
@@ -295,7 +424,7 @@ def solve_ir_drop(
         }
 
         conflicted = any(
-            max(super_pads[u]) - min(super_pads[u]) > PAD_VOLTAGE_EPSILON
+            max(graph.pads[u]) - min(graph.pads[u]) > PAD_VOLTAGE_EPSILON
             for u in pad_supers
         )
         if not pad_supers:
@@ -307,30 +436,12 @@ def solve_ir_drop(
             component_reports.append(report)
             continue
 
-        reference = max(max(super_pads[u]) for u in pad_supers)
-        pinned = {u: max(super_pads[u]) for u in pad_supers}
-        unknowns = [u for u in members if u not in pinned]
-        local = {u: i for i, u in enumerate(unknowns)}
-        report["unknown_count"] = len(unknowns)
+        system = _assemble_dirichlet_system(graph, members, pad_supers)
+        solution, iterations, residual = _solve_component(
+            system, tolerance, max_iterations
+        )
 
-        diag = [0.0] * len(unknowns)
-        neighbours: list[list[tuple[int, float]]] = [[] for _ in unknowns]
-        rhs = [0.0] * len(unknowns)
-        for u in unknowns:
-            i = local[u]
-            rhs[i] = super_injection[u]
-            for v, g in adjacency[u].items():
-                diag[i] += g
-                if v in pinned:
-                    rhs[i] += g * (pinned[v] - reference)
-                else:
-                    neighbours[i].append((local[v], g))
-
-        iters = max_iterations
-        if iters is None:
-            iters = max(500, 10 * len(unknowns))
-        solution, iterations, residual = _pcg(diag, neighbours, rhs, tolerance, iters)
-
+        report["unknown_count"] = len(system.unknowns)
         report["iterations"] = iterations
         report["residual"] = residual
         if residual > UNSOLVED_RESIDUAL:
@@ -339,75 +450,28 @@ def solve_ir_drop(
             continue
 
         report["solved"] = True
-        report["reference_voltage_v"] = reference
-        for u in unknowns:
-            super_voltage[u] = reference + solution[local[u]]
-        for u, voltage in pinned.items():
+        report["reference_voltage_v"] = system.reference
+        for u in system.unknowns:
+            super_voltage[u] = system.reference + solution[system.local[u]]
+        for u, voltage in system.pinned.items():
             super_voltage[u] = voltage
-        for u in member_set:
-            super_reference[u] = reference
-
-        # What the pads together deliver into this component. KCL at a pinned
-        # node ``u`` reads ``P_u + I_u = sum_v g_uv (V_u - V_v)``: the pad
-        # sources ``P_u`` and the current model injects ``I_u``, and together
-        # they supply what leaves ``u`` through the resistors. So the pad's
-        # own contribution is the resistive outflow *minus* any injection
-        # attached to that same node -- dropping that second term silently
-        # loses every load whose nearest node happens to be the pad's own
-        # (common on a short rail fed at one end), which is exactly the
-        # conservation law `power.py` reports per island.
-        pad_current = 0.0
-        for u in pinned:
-            v_u = super_voltage[u]
-            assert v_u is not None
-            pad_current -= super_injection[u]
-            for v, g in adjacency[u].items():
-                v_v = super_voltage[v]
-                assert v_v is not None
-                pad_current += g * (v_u - v_v)
-        report["pad_current_a"] = pad_current
+        for u in members:
+            super_reference[u] = system.reference
+        report["pad_current_a"] = _compute_pad_current(
+            graph, system.pinned, super_voltage
+        )
         component_reports.append(report)
 
-    voltages: dict[str, float | None] = {}
-    deviations: dict[str, float | None] = {}
-    node_component: dict[str, int] = {}
-    for node_id in node_list:
-        u = super_of[index[node_id]]
-        node_component[node_id] = component_of[u]
-        voltage = super_voltage[u]
-        voltages[node_id] = voltage
-        reference = super_reference[u]
-        deviations[node_id] = (
-            None if voltage is None or reference is None else voltage - reference
-        )
-
-    shorted_set = set(shorted)
-    edge_currents: dict[str, float | None] = {}
-    for edge_id, a, b, resistance in resistors:
-        if edge_id in shorted_set:
-            edge_currents[edge_id] = None
-            continue
-        v_a = super_voltage[super_of[a]]
-        v_b = super_voltage[super_of[b]]
-        edge_currents[edge_id] = (
-            None if v_a is None or v_b is None else (v_a - v_b) / resistance
-        )
-
-    component_nodes: list[list[str]] = [[] for _ in components]
-    for node_id in node_list:
-        component_nodes[node_component[node_id]].append(node_id)
-    for comp_index, member_nodes in enumerate(component_nodes):
-        component_reports[comp_index]["node_ids"] = member_nodes
-        component_reports[comp_index]["node_count"] = len(member_nodes)
-
-    return {
-        "voltages": voltages,
-        "deviations": deviations,
-        "edge_currents": edge_currents,
-        "components": component_reports,
-        "node_component": node_component,
-        "shorted_edge_ids": shorted,
-    }
+    return _build_solution(
+        node_list,
+        index,
+        graph,
+        resistors,
+        shorted,
+        super_voltage,
+        super_reference,
+        component_reports,
+    )
 
 
 def worst_deviation(

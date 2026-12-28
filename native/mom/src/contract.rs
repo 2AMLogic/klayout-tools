@@ -37,9 +37,8 @@ pub const DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM: f64 = 50.0;
 
 #[derive(Debug, Deserialize)]
 pub struct MomRequest {
-    /// Relative permittivity of the uniform background dielectric. The MVP
-    /// solves in a single homogeneous medium (no per-layer dielectric
-    /// stack) -- see docs/cli/mom.md's "Scope and limitations".
+    /// Relative permittivity of the top half-space in a stack, or of the
+    /// uniform medium when no stack is supplied.
     pub background_permittivity: f64,
     /// Target panel edge length in micrometers used to discretise each
     /// conductor face. Smaller values give more panels (more accurate, more
@@ -76,6 +75,9 @@ pub struct MomRequest {
     /// of whether `compute_inductance` is also set.
     #[serde(default)]
     pub frequencies_hz: Vec<f64>,
+    /// With a dielectric stack, sweep only its quasi-static shunt on the panel mesh.
+    #[serde(default)]
+    pub shunt_only: bool,
     /// Target axial mesh segment edge length in micrometers used to
     /// discretise the shared current-flow axis for the full-wave solve.
     /// Smaller values give more segments (more accurate, more expensive);
@@ -95,6 +97,43 @@ pub struct MomRequest {
     /// `fullwave.rs`'s "Ports and de-embedding" module docs.
     #[serde(default)]
     pub ports: Vec<PortRequest>,
+    /// Stratified medium for the quasi-static shunt. The full-wave model
+    /// uses the homogeneous background until the combined two-port solve.
+    #[serde(default)]
+    pub dielectric_stack: Option<DielectricStackRequest>,
+}
+
+/// The dielectric layers of a request's [`MomRequest::dielectric_stack`],
+/// bottom to top (see docs/cli/mom.md's "Dielectric and substrate layers"
+/// for units and conventions). The half-space above the top layer is the
+/// `background_permittivity` medium; a `ground_plane` is a perfect conductor
+/// at the bottom face of the layer carrying it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DielectricStackRequest {
+    /// At least one layer; `layers[0]` may not be a bottom half-space when
+    /// it carries the ground plane.
+    pub layers: Vec<DielectricLayerRequest>,
+}
+
+/// One dielectric (or conductive-substrate) layer of the stack, in
+/// micrometres. Distinct from [`ConductorRequest`]'s own
+/// `conductivity_s_per_m`: that is the metal's, this is the medium's.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DielectricLayerRequest {
+    pub z0_um: f64,
+    pub z1_um: f64,
+    /// Relative permittivity (real, positive).
+    pub permittivity: f64,
+    /// Conductivity, siemens per meter; zero (the default) is a lossless
+    /// layer.
+    #[serde(default)]
+    pub conductivity_s_per_m: f64,
+    /// A perfect-conductor plane at this layer's bottom face (`z0_um`). Only
+    /// the bottom-most layer may carry it.
+    #[serde(default)]
+    pub ground_plane: bool,
 }
 
 /// One port definition for the full-wave solve's S-parameter extraction
@@ -134,6 +173,53 @@ pub struct ConductorRequest {
     /// be worse than refusing).
     #[serde(default)]
     pub conductivity_s_per_m: Option<f64>,
+    /// Exact outlines of this conductor's shapes that are not axis-aligned
+    /// boxes (issue #9434), in the order the Python layer matched them.
+    /// `boxes` stays the capacitance geometry (every shape's bbox) and is
+    /// unchanged; `polygons` is consulted only by the PEEC/full-wave path
+    /// classifier, and only when its length equals `boxes.len()` -- i.e.
+    /// every shape arrived as an outline. A single constant-width polygon
+    /// whose legs run along x, y or the two 45-degree diagonals is then read
+    /// as drawn (an octagonal spiral), instead of as its bbox; anything else
+    /// is refused with a message naming the condition. Empty (the default)
+    /// for every pre-#9434 request: nothing changes.
+    #[serde(default)]
+    pub polygons: Vec<PolygonRequest>,
+}
+
+#[cfg(test)]
+impl ConductorRequest {
+    /// A box-only conductor -- the request shape every fixture built before
+    /// `polygons` existed (issue #9434).
+    pub(crate) fn from_boxes(
+        name: impl Into<String>,
+        boxes: Vec<BoxRequest>,
+        conductivity_s_per_m: Option<f64>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            boxes,
+            conductivity_s_per_m,
+            polygons: Vec::new(),
+        }
+    }
+}
+
+/// One exact polygon outline (issue #9434): the shape a non-rectangular GDS
+/// shape actually has, where [`BoxRequest`] carries only its bbox.
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+pub struct PolygonRequest {
+    /// Outline vertices in order (either orientation), micrometres, in the
+    /// xy-plane. The last point is not a repeat of the first.
+    pub points_um: Vec<[f64; 2]>,
+    /// Every hole's outline, same convention as `points_um`. The PEEC path
+    /// refuses a non-empty list: a winding with a hole is not a trace.
+    #[serde(default)]
+    pub holes_um: Vec<Vec<[f64; 2]>>,
+    /// z-extent of the extruded outline, micrometres (`z1_um > z0_um`: a
+    /// flat plate has no cross-section to carry current).
+    pub z0_um: f64,
+    pub z1_um: f64,
 }
 
 /// One axis-aligned rectangular prism contributing surface to a conductor.
@@ -165,7 +251,10 @@ pub struct MomResponse {
     /// induced on conductor `j` when conductor `k` is held at 1V and every
     /// other conductor is grounded. Diagonal entries are positive; typical
     /// off-diagonal entries are negative (see docs/cli/mom.md).
+    /// For a lossy stack this is Re C* at the first requested frequency.
     pub capacitance_matrix_ff: Vec<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shunt_sweep: Option<Vec<ShuntPoint>>,
     /// Total panel count across every conductor (informational -- lets a
     /// caller sanity-check discretisation density without re-deriving it).
     pub panel_count: usize,
@@ -176,10 +265,9 @@ pub struct MomResponse {
     /// panels are wider than the conductors' separation (a constant-density
     /// panel cannot resolve the charge facing a narrower gap -- the
     /// coupling's sign survives the near-field quadrature kernel, #2061,
-    /// but its magnitude does not). Empty on a well-resolved solve. A
-    /// populated list means the numbers came back but should not be
-    /// trusted -- almost always a `panel_size_um` too coarse relative to
-    /// the smallest conductor-to-conductor separation.
+    /// but its magnitude does not). Layered solves also flag panels wider
+    /// than their gap to the ground plane and identify the models that use
+    /// the dielectric stack.
     pub warnings: Vec<String>,
     /// The partial-inductance matrix, in nanohenries:
     /// `inductance_matrix_nh[j][k]` is conductor `j`'s partial self
@@ -217,6 +305,16 @@ pub struct MomResponse {
     /// frequency). `Some` only when `full_wave_sweep` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_wave_segment_count: Option<usize>,
+}
+
+/// Layered Maxwell C* in fF and Y = j omega C* in siemens, in conductor order.
+#[derive(Debug, Serialize)]
+pub struct ShuntPoint {
+    pub frequency_hz: f64,
+    pub capacitance_matrix_real_ff: Vec<Vec<f64>>,
+    pub capacitance_matrix_imag_ff: Vec<Vec<f64>>,
+    pub admittance_matrix_real_s: Vec<Vec<f64>>,
+    pub admittance_matrix_imag_s: Vec<Vec<f64>>,
 }
 
 /// One frequency point of the full-wave sweep (`fullwave.rs`): the complex
@@ -262,6 +360,23 @@ pub struct FullWavePoint {
     /// "Ports and de-embedding" module docs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub s_parameters: Option<SParameters>,
+    /// Substrate eddy-current correction to the real part of the same
+    /// matrix, ohms (issue #10060): what the induced currents of a
+    /// conductive layer, or the image current of a ground plane, add to
+    /// conductor `j`'s partial self impedance (`j == k`) or to the partial
+    /// mutual impedance between conductors `j` and `k`. Add it to
+    /// `impedance_matrix_real_ohm` for the layered series impedance; the
+    /// substrate-induced series resistance of a closed loop is the signed
+    /// sum of its entries. `Some` at every point only when the request
+    /// carried a `dielectric_stack` (all zeros if it has no ground plane
+    /// and no conductive layer); omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substrate_impedance_real_ohm: Option<Vec<Vec<f64>>>,
+    /// Imaginary part of the substrate correction, ohms. Divided by
+    /// `2 pi frequency_hz` it is the inductance shift in henries (negative
+    /// over a ground plane: the image current reduces the flux).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substrate_impedance_imag_ohm: Option<Vec<Vec<f64>>>,
 }
 
 /// One frequency point's de-embedded 2-port S-parameters (issue #894). Each
@@ -299,4 +414,9 @@ pub struct SParameters {
 /// Issue #894 adds `FullWavePoint::s_parameters` (`null`/omitted unless the
 /// request set exactly two `ports`) under the same "purely additive, no
 /// bump" convention #893 established.
+///
+/// Issue #9434 adds the *request*-side `ConductorRequest::polygons` (exact
+/// outlines of a conductor's non-box shapes; empty unless the Python layer
+/// matched a non-box shape) and changes no response field at all, so it
+/// earns no bump either: a request without it solves exactly as before.
 pub const RESPONSE_SCHEMA_VERSION: u32 = 2;

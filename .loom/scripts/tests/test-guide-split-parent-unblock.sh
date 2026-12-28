@@ -34,12 +34,20 @@ was_previously_approved() { echo "$APPROVED"; }
 
 POSTED=""
 
-for copy in \
-    "defaults/.claude/commands/loom/guide.md" \
-    "defaults/.agents/skills/loom-guide/SKILL.md"; do
-    f="$REPO_ROOT/$copy"
+BUNDLE_TMP="$(mktemp -d)"
+trap 'rm -rf "$BUNDLE_TMP"' EXIT
+cat "$REPO_ROOT/defaults/.claude/commands/loom/guide-unblocking.md" \
+    "$REPO_ROOT/defaults/.claude/commands/loom/guide-unblocking-pr.md" > "$BUNDLE_TMP/cmd.md"
+cat "$REPO_ROOT/defaults/.agents/skills/loom-guide/references/guide-unblocking.md" \
+    "$REPO_ROOT/defaults/.agents/skills/loom-guide/references/guide-unblocking-pr.md" > "$BUNDLE_TMP/skill.md"
+
+for copy_spec in \
+    "defaults/.claude/commands/loom/guide-unblocking*.md:$BUNDLE_TMP/cmd.md" \
+    "defaults/.agents/skills/loom-guide/references/guide-unblocking*.md:$BUNDLE_TMP/skill.md"; do
+    copy="${copy_spec%%:*}"
+    f="${copy_spec#*:}"
     echo "Copy: $copy"
-    if [[ ! -f "$f" ]]; then fail "$copy exists"; continue; fi
+    if [[ ! -s "$f" ]]; then fail "$copy exists"; continue; fi
 
     BLOCK="$(sed -n '/^      split_out=\$(loom-daemon forge parent split-state/,/^      fi$/p' "$f")"
     if [[ -z "$BLOCK" ]]; then fail "extract split-parent block from $copy"; continue; fi
@@ -77,6 +85,25 @@ $BLOCK
     [[ "$EDITS" != *"--add-label loom:issue"* ]] && pass "unreadable children fail closed: no promotion" \
         || fail "unreadable children promoted: $EDITS"
     [[ "$EDITS" == *"--remove-label loom:blocked"* ]] && pass "unreadable children: loom:blocked still cleared" || fail "loom:blocked kept: $EDITS"
+    # Exercise the separate transient-expiry recipe with the same split and approval fixtures.
+    TRANSIENT="$(sed -n '/^    local split_rc=0$/,/^    fi$/p' "$f")"
+    if [[ -z "$TRANSIENT" ]]; then fail "extract transient expiry from $copy"; continue; fi
+    eval "release_transient() { local number; for number in 7; do
+$TRANSIENT
+    done; }"
+    for spec in "0 true no" "2 true no" "1 false no" "1 true yes"; do
+        read -r SPLIT_RC APPROVED restore <<< "$spec"
+        EDITS=""
+        release_transient
+        if [[ "$EDITS" == *"--remove-label loom:blocked"* ]] &&
+           { [[ "$restore" == yes && "$EDITS" == *"--add-label loom:issue"* ]] ||
+             [[ "$restore" == no && "$EDITS" != *"--add-label loom:issue"* ]]; }; then
+            pass "transient expiry: split exit $SPLIT_RC, previously approved $APPROVED, restored $restore"
+        else
+            fail "unexpected transient label edit for $spec: $EDITS"
+        fi
+    done
+
 done
 
 echo ""

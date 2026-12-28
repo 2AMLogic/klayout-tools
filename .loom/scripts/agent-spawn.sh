@@ -28,7 +28,7 @@ source "$SCRIPT_DIR/lib/locate-daemon-bin.sh"
 # shellcheck source=lib/repo-root.sh
 source "$SCRIPT_DIR/lib/repo-root.sh"
 
-REPO_ROOT="$(_find_repo_root "$SCRIPT_DIR" 2>/dev/null || echo "$PWD")"
+REPO_ROOT="$(_find_repo_root 2>/dev/null || echo "$PWD")"
 DAEMON_BIN="$(loom_locate_daemon_bin "$REPO_ROOT")"
 
 if [[ -z "$DAEMON_BIN" ]]; then

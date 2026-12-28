@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "case_id": "cryochar-carrier-45",
+  "units": "nm",
+  "source": {
+    "repo": "https://github.com/2AMLogic/gf180-cryo-char",
+    "commit": "e09232b54d02d06218767e3ef787448f1b1f1f66",
+    "path": "flow/shuttle-stream/device-carrier/packed-footprints.csv",
+    "sha256": "b6dcef06b1ab6c70ee80d98aaf10fd8d858df607050e0d20b53f545458f7ecb9"
+  },
+  "core_nm": [
+    0,
+    0,
+    2886800,
+    2760000
+  ],
+  "clearance_nm": 4000,
+  "target": {
+    "open_fraction_max": [
+      3,
+      100
+    ],
+    "comparison": "inclusive"
+  },
+  "footprints": {
+    "cryo_char_ctrl": {"kind": "macro", "width_nm": 249470, "height_nm": 249470},
+    "dut_area_diode_bank": {"kind": "macro", "width_nm": 240480, "height_nm": 426480},
+    "dut_array_nnative": {"kind": "macro", "width_nm": 109230, "height_nm": 153000},
+    "dut_array_nthick": {"kind": "macro", "width_nm": 127960, "height_nm": 213720},
+    "dut_array_nthin": {"kind": "macro", "width_nm": 124540, "height_nm": 197120},
+    "dut_array_pthick": {"kind": "macro", "width_nm": 145280, "height_nm": 247880},
+    "dut_array_pthin": {"kind": "macro", "width_nm": 140400, "height_nm": 205160},
+    "dut_isofet_bank": {"kind": "macro", "width_nm": 121800, "height_nm": 90890},
+    "dut_meander_via_bank": {"kind": "macro", "width_nm": 672000, "height_nm": 48600},
+    "dut_moscap_bank": {"kind": "macro", "width_nm": 306240, "height_nm": 351240},
+    "dut_pres_bank": {"kind": "macro", "width_nm": 156000, "height_nm": 85000},
+    "dut_ro_bank": {"kind": "macro", "width_nm": 201320, "height_nm": 403860},
+    "mim_452": {"kind": "macro", "width_nm": 286800, "height_nm": 130000},
+    "mim_453": {"kind": "macro", "width_nm": 286800, "height_nm": 130000},
+    "mim_454": {"kind": "macro", "width_nm": 1277000, "height_nm": 1036200},
+    "mim_455": {"kind": "macro", "width_nm": 1280800, "height_nm": 1040000},
+    "sw_bank_00": {"kind": "macro", "width_nm": 292000, "height_nm": 87000},
+    "sw_bank_01": {"kind": "macro", "width_nm": 307000, "height_nm": 87000},
+    "sw_bank_02": {"kind": "macro", "width_nm": 307000, "height_nm": 87000},
+    "sw_bank_03": {"kind": "macro", "width_nm": 307000, "height_nm": 87000},
+    "sw_bank_04": {"kind": "macro", "width_nm": 307000, "height_nm": 87000},
+    "sw_bank_05": {"kind": "macro", "width_nm": 307000, "height_nm": 101000},
+    "sw_bank_06": {"kind": "macro", "width_nm": 307000, "height_nm": 101000},
+    "sw_bank_07": {"kind": "macro", "width_nm": 307000, "height_nm": 101000},
+    "sw_bank_08": {"kind": "macro", "width_nm": 307000, "height_nm": 101000},
+    "sw_bank_09": {"kind": "macro", "width_nm": 202000, "height_nm": 101000},
+    "sw_bank_15": {"kind": "macro", "width_nm": 172000, "height_nm": 87000},
+    "sw_bank_16": {"kind": "macro", "width_nm": 307000, "height_nm": 87000},
+    "sw_bank_17": {"kind": "macro", "width_nm": 307000, "height_nm": 87000},
+    "sw_bank_18": {"kind": "macro", "width_nm": 307000, "height_nm": 87000},
+    "sw_bank_19": {"kind": "macro", "width_nm": 307000, "height_nm": 101000},
+    "sw_bank_20": {"kind": "macro", "width_nm": 307000, "height_nm": 101000},
+    "sw_bank_21": {"kind": "macro", "width_nm": 307000, "height_nm": 101000},
+    "sw_bank_22": {"kind": "macro", "width_nm": 307000, "height_nm": 101000},
+    "sw_bank_23": {"kind": "macro", "width_nm": 307000, "height_nm": 87000},
+    "sw_bank_24": {"kind": "macro", "width_nm": 307000, "height_nm": 87000},
+    "sw_bank_25": {"kind": "macro", "width_nm": 307000, "height_nm": 101000},
+    "sw_bank_26": {"kind": "macro", "width_nm": 187000, "height_nm": 101000},
+    "sw_bank_27": {"kind": "macro", "width_nm": 232000, "height_nm": 87000},
+    "sw_bank_28": {"kind": "macro", "width_nm": 263000, "height_nm": 59000},
+    "sw_bank_29": {"kind": "macro", "width_nm": 203000, "height_nm": 59000},
+    "sw_bank_30": {"kind": "macro", "width_nm": 143000, "height_nm": 59000},
+    "sw_bank_31": {"kind": "macro", "width_nm": 83000, "height_nm": 59000},
+    "sw_bank_60": {"kind": "macro", "width_nm": 173000, "height_nm": 59000},
+    "sw_bank_62": {"kind": "macro", "width_nm": 113000, "height_nm": 59000}
+  }
+}

@@ -54,31 +54,39 @@ normal run (see ``klayout_tools._report_verify``).
 import argparse
 
 from .. import pdk as pdk_module
-from .._jsonnum import is_int
 from .._paths import looks_like_request_document
+from ..deck_hash_assertion import assert_deck_hash
 from ..drc import (
     REQUEST_SCHEMA,
     DrcError,
-    check_drc_report,
     drc_exit_code,
-    list_deck_rules,
     load_request_arg,
     load_rule_category_manifest,
     parse_rule_selectors,
-    rerun_drc_report,
     run_drc,
-    run_drc_klayout_engine,
 )
 from ..drc_crosscheck import crosscheck_exit_code, run_drc_crosscheck
-from . import _drc_list_categories
+from ..drc_klayout_artifacts import check_deck_artifact_paths, hold_deck_artifacts_dir
+from ..drc_klayout_repeat import check_repeat_engine, run_drc_klayout_engine_repeated
+from . import (
+    _drc_batch_cmd,
+    _drc_deck_hash,
+    _drc_deck_output,
+    _drc_list_categories,
+    _drc_portable,
+)
 from . import _drc_native as native_deck
 from . import _request_document as reqdoc
-from .drc_text import _print_crosscheck_text, _print_rule_list, _print_text
+from ._drc_check import run_check as _run_check
+from ._drc_request_fields import (
+    _expect_deck_hash,
+    _expect_rule_categories,
+    _request_rules,
+)
+from .drc_text import _print_crosscheck_text, _print_text
 from .output import (
     emit_error,
     emit_success,
-    render_check_text,
-    render_rerun_drift,
     write_json_file,
 )
 
@@ -87,6 +95,7 @@ EXIT_VIOLATIONS = 3
 #: Aliases for the --check/--rerun outcome (issue #1106) -- same numeric
 #: values as a normal run's 0/3 split (see this module's docstring), just
 #: named for the "match"/"drifted" vocabulary those modes report under.
+#: Kept as the canonical 0/3 anchor `equiv_cmd`/`synthesize_cmd` cite in prose.
 EXIT_MATCH = EXIT_CLEAN
 EXIT_DRIFTED = EXIT_VIOLATIONS
 
@@ -97,6 +106,10 @@ def run(args: argparse.Namespace) -> int:
     # errors (exit 2) enforced by `parser._require_one_input` before `run()`
     # is ever called. `file` may accompany `--check` (issue #2699) as an
     # explicit input override.
+    if (rc := _drc_deck_hash.maybe_run(args)) is not None or (  # issue #11421
+        rc := _drc_batch_cmd.maybe_run(args)  # issue #8360
+    ) is not None:
+        return rc
     if args.check is not None:
         return _run_check(args)
 
@@ -104,7 +117,7 @@ def run(args: argparse.Namespace) -> int:
         return emit_error("drc", "--rerun requires --check <report>", args.format)
 
     if args.list_rules:
-        return _run_list_rules(args)
+        return _drc_list_categories.run_list_rules(args, _non_default_flags, EXIT_CLEAN)
 
     # Issue #5444: the native-deck counterpart of `--list-rules` -- what a
     # PDK-native deck *declares*, derived by running it on a tool-generated
@@ -123,13 +136,21 @@ def run(args: argparse.Namespace) -> int:
         request_arg = args.file
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
-        report = _run(args)
+        if args.keep_deck_artifacts is not None and args.engine == "curated":
+            raise DrcError("--keep-deck-artifacts requires --engine klayout or both")
+        _drc_deck_output.check_engine(args)
+        with hold_deck_artifacts_dir(args.keep_deck_artifacts):
+            check_deck_artifact_paths(args.keep_deck_artifacts, args.output)
+            return _emit_report(_drc_portable.apply(_run(args), args), args)
     except DrcError as exc:
         reqdoc.annotate_missing_file(exc, str(request_arg), str(args.file))
         return emit_error("drc", str(exc), args.format, **vars(exc))
     except pdk_module.PdkNotFoundError as exc:
         return emit_error("drc", str(exc), args.format)
 
+
+def _emit_report(report: dict, args: argparse.Namespace) -> int:
+    report = _drc_deck_output.apply(report, args)
     write_failure = _write_output(report, args)
     if write_failure is not None:
         return write_failure
@@ -166,39 +187,6 @@ def _write_output(report: dict, args: argparse.Namespace) -> int | None:
     return None
 
 
-def _run_list_rules(args: argparse.Namespace) -> int:
-    """``--list-rules`` (issue #2768): enumerate a curated deck's rules.
-
-    Listing reads no layout and runs no check, so the only inputs it takes
-    are ``--deck`` (required) and the default ``--engine curated``; any other
-    input flag is rejected rather than silently ignored -- a caller passing
-    ``--rules`` or ``--top`` here almost certainly meant to run DRC. Exit 0
-    on success: a listing has no verdict, so it never borrows a DRC status.
-    """
-    try:
-        if args.engine == "klayout":
-            raise DrcError(
-                "--list-rules is not supported with --engine klayout: a "
-                "PDK-native runset does not share the curated rule "
-                "registry. Use --list-rule-categories to list what a "
-                "native deck declares (see docs/cli/drc.md, 'Rule listing "
-                "and selection')"
-            )
-        extra = _non_default_flags(args, allowed=("deck", "engine"))
-        if extra:
-            raise DrcError(
-                f"--list-rules takes only --deck; also given: {', '.join(extra)}"
-            )
-        if not args.deck:
-            raise DrcError("--list-rules requires --deck <name>")
-        listing = list_deck_rules(args.deck)
-    except DrcError as exc:
-        return emit_error("drc", str(exc), args.format)
-
-    emit_success(listing, args.format, _print_rule_list)
-    return EXIT_CLEAN
-
-
 def _non_default_flags(
     args: argparse.Namespace, *, allowed: tuple[str, ...]
 ) -> list[str]:
@@ -212,64 +200,9 @@ def _non_default_flags(
     ]
 
 
-def _run_check(args: argparse.Namespace) -> int:
-    if args.output is not None:
-        # Issue #4393: --check emits a verification result, not a run report.
-        return emit_error(
-            "drc",
-            "-o/--output cannot be combined with --check: --check emits no "
-            "run report to write",
-            args.format,
-        )
-    if args.waivers is not None:
-        # Issue #3483: like --rules, the waivers a report was run with are
-        # recorded in its provenance and replayed by `--check --rerun`.
-        return emit_error(
-            "drc",
-            "--waivers cannot be combined with --check: --check --rerun "
-            "replays the committed report's own recorded waivers file",
-            args.format,
-        )
-    if args.tile is not None:
-        # Issue #4226: the abutment context a report was run with is
-        # recorded in its `tile` echo and replayed by `--check --rerun`.
-        return emit_error(
-            "drc",
-            "--tile cannot be combined with --check: --check --rerun replays "
-            "the committed report's own recorded tile",
-            args.format,
-        )
-    if args.rules is not None:
-        # Issue #2768: `--check` verifies a committed report as it was run;
-        # `--rerun` replays that report's own recorded `rule_selection`, so a
-        # second, argv-supplied selection would be ambiguous.
-        return emit_error(
-            "drc",
-            "--rules cannot be combined with --check: --check --rerun replays "
-            "the committed report's own recorded rule selection",
-            args.format,
-        )
-    try:
-        run = rerun_drc_report if args.rerun else check_drc_report
-        result = run(args.check, input_path=args.file, deck_path=args.deck_file)
-    except DrcError as exc:
-        return emit_error("drc", str(exc), args.format)
-    except pdk_module.PdkNotFoundError as exc:
-        return emit_error("drc", str(exc), args.format)
-
-    text_renderer = render_rerun_drift if args.rerun else render_check_text
-    emit_success(result, args.format, text_renderer)
-
-    return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
-
-
-#: Every top-level field a ``klt drc`` request document may carry (issue
-#: #1867), mapped to the argparse ``dest`` it stands in for -- one entry per
-#: flag this command accepts, plus the positional ``file``. Only ``deck_vars``
-#: differs from its ``dest`` (the flag itself, ``--deck-var``, is singular
-#: because it is repeatable). ``tests/test_drc.py`` asserts this covers the
-#: subparser's whole flag surface, so a flag added later cannot silently
-#: become unreachable from the request form.
+#: Map request fields to argparse destinations, including the positional file.
+#: The repeatable --deck-var uses the singular dest. tests/test_drc.py checks
+#: that every flag remains reachable through a request document (#1867).
 _REQUEST_FIELD_DESTS = {
     "file": "file",
     "deck": "deck",
@@ -279,9 +212,12 @@ _REQUEST_FIELD_DESTS = {
     "deck_vars": "deck_var",
     "timeout_s": "timeout_s",
     "allow_deck_errors": "allow_deck_errors",
+    "keep_deck_artifacts": "keep_deck_artifacts",
+    "omit_deck_output": "omit_deck_output",
     "allow_missing_host_tools": "allow_missing_host_tools",
     "expect_rule_categories": "expect_rule_categories",
     "expect_rule_categories_file": "expect_rule_categories_file",
+    "expect_deck_hash": "expect_deck_hash",
     "min_klayout_version": "min_klayout_version",
     "klayout_binary": "klayout_binary",
     "negative_control": "negative_control",
@@ -293,6 +229,8 @@ _REQUEST_FIELD_DESTS = {
     "output": "output",
     "tile": "tile",
     "max_violations": "max_violations",
+    "portable_paths": "portable_paths",
+    "repeat": "repeat",
 }
 
 
@@ -302,9 +240,10 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
 
     Relative paths inside the document (``file``, ``deck_file``, ``pdk_root``,
     ``expect_rule_categories_file``, ``waivers_file``) resolve against the
-    document's own directory for the file form, or the current working directory for the
-    stdin/inline forms -- ``klt lvs``'s convention, implemented by the same
-    shared helper.
+    document's own directory (the cwd for stdin/inline) -- ``klt lvs``'s
+    convention, via the same shared helper -- except a ``deck_file`` spelled as
+    a ``$PDK_ROOT/`` token: :func:`.native_deck.request_deck_file` keeps that,
+    the ``$VAR``s after it expanded (issue #11043).
     """
     request, base_dir = load_request_arg(args.file)
     reqdoc.check_schema(
@@ -340,7 +279,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             # `args.engine` (still its parser default; `reject_argv_flags`
             # raised otherwise) keeps the two forms' defaults from drifting.
             "engine": engine if engine is not None else args.engine,
-            "deck_file": _path("deck_file"),
+            "deck_file": native_deck.request_deck_file(request, _path),
             "deck_var": reqdoc.get_str_map_as_pairs(
                 request, "deck_vars", verb="drc", flag="--deck-var", error_cls=DrcError
             ),
@@ -355,8 +294,11 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             # Issue #2806: resolved against the request document's own
             # directory, like every other path field.
             "expect_rule_categories_file": _path("expect_rule_categories_file"),
+            "expect_deck_hash": _expect_deck_hash(request),
             "min_klayout_version": _str("min_klayout_version"),
             "klayout_binary": _path("klayout_binary"),
+            "keep_deck_artifacts": _path("keep_deck_artifacts"),
+            "omit_deck_output": _drc_deck_output.request_field(request),
             # Issue #3076: resolved against the request document's own
             # directory, like every other path field.
             "negative_control": _path("negative_control"),
@@ -372,40 +314,10 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "max_violations": reqdoc.get_int(
                 request, "max_violations", verb="drc", error_cls=DrcError
             ),
+            "repeat": reqdoc.get_int(request, "repeat", verb="drc", error_cls=DrcError),
+            "portable_paths": _drc_portable.request_field(request),
         }
     )
-
-
-def _request_rules(request: dict) -> str | list[str] | None:
-    """``request["rules"]`` (issue #2768): the ``--rules`` selection, as one
-    comma-separated string (the argv spelling) or a list of strings. Any
-    other type -- a number, an object, a list holding a non-string -- is a
-    clean error; token-level checks (empty/unmatched) are shared with the
-    argv form downstream in :func:`~klayout_tools.drc.parse_rule_selectors`
-    and :func:`~klayout_tools.drc.resolve_rule_selection`."""
-    value = request.get("rules")
-    if value is None or isinstance(value, str):
-        return value
-    if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return value
-    raise DrcError(
-        "`klt drc` request field 'rules' must be a string of comma-separated "
-        f"rule ids/globs or a list of strings (got {value!r})"
-    )
-
-
-def _expect_rule_categories(request: dict) -> int | None:
-    """``request["expect_rule_categories"]`` as a positive int, or ``None``
-    (issue #2697). Booleans, floats and strings are rejected."""
-    value = request.get("expect_rule_categories")
-    if value is None:
-        return None
-    if not is_int(value) or value < 1:
-        raise DrcError(
-            "`klt drc` request field 'expect_rule_categories' must be a "
-            f"positive integer (got {value!r})"
-        )
-    return value
 
 
 def _run_crosscheck(args: argparse.Namespace) -> dict:
@@ -415,6 +327,7 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
         ("--waivers", args.waivers),
         ("--tile", args.tile),
         ("--max-violations", args.max_violations),
+        ("--expect-deck-hash", args.expect_deck_hash),
     ):
         if value is not None:
             raise DrcError(
@@ -432,15 +345,18 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
         top=args.top,
         pdk_variant=args.pdk,
         pdk_root=args.pdk_root,
+        repeat=args.repeat,
         native_unavailable_reason=native_deck.native_family_error(args),
         native_kwargs={
-            "timeout_s": args.timeout_s,
+            "timeout_s": native_deck.deck_timeout_s(args),
             "deck_vars": deck_vars,
+            "native_deck": native,
             "allow_deck_errors": args.allow_deck_errors,
             "allow_missing_host_tools": args.allow_missing_host_tools,
             "expected_rule_categories": args.expect_rule_categories,
             "min_klayout_version": min_version,
             "klayout_binary": args.klayout_binary,
+            "keep_deck_artifacts": args.keep_deck_artifacts,
             "expected_rule_category_names": _expected_rule_category_names(args),
             "negative_control": args.negative_control,
             "negative_control_categories": _negative_control_categories(args),
@@ -458,15 +374,12 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         )
     if args.waivers is not None:
         raise DrcError(
-            "--waivers is not supported with --engine klayout: waivers "
-            "match a marker's source_cell, which only the curated engine "
-            "attributes (see docs/cli/drc.md, 'Waivers')"
+            "--waivers is not supported with --engine klayout: "
+            "only the curated engine matches waivers and reports waived violations "
+            "(see docs/cli/drc.md, 'Waivers')"
         )
     if args.rules is not None:
-        # Issue #2768: a native runset's rules are not the curated
-        # registry `--rules` resolves against (its declared categories are
-        # listed by `--list-rule-categories`, #5444), so the selection is
-        # refused, not ignored.
+        # Native categories have their own --list-rule-categories listing (#2768).
         raise DrcError(
             "--rules is not supported with --engine klayout: a PDK-native "
             "runset does not share the curated rule registry (see "
@@ -475,12 +388,13 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
     deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
     if deck_file is None:
         raise DrcError(native_deck.no_deck_message(args))
-    result = run_drc_klayout_engine(
+    return run_drc_klayout_engine_repeated(
         args.file,
         deck_file,
         top=args.top,
-        timeout_s=args.timeout_s,
+        timeout_s=native_deck.deck_timeout_s(args),
         deck_vars=deck_vars,
+        native_deck=native,
         pdk_variant=args.pdk,
         pdk_root=args.pdk_root,
         deck_name=args.deck or None,
@@ -493,11 +407,15 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
         max_violations=args.max_violations,
+        repeat=args.repeat,
+        keep_deck_artifacts=args.keep_deck_artifacts,
+        expect_deck_hash=args.expect_deck_hash,
     )
-    return native_deck.attach_native_deck(result, native)
 
 
 def _run(args: argparse.Namespace) -> dict:
+    if args.repeat is not None:
+        check_repeat_engine(args.engine)
     if args.engine == "both":
         return _run_crosscheck(args)
     if args.max_violations is not None and args.max_violations < 0:
@@ -505,18 +423,13 @@ def _run(args: argparse.Namespace) -> dict:
     if args.engine == "klayout":
         return _run_klayout_engine(args)
 
-    if args.max_violations is not None:
-        raise DrcError(
-            "--max-violations is only supported with --engine klayout: the "
-            "curated report is bounded by its rule set (see docs/cli/drc.md)"
-        )
     if not args.deck:
         raise DrcError("argument --deck is required for --engine curated")
     # Token syntax (empty tokens) is checked here, before any file is read;
     # matching against the deck happens in `run_drc`, still before the
     # layout is loaded.
     selectors = parse_rule_selectors(args.rules)
-    return run_drc(
+    report = run_drc(
         args.file,
         args.deck,
         top=args.top,
@@ -527,7 +440,10 @@ def _run(args: argparse.Namespace) -> dict:
         tile=args.tile,
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
+        max_violations=args.max_violations,
     )
+    assert_deck_hash(report, args.expect_deck_hash, DrcError)
+    return report
 
 
 def _negative_control_categories(args: argparse.Namespace) -> list[str] | None:

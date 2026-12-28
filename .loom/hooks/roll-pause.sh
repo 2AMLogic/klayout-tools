@@ -29,7 +29,7 @@ if [[ -z "${LOOM_DAEMON_ITEM_ID:-}" ]]; then
     exit 1
 fi
 _bin="${LOOM_ROLL_PAUSE_BIN:-}"
-_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../scripts/lib" 2>/dev/null && pwd)/locate-daemon-bin.sh"
+_lib="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../scripts/lib" 2>/dev/null && pwd)/locate-daemon-bin.sh"
 if [[ -z "$_bin" && -r "$_lib" ]] && source "$_lib" 2>/dev/null; then
     _bin="$(loom_resolve_self_daemon_bin 2>/dev/null)" || _bin=""
 fi

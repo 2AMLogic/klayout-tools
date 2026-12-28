@@ -33,10 +33,20 @@ modes (issue #5487):
   for an instance that is still randomised; an instance whose subcircuit does
   not declare the parameter is refused instead.
 
-Scope (first increment, refused up front otherwise): top-level ``X``
-instances of the request's netlist file itself, on a PDK with a known gate
-(:data:`MISMATCH_SWITCH` or :data:`MISMATCH_INSTANCE_PARAM`), local backends
-only.
+Scope: top-level ``X`` instances of the request netlist, on a PDK with a known
+gate (:data:`MISMATCH_SWITCH` or :data:`MISMATCH_INSTANCE_PARAM`). "Top-level"
+is ngspice's reading of the circuit: a flat, design-owned ``.include`` fragment
+is spliced into the text the gate scans first
+(:mod:`klayout_tools.sim_mismatch_closure`, issue #10175), so an instance in
+the DUT file a circuit body includes is selectable, while instances inside a
+``.subckt`` body -- the fragment's own included ones -- are not.
+
+Wrapper mode runs on any backend: the gated copy is a plain netlist an
+off-host job stages with its include closure. Instance-parameter mode is
+local-only. :func:`resolve_gate` decides which applies and refuses the rest
+-- except on a ``--dry-run``, which forwards nothing: there the request is
+gated as a local run would be and the refusal a real run raises is reported
+instead (:func:`deferred_refusal`, issue #11404).
 """
 
 from __future__ import annotations
@@ -46,6 +56,7 @@ import re
 from typing import Any
 
 from ._spice_tokens import split_spice_tokens
+from .pdk_families import pdk_variant_family
 from .sim_mismatch_declarations import (
     logical_lines,
     logical_lines_with_comments,
@@ -77,6 +88,110 @@ _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_]")
 
 class GateError(ValueError):
     """Invalid or unsupported ``monte_carlo.instances`` request."""
+
+
+#: ``diagnostics[].code`` of the report-level entry a ``klt sim --dry-run``
+#: carries when it deferred the off-host refusal of instance-parameter mode
+#: (:func:`deferred_refusal`, issue #11404).
+OFFHOST_REFUSAL_CODE = "monte_carlo_instances_offhost"
+
+
+def local_only_refusal(backend: str) -> str:
+    """The :class:`GateError` text for a selection that cannot be gated where
+    it would run: a fleet shard's worker request, or instance-parameter mode
+    on an off-host ``backend``."""
+    return (
+        "request.monte_carlo.instances is only supported on local "
+        f"backends (got backend {backend!r}); the per-instance netlist "
+        "rewrite is not forwarded to remote/batch workers"
+    )
+
+
+def resolve_gate(
+    pdk: str | None,
+    *,
+    backend: str,
+    offhost: bool,
+    explicit_points: bool,
+    dry_run: bool = False,
+) -> tuple[str | None, str | None]:
+    """``(switch, instance_param)`` for ``models.pdk`` -- exactly one is set
+    -- or :class:`GateError` when the request cannot be gated as asked.
+
+    A PDK whose family has neither gate is refused whatever the backend.
+    Wrapper mode is gated on the orchestrating host for every backend: the
+    gated copy is an ordinary netlist, so a ``remote``/``batch`` job ships it
+    with its include closure (issue #10175) and the worker-bound request
+    drops the selection. Instance-parameter mode stays local-only, as the
+    whole feature was before that issue. ``explicit_points`` names a fleet
+    shard's worker request, which never carries a selection.
+
+    ``dry_run`` defers that last refusal: a dry run forwards nothing, so the
+    request is gated as a local run would be, and the refusal a real run
+    raises is reported instead (issue #11404). A shard's worker request is
+    refused either way; it never reaches a dry run.
+    """
+    family = pdk_variant_family(pdk) if pdk else None
+    switch = MISMATCH_SWITCH.get(family or "")
+    instance_param = MISMATCH_INSTANCE_PARAM.get(family or "")
+    if switch is None and instance_param is None:
+        known_pdks = MISMATCH_GATED_FAMILIES
+        raise GateError(
+            "request.monte_carlo.instances needs models.pdk naming a PDK with "
+            f"a known mismatch switch ({', '.join(known_pdks)}); got {pdk!r}"
+        )
+    if explicit_points or (offhost and instance_param is not None and not dry_run):
+        raise GateError(local_only_refusal(backend))
+    return switch, instance_param
+
+
+def deferred_refusal(
+    instance_param: str | None, *, backend: str, offhost: bool
+) -> dict[str, Any] | None:
+    """The report-level warning a ``--dry-run`` carries when it resolved
+    ``instance_param`` (instance-parameter mode) for an off-host ``backend``
+    (issue #11404): the request is well formed -- it was gated exactly as a
+    local run gates it -- but a real run is refused before anything is
+    uploaded, so the passing dry run must not read as "this will submit".
+
+    ``None`` for every other case. :func:`resolve_gate` raises the refusal
+    itself unless ``dry_run``, so on a real run this is never reached with
+    both conditions true. ``backend`` is the one the gate resolved: a
+    one-unit dry run's own ``backend`` may read ``local`` (the single-unit
+    yield), yet the real run is refused before that yield, and says so here.
+    """
+    if instance_param is None or not offhost:
+        return None
+    return {
+        "severity": "warning",
+        "code": OFFHOST_REFUSAL_CODE,
+        "message": (
+            "a real run would be refused before anything is uploaded: "
+            f"{local_only_refusal(backend)}. This --dry-run validated and "
+            "gated the request as a local run would (nothing is forwarded); "
+            "run it with --backend local to simulate"
+        ),
+        "backend": backend,
+    }
+
+
+def worker_request(request: dict[str, Any]) -> dict[str, Any]:
+    """``request`` as an off-host worker receives it: the same document with
+    ``monte_carlo.instances`` removed (issue #10175). ``request`` itself when
+    it carries no selection.
+
+    The gate runs on the orchestrating host, and the netlist staged beside
+    this request is its gated copy. A worker that saw the selection would
+    gate that copy a second time -- wrapping an instance that is already
+    inside its wrapper -- so it is told only how to expand the samples.
+    """
+    mc_spec = request.get("monte_carlo")
+    if not isinstance(mc_spec, dict) or "instances" not in mc_spec:
+        return request
+    return {
+        **request,
+        "monte_carlo": {k: v for k, v in mc_spec.items() if k != "instances"},
+    }
 
 
 def validate_instances_spec(spec: Any) -> tuple[list[str], list[str]]:
@@ -228,9 +343,7 @@ def _wrap_instance(
     return wrapper, lines
 
 
-def _set_instance_param(
-    name: str, tokens: list[str], param: str, comment: str = ""
-) -> str:
+def _set_instance_param(tokens: list[str], param: str, comment: str = "") -> str:
     """The instance line with ``param=0`` on it: an existing assignment of
     ``param`` is replaced in place (never duplicated -- ngspice would take
     one of the two), otherwise the assignment is appended.
@@ -370,7 +483,7 @@ def gate_netlist(
             continue
         if instance_param is not None:
             _require_declared(name, model, instance_param, declared)
-            rewritten = _set_instance_param(name, tokens, instance_param, comment)
+            rewritten = _set_instance_param(tokens, instance_param, comment)
         else:
             assert switch is not None
             wrapper, wrapper_lines = _wrap_instance(name, nodes, body, switch)

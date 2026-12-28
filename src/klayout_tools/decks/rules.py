@@ -10,20 +10,18 @@ back to the DRM section a rule was transcribed from) -- and
 :class:`UnknownDeckError`, the lookup-failure exception :func:`get_deck`/
 :func:`get_layer_names` raise. None of these types reference the
 extraction (``extraction.py``) or parasitics (``parasitics.py``) domains;
-:class:`RuleProvenance` is reused by several extraction dataclasses'
-``provenance``/``nfet_provenance``/``pfet_provenance`` fields, which is why
-``extraction.py`` imports it from here rather than the reverse.
-
-The registry/lookup functions that use these types (:func:`get_deck`,
-:func:`get_layer_names`, etc.) stay in ``decks/__init__.py``, which
-re-exports every public name below so existing
-``from klayout_tools.decks import X`` call sites are unaffected.
+``extraction.py`` imports :class:`RuleProvenance` from here for its own
+``provenance`` fields, not the reverse. The lookup functions stay in
+``decks/__init__.py``, which re-exports every public name below, so
+``from klayout_tools.decks import X`` still works.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+
+from ..drc_operand_spec import OperandSpec
 
 
 @dataclass(frozen=True)
@@ -33,16 +31,13 @@ class DerivedLayer:
     expression rather than a single drawn ``(layer, datatype)`` (issue #345).
 
     Some DRM rules are defined against a derived geometry rather than a
-    literal drawn layer -- e.g. gf180mcu's ``MIMTM.2`` ("min. MiM bottom-plate
-    overlap of ``Via4``") scopes to the MiM stack's "virtual bottom plate":
+    literal drawn layer -- e.g. gf180mcu's MiM stack's "virtual bottom plate":
     the purpose-drawn top-plate layer (``FuseTop``) oversized by a fixed
     margin, restricted to wherever the bottom-plate conductor (``Metal4``)
-    already comes near it. Checking this rule against raw ``Metal4`` (the way
-    ``mim.space.1`` approximates ``MIMTM.1``) would be actively wrong, not
-    merely conservative: ordinary ``Metal4``-``Via4``-``Metal5`` routing
-    anywhere in the layout would falsely trip it, since an unscoped
-    "``Metal4`` must enclose every ``Via4`` by the MiM margin" check has
-    nothing to do with routing vias at all.
+    already comes near it. ``MIMTM.1`` (``mim.space.1``) measures *to* that
+    plate; a blanket raw-``Metal4`` spacing check would trip on ordinary
+    routing, MiM or not. ``MIMTM.2`` (``mim.enclosing.via4.1``) only *selects*
+    the vias it checks with it -- see ``"scope_other"`` below.
 
     ``mode`` selects *which* derivation is applied (see the values below).
     The default, ``"sized_intersection"``, is the original (issue #345) one:
@@ -50,37 +45,32 @@ class DerivedLayer:
     -- i.e. only shapes of ``intersect_with`` that already touch the *unsized*
     ``base`` region somewhere, clipped to ``base``'s oversized outline. This
     mirrors :class:`CapacitorDevice`'s own ``bottom_plate_oversize_um``
-    "virtual bottom plate" derivation in ``extract.py`` (issue #314) --
-    the DRC-deck analogue of that same official two-step PDK derivation,
-    reused here as a general escape hatch for any future rule (in this or
-    another deck) whose official scope needs a sized/derived layer that the
-    plain single-/two-layer :class:`DrcRule` check primitives can't express
-    on their own.
+    "virtual bottom plate" derivation in ``extract.py`` (issue #314) -- the
+    DRC-deck analogue of that official two-step PDK derivation, reused here as
+    a general escape hatch for any future rule (in this or another deck) whose
+    official scope needs a sized/derived layer the plain single-/two-layer
+    :class:`DrcRule` check primitives can't express on their own.
 
     ``base`` is sized (oversized) by ``sized_by_um`` micrometres (a real
     physical distance, rescaled against the *layout's own* ``dbu`` at run
     time -- unlike ``DrcRule.threshold_dbu``, which is expressed in the
     deck's nominal dbu and rescaled by :func:`~klayout_tools.drc.run_drc`'s
     ``dbu_scale`` instead). ``intersect_with`` is the second drawn layer
-    restricted against it. Both fields are independent of
-    :attr:`DrcRule.layer`, which continues to serve only as the rule's
-    reporting identity (the layer name shown in ``violations[].layer`` and
-    tracked in ``coverage.deck_layers``) -- typically set to whichever of the
-    two derived-layer inputs best matches the sibling non-derived rules that
-    check the same physical structure (e.g. gf180mcu's ``mim.space.1``/
-    ``mim.enclosing.fusetop.1`` both report ``"Metal4"``, so
-    ``mim.enclosing.via4.1``'s ``DrcRule.layer`` does too, even though its
-    ``base`` is ``FuseTop``).
+    restricted against it. Both are independent of :attr:`DrcRule.layer`,
+    which in every mode but ``"scope_other"`` only lends the rule its reporting
+    identity (``violations[].layer``, ``coverage.deck_layers``) -- typically the
+    derived-layer input that best matches the sibling non-derived rules on the
+    same structure (gf180mcu's ``mim.space.1``/``mim.enclosing.fusetop.1`` both
+    report ``"Metal4"``, so ``mim.enclosing.via4.1``'s ``DrcRule.layer`` does too).
 
     **Marker-scoped modes (issue #1110).** A second, different need the
-    ``"sized_intersection"`` derivation above cannot express: a DRM rule
-    whose threshold *depends on whether the geometry is marked*, published
-    as a pair of columns rather than one number -- gf180mcu's ``DF.1a_LV``
-    (0.22 um min COMP width) vs. ``DF.1a_MV`` (0.30 um), selected by whether
-    the ``Comp`` shape is drawn inside ``Dualgate`` (55/0), its 5V/6V
-    thick-oxide marker. Modelling that pair needs *both* halves of a
-    whole-polygon partition of one drawn layer against a marker layer, which
-    the two remaining modes provide:
+    ``"sized_intersection"`` derivation above cannot express: a DRM rule whose
+    threshold *depends on whether the geometry is marked*, published as a pair
+    of columns rather than one number -- gf180mcu's ``DF.1a_LV`` (0.22 um min
+    COMP width) vs. ``DF.1a_MV`` (0.30 um), selected by whether the ``Comp``
+    shape is drawn inside ``Dualgate`` (55/0), its 5V/6V thick-oxide marker.
+    Modelling that pair needs *both* halves of a whole-polygon partition of one
+    drawn layer against a marker layer, which the two remaining modes provide:
 
     - ``"overlapping"``: ``base_region.overlapping(intersect_with_region)``
       -- the whole ``base`` polygons that share **area** with
@@ -101,12 +91,11 @@ class DerivedLayer:
     ``width``/``space`` check would then measure as a narrow sliver that
     exists nowhere in the drawn layout.
 
-    ``sized_by_um`` still applies in these two modes, but to
-    ``intersect_with`` (the marker) rather than to ``base``: the selection
-    is made against ``intersect_with_region.sized(sized_by_um)``, i.e. a
-    guard band around the marker. ``0.0`` (the value both gf180mcu
-    ``_LV``/``_MV`` pairs use, matching the PDK deck's own unsized marker)
-    makes it a plain, unsized selection.
+    ``sized_by_um`` still applies in these two modes, but to ``intersect_with``
+    (the marker) rather than to ``base``: the selection is made against
+    ``intersect_with_region.sized(sized_by_um)``, i.e. a guard band around the
+    marker. ``0.0`` (the value both gf180mcu ``_LV``/``_MV`` pairs use, matching
+    the PDK deck's own unsized marker) makes it a plain, unsized selection.
 
     In ``"not_interacting"`` mode -- and only that mode --
     :func:`~klayout_tools.drc.run_drc` treats an ``intersect_with`` layer
@@ -125,13 +114,11 @@ class DerivedLayer:
     source DSL) require a minimum area on the holes enclosed by a slotted
     metal plate or fill pattern, not on the metal polygons themselves.
     ``"holes"`` derives ``base_region.merged().holes()`` --
-    ``klayout.db.Region.holes()``, which returns each enclosed void as its
-    own filled polygon (merged first, since a hole formed by several
-    abutting drawn rectangles -- the common GDS idiom for a slotted plate --
-    is only visible once those fragments are merged into one polygon with a
-    void; ``Region.holes()`` already applies this "merged semantics"
-    internally, but the explicit ``.merged()`` here documents the
-    requirement rather than relying on the default silently). ``base`` is
+    ``klayout.db.Region.holes()``, each enclosed void as its own filled
+    polygon (merged first: a hole formed by several abutting drawn
+    rectangles, the common GDS idiom for a slotted plate, only shows once
+    they are merged; ``Region.holes()`` applies this "merged semantics"
+    internally already, the explicit ``.merged()`` just documents it). ``base`` is
     the only input this mode reads; ``intersect_with`` is unused (leave it
     ``None``, the default) and ``sized_by_um`` is unused (conventionally
     ``0.0``) -- there is no second layer or sizing margin in this
@@ -147,17 +134,16 @@ class DerivedLayer:
     each hole polygon, and the area threshold applies to each one
     individually, exactly matching ``with_area``'s official semantics.
 
-    **``"union"`` mode (issue #2688).** A fourth need, and the first one
-    that *enlarges* the checked region rather than scoping it down: a DRM
-    rule whose enclosing region is the boolean ``join`` of two drawn layers.
-    sg13g2's ``Cnt.c`` measures Cont enclosure against
-    ``act_nsram.join(activ_mask)`` -- ``Activ.drawing`` (1/0) **or**
-    ``Activ.mask`` (1/20), the latter being how IHP's own HBT PCell
-    (``npn13G2``) draws its emitter/base contact windows. ``"union"``
-    derives ``base_region + intersect_with_region`` (``Region.__add__``,
-    i.e. a ``join``; the checked side is merged before measuring, see
-    ``drc.py``'s ``_run_check``). ``sized_by_um`` is unused (conventionally
-    ``0.0``).
+    **``"union"`` mode (issue #2688).** A fourth need, and the first one that
+    *enlarges* the checked region rather than scoping it down: a DRM rule whose
+    enclosing region is the boolean ``join`` of two drawn layers. sg13g2's
+    ``Cnt.c`` measures Cont enclosure against ``act_nsram.join(activ_mask)`` --
+    ``Activ.drawing`` (1/0) **or** ``Activ.mask`` (1/20), the latter being how
+    IHP's own HBT PCell (``npn13G2``) draws its emitter/base contact windows.
+    ``"union"`` derives ``base_region + intersect_with_region``
+    (``Region.__add__``, i.e. a ``join``; the checked side is merged before
+    measuring, see ``drc.py``'s ``_run_check``). ``sized_by_um`` is unused
+    (conventionally ``0.0``).
 
     This is why a dropped ``join`` term is not interchangeable with a
     dropped ``not`` term when approximating a compound official rule: for
@@ -166,15 +152,13 @@ class DerivedLayer:
     but omitting ``.join(X)`` shrinks the enclosing region itself, so
     geometry the official rule passes is reported as under-enclosed (an
     unsound false positive in the PDK's own PCells, which the caller cannot
-    edit). Transcribe ``join`` terms with this mode rather than dropping
-    them.
+    edit). Transcribe ``join`` terms with this mode rather than dropping them.
 
-    Because the two inputs are alternatives rather than a scope, a
-    ``"union"`` rule is skipped only when **both** ``base`` and
-    ``intersect_with`` are absent from the stream: a mask-only layout (no
-    ``base`` geometry at all) is still fully checked against
-    ``intersect_with`` alone, and vice versa. ``intersect_with`` is
-    required for this mode.
+    Because the two inputs are alternatives rather than a scope, a ``"union"``
+    rule is skipped only when **both** ``base`` and ``intersect_with`` are
+    absent from the stream: a mask-only layout (no ``base`` geometry at all) is
+    still fully checked against ``intersect_with`` alone, and vice versa.
+    ``intersect_with`` is required for this mode.
 
     **``"gate_endcap"`` mode (issue #2936).** A rule on how far one layer
     must *extend past* another's edge where the two cross -- sky130's
@@ -192,6 +176,13 @@ class DerivedLayer:
     (zero-extension) end. Orientation-free (a rotated gate works the same),
     and poly that merely abuts a diffusion from outside is not a gate.
 
+    **``"scope_other"`` mode (issue #11285).** On a two-layer check, ``intersect_with``
+    supplies the metal for the sized-intersection zone. The rule measures
+    whole ``other_layer`` polygons sharing area with that zone against raw
+    ``layer`` shapes. Both operands are required. In gf180mcu ``MIMTM.2``,
+    the zone selects ``Via4`` and ``Metal4`` supplies the 0.4um enclosure.
+    A zone selecting no polygons in any evaluated top cell is inapplicable.
+
     **Well-context partition (issue #3484).** Any mode above can be followed
     by a second, optional stage that keeps only the part of the derived
     region that is ``"near"`` or ``"far"`` from a *context* region:
@@ -199,25 +190,25 @@ class DerivedLayer:
     ``context_sized_by_um``, then the derived region is split by whole
     polygon with ``interacting`` (``context="near"``) or ``not_interacting``
     (``context="far"``). This is how a rule pair expresses gf180mcu's
-    ``NP.3``/``PP.5`` well-distance splits -- e.g. a ``PCOMP`` (``Comp`` AND
-    ``Pplus``) is held to the strict 0.16 um when it comes within 0.429 um
-    of an ``Nwell``/``Dnwell`` and to the relaxed value otherwise -- without
-    a third chained derivation. The two halves are an exact complement of
-    each other, so a polygon is never checked against neither or both.
-    Context layers absent from the stream contribute an empty region (every
-    polygon is then ``"far"``) and never cause the rule to be skipped.
-    Whole-polygon selection errs strict: a polygon that is only partly
-    within reach of the context is entirely ``"near"``.
+    ``NP.3`` well-distance split -- e.g. a ``PCOMP`` (``Comp`` AND ``Pplus``)
+    within 0.429 um of an ``Nwell``/``Dnwell`` keeps 0.16 um from ``Nplus``
+    and 0.08 um otherwise -- without a third chained derivation. The ``PP.5``
+    split selects edges instead (:class:`DrcRule.extension_spec`). The two
+    halves are an exact complement of each other, so a polygon is never
+    checked against neither or both. Context layers absent from the stream
+    contribute an empty region (every polygon is then ``"far"``) and never
+    cause the rule to be skipped. Whole-polygon selection errs strict: a
+    polygon that is only partly within reach of the context is ``"near"``.
 
     **Second context stage (issue #3682).** ``context2_layers`` /
     ``context2_sized_by_um`` / ``context2`` repeat the same partition as a
     *sequential* stage applied to the stage-1 result, so the two stages AND
     together and every combination is expressible: ``near`` then ``far`` is
     "inside ThickGateOx but outside DigiBnd", and ``near`` then ``near`` its
-    exact complement within ``near``. Stage 2 requires stage 1, and is
-    validated like it (``context2`` and ``context2_layers`` set together).
-    Absent layers contribute an empty region (``near`` yields nothing,
-    ``far`` keeps everything) and never cause the rule to be skipped.
+    exact complement within ``near``. Stage 2 requires stage 1, and is validated
+    like it (``context2`` and ``context2_layers`` set together). Absent layers
+    contribute an empty region (``near`` yields nothing, ``far`` keeps
+    everything) and never cause the rule to be skipped.
     """
 
     base: tuple[int, int]
@@ -230,6 +221,7 @@ class DerivedLayer:
     context2_layers: tuple[tuple[int, int], ...] = ()
     context2_sized_by_um: float = 0.0
     context2: str | None = None
+    subtract: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -276,12 +268,11 @@ class RuleProvenance:
     complementary, not redundant: many rules sharing one ``scope`` value
     each carry a different ``provenance.rule_id``.
 
-    As of issue #747, populated only for the 37 width/space rules piloted
-    in that issue (sky130: 11, gf180mcu: 26) -- see
-    ``tests/golden_deck/README.md`` for the golden-pair manifest that
-    cross-checks those same 37 rules against the real PDK-native deck.
-    Unpopulated rules simply omit this field (``None``, the default),
-    exactly as an unset ``scope`` (``""``) does today.
+    As of issue #747, populated only for the 37 width/space rules piloted in
+    that issue (sky130: 11, gf180mcu: 26) -- see ``tests/golden_deck/README.md``
+    for the golden-pair manifest that cross-checks those same 37 rules against
+    the real PDK-native deck. Unpopulated rules simply omit this field
+    (``None``, the default), exactly as an unset ``scope`` (``""``) does today.
 
     **Reused for LVS device-extraction rules (issue #868, Epic #711 Phase
     2a).** Everything above was written for :class:`DrcRule`, but the type
@@ -347,26 +338,16 @@ class CompCoverageSpec:
 
 @dataclass(frozen=True)
 class TapDistanceSpec:
-    """Descriptor for ``DrcRule(check="tap_distance")`` (issue #3607): gf180mcu's
-    ``DF.13`` / ``DF.14`` -- every active polygon must lie within
-    ``max_distance_um`` of a tap. The checked layer (``DrcRule.layer``) is
-    ``comp``; the other layers this rule reads are named here so the deck, not
-    the evaluator, owns the layer numbers.
+    """Deck-owned layer and distance inputs for ``tap_distance`` (#3607).
 
-    ``well_domain="inside"`` is ``DF.13`` (PCOMP inside a well, measured to
-    NCOMP well taps by ``step_um`` octagon steps clipped to ``nwell``);
-    ``"outside"`` is ``DF.14`` (NCOMP outside any well, measured to PCOMP
-    substrate taps by a diamond candidate filter plus Euclidean separation).
-    ``voltage="lv"`` selects active touching neither ``v5_xtor`` nor
-    ``dualgate``; ``"mv"`` selects active overlapping ``dualgate``. Selection
-    is of *whole polygons* that do not interact with the tap reach region --
-    see ``docs/design/gf180mcu-comp-checks-spike.md`` sections 3, 5 and 7 for
-    the upstream derivation and the recorded discrepancies.
+    ``inside`` (DF.13) clips each octagon step to ``(DNWELL - LVPWELL) ∪ Nwell``.
+    ``outside`` (DF.14) uses a diamond filter and Euclidean separation.
+    The check selects whole active polygons outside tap reach. See the
+    voltage selectors and limitations in ``docs/cli/drc.md`` and the upstream
+    derivation in ``docs/design/gf180mcu-comp-checks-spike.md`` (§§3, 5, 7).
 
-    Every non-``comp`` layer may be absent from a stream and is then read as an
-    empty region (zero taps with active present *is* the violation).
-    Malformed descriptors raise :class:`ValueError` at construction, i.e. when
-    the deck module is imported.
+    Missing non-COMP layers are empty regions. Active with no taps is a
+    violation. Invalid descriptors raise :class:`ValueError` at construction.
     """
 
     well_domain: str
@@ -526,12 +507,11 @@ class DrcRule:
     layer's polygons by a voltage-domain marker instead of applying one
     column's threshold to all of them.
 
-    ``threshold_dbu`` is **not** used directly against a layout's shapes:
-    ``run_drc()`` scales it by the ratio of the deck's ``NOMINAL_DBU_UM`` to
-    the layout's actual ``dbu`` before passing it to the ``Region.*_check()``
-    primitives, so a deck's rules give identical results regardless of the
-    database unit the input stream happens to be written at (see
-    ``docs/cli/drc.md``).
+    ``threshold_dbu`` is **not** used directly against a layout's shapes: ``run_drc()``
+    scales it by the ratio of the deck's ``NOMINAL_DBU_UM`` to the layout's actual
+    ``dbu`` before passing it to the ``Region.*_check()`` primitives, so a deck's rules
+    give identical results regardless of the database unit the input stream happens to
+    be written at (see ``docs/cli/drc.md``).
 
     Rule ``id`` values are a stable, public contract once shipped — never
     renumber or repurpose one (see ``docs/cli/drc.md``).
@@ -699,17 +679,13 @@ class DrcRule:
     what the PDK decks' own ``layer.with_angle(0 .. limit)`` on a polygon
     layer evaluates: a half-open ``[0, limit)`` interior-angle interval,
     returning an ``EdgePairs`` collection holding the two edges forming each
-    offending corner. Note what this is *not*: it is a minimum-angle bound,
-    not an "every edge must lie on a multiple of 45 degrees" test -- the
-    upstream decks' own rule descriptions say "non 45 degree angle", but the
-    primitive they invoke only rejects corners sharper than the limit (a
-    30-degree-off-axis edge meeting another at 100 degrees passes). Deck
-    authors transcribing such a rule should mirror the source's primitive
-    and value, and document the gap rather than "fixing" it here, so the
-    curated verdict stays comparable to the PDK deck's own. Unused for every
-    other check kind; ``run_drc()`` raises
-    :class:`~klayout_tools.drc.DrcError` for an ``"angle"`` rule that leaves
-    it unset or outside ``(0, 180]``.
+    offending corner. A 30-degree-off-axis edge meeting another at 100
+    degrees passes a 90-degree corner bound. An unset limit or one outside
+    ``(0, 180]`` raises :class:`~klayout_tools.drc.DrcError`.
+
+    ``orientation_step_deg`` is the direction step for ``check="edge_orientation"``:
+    90 permits axis-aligned edges and 45 also permits both diagonals. Each
+    boundary edge of the merged layer outside those directions is one violation.
 
     ``"net_space"`` (issue #3572) is a net-aware spacing check: like
     ``"space"`` it measures ``layer`` against itself at ``threshold_dbu``,
@@ -754,22 +730,11 @@ class DrcRule:
     (2) outside Nwell and DNWELL" -- both resolve to the *same* 0.16um
     value, so ``nplus.enclosing.comp.1`` needs no equivalent gate). Setting
     ``requires_any_layer=((21, 0), (12, 0))`` (``Nwell``, ``Dnwell``) on
-    ``pplus.enclosing.comp.1`` matches this exactly: a layout that draws
-    neither anywhere has no shape this rule's 0.16um threshold can
-    correctly apply to, so the whole rule is skipped (not silently
-    evaluated at the wrong, stricter threshold) rather than reported
-    against an empty-but-still-flat-0.16um checked region. A layout that
-    draws *either* layer anywhere keeps today's unchanged (and still
-    approximate -- butting edges, ``euclidian`` vs. ``projection``, see the
-    rule's own comment in ``decks/gf180mcu.py``) flat 0.16um behaviour,
-    since this gate cannot further narrow *which* ``PCOMP`` shapes within
-    that layout are in which DRM sub-case without the same unsupported
-    three-input derivation.
-
-    Defaults to ``None`` (every pre-existing rule), under which this gate
-    never applies and a rule behaves exactly as it did before this field
-    existed -- skipped only by the pre-existing missing-``layer``/
-    ``other_layer``/``derived_layer`` input checks.
+    ``pplus.enclosing.comp.1`` skips the strict check when neither layer
+    is present. If either is present, ``extension_spec`` selects the PCOMP
+    edge portions for the appropriate sub-case (#7969). See the rule in
+    ``decks/gf180mcu.py`` for remaining approximations.
+    Defaults to ``None``: no gate, so a rule skips only on a missing input layer.
 
     ``voltage_independent`` (issue #2369) opts a rule out of
     ``run_drc()``'s ``coverage.voltage_domain_warnings`` gate (issue #552/
@@ -787,20 +752,21 @@ class DrcRule:
     conservative value every pre-existing rule keeps, so the gate's
     behaviour is unchanged for them.
 
-    ``other_layer_selection`` (issue #2688) narrows the ``other_layer``
-    side of a two-layer rule to a whole-polygon sub-population of that
-    drawn layer, the same way a ``.not(...)``-free official selector does.
-    The only supported value is ``"squares"``: ``other_layer``'s *merged*
-    polygons filtered by ``klayout.db.Region.squares()`` -- the complement
-    of the DRC-DSL ``non_squares`` selector sg13g2's runset uses to split
-    square contacts from contact bars (``contbar = cont_nseal.non_squares;
-    cont_sq = cont_nseal.not(contbar)``, ``ihp-sg13g2.drc``). A contact bar
-    (or any non-square merged contact shape) is therefore neither measured
-    for margin nor reported by the #318 zero-overlap escape term of a rule
-    using this selection -- matching ``Cnt.c``, which never applied to
-    bars (those are ``CntB.*``'s job). ``None`` (the default, every
-    pre-existing rule) reads ``other_layer``'s full drawn shapes exactly as
-    before this field existed. Any other value is a deck-authoring mistake
+    ``other_layer_selection`` (issue #2688) narrows the ``other_layer`` side of a
+    two-layer rule to a whole-polygon sub-population of that drawn layer, the same way a
+    ``.not(...)``-free official selector does. ``"squares"``: ``other_layer``'s *merged*
+    polygons filtered by ``klayout.db.Region.squares()`` -- the complement of the
+    DRC-DSL ``non_squares`` selector sg13g2's runset uses to split square contacts from
+    contact bars (``contbar = cont_nseal.non_squares; cont_sq =
+    cont_nseal.not(contbar)``, ``ihp-sg13g2.drc``). A contact bar (or any non-square
+    merged contact shape) is therefore neither measured for margin nor reported by the
+    #318 zero-overlap escape term of a rule using this selection -- matching ``Cnt.c``,
+    which never applied to bars (those are ``CntB.*``'s job). ``"not_butted"`` (issue
+    #7970) drops, on a ``derived_layer`` rule, every ``other_layer`` polygon touching a
+    butted diffusion pair, gf180mcu's NP.3/PP.3 operand; see
+    :mod:`klayout_tools.drc_butted_diffusion`. ``None`` (the default, every pre-existing
+    rule) reads ``other_layer``'s full drawn shapes exactly as before this field
+    existed. Any other value is a deck-authoring mistake
     :func:`~klayout_tools.drc.run_drc` rejects loudly with the rule id.
 
     ``layer_selection`` (issues #2943, #3139) is the same ``"squares"``
@@ -808,8 +774,8 @@ class DrcRule:
     sg13g2's ``Cnt.a``/``Cnt.b``): contact bars, and rows of abutting
     contacts that merge into a strip, are left to the ``CntB.*`` family
     rather than measured as one oversized contact. ``None`` (the default)
-    checks the full drawn layer as before; it cannot be combined with
-    ``derived_layer``.
+    checks the full drawn layer. Sky130 ordinary-cut selectors apply the licon.1
+    and ct.1_a/b exemptions (#2835). All selectors exclude ``derived_layer``.
 
     ``report_escapes`` (issue #3001) controls the #318 zero-overlap escape
     term of an ``"enclosing"``/``"enclosed"`` rule. ``True`` (the default,
@@ -821,6 +787,20 @@ class DrcRule:
     the enclosing one in other directions (gf180mcu's ``SB.10``: poly must
     extend 0.22um past the SAB edge, while the SAB routinely overhangs the
     poly sideways). Meaningless, and ignored, for every other check kind.
+
+    ``approximations`` (#5805) declares known fidelity gaps as ``{"class",
+    "description"}`` records. ``coverage.approximated_rules`` includes them for
+    checked rules, even with zero violations. ``runset_note`` is reported for
+    rules that produced a finding. ``None`` declares no approximations.
+
+    ``other_layer_subtract`` (#7954) names layers carved out of the
+    ``other_layer`` region before the check, escape term included: gf180mcu's
+    ``comp.enclosing.contact.1`` checks ``Contact`` minus ``SramCore`` (108/5),
+    the foundry ``contact.not(sramcore)``. An absent layer is an empty region
+    and never skips the rule; without ``other_layer`` it is a ``DrcError``.
+    ``DerivedLayer.subtract`` (#11308) is the same carve on a derived region, and
+    ``other_derived_layer`` a derived second operand in place of ``other_layer``:
+    both are for a rule whose two operands are boolean combinations of layers.
     """
 
     id: str
@@ -846,7 +826,7 @@ class DrcRule:
     require_containment: bool = False
     other_layer_selection: str | None = None
     layer_selection: str | None = None
-    region_spec: CompCoverageSpec | TapDistanceSpec | None = None
+    region_spec: CompCoverageSpec | TapDistanceSpec | OperandSpec | None = None
     net_spec: NetSpaceSpec | None = None
     report_escapes: bool = True
     # Issue #4520: how the PDK's own runset treats this rule, surfaced as
@@ -854,6 +834,15 @@ class DrcRule:
     # `implemented_by_pdk_runset` (bool), `runset_file`, `pdk_revision`, `note`.
     runset_note: dict[str, Any] | None = None
     text_exempt: Any = None  # `drc_text_exempt.TextMarkerDeviceSpec` (#5442)
+    approximations: list[dict[str, str]] | None = None
+    other_layer_subtract: tuple[tuple[int, int], ...] = ()
+    band_spec: Any = None  # `drc_edge_band.EdgeBandSpec` -- thresholds by depth (#7955)
+    butted_spec: Any = None  # `drc_butted_diffusion.ButtedEdgeSpec` -- butted edges
+    extension_spec: Any = None  # `drc_implant_extension.ImplantExtensionSpec` (#7969)
+    via_side_overlap_spec: Any = None  # `drc_via_side_overlap.ViaSideOverlapSpec`
+    orientation_step_deg: int | None = None
+    opposite_pair_cut_dbu: int | None = None  # licon.7's opposite-edge form (#10366)
+    other_derived_layer: DerivedLayer | None = None
 
 
 class UnknownDeckError(Exception):

@@ -68,20 +68,17 @@ blocked eleven otherwise-approved PRs. This script therefore reads each job's
 the `" (cache miss only)"` rebuild steps that actually *ran* -- plus that job's
 own `actions/cache` restore/save steps, whose retry time the same outage
 inflates -- from the job's compute figure, and reports the miss explicitly.
-Nothing else is subtracted: a slower pytest step still breaches, exactly as
-before. `scripts/fetch_ci_wall_clock_history.py` applies the same subtraction
-(this module's `measure_cache_miss`) to every history run, so the rolling
-baseline and the judged run are the same kind of number.
+The history fetcher uses the same step measurements for its rolling baseline.
 
 **Checkout is fixed setup, not compute** (issue #5964). A job's wall time also
 includes its `actions/checkout` step(s), and on 2026-11-16 one stalled at 313 s
 on a single runner while the five sibling jobs of the same run took 4-6 s -- a
 job with ~29 s of normal cargo work, reported as a "compute breach". That time
 (`measure_checkout`, shared with the history fetcher) is excluded from every
-job's compute figure *always*, with anything above 60 s named as a stall; as
-with the cache miss, nothing else is excluded.
+job's compute figure. The gap between the final `Complete job` step and the
+job's completion also counts only toward elapsed wall time (#8853).
 
-Exit codes (mirroring `scripts/check-release-lag.sh`'s tiering):
+Exit codes (0 = ok / 1 = breach / 2 = the check itself could not run):
 
   0  within budget, a queue-only breach, an UNCONFIRMED compute breach, or a
      `--report-only` run
@@ -130,10 +127,12 @@ from ci_wall_clock_attempt import (
 )
 from ci_wall_clock_attempt import as_json as attempt_as_json
 from ci_wall_clock_guidance import breach_guidance
+from ci_wall_clock_samples import clean_jobs
 from ci_wall_clock_steps import (
     UNMEASURABLE_CONCLUSIONS,
     measure_cache_miss,
     measure_checkout,
+    measure_terminal_gap,
 )
 
 # The budget file's own schema (`.github/ci-wall-clock-budget.json`). Still 1:
@@ -217,9 +216,9 @@ class HistoryRun:
     head_sha: str | None
     roles: frozenset[str]
     jobs: dict[str, int]
-    # Jobs that were still running when the history was captured: their
-    # seconds are a *lower bound*, usable as evidence that the pool was slow
-    # but never as evidence that it was fast.
+    # Jobs still running when the history was captured, or that failed
+    # (#10454): their seconds are a *lower bound*, usable as evidence that the
+    # pool was slow but never as evidence that it was fast.
     partial_jobs: frozenset[str] = frozenset()
 
 
@@ -227,10 +226,8 @@ class HistoryRun:
 class JobTiming:
     """One job's timing, with non-compute time held separately.
 
-    `seconds` is the **compute** figure -- the number compared against the
-    budget -- and deliberately excludes `cache_miss_seconds` (#2617) and
-    `checkout_seconds` (#5964). `total_seconds` is what the GitHub UI shows
-    for the job.
+    `seconds` is compared against the compute budget. `total_seconds`
+    includes checkout, cache-miss recovery and the gap after the final step.
     """
 
     name: str
@@ -242,6 +239,7 @@ class JobTiming:
     cache_miss_seconds: int = 0
     cache_miss_steps: tuple[str, ...] = ()
     checkout_seconds: int = 0
+    terminal_gap_seconds: int = 0
 
     @property
     def over_budget(self) -> bool:
@@ -249,7 +247,12 @@ class JobTiming:
 
     @property
     def total_seconds(self) -> int:
-        return self.seconds + self.cache_miss_seconds + self.checkout_seconds
+        return (
+            self.seconds
+            + self.cache_miss_seconds
+            + self.checkout_seconds
+            + self.terminal_gap_seconds
+        )
 
     @property
     def cache_missed(self) -> bool:
@@ -377,7 +380,6 @@ def load_budget(path: str) -> dict:
 # typos when it validates the block.
 _FETCHER_ONLY_ROLLING_KEYS = frozenset(
     {
-        "baseline_branch",
         "baseline_runs",
         "peer_window_runs",
         "min_peer_overlap_seconds",
@@ -456,9 +458,11 @@ def load_history(path: str | None) -> list[HistoryRun]:
         if not isinstance(roles, list):
             raise CannotRun(f"history file {path} has a non-list 'roles' in an entry")
         partial = entry.get("partial_jobs", [])
-        if not isinstance(partial, list):
+        failed = entry.get("failed_jobs", [])
+        if not isinstance(partial, list) or not isinstance(failed, list):
             raise CannotRun(
-                f"history file {path} has a non-list 'partial_jobs' in an entry"
+                f"history file {path} has a non-list 'partial_jobs' or "
+                "'failed_jobs' in an entry"
             )
         runs.append(
             HistoryRun(
@@ -466,7 +470,7 @@ def load_history(path: str | None) -> list[HistoryRun]:
                 head_sha=entry.get("head_sha"),
                 roles=frozenset(str(r) for r in roles),
                 jobs=cleaned,
-                partial_jobs=frozenset(str(p) for p in partial),
+                partial_jobs=frozenset(str(p) for p in [*partial, *failed]),
             )
         )
     return runs
@@ -493,21 +497,22 @@ def build_baselines(
     drag the baseline up with it. Both survive a minority of arbitrarily bad
     samples, which is exactly the shape of the data (#2615 measured a 253 s
     median across 274 runs whose max was 1247 s).
+
+    Only a complete measurement is a sample: a job that failed in a run (or
+    was still running) contributes none, and that run contributes no total
+    either (#10454; `ci_wall_clock_samples` has the rule and the incident).
     """
     baseline_runs = [r for r in runs if "baseline" in r.roles]
     per_job: dict[str, list[float]] = {}
     totals: list[float] = []
     for run in baseline_runs:
-        measured = {
-            name: seconds
-            for name, seconds in run.jobs.items()
-            if name not in exclude and name not in run.partial_jobs
-        }
+        measured, whole = clean_jobs(run, exclude)
         if not measured:
             continue
         for name, seconds in measured.items():
             per_job.setdefault(name, []).append(float(seconds))
-        totals.append(float(sum(measured.values())))
+        if whole:
+            totals.append(float(sum(measured.values())))
 
     min_samples = int(cfg["min_samples"])
     baselines: dict[str, Baseline] = {}
@@ -641,12 +646,8 @@ def _same_tree_total_clean(
 ) -> tuple[HistoryRun, int] | None:
     """A run of this same commit whose total compute was inside `threshold`."""
     for run in model.same_tree_runs:
-        measured = {
-            name: seconds
-            for name, seconds in run.jobs.items()
-            if name not in exclude and name not in run.partial_jobs
-        }
-        if not measured:
+        measured, whole = clean_jobs(run, exclude)
+        if not measured or not whole:
             continue
         total = sum(measured.values())
         if total <= threshold:
@@ -710,11 +711,8 @@ def measure_jobs(
     job itself, since it measures the run it belongs to) and jobs whose
     conclusion carries no duration are dropped.
 
-    Each job's `steps[]`, when the payload carries them, are used to split its
-    duration into compute and the non-compute slices (#2617 cache-miss
-    recovery, #5964 `actions/checkout`); only the compute half is compared
-    against the budget. The exclusions are clamped to the job's own seconds,
-    so the compute figure can never go negative.
+    Charge time up through the final recorded step, less checkout and
+    cache-miss recovery. Keep the full job envelope for wall-clock reporting.
     """
     per_job_budgets = budget.get("jobs", {})
     default_budget = budget["default_job_budget_seconds"]
@@ -746,10 +744,11 @@ def measure_jobs(
             raise CannotRun(f"budget for job {name!r} is not a positive integer")
         cache_seconds, cache_steps = measure_cache_miss(job)
         checkout_seconds, _ = measure_checkout(job)
-        # Steps can overlap the job's own bounds by a second of rounding;
-        # never let the excluded slice exceed the job itself.
+        terminal_gap = measure_terminal_gap(job, start, end)
+        seconds -= terminal_gap
+        # Rounded or overlapping steps can exceed the remaining job duration.
         cache_seconds = min(cache_seconds, seconds)
-        checkout_seconds = min(checkout_seconds, max(0, seconds - cache_seconds))
+        checkout_seconds = min(checkout_seconds, seconds - cache_seconds)
         timings.append(
             JobTiming(
                 name,
@@ -758,6 +757,7 @@ def measure_jobs(
                 cache_miss_seconds=cache_seconds,
                 cache_miss_steps=cache_steps,
                 checkout_seconds=checkout_seconds,
+                terminal_gap_seconds=terminal_gap,
             )
         )
         starts.append(start)
@@ -1164,10 +1164,7 @@ def main(argv: list[str] | None = None) -> int:
     # can say so rather than presenting a job-span number as the real thing.
     wall_start = started_at if includes_queue else first_start
     wall_clock_seconds = max(0, int((last_end - wall_start).total_seconds()))
-    # Compute only: per JobTiming, `seconds` already has each job's
-    # cache-miss recovery time (#2617) split off into `cache_miss_seconds`.
-    # Wall clock is deliberately NOT adjusted -- it measures the run as it
-    # really elapsed, and its breach is report-only anyway.
+    # The run window above includes all the time excluded from job compute.
     total_seconds = sum(t.seconds for t in timings)
     total_cache_miss_seconds = sum(t.cache_miss_seconds for t in timings)
     total_checkout_seconds = sum(t.checkout_seconds for t in timings)
@@ -1201,6 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
             "total_job_budget_basis": total_basis,
             "total_cache_miss_seconds": total_cache_miss_seconds,
             "total_checkout_seconds": total_checkout_seconds,
+            "total_terminal_gap_seconds": sum(t.terminal_gap_seconds for t in timings),
             "run_wall_clock_seconds": wall_clock_seconds,
             "run_wall_clock_budget_seconds": budget["run_wall_clock_budget_seconds"],
             "run_wall_clock_includes_queue": includes_queue,
@@ -1223,6 +1221,7 @@ def main(argv: list[str] | None = None) -> int:
                     "cache_miss_seconds": t.cache_miss_seconds,
                     "cache_miss_steps": list(t.cache_miss_steps),
                     "checkout_seconds": t.checkout_seconds,
+                    "terminal_gap_seconds": t.terminal_gap_seconds,
                 }
                 for t in sorted(timings, key=lambda t: -t.seconds)
             ],
