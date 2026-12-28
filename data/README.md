@@ -59,3 +59,21 @@ README previously anticipated turned out unnecessary: a request field
 composes better with the CLI's `--request`-file-driven contract (`docs/cli/sim.md`)
 than a one-off flag would, and the user-scope write-through means most
 operators never need to set anything at all.
+
+## `io_libraries/`
+
+`klt.io_library/1` I/O library descriptions: what LEF, Liberty and the GDS
+do not carry about a pad library -- per cell its role, pad terminal, core
+terminals, rail roles, breaker semantics, ESD sub-cells and a curated
+current limit with citation. `klt chip check <name>` loads one by name
+(`gf180mcu_fd_io`), reads every cell's LEF, Liberty and GDS views from the
+resolved PDK and verifies every claim the description makes; see
+[`docs/cli/chip.md`](../docs/cli/chip.md) and
+[`docs/design/chip-assembly.md`](../docs/design/chip-assembly.md) section
+3.2 for the shape ([`docs/schemas/io-library.schema.json`](../docs/schemas/io-library.schema.json)).
+
+`gf180mcu_fd_io.json` was filled in against open_pdks `f6eeac7d`,
+`gf180mcuD`: 14 cells, bond landing `{"layer": "Metal5", "min_side_um": 40}`,
+Liberty corner `tt_025C_3v30` for the two `drive_current` figures. Force-
+included into the wheel beside the AMI manifest above, so a packaged install
+reads it without a checkout; a project may point at its own file instead.
