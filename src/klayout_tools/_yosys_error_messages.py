@@ -94,7 +94,7 @@ def linked_input_sandbox_hint_if_applicable(error_line: str) -> str:
     gets nothing; neither does an existing file with no link in it, which a
     sandboxed build reads like any other. ``klt equiv`` resolves its liberty
     inputs where their targets can be represented safely
-    (``equiv_yosys._engine_liberty_path``), so this can name a Verilog input
+    (``_verilog_params.engine_liberty_target``), so this can name a Verilog input
     or a liberty input whose link path was retained. The hint names the
     path and the two remedies that work regardless of input kind.
     """

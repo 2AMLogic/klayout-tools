@@ -2925,9 +2925,12 @@ stability statement, concrete precedents, and drift-detection guidance, and
     `{path, content_hash}` with request-relative paths. Cheap `--check`
     reports drift if this binding is missing or differs, since a changed
     source path can resolve a different dependency.
-  - `elaboration_hash` (issue #10176, mapped sequential `klt equiv` only)
-    pins the exact RTLIL consumed by the proof stages. It covers Yosys's
-    resolved inputs, including Verilog includes and register initial values.
+  - `elaboration_hash` pins the exact RTLIL consumed by mapped sequential
+    proofs (issue #10176) and sequential proofs that elaborate once because
+    their run path needs quoting (issue #10258). For mapless elaboration it
+    covers both the coalesced RTLIL and the RTLIL retaining stored registers.
+    It covers Yosys's resolved inputs, including Verilog includes and
+    register initial values.
     `--resume` and `--check` re-elaborate the input to verify this digest.
     Moving input paths or changing Yosys builds can change the digest.
 
