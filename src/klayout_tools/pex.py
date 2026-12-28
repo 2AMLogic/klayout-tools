@@ -1810,9 +1810,6 @@ def run_pex(
         mom_rlc_net=mom_rlc_net,
         measure_command=measure_command,
         extract_only=extract_only,
-        submit_only=submit_only,
-        attach=attach,
-        resume=resume,
         schematic_top=schematic_top,
         bind_pins_by_name=bind_pins_by_name,
         runset_engine=runset is not None,
@@ -2447,8 +2444,10 @@ def run_pex(
         "layout": env_provenance.repo_relative_path(
             layout_path or None, repo_root=repo_root
         ),
+        # Multi-top legs read a private copy; the report names `-o` (#11583).
         "netlist": env_provenance.repo_relative_path(
-            extracted_netlist_path or None, repo_root=outputs_root
+            extract_report.get("published_netlist_path", extracted_netlist_path),
+            repo_root=outputs_root,
         ),
         "reference_netlist": env_provenance.repo_relative_path(
             reference_netlist_path or None, repo_root=repo_root

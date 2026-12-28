@@ -193,10 +193,28 @@ def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
     output format, the async flags, ``--dry-run``), not the recorded run. A
     stale ``"dry_run": false`` must not overwrite the ``--dry-run`` the caller
     just typed, which would turn the refusal into a real attach.
+
+    A typed ``--top`` list is not restored over (issue #11583): it must be the
+    recorded one, in order, or the attach is refused before any leg is
+    collected. A manifest recording no ``--top`` keeps the typed one, which
+    the netlist hash then judges.
     """
     request = pex_async.load_request(args.attach_manifest)
+    recorded = request.get("top")
+    submitted = [recorded] if isinstance(recorded, str) else recorded
+    if args.top is not None and submitted is not None and args.top != submitted:
+        typed, expected = (
+            " ".join(f"--top {top}" for top in tops) for tops in (args.top, submitted)
+        )
+        raise PexError(
+            f"--attach: '{typed}' is not the submitted '{expected}' of manifest "
+            f"'{args.attach_manifest}'; drop --top to collect the submitted run, "
+            "or submit again for the other list",
+            code=pex_async.FINGERPRINT_MISMATCH_CODE,
+            carried=(args.attach_manifest, *args.top, *submitted),
+        )
     for key, value in request.items():
-        if key in _REQUEST_EXCLUDED:
+        if key in _REQUEST_EXCLUDED or (key == "top" and value is None):
             continue
         if hasattr(args, key):
             setattr(args, key, value)

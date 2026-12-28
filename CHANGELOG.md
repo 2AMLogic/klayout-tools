@@ -15,6 +15,28 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt pex` multi-top mode accepts `--resume`, `--submit-only` and
+  `--attach`** (#11583, additive — `schema_version` unchanged). Two or more
+  `--top` values no longer refuse the batch-recovery family with
+  `pex_multi_top_unsupported`; the two stated grounds had both gone stale. A
+  sharded leg's resume fingerprint already content-hashes every `.include`d
+  file (#8395) and the extracted leg's DUT `.include` names the *combined*
+  netlist, so a retained shard map or completion record written for one
+  `--top` list is refused for another's with `resume_fingerprint_mismatch`
+  and nothing of the first list's is reused; re-extracting the same layout
+  with the same list gives a byte-identical combined netlist, so `--resume`
+  accepts its own run. The schema-2 manifest already round-trips `top` as a
+  list in its `request` block and compares the combined netlist's hash, so a
+  bare `--attach` restores every top in order and an `--attach` with another
+  list is refused -- including a `--top` list typed on a bare `--attach`,
+  which was previously restored over (single-`--top` runs too). A multi-top
+  run now reads, hashes and simulates its own
+  `<outdir>/extracted-dut.combined.spice`, so a concurrent run publishing to the same
+  default `-o` cannot change what it simulates or resumes. `--dry-run
+  --resume` validates a multi-top request;
+  `--dry-run` with `--submit-only`/`--attach` keeps the dry run's own
+  refusal. The other multi-top refusals are unchanged.
+
 - **`klt extract --resistance-graph` names each terminal's convention and
   splits every pair value into sheet and per-cut parts** (#11573, additive
   -- `schema_version` unchanged; one default changes). Each

@@ -235,7 +235,12 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   made absolute). `klt pex --attach pex-submit.json` with no layout, `--deck`
   or testbenches rebuilds the run from it, from any working directory. Any
   positional or `--deck` given alongside `--attach` keeps the original
-  behaviour (inputs re-given, hashes verified). A manifest written before
+  behaviour (inputs re-given, hashes verified). A `--top` typed on a bare
+  `--attach` must be the recorded list, in the same order, or the attach is
+  refused with `resume_fingerprint_mismatch` and no leg is collected
+  ([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)); when the
+  submit recorded no `--top`, the typed one is judged by the netlist hash.
+  A manifest written before
   schema 2 has no `request`: a bare `--attach` of it fails with
   `pex_manifest_no_request`. Without `--attach`, layout and `--deck` stay
   required (exit `2`). Per-invocation plumbing is **not** part of `request`
@@ -1399,6 +1404,15 @@ the combined file is written **only once every extraction has succeeded** —
 so a failed extraction names the top that failed and leaves `-o` untouched,
 never half-written.
 
+The same text is also written to `<outdir>/extracted-dut.combined.spice`, and that
+copy is what the run itself reads, hashes and simulates
+([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)). The run
+holds a lock on its `--outdir`, not on `-o`: runs with different `--outdir`s
+and no `-o` all publish to the same `<layout>.spice`, which then holds the
+netlist of whichever wrote last. The report's `netlist` names `-o` and
+`extraction.netlist_sha256` identifies the bytes this run simulated; the
+pin and DUT mismatch blocks name the copy.
+
 The combined file is the per-top files concatenated in `--top` order, with
 two edits:
 
@@ -1472,11 +1486,9 @@ extraction**:
 | `--mom-rlc-net` | Substitutes an R/L/C for one net of one extraction. |
 | `--measure-command` | A caller-supplied command measures one netlist per side. |
 | `--extract-only` | Reports an extraction with no schematic side, so the per-top `.SUBCKT` pre-flight this mode is built on has nothing to check against. |
-| `--submit-only` / `--attach` | The submit manifest records a single-valued top and would not round-trip a list. |
 | `--schematic-top` | Binds one schematic subcircuit name to one layout top. |
 | `--bind-pins-by-name` | Binds one schematic subcircuit's ports to one layout top. |
 | `--engine klayout-runset` | Each extraction can emit shared child circuit definitions. Concatenating those netlists can redefine a subcircuit. |
-| `--resume` | A sharded leg's resume fingerprint hashes the testbench body, not the extracted netlist its DUT `.include` names, so it cannot tell one `--top` list's shards from another's. |
 | `--digital-in-place` | Its boundary-path disclosure describes one extraction holding both blocks; between independently extracted tops nothing is modelled. Refused by the declaration itself (see ["A switching digital block beside the analog cell"](#a-switching-digital-block-beside-the-analog-cell---digital-in-place)), so without the `pex_multi_top_unsupported` code. |
 
 These are **refusals, not designs**: each flag is single-top by construction,
@@ -1484,6 +1496,35 @@ and inventing a per-top syntax for every one of them would make this mode's
 contract several times larger than the capability it adds. Support for any
 individual flag is additive later — file an issue if a real bench needs one.
 Every other flag passes through to every top unchanged.
+
+### Recovering a batch run
+
+`--hosts`/`--resume` and `--submit-only`/`--attach` apply to a multi-top run
+exactly as to a single-top one
+([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)): a sharded
+leg that lost shards is re-run with the same command plus `--resume`, which
+re-attaches to the recorded jobs and submits only the lost units; a
+`--submit-only` run's manifest is collected by `--attach`, bare or with the
+original arguments. Two things carry the `--top` list:
+
+- **The extracted leg's identity is the combined netlist.** A sharded leg's
+  resume fingerprint content-hashes every `.include`d file of its deck
+  ([#8395](https://github.com/2AMLogic/klayout-tools/issues/8395)), and the
+  extracted leg's DUT `.include` names the run's own copy of the combined
+  netlist, `<outdir>/extracted-dut.combined.spice` — so a retained
+  shard map or completion record written for one `--top` list is refused for
+  another's with `resume_fingerprint_mismatch` (nothing of the first list's
+  is reused; delete the map or drop `--resume`). Re-extracting the same
+  layout with the same `--top` list, in the same order, gives a
+  byte-identical combined netlist, so `--resume` and `--attach` accept their
+  own run. The schematic leg's inputs do not depend on the list, so its own
+  finished results are reused either way.
+- **The manifest records `top` as the list.** It lives in the schema-2
+  `request` block, so a bare `--attach` restores every top in order; the
+  manifest's `extracted_netlist_sha256` is the combined netlist's, so an
+  `--attach` whose `--top` list is not the submitted one is refused with
+  `resume_fingerprint_mismatch` like any other changed input. That holds for a
+  bare `--attach` with `--top` typed on it too.
 
 ## A switching digital block beside the analog cell (`--digital-in-place`)
 
