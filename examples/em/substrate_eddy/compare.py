@@ -108,8 +108,18 @@ def driver_sha256(root: Path = _DRIVER_SRC) -> str:
     return digest.hexdigest()
 
 
+def preset_mesh(name: str) -> dict[str, Any]:
+    """The mesh, box and spacing parameters the driver records for a preset."""
+    *pairs, _ = FEM_RUNS[name].split()  # every preset ends with --iterative
+    # Driver defaults stand for the flags that a preset leaves out.
+    mesh = {"step_um": 2.0, "depth_step_um": 2.0, "bar_cells": 1, "iterative": True}
+    for flag, value in zip(pairs[::2], pairs[1::2], strict=True):
+        mesh[flag.removeprefix("--").replace("-", "_")] = float(value)
+    return mesh
+
+
 def check_comparable(fem: dict[str, Any]) -> None:
-    """Refuse FEM runs of another problem, solver revision or driver."""
+    """Refuse FEM runs of another problem, preset, solver revision or driver."""
     for name, run in fem.items():
         params = run.get("params", {})
         differing = [k for k, v in FEM_PHYSICS.items() if params.get(k) != v]
@@ -117,6 +127,13 @@ def check_comparable(fem: dict[str, Any]) -> None:
             raise ValueError(
                 f"FEM run {name!r} differs from the MoM fixture in "
                 f"{', '.join(differing)}"
+            )
+        differing = [k for k, v in preset_mesh(name).items() if params.get(k) != v]
+        if run.get("args") != FEM_RUNS[name]:
+            differing.insert(0, "args")
+        if differing:
+            raise ValueError(
+                f"FEM run {name!r} does not match its preset in {', '.join(differing)}"
             )
     sources = {
         (run.get("geode_fem", {}).get("commit"), run.get("driver_sha256"))

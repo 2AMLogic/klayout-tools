@@ -48,7 +48,9 @@ Pass `--only` with a preset listed by `--help` to replay it individually.
 A partial replay retains runs from the same solver revision, preset
 definitions and local driver (`driver_sha256` hashes its `Cargo.toml` and
 Rust sources). No comparison is made between runs whose shared physical
-parameters differ from the MoM fixture. After editing the driver, run
+parameters differ from the MoM fixture. Every replay, with or without `--fem`,
+also refuses a stored run whose recorded arguments, mesh, box or spacing do
+not match the preset it is stored under. After editing the driver, run
 without `--only`. Replays that write the same output wait their turn, so each
 reads the runs saved by the previous writer. Leave the hidden sibling lock
 file (for example, `.replay.json.lock`) in place while replays are running.

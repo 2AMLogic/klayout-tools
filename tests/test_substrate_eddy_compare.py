@@ -385,3 +385,47 @@ def test_incompatible_partial_replay_preserves_the_previous_output(
         compare["main"]()
     assert message in capsys.readouterr().err
     assert path.read_text() == contents
+
+
+def _ordinary_replay(compare, tmp_path, monkeypatch, results):
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(results))
+    argv = ["compare.py", "--out", str(path), "--work", str(tmp_path / "work")]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setitem(compare, "mom_results", lambda work: results["mom"])
+    return path
+
+
+def test_ordinary_replay_accepts_the_recorded_presets(compare, tmp_path, monkeypatch):
+    results = json.loads((_EXAMPLE / "results.json").read_text())
+    path = _ordinary_replay(compare, tmp_path, monkeypatch, results)
+    assert compare["main"]() == 0
+    assert json.loads(path.read_text()) == results
+
+
+@pytest.mark.parametrize(
+    "source, changes, differing",
+    [
+        ("box_304_coarse", {}, "args, step_um, depth_step_um, box_half_um, box_top_um"),
+        ("box_496_coarse", {}, "args, step_um, depth_step_um"),
+        ("box_496_fine", {"args": "--iterative"}, "args"),
+        ("box_496_fine", {"params": {"box_top_um": 325.0}}, "box_top_um"),
+        ("box_496_fine", {"params": {"depth_step_um": 2.0}}, "depth_step_um"),
+    ],
+)
+def test_ordinary_replay_refuses_a_record_that_does_not_match_its_slot(
+    compare, tmp_path, monkeypatch, capsys, source, changes, differing
+):
+    results = json.loads((_EXAMPLE / "results.json").read_text())
+    slot = compare["MESH_FINE"]
+    record = json.loads(json.dumps(results["fem"][source]))
+    record["args"] = changes.get("args", record["args"])
+    record["params"].update(changes.get("params", {}))
+    results["fem"][slot] = record
+    path = _ordinary_replay(compare, tmp_path, monkeypatch, results)
+    contents = path.read_text()
+    with pytest.raises(SystemExit, match="2"):
+        compare["main"]()
+    message = f"FEM run {slot!r} does not match its preset in {differing}\n"
+    assert message in capsys.readouterr().err
+    assert path.read_text() == contents
