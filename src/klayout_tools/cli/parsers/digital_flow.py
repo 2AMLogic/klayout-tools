@@ -162,6 +162,29 @@ def add_power_parser(
             "`klt stackup --corner`'s tech-LEF min/nom/max; requires --deck"
         ),
     )
+    power_parser.add_argument(
+        "--max-ir-iterations",
+        default=None,
+        type=int,
+        metavar="N",
+        help=(
+            "cap the IR solve's conjugate-gradient iterations per component "
+            "(default: the spec's 'max_ir_iterations', else the solver's own "
+            "cap, which does not bound run time in practice). An island that "
+            "runs out is reported unsolved_reason 'not_converged' with null "
+            "voltages instead of running until it is killed (issue #11561)"
+        ),
+    )
+    power_parser.add_argument(
+        "--progress",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "write a long IR solve's iteration count and residual to stderr "
+            "every 10s once it has run 5s (stdout stays the pure response); "
+            "--no-progress silences it (issue #11561)"
+        ),
+    )
     _add_format_arg(power_parser)
     power_parser.set_defaults(func=power_cmd.run)
 
