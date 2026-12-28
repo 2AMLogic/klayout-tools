@@ -25,11 +25,13 @@ from typing import Any
 
 from ._openroad_io import read_metrics
 from ._tcl import tcl_literal
+from ._verilog_params import yosys_filename
+from ._yosys_script import yosys_path_token
 from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_equiv_declarations import equiv_declarations
-from .synthesize_preplacement_names import hierarchy_separator
+from .synthesize_preplacement_names import SEPARATOR, hierarchy_separator
 from .synthesize_preplacement_netlist import (
     FlatNetlist,
     Library,
@@ -59,14 +61,7 @@ foreach {key mode} {setup max hold min} {
 set worst ""
 set sinks [open $sinks_path r]
 while {[gets $sinks name] >= 0} {
-    set pin [sta::find_pin $name]
-    set cut [string last / $name]
-    if {$pin eq "NULL" && $cut > 0} {
-        # In a flat netlist the brackets of a generate block's instance name
-        # are literal characters, and only an escaped lookup finds them.
-        set instance [string map {[ \\[ ] \\]} [string range $name 0 $cut-1]]
-        set pin [sta::find_pin $instance[string range $name $cut end]]
-    }
+    set pin [preplacement_find_pin $name]
     if {$pin eq "NULL"} { error "cannot resolve sink pin: $name" }
     foreach property {arrival_max_rise arrival_max_fall} {
         set arrival [get_property $pin $property]
@@ -259,11 +254,40 @@ def _repeat_repairs(
     }
 
 
+def _write_flat_netlist(source: Path, top: str, suffix: str, command: str) -> Path:
+    from .synthesize import _run_yosys
+    from .synthesize_script import _write_script_text
+
+    target = source.with_name(f"{top}_preplacement.{suffix}.v")
+    script = target.with_suffix(".ys")
+    lines = [
+        f"read_verilog {yosys_filename(source.name)}",
+        f"hierarchy -top {top}",
+        command,
+        f"write_verilog -noattr -simple-lhs {yosys_path_token(target.name)}",
+    ]
+    _write_script_text(str(script), "\n".join(lines) + "\n")
+    _run_yosys(str(script.resolve()), cwd=str(source.parent))
+    return target
+
+
+def prepare_repair_input(mapped: Path, top: str) -> Path:
+    """Resolve hierarchy before OpenROAD can lose a feedthrough port binding."""
+    from .synthesize import _netlist_is_hierarchical
+
+    if not _netlist_is_hierarchical(str(mapped)):
+        return mapped
+    return _write_flat_netlist(
+        mapped, top, "flat", f"flatten -noscopeinfo -separator {SEPARATOR}"
+    )
+
+
 def verify_repair(
     *,
     run_session: RunSession,
     repair_commands: Callable[[Path], list[str]],
     original: Path,
+    repair_input: Path,
     candidate: Path,
     violators: Path,
     libraries: list[str],
@@ -273,7 +297,8 @@ def verify_repair(
     equiv_timeout_s: float | None,
     structural_fallback: bool = False,
 ) -> dict[str, Any]:
-    """Run every check on ``candidate``, the unpublished export of ``original``.
+    """Check the unpublished ``candidate`` against the flat reference and prove
+    equivalence against the original, potentially hierarchical mapped netlist.
 
     ``violators`` is the report of the session that found the violations;
     ``repair_commands(path)`` rebuilds that session's repair with a new export
@@ -283,13 +308,10 @@ def verify_repair(
     # it fails before anything compares them.
     separator = hierarchy_separator(original, top, strict=structural_fallback)
     directory = candidate.parent
-    flat = directory / f"{top}_preplacement.original.v"
-    run_session(
-        "original",
-        original,
-        repair_commands=[f"write_verilog {tcl_literal(str(flat))}"],
-    )
     library = Library(libraries)
+    # Keep mixed concatenations of constants and bus slices bit-exact in
+    # the structural reader, without splitting ports in the repair itself.
+    flat = _write_flat_netlist(repair_input, top, "original", "splitnets -ports")
     before, after = (
         read_flat_netlist(flat, library),
         read_flat_netlist(candidate, library),
@@ -321,7 +343,7 @@ def verify_repair(
         before,
         after,
         diff.resizes,
-        _analyse(run_session, "baseline", original, original_sinks),
+        _analyse(run_session, "baseline", repair_input, original_sinks),
         _analyse(run_session, "candidate", candidate, sinks),
     )
     return {
@@ -329,6 +351,6 @@ def verify_repair(
         "equivalence": equivalence,
         "deltas": deltas,
         "determinism": _repeat_repairs(
-            run_session, repair_commands, original, candidate, top=top
+            run_session, repair_commands, repair_input, candidate, top=top
         ),
     }
