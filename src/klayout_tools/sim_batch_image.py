@@ -82,6 +82,19 @@ def separate_image_profile(pdk: str | None) -> bool:
     return pdk is not None and pdk.startswith("ihp-sg13cmos5l")
 
 
+def unshipped_variant_remedy(pdk: str) -> str:
+    """How to get past the refusal of a variant the default image lacks. A
+    CMOS5L name that reaches it (the family name ``sg13cmos5l``) does not
+    select the separate image profile, so name the variant that does (issue
+    #11777): none of the default image's variants would be the right one."""
+    if pdk_variant_family(pdk) == "sg13cmos5l":
+        return (
+            "use models.pdk: 'ihp-sg13cmos5l' (SG13CMOS5L runs on a separate "
+            "image profile, which that list does not describe)"
+        )
+    return "use one of those variants as models.pdk"
+
+
 #: Seconds one attempt to read the pointer gets (issue #11336). The AWS CLI
 #: child that serves it resolves its own profile before answering, and on a
 #: loaded client host it can outlast this; the budget is a knob, and a read

@@ -591,7 +591,7 @@ def _validate_batch_pdk_variant(
     raise SimError(
         f"backend 'batch': PDK variant {str(pdk)!r} is not shipped by the fleet "
         f"image the batch pointer publishes (it carries: {', '.join(carried)}) "
-        f"-- {gate.outcome}; use one of those variants as models.pdk"
+        f"-- {gate.outcome}; {sim_batch_image.unshipped_variant_remedy(str(pdk))}"
     )
 
 

@@ -4961,6 +4961,12 @@ before its first S3 write
   `gf180mcu`, `sg13g2`, `sg13cmos5l`), checked by `sim_batch.batch_pdk_key`
   ([#2727](https://github.com/2AMLogic/klayout-tools/issues/2727)). So
   `ihp-sg13cmos5l` is accepted on `batch` but still refused on `remote`.
+  **SG13CMOS5L on `batch` needs `models.pdk: "ihp-sg13cmos5l"`**: it runs on
+  a separate image profile, so it is not listed in the default image
+  pointer's variant inventory (the one a `--dry-run` reports). The family
+  name `sg13cmos5l` does not select that profile, and is refused wherever that
+  inventory is published, naming the value to use
+  ([#11777](https://github.com/2AMLogic/klayout-tools/issues/11777)).
 
 ```
 unsupported PDK 'sky130B' for the batch backend (supported: sky130A, gf180mcu, sg13g2, sg13cmos5l). ...
@@ -14048,7 +14054,9 @@ them with the job
   the carried variants are listed; a corner request's `--dry-run` report
   carries them as `published_runner.images[].pdk_variants`, read from the
   batch pointer's `pdk.variants` per image. See
-  [which variants an image ships](#gf180mcu-image-variants).
+  [which variants an image ships](#gf180mcu-image-variants). That listing
+  describes the default image only: SG13CMOS5L is not in it, and needs
+  `models.pdk: "ihp-sg13cmos5l"` (a separate image profile).
 - **Opt-in, boolean.** Absent or `false` is exactly the behaviour above
   (nothing model-related is uploaded). Any non-boolean value is an
   application error (exit `1`) on every backend. On `local`/`local-parallel`
