@@ -22,13 +22,9 @@ import stat
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 
-from .netlist_diagnostics import (
-    _RECORD_TAG_RE,
-    _record_end,
-    _string_end,
-    require_named_symbol_references,
-)
+from .netlist_diagnostics import require_named_symbol_references
 from .netlist_export import NetlistError
+from .netlist_schematic_records import records, string_end
 
 _PLOTFILE_ENV = "KLT_RENDER_PLOTFILE"
 _REPORT_ENV = "KLT_RENDER_REPORT"
@@ -78,35 +74,32 @@ _RCFILE_FAILURE_RE = re.compile(
 )
 
 
-def _text_records(source: str) -> Iterator[tuple[str, list[str], str]]:
+def _text_records(data: bytes) -> Iterator[tuple[str, list[str], str]]:
     """``(string, placement fields, attributes)`` of each ``T`` record of the
-    sheet itself, not of a symbol embedded in it."""
-    pos = embedded = 0
-    while match := _RECORD_TAG_RE.search(source, pos):
-        tag, start = match.group(), match.start()
-        pos = _record_end(source, start, tag)
-        if tag in "[]":
-            embedded = max(0, embedded + (1 if tag == "[" else -1))
-        elif tag == "T" and not embedded:
-            brace = source.find("{", start, pos)
-            if brace < 0:
-                continue
-            end = _string_end(source, brace)
-            fields, _, attributes = source[end:pos].partition("{")
-            string = _ESCAPE_RE.sub(r"\1", source[brace + 1 : end - 1])
-            yield string, fields.split(), attributes
+    sheet itself that xschem keeps, not of a symbol embedded in it."""
+    for record in records(data):
+        if record.embedded or record.tag.group() != b"T" or record.reader.failure:
+            continue
+        brace = data.find(b"{", record.tag.end(), record.resume)
+        if brace < 0 or (end := string_end(data, brace)) is None:
+            continue
+        # xschem drops every carriage return it reads inside a string.
+        string, rest = (
+            part.decode("utf-8", errors="replace").replace("\r", "")
+            for part in (data[brace + 1 : end - 1], data[end : record.resume])
+        )
+        fields, _, attributes = rest.partition("{")
+        yield _ESCAPE_RE.sub(r"\1", string), fields.split(), attributes
 
 
-def _read_sheet(schematic: str) -> str:
+def _read_sheet(schematic: str) -> bytes:
     """Read the regular file that supplies the top-sheet render checks."""
     try:
         # A FIFO can block in open() itself. Check the opened file so a
         # symlink change between validation and this read cannot bypass it.
         with open(
             schematic,
-            encoding="utf-8",
-            errors="replace",
-            newline="",
+            "rb",
             opener=lambda path, flags: os.open(
                 path, flags | getattr(os, "O_NONBLOCK", 0)
             ),
@@ -118,11 +111,11 @@ def _read_sheet(schematic: str) -> str:
         raise NetlistError(f"could not read schematic {schematic}: {exc}") from exc
 
 
-def _text_bounds(source: str) -> str:
+def _text_bounds(data: bytes) -> str:
     """Initial plot area for xschem, which culls objects outside it."""
     xs: list[float] = []
     ys: list[float] = []
-    for string, fields, attributes in _text_records(source):
+    for string, fields, attributes in _text_records(data):
         try:
             x, y, rot, flip, xscale, yscale = (float(value) for value in fields[:6])
         except ValueError:
@@ -149,14 +142,14 @@ def sheet_env(
     env: dict[str, str] | None, schematic: str, plotfile: str, report: str
 ) -> dict[str, str]:
     """The child environment :data:`RENDER_TCL` reads its inputs from."""
-    source = _read_sheet(schematic)
-    if not source.startswith("#!"):
-        require_named_symbol_references([(schematic, source)])
+    data = _read_sheet(schematic)
+    if not data.startswith(b"#!"):
+        require_named_symbol_references([(schematic, data)])
     return {
         **(os.environ if env is None else env),
         _PLOTFILE_ENV: plotfile,
         _REPORT_ENV: report,
-        _BOUNDS_ENV: _text_bounds(source.replace("\r\n", "\n").replace("\r", "\n")),
+        _BOUNDS_ENV: _text_bounds(data),
     }
 
 

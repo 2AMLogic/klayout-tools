@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, stub_subprocess_run
 from klayout_tools import sim, sim_batch_resume, sim_batch_transport
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
@@ -147,7 +147,7 @@ def _install_recording_subprocess(
     monkeypatch: pytest.MonkeyPatch, **kwargs: Any
 ) -> list[tuple[list[str], dict[str, str] | None]]:
     stub = _RecordingSubprocess(**kwargs)
-    monkeypatch.setattr(subprocess, "run", stub)
+    stub_subprocess_run(monkeypatch, stub)
     monkeypatch.setattr(sb.time, "sleep", lambda _s: None)
     monkeypatch.setattr(sim_batch_transport, "sleep", lambda _s: None)
     return stub.recorded
@@ -269,9 +269,8 @@ def test_single_job_scopes_metadata_env_to_its_launch(tmp_path, monkeypatch):
     monkeypatch.delenv("AWS_METADATA_SERVICE_TIMEOUT", raising=False)
     monkeypatch.delenv("AWS_METADATA_SERVICE_NUM_ATTEMPTS", raising=False)
     recorded: list[dict[str, str] | None] = []
-    monkeypatch.setattr(
-        subprocess,
-        "run",
+    stub_subprocess_run(
+        monkeypatch,
         lambda argv, **kwargs: recorded.append(kwargs.get("env")) or fake_completed(),
     )
     spec = sb._build_batch_job_spec(

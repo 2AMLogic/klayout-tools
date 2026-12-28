@@ -104,7 +104,9 @@ cleanly.
   `--batch-exclude`, and refused with `--check`. The collected report binds
   `provenance.input.content_hash` to the original stream, so
   `klt lvs --check` and `klt signoff` verify it with no intermediate SPICE
-  to commit — see "Batch backend" below.
+  to commit — see "Batch backend" below. `--submit-only` launches and
+  returns the job id; `--attach JOB_ID` collects that job later, from any
+  process — see "Submit now, collect later" below.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
@@ -1342,6 +1344,19 @@ a compared circuit, say) still yields `mismatch`, and a run with a
     `w`/`l` or `A`/`P` are. With `deck_vars.no_parallel_res` set to `true`
     the deck keeps taps apart, identical ones included, and so does the count.
 
+  **Poly resistors** answer to the same switch (issue #11167). A three-node
+  `R` card whose model is one of the decks' `RES_DEV` models (`rsil`,
+  `rppd`, `rhigh`) counts once per identical parallel group while parallel
+  reduction is on, and once per card when `deck_vars.no_parallel_res` is
+  `true` (read case-insensitively, like the deck's other boolean variables).
+  The runset's resistor combiner refuses the parallel merge without
+  `PARALLEL_RES`, and its series path needs exactly one shared main
+  terminal, so two identical parallel cards stay two devices in the converted
+  reference and the source count says so too. Metal resistors (`res_metal*`,
+  `res_topmetal*`) keep KLayout's own resistor class, which still combines
+  them, so their identical parallel cards count once whatever the option
+  says.
+
   Set `deck_vars.no_simplify` to `true` and leave `deck_vars.combine_devices`
   disabled to count each card separately. Series chains, other cards that
   differ in a parameter (resistors, MIM capacitors, diodes, bipolars),
@@ -1704,6 +1719,28 @@ application error naming the instance and cell, never a silent skip.
   rails float on internal nets under other names proves nothing about
   the top-level grid). The derived block keeps the block's usual key
   set; `klt signoff` item 11 grades it exactly as a stub-form `"match"`.
+- **A device-less macro withholds the derived `match`** (issue #11263).
+  Only a cell expanded to a transistor-level body carries its supplies
+  into the compare. A hard macro the library declares as a `.SUBCKT`
+  with pins and no devices (an abstract LEF view merged into the GDS as
+  pin metal alone; `layout.abstract_cells` is refused on a FinFET deck)
+  has no such body, and the default `options.flatten_reference` deletes
+  its instance, so the compare matches whatever net each of its pins is
+  tied to — a rail, a signal net, or nothing. `klt` cannot tell which of
+  such a cell's pins are supplies (`VDDPE`), so a matched compare derives
+  `"match"` only when **no** cell beneath the reference top both holds no
+  device — its own, or through the sub-calls it makes — and declares a
+  pin that is neither a rail pin (`VDD`, `VSS`, `VNW`, `VPW`, `GND`) nor
+  an entry of `options.supply_nets`. Otherwise `power_connectivity.status`
+  stays `"unchecked"` and the `reason` names every such cell with **all**
+  of its pins (`MACRO (VDD, A)`), saying that none of them took part in
+  the compare. A device-less cell with rail pins alone (the filler shape)
+  declares nothing a device would have to verify, and does not withhold
+  the verdict from the routed blocks that instantiate it. A mismatched
+  compare or `options.power_connectivity: false` keeps the original
+  reason whatever the reference holds. The cells are read from the
+  reference before any flatten, so `options.flatten_reference: false`
+  and `options.normalize_stacks` see the same list.
 - **Tap-less blocks.** In ASAP7 logic cells without taps, the CDL bulk (`VSS` /
   `VDD`) has no counterpart in the layout and the compare mismatches on the
   bulk nets. Grade such a block with `options.finfet_bulk` (see below); the
@@ -4451,6 +4488,22 @@ a literal domain `net` of `VDD` is satisfied by the unsuffixed net only. Which
 piece keeps the bare name follows net order, not size or position, so read the
 `instances` of every group to find the stray one.
 
+The NMOS bulk nets behind a substrate-layer pin (see `substrate_pin_method`)
+follow the same rule (issue #11233). Two substrate islands whose taps each
+carry the label `VSS` are two nets, so bodies split across them no longer
+read as one tied network: the pin gets `power.unexpected_pin_net` with
+`VSS$1` in `nets[]`, where it matched before, and `vss` beside `VSS` is the
+same collision. A tap network drawn as one net, or joined by
+`layout.join_same_named_nets: true`, matches as before. Only the unsuffixed
+net satisfies the expectation here too, and net order decides which net that
+is: a tied island beside a separate `VSS`-labelled conductor no body reaches
+matched in the layouts measured (the tap's net came first and the stray one
+became `VSS$1`), and a finding naming `VSS$1` on such a layout means the
+body-less net came first. There is no `instances` sample to tell the pieces
+apart by, so the finding names the net reached only. A body on the deck's
+synthesized substrate identity is still read as one, with its hint, when a
+drawn net of that name makes it `vsubs$1`.
+
 **Ground pins and substrate continuity (issue #2971).** For a ground-class
 pin (`VSS`, `VGND`, `GND`, `VNB` — matched by pin name),
 `power.inconsistent_pin_net`, `power.unexpected_pin_net` and
@@ -4539,7 +4592,7 @@ would silently exempt them.
 | Field | Type | Description |
 | ----- | ---- | ----------- |
 | `status` | `"match"` \| `"mismatch"` \| `"unchecked"` | The power/ground verdict, **independent of the report's top-level `status`** (which stays exactly `NetlistComparer.compare()`'s own signal-connectivity result). `"match"` when the check ran and found nothing; `"mismatch"` when it produced findings; `"unchecked"` when it did not run — never a clean verdict on absent evidence. |
-| `reason` | string \| `null` | Why the check did not run, for `status: "unchecked"`; the derivation note on the FinFET `gate-level-verilog` route's derived `"match"` (issue #5757 — the expanded-cell compare matched and a requested supply net (`options.supply_nets`) paired in `net_correspondence`, the reason naming which); `null` otherwise. The `unchecked` reasons, one of: a `reference.form` other than `"gate-level-verilog"` without `reference.gate_level_verilog` (such a reference carries its own power pins and nets, which the ordinary compare already checks; when the layout instantiates pin-only black-box cells (issue #2853), the reason also names them and says their pins, power/ground included, were compared by name as ordinary subcircuit-pin connectivity); `options.power_connectivity: false`; a `gate-level-verilog` reference on a FinFET deck whose compare did not match, which ran with `options.power_connectivity: false`, or whose requested supply nets (`options.supply_nets`, an empty list included) did not pair in `net_correspondence` (issue #5757 — the route grades a matched compare with at least one proven requested supply as a derived `"match"` and leaves this stub reason only when one of those inputs does not hold); no power-pin universe derivable from the reference library's pin-order data; or a layout netlist whose instances declare none of those pins (e.g. an `--abstract-cell-lef` that never declared PG pins). |
+| `reason` | string \| `null` | Why the check did not run, for `status: "unchecked"`; the derivation note on the FinFET `gate-level-verilog` route's derived `"match"` (issue #5757 — the expanded-cell compare matched and a requested supply net (`options.supply_nets`) paired in `net_correspondence`, the reason naming which); `null` otherwise. The `unchecked` reasons, one of: a `reference.form` other than `"gate-level-verilog"` without `reference.gate_level_verilog` (such a reference carries its own power pins and nets, which the ordinary compare already checks; when the layout instantiates pin-only black-box cells (issue #2853), the reason also names them and says their pins, power/ground included, were compared by name as ordinary subcircuit-pin connectivity); `options.power_connectivity: false`; a `gate-level-verilog` reference on a FinFET deck whose compare did not match, which ran with `options.power_connectivity: false`, or whose requested supply nets (`options.supply_nets`, an empty list included) did not pair in `net_correspondence` (issue #5757 — the route grades a matched compare with at least one proven requested supply as a derived `"match"` and leaves this stub reason only when one of those inputs does not hold), or, with all of those holding, a device-less cell beneath the reference top declaring a pin the compare cannot grade (issue #11263 — a reason of its own that names every such cell and all of its pins; see "Gate-level Verilog references on a FinFET deck"); no power-pin universe derivable from the reference library's pin-order data; or a layout netlist whose instances declare none of those pins (e.g. an `--abstract-cell-lef` that never declared PG pins). |
 | `power_pins` | array\<string\> | The power/ground pin names actually found on layout-side instances, upper-cased and sorted — what was checked, not what the library declares. `[]` when `status` is `"unchecked"`. |
 | `power_pins_derivation` | object \| `null` | Issue #2076. Where `power_pins` came from: `rule` (a stable identifier for the derivation — `"declared-by-every-instantiated-master"` for a single-library reference, or — issue #2707 — `"declared-by-every-instantiated-master-per-library"` when the masters span several pin-order libraries; a future rule would be a new value, never a silent change of meaning for an existing one; issue #10160 changed how these two rules count fillers and tap cells without adding a value, and "Fillers and tap cells are counted together" above names the one kind of reference whose result changed), `masters` (the library cells the reference instantiates, upper-cased and sorted — the evidence the rule was applied to; a library cell declaring zero pins is no evidence, is skipped, and is absent — issue #8297, see "How the power-pin universe is derived" above; fillers and tap cells are listed one by one although the rule counts them together — issue #10160), `master_count`, `corroborated` (`true` only when the instantiated masters include at least two genuinely distinct declared-pin shapes — not merely more than one master *name*; two drive-strength variants of one logical cell declare the same shape and corroborate nothing), and `reason` (`null` when corroborated; otherwise what the evidence could not establish, including a same-shape-only multi-master case). Populated — never `null` — whenever `reference.form` is `"gate-level-verilog"` and `power_connectivity` was not disabled, even when the reference instantiates no cell of the resolved library at all (`masters: []`, `reason` naming that). `null` only when the check never attempted a derivation: a non-gate-level `reference.form`, or the `power_connectivity: false` opt-out. Under the per-library rule the object additionally carries `libraries` (additive; absent under the original rule): one `{library, masters, master_count, corroborated, power_pins}` record per library, `library` being `null` for cells from `reference.pin_order_files`. **Read `corroborated` before quoting `power_pins` as a coverage claim**: a `false` means this design gave the derivation nothing to cross-check against (see "How the power-pin universe is derived" above). |
 | `instance_count` | integer | How many distinct layout-side instances carried at least one of those pins. `0` when `status` is `"unchecked"`. |
@@ -4548,10 +4601,10 @@ would silently exempt them.
 | `unmatched_domains` | array\<object\> | Issue #8996. **Present only when `options.power_connectivity.domains` was declared** — a request without it reports the block it always did. One `{index, domain}` per declared entry whose glob matched no checked layout-side instance: the entry's position in the request list, and the entry as written. Nothing was graded for such an entry, which `status` and `findings` cannot distinguish from "checked and found correct"; read it exactly like `unchecked_expected_pins` and assert it is `[]` beside that field. `[]` when every entry matched. |
 | `excluded_pins` | array\<object\> | Issue #4363. Power/ground pins set aside rather than checked, because the LEF given as `layout.abstract_cell_lef` draws them only on a well/substrate layer (`pwell`/`nwell`/`psub`/`nsub`/`subs` in the LEF `LAYER` name) — e.g. sky130's `VNB`/`VPB`. Decided from the pin's LEF layer, never its name. An abstract-cell probe of such a pin lands on whatever conductor crosses the well, so its per-instance net is arbitrary, and substrate continuity through the cells' taps is not modelled; checking it produced a spurious `power.inconsistent_pin_net`. Each entry is `{pin, cells, instance_count, reason}`. **Issue #8319 narrows it:** an n-well-layer pin (sky130 `VPB`, gf180mcu `VNW`) is checked instead — not listed here — whenever the layout netlist was extracted with the n-well body binding (see `well_pin_method`); a pin the extraction did not bind stays here, with a `reason` that depends on what is known: an inline run, or a pre-extracted `layout.netlist` whose header binds other pins, was extracted by this klt, so the `reason` says the extraction declined the binding (a non-well access point such as a metal label, or an instance missing the `nwell` conductor; see the extraction warnings) and that a re-extract gives the same result; a pre-extracted netlist with no binding header at all is indistinguishable between one made before #8319 and one where this klt bound nothing, so its `reason` offers both and advises re-extracting only for the first. Substrate-layer pins (`pwell`/`psub`/`subs`: sky130 `VNB`, gf180mcu `VPW`) are listed here too when `expected_nets` does not name them, or when no GDS is available: abstract-cell extraction binds them to the deck's synthesized substrate global, which cannot tell a tied substrate from an untied one. **Issue #8325:** a substrate-layer pin that `expected_nets` names and a placed instance carries, in a run whose `layout` is a GDS (`layout.file`) this klt extracts itself, is checked instead -- not listed here -- from a flat NMOS bulk-net analysis of the same GDS, scoped to the devices inside the cells that declare the pin (see `substrate_pin_method`); a pin that analysis could not answer stays here with a `reason` naming the cause: a pre-extracted `layout.netlist` (no GDS to analyse -- rerun `klt lvs` on the GDS to check it), a failed flat extraction (the error is quoted), a layout with no NMOS device, or no NMOS device inside a placed instance of the cell(s) that declare the pin (bodies elsewhere in the layout are not evidence about it). A pin that only an unplaced LEF macro declares has nothing to be checked on: it is in `unchecked_expected_pins` alone. A pin excluded on *every* master appears in neither `power_pins` nor `findings`. The n-well binding is decided per master (see `well_pin_method`), so after #8319 one pin name can be checked on some masters and excluded on others (issue #8437): such a pin appears in `power_pins` *and* here, its `findings` cover only the checked masters' instances, and this entry's `cells` and `instance_count` give the uncovered part — a `VPB` in `power_pins` does not mean every instance of it was checked. The metal power pins are still checked in full. If *every* declared power pin is excluded the status is `"unchecked"`. `[]` when nothing was excluded (always, without `layout.abstract_cell_lef`). `layout.abstract_cell_lef` may accompany either an inline-extraction layout or a pre-extracted `layout.netlist` (issue #5842, disclosure-only there). |
 | `well_pin_method` | object \| null | Issue #8319, additive. Which method answered the well-pin expectations: `{"method": "abstract-well-conductor", "pins": [...]}` when at least one n-well-layer LEF pin (from `layout.abstract_cell_lef`) was checked — each abstracted instance's pin was bound by `klt extract` to the net its restored, merged n-well reaches, so a cut well tie shows as a floating net and a well tied elsewhere as that net, both reported as ordinary `findings` against `expected_nets`. `pins` lists the pin names it answered. Trusted when this run extracted the layout itself, or when the pre-extracted `layout.netlist` carries `klt extract`'s per-pin header comment `* klt: abstract-cell n-well body pin bound to the restored well conductor: <MASTER> <PIN>` for that master and pin (a binding for one master never qualifies another). `null` when no well pin was checked. |
-| `substrate_pin_method` | object \| null | Issue #8325, additive (a sibling of `well_pin_method`, same shape -- widening that field to carry two methods would be a breaking change). Which method answered the substrate-layer pin expectations: `{"method": "flat-device-bulk", "pins": [...]}` when `expected_nets` named a substrate-layer LEF pin (from `layout.abstract_cell_lef`: sky130 `VNB`, gf180mcu `VPW`) and `layout` was a GDS this run extracted itself. Abstract-cell extraction binds such a pin to the deck's synthesized substrate global, so the abstract netlist cannot tell a tied substrate from an untied one; instead `klt lvs` runs a second, **flat** extraction of the same GDS (no abstraction, so the abstracted cells' taps and devices are seen; same deck, top, deck options, label layers and pin options, so its net names are the abstract run's) and reads the NMOS devices' bulk nets: the labelled ground rail when the tap cells tie it, `vsubs` (the synthesized global) when no tap survives, the wrong rail when miswired. **A pin is graded only on the NMOS devices attributable to it** -- those inside a placed instance of a cell whose LEF declares that pin, found from the extraction's own positional instance paths -- never on the whole layout, so another master's or another DNWELL island's bodies neither blame a correctly tied pin nor vouch for a pin with no evidence of its own. Every such body must reach the net `expected_nets` declares for the pin, else the pin gets one `power.unexpected_pin_net` finding (see `findings[].nets[]` for how its counts read). A body on the deck's synthesized substrate identity (`vsubs` or a DNWELL island's `vsubs_iso<n>`) never matches a declared rail, even one named `VSUBS`: a drawn net that differs from it only in case is a different conductor, and the finding says so. Reported at pin-name level: no per-instance listing is given, so a finding names the net reached, never a placed cell. `pins` lists the pin names it answered. The flat extraction runs **only** when a substrate-layer pin is named in `expected_nets` -- every other `klt lvs` run pays nothing; on a ~6,200-device GF180 digital top it measured 3.4–4.2 s and under 188 MiB. `null` when no substrate pin was answered (not named, no placed instance carries it, no GDS, or indeterminate -- see `excluded_pins`). A block whose only checkable power pins are such pins is a real verdict (`match`/`mismatch`) carrying the resolved `expected_nets`, with every declared pin nothing observed left in `unchecked_expected_pins`. |
+| `substrate_pin_method` | object \| null | Issue #8325, additive (a sibling of `well_pin_method`, same shape -- widening that field to carry two methods would be a breaking change). Which method answered the substrate-layer pin expectations: `{"method": "flat-device-bulk", "pins": [...]}` when `expected_nets` named a substrate-layer LEF pin (from `layout.abstract_cell_lef`: sky130 `VNB`, gf180mcu `VPW`) and `layout` was a GDS this run extracted itself. Abstract-cell extraction binds such a pin to the deck's synthesized substrate global, so the abstract netlist cannot tell a tied substrate from an untied one; instead `klt lvs` runs a second, **flat** extraction of the same GDS (no abstraction, so the abstracted cells' taps and devices are seen; same deck, top, deck options, label layers and pin options, so its net names are the abstract run's) and reads the NMOS devices' bulk nets: the labelled ground rail when the tap cells tie it, `vsubs` (the synthesized global) when no tap survives, the wrong rail when miswired. **A pin is graded only on the NMOS devices attributable to it** -- those inside a placed instance of a cell whose LEF declares that pin, found from the extraction's own positional instance paths -- never on the whole layout, so another master's or another DNWELL island's bodies neither blame a correctly tied pin nor vouch for a pin with no evidence of its own. Every such body must reach the net `expected_nets` declares for the pin, else the pin gets one `power.unexpected_pin_net` finding (see `findings[].nets[]` for how its counts read). A body on the deck's synthesized substrate identity (`vsubs` or a DNWELL island's `vsubs_iso<n>`) never matches a declared rail, even one named `VSUBS`: a drawn net that differs from it only in case is a different conductor, and the finding says so. Bulk nets that share a name are told apart the way the power rows are (issue #11233; see "Nets that share a name" under "The finding rules"): bodies on two disjoint nets both labelled `VSS` are a mismatch naming `VSS$1`, where they read as one tied network and matched. Reported at pin-name level: no per-instance listing is given, so a finding names the net reached, never a placed cell. `pins` lists the pin names it answered. The flat extraction runs **only** when a substrate-layer pin is named in `expected_nets` -- every other `klt lvs` run pays nothing; on a ~6,200-device GF180 digital top it measured 3.4–4.2 s and under 188 MiB. `null` when no substrate pin was answered (not named, no placed instance carries it, no GDS, or indeterminate -- see `excluded_pins`). A block whose only checkable power pins are such pins is a real verdict (`match`/`mismatch`) carrying the resolved `expected_nets`, with every declared pin nothing observed left in `unchecked_expected_pins`. |
 | `findings` | array\<object\> | One entry per offending **pin name** (never per instance) — see the rule table above. With `domains` declared (issue #8996), one entry per offending *grading group*: the instances a declared entry claims, and those no entry claims. An entry about a declared domain carries that entry's `domain_index`; every other finding has no such key. `[]` on a clean check. |
 | `finding_count` | integer | `len(findings)`. |
-| `findings[].nets[]` | array\<object\> | Per finding, the nets that pin reached, each with the exact untruncated `instance_count` and a bounded `instances` sample (at most 10 `{circuit, instance, cell}` entries, with `instances_truncated` saying whether anything was left out). A real routed block puts hundreds of instances on one rail; a finding that dumped all of them would bury the few that differ. A `net` of `null` is an unconnected pin. For a pin in `substrate_pin_method.pins` (issue #8325) the units are NMOS devices, not placed instances: each `net` is a bulk net the flat extraction found for a device attributable to the pin, `instance_count` counts the NMOS devices whose body reached it (on the finding, the attributable devices the answer rests on), and `instances` is always `[]` with `instances_truncated: true` because no per-instance mapping is reported -- the finding names the net reached, never a cell. |
+| `findings[].nets[]` | array\<object\> | Per finding, the nets that pin reached, each with the exact untruncated `instance_count` and a bounded `instances` sample (at most 10 `{circuit, instance, cell}` entries, with `instances_truncated` saying whether anything was left out). A real routed block puts hundreds of instances on one rail; a finding that dumped all of them would bury the few that differ. A `net` of `null` is an unconnected pin. For a pin in `substrate_pin_method.pins` (issue #8325) the units are NMOS devices, not placed instances: each `net` is a bulk net the flat extraction found for a device attributable to the pin (spelled `VSS$1` when another net of the circuit shares its name, issue #11233 — see "Nets that share a name" under "The finding rules"), `instance_count` counts the NMOS devices whose body reached it (on the finding, the attributable devices the answer rests on), and `instances` is always `[]` with `instances_truncated: true` because no per-instance mapping is reported -- the finding names the net reached, never a cell. |
 
 **Reading `power_connectivity.status: "unchecked"` on a non-`gate-level-verilog`
 reference (issue #1985).** The first `reason` case above — any `reference.form`
@@ -5544,7 +5597,11 @@ When a report cannot locate its own inputs, pass them with `--layout` and
    `[OK]` in text output (`match: true` for each `checks[]` entry in JSON),
    the checked bytes match the earlier report.
    `[DRIFTED] environment.layout_sha256` is a layout change.
-   `[DRIFTED] provenance.deck.content_hash` is a deck revision.
+   `[DRIFTED] provenance.deck.content_hash` can indicate a deck revision.
+   When the only failures are known curated-deck hashes that changed, JSON
+   includes `"deck_only_drift": true` and text includes a `note:` line.
+   The result has `status: drifted` and exit `3` ("Deck drift alone"
+   under "`--check` / `--rerun`" below).
 2. **Did the build change?** Read each `[DRIFT] provenance.*` line after
    the hash checks, or each `advisories[]` entry in JSON.
    `provenance.klt_version` identifies a change in the `klt` build.
@@ -5564,6 +5621,8 @@ When a report cannot locate its own inputs, pass them with `--layout` and
    Other rows can reflect fields the newer build added or recomputed, such
    as `counts.*` or `body_verification.*`. The version advisories from
    step 2 are excluded from `drift[]`.
+   For a pre-extracted layout, this step reuses the supplied netlist.
+   To test the installed extraction deck, follow "Deck drift alone" below.
 
 ```text
 status: drifted
@@ -5572,14 +5631,30 @@ status: drifted
   [DRIFTED] provenance.deck.content_hash
       expected: sha256:c3f2cce4…
       actual:   sha256:51626a28…
+  note: only the curated deck differs among the checks that ran
+        (this does not show the verdict holds under the new deck)
   [DRIFT] provenance.klt_version: 0.9.2 (report) vs 0.10.11.dev90+g20da29826b34 (current)
 ```
 
 The layout and the reference are the bytes that matched; the deck moved, and
 so did the build. To re-create the earlier verdict from the report alone,
-resolve the old deck hash to its release and run that release in a
-throwaway environment on the same inputs
-([`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck)).
+run the build that produced it in a throwaway environment on the same
+inputs. For a deck hash a release shipped, resolve the hash to its release
+with `klt deck resolve --content-hash <hash>` and run that release
+([`deck.md`](deck.md#reproducing-a-run-under-a-pinned-deck)). For a hash
+`klt deck resolve` exits `1` on — unreleased, the usual case for a report
+whose `provenance.klt_version` is `X.Y.Z.devN+g<sha>` —
+`provenance.klt_reinstall_spec` is the `uvx --from`/`pip install` spec that
+re-obtains the producing build, deck included, straight from its commit
+(`null` when that tree was dirty, which no spec can reproduce):
+
+```bash
+uvx --from "<provenance.klt_reinstall_spec>" klt lvs request.json --format json
+```
+
+[`version.md`](version.md#reproducing-a-recorded-pin-issue-3985) describes
+the spec, and the `--with "klayout==<klayout_version>"` that pins the engine
+axis beside it.
 
 **An unchanged deck hash does not rule out an extraction change.**
 `provenance.deck.content_hash` is the identity of the deck module and its
@@ -5795,6 +5870,86 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   the compare is never run on this host instead. `provenance.klt_version`
   and `provenance.klayout_version` are the runner's own: a `--check` on a
   different build reports the difference as an advisory, never as drift.
+
+### Submit now, collect later
+
+The blocking run keeps what its collection needs in memory, so a session
+that ended before the job did — a wall-clock limit shorter than the compare —
+lost the result although the job kept running (issue #11486). Two flags
+split the run at the job, as `klt place-and-route`'s `--submit-only` /
+`--attach` do:
+
+```bash
+klt lvs lvs.json --backend batch --format json --submit-only   # upload, launch, exit 0
+klt sim --job-status klt-lvs-0123456789ab                        # optional: one state read
+klt lvs lvs.json --backend batch --format json \
+    --attach klt-lvs-0123456789ab -o lvs-report.json             # collect, from any process
+```
+
+- **The job id is printed at submit.** Every batch run, blocking or
+  `--submit-only`, writes `klt lvs: batch job <id> submitted to
+  s3://<bucket>/jobs/<id>` to stderr as soon as the job is uploaded — before
+  the capacity wait and before any polling, with or without `--progress` —
+  so a session that dies in the wait still has the id in its transcript.
+  stdout stays the report / payload. A failed upload or launch names the id
+  in its error envelope (`error.job_id`).
+- **`--submit-only`** runs the same preflight, upload and launch as the
+  blocking run (`--wait-for-capacity` included), then exits `0` with a
+  `status: "submitted"` payload (`schema_version: 1`) instead of a report:
+  `job_id`, `job_uri`, `bucket`, `region`, `jobs_prefix`, `launched_at`,
+  `request_sha256` (SHA-256 of the `request.json` the job carries) and
+  `job_ceiling`. No polling, no collection. Read the job's state later with
+  `klt sim --job-status <id>`, which needs no request. Refused with `-o`,
+  `--markers` and `--expect-deck-hash` — there is no report yet; pass them
+  to `--attach` — and with `--attach` (`lvs_async_unsupported`).
+- **`--attach JOB_ID`** collects a job by id: it waits for the job to end
+  with the submitting run's poll budget (the job's own bound, from its
+  `job.json`, plus 30 minutes of provisioning slack), counted from when the
+  attach starts waiting — an attach that ends in `batch_poll_timeout` leaves
+  the job alone and can be run again — then reports, writes `-o` / `--markers`, asserts `--expect-deck-hash` and
+  exits `0` / `3` / `4` exactly as the run that submitted it would have.
+  Pass the request the job was submitted from, with the same `--deck` /
+  `--omit-mismatches`: the job's own uploaded `request.json` is compared
+  with it first. `portable_paths` applies here as on any collection;
+  `--batch-root` names the checkout to bind to (default: the layout's).
+  Nothing is uploaded and no job is launched, whatever it finds. Refused
+  with `--wait-for-capacity`, `--batch-timeout-s`, `--batch-include`,
+  `--batch-exclude`, `--progress` and `--no-progress`
+  (`lvs_async_unsupported`): each shapes a launch, an upload or a runner
+  command that the attach makes none of.
+- **What the caller must keep.** The job id; the request document with the
+  `--deck` / `--omit-mismatches` it was submitted with; and the checkout its
+  paths resolve in (or `--batch-root` naming it). No other state: everything
+  the collection checks against is read back from the job.
+- **The collection checks against what was submitted, not the checkout
+  now.** The attach downloads the job's own `inputs/tree.tar.gz` — the very
+  bytes the runner compared, and the `request.json` it answered — and takes
+  the input digests, the pin-order include closure and the expected request
+  echo from there, never from the checkout's current files. A layout or
+  reference edited after the submit changes nothing in the report: it still
+  binds the uploaded digests, so `klt lvs --check` on it reports drift (exit
+  `3`) — never a clean verdict over bytes the runner never saw. The
+  checkout is read only to locate the batch root and to spell the request's
+  paths as the caller did; it is not hashed.
+- **A job that is not this request's is refused by id, before anything is
+  polled** — exit `1`, nothing launched. `attach_request_mismatch` when the
+  job was submitted from another request (`error.message` names the fields
+  that differ, e.g. `layout.file: 'layout/pads.gds' submitted,
+  'layout/pads-swap-y.gds' given`), when it is another verb's job (its
+  `job.json` `tool`, or no uploaded `tree.tar.gz`, or a `request.json` that
+  is not a `layout.file` request), or when this request names an input the
+  job did not upload; `batch_unknown_job` when the configured bucket holds
+  no `job.json` for the id (never submitted, wrong bucket/profile/region, or
+  expired); `batch_job_id_invalid` for a malformed id. Past that point the
+  outcomes are the blocking run's: a job still running is waited for and
+  collected; a failed job is `batch_job_failed` carrying the runner's own
+  error; a job uploaded but never launched ends as `batch_poll_timeout`
+  (`never started`). None of them falls back to a local compare or submits a
+  new job.
+- **`environment.remote`** of an attached report is the blocking run's
+  block: `timeout_s` and `job_ceiling` are read from the job's own
+  `job.json`; `capacity_wait_s` is `0` (the attach launches nothing);
+  `input_files` / `input_bytes` count the uploaded archive.
 
 ## Request
 
@@ -6312,7 +6467,7 @@ section this engine buckets rather than fully structures:
 | `body_verification` | object | Issue #1983. Whether this layout's MOS **body terminals** were resolved from real drawn/derived tap geometry or from a deck-synthesized net — the machine-checkable form of the `device.body_unverified` warning, reported beside `status` rather than folded into it. See "The same condition, machine-checkable" below for the full field table. Always present: `status` is `"verified"`/`"unverified"` when a `layout.deck` was given and at least one MOS device was eligible for the check, and `"unchecked"` (with a human-readable `reason`) for the pre-extracted `layout.netlist` form or when no MOS device was eligible at all (issue #5749 — a vacuous run no longer reads `"verified"`), so "were the device bodies verified by this run?" is answerable from any `klt lvs` report on its own rather than being inferred from the *absence* of a warning. `inspected_count` (issue #5749) states how many devices the check examined in every branch. The block does not feed grading: `status`, `error_count` and `category_error_counts` are unchanged. With `compare_mos_flavour: true`, previously skipped `device.body_unverified` warnings now fire for untied flavoured bodies, increasing `mismatch_count` by one per newly inspected unverified class and adding to `category_counts["device.body_unverified"]`. |
 | `top_level_pin_anchoring` | object | Issue #8197. The **effective** top-level pin anchoring state, `{"enabled": <boolean>, "anchored_pin_count": <integer>}`, so "did anchoring run?" is answerable from a named field rather than by pinning the informational [`topology.top_level_pins_anchored`](#topologytop_level_pins_anchored-top-level-pin-names-were-used-as-compare-anchors) entry in `mismatches[]`. `enabled` is `options.anchor_top_level_pins` *as resolved*: the caller's boolean, else the form-dependent default (on for `reference.form: "gate-level-verilog"`, off for every other form); always `false` on `"engine": "netgen"`, which has no `same_nets` hook to anchor through whatever the form resolved to. `anchored_pin_count` is how many top-level pin names were asserted on the comparer for the reported compare — the same number as the disclosure entry's `details.pin_count` whenever that entry is present, and `0` when `enabled` is `true` but no pin name is declared on both sides (no entry is emitted then, so a boolean alone could not tell it from a run that anchored). After a `compare.timeout` only the timeout is reported, so there a nonzero count states what was asserted before the compare ran out of time (`status` is `"inconclusive"`). The block never feeds grading: `status`, `error_count` and `category_error_counts` are unchanged. `options.anchor_top_level_pins` (the `options` row above) stays the **request echo** — `null` when omitted — so a committed report round-trips into `--check --rerun`, which never reports drift for a report committed before this block existed. Omitted on `"engine": "klayout-runset"`, whose `options` refuse `anchor_top_level_pins`. See "Top-level pin anchoring" above. |
 | `derived_net_anchors` | object | Issue #9146. Present only when `options.derive_net_anchors` was on: `{"enabled": true, "method": "connectivity_refinement", "pairs": [[<layout_net>, <reference_net>], ...], "pair_count": <integer>, "skipped_occupied_count": <integer>, "ambiguous_class_count": <integer>, "unmatched_class_count": <integer>, "rounds": <integer>}` — every net pair the compare pass that supplied the verdict asserted on the comparer's behalf, derived from the two prepared top circuits before comparing (an unnamed layout net by its `$<cluster id>` expanded name), with the classes left to KLayout counted. The automatic counterpart of `same_nets_applied`, which stays the caller's own declarations and never shares an endpoint with these pairs. `pair_count` equals the `topology.net_anchors_derived` entry's `details.pair_count` when that entry is present (`pairs` is empty and the entry absent when the refinement found no unique pair). Omitted when the option was off and on `"engine": "netgen"` / `"klayout-runset"`, so those reports are byte-identical to before. Expiry observed during refinement also omits the block. Expiry observed when derivation returns includes the completed result, even with `pairs: []` (issue #9163, "Budget" above). The pairs name nets of one extraction, so `--check --rerun` replays the opt-in (`options.derive_net_anchors`) and derives its own rather than replaying them as `hints.same_nets`; a report committed before the block existed is not reported as drift. See "Derived net anchors" above. |
-| `device_parameter_coverage` | array \| `null` | Issue #2461; MOS added by issue #5653. Per participating **resistor/capacitor/MOS** device class, which of its declared parameters this compare actually covered — reported beside `status` rather than folded into it. For a resistor/capacitor class this is the machine-checkable form of the `device.geometry_not_compared` warning (see below); a MOS class's `L`/`W` *are* compared, so its entry never raises that warning — the entry exists so the block positively says its sizing took part instead of leaving an empty array ambiguous. One object per class, sorted by class name: `class` (the device class's own name), `device_kind` (`"resistor"` \| `"capacitor"` \| `"mos"`), `layout_devices` / `reference_devices` (how many instances each side contributed), `compared` (the parameters `NetlistComparer` compared, in the class's own declaration order), and `not_compared` (one `{"parameter": <string>, "reason": <string>}` object per parameter that took no part, with `reason` identifying the source. `"secondary"` means KLayout declares the parameter non-primary. `"placeholder_value"` identifies a placeholder in the reference, `"deck"` identifies a parameter excluded by the layout deck, and `"compare_parameters"` identifies a parameter excluded by the caller’s option. Each of the latter three has its own `mismatches[]` disclosure). `"compare_parameters"` is reserved for a parameter that was **primary, and therefore actually being compared, until that option scoped its class to a subset that does not name it** (issue #2654): since the option can only narrow, it also disables every sibling the caller did not name, and a sibling the class itself declares secondary reads `"secondary"` — the honest reason — rather than crediting the caller's option with an exclusion that was KLayout's own class default. So a resistor class scoped to `["R", "L", "W"]` reports `compared: ["R", "L", "W"]` with the derived `A`/`P` as `"secondary"`, not as `"compare_parameters"`. Issue #5653: a participating **MOS** class (`device_kind: "mos"`) is reported too, so the block positively says its `L`/`W` took part (`compared: ["L", "W"]`, with `AS`/`AD`/`PS`/`PD` as `"secondary"`; `options.compare_parameters: {"nfet": ["W"]}` narrows it to `compared: ["W"]` with `L` as `"compare_parameters"`). The `device.geometry_not_compared` *warning* stays resistor/capacitor-only — a MOS class's `L`/`W` are compared, so a per-run warning would be noise. This is an additive JSON-contract change: a caller asserting `device_parameter_coverage == []` on a MOS design now sees entries. `[]` means no resistor, capacitor or MOS class participated, and `null` for `"engine": "netgen"`, which builds no KLayout device classes to read this from. This field never changes `status`, `mismatch_count`, `error_count`, `category_counts` or `category_error_counts` — answering "was this class's sizing verified?" is exactly its purpose, and the answer is routinely "no" on a perfectly good `"match"`. |
+| `device_parameter_coverage` | array \| `null` | Issue #2461; MOS added by issue #5653. Per participating **resistor/capacitor/MOS** device class, which of its declared parameters this compare actually covered — reported beside `status` rather than folded into it. For a resistor/capacitor class this is the machine-checkable form of the `device.geometry_not_compared` warning (see below); a MOS class's `L`/`W` *are* compared, so its entry never raises that warning — the entry exists so the block positively says its sizing took part instead of leaving an empty array ambiguous. One object per class, sorted by class name: `class` (the device class's own name), `device_kind` (`"resistor"` \| `"capacitor"` \| `"mos"`), `layout_devices` / `reference_devices` (how many instances each side contributed), `compared` (the parameters `NetlistComparer` compared, in the class's own declaration order), and `not_compared` (one `{"parameter": <string>, "reason": <string>}` object per parameter that took no part, with `reason` identifying the source. `"secondary"` means KLayout declares the parameter non-primary. `"placeholder_value"` identifies a placeholder in the reference, `"deck"` identifies a parameter excluded by the layout deck, and `"compare_parameters"` identifies a parameter excluded by the caller’s option. Each of the latter three has its own `mismatches[]` disclosure). `"compare_parameters"` is reserved for a parameter that was **primary, and therefore actually being compared, until that option scoped its class to a subset that does not name it** (issue #2654): since the option can only narrow, it also disables every sibling the caller did not name, and a sibling the class itself declares secondary reads `"secondary"` — the honest reason — rather than crediting the caller's option with an exclusion that was KLayout's own class default. So a resistor class scoped to `["R", "L", "W"]` reports `compared: ["R", "L", "W"]` with the derived `A`/`P` as `"secondary"`, not as `"compare_parameters"`. Issue #5653: a participating **MOS** class (`device_kind: "mos"`) is reported too, so the block positively says its `L`/`W` took part (`compared: ["L", "W"]`, with `AS`/`AD`/`PS`/`PD` as `"secondary"`; `options.compare_parameters: {"nfet": ["W"]}` narrows it to `compared: ["W"]` with `L` as `"compare_parameters"`). The `device.geometry_not_compared` *warning* stays resistor/capacitor-only — a MOS class's `L`/`W` are compared, so a per-run warning would be noise. Issue #11267: a MOS entry that has `"secondary"` parameters — the case above — additionally carries `warning_absent_reason` (string), the prose that warning would have carried: it names those parameters as **NOT verified**, states what *this run* compared (`The compared parameter(s) in this run were ['W']` after the narrowing above, so it never claims a narrowed-away `L` took part), and says why no `mismatches[]` entry is raised for them. It does not offer the warning's remedy ("name them in `options.compare_parameters`"): under `reference.form: "subckt-call"` the conversion never carries a MOS card's `ad`/`as`/`pd`/`ps` (they are `reference_parameter_coverage[].ignored`), so naming `AS`/`AD`/`PS`/`PD` compares against a reference that does not state them and cannot verify them against the schematic's cards. The field is absent from a resistor/capacitor entry (which carries the warning itself) and from a MOS entry with no `"secondary"` parameter (e.g. all six named in `options.compare_parameters`). **Gating:** a flow that reads only `mismatches[]` / `category_counts` for "what was not verified" sees a resistor's `L`/`W`/`A`/`P` but never a MOS class's `AS`/`AD`/`PS`/`PD`; such a gate must read `device_parameter_coverage[].not_compared`. This is an additive JSON-contract change: a caller asserting `device_parameter_coverage == []` on a MOS design now sees entries. `[]` means no resistor, capacitor or MOS class participated, and `null` for `"engine": "netgen"`, which builds no KLayout device classes to read this from. This field never changes `status`, `mismatch_count`, `error_count`, `category_counts` or `category_error_counts` — answering "was this class's sizing verified?" is exactly its purpose, and the answer is routinely "no" on a perfectly good `"match"`. |
 | `reference_parameter_coverage` | array | Issue #10538. Present **only** for `reference.form: "subckt-call"` (`"engine": "klayout"` and `"netgen"`); absent for every other form, so those reports are unchanged. Per device class the conversion emitted, which **instance parameters of the reference cards** it read, which it ignored by a stated rule and which it dropped — the gradeable form of the `reference.parameter_dropped` finding (see below), present whether or not anything was dropped. One object per class, sorted by class name: `class` (the device class as the conversion names it, e.g. `nfet`, `cap_mim_2f0_m4m5_noshield`), `device_kind` (`"mos"` \| `"resistor"` \| `"capacitor"` \| `"bipolar"` \| `"diode"` \| `"inductor"` \| `"varactor"`), `cards` (how many reference cards of the class were converted; a card with `m=2` counts once), `read` (sorted names of the parameters whose value the conversion used on at least one card: it shaped the converted card — geometry, an expanded multiplier or finger count — or states a unit multiplier or repeats a multiplier the card carries), `ignored` (sorted names, stated on at least one card, that are on the conversion's stated not-carried list for the device kind: for `"mos"` the parasitic estimates `ad`, `as`, `pd`, `ps`, `nrd`, `nrs`, `sa`, `sb`, `sd` and non-unit `mult`, which is only checked to be numeric; always `[]` for every other kind. They are not compared either, and raise no entry) and `dropped` (sorted names of every other parameter, on at least one card: the conversion never looked at it, or checked it and left it off the converted card, as it does a resistor's `m=0.5` or a diode's `pj` beside `perim`; the compare ran as if the card did not state them, and each class with any has one `reference.parameter_dropped` entry). Names are lower-cased, as the conversion reads them. `[]` when the reference converted no device card. Covers `X` cards and the value-less foundry-style plain `C`/`R` cards that take the same conversion, in the top-level file and in every `.include`d file the conversion converts. A plain `M` card, a plain `R`/`C` card that states a value, a custom-device `X` card passed through to the reader and a hierarchical instance are not converted and not listed. A card in a `.subckt` that `reference.top` never instantiates is converted, so it is listed. This is not `device_parameter_coverage`, which says which **device-class** parameters (`L`, `W`, `A`, `P`, …) the comparer covered, and which spells a class as the comparer does (`CAP_MIM_2F0_M4M5_NOSHIELD`): match the two on a case-folded name. |
 | `mismatch_count` | integer | `len(mismatches)`. Can be nonzero even when `status` is `"match"` — a `severity: "warning"` entry (e.g. an ambiguity the comparer resolved on its own) does not change the verdict. |
 | `mismatches_omitted` | boolean | Issue #5610. Always present; `true` when this run was produced with `--omit-mismatches` / `request.omit_mismatches` — `mismatches` below is then emitted as `[]` (the key stays present, schema-required) while `mismatch_count`/`error_count`/`category_counts`/`category_error_counts` above keep their full-run values, all tallied over the complete list before it was blanked. `false` otherwise: the list is complete. `klt lvs --check` verifies a compacted report as-is (cheap mode never reads `mismatches[]`), and `--check --rerun` replays the omission from this echo. |
@@ -7595,7 +7750,7 @@ comparer determines the verdict and error count as usual.
 
 #### `device.geometry_not_compared`: a resistor/capacitor class's geometry took no part in the compare
 
-The *warning* is deliberately resistor/capacitor-only (issue #2461, reaffirmed in #5653): a MOS class's `L`/`W` are primary and compared, so it would only add noise. MOS classes are reported in the `device_parameter_coverage` block alone, never as a warning.
+The *warning* is deliberately resistor/capacitor-only (issue #2461, reaffirmed in #5653): a MOS class's `L`/`W` are primary and compared, so it would only add noise. MOS classes are reported in the `device_parameter_coverage` block alone, never as a warning — and since issue #11267 a MOS entry with `"secondary"` parameters carries that warning's prose itself, as `warning_absent_reason` (see "The same condition, machine-checkable" below).
 
 Issue #2461, `"engine": "klayout"` only. KLayout's `DeviceClassResistor`
 declares `R`, `L`, `W`, `A`, `P` and marks **only `R`** primary;
@@ -7667,7 +7822,11 @@ Notes on the semantics:
   parameters are primary (e.g. the MoM capacitor's `W`/`L`, see
   `extract.mom_capacitor_device_class`) is likewise not reported *as a
   warning* — its
-  geometry really is compared.
+  geometry really is compared. Since issue #11267 the report says so
+  itself, one level deeper: such a MOS entry carries
+  `warning_absent_reason` in `device_parameter_coverage`, the prose this
+  warning would have carried — see "The same condition, machine-checkable"
+  below.
 - **To actually compare the geometry**, name the parameters in
   `options.compare_parameters` for that class — e.g.
   `{"RES_XHIGH_PO": ["R", "L", "W"]}`. Both sides must state them for that to
@@ -7716,6 +7875,63 @@ A consumer grading an `lvs` envelope as signoff evidence can assert
 in report["device_parameter_coverage"])` rejects exactly the
 `subckt-call`-placeholder shape above, where nothing about the device was
 compared at all.
+
+**A MOS entry says its own "not verified" (issue #11267).** A MOS class
+gets no warning, so for it the block was the only place its secondary
+parameters were named — one level deeper than where a reader scans, and
+with nothing in the report saying why the MOS entry is treated differently
+from the resistor's. An entry that has `"secondary"` parameters and no
+warning therefore carries `warning_absent_reason`: the prose the warning
+would have carried, built from the same `compared` list, so a class
+`options.compare_parameters` narrowed is described as it *was* compared:
+
+```json
+"device_parameter_coverage": [
+  {
+    "class": "nfet",
+    "device_kind": "mos",
+    "layout_devices": 5,
+    "reference_devices": 5,
+    "compared": ["L", "W"],
+    "not_compared": [
+      {"parameter": "AS", "reason": "secondary"},
+      {"parameter": "AD", "reason": "secondary"},
+      {"parameter": "PS", "reason": "secondary"},
+      {"parameter": "PD", "reason": "secondary"}
+    ],
+    "warning_absent_reason": "The ['AD', 'AS', 'PD', 'PS'] parameter(s) of this mos class are *secondary* -- KLayout declares them non-primary and kdb.NetlistComparer compares primary parameters only -- so none of them took part in this compare and each is NOT verified: they could differ between the two sides by any amount and this run would still report 'match'. No device.geometry_not_compared entry is raised for them. That warning is reserved for resistor and capacitor classes, whose whole geometry sits outside a default compare; a MOS class's L/W are primary and compared by default, so a warning here would land on essentially every klt lvs run. The compared parameter(s) in this run were ['L', 'W']. Only this block names these secondary parameters: mismatches[] and category_counts carry nothing about them, so a gate that must reject an unverified parameter has to read not_compared (see docs/cli/lvs.md, 'device.geometry_not_compared')."
+  }
+]
+```
+
+- With `options.compare_parameters: {"nfet": ["W"]}` the same entry reads
+  `compared: ["W"]`, `L` as `"compare_parameters"`, and the text closes with
+  `The compared parameter(s) in this run were ['W'].` — it never claims `L`
+  took part. With an empty scope it says `No parameter of this class was
+  compared in this run.`
+- The field is absent from a resistor/capacitor entry (it carries the warning
+  itself) and from a MOS entry with no `"secondary"` parameter — all six
+  named in `options.compare_parameters` leaves `not_compared: []` and
+  nothing to explain.
+- The text does not offer the warning's remedy. Naming `AS`/`AD`/`PS`/`PD`
+  in `options.compare_parameters` does compare them, but under
+  `reference.form: "subckt-call"` the conversion never carries a MOS card's
+  `ad`/`as`/`pd`/`ps` ("Conversion (opt-in)" above; they are
+  `reference_parameter_coverage[].ignored`), so the compare runs against a
+  reference that does not state them and cannot verify them against the
+  schematic's cards.
+- `status`, `mismatch_count`, `error_count`, `category_counts` and
+  `category_error_counts` are unchanged: the field is prose on an entry that
+  already existed, not a finding.
+
+**Gating on "what was not verified".** The limit of this shape is
+deliberate: a gate that reads only `mismatches[]` or `category_counts` sees
+a resistor's `L`/`W`/`A`/`P` (the warning names them) but never a MOS
+class's `AS`/`AD`/`PS`/`PD`, on this or any earlier version. Such a gate
+must read `device_parameter_coverage[].not_compared` — for example
+`[p for c in report["device_parameter_coverage"] for p in c["not_compared"]
+if p["reason"] == "secondary"]` names every unverified secondary parameter
+of both kinds.
 
 #### `device.body_unverified`: MOS body terminals compared against a deck-synthesized net
 
@@ -10124,6 +10340,8 @@ ignored, and a second entry would only report the same drift twice.
   "mode": "check",
   "report": "design.lvs.json",
   "status": "match",
+  "report_status": "mismatch",
+  "report_error_count": 3,
   "checks": [
     {
       "field": "environment.layout_sha256",
@@ -10151,6 +10369,112 @@ deck that extracted its `layout.netlist` — `layout.extract_report`, issue
 every `checks[]` entry's `match` is `true` — a report with no recorded hash
 to compare against always renders that check `match: false`, never a false
 pass.
+
+**`status` is the check's verdict, not the LVS verdict (issue #11112).**
+`"match"` above means *the recorded input digests still match*; it says
+nothing about what that report concluded. The example is a committed
+`mismatch` report whose inputs re-hash cleanly, and it verifies as
+`status: "match"`, exit 0. So `status` reuses the token a fresh `klt lvs` uses for its **LVS**
+verdict, where `match` means the layout matches the reference. Committed
+mismatch reports are normal — negative controls and diagnosis probes are
+recorded precisely so that `--check` can attest to them later — so
+the report's own verdict is echoed beside the check's: `report_status` and
+`report_error_count` are copied from the committed report's top-level
+`status` and `error_count`, and each key is omitted when the report lacks
+that field. A script gating a build on the LVS verdict must read
+`report_status`, never `status`. Text output prints both lines directly
+under `status:` in both modes (the shorter snippets below omit them):
+
+```text
+$ klt lvs --check control-report.json
+report: control-report.json
+status: match
+report_status: mismatch
+report_error_count: 3
+  [OK] environment.layout_sha256
+  [OK] environment.reference_sha256
+```
+
+A drifted report shows its committed verdict the same way (`status: drifted`
+beside `report_status: match`): the echo is what the record said, not what the
+check concluded about it.
+
+**What cheap mode verifies.** It checks the recorded digests against the
+files. It runs no compare, so `report_status` and `report_error_count` are
+the stored values, copied as they stand: exit 0 does not show that those
+inputs produce that verdict, and a report whose `status` field was edited by
+hand still exits 0. Only a completed [`--rerun`](#full-mode---rerun) (its
+result carries `fresh`) compares a fresh LVS result with the committed one.
+
+**Deck drift alone (issue #11456).** Cheap mode includes
+`"deck_only_drift": true` when one or more curated-deck hashes changed and
+every check that ran produced a match or a verified curated-deck mismatch.
+The key is **additive** (`schema_version` stays the same).
+
+```json
+{
+  "schema_version": 1,
+  "mode": "check",
+  "report": "design.lvs.json",
+  "status": "drifted",
+  "report_status": "match",
+  "report_error_count": 0,
+  "checks": [
+    {
+      "field": "environment.layout_sha256",
+      "expected": "<hex>",
+      "actual": "<hex>",
+      "match": true
+    },
+    {
+      "field": "environment.reference_sha256",
+      "expected": "<hex>",
+      "actual": "<hex>",
+      "match": true
+    },
+    {
+      "field": "provenance.deck.content_hash",
+      "expected": "sha256:c3f2cce4…",
+      "actual": "sha256:51626a28…",
+      "match": false
+    }
+  ],
+  "advisories": [
+    {
+      "field": "provenance.klt_version",
+      "report": "0.10.14.dev503+gd9a84cf545e8",
+      "current": "0.10.12"
+    }
+  ],
+  "deck_only_drift": true
+}
+```
+
+- Every row with `match: false` must be a `provenance.deck.content_hash`
+  or `provenance.extraction_deck.content_hash` comparison. Both its
+  `expected` and `actual` must be valid `sha256:<64 lowercase hex>`
+  digests with different values. The result stays `"drifted"` with exit
+  code `3` and those rows retain both hashes. When the report names a
+  `deck_file`, `provenance.deck.content_hash` checks that input file.
+  A change to it rules out `deck_only_drift`, even if the inherited
+  curated extraction deck also changed.
+- The flag covers only inputs that were checked. A waived pin-order digest
+  still appears under `skipped`, and its bytes may have changed. For
+  `klayout-runset`, `provenance.runset.content_hash` is an input check and
+  the deck-only classification is unavailable.
+- Verifying the verdict under the installed extraction deck requires a
+  fresh extraction and comparison. For `layout.file`, `--check --rerun`
+  performs both. For `layout.netlist`, `--rerun` reuses the supplied
+  netlist and its recorded extract report. Run `klt extract --deck` on the
+  source layout, then run LVS with the new `layout.netlist` and
+  `layout.extract_report` against the same reference.
+
+To re-create the earlier verdict from the report alone, re-obtain the
+producing build and run it in a throwaway environment on the same inputs
+("A verdict that flipped after a toolchain bump" above): `klt deck resolve
+--content-hash <hash>` names the release that shipped a released deck hash,
+and `provenance.klt_reinstall_spec` names the producing build when it was
+unreleased.
 
 **Included files of a pre-extracted `layout.netlist` (issue #8424).**
 `environment.layout_sha256` pins only the top-level file, but the reader
@@ -10551,6 +10875,8 @@ and the raw report keeps its handles, which `klt extract
   "mode": "rerun",
   "report": "design.lvs.json",
   "status": "drifted",
+  "report_status": "match",
+  "report_error_count": 0,
   "drift": [
     { "field": "status", "committed": "match", "fresh": "mismatch" },
     { "field": "mismatch_count", "committed": 0, "fresh": 1 }
@@ -10558,6 +10884,22 @@ and the raw report keeps its handles, which `klt extract
   "fresh": { "...": "the freshly produced klt lvs report, full shape" }
 }
 ```
+
+`report_status`/`report_error_count` are the **committed** report's own
+`status`/`error_count` (issue #11112), exactly as in cheap mode: the echo is
+the record's verdict, not the fresh run's and not the check's. The fresh
+run's verdict is in `fresh.status`. So when the re-run of a committed
+`mismatch` report reproduces every compared field, the result is
+`status: "match"` (exit 0) with `report_status: "mismatch"` and
+`fresh.status: "mismatch"` — three fields, and only `report_status` and
+`fresh.status` are LVS verdicts. `status` and the exit code answer one
+question: did the committed report reproduce? Mismatching again is not
+enough: if a compared field differs (an input digest, a device property in
+`mismatches[]`), the result is `status: "drifted"` (exit 3) even though both
+verdicts read `mismatch`.
+A changed deck module stops the re-run before any compare: `status: "drifted"`
+(exit 3) with a `not_rerun` reason and no `fresh`, the committed verdict still
+echoed.
 
 For a pre-extracted SPICE layout with a deck, `--rerun` reopens the
 recorded netlist and reapplies the deck. The report identifies this input
@@ -10673,16 +11015,34 @@ recorded digest whose input is unavailable on this checkout gives its
 Text output marks that field `[UNVERIFIABLE]`. If every other input matches
 or is also unavailable, the overall status is `unverifiable` (exit 4).
 A changed digest takes precedence (exit 3), with both field results visible.
+Curated-deck drift alone (`deck_only_drift`, issue #11456) is `drifted`
+under that rule: exit 3, the same as any other moved hash.
 A missing or unparseable report is a command error (exit 1).
 `--pin-order-file` and `--skip-external-pin-order` (issue #9886) decide which
 pin-order digests are checked (see "Cheap mode" above); an invalid
 `--pin-order-file` selector is a command error (exit 1).
 
+The exit code, like `status`, is about the *check*, never the LVS verdict:
+exit 0 does not depend on whether the report recorded `match` or `mismatch`
+(issue #11112). The verdict the report recorded is `report_status` — in JSON,
+or the `report_status:` line in text. What exit 0 vouches for depends on the
+mode:
+
+- **Cheap mode:** the recorded inputs are unchanged. `report_status` is the
+  stored verdict and was not recomputed.
+- **`--rerun`:** a fresh compare reproduced the committed report (apart from
+  the fields full mode excludes from its diff), `report_status` included.
+
+Neither means "the layout is clean". `report_status: "match"` says only that
+the *stored* verdict is a match. A gate that requires a reproduced clean
+result needs both a successful `--rerun` (`status: "match"`, exit 0) and a
+stored `report_status: "match"`.
+
 ## Exit codes
 
 | Code | Meaning |
 | ---- | ------- |
-| `0` | LVS clean — layout matches reference (`status: "match"`). Under `--check`: the committed report still holds (`status: "match"`). |
+| `0` | LVS clean — layout matches reference (`status: "match"`). Under `--check`: the committed report still holds (`status: "match"`), whatever its own verdict was — read `report_status` for that (issue #11112). |
 | `1` | Failed to run — bad request, unresolvable layout/reference input, unknown `--deck`, unparseable reference netlist, unsupported engine, or an engine error (including a KLayout comparer-internal failure such as a `bt_count != failed_match` assertion — an application error with no verdict, never reported as `mismatch`). Under `--check`: a missing/unparseable committed report. |
 | `2` | Usage error (missing argument, bad `--format` value, or combining `<request>` with `--check`) — from argparse. |
 | `3` | Ran successfully; mismatches found (`status: "mismatch"`); the documented payload is on stdout. Under `--check`: drifted (`status: "drifted"`) — see "`--check` / `--rerun`" above. |

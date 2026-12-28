@@ -8,12 +8,14 @@ from .._batch_tree import MAX_BATCH_TREE_BYTES
 from ._batch_parser_args import add_wait_for_capacity_arg
 
 #: Dests kept out of the request-document conflict table: the listing modes
-#: (issues #2768/#5444), and the ``--backend batch`` flags (issue #8360),
-#: which say where the run goes rather than what it checks, so they combine
-#: with a request document.
+#: (issues #2768/#5444), ``--print-deck-hash`` (issue #11421) and the
+#: ``--backend batch`` flags (issue #8360), which say where the run goes or
+#: what it prints rather than what it checks, so they combine with a request
+#: document.
 DRC_ARGV_FLAG_EXCLUDE = (
     "list_rules",
     "list_rule_categories",
+    "print_deck_hash",
     "backend",
     "batch_timeout_s",
     "wait_for_capacity",
@@ -22,6 +24,11 @@ DRC_ARGV_FLAG_EXCLUDE = (
     "batch_exclude",
 )
 
+#: ``drc_batch.DECK_TIMEOUT_SHARE`` as help text spells it (issue #11420):
+#: a literal ``%`` is doubled, because ``argparse`` runs every help string
+#: through ``%`` formatting.
+_DECK_TIMEOUT_SHARE = f"{drc_batch.DECK_TIMEOUT_SHARE:.0%}".replace("%", "%%")
+
 
 def add_timeout_and_batch_args(drc_parser: argparse.ArgumentParser) -> None:
     """``--timeout-s`` plus the ``--backend batch`` flags (issue #8360)."""
@@ -29,10 +36,15 @@ def add_timeout_and_batch_args(drc_parser: argparse.ArgumentParser) -> None:
         "--timeout-s",
         dest="timeout_s",
         type=float,
-        default=300.0,
+        default=None,
         help=(
-            "wall-clock budget in seconds for the klayout subprocess "
-            "(--engine klayout only)"
+            "wall-clock budget in seconds for each klayout subprocess "
+            "(--engine klayout or both only). Default: 300 locally. With "
+            "--backend batch a stated value reaches the runner unchanged, and "
+            "an unstated one is derived as "
+            f"{_DECK_TIMEOUT_SHARE} of --batch-timeout-s, so a "
+            "large layout is not cut off at the local default after the "
+            "capacity wait. Request field: timeout_s"
         ),
     )
     drc_parser.add_argument(
@@ -61,7 +73,10 @@ def add_timeout_and_batch_args(drc_parser: argparse.ArgumentParser) -> None:
             "bound exceeds the fleet's whole-job ceiling is refused before "
             "submission with batch_job_ceiling_exceeded. That ceiling is "
             "3600 s by default (so at most 3480 s here) and follows the "
-            "fleet's configuration, so the effective limit may be higher"
+            "fleet's configuration, so the effective limit may be higher. "
+            "With --engine klayout or both and no --timeout-s stated, each "
+            f"klayout subprocess gets {_DECK_TIMEOUT_SHARE} of this as its "
+            "budget"
         ),
     )
     add_wait_for_capacity_arg(drc_parser, "Request field: `batch.capacity_wait_s`.")

@@ -196,7 +196,7 @@ def _interrupted_state_hook(
 
     def _on_state(state: str) -> None:
         if state:  # a status.json with no state says nothing about the job
-            record_observed_launch(manifest, index, job_id)
+            record_observed_launch(manifest, index, job_id, state)
         if state == "interrupted":
             manifest.mark_interrupted(index)
 
@@ -211,7 +211,7 @@ def _launch_attached_if_unlaunched(
     now: Callable[[], str],
     notify: Callable[[str], None],
     record: tuple[str, tuple[_ShardManifest, int] | None],
-    admit_dispatch: Callable[[], None] | None = None,
+    admit_dispatch: Callable[..., None] | None = None,
     confirm_queued: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
@@ -234,7 +234,7 @@ def _launch_attached_if_unlaunched(
     try:
         job.confirm_unstarted()
         if admit_dispatch is not None:
-            admit_dispatch()
+            admit_dispatch(job.confirm_unstarted)
         with sim_batch_observer.guard_attached_launch(job.check_allocation):
             observed = launch_single_job(
                 config,
@@ -263,21 +263,27 @@ def _try_reattach_job(
     *,
     job_id: str,
     resubmit_what: str = "the request",
+    admit_replacement: Callable[[bool], None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None] | None:
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. Client interrupts and credential failures propagate, as does
-    an unconfirmed launch reservation: that job is intact and merely unlaunched.
-    So does a failure beside a job last seen at work (issue #10670).
+    past its grace. Client interrupts, a lookup that does not say what became
+    of the job (:mod:`~.sim_batch_job_lookup`) and an unconfirmed launch
+    reservation propagate, as does a failure beside a job last seen at work
+    (issue #10670).
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
     (``"that shard"`` for a fleet shard, ``"the request"`` for the single-job
     path, issue #5459).
+
+    ``admit_replacement`` may refuse a fresh submission that needs replanning.
     """
     from .sim_batch import BATCH_UNKNOWN_JOB_CODE
 
+    message: str | None
+    grace_expired = False
     try:
         result = attach()
     except BatchError as exc:
@@ -287,15 +293,26 @@ def _try_reattach_job(
             BATCH_REPORT_INVALID_CODE,
         ):
             raise
-        sim_batch_observer.report_replaced_job(job_id)
-        print_diagnostic(
-            f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
-            f"submitting {resubmit_what} again"
-        )
-        return None
+        message = f"cannot re-attach batch job {job_id} ({exc.detail})"
+    else:
+        message = _reattach_replacement_reason(result, job_id)
+        if message is None:
+            return result
+        # Only a poll that waited out the interrupted grace reports interrupted_s.
+        grace_expired = bool(result[2] and "interrupted_s" in result[2])
+    if admit_replacement is not None:
+        admit_replacement(grace_expired)
+    sim_batch_observer.report_replaced_job(job_id)
+    print_diagnostic(f"klt sim: notice: {message}; submitting {resubmit_what} again")
+    return None
+
+
+def _reattach_replacement_reason(
+    result: tuple[list[dict[str, Any]], str | None, dict[str, Any] | None], job_id: str
+) -> str | None:
     # A job launched during this attach has already tried the current runner.
     if newly_launched_version_refusal(result) is not None:
-        return result
+        return None
     corners = result[0]
     for code, what in (
         ("batch_job_failed", "had failed"),
@@ -308,24 +325,8 @@ def _try_reattach_job(
             any(d.get("code") == code for d in corner.get("diagnostics") or [])
             for corner in corners
         ):
-            sim_batch_observer.report_replaced_job(job_id)
-            print_diagnostic(
-                f"klt sim: notice: batch job {job_id} {what}; submitting "
-                f"{resubmit_what} again"
-            )
-            return None
-    return result
-
-
-def _try_reattach_shard(
-    attach: Callable[
-        [], tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
-    ],
-    *,
-    job_id: str,
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None] | None:
-    """:func:`_try_reattach_job` for one shard of a fleet run (issue #3300)."""
-    return _try_reattach_job(attach, job_id=job_id, resubmit_what="that shard")
+            return f"batch job {job_id} {what}"
+    return None
 
 
 def _refuse_beside_unfinished_job(
