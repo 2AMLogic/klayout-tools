@@ -14,21 +14,31 @@ recorded in the [MoM validation guide](../../../docs/design/mom-validation.md#th
   on each side. The `klt mom` boxes end at the corner-square centres so
   their centrelines close like the FEM current; they overlap there, so each
   pair of opposite sides is solved separately and the two sums added. The
-  10 GHz resistance difference exceeds its estimate
+  error estimate takes the last step of three refinement sweeps, of the PEC
+  box, of the mesh and of the `klt mom` segment size
   ([#11565](https://github.com/2AMLogic/klayout-tools/issues/11565)).
 - `geode_driver/` is a Rust crate for a [geode-fem](https://github.com/rjwalters/geode-fem)
   checkout: edge-element FEM on a structured, geometrically graded mesh,
   solved with COCG and the AMS preconditioner. The replay stages the driver
   in a temporary clone at the supplied checkout's committed revision.
-- `results.json` is the recorded evidence: the `klt mom` runs at two axial
+- `results.json` is the recorded evidence: the `klt mom` runs at four axial
   segment sizes and the FEM runs with their parameters, mesh sizes,
-  residuals, iteration counts and solver revision. Three nested coarse boxes
-  measure the wall sensitivity. The larger box is rerun with a finer mesh
-  to estimate discretization error for each frequency and impedance part.
-  The recorded solves ran before `driver_sha256` existed. It was added from
-  the driver sources committed with them, after one solve (`box_304_coarse`,
+  residuals, iteration counts and solver revision. Four nested coarse boxes
+  measure the wall sensitivity. The 496 um box is solved at three mesh
+  resolutions, 2, 1.5 and 1 um initial steps, to estimate the discretization
+  error for each frequency and impedance part. One sensitivity run repeats
+  the 496 um box with the wafer's permittivity at 1, to measure what the
+  permittivity is worth in the full-wave FEM and is not in the
+  magneto-quasistatic correction. The recorded solves ran before
+  `driver_sha256` existed. It was added from the driver sources committed
+  with them, after one solve (`box_304_coarse`,
   10 GHz, conductivity on) was re-run with those sources and reproduced the
   recorded impedance to the last digit.
+- `mesh_axes.json` is the driver's `--mesh-only` report of every preset,
+  its mesh statistics and its grid axes (`mesh_axes.py` writes it from the
+  built driver). It shows which cells a refinement changes: the larger box
+  adds cells outside the smaller one, and the 1 um mesh leaves the loop
+  interior, the bar and the gap above the epi as the 1.5 um mesh has them.
 
 ```bash
 uv sync --extra dev --group mom      # klt_mom_native
@@ -54,15 +64,24 @@ not match the preset it is stored under. After editing the driver, run
 without `--only`. Replays that write the same output wait their turn, so each
 reads the runs saved by the previous writer. Leave the hidden sibling lock
 file (for example, `.replay.json.lock`) in place while replays are running.
-Different outputs can run concurrently. The error estimate uses the two largest coarse boxes and
-the larger box at fine resolution.
+Different outputs can run concurrently; `--adopt <output>` then takes the
+FEM runs such replays recorded into the output being written. The error
+estimate uses the last step of the box sweep, of the mesh sweep at the
+larger box and of the `klt mom` segment sweep.
 
 In a scratch checkout with the crate staged, run the driver tests with
-`cargo test --release -p substrate_eddy`. To run just the fine mesh:
+`cargo test --release -p substrate_eddy`. To run just the finer mesh:
 
 ```bash
 cargo run --release -p substrate_eddy -- --iterative \
     --box-half-um 496 --box-top-um 389 --growth 2 --max-step-um 64 \
-    --depth-growth 1.9 --depth-max-step-um 80 --step-um 1.5 \
-    --depth-step-um 1.5 --out fem.json
+    --depth-growth 1.9 --depth-max-step-um 80 --step-um 1 \
+    --depth-step-um 1 --out fem.json
+```
+
+To record the grid axes of every preset from the built driver:
+
+```bash
+uv run --group mom python examples/em/substrate_eddy/mesh_axes.py \
+    target/release/substrate_eddy
 ```

@@ -21,7 +21,16 @@ def compare(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name", ["box_304_coarse", "box_368_coarse", "box_496_coarse", "box_496_fine"]
+    "name",
+    [
+        "box_304_coarse",
+        "box_368_coarse",
+        "box_496_coarse",
+        "box_496_fine",
+        "box_624_coarse",
+        "box_496_finer",
+        "box_496_vacuum_wafer",
+    ],
 )
 def test_fem_replay_passes_the_recorded_mesh_and_solver(
     compare, tmp_path, monkeypatch, name
@@ -44,15 +53,27 @@ def test_fem_replay_passes_the_recorded_mesh_and_solver(
 def test_recorded_comparison_uses_matched_boxes_and_observable_error_estimates(compare):
     results = json.loads((_EXAMPLE / "results.json").read_text())
     check = results["cross_check"]
-    runs = [results["fem"][name] for name in compare["FEM_RUNS"]]
-    small, near, large, fine = (run["params"] for run in runs)
-    assert {run["params"]["wafer_um"] for run in runs} == {compare["WAFER_UM"]}
-    assert len({run["geode_fem"]["commit"] for run in runs}) == 1
+    runs = {name: results["fem"][name] for name in compare["FEM_RUNS"]}
+    small, near, large, fine, larger, finer, vacuum = (
+        run["params"] for run in runs.values()
+    )
+    assert {run["wafer_um"] for run in (small, near, large, fine, larger, finer)} == {
+        compare["WAFER_UM"]
+    }
+    assert len({run["geode_fem"]["commit"] for run in runs.values()}) == 1
     for key in ("box_half_um", "box_top_um"):
-        assert small[key] < near[key] < large[key] == fine[key]
+        assert small[key] < near[key] < large[key] == fine[key] == finer[key]
+        assert larger[key] > large[key]
     for key in ("step_um", "depth_step_um"):
-        assert small[key] == near[key] == large[key] > fine[key]
-    for run in runs:
+        assert small[key] == near[key] == large[key] == larger[key]
+        assert large[key] > fine[key] > finer[key]
+    # The sensitivity run is `box_496_coarse` with one parameter changed.
+    assert compare["FEM_PHYSICS_CHANGES"] == {
+        compare["VACUUM_WAFER"]: {"wafer_eps": 1.0}
+    }
+    assert {k: v for k, v in vacuum.items() if v != large[k]} == {"wafer_eps": 1.0}
+    assert runs[compare["VACUUM_WAFER"]]["mesh"] == runs[compare["BOX_LARGE"]]["mesh"]
+    for run in runs.values():
         mesh = run["mesh"]
         nx, ny, nz = (mesh[axis] for axis in ("n_x", "n_y", "n_z"))
         assert mesh["n_edges"] - mesh["n_interior"] == 6 * (nx * ny + ny * nz + nz * nx)
@@ -63,36 +84,92 @@ def test_recorded_comparison_uses_matched_boxes_and_observable_error_estimates(c
                     point["z_loop_moments_ohm"], rel=1e-9, abs=1e-10
                 )
     assert check == compare["cross_check"](results)
-    near_delta, large_delta, fine_delta = (
-        compare["fem_delta"](run) for run in runs[1:]
+    assert check["box_runs"] == [compare["BOX_LARGE"], compare["BOX_LARGER"]]
+    assert check["mesh_runs"] == [compare["MESH_FINE"], compare["MESH_FINER"]]
+    assert check["reference"] == {
+        "box_run": compare["BOX_LARGER"],
+        "mesh_runs": [compare["MESH_FINER"], compare["BOX_LARGE"]],
+    }
+    assert check["mom_segments_um"] == compare["MOM_SEGMENT_UM"][-2:]
+    large_delta, fine_delta, larger_delta, finer_delta = (
+        compare["fem_delta"](runs[name])
+        for name in (
+            compare["BOX_LARGE"],
+            compare["MESH_FINE"],
+            compare["BOX_LARGER"],
+            compare["MESH_FINER"],
+        )
     )
+    mom = results["mom"]
+    segments = check["mom_segments_um"]
+    mom_previous, mom_reference = (compare["mom_delta"](mom, s) for s in segments)
+    assert mom["segment_size_um"] == segments[1] == min(compare["MOM_SEGMENT_UM"])
     for point in check["points"]:
-        box, mesh, mismatch, estimate = (
+        frequency = point["frequency_hz"]
+        # Every term is the last step of its sweep; the reference is the
+        # largest box plus the mesh change at the box the mesh sweeps share.
+        expected = {
+            "box_change_ohm": [
+                b - a
+                for a, b in zip(
+                    large_delta[frequency], larger_delta[frequency], strict=True
+                )
+            ],
+            "mesh_change_ohm": [
+                b - a
+                for a, b in zip(
+                    fine_delta[frequency], finer_delta[frequency], strict=True
+                )
+            ],
+            "mom_change_ohm": [
+                b - a
+                for a, b in zip(
+                    mom_previous[frequency], mom_reference[frequency], strict=True
+                )
+            ],
+            "fem_reference_ohm": [
+                widest + refined - coarse
+                for widest, refined, coarse in zip(
+                    larger_delta[frequency],
+                    finer_delta[frequency],
+                    large_delta[frequency],
+                    strict=True,
+                )
+            ],
+            "klt_mom_delta_ohm": mom_reference[frequency],
+        }
+        for key, value in expected.items():
+            assert point[key] == value
+        box, mesh, segment, mismatch = (
             point[key]
             for key in (
                 "box_change_ohm",
                 "mesh_change_ohm",
+                "mom_change_ohm",
                 "difference_ohm",
-                "tolerance_ohm",
             )
         )
-        frequency = point["frequency_hz"]
-        assert box == [
-            b - a
-            for a, b in zip(near_delta[frequency], large_delta[frequency], strict=True)
+        assert mismatch == [
+            fem - mom
+            for fem, mom in zip(
+                point["fem_reference_ohm"], point["klt_mom_delta_ohm"], strict=True
+            )
         ]
-        assert mesh == [
-            b - a
-            for a, b in zip(large_delta[frequency], fine_delta[frequency], strict=True)
+        fem_estimate = [abs(box[0]) + abs(mesh[0]), abs(box[1]) + abs(mesh[1])]
+        assert point["fem_tolerance_ohm"] == fem_estimate
+        assert point["tolerance_ohm"] == [
+            fem_estimate[0] + abs(segment[0]),
+            fem_estimate[1] + abs(segment[1]),
         ]
-        assert estimate == [abs(box[0]) + abs(mesh[0]), abs(box[1]) + abs(mesh[1])]
         assert point["exceeds_tolerance"] == [
-            abs(mismatch[0]) > estimate[0],
-            abs(mismatch[1]) > estimate[1],
+            abs(mismatch[0]) > point["tolerance_ohm"][0],
+            abs(mismatch[1]) > point["tolerance_ohm"][1],
         ]
         assert all(
             band < abs(effect)
-            for band, effect in zip(estimate, point["fem_delta_ohm"], strict=True)
+            for band, effect in zip(
+                point["tolerance_ohm"], point["fem_reference_ohm"], strict=True
+            )
         )
 
 
@@ -348,6 +425,73 @@ def test_driver_digest_follows_sources_and_manifest(compare, tmp_path):
     assert compare["driver_sha256"](tmp_path) != first
 
 
+def _cells(axis, low, high):
+    """The steps of `axis` between `low` and `high`."""
+    return [
+        b - a
+        for a, b in zip(axis, axis[1:], strict=False)
+        if a >= low - 1e-9 and b <= high + 1e-9
+    ]
+
+
+def test_recorded_axes_match_the_solved_meshes_and_their_refinements(compare):
+    """`mesh_axes.json` is the driver's own `--mesh-only` report.
+
+    Its meshes are the solved ones; the larger box keeps every cell of the
+    smaller one; the finer mesh leaves the loop interior, the bar and the
+    gap above the epi as they were and refines the rest near the loop.
+    """
+    results = json.loads((_EXAMPLE / "results.json").read_text())
+    recorded = json.loads((_EXAMPLE / "mesh_axes.json").read_text())
+    assert list(recorded) == list(compare["FEM_RUNS"])
+    for name, record in recorded.items():
+        mesh = results["fem"][name]["mesh"]
+        assert record["mesh"] == {k: mesh[k] for k in record["mesh"]}
+    physics = compare["FEM_PHYSICS"]
+    half, width, epi = (physics[k] for k in ("half_um", "bar_width_um", "epi_um"))
+    inner, top = half - width, physics["bar_height_um"] + physics["bar_thickness_um"]
+    for record in recorded.values():
+        x = record["axes"]["x"]
+        inside = [v for v in x if inner - 1e-6 < abs(v) <= half + 1e-6]
+        assert sorted(round(v, 6) for v in inside) == [
+            -half,
+            -inner,
+            inner,
+            half,
+        ]  # a one-cell bar width
+    coarse, larger, fine, finer = (
+        recorded[name]["axes"]
+        for name in (
+            compare["BOX_LARGE"],
+            compare["BOX_LARGER"],
+            compare["MESH_FINE"],
+            compare["MESH_FINER"],
+        )
+    )
+    box = results["fem"][compare["BOX_LARGE"]]["params"]
+    assert [x for x in larger["x"] if abs(x) <= box["box_half_um"]] == coarse["x"]
+    assert [z for z in larger["z"] if z <= box["box_top_um"]] == coarse["z"]
+    assert [x for x in finer["x"] if abs(x) <= inner] == [
+        x for x in fine["x"] if abs(x) <= inner
+    ]
+    assert [z for z in finer["z"] if epi <= z <= top] == [
+        z for z in fine["z"] if epi <= z <= top
+    ]
+    assert (
+        _cells(finer["x"], half, box["box_half_um"])[0]
+        < _cells(fine["x"], half, box["box_half_um"])[0]
+    )
+    assert (
+        _cells(finer["z"], top, box["box_top_um"])[0]
+        < _cells(fine["z"], top, box["box_top_um"])[0]
+    )
+    assert (
+        _cells(finer["z"], -box["wafer_um"], 0.0)[-1]
+        < _cells(fine["z"], -box["wafer_um"], 0.0)[-1]
+    )
+    assert len(_cells(finer["z"], 0.0, epi)) > len(_cells(fine["z"], 0.0, epi))
+
+
 @pytest.mark.parametrize(
     "change, message",
     [
@@ -401,6 +545,62 @@ def test_ordinary_replay_accepts_the_recorded_presets(compare, tmp_path, monkeyp
     path = _ordinary_replay(compare, tmp_path, monkeypatch, results)
     assert compare["main"]() == 0
     assert json.loads(path.read_text()) == results
+
+
+def test_adopted_runs_join_the_recorded_ones(compare, tmp_path, monkeypatch):
+    """Runs solved by concurrent replays are reused from their outputs."""
+    recorded = json.loads((_EXAMPLE / "results.json").read_text())
+    solved = [compare["BOX_LARGER"], compare["MESH_FINER"]]
+    argv = ["compare.py"]
+    for name in solved:
+        output = tmp_path / f"replay_{name}.json"
+        output.write_text(json.dumps({"fem": {name: recorded["fem"][name]}, "mom": {}}))
+        argv += ["--adopt", str(output)]
+    results = {
+        **recorded,
+        "fem": {k: v for k, v in recorded["fem"].items() if k not in solved},
+    }
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps(results))
+    argv += ["--out", str(path), "--work", str(tmp_path / "work")]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setitem(compare, "mom_results", lambda work: recorded["mom"])
+
+    assert compare["main"]() == 0
+    assert json.loads(path.read_text()) == recorded
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"residual_rel": 1.0}, "differs from the one in hand"),
+        ({"unknown": True}, "is not a preset"),
+    ],
+)
+def test_adopting_a_conflicting_or_unknown_run_refuses(
+    compare, tmp_path, monkeypatch, capsys, change, message
+):
+    recorded = json.loads((_EXAMPLE / "results.json").read_text())
+    name = compare["BOX_LARGER"]
+    adopted = {name: json.loads(json.dumps(recorded["fem"][name]))}
+    if "residual_rel" in change:
+        adopted[name]["solves"][0]["points"][0]["residual_rel"] = change["residual_rel"]
+    else:
+        adopted["typo"] = adopted.pop(name)
+    output = tmp_path / "replay.json"
+    output.write_text(json.dumps({"fem": adopted}))
+    path = _ordinary_replay(compare, tmp_path, monkeypatch, recorded)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["compare.py", "--adopt", str(output), "--out", str(path)],
+    )
+    contents = path.read_text()
+
+    with pytest.raises(SystemExit, match="2"):
+        compare["main"]()
+    assert message in capsys.readouterr().err
+    assert path.read_text() == contents
 
 
 @pytest.mark.parametrize(
