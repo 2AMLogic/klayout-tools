@@ -173,8 +173,9 @@ def _by_layer(stack: AntennaStack, values: dict[int, float]) -> list[dict[str, A
 
 
 def _port_metal(stack: AntennaStack, entries: list[dict[str, Any]]) -> dict[int, Any]:
-    """``{metal index: merged Region}`` of the ``PORT`` rectangles the LEF
-    emits for one pin name."""
+    """``{metal index: merged Region}`` of the ``PORT`` geometry the LEF
+    emits for one pin name: rectangles, plus the polygons of a pin with no
+    exact rectangular form (issue #10897)."""
     import klayout.db as kdb
 
     ports: dict[int, Any] = {}
@@ -184,6 +185,8 @@ def _port_metal(stack: AntennaStack, entries: list[dict[str, Any]]) -> dict[int,
             boxes = ports.setdefault(level, kdb.Region())
             for box in entry["port_dbu"]:
                 boxes.insert(kdb.Box(*box))
+            for polygon in entry.get("port_polygons_dbu", ()):
+                boxes.insert(polygon)
     return {level: boxes.merged() for level, boxes in ports.items()}
 
 

@@ -3,10 +3,13 @@
 Assert that a caller-specified **layer set forms a single closed annulus** --
 a guard ring, tap ring, or seam moat -- and report the break location when it
 does not. Purely geometric: the shapes on the given layers are merged and the
-result must be exactly one polygon with exactly one hole.
+result must be exactly one polygon with exactly one hole. Two options change
+that assertion: [`--holes`](#rings-with-tie-bars------holes) changes the hole
+count, and [`--enclose`](#asserting-that-devices-are-enclosed------enclose)
+asserts instead that given boxes each lie inside a hole.
 
 ```
-klt ring-check <file> (--layers <json> | --pdk <pdk>) [--region <json>] [--top <cell>] [--ignore-enclosed] [--cells <name>]... [--format text|json]
+klt ring-check <file> (--layers <json> | --pdk <pdk>) [--region <json>] [--top <cell>] [--ignore-enclosed] [--cells <name>]... [--holes <n> | --enclose <json>] [--format text|json]
 ```
 
 - `<file>` -- path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
@@ -36,14 +39,20 @@ klt ring-check <file> (--layers <json> | --pdk <pdk>) [--region <json>] [--top <
   named cells"](#scoping-the-ring-to-named-cells------cells). Omit for no scope
   (existing behaviour, unchanged). An empty/whitespace name or a name absent
   from the stream exits `1`.
+- `--holes` -- optional integer `>= 1`, default `1`. The number of holes the
+  one merged polygon must have. See ["Rings with tie
+  bars"](#rings-with-tie-bars------holes). A value below `1` exits `1`.
+- `--enclose` -- optional. A path to a JSON file, or an inline JSON array, of
+  `[left, bottom, right, top]` boxes in micrometres. See ["Asserting that
+  devices are enclosed"](#asserting-that-devices-are-enclosed------enclose).
 - `--format` -- `text` (default, a human-readable summary) or `json`.
 
 ## PDK seal-ring mode -- `--pdk <sg13g2|sky130|gf180mcu>`
 
 `--pdk` checks a drawn **seal ring** against the PDK's own seal-ring rules
 instead of a caller-given layer set (issue #4000). `--top` still applies;
-`--region`, `--cells` and `--ignore-enclosed` are `--layers`-mode only and exit
-`1` with `--pdk`. Each rule in `rules[]` carries `status` (`pass` | `fail` |
+`--region`, `--cells`, `--ignore-enclosed`, `--holes` and `--enclose` are
+`--layers`-mode only and exit `1` with `--pdk`. Each rule in `rules[]` carries `status` (`pass` | `fail` |
 `not_checked`) and a `source` (`file` kit-relative, `tag`, `kind`). Failures
 are in `violations[]` with `rule` = the rule id and `bbox` in database units.
 The tool never draws or fixes a seal ring.
@@ -149,6 +158,73 @@ complete ring stored in a child cell can be checked by `--top RING_CELL`, in
 that cell's local coordinates. `--cells` adds the missing case: combining
 several sibling cells in their placement coordinates under one root.
 
+## Rings with tie bars -- `--holes`
+
+A closed tap ring with a bar of the same layer joining two opposite sides
+(common in wide device arrays, to meet a tap-distance rule) merges to one
+polygon with **two** holes, so the default assertion reports `extra_holes`.
+Pass the intended count:
+
+```
+klt ring-check array.gds --layers '[[8, 0]]' --holes 2
+```
+
+The check passes when the layer set merges to one polygon with exactly `N`
+holes. More than `N` is `extra_holes`; at least one but fewer than `N` is
+`missing_holes`; none at all is `gap` or `no_hole`, as without the flag. It
+composes with `--ignore-enclosed`, `--region`, `--cells` and `--top`.
+
+**`--holes` is a hole count, not a check of which edges are closed.** It does
+not know which shape is the perimeter and which is a tie bar. A tie-bar ring
+with a cut outer wall has one hole and fails `--holes 2`, but a layout with a
+cut wall *and* some other unrelated loop that brings the count back to `N`
+passes. Scope the check (`--cells`, `--region`) and keep a negative control
+(see [the shared-layer caveat](#shared-layers-a-continuous-verdict-is-not-evidence-of-the-intended-ring)).
+
+## Asserting that devices are enclosed -- `--enclose`
+
+`--enclose` asks a device-centric question: is each of these boxes inside a hole
+of a closed annulus on the layer set?
+
+```
+klt ring-check block.gds --layers '[[8, 0]]' --enclose '[[2, 2, 8, 8], [12, 2, 18, 8]]'
+```
+
+It **replaces** the one-polygon assertion. For each box, every hole of every
+merged polygon is considered, and the box is enclosed when one hole contains
+the **whole** box (touching the hole's edge counts). Other shapes on the layer
+set -- frames, straps, device shapes -- do not fail the check, and no
+per-ring `--region` window is needed.
+
+- When holes are nested, the **smallest** containing hole is reported.
+- A box must lie within **one** hole. A box crossing a tie bar, or overlapping
+  same-layer geometry merged into the ring (such as a strap from the ring to
+  the device), is `not_enclosed`.
+- **A broken inner ring still passes if an outer frame encloses the box.** The
+  reported `hole_bbox` / `ring_bbox` are how a caller sees which ring was
+  matched; compare them with the ring you intended. Likewise, a closed shape on
+  the layer set drawn by the device itself counts as a hole.
+- Each box that is not enclosed adds a `not_enclosed` violation and makes
+  `status` `"broken"` (exit `3`).
+- It composes with `--region`, `--cells` and `--top`, and needs a **single**
+  top cell: pass `--top` for a multi-top stream.
+- It cannot be combined with `--holes`, `--ignore-enclosed` or `--pdk`.
+- Exit `1` for an empty list, a malformed or non-finite box, a box without
+  `right > left` and `top > bottom` (also after rounding to the database unit),
+  or a box outside the database coordinate range.
+
+The boxes are given by the caller. Point and instance-name inputs are not
+supported, and this is not an electrical or tie-to-net check.
+
+The result is reported in `enclosures`, one entry per box in input order:
+
+| Field       | Type            | Description |
+| ----------- | --------------- | ----------- |
+| `box_um`    | array\<number\> | The input box `[left, bottom, right, top]` in micrometres. |
+| `enclosed`  | boolean         | Whether a hole contains the whole box. |
+| `ring_bbox` | object \| null  | `{left, bottom, right, top}` in database units of the merged polygon that owns the hole; `null` if not enclosed. |
+| `hole_bbox` | object \| null  | The same, for the containing hole itself. |
+
 ## Why this is a check `klt drc` and `klt lvs` cannot make
 
 A guard/tap ring is a closed annulus of diffusion + contacts + metal tied to a
@@ -213,7 +289,12 @@ exactly one hole** -- a proper closed annulus. Every other outcome is a
 | `fragmented`  | more than one disjoint polygon                       | the ring is in pieces (e.g. two arcs) -- one violation per fragment |
 | `gap`         | one polygon, no enclosed hole, closing re-forms one  | a break in one segment opened the annulus; the reported `bbox` is the gap |
 | `no_hole`     | one polygon, no enclosed hole, no closing re-forms one | a solid, hole-less region (a filled plate drawn where a ring was meant to be), not a broken ring |
-| `extra_holes` | one polygon with more than one hole                  | not a simple annulus (e.g. two separate holes) |
+| `extra_holes` | one polygon with more than `--holes` holes (default 1) | not the expected annulus (by default, e.g. two separate holes) |
+| `missing_holes` | one polygon with at least one hole but fewer than `--holes` | part of the expected structure is open or absent |
+
+With [`--enclose`](#asserting-that-devices-are-enclosed------enclose) the table
+does not apply: the only `kind` is `not_enclosed`, one per box that no hole
+contains.
 
 With `--ignore-enclosed` set, this classification runs on a reduced polygon
 list: any polygon lying strictly inside another polygon's hole is dropped
@@ -257,6 +338,8 @@ both.
   "layers": [[22, 0], [34, 0]],
   "region_um": null,
   "cells": null,
+  "holes": 1,
+  "enclosures": null,
   "dbu_um": 0.005,
   "status": "broken",
   "violation_count": 1,
@@ -294,8 +377,10 @@ both.
 | `layers`          | array\<[int, int]\>           | The `--layers` set, as `[layer, datatype]` pairs, in the order given.       |
 | `region_um`       | array\<number\> \| null       | The `--region` clip window `[left, bottom, right, top]` in micrometres, or `null` when omitted. |
 | `cells`           | array\<string\> \| null    | Additive. The effective `--cells` scope (de-duplicated, in the order given), or `null` when no scope was requested. |
+| `holes`           | integer \| null              | Additive. The expected hole count (`--holes`, default `1`); `null` with `--enclose`. |
+| `enclosures`      | array\<object\> \| null      | Additive. The [`--enclose` results](#asserting-that-devices-are-enclosed------enclose), or `null` without that flag. |
 | `dbu_um`          | number (float)                | The input layout's database unit in micrometres, same semantics as `klt layers`. |
-| `status`          | `"continuous"` \| `"broken"`  | `"continuous"` iff every checked top cell's merged region is exactly one polygon with one hole. |
+| `status`          | `"continuous"` \| `"broken"`  | `"continuous"` iff every checked top cell's merged region is exactly one polygon with `holes` holes (with `--enclose`: iff every box is enclosed). |
 | `violation_count` | integer                       | `len(violations)`.                                                          |
 | `violations`      | array\<object\>               | One entry per break; `[]` when `status` is `"continuous"`. Sorted by `(cell, kind, bbox.left, bbox.bottom, bbox.right, bbox.top)` for deterministic output. |
 
@@ -306,12 +391,12 @@ both.
 | `rule`          | string                  | Always `"ring.continuity"` -- a stable id, never renumbered once shipped.   |
 | `description`   | string                  | Human-readable explanation of this break.                                   |
 | `check`         | string                  | Always `"ring_continuity"` -- mirrors `klt drc`'s `check` field.            |
-| `kind`          | string                  | `"empty"`, `"fragmented"`, `"gap"`, `"no_hole"`, or `"extra_holes"` -- see [the table above](#how-the-annulus-assertion-works). |
+| `kind`          | string                  | `"empty"`, `"fragmented"`, `"gap"`, `"no_hole"`, `"extra_holes"`, `"missing_holes"`, or `"not_enclosed"` -- see [the table above](#how-the-annulus-assertion-works). |
 | `layer`         | string                  | The merged layer set, `"<l>/<d>+<l>/<d>..."`.                               |
 | `cell`          | string                  | The top cell this break was found in.                                       |
 | `polygon_count` | integer                 | Polygons in the merged region (`1` for a proper annulus).                   |
 | `hole_count`    | integer                 | Holes across those polygons (`1` for a proper annulus).                     |
-| `bbox`          | object                  | `{left, bottom, right, top}` in database units -- the break location (the gap for `kind: "gap"`, the fragment for `"fragmented"`, the whole shape otherwise). |
+| `bbox`          | object                  | `{left, bottom, right, top}` in database units -- the break location (the gap for `kind: "gap"`, the fragment for `"fragmented"`, the input box for `"not_enclosed"`, the whole shape otherwise). |
 | `polygon`       | array\<[int, int]\> \| null | The break shape's hull points in database units, or `null` (the `empty` case). |
 
 ## Exit codes
@@ -319,7 +404,7 @@ both.
 | Code | Meaning                                                              |
 | ---- | -------------------------------------------------------------------- |
 | `0`  | Ran successfully -- the ring is continuous.                          |
-| `1`  | Failed to run -- bad layout file, empty/invalid `--layers`, unknown `--top` cell, empty/malformed/unknown `--cells` name, or malformed `--region`. |
+| `1`  | Failed to run -- bad layout file, empty/invalid `--layers`, unknown `--top` cell, empty/malformed/unknown `--cells` name, malformed `--region`, or a `--holes` / `--enclose` value or combination refused above. |
 | `2`  | Usage error (missing argument, bad `--format` value) -- from argparse. |
 | `3`  | Ran successfully, the ring is broken.                               |
 | `4`  | `--pdk` only: nothing could be checked (`status: "not_checked"`).   |
