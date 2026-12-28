@@ -59,8 +59,8 @@ three layers, through the ``region_spec`` check kinds of
   off ``poly`` (declared ``source_operand``). ``klt gen`` draws the ``npc``
   itself: every generator that lands a licon on poly caps it (``mos_array``,
   ``diff_pair``, ``esd_device``, ``res_array`` in every flavour), and a
-  contact some other
-  party lands on a bare-poly gate port is that party's to cap (issue #11397).
+  contact some other party lands on a bare-poly gate port is that party's to
+  cap (issue #11397).
 
 Not transcribed, and staying in ``UNMODELED_RULES``: the ``urpm`` forms of
 ``rpm.3`` / ``rpm.7`` (no published rule or runset id names them: the

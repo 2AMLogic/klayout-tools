@@ -60,7 +60,7 @@ CORPUS = (
 #: Issue #11273 moved the parasitics table out of the primary deck module.
 #: Read the pin with `klt deck hash --deck sky130 --format json`.
 SKY130_DECK_HASH = (
-    "sha256:0a8a9180af300d1233add683de7fa1812da861a8afbf2812774f0d9fd03d3691"
+    "sha256:35f4e081620dbf5416ec0cdc3982552344c33d7a28a6c2027a001d6ff79a99e8"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 
