@@ -34,7 +34,7 @@ from ._openroad_engine import (
 from ._openroad_io import read_metrics, write_script
 from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
-from ._sta_request_diag import SPEF_SKIP_DRIVER_ONLY
+from ._sta_request_diag import SPEF_SKIP_EXEMPT_NET
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import (
     _HOLD_VIOLATIONS_BEGIN,
@@ -281,8 +281,8 @@ def _spef_sta_script_lines(
       is expected to sit well below 1 even on a perfectly-correlated run.
       ``-quiet`` suppresses OpenSTA's own "not found" error, so a mismatched
       name degrades to "not annotated" rather than aborting the script.
-    - *design-side* (linked nets after excluding confirmed empty or
-      driver-only internal nets, as in standalone ``klt sta``):
+    - *design-side* (linked nets minus supply, empty, driver-only and
+      loadless-input nets, as in standalone ``klt sta``):
       how many timed nets the SPEF names; ``annotation_complete`` keys on it.
 
     Net names are embedded verbatim, not glob-escaped. ``tcl_net_list``
@@ -347,7 +347,7 @@ def _spef_sta_script_lines(
         "set klt_design_total 0",
         "set klt_design_annotated 0",
         "foreach klt_design_net [get_nets -quiet *] {",
-        *SPEF_SKIP_DRIVER_ONLY,
+        *SPEF_SKIP_EXEMPT_NET,
         "    incr klt_design_total",
         "    if {[info exists klt_spef_have([get_full_name $klt_design_net])]} {",
         "        incr klt_design_annotated",
