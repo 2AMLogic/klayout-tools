@@ -215,15 +215,15 @@ def reused_ngspice_init(
     remote_environment: dict[str, Any] | None,
     checkpoint: Any,
 ) -> list[dict[str, Any] | None]:
-    """The init observations of the ``reused`` corners whose job is not in
-    ``remote_environment`` (issue #11663): one per corner that ran, as the
-    checkpoint recorded it, ``None`` where nothing was recorded."""
+    """The init observations of the ``reused`` corners (issue #11663): one per
+    corner that ran, as the checkpoint recorded it; ``None`` where nothing was
+    recorded and no job record of ``remote_environment`` names the corner."""
     named = worker_ngspice_init_by_corner(remote_environment)
     recorded = {} if checkpoint is None else checkpoint.worker_ngspice_init
     return [
         recorded.get(corner_id)
         for corner_id, corner in reused.items()
-        if corner_id not in named and _ran(corner)
+        if _ran(corner) and (corner_id in recorded or corner_id not in named)
     ]
 
 

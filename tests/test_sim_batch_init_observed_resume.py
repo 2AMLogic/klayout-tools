@@ -11,6 +11,7 @@ Fake S3 transport only: no cloud call and no engine run.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -142,6 +143,21 @@ def test_unsharded_resume_does_not_borrow_the_finishing_jobs_observation(
         assert len(remote["corner_ids"]) == 1
         assert _observed_and_warnings(report, capsys) == (None, 1)
     assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+
+def test_recorded_evidence_counts_even_when_a_current_job_names_the_corner():
+    # A collected job can list a corner it never ran, one an earlier job did.
+    remote = {
+        "job_id": "klt-sim-later",
+        "corner_ids": ["a", "b"],
+        "worker_environment": {"ngspice_init": HOME},
+    }
+    checkpoint = SimpleNamespace(worker_ngspice_init={"a": NONE})
+    reused = {corner_id: {"corner_id": corner_id} for corner_id in ("a", "b", "c")}
+    assert sim_batch_reuse.reused_ngspice_init(reused, remote, checkpoint) == [
+        NONE,
+        None,
+    ]
 
 
 def test_recorded_observations_are_bounded_again():
