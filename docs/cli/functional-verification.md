@@ -2567,7 +2567,9 @@ and includes". Two UDP files are picked up when the view ships them:
 order is
 **`[verified netlist,] [primitives.v,] [<stem>_udp.v,] <cell_library>.v, ...request.sources`**
 — models always precede the testbench's own sources, and a model you already
-listed in `sources` compiles once, in its dependency-order position.
+listed in `sources` compiles once, in its dependency-order position. Probed
+names that resolve to one file (a symlinked `primitives.v`) compile it once,
+under the first name in the order above.
 `__blackbox*.v` siblings (sky130 ships two) are never selected: a blackbox
 has no behaviour. The resolved files appear in `environment.sources` like
 any other source.

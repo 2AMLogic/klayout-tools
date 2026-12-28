@@ -132,6 +132,45 @@ def test_stem_udp_file_precedes_library_model(tmp_path, lib, udp_name):
     assert models == [str(view_dir / udp_name), str(view_dir / f"{lib}.v")]
 
 
+def test_symlinked_udp_names_resolve_to_one_entry(tmp_path):
+    """``primitives.v`` aliasing ``<stem>_udp.v`` is one file: listing both
+    names would redeclare its modules. The first probed name is kept."""
+    variant_dir = _install(tmp_path, "ihp-sg13g2")
+    view_dir = (
+        _make_verilog_view(variant_dir, "sg13g2_stdcell", primitives=False) / "verilog"
+    )
+    (view_dir / "sg13g2_udp.v").write_text("", encoding="utf-8")
+    (view_dir / "primitives.v").symlink_to("sg13g2_udp.v")
+
+    models, _ = resolve_cell_models_for_cell_library(
+        "sg13g2_stdcell",
+        FunctionalVerificationError,
+        root=str(tmp_path / "install"),
+    )
+
+    assert models == [
+        str(view_dir / "primitives.v"),
+        str(view_dir / "sg13g2_stdcell.v"),
+    ]
+
+
+def test_distinct_udp_files_both_resolve_in_probe_order(tmp_path):
+    variant_dir = _install(tmp_path, "ihp-sg13g2")
+    view_dir = _make_verilog_view(variant_dir, "sg13g2_stdcell") / "verilog"
+    (view_dir / "sg13g2_udp.v").write_text("", encoding="utf-8")
+
+    models, _ = resolve_cell_models_for_cell_library(
+        "sg13g2_stdcell",
+        FunctionalVerificationError,
+        root=str(tmp_path / "install"),
+    )
+
+    assert models == [
+        str(view_dir / name)
+        for name in ("primitives.v", "sg13g2_udp.v", "sg13g2_stdcell.v")
+    ]
+
+
 def test_udp_file_without_library_model_is_still_refused(tmp_path):
     """A UDP file alone models no cells: ``<lib>.v`` stays required."""
     variant_dir = _install(tmp_path, "ihp-sg13g2")

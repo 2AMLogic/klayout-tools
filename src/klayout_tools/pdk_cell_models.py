@@ -170,4 +170,9 @@ def resolve_cell_models_for_cell_library(
             code="pdk_no_cell_models",
         )
     models.append(library_model)
-    return models, info
+    # One entry per resolved file, first name wins: an install may alias one
+    # probed name to another, and compiling both redeclares its modules.
+    first_name: dict[str, str] = {}
+    for path in models:
+        first_name.setdefault(os.path.realpath(path), path)
+    return list(first_name.values()), info
