@@ -518,7 +518,7 @@ from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
 from .sim_slug import refuse_shared_corner_dirs
 from .sim_slug import write_corner_manifest as _write_corner_manifest
-from .sim_staging_data import link_data_files
+from .sim_staging_data import DataFileLink, data_file_links, link_data_files
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_supply_override_targets,
@@ -4216,9 +4216,8 @@ def _run_local(
     """The ``local`` backend -- and, since issue #6896, the one shared local
     entry point both local backends bind their corner runner at.
 
-    Both schedulers call the same runner with the resolved options. A batch
-    worker publishes each graded result after its convergence retries finish.
-    A calibration probe may cancel the sweep before scheduling.
+    Both schedulers share the resolved options and filesource links. A batch
+    worker publishes each result after retries. A probe may cancel the sweep.
     """
     workers = sim_memory_cap.resolve_max_workers(max_workers) if parallel else 1
     if probe_abort is not None:
@@ -4237,7 +4236,7 @@ def _run_local(
 
     measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
     memory_kill_context = sim_memory_kill.bind_context(workers, request)
-
+    data_links = data_file_links(netlist_path)
     identity = os.environ.get(corner_recovery.IDENTITY_ENV)
 
     def run_corner(point: CornerPoint) -> tuple[dict[str, Any], str | None]:
@@ -4245,6 +4244,7 @@ def _run_local(
             point=point,
             measure_peak_rss=measure_peak_rss,
             memory_kill_context=memory_kill_context,
+            data_links=data_links,
             netlist_path=netlist_path,
             models_lib=models_lib,
             analysis=analysis,
@@ -4930,6 +4930,7 @@ def _run_corner(
     threads_per_worker: int | None = None,
     pdk_root: str | None = None,
     memory_kill_context: sim_memory_kill.Context | None = None,
+    data_links: Sequence[DataFileLink] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Run one corner point through the selected engine's batch binary, classify
     the result, and return ``(corner_report, engine_version_or_none)``. A missing
@@ -4953,12 +4954,9 @@ def _run_corner(
     the option: it is how a caller says "I do not trust a solve that needed
     stepping to converge". Empty (the default) leaves grading byte-identical.
 
-    ``_prepare_corner_run`` writes the validated ``ngspice_init`` lines to
-    the ngspice corner's ``.spiceinit`` (#2520) and links the ``filesource``
-    data files beside it (#11656). The simulator runs with that directory as
-    its cwd, so init, relative includes and data files resolve there, for
-    retained artifacts and temporary runs alike. ``memory_kill_context``
-    (issue #8357): see :mod:`sim_memory_kill`.
+    The corner directory is the simulator's cwd for retained and temporary
+    runs alike. It holds ``.spiceinit`` (#2520) and the ``filesource`` data
+    links (#11656). For ``memory_kill_context`` see :mod:`sim_memory_kill` (#8357).
     """
     measurements_spec, limit_echoes = sim_supply_relative.resolve_limits(
         measurements_spec, point.supply_v
@@ -4975,7 +4973,7 @@ def _run_corner(
         run_netlist_path, supply_waveform_report = scale_supply_waveforms(
             run_netlist_path, netlist_path, corner_dir, point, pdk_root
         )
-        link_data_files(netlist_path, corner_dir)
+        link_data_files(netlist_path, corner_dir, links=data_links)
         command, log_path, raw_path, deck_path = _prepare_corner_run(
             corner_dir=corner_dir,
             netlist_path=run_netlist_path,

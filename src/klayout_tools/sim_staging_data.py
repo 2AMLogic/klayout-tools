@@ -30,8 +30,9 @@ when the netlist is the top deck:
   upload. The file rides in ``StagedNetlist.includes``, so it is hashed
   into ``environment.netlist_closure`` and the ``--resume`` key like any
   include: other bytes are another run.
-- **Executing host** (:func:`link_data_files`, before the engine launches,
-  local and worker alike): every relative reference of the closure is
+- **Executing host** (:func:`data_file_links` once per sweep, then
+  :func:`link_data_files` before each launch, local and worker alike):
+  every relative reference of the closure is
   linked -- copied where a symlink cannot be made -- into the corner
   directory the engine runs in, so the name resolves to the staged file
   off-host and to the submitter's file locally. Same rule, same meaning.
@@ -108,6 +109,15 @@ class DataFileRef:
     model: str
 
 
+@dataclass(frozen=True)
+class DataFileLink:
+    """A relative reference and its resolved source, shared by all corners."""
+
+    carrier: str
+    ref: DataFileRef
+    path: str
+
+
 def data_file_refs(lines: Sequence[str]) -> list[DataFileRef]:
     """Every quoted ``file=`` of every ``filesource`` ``.model`` card in
     ``lines``, in source order. A card is its ``.model`` line and the ``+``
@@ -149,12 +159,23 @@ def resolve_data_file(target: str, netlist_dir: str) -> str:
 def stage_data_files(stager: _Stager, frame: _FileRead, netlist_dir: str) -> None:
     """Stage every data file ``frame`` references and rewrite each reference
     to its staged name. Design-only scans upload nothing and skip this; a
-    local-identity walk records the files unrewritten, for hashing. A
-    ``lenient_data`` stager (:class:`_ClosureStager`) records no missing
-    file: its caller names it."""
+    local-identity walk records the files for hashing. The executing host
+    collects relative references as the reader encounters them."""
     if stager.design_only:
         return
-    for ref in data_file_refs(frame.lines):
+    refs = data_file_refs(frame.lines)
+    if isinstance(stager, _ClosureStager):
+        stager.links.extend(
+            DataFileLink(
+                frame.item.local_path, ref, resolve_data_file(ref.target, netlist_dir)
+            )
+            for ref in refs
+            if ref.target and "$" not in ref.target and not os.path.isabs(ref.target)
+        )
+        return
+
+    replacements: list[tuple[DataFileRef, str]] = []
+    for ref in refs:
         where = _where(frame.item.local_path, ref)
         if not ref.target:
             continue
@@ -168,12 +189,15 @@ def stage_data_files(stager: _Stager, frame: _FileRead, netlist_dir: str) -> Non
             _is_under(path, root) for root in stager.roots
         ):
             continue
-        if getattr(stager, "lenient_data", False) and not os.path.isfile(path):
-            continue
         name = _stage(stager, path, frame.item, ref)
         stager._require_decodable(
             frame.item, ref.line + 1, frame.decodable, "`file=` reference"
         )
+        replacements.append((ref, name))
+
+    # Allocate names in source order, then splice right to left so that a
+    # length change cannot shift another reference on the same line.
+    for ref, name in reversed(replacements):
         line = frame.lines[ref.line]
         frame.lines[ref.line] = line[: ref.start] + f'"{name}"' + line[ref.end :]
         frame.changed = True
@@ -246,63 +270,49 @@ def _stage(stager: _Stager, path: str, item: _Pending, ref: DataFileRef) -> str:
     return name
 
 
-def link_data_files(netlist_path: str, corner_dir: str) -> tuple[str, ...]:
+class _ClosureStager(_LocalIdentityStager):
+    """Collect links from the original lines during the include walk."""
+
+    def __init__(self, netlist_path: str) -> None:
+        super().__init__(reserved_names=("netlist.cir",), roots=())
+        self.netlist_path = netlist_path
+        self.links: list[DataFileLink] = []
+
+
+def data_file_links(netlist_path: str) -> tuple[DataFileLink, ...]:
+    """Discover the relative data files once for a sweep, including models
+    found only in includes. Leave unresolved includes to the engine."""
+    stager = _ClosureStager(os.path.abspath(netlist_path))
+    try:
+        sim_staging._stage_netlist_with(stager, stager.netlist_path, "netlist.cir")
+    except IncludeStagingError:
+        pass
+    return tuple(stager.links)
+
+
+def link_data_files(
+    netlist_path: str, corner_dir: str, *, links: Sequence[DataFileLink] | None = None
+) -> tuple[str, ...]:
     """Make every data file the netlist closure's ``filesource`` models read
     resolvable from ``corner_dir``, the directory the engine runs in: each
     relative reference is linked there under the name it is written with
     (copied when a symlink cannot be made). An absolute name already
     resolves. A missing file is a :class:`SimError` naming it, raised before
-    the launch. Returns the names linked, in closure order."""
-    netlist_path = os.path.abspath(netlist_path)
-    netlist_dir = os.path.dirname(netlist_path)
+    the launch. Reuse the sweep's ``links`` when supplied. Returns the names
+    linked, in closure order."""
+    if links is None:
+        links = data_file_links(netlist_path)
     linked: list[str] = []
-    for carrier, refs in _closure_refs(netlist_path):
-        for ref in refs:
-            if not ref.target or "$" in ref.target or os.path.isabs(ref.target):
-                continue
-            path = resolve_data_file(ref.target, netlist_dir)
-            if not os.path.isfile(path):
-                raise SimError(
-                    f"{_where(carrier, ref)}: data file {ref.target!r} not found "
-                    f"(looked for '{path}') -- a relative `file=` is resolved "
-                    "beside the request's netlist, never against the working "
-                    "directory or an included file's directory"
-                )
-            linked.append(_link(path, corner_dir, ref.target, carrier))
+    for link in links:
+        if not os.path.isfile(link.path):
+            raise SimError(
+                f"{_where(link.carrier, link.ref)}: data file {link.ref.target!r} "
+                f"not found (looked for '{link.path}') -- a relative `file=` is "
+                "resolved beside the request's netlist, never against the "
+                "working directory or an included file's directory"
+            )
+        linked.append(_link(link.path, corner_dir, link.ref.target, link.carrier))
     return tuple(linked)
-
-
-def _closure_refs(netlist_path: str) -> list[tuple[str, list[DataFileRef]]]:
-    """``(file, refs)`` for the netlist and each deck file of its include
-    closure. An unresolvable include is left to the engine to report; the
-    netlist itself is still read."""
-    stager = _ClosureStager(reserved_names=("netlist.cir",), roots=())
-    stager.netlist_path = netlist_path
-    carriers = [netlist_path]
-    try:
-        staged = sim_staging._stage_netlist_with(stager, netlist_path, "netlist.cir")
-    except IncludeStagingError:
-        pass
-    else:
-        carriers += [
-            item.source_path
-            for item in staged.includes
-            if item.source_path is not None and not isinstance(item, StagedDataFile)
-        ]
-    found = []
-    for carrier in carriers:
-        if carrier and os.path.isfile(carrier):
-            with open(carrier, encoding="utf-8", errors="replace") as handle:
-                found.append((carrier, data_file_refs(handle.read().splitlines())))
-    return found
-
-
-class _ClosureStager(_LocalIdentityStager):
-    """The local-identity walker as :func:`link_data_files` needs it: a
-    missing data file is recorded, not refused, so the linker can name it
-    with the engine's resolution rule instead of a closure error."""
-
-    lenient_data = True
 
 
 def _link(path: str, corner_dir: str, target: str, carrier: str) -> str:
@@ -315,7 +325,7 @@ def _link(path: str, corner_dir: str, target: str, carrier: str) -> str:
             "backend flattens the staged name; a local run keeps it as written)"
         )
     if os.path.lexists(destination):
-        if os.path.samefile(destination, path):
+        if os.path.exists(destination) and os.path.samefile(destination, path):
             return target
         raise SimError(
             f"filesource data file {target!r} would overwrite '{destination}', "

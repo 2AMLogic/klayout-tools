@@ -1,58 +1,24 @@
-"""Tests for staging the data file an XSPICE ``filesource`` model reads
-(issue #11656, `src/klayout_tools/sim_staging_data.py`).
+"""Submit-side staging, refusals and provenance for XSPICE filesource (#11656).
 
-The gap this module closes: a netlist that replays a precomputed stimulus
-with ``.model <m> filesource (file="noise.dat")`` could not run off-host --
-the data file was never uploaded, since the stager followed only the
-``.include``/``.lib`` closure -- and a relative name did not run locally
-either, because ngspice opens it beside the *top-level deck*, which for
-`klt sim` is the per-corner directory it writes, not the netlist's own.
-
-One rule on both hosts: a relative ``file=`` is beside the request's
-``netlist``. The submitting host stages the file like an include and
-rewrites the reference; the executing host links it into the corner
-directory before the engine launches. These tests are pure path resolution
-over ``tmp_path``; the ngspice measurements are in the ``needs_ngspice``
-cases at the end.
+A relative file= resolves beside the request's netlist, even when an include
+carries the model. The worker receives the data like an include, with the
+reference rewritten to the staged name.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import shutil
 
 import pytest
 
-from klayout_tools import sim, sim_checkpoint
+from helpers.sim_filesource import DATA, MODEL, _deck, _write
+from klayout_tools import sim_checkpoint
 from klayout_tools import sim_staging as st
 from klayout_tools import sim_staging_data as sd
 from klayout_tools.sim import SimError
 from klayout_tools.sim_provenance import closure_entries
 
-DATA = "0 0\n10u 0.5\n20u 1\n30u 0.5\n40u 0\n"
-MODEL = (
-    ".model filesrc filesource (file={file}\n"
-    "+ amploffset=[0] amplscale=[1] timescale=1)\n"
-    "a1 %vd([n 0]) filesrc\n"
-    "r1 n 0 1k\n"
-)
 REQUEST = {"engine": "ngspice", "models": {"pdk": "sky130A"}}
-
-
-def _write(tmp_path, name: str, text: str, binary: bool = False):
-    path = tmp_path / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if binary:
-        path.write_bytes(text)
-    else:
-        path.write_text(text)
-    return path
-
-
-def _deck(tmp_path, file: str = '"noise.dat"', body: str = MODEL):
-    _write(tmp_path, "noise.dat", DATA)
-    return _write(tmp_path, "tb.cir", f"* tb\n{body.format(file=file)}.end\n")
 
 
 def _stage(netlist_path, **overrides):
@@ -113,6 +79,28 @@ def test_both_off_host_backends_deliver_the_data_file(tmp_path, backend):
 
     assert [item.staged_name for item in job.files] == ["netlist.cir", "noise.dat"]
     assert 'file="noise.dat"' in job.netlist.netlist.content
+
+
+def test_two_references_on_one_line_keep_their_offsets_and_staging_order(tmp_path):
+    """Even a card with repeated parameters must not corrupt the line when
+    flattening the first path shifts the second value."""
+    _write(tmp_path, "first/record.dat", DATA)
+    _write(tmp_path, "second/record.dat", DATA)
+    netlist = _write(
+        tmp_path,
+        "tb.cir",
+        '.model fs filesource (file="first/record.dat" file="second/record.dat")\n',
+    )
+
+    staged = _stage(netlist)
+
+    assert [item.staged_name for item in staged.includes] == [
+        "record.dat",
+        "inc1_record.dat",
+    ]
+    assert staged.netlist.content == (
+        '.model fs filesource (file="record.dat" file="inc1_record.dat")\n'
+    )
 
 
 def test_data_file_named_by_an_included_file_is_staged(tmp_path):
@@ -230,6 +218,37 @@ def test_absolute_data_file_under_a_forwarded_pdk_root_is_left_to_the_runner(tmp
     assert [item.staged_name for item in staged.files] == ["netlist.cir"]
 
 
+def test_staged_model_library_does_not_follow_filesource_data(tmp_path):
+    """The model reader consumes even an unused section's text dependencies.
+    Only the netlist closure stages filesource data."""
+    netlist = _write(tmp_path, "tb.cir", "R1 n 0 1k\n")
+    _write(
+        tmp_path,
+        "models/top.lib",
+        ".lib tt\n* selected\n.endl tt\n.lib ss\n.include stim.inc\n.endl ss\n",
+    )
+    _write(tmp_path, "models/stim.inc", MODEL.format(file='"missing.dat"'))
+    request = {
+        "models": {"lib": "models/top.lib"},
+        "corners": {"process": ["tt"]},
+        "options": {"stage_model_inputs": True},
+    }
+
+    job = st.stage_sim_job(
+        request,
+        str(netlist),
+        request_dir=str(tmp_path),
+        netlist_staged_name="netlist.cir",
+        backend="batch",
+    )
+
+    assert [item.staged_name for item in job.files] == [
+        "netlist.cir",
+        "top.lib",
+        "stim.inc",
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # Refusals at submit, before any upload
 # --------------------------------------------------------------------------- #
@@ -319,7 +338,8 @@ def test_non_utf8_netlist_naming_a_data_file_is_refused_not_re_encoded(tmp_path)
     """The reference must be rewritten, so its carrier has to be decodable,
     exactly like a netlist with an include."""
     card = MODEL.format(file='"noise.dat"').encode("latin-1") + b"* caf\xe9\n"
-    netlist = _write(tmp_path, "tb.cir", card, binary=True)
+    netlist = tmp_path / "tb.cir"
+    netlist.write_bytes(card)
     (tmp_path / "noise.dat").write_bytes(DATA.encode("latin-1") + b"caf\xe9\n")
 
     with pytest.raises(st.IncludeStagingError) as excinfo:
@@ -383,138 +403,3 @@ def test_design_only_scan_uploads_no_data_file(tmp_path):
     staged = _stage(netlist, design_only=True)
 
     assert [item.staged_name for item in staged.files] == ["netlist.cir"]
-
-
-# --------------------------------------------------------------------------- #
-# Executing host: the corner directory can resolve the name
-# --------------------------------------------------------------------------- #
-
-
-def test_link_data_files_links_relative_references_into_the_corner_dir(tmp_path):
-    """A relative name is linked under the name it is written with, parents
-    created; an absolute name is left to the engine; the same file twice
-    is linked once."""
-    outside = _write(tmp_path, "elsewhere/abs.dat", DATA)
-    _write(tmp_path, "data/noise.dat", DATA)
-    _write(tmp_path, "sub/stim.inc", MODEL.format(file='"data/noise.dat"'))
-    netlist = _write(
-        tmp_path,
-        "tb.cir",
-        '* tb\n.include "sub/stim.inc"\n'
-        f'.model abs filesource (file="{outside}" amploffset=[0] amplscale=[1])\n',
-    )
-    corner = tmp_path / "corner"
-
-    linked = sd.link_data_files(str(netlist), str(corner))
-
-    assert linked == ("data/noise.dat",)
-    assert os.path.isfile(corner / "data" / "noise.dat")
-    assert not os.path.lexists(corner / "elsewhere")
-
-
-def test_link_data_files_copies_when_a_symlink_cannot_be_made(tmp_path, monkeypatch):
-    netlist = _deck(tmp_path)
-
-    def refuse(*_args, **_kwargs):
-        raise OSError("no symlinks here")
-
-    monkeypatch.setattr(os, "symlink", refuse)
-    sd.link_data_files(str(netlist), str(tmp_path / "corner"))
-
-    assert (tmp_path / "corner" / "noise.dat").read_bytes() == DATA.encode("utf-8")
-
-
-def test_link_data_files_names_a_missing_file_before_the_launch(tmp_path):
-    netlist = _deck(tmp_path)
-    (tmp_path / "noise.dat").unlink()
-
-    with pytest.raises(SimError) as excinfo:
-        sd.link_data_files(str(netlist), str(tmp_path / "corner"))
-
-    message = str(excinfo.value)
-    assert "data file 'noise.dat' not found" in message
-    assert "stimulus" not in message
-    assert "beside the request's netlist" in message
-
-
-def test_link_data_files_names_a_missing_file_carried_by_an_include(tmp_path):
-    """The linker's walk tolerates the missing file so that it -- not a
-    closure error, and not the engine -- names it with the resolution rule."""
-    _write(tmp_path, "sub/stim.inc", MODEL.format(file='"noise.dat"'))
-    netlist = _write(tmp_path, "tb.cir", '* tb\n.include "sub/stim.inc"\n')
-
-    with pytest.raises(SimError) as excinfo:
-        sd.link_data_files(str(netlist), str(tmp_path / "corner"))
-
-    assert "stim.inc' line 1" in str(excinfo.value)
-
-
-def test_link_data_files_refuses_a_name_that_escapes_the_corner_dir(tmp_path):
-    """A local run keeps the name as written, so ``..`` would resolve outside
-    the corner directory: refused, with the off-host remedy named."""
-    _write(tmp_path, "noise.dat", DATA)
-    netlist = _deck(tmp_path)
-    moved = _write(
-        tmp_path, "sub/tb.cir", netlist.read_text().replace("noise", "../noise")
-    )
-
-    with pytest.raises(SimError) as excinfo:
-        sd.link_data_files(str(moved), str(tmp_path / "corner"))
-
-    assert "outside the corner directory" in str(excinfo.value)
-    assert "flattens" in str(excinfo.value)
-
-
-# --------------------------------------------------------------------------- #
-# The engine, when ngspice is installed: same rule, same meaning
-# --------------------------------------------------------------------------- #
-
-needs_ngspice = pytest.mark.skipif(
-    shutil.which("ngspice") is None, reason="ngspice absent"
-)
-
-
-def _run(tmp_path, netlist):
-    request = tmp_path / "request.json"
-    request.write_text(
-        json.dumps(
-            {
-                "engine": "ngspice",
-                "netlist": str(netlist),
-                "analysis": {"kind": "tran", "args": "0.1u 40u"},
-                "measurements": [{"name": "vmax", "spice": ".meas tran vmax MAX v(n)"}],
-            }
-        )
-    )
-    outdir = str(tmp_path / "out")
-    return sim.run_sim(str(request), artifacts_dir=outdir, backend="local")
-
-
-@needs_ngspice
-def test_local_run_resolves_a_relative_file_beside_the_netlist(tmp_path):
-    """The acceptance for the local backend: a relative ``file=`` runs with
-    the meaning it has off-host. Before #11656 this ended ``ngspice_fatal``
-    (``cannot open file``), because the engine read the deck klt writes into
-    the corner directory."""
-    netlist = _deck(tmp_path)
-
-    report = _run(tmp_path, netlist)
-
-    assert report["status"] == "pass"
-    corner = report["corners"][0]
-    assert corner["status"] == "pass"
-    assert corner["measurements"][0]["value"] == pytest.approx(0.999, abs=0.01)
-    closure = report["environment"]["netlist_closure"]
-    assert len(closure) == 2
-    assert closure[1]["sha256"] != closure[0]["sha256"]
-
-
-@needs_ngspice
-def test_local_run_fails_naming_a_missing_data_file(tmp_path):
-    netlist = _deck(tmp_path)
-    (tmp_path / "noise.dat").unlink()
-
-    with pytest.raises(SimError) as excinfo:
-        _run(tmp_path, netlist)
-
-    assert "data file 'noise.dat' not found" in str(excinfo.value)
