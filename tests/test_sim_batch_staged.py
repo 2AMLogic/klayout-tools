@@ -1,17 +1,10 @@
-"""A job its client stopped waiting for is named on stderr (#11334).
-
-A launch the fleet refuses for capacity leaves the staged job queued on the
-fleet. Before this the terminal diagnostic never said so: a lone job's
-``--wait-for-capacity`` run exited with the ``batch_no_capacity`` envelope
-that omits the job id, and a set member's final staged id was only in its
-entry. ``launch_single_job`` now names the job for a lone launch, and
-``run_with_capacity_retries`` names it when a set member ends -- while its
-siblings are still running.
-"""
+"""Terminal staged-job diagnostics for lone launches and batch-set members
+whose capacity wait and retries are exhausted (#11334)."""
 
 from __future__ import annotations
 
 import json
+import shlex
 import threading
 import time
 
@@ -31,10 +24,9 @@ from klayout_tools.cli import main
 from klayout_tools.sim_batch_capacity_watch import refusal_reason
 from klayout_tools.sim_batch_observer import current_job_observer
 from klayout_tools.sim_batch_staged import (
-    left_on_fleet,
     staged_advice,
     staged_job_message,
-    staged_jobs_message,
+    staged_member_message,
 )
 from klayout_tools.sim_set_tracker import _ShardTracker
 from test_sim_batch import (
@@ -52,6 +44,7 @@ from test_sim_batch import (
 from test_sim_batch_fleet_status import inventory
 from test_sim_set_stall_retry import _Cancel, _fleet_job_store, _Runs, _shards
 from test_sim_set_unsupported_withdrawal import UNKNOWN_VERB
+from test_sim_set_withdrawal_races import _clocked_polls
 
 _CODE = "batch_no_capacity"
 _STILL_QUEUED = (
@@ -69,16 +62,23 @@ class _RefusingFleet(_FakeRunner):
         super().__init__()
         self.verb = verb
         self.refusal = refusal
+        self.cancelled = set()
 
     def __call__(self, argv, timeout_s):
         if argv[1:2] == ["cancel-queued"] and not self.verb:
             self.calls.append(list(argv))
             return fake_completed(returncode=2, stderr=UNKNOWN_VERB)
+        if argv[1:2] == ["cancel"]:
+            self.calls.append(list(argv))
+            self.cancelled.add(argv[2])
+            return fake_completed()
         if argv[1] == "launch" and "--apply" in argv:
             self.calls.append(list(argv))
             return fake_completed(returncode=75, stderr=self.refusal)
         if argv[-2].endswith("/status.json"):
             self.calls.append(list(argv))
+            if argv[-2].split("/")[-2] in self.cancelled:
+                return fake_completed('{"state":"cancelled"}')
             return fake_completed(returncode=1, stderr="NoSuchKey")
         if argv[1:3] == ["status", "--json"]:
             self.calls.append(list(argv))
@@ -127,6 +127,8 @@ def test_a_lone_job_whose_wait_ran_out_is_named_as_left_queued(
     fleet = _install(monkeypatch, _RefusingFleet(refusal=refusal))
     _write_body(tmp_path)
     path = _write_request(tmp_path, _batch_request(tmp_path))
+    path = path.rename(tmp_path / "original request.json")
+    _fleet_job_store(tmp_path)
     out = str(tmp_path / "out")
 
     assert (
@@ -161,8 +163,9 @@ def test_a_lone_job_whose_wait_ran_out_is_named_as_left_queued(
     assert notice == (
         f"klt sim: batch job {job_id}: launch refused [{code}] -- capacity wait "
         f"budget of 600s exhausted; batch job {job_id} {_STILL_QUEUED}; "
-        f"check it with klt sim --job-status {job_id}; "
-        f"cancel it with klt sim --cancel {job_id}"
+        f"check it with klt sim '<request>' --job-status {job_id}; "
+        f"cancel it with klt sim '<request>' --cancel {job_id} "
+        "(replace <request> with the original request file path)"
     )
     assert err.index(notice) < err.index('"schema_version"')
     launches = fleet.argvs_matching("launch", "--apply")
@@ -173,9 +176,21 @@ def test_a_lone_job_whose_wait_ran_out_is_named_as_left_queued(
     assert "cp" in upload  # one descriptor uploaded, retried under the same id
     assert fleet.argvs_matching("cancel") == []
 
-    # Following the advice (the request supplies the fleet it staged the job on).
-    assert main(["sim", str(path), "--job-status", job_id, "--format", "json"]) == 0
-    assert json.loads(capsys.readouterr().out)["state"] == "pending"
+    # Execute the advertised commands, substituting only the explicitly named
+    # placeholder. The original request is the only source of fleet settings.
+    commands, _ = notice.split(" (replace <request>", 1)
+    check, cancel = commands.split("; check it with ")[1].split("; cancel it with ")
+    for command, expected in (
+        (check, "pending"),
+        (cancel, "cancelled"),
+        (check, "cancelled"),
+    ):
+        argv = [
+            str(path) if arg == "<request>" else arg for arg in shlex.split(command)
+        ]
+        assert argv[0] == "klt" and main(argv[1:]) == 0
+        assert expected in capsys.readouterr().out
+    assert fleet.cancelled == {job_id}
 
 
 def test_a_lone_job_that_launched_after_waiting_prints_no_notice(tmp_path, capsys):
@@ -208,48 +223,54 @@ def test_the_text_qualifies_the_disposition_and_names_how_to_inspect():
     ) == (
         "klt sim: batch job klt-sim-1: launch refused [batch_no_capacity] -- no "
         f"capacity wait budget (one attempt); batch job klt-sim-1 {_STILL_QUEUED}; "
-        "check it with klt sim --job-status klt-sim-1; "
-        "cancel it with klt sim --cancel klt-sim-1"
+        "check it with klt sim '<request>' --job-status klt-sim-1; "
+        "cancel it with klt sim '<request>' --cancel klt-sim-1 "
+        "(replace <request> with the original request file path)"
     )
-    several = (
-        "check each with klt sim r.json --job-status <job id>; "
-        "cancel each with klt sim r.json --cancel <job id>"
+    assert staged_advice("r file.json", "j1") == (
+        "check it with klt sim 'r file.json' --job-status j1; "
+        "cancel it with klt sim 'r file.json' --cancel j1"
     )
-    assert staged_advice("r.json", ["j1", "j2"]) == several
-    assert staged_jobs_message("r.json", ["j1", "j2"], code=_CODE, queued=False) == (
-        "klt sim: notice: r.json: batch job j1, j2 (batch_no_capacity) left submitted "
-        "and not collected by this client -- the fleet listed an instance for they, "
-        f"so they may be running uncollected; {several}"
-    )
-    assert staged_jobs_message(
-        "r.json", ["j1"], code="batch_poll_timeout", queued=True
+    assert staged_member_message(
+        "r.json", "j1", {"last_state": "pending"}, code=_CODE
     ) == (
-        f"klt sim: notice: r.json: batch job j1 (batch_poll_timeout) {_STILL_QUEUED}; "
+        f"klt sim: notice: r.json: batch job j1 (batch_no_capacity) {_STILL_QUEUED}; "
         "check it with klt sim r.json --job-status j1; "
         "cancel it with klt sim r.json --cancel j1"
     )
-    assert staged_jobs_message("r.json", ["j1", "j2"], code=_CODE, queued=True) == (
-        "klt sim: notice: r.json: batch job j1, j2 (batch_no_capacity) left submitted, "
-        "not launched and not withdrawn by this client -- as far as it observed they "
-        f"are queued (pending) and may still hold launch reservations; {several}"
+
+
+@pytest.mark.parametrize(
+    "state, evidence, detail",
+    [
+        ("pending", {"allocation_confirmed": True}, "fleet confirmed an allocation"),
+        ("pending", {"launch_acknowledged": True}, "allocation is unconfirmed"),
+        ("running", {}, "last observed state was running"),
+    ],
+)
+def test_a_possible_live_job_is_not_described_as_queued(state, evidence, detail):
+    message = staged_member_message(
+        "r.json", "j1", {"last_state": state, **evidence}, code=_CODE
     )
+    assert detail in message and "may be running uncollected" in message
+    assert "--job-status j1" in message
+    assert "--cancel" not in message and "not launched" not in message
 
 
-def test_left_on_fleet_reads_the_tracker():
+def test_unfinished_snapshot_preserves_allocation_and_omits_retired_jobs():
     tracker = _ShardTracker()
-    tracker.on_job("a")
-    tracker.on_job("b")
-    assert left_on_fleet(tracker) == (["a", "b"], True)  # no retries: all staged
-    tracker.on_state("a", "done")
-    assert left_on_fleet(tracker) == (["b"], True)  # a finished job is not left
-    tracker.on_state("a", "cancelled")
-    tracker.on_job("b")
-    tracker.hold_pending(["b"])
-    assert left_on_fleet(tracker) == (["b"], True)  # only the outstanding id
-    tracker.on_state("b", "launched")
-    assert left_on_fleet(tracker) == (["b"], False)
-    tracker.on_state("b", "done")
-    assert left_on_fleet(tracker) == ([], True)
+    tracker.on_job("retired")
+    tracker.retire_for_retry(["retired"], queued=True)
+    tracker.on_state("finished", "done")
+    tracker.on_job("queued")
+    tracker.on_launched("allocated", True)
+    tracker.on_launched("acknowledged", False, defer_unconfirmed=False)
+    _, jobs = tracker.unfinished_snapshot()
+    assert set(jobs) == {"queued", "allocated", "acknowledged"}
+    assert jobs["allocated"]["allocation_confirmed"] is True
+    assert jobs["acknowledged"]["launch_acknowledged"] is True
+    assert tracker.pending_job() == "queued"
+    assert all("launch_acknowledged" not in row for row in tracker.summary(None))
 
 
 # --------------------------------------------------------------------------- #
@@ -330,6 +351,75 @@ def test_a_member_refused_without_retries_is_named_too(tmp_path, monkeypatch, ca
     assert fleet.argvs_matching("cancel") == []
     (notice,) = _notices("\n".join(lines), entry["request"])
     assert f"batch job {launch[3]} (batch_no_capacity)" in notice
+
+
+class _MixedFleet(_RefusingFleet):
+    """First shard gets positive allocation evidence, without a status file."""
+
+    def __init__(self):
+        super().__init__()
+        self.allocated = None
+
+    def __call__(self, argv, timeout_s):
+        if argv[1] == "launch" and "--apply" in argv and self.allocated is None:
+            self.calls.append(list(argv))
+            self.allocated = argv[3]
+            return fake_completed(f"launched 1 instance(s) for job {self.allocated}\n")
+        return super().__call__(argv, timeout_s)
+
+
+def test_set_notice_distinguishes_allocated_and_refused_shards(
+    tmp_path, monkeypatch, capsys
+):
+    fleet = _MixedFleet()
+    clock = _FakeClock()
+    monkeypatch.setattr(sb, "_run_subprocess", fleet)
+    monkeypatch.setattr(sb, "time", _SbTime(clock))
+    _clocked_polls(monkeypatch, clock)
+    monkeypatch.setattr(sb, "_abortable_sleep", lambda _: clock.sleep)
+    _write_body(tmp_path)
+    _fleet_job_store(tmp_path)
+    request = _batch_request(tmp_path, corners={"temperature_c": [27, 50]})
+    request["batch"].update(
+        max_units_per_job=1,
+        max_concurrent_jobs=1,
+        poll_interval_s=0.01,
+        poll_timeout_s=0.1,
+    )
+    path = _write_request(tmp_path, request).rename(tmp_path / "mixed request.json")
+    out = tmp_path / "out"
+    sim_set.run_sim_set(
+        [str(path)],
+        outdir=str(out),
+        capacity_retries=1,
+        member_capacity_retries=0,
+        sleep=lambda _: None,
+    )
+    shard_map = json.loads((out / path.stem / sb.BATCH_SHARDS_FILENAME).read_text())
+    allocated, queued = shard_map["shards"]
+    assert allocated["job_id"] == fleet.allocated
+    assert (
+        allocated["state"] == "launched" and allocated["allocation_confirmed"] is True
+    )
+    assert queued["state"] == "submitted" and not queued.get("allocation_confirmed")
+    lines = capsys.readouterr().err.splitlines()
+    for row in (allocated, queued):
+        (line,) = [
+            line
+            for line in lines
+            if line.startswith("klt sim: notice:")
+            and f"batch job {row['job_id']} (batch_no_capacity)" in line
+        ]
+        assert f"klt sim {shlex.quote(str(path))} --job-status {row['job_id']}" in line
+        if row is allocated:
+            assert (
+                "fleet confirmed an allocation" in line
+                and "may be running uncollected" in line
+            )
+            assert "--cancel" not in line and "not launched" not in line
+        else:
+            assert _STILL_QUEUED in line and f"--cancel {row['job_id']}" in line
+    assert fleet.argvs_matching("cancel") == []
 
 
 class _Refused:

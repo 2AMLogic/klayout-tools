@@ -1,12 +1,5 @@
-"""What one ``klt sim --batch-set`` member's client observed of each of its
-batch jobs (shards), and the ``--capacity-retries`` state the member's worker
-thread and the set's scheduler thread share (issues #5014, #5324, #9725,
-#9993).
-
-Split out of :mod:`klayout_tools.sim_set_runtime`, which re-exports
-:class:`_ShardTracker`, to keep that module under the file-size ceiling, as
-:mod:`klayout_tools.sim_set_member` is.
-"""
+"""Per-member shard observations and capacity-retry state shared by the
+batch-set worker and scheduler (issues #5014, #5324, #9725, #9993)."""
 
 from __future__ import annotations
 
@@ -118,14 +111,13 @@ class _ShardTracker:
         With set retries enabled the worker verifies unconfirmed allocation.
         Otherwise an unconfirmed launch remains subject to the stall budget.
         """
-        if not allocated and not defer_unconfirmed:
-            return
         with self._lock:
             self._register_pending(job_id)
             self._historical_jobs.discard(job_id)
-            self._jobs[job_id]["launch_acknowledged"] = True
+            job = self._jobs[job_id]
+            job.update(launch_acknowledged=True, defer_unconfirmed=defer_unconfirmed)
             if allocated:
-                self._jobs[job_id]["allocation_confirmed"] = True
+                job["allocation_confirmed"] = True
 
     def bind_allocation_record(
         self, config: BatchConfig, job_id: str, record: AllocationRecord
@@ -252,14 +244,14 @@ class _ShardTracker:
         include_acknowledged: bool = False,
     ) -> str | None:
         """First pending job past its budget in this snapshot (lock held)."""
-        for job_id, job in self._jobs.items():
+        for job_id, job in self._active_jobs():
             since = job["since"]
             if since_floor is not None:
                 since = max(since, since_floor)
             if (
                 _unallocated_pending(job)
                 and not job.get("awaiting_retry")
-                and (include_acknowledged or not job.get("launch_acknowledged"))
+                and (include_acknowledged or not job.get("defer_unconfirmed"))
                 and now - since > budget_s
             ):
                 return job_id
@@ -282,7 +274,7 @@ class _ShardTracker:
     def pending_job(self) -> str | None:
         """First job last seen pending, even after its worker returns (#5849)."""
         with self._lock:
-            for job_id, job in self._jobs.items():
+            for job_id, job in self._active_jobs():
                 if job["last_state"] == "pending":
                     return job_id
         return None
@@ -316,7 +308,7 @@ class _ShardTracker:
             ]
             refused = signal != "poll_timeout"
             if self._retries_spent >= limit or not self._can_retry(refused, budget_s):
-                if signal != "reported_refusal":
+                if signal != "reported_refusal" or not pending:
                     pending = [
                         j
                         for j, job in self._active_jobs()
@@ -382,13 +374,14 @@ class _ShardTracker:
     ) -> str | None:
         """A job still holding an abandoned member's slot, optionally past grace."""
         with self._lock:
-            for job_id in self._outstanding:
-                job = self._jobs[job_id]
-                if job["last_state"] not in BATCH_TERMINAL_STATES and (
-                    budget_s is None
-                    or self._clock() - max(since_floor, job["since"]) > budget_s
-                ):
-                    return job_id
+            if self._outstanding:
+                for job_id, job in self._active_jobs():
+                    if job["last_state"] not in BATCH_TERMINAL_STATES and (
+                        budget_s is None
+                        or self._clock() - max(since_floor, job["since"]) > budget_s
+                    ):
+                        return job_id
+                return None
         if budget_s is None:
             return self.pending_job()
         return self.stalled_job(budget_s, since_floor=since_floor)
@@ -468,6 +461,17 @@ class _ShardTracker:
         with self._lock:
             return self._retries_spent
 
+    def unfinished_snapshot(
+        self,
+    ) -> tuple[BatchConfig | None, dict[str, dict[str, Any]]]:
+        """Active nonterminal jobs, with their allocation evidence and fleet."""
+        with self._lock:
+            return self._fleet, {
+                job_id: dict(job)
+                for job_id, job in self._active_jobs()
+                if job["last_state"] not in BATCH_TERMINAL_STATES
+            }
+
     def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:
         """Per-shard rows (job id order of first sight); shards a
         ``--collect-partial`` read left unfinished carry the state it read."""
@@ -476,13 +480,7 @@ class _ShardTracker:
                 k: {
                     x: y
                     for x, y in v.items()
-                    if x
-                    not in (
-                        "since",
-                        "awaiting_retry",
-                        "launch_acknowledged",
-                        "allocation_confirmed",
-                    )
+                    if x in ("last_state", "interrupted_observations", "error")
                 }
                 for k, v in self._jobs.items()
             }

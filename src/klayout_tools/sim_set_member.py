@@ -47,7 +47,6 @@ from .sim_batch_staged import (
     _ids,
     _shell_arg,
     announce_staged_jobs,
-    left_on_fleet,
 )
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
@@ -329,7 +328,9 @@ def run_with_capacity_retries(
 def _announce_staged_jobs(path: str, tracker: _ShardTracker, code: str | None) -> None:
     """Name the jobs a member ending on a capacity ``code`` leaves on the fleet."""
     if code in CAPACITY_CODES:
-        announce_staged_jobs(path, *left_on_fleet(tracker), code=code)
+        tracker.refresh_allocations()
+        _, jobs = tracker.unfinished_snapshot()
+        announce_staged_jobs(path, jobs, code=code)
 
 
 def _raise_exhausted_stall(

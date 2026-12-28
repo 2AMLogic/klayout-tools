@@ -9,6 +9,8 @@ state is re-filled at the next scan while a sibling's job holds another.
 
 from __future__ import annotations
 
+import json
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -16,10 +18,24 @@ from types import SimpleNamespace
 
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_set, sim_set_member, sim_set_runtime
+from klayout_tools import sim_batch as sb
+from klayout_tools.sim_batch_async import read_job_status
+from klayout_tools.sim_batch_cancel import cancel_job
 from klayout_tools.sim_batch_observer import current_job_observer
-from test_sim_batch import _fake_report, _write_set
-from test_sim_set_stall_retry import _Cancel, _Pass, _Runs
+from test_sim_batch import (
+    _CAPACITY_REFUSAL,
+    _fake_report,
+    _FakeClock,
+    _FakeRunner,
+    _SbTime,
+    _sim_report,
+    _status,
+    _write_set,
+)
+from test_sim_batch_fleet_status import inventory
+from test_sim_set_stall_retry import _Cancel, _fleet_job_store, _Pass, _Runs
 
 _REFUSED = "batch_no_capacity"
 
@@ -306,3 +322,142 @@ def test_a_released_slot_opens_inside_the_grace_window_and_the_rest_wait_it_out(
     assert "job-req0.2" in last["error"]["message"] and last["job_ids"] == []
     for index in (0, 1):
         assert by_index[index]["job_ids"] == [f"job-req{index}.2"]
+
+
+class _AdmissionFleet(_FakeRunner):
+    """Real batch-set workers, with two exhausted members and two live jobs."""
+
+    def __init__(self, release):
+        super().__init__()
+        self.clock = _FakeClock()
+        self.release = release
+        self.jobs = {}
+        self.members = {}
+        self.cancelled = set()
+        self.held_reads = []
+        self.live = set()
+        self.outputs = {"report.json": _sim_report()}
+
+    def __call__(self, argv, timeout_s):
+        if argv[1] == "launch" and "--apply" in argv:
+            self.calls.append(list(argv))
+            job_id = argv[3]
+            member = Path(current_job_observer().label).stem
+            self.members[job_id] = member
+            self.jobs.setdefault(member, []).append(job_id)
+            if member in ("req1", "req2"):
+                self.clock.sleep(601)  # exhaust the launch budget in one attempt
+                return fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
+            return fake_completed(f"launched 1 instance(s) for job {job_id}\n")
+        if argv[1] in ("cancel", "cancel-queued"):
+            self.calls.append(list(argv))
+            self.cancelled.add(argv[2])
+            return fake_completed(json.dumps({"job_id": argv[2], "state": "cancelled"}))
+        if argv[1:3] == ["status", "--json"]:
+            return fake_completed(json.dumps(inventory()))
+        if argv[-2].endswith("/status.json"):
+            return self._read(argv, timeout_s)
+        return super().__call__(argv, timeout_s)
+
+    def _read(self, argv, timeout_s):
+        job_id = argv[-2].split("/")[-2]
+        member = self.members[job_id]
+        if job_id in self.cancelled:
+            return fake_completed('{"state":"cancelled"}')
+        if member in ("req1", "req2"):
+            if timeout_s <= 30:
+                assert current_job_observer() is None
+                self.held_reads.append((job_id, timeout_s))
+                reads = sum(job == job_id for job, _ in self.held_reads)
+                # A missing/malformed status, timeout and even running state
+                # must leave this slot charged until a terminal read succeeds.
+                if reads == 3:
+                    raise subprocess.TimeoutExpired(argv, timeout_s)
+                responses = {
+                    1: fake_completed(returncode=1, stderr="NoSuchKey"),
+                    2: fake_completed("{"),
+                    4: fake_completed(
+                        returncode=255, stderr="Unable to locate credentials"
+                    ),
+                    5: fake_completed('{"state":"running"}'),
+                }
+                return responses.get(reads, fake_completed('{"state":"pending"}'))
+            return fake_completed('{"state":"pending"}')
+        if member in ("req0", "req3"):
+            if member not in self.live:
+                self.live.add(member)
+                return fake_completed(_status("running"))
+            assert self.release.wait(15)
+        return fake_completed(_status("done"))
+
+
+def test_fleet_cancellation_releases_only_its_ended_members_slot(tmp_path, monkeypatch):
+    _fast_scan(monkeypatch)
+    release = threading.Event()
+    fleet = _AdmissionFleet(release)
+    monkeypatch.setattr(sb, "_run_subprocess", fleet)
+    monkeypatch.setattr(sb, "time", _SbTime(fleet.clock))
+    paths = _write_set(tmp_path, 5)
+    _fleet_job_store(tmp_path)
+    for path in paths:
+        request = json.loads(Path(path).read_text())
+        request["batch"].update(poll_interval_s=0.01, poll_timeout_s=60)
+        Path(path).write_text(json.dumps(request))
+    out = tmp_path / "out"
+    result = {}
+
+    def drive():
+        result["report"] = sim_set.run_sim_set(
+            paths,
+            outdir=str(out),
+            max_in_flight=3,
+            capacity_wait_s=600,
+            capacity_retries=1,
+            sleep=lambda _: None,
+        )
+
+    worker = threading.Thread(target=drive, daemon=True)
+    worker.start()
+    try:
+
+        def ended():
+            manifest = json.loads((out / sim_set.MANIFEST_FILENAME).read_text())
+            return all(manifest["requests"][i]["status"] == "error" for i in (1, 2))
+
+        _wait_until(lambda: "req0" in fleet.live and ended(), 10)
+        first, second = (fleet.jobs[member][-1] for member in ("req1", "req2"))
+        _wait_until(
+            lambda: all(
+                sum(job == target for job, _ in fleet.held_reads) >= 5
+                for target in (first, second)
+            )
+        )
+        assert all(timeout <= 30 for _, timeout in fleet.held_reads)
+        assert set(fleet.jobs) == {"req0", "req1", "req2"}
+        assert len(fleet.jobs["req1"]) == len(fleet.jobs["req2"]) == 2
+        assert fleet.cancelled == {fleet.jobs["req1"][0], fleet.jobs["req2"][0]}
+
+        # Cancel through the fleet, exactly as an operator would. Neither
+        # ended member's observer is called by the test.
+        request = sim.load_request(paths[1])
+        assert read_job_status(request, first)["state"] == "pending"
+        assert cancel_job(request, first)["state"] == "cancelled"
+        assert read_job_status(request, first)["state"] == "cancelled"
+        _wait_until(lambda: "req3" in fleet.live)
+        _settle()
+        assert "req4" not in fleet.jobs and worker.is_alive()
+        request = sim.load_request(paths[2])
+        assert read_job_status(request, second)["state"] == "pending"
+        assert cancel_job(request, second)["state"] == "cancelled"
+        _wait_until(lambda: "req4" in fleet.jobs)
+    finally:
+        release.set()
+        worker.join(20)
+    assert not worker.is_alive()
+    assert len(fleet.jobs["req3"]) == len(fleet.jobs["req4"]) == 1
+    entries = result["report"]["requests"]
+    for i in (0, 3, 4):
+        assert entries[i]["error"] is None and entries[i]["report"] is not None
+        assert _shards(entries[i]) == {fleet.jobs[f"req{i}"][0]: "done"}
+    assert [entries[i]["error"]["code"] for i in (1, 2)] == [_REFUSED, _REFUSED]
+    assert [entries[i]["job_ids"] for i in (1, 2)] == [[first], [second]]
