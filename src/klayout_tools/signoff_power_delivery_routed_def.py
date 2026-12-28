@@ -159,7 +159,9 @@ def _supplies_without_grid(
     gridded = {
         net.get("name")
         for net in placed.get("special_nets") or []
-        if (net.get("stripe_segments") or 0) > 0 and (net.get("vias") or 0) > 0
+        if isinstance(net, dict)
+        and (net.get("stripe_segments") or 0) > 0
+        and (net.get("vias") or 0) > 0
     }
     uncovered = [
         name
