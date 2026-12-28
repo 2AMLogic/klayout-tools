@@ -188,7 +188,7 @@ def test_the_report_block_names_the_deck_and_its_digest(rail, tmp_path):
         "status": "written",
         "reason": None,
         "message": None,
-        "instance_line": "XVDD_RAIL west east",
+        "instance_line": "XVDD_RAIL west east VDD_RAIL",
     }
     assert sub["resistors"] == [
         {"a": "west", "b": "east", "resistance_ohm": pytest.approx(pair, rel=1e-12)}
@@ -235,7 +235,8 @@ def test_text_output_and_the_request_document(rail, tmp_path, capsys):
     text = capsys.readouterr().out
     assert "resistance_subcircuit:" in text
     assert "VDD_RAIL (net VDD): written" in text
-    assert "pins: west east  resistors: 1" in text and "XVDD_RAIL west east" in text
+    assert "pins: west east  resistors: 1" in text
+    assert "    XVDD_RAIL west east VDD_RAIL" in text.splitlines()
 
     request = {
         "schema": "klt.extract.request/1",
@@ -305,23 +306,24 @@ def test_ngspice_instantiates_the_deck_beside_the_schematic_cell(rail, tmp_path)
     reads the rail's 0.9 ohm in series."""
     deck = tmp_path / "rail.spice"
     report = extract(rail, [WEST, EAST], deck)
+    (sub,) = report["resistance_subcircuit"]["subcircuits"]
     (tmp_path / "tb.spice").write_text(
         "* rail in series with the schematic cell\n"
         f'.include "{deck.name}"\n'
         f'.include "{Path(report["netlist_path"]).name}"\n'
-        "VDD vdd_src 0 3.72\n"
-        "XRAIL vdd_src vdd_cell VDD_RAIL\n"
-        "XDUT vdd_cell RAIL\n"
-        "RLOAD vdd_cell 0 1k\n"
+        "VDD west 0 3.72\n"
+        f"{sub['instance_line']}\n"
+        "XDUT east RAIL\n"
+        "RLOAD east 0 1k\n"
         ".op\n"
-        ".control\nrun\nprint v(vdd_cell)\n.endc\n.end\n"
+        ".control\nrun\nprint v(east)\n.endc\n.end\n"
     )
     run = subprocess.run(
         [NGSPICE_BINARY, "-b", "tb.spice"], cwd=tmp_path, capture_output=True, text=True
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert "redefinition" not in (run.stdout + run.stderr).lower()
-    (reading,) = re.findall(r"v\(vdd_cell\) = (\S+)", run.stdout)
+    (reading,) = re.findall(r"v\(east\) = (\S+)", run.stdout)
     assert float(reading) == pytest.approx(3.72 * 1000 / 1000.9, rel=1e-5)
 
 

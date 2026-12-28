@@ -233,7 +233,7 @@ def port_network_subcircuits(
                     {"a": pins[a], "b": pins[b], "resistance_ohm": ohm}
                     for a, b, ohm in cards or ()
                 ],
-                "instance_line": " ".join([f"X{name}", *pins]),
+                "instance_line": " ".join([f"X{name}", *pins, name]),
             }
         )
     _refuse_name_clashes(results, circuit_names)

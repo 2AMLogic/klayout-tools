@@ -11184,16 +11184,16 @@ R1 west east 0.9
       "reason": null,
       "message": null,
       "resistors": [{"a": "west", "b": "east", "resistance_ohm": 0.9}],
-      "instance_line": "XVDD_RAIL west east"
+      "instance_line": "XVDD_RAIL west east VDD_RAIL"
     }
   ]
 }
 ```
 
 **Formal pin order.** Each block is `.SUBCKT <net>_RAIL` followed by that
-net's ports in the order they were declared, and every `X` instance must
-connect them in that order. `subcircuits[].pins` is the order,
-`subcircuits[].instance_line` the `X` card with it filled in.
+net's ports in declaration order. `subcircuits[].instance_line` gives an
+`X` card with one node per pin in that order, followed by the subcircuit
+name. Replace the node names with the corresponding nodes in your testbench.
 
 **In series with the schematic cell.** Include the deck beside the cell's own
 netlist and wire the rail between the supply and the cell's pin. Here the rail
@@ -11209,7 +11209,7 @@ rail would read 3.72 V.
 .include "vdd_rail.spice"
 .include "rail.spice"
 VDD vdd_src 0 3.72
-XRAIL vdd_src vdd_cell VDD_RAIL
+XVDD_RAIL vdd_src vdd_cell VDD_RAIL
 XDUT vdd_cell RAIL
 RLOAD vdd_cell 0 1k
 .op
@@ -11220,9 +11220,9 @@ print v(vdd_cell)
 .end
 ```
 
-Run it with `ngspice -b tb.spice`. A three-port block has more pins than the
-two a series connection needs; connect each remaining pin to where it goes in
-the circuit, since a pin left off an `X` card floats.
+Run it with `ngspice -b tb.spice`. For a block with more ports, supply a node
+for every pin. To leave a pin floating, give it a unique node with no other
+connections.
 
 **What the deck holds.** One block per net that has declared ports, in
 `parasitics.nets[]` order, and plain `R<n> <a> <b> <value>` cards at 12
@@ -12243,7 +12243,7 @@ numbering described in
 | `spef_content_hash` | string \| `null`          | Additive field (issue #9586). `sha256:<hex>` of the written SPEF file's bytes when `--spef` was given; `null` otherwise. Stable across checkouts at one klt version (the SPEF's `*DATE` is fixed, issue #1627; `*VERSION` names the klt version, so a pin bump moves the digest even when the parasitics did not — see "Comparing SPEFs across klt pins", issue #11544), and the same form `klt sta`'s `spef_content_hash` reports. **Same digest of the same bytes as `spef_sha256` (next row)**, differing only in the `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This prefixed form is for a consumer that cites the SPEF the way `klt sta` does, so a committed extract report and a committed STA report match; the bare-hex `spef_sha256` is the form `--backend batch` verifies against. Both are `null` when `--spef` was omitted. See "SPEF export". |
 | `spef_sha256`      | string \| `null`           | Additive field (issue #9587). SHA-256 hex digest of the written SPEF bytes. **Same digest of the same bytes as `spef_content_hash` (previous row)**, without its `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This bare-hex form is the one `--backend batch` verifies the collected SPEF against, matching `netlist_sha256`; the `sha256:`-prefixed `spef_content_hash` is the form `klt sta` records. Both are `null` when `--spef` was omitted, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). The SPEF header's `*DATE` is a fixed placeholder, so repeated runs on one build give the same digest; like `netlist_sha256` it hashes written bytes, so do not pin it across `klayout` builds or klt pins (`*VERSION` names the klt version — "Comparing SPEFs across klt pins", issue #11544). `--backend batch` checks the SPEF it collects from the runner against it (see "Batch backend"). |
 | `subcircuit`       | object \| `null`           | Additive field (issue #2245). The sliced sub-circuit deck when `--subcircuit` was given -- `{"cell", "path", "sha256", "pins": [{"name", "role"}, ...], "device_count", "net_count", "instance_line", "excluded_parasitics": {"r_count", "c_count", "l_count", "resistance_ohm", "capacitance_ff"}, "warnings": [...]}` -- `null` otherwise. `pins` is in the order the written `.SUBCKT` header declares them (`role`: `"boundary"` for a real port, `"parasitic"` for a reference node only a kept parasitic element needs); `device_count`/`net_count` count what that `.SUBCKT` carries, parasitic R/C/L included (unlike the top-level counts, which stay the schematic-equivalent whole-extraction figures); `excluded_parasitics` accounts for every element the boundary rule attributed to the parent deck. `path` is the written deck as a `{"path", "scope"}` envelope since `schema_version` 7 (issue #9639; a plain absolute path string in `schema_version` <= 6 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it or in a git-ignored directory — so a `--subcircuit` report passes `klt env-provenance lint-envelope`. **A caller chaining on the written deck** takes the path it passed as `--subcircuit-output` (or the default derived from its `-o`), or `subcircuit.path.path` resolved against the layout's checkout; `subcircuit.sha256` binds the report to the written bytes whatever the scope, and the Python `run_extract` return keeps the real path. See "Sub-circuit isolation". |
-| `resistance_subcircuit` | object (optional) | Additive field (issue #10677), present only under `--resistance-subcircuit`: `{"path", "sha256", "subcircuits": [{"net", "name", "pins", "status", "reason", "message", "resistors": [{"a", "b", "resistance_ohm"}], "instance_line"}]}`. The standalone deck of the declared ports' resistor network, one resistor-only `.SUBCKT <net>_RAIL` per net with `--resistance-port` ports, `pins` in declaration order and `instance_line` the `X` card in that order. `status` is `written`, with `resistors` the cards as written (each pair value within 1e-6), or `not_written` with a `reason` and `message` and no block in the deck (also appended to `warnings[]`). `path` is the deck as a `{"path", "scope"}` envelope against the checkout containing the input layout, `null` with `sha256` when no net qualified. See "Declared-port resistor network export". |
+| `resistance_subcircuit` | object (optional) | Additive field (issue #10677), present only under `--resistance-subcircuit`: `{"path", "sha256", "subcircuits": [{"net", "name", "pins", "status", "reason", "message", "resistors": [{"a", "b", "resistance_ohm"}], "instance_line"}]}`. The standalone deck of the declared ports' resistor network, one resistor-only `.SUBCKT <net>_RAIL` per net with `--resistance-port` ports. `pins` lists the ports in declaration order. The `instance_line` card lists nodes in that order and ends with the subcircuit name. `status` is `written`, with `resistors` the cards as written (each pair value within 1e-6), or `not_written` with a `reason` and `message` and no block in the deck (also appended to `warnings[]`). `path` is the deck as a `{"path", "scope"}` envelope against the checkout containing the input layout, `null` with `sha256` when no net qualified. See "Declared-port resistor network export". |
 | `provenance`       | object                     | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). Its `pdk` mirrors the resolved PDK as `{name, source, version}` (the richer `pdk` field above carries `root`); `deck` pins the extraction deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193, non-fatal) for whether that hash ships in any released `klayout-tools` version -- `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing) -- and an `options` key (issue #595) echoing `--deck-option`'s resolved mapping when non-empty (omitted entirely otherwise) -- see "Selecting a shared-geometry resistor flavour" below; `input` pins the input layout file (`path`, distinct from `netlist_sha256`, which hashes the *written* netlist) by `sha256:` content hash. |
 
 The `devices[]`/`nets[]` report is a *convenience view* for agents that want
