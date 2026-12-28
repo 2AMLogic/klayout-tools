@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-DATA = "0 0\n10u 0.5\n20u 1\n30u 0.5\n40u 0\n"
+# Plain numbers: ngspice 42 does not read a `10u` suffix in a data file.
+DATA = "0 0\n10e-6 0.5\n20e-6 1\n30e-6 0.5\n40e-6 0\n"
 MODEL = (
     ".model filesrc filesource (file={file}\n"
     "+ amploffset=[0] amplscale=[1] timescale=1)\n"

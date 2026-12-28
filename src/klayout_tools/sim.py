@@ -519,6 +519,7 @@ from .sim_slug import _slugify_signal as _slugify_signal
 from .sim_slug import refuse_shared_corner_dirs
 from .sim_slug import write_corner_manifest as _write_corner_manifest
 from .sim_staging_data import DataFileLink, data_file_links, link_data_files
+from .sim_staging_data import mark_data_files as _mark_data_files
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_supply_override_targets,
@@ -1907,6 +1908,7 @@ def _prepare_sim_request(
     netlist_path = resolve_relative(netlist_ref, request_dir)
     if not os.path.isfile(netlist_path):
         raise SimError(f"netlist not found: {netlist_path}", carried=(netlist_path,))
+    request = _mark_data_files(request, netlist_path, backend)
 
     netlist_source = request.get("netlist_source")
     if netlist_source is not None and netlist_source not in SUPPORTED_NETLIST_SOURCES:
@@ -3526,7 +3528,7 @@ _KNOWN_REQUEST_KEYS = frozenset(
         " schema_version target_ci_halfwidth _explicit_points _regrade"
     ).split()
     + [sim_staging.STAGED_MODEL_INPUTS_FIELD, sim_stimulus.REQUEST_KEY]
-    + [sim_mismatch_sensitivity.REQUEST_KEY]
+    + [sim_mismatch_sensitivity.REQUEST_KEY, "_staged_data_files"]
 )
 
 

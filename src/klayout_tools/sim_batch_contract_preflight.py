@@ -31,6 +31,7 @@ from .sim_batch_contract_spec import (
     _runner_gate_release,
 )
 from .sim_errors import SimError
+from .sim_staging_data import WORKER_PROBE
 
 if TYPE_CHECKING:
     pass
@@ -400,6 +401,7 @@ def _mandatory_feature_probe_shell(features: tuple[str, ...]) -> str:
         ("eye_step_or_phase", _EYE_STEP_PROBE),
         ("transition", _TRANSITION_PROBE),
         ("osdi_pdk_relative", _OSDI_PDK_PROBE),
+        ("filesource_data", WORKER_PROBE),
     ):
         if name in features:
             floor = _feature_release_key(name)

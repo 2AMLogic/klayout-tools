@@ -369,7 +369,7 @@ def test_data_bytes_are_hashed_into_the_reported_closure_and_the_resume_key(tmp_
 
     before = closure_entries(_stage(netlist), None)
     key_before = sim_checkpoint.netlist_closure_key(REQUEST, str(netlist))
-    _write(tmp_path, "noise.dat", DATA.replace("20u 1", "20u 2"))
+    _write(tmp_path, "noise.dat", DATA.replace("20e-6 1", "20e-6 2"))
     after = closure_entries(_stage(netlist), None)
     key_after = sim_checkpoint.netlist_closure_key(REQUEST, str(netlist))
 
