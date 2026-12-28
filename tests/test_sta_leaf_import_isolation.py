@@ -85,6 +85,10 @@ CASES = {
     "post_route_sta_io_constraints": None,
     "post_route_sta_limit_census": None,
     "post_route_sta_multicycle": None,
+    "post_route_sta_path_classes": (
+        "_validate_path_classes",
+        [{"report_path_classes": "yes"}],
+    ),
     "post_route_sta_path_groups": None,
     "post_route_sta_port_check": None,
     "post_route_sta_reg_to_reg": (

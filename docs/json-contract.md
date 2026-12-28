@@ -257,6 +257,28 @@ See
 [`docs/cli/sta.md`](cli/sta.md#register-to-register-paths-constraintsreport_reg_to_reg-issue-10955)'s
 "Register-to-register paths".
 
+`klt sta`'s per-path-class report is another (issue #11747): the additive
+request key `constraints.report_path_classes` (a boolean, `false` when
+omitted; an explicit `null` is a request error) and the additive response
+key `path_classes`, on the single-corner response and on every `corners[]`
+entry, with no `schema_version` bump. `path_classes` is
+`{status, reason, reg_to_reg, input_to_reg, input_to_async, reg_to_output,
+outside_classes}`, each bucket `{setup, hold}`, each side carrying
+`timed_endpoints`, `violating_endpoints` and `worst_path` (the
+`worst_paths_by_group` row, or `null`), the four classes also
+`reachable_endpoints`. `status` is `"ok"`, `"inconsistent"` (the engine's
+own figures disagree; counts reported) or `"unavailable"` (the query
+failed or its rows are missing or malformed), and an unavailable block has
+`null` in every count, never a zero. Omitting the key and setting it to
+`false` give identical Tcl and timing results; the request digest includes
+the explicit `false` (issue #11143); an older `klt` silently ignores the
+key. The classes can overlap (an endpoint launched from both a port and a
+register), so their counts do not sum to `setup_violation_count` /
+`hold_violation_count`; `outside_classes` is the complement by worst path.
+See
+[`docs/cli/sta.md`](cli/sta.md#path-classes-constraintsreport_path_classes-issue-11747)'s
+"Path classes".
+
 `klt sta`'s endpoint-selected timing exceptions are another such case (issue
 #11551): the additive request keys `constraints.path_delays`
 (`{from, to, max, min?, ignore_clock_latency?}`, an absolute

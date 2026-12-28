@@ -290,7 +290,6 @@ from ._openroad_engine import (
     openroad_version,
     run_openroad,
     timing_status,
-    timing_violation_report_lines,
     write_sdf_line,
 )
 from ._openroad_io import format_engine_error, read_metrics, write_script
@@ -453,6 +452,11 @@ from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
     _port_io_delay_lines,
     _request_io_delay_lines,
 )
+from .post_route_sta_path_classes import (
+    _path_class_corner_field,
+    _path_class_lines,
+    _validate_path_classes,
+)
 from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _PORT_PATHS_BEGIN,
     _PORT_PATHS_END,
@@ -476,9 +480,14 @@ from .post_route_sta_stages import (
     _worst_path_stage_lines,
 )
 from .post_route_sta_violating_endpoints import (
+    _HOLD_VIOLATIONS_BEGIN,
+    _HOLD_VIOLATIONS_END,
+    _SETUP_VIOLATIONS_BEGIN,
+    _SETUP_VIOLATIONS_END,
     _validate_max_violating_endpoints,
     _violating_endpoint_lines,
     _violating_endpoints_corner_field,
+    _violation_count_lines,
 )
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -495,10 +504,6 @@ from .post_route_sta_violating_endpoints import (
 #: evidence verifiable only on the host that produced it.
 SCHEMA_VERSION = 2
 
-_SETUP_VIOLATIONS_BEGIN = "===KLT_STA_SETUP_VIOLATIONS_BEGIN==="
-_SETUP_VIOLATIONS_END = "===KLT_STA_SETUP_VIOLATIONS_END==="
-_HOLD_VIOLATIONS_BEGIN = "===KLT_STA_HOLD_VIOLATIONS_BEGIN==="
-_HOLD_VIOLATIONS_END = "===KLT_STA_HOLD_VIOLATIONS_END==="
 _SPEF_NET_CHECK_RE = re.compile(r"(\d+)\s+(\d+)\s+(\d+)\s+(\d+)")
 #: Liberty cell/pin identifier for ``constraints.driving_cell`` (issue #3742).
 _LIBERTY_IDENT_RE = re.compile(r"[A-Za-z0-9_$.]+")
@@ -694,6 +699,7 @@ def run_sta(
         report_ports=_validate_report_ports(request["constraints"], clock_port),
         report_path_stages=_validate_report_path_stages(request["constraints"]),
         report_reg_to_reg=_validate_report_reg_to_reg(request["constraints"]),
+        report_path_classes=_validate_path_classes(request["constraints"]),
         max_violating_endpoints=_validate_max_violating_endpoints(
             request["constraints"]
         ),
@@ -999,6 +1005,7 @@ class _StaConstraints:
     report_ports: list[str] | None
     report_path_stages: bool
     report_reg_to_reg: bool
+    report_path_classes: bool  # `constraints.report_path_classes` (#11747)
     max_violating_endpoints: int | None
     false_path_from: list[str] | None
     false_path_edges: list[dict[str, str]] | None
@@ -1225,6 +1232,7 @@ def _dispatch_sta(
         "instance_paths",
         "selected_paths",
         "reg_to_reg",
+        "path_classes",
         "generated_clocks",
         "violating_endpoints",
         "derived_input_delays",
@@ -1386,6 +1394,7 @@ def _run_corner_session(
         report_ports=constraints.report_ports,
         report_path_stages=constraints.report_path_stages,
         report_reg_to_reg=constraints.report_reg_to_reg,
+        report_path_classes=constraints.report_path_classes,
         max_violating_endpoints=constraints.max_violating_endpoints,
         false_path_from=constraints.false_path_from,
         report_instances=constraints.report_instances,
@@ -1507,6 +1516,9 @@ def _run_corner_session(
     )
     corner_fields.update(
         _reg_to_reg_corner_field(stdout, constraints.report_reg_to_reg)
+    )
+    corner_fields.update(
+        _path_class_corner_field(stdout, constraints.report_path_classes)
     )
     corner_fields.update(
         _violating_endpoints_corner_field(
@@ -2567,28 +2579,6 @@ def _parasitic_annotation_lines() -> list[str]:
     ]
 
 
-def _violation_count_lines() -> list[str]:
-    """Marker-delimited setup/hold violator reports for this module's
-    standalone ``klt sta`` session (single corner and each
-    ``corners[]`` entry -- every per-corner session calls this).
-
-    Delegates the check-family policy to
-    :func:`~klayout_tools._openroad_engine.timing_violation_report_lines`
-    (issue #2741): the setup side counts data setup + recovery + clock-gating
-    setup and the hold side data hold + removal + clock-gating hold -- the
-    same populations ``report_worst_slack_metric``/``report_tns_metric``
-    measure -- so ``setup_violation_count``/``hold_violation_count`` agree
-    with the WNS/TNS fields next to them. Unit: violating endpoints (one
-    ``-format end`` row per endpoint per path group), not enumerated paths.
-    """
-    return timing_violation_report_lines(
-        setup_begin=_SETUP_VIOLATIONS_BEGIN,
-        setup_end=_SETUP_VIOLATIONS_END,
-        hold_begin=_HOLD_VIOLATIONS_BEGIN,
-        hold_end=_HOLD_VIOLATIONS_END,
-    )
-
-
 @dataclass(frozen=True, kw_only=True)
 class _DefStaInput:
     """The routed DEF supplies all placement geometry for a fresh session."""
@@ -2722,6 +2712,7 @@ def _build_sta_session_lines(
     report_ports: list[str] | None = None,
     report_path_stages: bool = False,
     report_reg_to_reg: bool = False,
+    report_path_classes: bool = False,
     max_violating_endpoints: int | None = None,
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
@@ -2802,6 +2793,7 @@ def _build_sta_session_lines(
     lines += _instance_path_lines(report_instances)
     lines += _selected.selected_path_lines(selected_paths)
     lines += _worst_n.worst_path_lines(selected_paths)
+    lines += _path_class_lines(report_path_classes)  # issue #11747
     lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
