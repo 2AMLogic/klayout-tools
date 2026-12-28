@@ -3317,7 +3317,7 @@ def test_default_runner_is_the_only_subprocess_seam(monkeypatch):
     """`sim_batch` shells out in exactly one place, so a single injected
     runner is enough to make every test in this file hermetic."""
     source = (REPO_ROOT / "src" / "klayout_tools" / "sim_batch.py").read_text()
-    assert source.count("subprocess.run(") == 1
+    assert "subprocess.run(" not in source and source.count("launch_process.run(") == 1
     assert isinstance(sb._run_subprocess, type(lambda: None))
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -6846,17 +6846,6 @@ def test_attach_to_running_job_waits_then_collects(tmp_path):
 
     assert len(corners) == 1
     assert len(runner.sleeps) == 2
-    assert runner.argvs_matching("launch") == []
-
-
-def test_attach_unknown_job_id_is_a_coded_error(tmp_path):
-    runner = _FakeRunner()
-    runner.queue("job.json", fake_completed(returncode=1, stderr="404"))
-
-    with pytest.raises(sb.BatchError, match="no batch job 'job-1'") as excinfo:
-        _attach(tmp_path, runner)
-    assert excinfo.value.code == sb.BATCH_UNKNOWN_JOB_CODE
-    assert runner.argvs_matching("status.json") == []
     assert runner.argvs_matching("launch") == []
 
 

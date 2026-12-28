@@ -50,6 +50,7 @@ from . import (
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_contract_jobspec import physical_cores_worker_flag
 from .sim_batch_knobs import dry_run_batch_fields
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
 
@@ -351,6 +352,7 @@ def _run_decks_batch(
     *,
     outdir: str,
     capacity_wait_flag: float | None = None,
+    attach_deck_ids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Submit one deck-list job and collect its report with the request's
     PDK policy (issue #9399). The report carries the launch's
@@ -389,6 +391,8 @@ def _run_decks_batch(
         sim_decks_jobs.settle_receipt(outdir, job_id, report)
         return report
     except sim_batch.BatchError as exc:
+        if isinstance(exc, BatchLaunchUnknown):
+            exc.deck_ids = attach_deck_ids
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
 
 
@@ -398,6 +402,7 @@ def _submit_decks_batch_only(
     worker_request: dict[str, Any],
     *,
     outdir: str,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for a deck list (issue #3958): upload and launch the
     one deck job and return its identity, ceiling assessment included (#8243).
@@ -425,6 +430,7 @@ def _submit_decks_batch_only(
                 artifacts_dir=outdir,
                 submit_extra={"staged_inputs_root": root},
                 launch_extra={"on_phase": receipt.mark},
+                submit_token=submit_token,
             )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

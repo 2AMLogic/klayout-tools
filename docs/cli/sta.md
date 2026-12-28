@@ -165,7 +165,7 @@ primary clock’s ideal slew during analysis.
 | `constraints.clock_groups` | array\<array\<string\>\> \| omitted | Additive field (issue #4241). Each inner array names declared clocks that form one group — `clock_port`/`clocks` ports and `virtual_clocks` names (issue #10192); emits `set_clock_groups -asynchronous -group [get_clocks {a}] -group [get_clocks {b}]`. At least two groups; every name must be a declared clock (an undeclared name is an error). **Without it OpenSTA times cross-domain paths as synchronous** — this command never guesses a relationship. |
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port: no port declared in `constraints.clocks` receives it. Non-negative number when given (`0` is valid and meaningful). Omitted (the default) emits no `set_input_delay` line, leaving this command's generated Tcl byte-identical to before this field existed. Validated and emitted **here**, independently of `klt place-and-route` — this command can run standalone against an externally-produced DEF/netlist with no place-and-route request anywhere upstream, so nothing is inherited. See "I/O timing constraints" below; the response's `io_constraints` echoes the applied values (issue #11279). |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation and omitted-default behavior as `input_delay_ns`; the two are independently optional. Echoed in the response's `io_constraints` (issue #11279). |
-| `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #2740). Per-port maps `{"<port>": {"min_ns": n, "max_ns": n}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry); a missing bound is left **unconstrained**, never copied from the other. Values are finite numbers and may be negative; `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`) — no wildcards, no whole buses, no Tcl. The scalar `input_delay_ns`/`output_delay_ns` above become the **default for ports absent from the map**. Missing, ambiguous and wrong-direction keys, and the clock port, are request errors. Issue #7399: each entry may also carry `"clock": "<declared clock>"` — the delay is then emitted `-clock` that clock (a secondary port clock, a virtual clock or a generated clock) instead of the primary; omitted (or naming the primary explicitly) keeps the primary-clock Tcl. `clock` must be a non-empty string naming a clock declared in the same request (the primary, a `constraints.clocks` port, a `constraints.virtual_clocks` name or a generated clock by its `name` or indexed default), and an entry with `clock` but no bound is a request error. **Per-corner bounds (issue #11280):** with `pdk.corners`, `min_ns` and `max_ns` may each be an object `{"<corner>": <number>, ...}` whose keys equal the `pdk.corners` names exactly -- the same rule as a per-corner `period_ns` -- and each corner's session is timed with its own value, on every interconnect corner of it; a scalar and a map can be mixed within one entry, `min_ns <= max_ns` is checked per corner, and the all-port `input_delay_ns`/`output_delay_ns` scalars stay numbers. See "Per-port I/O delays and worst-path identity" below; the response's `io_constraints` echoes the applied maps (issue #11279). Issue #10952: an `input_delays` entry has a second form that names no bound, `{"after_port": "<out>", "delay_ns": n, "clock": "<optional>"}`, deriving the input's delay from the output port's data arrival in each corner's session; it is exclusive with `min_ns`/`max_ns`. See "Derived input delays" below. |
+| `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #2740). Per-port maps `{"<port>": {"min_ns": n, "max_ns": n}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry); a missing bound is left **unconstrained**, never copied from the other. Values are finite numbers and may be negative; `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`) — no wildcards, no whole buses, no Tcl. The scalar `input_delay_ns`/`output_delay_ns` above become the **default for ports absent from the map**. Missing, ambiguous and wrong-direction keys, and the clock port, are request errors. Issue #7399: each entry may also carry `"clock": "<declared clock>"` — the delay is then emitted `-clock` that clock (a secondary port clock, a virtual clock or a generated clock) instead of the primary; omitted (or naming the primary explicitly) keeps the primary-clock Tcl. `clock` must be a non-empty string naming a clock declared in the same request (the primary, a `constraints.clocks` port, a `constraints.virtual_clocks` name or a generated clock by its `name` or indexed default), and an entry with `clock` but no bound is a request error. **Per-corner bounds (issue #11280):** with `pdk.corners`, `min_ns` and `max_ns` may each be an object `{"<corner>": <number>, ...}` whose keys equal the `pdk.corners` names exactly -- the same rule as a per-corner `period_ns` -- and each corner's session is timed with its own value, on every interconnect corner of it; a scalar and a map can be mixed within one entry, `min_ns <= max_ns` is checked per corner, and the all-port `input_delay_ns`/`output_delay_ns` scalars stay numbers. Issue #11037: an entry may also carry `"reference_pin": "<literal pin>"` — a top-level port or `instance/PIN` whose propagated clock arrival is added to the delay (`-reference_pin`), under the same literal rule as a generated clock's target and only with `propagated_clock: true`; the pin must sit on the entry clock's network, checked in every session, and the applied pairs are echoed as `io_delay_reference_pins`. See "Per-port I/O delays and worst-path identity" below; the response's `io_constraints` echoes the applied maps (issue #11279). Issue #10952: an `input_delays` entry has a second form that names no bound, `{"after_port": "<out>", "delay_ns": n, "clock": "<optional>"}`, deriving the input's delay from the output port's data arrival in each corner's session; it is exclusive with `min_ns`/`max_ns` and `reference_pin`. See "Derived input delays" below. |
 | `constraints.input_transition_ns` / `.input_transitions` | number / object \| omitted | Additive fields (issue #3227). `input_transition_ns` is the default input slew (ns) → `set_input_transition` on every **non-clock** input not named in `input_transitions`; `input_transitions` is a literal `{"<port>": ns}` map (one scalar port or one bus bit, e.g. `data[3]`) whose values **override** the scalar for that port. Every value is a finite, non-boolean number `>= 0` (`0` is valid). Keys follow the per-port delay rules: no wildcards, no whole buses, no Tcl; the clock port, a missing/ambiguous port or an output-only port is a request error. Omitted fields (and an empty map) emit no Tcl — the generated script stays byte-identical. See "Input transitions" below. |
 | `constraints.driving_cell` / `.driving_cells` / `.output_load_pf` / `.output_loads` | object / number \| omitted | Additive fields (issue #3742). `driving_cell` is `{"cell": "<lib cell>", "pin": "<out pin>"}` (optional `"input_pin"`) → `set_driving_cell -lib_cell … -pin … [-from_pin …]` on every non-clock input not named in `driving_cells` or `input_transitions`; `driving_cells` is a literal `{"<port>": {…}}` override map. `output_load_pf` (pF, `>= 0`) → `set_load` on every output not named in `output_loads`, a literal `{"<port>": pF}` map. Same literal-port rules as `input_transitions`; a port in both `driving_cells` and `input_transitions`, or `input_transition_ns` together with a data driving-cell field, is a request error. Omitted fields emit no Tcl. See "Driving cell and output load" below; the response's `io_constraints` echoes the applied loads (issue #11279). |
 | `constraints.clock_driving_cell` | object or omitted | Optional Liberty driver for the primary clock input. Uses the same `cell`, `pin` and optional `input_pin` fields as `driving_cell`. |
@@ -178,6 +178,8 @@ primary clock’s ideal slew during analysis.
 | `constraints.false_path_from` | list of strings \| omitted | Additive field (issue #2968). Literal **input** port names (one scalar port or one bus bit such as `cfg[3]`) excluded from timing with `set_false_path -from [get_ports <port>]`, emitted after the I/O-delay lines in every analysed corner. Use it for quasi-static configuration inputs whose paths are not real datapaths and would otherwise dominate WNS/TNS and the `worst_*_path` records. Same key rules as the per-port delay maps: no wildcards, whole buses or Tcl. Entries must be unique non-empty strings; the clock port, unknown, ambiguous and output-only names are request errors (`constraints.false_path_from rejected: ...`). `inout` ports are allowed. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_path_from`. To cut only one edge of a port — the clock port included — use `false_path_edges` below. See "Timing exceptions" below. |
 | `constraints.false_path_edges` | array\<{port, edge}\> \| omitted | Additive field (issue #10036). List of `{"port": "<name>", "edge": "rise" \| "fall"}` entries, each cutting only the paths that **one edge** of that top-level port launches: `set_false_path -rise_from` / `-fall_from` on the checked literal port object, in request order, after the `false_path_from` cuts in every analyzed corner. Use it for a clock-as-data sampler captured by a clock whose edge coincides with one polarity of the sampled clock: the coincident sample is a functional don't-care that violates by construction, and a plain `false_path_from` on the port would also cut the real opposite-edge check. Same literal-port rules as `false_path_from` (one scalar port or bus bit, no wildcards or Tcl; unknown, ambiguous and output-only names are request errors, `constraints.false_path_edges rejected: ...`) and **the clock port is allowed** — one cut edge leaves the other timed. `edge` must be the string `rise` or `fall`; a port may appear once per edge (both edges cut equals a plain `false_path_from` on it); a repeated port+edge pair, an unknown key or a missing key is a request error (exit 1) naming the entry index. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_path_edges`; an older `klt` silently ignores the field (`constraints` keys are not checked), so confirm the cut through that echo. It is `from`-only: `-rise_to`/`-fall_to` exist on `multicycle_paths` (`to_edge`). |
 | `constraints.multicycle_paths` | array\<object\> \| omitted | Additive field (issue #6921). List of `{from, to, setup, hold, through?}` entries declaring a setup/hold multiplier pair on a selected set of register-to-register paths, emitted as paired `set_multicycle_path <setup> -setup` / `<hold> -hold` over the identical `-from/-through/-to` selection in every analyzed corner, after the I/O delays and before every report command. `from`/`to` name register instances or pins, `through` names pins; each is one bounded selector string over letters, digits, `_ . / [ ] * ?` (`*`/`?` wildcards, literal bus brackets, never Tcl). `setup`/`hold` are positive integers. Roles are resolved with the engine against the linked design (an instance is a register when the engine's own liberty pin data says it has a clock pin); a selector matching nothing, an unclocked register, an unknown key, a boolean/non-integer/non-positive multiplier or a malformed selector is a request error (exit 1) naming the entry index, as is a selection whose objects have no timed path between them. Each entry's response record carries the with/without measurement — see "Multicycle paths" below. **Ports and edges (issue #10036, opt-in):** per side exactly one of `from` / `from_port` (resp. `to` / `to_port`) — a `*_port` selector names top-level ports, resolved through `get_ports -quiet`; a plain `from`/`to` still resolves through `get_cells`/`get_pins` only, never a fallback to ports — plus an optional `from_edge` / `to_edge` (`"rise"` \| `"fall"`) that turns the selection's `-from`/`-to` into `-rise_from`/`-fall_from`/`-rise_to`/`-fall_to` on the applied pair *and* on the measured query. Giving both keys of a side, or neither, is a request error, as is any other edge value. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before; so is any request that uses no `*_port`/`*_edge` key. Not supported: generated clocks (#6925), case analysis and wider false-path forms (#6926), hold-only or setup-only entries, list-valued selectors, edge-qualified `through`. |
+| `constraints.false_paths` | array\<object\> \| omitted | Additive field (issue #11551). List of `{from, to, through?, *_edge?}` entries cutting the paths **between two named ends** with `set_false_path -from <sel> [-through <sel>] -to <sel>` in every analyzed corner, in both input modes. The selector keys and rules are those of `constraints.multicycle_paths` below (per side exactly one of `from` / `from_port`, resp. `to` / `to_port`; `from`/`to` name register instances or pins, `*_port` top-level ports, `through` pins) and nothing else. Use it where `false_path_from` cuts too much: a reset timed for recovery/removal in one clock domain and argued separately in another is cut only to the other domain's registers. A wildcard `to` names registers through their instances, never their clock pins. A selector that matches nothing, an unclocked register, a selection with **no timed path** through it, an unknown key or a malformed entry is a request error (exit 1) naming `constraints.false_paths[<i>]` and the selector. The clock port may be named as `from_port`: the cut is restricted to the selected endpoints. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_paths`; an older `klt` silently ignores the key, so confirm the cut through that echo. See "A cut restricted to endpoints" below. |
+| `constraints.path_delays` | array\<object\> \| omitted | Additive field (issue #11551). List of `{from, to, max, min?, ignore_clock_latency?, through?, *_edge?}` entries bounding the paths between two named ends **absolutely**, in ns: `set_max_delay <max>` and, when `min` is given, `set_min_delay <min>` over the selection, each with `-ignore_clock_latency` when requested, in every analyzed corner and in both input modes. The selectors are `constraints.multicycle_paths`' (see that row). `max` is a required finite non-negative number, `min` the same and optional (omitting it leaves the clock-relative hold check in force), and `ignore_clock_latency` a boolean (default `false`) that makes the bound the data-path delay alone, leaving the clock latencies out -- what a Gray-coded pointer between clocks with no fixed phase needs. A multicycle multiplier is not a substitute: it stays relative to the two clock edges. Errors as for `false_paths`, naming `constraints.path_delays[<i>]`; a non-finite or negative bound and a non-boolean flag are rejected before the engine runs. Omitted or `[]` emits nothing and the Tcl is byte-identical to before. Each corner's response carries the measured `path_delays` records -- see "A bound between two named ends" below. |
 | `constraints.wire_load_model` / `.wire_load_mode` | string \| omitted | (Issue #1825.) **Only valid in `verilog` mode** — a request error otherwise. Drives OpenSTA's own `set_wire_load_model`/`set_wire_load_mode`, the parasitics-estimate mechanism for a from-scratch netlist session that has no placement or routing to estimate from. See "From-scratch netlist input" below. |
 | `constraints.propagated_clock` | boolean \| omitted | Additive field (issue #2739). **`def` mode only.** `true` marks the request's created clock propagated (`set_propagated_clock`) in every analyzed corner, so hold/removal checks include the DEF's clock-tree insertion delay and skew (and, with a caller-supplied `spef`, its clock-net RC) — the timing a routed post-CTS design actually meets. Omitted or `false` (the default) keeps the **ideal** SDC-only clock this command has always timed — byte-for-byte the pre-#2739 behavior — so existing requests' numbers never change. Any non-boolean value is a request error; `true` together with `verilog` is a request error (a linked netlist has no placed clock tree to propagate through). Meaningful only for a **post-CTS** DEF: a pre-CTS DEF propagates through plain wires and reports ~zero insertion delay — the response's `clock_propagation` evidence block is what says what propagation actually reached (see "Propagated-clock timing" below). |
 | `constraints.power_activity` | object \| omitted | Additive field (issue #3744). `{"activity": <number >= 0>, "duty": <number in [0, 1]>}`, each key optional but at least one required. Emits `set_power_activity -global -activity <a> -duty <d>` before `report_power_metric` in every analyzed corner (`def` and `verilog` mode), so `estimated_power_mw` reflects that switching activity instead of OpenSTA's built-in default. Omitted (the default) emits nothing — the generated script and every number are unchanged. A boolean, negative or non-finite value, `duty` outside `[0, 1]`, an empty object, an unknown key or a non-object is a request error (exit 1) raised before the engine runs. Not VCD/SAIF input; the response's `power_basis` records what was applied. |
@@ -375,8 +377,11 @@ bump. Reports without the field still verify, and `--check` treats
 | `reg_to_reg` | object \| omitted | Additive field (issue #10955), present only when `constraints.report_reg_to_reg` is `true` — on the single-corner response and on every `corners[]` entry. The shape of `worst_paths_by_group`: `{status, reason, setup, hold}`, each side a list of the same `{check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns}` rows sorted worst-slack-first (engine order kept on ties), over the paths that start and end at a register. A hard macro counts when its Liberty has a clocked output arc; a path into a macro with only setup/hold arcs, or into a clock gate, is not reported. `status` is `"ok"` — the query ran, and a side on which it found no path is an empty list — or `"unavailable"` with both lists empty and a `reason`. A path an input port launches or an output port captures is never a row of its own (latch time borrowing aside). See "Register-to-register paths" below. |
 | `false_path_from` | array \| omitted | Additive field (issue #2968), present only when `constraints.false_path_from` is given: the exclusion list that was applied, in request order. On a multi-corner response it is hoisted to the top level (it is the same for every corner), not repeated in `corners[]`. |
 | `false_path_edges` | array \| omitted | Additive field (issue #10036), present only when `constraints.false_path_edges` is given: the edge cuts that were applied, `[{port, edge}]` in request order, hoisted like `false_path_from`. |
+| `io_delay_reference_pins` | array \| omitted | Additive field (issue #11037), present only when an `input_delays`/`output_delays` entry names a `reference_pin`: which entries used which pin, one `{side, port, clock, reference_pin, object}` per such entry — `input_delays` first, then `output_delays`, each in request order — hoisted to the top level like `false_path_from` (the reference is the same in every corner; each corner's session applies its own clock arrival). Older versions of `klt` reject `reference_pin` as an unknown I/O delay entry key. Use this echo to confirm which reference the session applied. |
 | `multicycle_engine_sessions` | integer, omitted without exceptions | Number of OpenROAD timing sessions used for this corner's multicycle analysis. A single-corner report carries it beside `multicycle_paths`; multi-corner reports carry it on each `corners[]` entry. |
 | `multicycle_paths` | array \| omitted | Additive field (issue #6921), present only when non-empty `constraints.multicycle_paths` was given — per `corners[]` entry on a multi-corner response (each corner's own sessions measured it), not hoisted. One record per request entry, in request order: `{index, from, through, to, setup, hold, matched_endpoints, setup_slack_ns: {with, without}, hold_slack_ns: {with, without}}`. A port- or edge-qualified entry (issue #10036) echoes its own spelling instead — `from_port` in place of `from`, `to_port` in place of `to`, and `from_edge`/`to_edge` beside the selector they qualify — and is measured on that edge-qualified selection; an unqualified entry's record is unchanged. Slacks are ns, worst of the **selected paths** only, `with` = all entries applied, `without` = one extra session with this entry omitted and every other entry kept (the unambiguous baseline); in a `def` session that reads a SPEF both are measured after `read_spef`, with its parasitics (issue #10097). `matched_endpoints` counts the distinct endpoint pins the with-run timed. An unmeasurable side is `null` plus a `reason` key — never the global WNS and never `0`. See "Multicycle paths" below. |
+| `false_paths` | array \| omitted | Additive field (issue #11551), present only when `constraints.false_paths` is given: the cuts that were applied, one `{index, from, through, to}` record per entry in request order with the selector keys spelled as requested (`from_port`, `to_edge`, ... where the entry used them), hoisted to the top level like `false_path_from` (the same in every corner). |
+| `path_delays` | array \| omitted | Additive field (issue #11551), present only when non-empty `constraints.path_delays` was given -- on the single-corner response and on every `corners[]` entry (each corner's own session measured it), not hoisted. One record per request entry, in request order: `{index, from, through, to, max, min, ignore_clock_latency, matched_endpoints, setup_slack_ns, hold_slack_ns}` -- the selector keys and bounds as requested (`min` is `null` when omitted), `matched_endpoints` the count of distinct endpoint pins the bound timed, and the worst setup/hold slack (ns) of the **selected paths under the bound**. An unmeasurable side is `null` plus a `reason` key -- never the global WNS and never `0`. See "A bound between two named ends" below. |
 | `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`) across the clock tree the loaded DEF already contains. `null` if the DEF has no clock tree (`report_clock_skew_metric` reports nothing to measure). |
 | `estimated_power_mw` | number \| null | From `report_power_metric`, against whatever parasitics (SPEF-annotated or LEF-capacitance-only) this run used. |
 | `power_basis` | object | Additive field (issue #3744), present on the single-corner response and on every `corners[]` entry. What `estimated_power_mw` was computed under: `activity_source` (`"engine_default"` — no `constraints.power_activity`, OpenSTA's built-in default applied — `"global"`, or `"pins"` when `constraints.power_activity_pins` was given, issue #9590), `activity` / `duty` (the requested global numbers, `null` when not given — never a guessed engine default; always `null` under `"pins"`), and `parasitics` (`"spef_annotated"` when that session read a SPEF, else `"estimate_only"`). Under `"pins"` an additive `pin_overrides` object, `{"count": <number of pins>, "pins": [<requested pin names>, ...]}` in request order, lists the overrides; the key is absent when `constraints.power_activity_pins` was not given. |
@@ -384,7 +389,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `clock_transition` | object | Reports `{"applied": true, "ns": 0.15}` when the primary clock has an explicit transition and `{"applied": false}` otherwise. Present once at the top level in both report shapes. |
 | `clock_uncertainty` | object | Additive field (issue #4240), always present at the top level for single- and multi-corner responses. The report gives `{"applied": false}` when `constraints.clock_uncertainty_ns` is omitted, is `null`, or contains only null sides. Any numeric value, including zero, gives `{"applied": true, "setup_ns": <number or null>, "hold_ns": <number or null>, "clocks": [<name>, ...]}`. An omitted or null side is unconstrained and appears as `null`. `clocks` (issue #10934) names every clock the value was applied to, in the order the session creates them: the primary clock, the secondary `constraints.clocks` ports, the virtual clocks and the generated clocks. Before #10934 the block carried no `clocks` and the value reached the primary clock alone. Check it before comparing slack against a spec that assumes clock uncertainty. |
 | `timing_derate` | object | Additive field (issue #7014), always present (hoisted to the top level on a `corners` response, never repeated per corner). `{"applied": false}` when `constraints.timing_derate` was omitted or `null`; otherwise `{"applied": true, "early": <number or null>, "late": <number or null>}` — a side the request did not give is `null` (not derated), never copied from the other. Check it before comparing slack against a flow whose SDC applies `set_timing_derate`. |
-| `io_constraints` | object | Additive field (issue #11279), always present at the top level of both response shapes (hoisted once on a `corners` response, never repeated per corner). The I/O delays and output loads every analyzed corner applied, under their request names: `input_delay_ns`/`output_delay_ns` are the all-port default delays, `input_delays`/`output_delays` the per-port delay maps (each entry carries only the `min_ns`/`max_ns` bounds and the `clock` the request gave -- an omitted bound stays absent, never filled from the scalar default; a derived `after_port` entry carries `after_port`/`delay_ns` instead of bounds), and `output_load_pf`/`output_loads` the output load and its per-port overrides. A field the request omitted or gave as an empty map is `null`; an explicit zero is `0.0`. A per-corner bound (issue #11280) is echoed in its map form. Driving cells and input transitions are not part of the block. See "Applied I/O constraints echo" below. |
+| `io_constraints` | object | Additive field (issue #11279), always present at the top level of both response shapes (hoisted once on a `corners` response, never repeated per corner). The I/O delays and output loads every analyzed corner applied, under their request names: `input_delay_ns`/`output_delay_ns` are the all-port default delays, `input_delays`/`output_delays` the per-port delay maps (each entry carries only the `min_ns`/`max_ns` bounds, `clock` and `reference_pin` the request gave -- an omitted bound stays absent, never filled from the scalar default; a derived `after_port` entry carries `after_port`/`delay_ns` instead of bounds), and `output_load_pf`/`output_loads` the output load and its per-port overrides. A field the request omitted or gave as an empty map is `null`; an explicit zero is `0.0`. A per-corner bound (issue #11280) is echoed in its map form. Driving cells and input transitions are not part of the block. See "Applied I/O constraints echo" below. |
 | `spef_annotation` | object \| null | `null` unless `request.spef` was given. See "Annotation evidence" below for the field shapes — and read it before quoting a SPEF-annotated timing number as a real-parasitics measurement. |
 | `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. Each class carries a `limit_census` (issue #11278): how many pins or checks had a limit, how many had none, how many the engine skipped. See "Electrical limit checks" below. |
@@ -1029,7 +1034,29 @@ per-port `output_delays` instead.
 
 ### Timing exceptions
 
-For register-to-register setup and hold exceptions, see [Multicycle paths](#multicycle-paths-constraintsmulticycle_paths-issue-6921).
+For register-to-register setup and hold exceptions, see [Multicycle paths](#multicycle-paths-constraintsmulticycle_paths-issue-6921);
+for an absolute bound between two named ends, [A bound between two named ends](#a-bound-between-two-named-ends-path_delays-issue-11551);
+for a cut restricted to the paths between two named ends, [A cut restricted to endpoints](#a-cut-restricted-to-endpoints-false_paths-issue-11551).
+
+**Diagnosing an invalid selection.** Every selector-based exception (`multicycle_paths`, `path_delays`,
+`false_paths`, `report_paths`) resolves its selectors with the engine against the linked design inside
+each corner's session, before any timing is reported, and a rejected one stops the run with exit 1 and
+no report. The message names the field, the entry index and the selector key, so the offending entry
+is the one to fix:
+
+| Message (after `constraints.<field> rejected: `) | Meaning | Fix |
+| --- | --- | --- |
+| `constraints.<field>[<i>].from matches no register or pin in the linked design` (a `from_port`/`to_port`: `matches no port`) | The selector resolved to nothing: a misspelt or hierarchical name, or a plain `from`/`to` naming a top-level port | Use `from_port` for a port; check the mapped instance or pin name (`u_sub/reg_0`) |
+| `constraints.<field>[<i>].to selects unclocked register 'ff_u' -- <purpose> needs a clocked launch and capture` | The selector reached a register whose clock pin carries no clock | Declare its clock (`clocks`, `generated_clocks`) or name another register |
+| `constraints.<field>[<i>].through matches no pin in the linked design` | The `through` selector matched no pin | Name a pin (`u_mux/X`), not an instance |
+| `constraints.<field>[<i>] rejected: the selection (...) matches existing objects but no timed path runs through it -- an exception must select at least one timed path` | The objects exist but no timed check runs between them (an unconnected pair, or a port with no input delay) | Put the same selection in `report_paths`: `no_paths` confirms it; time the port (`input_delays`) or select the connected pair |
+
+A request that passes validation but is silently ignored is the other failure to rule out: the
+`constraints` object has no unknown-key check, so a misspelt field name (`false_path_to`) is accepted
+and does nothing. Confirm each applied exception through its response echo (`false_paths`) or its
+records (`path_delays`, `multicycle_paths`). To see what a cut removed, put its selection in
+`report_paths` and expect `no_paths`; `constraint_completeness` does not list what a `false_paths` cut
+removed (see [A cut restricted to endpoints](#a-cut-restricted-to-endpoints-false_paths-issue-11551)).
 
 The request accepts `constraints.false_path_from` for input-port exclusions. For example,
 `"false_path_from": ["cfg_mode", "cfg[3]"]` excludes paths starting at the
@@ -1153,6 +1180,126 @@ entry by edge: `{"from_port": "clk_in", "from_edge": "fall", "to": "u_samp",
 "setup": 2, "hold": 1}`. Only the selected edge's paths get the multiplier;
 the opposite edge keeps its single-cycle check.
 
+#### A cut restricted to endpoints (`false_paths`, issue #11551)
+
+`false_path_from` cuts every path a port launches. A reset that is timed for
+recovery and removal in one clock domain and argued separately in another
+needs only the paths into the other domain's registers cut; the port-wide cut
+would also drop the checks that should stay. `constraints.false_paths` names
+both ends, with the selector keys of `multicycle_paths`:
+
+```json
+"constraints": {
+  "clocks": [{"port": "clk_a", "period_ns": 10.0}, {"port": "clk_b", "period_ns": 10.0}],
+  "input_delay_ns": 0.2,
+  "false_paths": [{"from_port": "rst_n", "to": "r_b*"}]
+}
+```
+
+emits `set_false_path -from $klt_fp_from(0) -to $klt_fp_to(0)` in every
+analyzed corner, over the resolved port object and the clocked registers
+`r_b*` -- after the design and its parasitics (derived input delays included)
+and before every report and the multicycle measurement.
+
+- **Selectors.** The keys, grammar and in-session resolution are those of
+  [Multicycle paths](#multicycle-paths-constraintsmulticycle_paths-issue-6921),
+  with one difference: a selector that reaches a register resolves to the
+  register's instance alone -- a wildcard such as `r_b*` never also hands the
+  engine the registers' own pins. That matters for exceptions:
+  `set_max_delay -to <clock pin>` is how OpenSTA bounds a clock network, which
+  a register selection must not imply. The clock port may be named as
+  `from_port`; the cut is restricted to the selected endpoints.
+- **A cut must remove a check.** Before cutting, the session asks the engine
+  for one timed path end over the selection, either side; a selection whose
+  objects exist but that no timed path runs through is a request error (exit
+  1, no report) naming the entry:
+  `constraints.false_paths rejected: constraints.false_paths[0] rejected: the
+  selection (from_port 'rst_n' to 'ff_x') matches existing objects but no
+  timed path runs through it -- an exception must select at least one timed
+  path`. The probe runs before the cut because `find_timing_paths` returns
+  nothing for a cut path, and after the derived input delays because a port
+  whose only delay is derived has no arrival until then. An unresolved
+  selector, an unclocked register and a malformed entry are the same request
+  errors as for `multicycle_paths`, naming `constraints.false_paths[<i>]`
+  (see "Diagnosing an invalid selection" above).
+- **What it does not do.** It adds no engine session and no measurement: a
+  cut path has no slack. To read what a cut removed, put the same selection in
+  `report_paths` (then `no_paths`) and compare with a request without the
+  cut. The shipped regression is a shared reset whose recovery and removal
+  checks at two destinations are both timed; cutting the input to one of them
+  turns that destination's `report_paths` records into `no_paths` and leaves
+  the other destination's slack unchanged.
+- **`constraint_completeness` does not show this cut.** In the pinned engine,
+  a `false_paths` entry leaves `unconstrained_endpoints` as it was even when
+  it removes every timed path to a pin, so `status` can read `complete` with
+  that pin untimed. A port-wide `false_path_from` differs: it lists the data
+  pin whose only fan-in is the cut input (see the table above). A gate on
+  completeness therefore does not review these cuts; check them through the
+  `false_paths` echo and `report_paths`.
+- **Omitted means unchanged.** Without `false_paths` the generated Tcl and
+  the response are byte-identical; an older `klt` silently ignores the key,
+  so confirm the cut through the top-level `false_paths` echo. `through`-only
+  cuts, case analysis and list-valued selectors remain unsupported (#6926).
+
+#### A bound between two named ends (`path_delays`, issue #11551)
+
+A multicycle multiplier is relative to the two clock edges. Between clocks
+with no fixed phase the usual requirement is an absolute bound on the path
+itself -- the bit-to-bit skew of a multi-bit Gray pointer through a two-flop
+synchroniser, or a handshake-qualified data path. `constraints.path_delays`
+applies one:
+
+```json
+"constraints": {
+  "clocks": [{"port": "clk_a", "period_ns": 10.0}, {"port": "clk_b", "period_ns": 10.0}],
+  "path_delays": [
+    {"from": "p*", "to": "p_s*", "max": 3.0, "min": 0.1, "ignore_clock_latency": true}
+  ]
+}
+```
+
+emits, in every analyzed corner and in both input modes,
+
+```tcl
+set_max_delay 3.0 -ignore_clock_latency -from <p registers> -to <p_s registers>
+set_min_delay 0.1 -ignore_clock_latency -from <p registers> -to <p_s registers>
+```
+
+over the resolved register instances (or ports, with `from_port`/`to_port`),
+in the same place in the session as `false_paths`.
+
+- **What the bound means.** On the pinned engine a path end under
+  `set_max_delay <d>` has required time `<d>` from the launch less the setup
+  margin, so its slack is `<d> - data path - setup`. With
+  `ignore_clock_latency: false` the bound runs from the launch clock's ideal
+  edge to the capture clock pin: a launch clock latency counts against it and
+  a capture clock latency for it. With `true` it is the data path alone
+  (launch clock pin to capture data pin), which is what a crossing between
+  unrelated clocks wants; under ideal clocks the two agree. `min` bounds the
+  hold side the same way (`data path - <min> - hold`); omitting it leaves the
+  clock-relative hold check in force. Because the bound is absolute, the
+  bounded slack does not move when a clock period does -- a `max` of 3.0 on a
+  10 ns crossing reads `unbounded setup slack - 7.0`.
+- **The measurement.** Per entry, each corner's `path_delays[]` record
+  carries the worst setup and hold slack of the **selected paths under the
+  bound** and the `matched_endpoints` count: `find_timing_paths` over the
+  identical selection after the bound is applied, in the corner's own session
+  (no extra engine session), so the number describes the design with the same
+  parasitics as every other number in that corner. A selection with **no
+  timed path at all** is the same request error as for `false_paths`, naming
+  `constraints.path_delays[<i>]`; an unmeasurable side is `null` and appends
+  to the record's `reason` -- never the global WNS and never `0`.
+- **Selectors and errors.** As for `false_paths` above (a register resolves to
+  its instance alone). A malformed entry, an unknown key (`setup` and `hold`
+  included), a non-finite or negative bound and a non-boolean
+  `ignore_clock_latency` are rejected before the engine runs:
+  `constraints.path_delays[0].max must be a finite non-negative number of
+  nanoseconds (got -1.0)`.
+- **Omitted means unchanged.** Without `path_delays` the generated Tcl and
+  the response are byte-identical. `klt synthesize` and `klt place-and-route`
+  do not carry this field; `klt place-and-route` rejects it as an unknown
+  constraint.
+
 #### Proposed destination-pin cut
 
 The Arty A7 XDC cuts paths from `uart_rxd` to the D pin of the **first**
@@ -1164,9 +1311,11 @@ its own pin names. [Arty A7 constraints, lines 47–50](https://github.com/2AMLo
 
 The proposed entry pairs a literal source port with a destination pin. In
 `{"from_port": "uart_rxd", "to_pin": "u_uart/rx_q[0]/D"}`, the mapped pin
-name is illustrative. This syntax is outside the current request schema for
-false paths (`from_port` exists only as a `multicycle_paths` selector, issue
-#10036).
+name is illustrative. Issue #11551 shipped this cut as
+[`constraints.false_paths`](#a-cut-restricted-to-endpoints-false_paths-issue-11551):
+`{"from_port": "uart_rxd", "to": "u_uart/rx_q[0]/D"}` (the pin spelled with
+the shared selector grammar, where `*` and `?` are the wildcards and `[` `]`
+are literal). What the proposal asked for beyond the cut is still open:
 
 - Match `from_port` by the existing literal input-port rules. Match `to_pin`
   against the full hierarchical name of a register data pin. Use `/` between
@@ -1463,7 +1612,11 @@ timing numbers that corner's session reports:
   `read_spef` (outside the reader-warning markers, so writer diagnostics are
   never counted as SPEF reader warnings) and before every report command. See
   [`place-and-route.md` "SDF export"](place-and-route.md#sdf-export-post_route_sdf-issue-1002)
-  for why each flag is there. The file's consumer is
+  for why each flag is there, and its
+  [SDF `min:typ:max` members](place-and-route.md#sdf-mintypmax-members-issue-11545)
+  for what each member of a triplet is (`typ` is the mean of `min` and `max`,
+  never a Liberty column) — the same writer and the same rules in both verbs.
+  The file's consumer is
   [`klt functional-verification`](functional-verification.md)'s `options.sdf`.
 - **Requires `spef`, `def` mode only** — for parity with `post_route_sdf`
   requiring `post_route_spef`: an SDF written without the routed parasitics
@@ -2072,6 +2225,87 @@ check (async-reset removal at `set_input_delay 0`) moves:
 | propagated | -0.615 |
 | propagated + SPEF (60 kΩ on ff1's clock net) | -1.320 |
 
+### Boundary paths: `reference_pin` (issue #11037)
+
+Propagation reaches the registers, not the ports. A port's
+`set_input_delay` / `set_output_delay` keeps counting from the clock's ideal
+edge, so under `propagated_clock: true` an input's hold check is pessimistic
+by the capture register's insertion delay and a register-to-output setup
+check is skewed by the launching register's. OpenSTA's `-reference_pin` adds
+the propagated clock arrival at one pin of the clock network to the delay,
+and an `input_delays`/`output_delays` entry selects that pin with
+`reference_pin`:
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 2.0,
+  "propagated_clock": true,
+  "input_delays":  { "d1": { "min_ns": 0.5, "max_ns": 0.5, "reference_pin": "ff1/CLK" } },
+  "output_delays": { "q1": { "min_ns": 0.5, "max_ns": 0.5, "reference_pin": "ff1/CLK" } }
+}
+```
+
+emits `set_input_delay -min 0.5 -clock clk -reference_pin [dict get
+$klt_ref_pins ff1/CLK] [dict get $klt_ports_by_name d1]` (and the `-max`,
+`set_output_delay` twins), so `d1` is launched as the clock arrives at `ff1`
+and `q1` is captured by the same arrival. On the buffered-tree fixture above
+(sky130 `tt_025C_1v80`, 0.5 ns on both ports):
+
+| `reference_pin` | `d1` hold slack (ns) | `q1` setup slack (ns) |
+| --- | --- | --- |
+| omitted | 0.2157 | 0.8667 |
+| `ff1/CLK` (0.3124 ns latency) | 0.5281 | 1.1791 |
+| `b1/X` (0.1014 ns latency) | 0.3171 | 0.9681 |
+| `clk` (the clock source port) | 0.2157 | 0.8667 |
+| `ff2/D` (not on the clock network) | request error | request error |
+
+- **Literal name.** A top-level port or an `instance/PIN` hierarchical
+  name, under the rule a generated clock's target follows: no whitespace,
+  wildcards, braces, backslashes, quotes, semicolons, dollar signs or leading
+  dash; a numeric bus index such as `u/a[0]` is allowed. Anything else is a
+  request error (exit 1) naming the entry.
+- **One object.** A port name may contain `/` (`fwd/test`), and is accepted
+  like any other port. A name that spells both a top-level port and a
+  different instance pin is ambiguous and is a request error naming the
+  entry. The object the name resolves to is the one the delay uses and the
+  one checked, and the echo reports it as `object`: `port` or `pin`.
+- **Needs the propagated clock.** With an ideal clock the arrival at the
+  reference pin is zero and the option does nothing, so `reference_pin`
+  without `constraints.propagated_clock: true` is a request error naming the
+  entry; `verilog` mode, which never propagates, cannot use one. An entry
+  whose `clock` is a virtual clock is refused too: a virtual clock has no
+  network for the pin to sit on.
+- **Must be on the entry's clock network.** The engine takes any pin there
+  and, when the pin carries no arrival of the entry's clock, reports no path
+  from the port and no warning (verified live for a data pin such as
+  `ff2/D`, a non-clock input port, another clock's register pin, and a
+  generated clock's target under its master clock). So every session checks
+  each reference pin and stops before any timing is reported; a rejected one
+  is a request error:
+  ```text
+  I/O delay reference_pin constraint(s) rejected: request.constraints.input_delays['d1'].reference_pin 'ff2/D' is not on the network of clock 'clk' -- OpenSTA would leave the port untimed without a warning; name a register clock pin, a clock-tree pin, a forwarded-clock output port or the clock's own source port
+  ```
+  A register clock pin, any pin of the tree (a clock buffer's input or
+  output), an output port the tree drives (a forwarded clock) and the entry
+  clock's own source port qualify. The test is whether the engine carries the
+  entry clock to that object, never the object's name. The network is the
+  **entry's** clock's — its `clock` key, else the primary: with several
+  clocks, a pin on another clock's tree is refused until the entry names
+  that clock. A generated clock's target (an instance pin or a forwarded
+  output port) qualifies for the generated clock, whatever that clock is
+  called, and not for its master.
+- **The clock source port adds no latency.** Naming the entry clock's own
+  port is accepted and leaves the port's slack exactly where it was without
+  the key; a top-level port the clock does not reach is refused.
+- **Per corner.** One multi-corner request is enough: each `corners[]`
+  session applies its own clock arrival at the pin, so the port slack moves
+  by a different latency in each corner.
+- **Unchanged without the key.** A request with no `reference_pin` anywhere
+  generates byte-identical Tcl and response; the key combines with
+  `min_ns`/`max_ns` and the optional `clock`, and an entry with
+  `reference_pin` but no bound is a request error.
+
 ### Mode provenance in every response
 
 `clock_mode` is always present — `"ideal"` or `"propagated"` — on both
@@ -2317,8 +2551,11 @@ edge, `constraints.false_path_edges` (issue #10036; see "Timing
 exceptions"). Clock uncertainty is `constraints.clock_uncertainty_ns` (issue
 #4240, see "Clock uncertainty"). Ideal-clock slew is
 `constraints.clock_transition_ns` (see "Ideal-clock transition"). Register
-multicycle exceptions use `constraints.multicycle_paths` (see issue #6921). For general `-to` or `-through` false paths, the caller
-would need full `read_sdc` support. To detect drift between a committed
+multicycle exceptions use `constraints.multicycle_paths` (see issue #6921); an
+absolute bound between two named ends is `constraints.path_delays` and a cut
+restricted to endpoints is `constraints.false_paths` (issue #11551; see "Timing
+exceptions"). A `through`-only false path still needs full `read_sdc` support.
+To detect drift between a committed
 `.sdc` and the request, see "SDC drift check".
 
 **Detect the sentinel mechanically.** Independent of any constraint the caller
@@ -2348,7 +2585,9 @@ port it follows:
 ```
 
 `delay_ns` is any finite number and `clock` is optional and names a declared
-clock, as for a literal entry. The form is exclusive with `min_ns`/`max_ns`;
+clock, as for a literal entry. The form is exclusive with `min_ns`/`max_ns`
+and with `reference_pin` (the measured arrival already contains the clock's
+latency);
 `delay_ns` without `after_port`, a missing or non-finite `delay_ns`, or an
 `after_port` that is not a port name is a request error naming the entry,
 raised before the engine runs.
@@ -2373,8 +2612,9 @@ latency as under a propagated one, with or without a SPEF.
   5. The input still arrives at the output's arrival plus `delay_ns`.
 - **Output constraints.** The arrivals do not depend on how `after_port` is
   constrained. Its output delays (`output_delay_ns` or an `output_delays`
-  entry) are lifted while the arrivals are taken and applied again, unchanged,
-  before the first report, so they are timed as requested.
+  entry) are lifted while the arrivals are taken and applied again, unchanged
+  -- a `reference_pin` included -- before the first report, so they are timed
+  as requested.
 
 ```json
 "derived_input_delays": [
@@ -2490,6 +2730,15 @@ reports whichever unrelated check is worst.
   `input_delay_ns`/`output_delay_ns` defaults keep the primary clock, and a
   mapped port never receives the scalar anyway (existing precedence), so a
   strobe-relative port gets no primary-clock default.
+- **Reference pin (issue #11037).** An entry may carry
+  `"reference_pin": "<pin>"` to add the propagated clock arrival at that
+  pin to its delay (`set_input_delay -min <v> -clock <c> -reference_pin
+  [dict get $klt_ref_pins <pin>] ...`). It needs
+  `constraints.propagated_clock: true` and a pin on the entry clock's
+  network; every session verifies the pin and refuses one the engine would
+  leave untimed. The response's `io_delay_reference_pins` lists the entries
+  that used one. See "Boundary paths: `reference_pin`" under
+  "Propagated-clock timing".
 - **Values.** Values must be finite numbers. Booleans, `null`, strings, NaN
   and infinity are rejected. Negative values are allowed, because a boundary
   reference point can sit after the launching edge. When both bounds are
@@ -3439,8 +3688,9 @@ or an unclocked register to clocked, and an omitted or empty list leaves
 both the generated Tcl and the response byte-identical to a request without
 the field.
 
-Not supported: generated clocks (#6925), case analysis, `-to`/`-through`
-false-path forms and list-valued selectors (#6926), hold-only or
+Not supported: generated clocks (#6925), case analysis, `through`-only
+false-path forms and list-valued selectors (#6926; a `-from`/`-through`/`-to`
+false path is `constraints.false_paths`, issue #11551), hold-only or
 setup-only entries, per-corner multiplier values, an edge-qualified
 `through`.
 
@@ -3501,8 +3751,9 @@ constraint-completeness accounting is unchanged. Omitted: no `sdc_drift` key,
 and the response and generated Tcl are unchanged.
 
 Checked subset: `create_clock` (`-name`, `-period`, `[get_ports X]`),
-`set_input_delay` / `set_output_delay` (`-clock`, `-min`/`-max`, `[all_inputs]`
-/ `[all_outputs]` or `[get_ports X]` or a bare port) and
+`set_input_delay` / `set_output_delay` (`-clock`, `-reference_pin`,
+`-min`/`-max`, `[all_inputs]` / `[all_outputs]` or `[get_ports X]` or a bare
+port) and
 `set_clock_uncertainty` (`-setup`/`-hold`, optional `[get_clocks X]`), compared
 with `constraints` clocks/periods, `input_delay_ns`/`output_delay_ns`,
 `input_delays`/`output_delays` and `clock_uncertainty_ns` (tolerance 1e-9 ns).
@@ -3511,6 +3762,20 @@ equal the request's reference for that subject -- the entry's `clock` for a
 mapped port, else the primary clock -- so a clock disagreement is a mismatch,
 never a false `match`. A per-corner period map matches when the SDC period
 equals any corner's value, and a per-corner `input_delays`/`output_delays` bound (issue #11280) follows the same rule: an SDC value equal to any corner's value is `match`, one equal to none is a mismatch whose `request_value` is the whole map.
+
+The reader accepts an I/O delay's `-reference_pin` as a bare name,
+`[get_pins instance/PIN]` or `[get_ports port]` (issue #11037). It compares
+that pin with the entry's `reference_pin`, using `null` for an omitted pin. A
+mismatch carries `sdc_reference_pin` and `request_reference_pin`. A getter is
+held to the kind of object the session resolved that name to (the echo's
+`object`), not to its spelling: `get_ports` must name a port and `get_pins`
+an instance pin, and a port name may contain `/`. If the reader cannot
+resolve the form (a variable, several pins, a braced name, or a getter of the
+other kind), the line appears under `not_compared` and the status reads
+`drift`. A bound of an entry with a `reference_pin` that no
+readable line sets is a mismatch with `sdc_value: null`, even when an
+`unchecked` line of the same command might have set it.
+
 `set_clock_uncertainty` is compared per clock (issue #10934), since the
 session derates every clock it creates with `clock_uncertainty_ns`: a line
 naming the primary clock, a secondary `constraints.clocks` port, a
@@ -3519,6 +3784,7 @@ value for that side, and a derated clock that no line covers gives one
 mismatch per requested side, with `sdc_value: null`. A line naming no clock
 is read as the primary clock's, and a line naming any other clock has no
 request value (`request_value: null`).
+
 A `set_input_delay` on a declared clock port follows the session, which puts
 the scalar `input_delay_ns` on no such port (issue #10494). A declared clock
 port is the `clock_port` shorthand or a port of `constraints.clocks`; virtual
@@ -3599,7 +3865,9 @@ constrains both bounds with one value, and the reader leaves it in
 `unchecked_supported_count` is the number of those lines whose
 command is in the checked subset -- an unsupported option or a malformed
 argument counts one, a command outside the subset counts none. It is present
-even when zero.
+even when zero. An I/O-delay line carrying `-reference_pin` that the reader
+could not read is reported there with the reason
+`-reference_pin form not understood (not compared)`.
 
 A derived input delay (issue #10952, `after_port`) has no literal value to
 compare in either direction: an SDC line naming the derived port is not read
@@ -3614,7 +3882,8 @@ An unchecked line may supply a requested constraint, so the reader suppresses
 missing-SDC mismatches for that command alone. For example, an unchecked
 `set_input_delay` line still allows a missing requested clock to appear in
 `mismatches` with `sdc_value: null`. After this filtering, `status` is
-`match` if `mismatches` is empty and `drift` otherwise. A complete match of
+`match` if `mismatches` is empty and nothing is `not_compared`, and `drift`
+otherwise. A complete match of
 the supported subset requires both `status == "match"` and
 `unchecked_supported_count == 0` (issue #10037).
 
@@ -3638,7 +3907,11 @@ the supported subset requires both `status == "match"` and
 
 `sdc_value`/`request_value` are `null` when one side has no counterpart (a
 request constraint the SDC lacks, or the reverse). A clock-only disagreement
-adds `sdc_clock`/`request_clock` keys to the mismatch record (issue #7399).
+adds `sdc_clock`/`request_clock` keys to the mismatch record (issue #7399);
+a reference-pin-only disagreement, and a referenced bound no readable line
+sets, add `sdc_reference_pin`/`request_reference_pin` (issue #11037). `not_compared`, present only when an
+SDC line could not be read for a constraint the request may rely on, is a
+list of `{command, line, reason}`.
 `status` is `"match"` or `"drift"`. The hash of the file is recorded in
 `path.content_hash`. Drift is data, not a gate: the exit code stays 0. A
 missing/unreadable file or a malformed `sdc_check` is a request error
@@ -3763,7 +4036,8 @@ The block echoes the validated request fields under their request names:
 - `input_delays` / `output_delays` -- the per-port maps of
   ["Per-port I/O delays"](#per-port-io-delays-and-worst-path-identity-issue-2740),
   in request order. Each entry carries exactly what the request gave:
-  `min_ns`, `max_ns` and, when the entry named one, `clock`. **A bound the
+  `min_ns`, `max_ns` and, when the entry named them, `clock` and
+  `reference_pin`. **A bound the
   entry omitted is absent**, which means that side of the port is
   unconstrained: the scalar default is never copied into a mapped port, so
   `bus[1]` above has no setup-side constraint although `input_delay_ns` is

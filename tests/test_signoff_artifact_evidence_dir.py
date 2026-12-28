@@ -169,9 +169,17 @@ def test_attested_present_rehash_does_not_depend_on_the_cwd(
     assert _verdict(graded["unrelated"]) == _verdict(graded["neutral"])
     assert graded["neutral"]["status"] == "unmet"
     assert graded["neutral"]["reason"] == "unverifiable_provenance"
+    # The member says why (#11247): no root, so the scope never resolved --
+    # from the unrelated checkout as from the neutral dir.
     assert graded["neutral"]["detail"]["artifact_binding"]["members"] == [
-        {"path": "design.txt", "content_hash": INPUT_HASH, "status": "unverifiable"}
+        {
+            "path": "design.txt",
+            "content_hash": INPUT_HASH,
+            "status": "unverifiable",
+            "reason": "unresolvable_scope",
+        }
     ]
+    assert "--repo-root" in graded["neutral"]["detail"]["hint"]
 
 
 # -- site 3: the ``attest: "yaml"`` re-hash (signoff_attest_canonical_yaml) --

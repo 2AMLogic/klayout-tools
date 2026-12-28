@@ -120,7 +120,12 @@ def test_renaming_a_record_within_a_glob_reports_both_names(tmp_path, capsys):
     row = _graded(repo, envelope, 10)
     assert _verdict(row) == ("unmet", "stale_evidence")
     missing, added = row["detail"]["artifact_binding"]["members"]
-    assert (missing["path"], missing["status"]) == ("records/a.md", "unverifiable")
+    assert (missing["path"], missing["status"], missing["reason"]) == (
+        "records/a.md",
+        "unverifiable",
+        "untracked",
+    )
+    assert "klt signoff --attest" in row["detail"]["hint"]
     assert (added["path"], added["reason"]) == (
         "records/new.md",
         "unattested_glob_match",
@@ -203,6 +208,11 @@ def test_each_mutation_has_the_verdict_the_parity_test_compares(
     graded = _graded(repo, envelope, 1)
 
     assert _verdict(graded) == _EXPECTED[mutation]
+    if mutation == "delete":
+        members = graded["detail"]["artifact_binding"]["members"]
+        [missing] = [member for member in members if member["status"] == "unverifiable"]
+        assert (missing["path"]["path"], missing["reason"]) == (_SOURCE[1], "not_found")
+        assert "restore" in graded["detail"]["hint"]
     if mutation == "edit":
         stale = graded["detail"]["artifact_binding"]["members"]
         assert [
@@ -434,22 +444,22 @@ def test_a_pinned_git_source_line_is_required_and_verified(
 
 def test_an_uncommitted_records_file_cannot_be_verified(tmp_path, capsys, monkeypatch):
     """Issue #5857: the index, not the working tree, is the grading basis --
-    an uncommitted records file is as unverifiable as an uncommitted input."""
+    an uncommitted records file is as unverifiable as an uncommitted input,
+    and names that cause (issue #11578)."""
     repo = _attest_repo(tmp_path)
     init_repo(repo, monkeypatch)
     inventory = _write_inventory(repo, 1, _item1_inventory())
     _commit(repo, "base")
-    code, envelope = _attest(
-        repo, 1, inventory, capsys
-    )  # its records file: uncommitted
+    code, envelope = _attest(repo, 1, inventory, capsys)  # records: uncommitted
     assert code == 0
 
     graded = _graded(repo, envelope, 1)
 
     assert _verdict(graded) == ("unmet", "unverifiable_provenance")
     assert [m["reason"] for m in graded["detail"]["artifact_binding"]["members"]] == [
-        "records_unreadable"
+        "records_untracked"
     ]
+    assert "git add" in graded["detail"]["hint"]
 
 
 # --- the envelope states its coverage; the records file must match it ------- #

@@ -14,10 +14,14 @@ and Yosys helpers at their historical import paths.
 from __future__ import annotations
 
 import os
+import time
+from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from ._provenance import yosys_version
 from .equiv_artifacts import ProofWorkspace
+from .equiv_aux import ProofInputs
 from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
@@ -25,6 +29,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
 from .equiv_elaboration import ELABORATION_HASH, prepare_mapped_inputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput
+from .equiv_opaque_sources import PlanningInputs
 from .equiv_pdk import _PdkLiberty
 from .equiv_replay import DEFAULT_SIM_BACKEND
 from .equiv_replay import diverging_names as diverging_names
@@ -127,6 +132,7 @@ def _run_stage1_refinement(
     encfile: str | None = None,
     elaborated_path: str | None = None,
     protected: frozenset[str] = frozenset(),
+    run_yosys: Callable[..., Any],
 ) -> tuple[Any, set[str], int, str | None, float]:
     """Stage 1's bounded cut-point refinement loop (issue #1353): each pass
     drops the wrongly-paired *internal* wires the previous pass could not
@@ -155,7 +161,7 @@ def _run_stage1_refinement(
         # first pass gets all of it, since `total_elapsed_s` is still 0), so
         # the loop can never push stage 1 past the one-stage budget the JSON
         # contract documents.
-        stage1 = _run_yosys_subprocess(
+        stage1 = run_yosys(
             script1_path, effective_timeout_s - total_elapsed_s, yosys_binary
         )
         total_elapsed_s = round(total_elapsed_s + stage1.elapsed_s, 3)
@@ -198,24 +204,15 @@ def _run_sequential(
     pdk_liberty: _PdkLiberty | None,
     request_doc: dict[str, Any],
     request_dir: str,
+    planning_inputs: PlanningInputs | None = None,
     fsm_encoding: FsmEncodingInput | None = None,
 ) -> dict[str, Any]:
-    """The ``"yosys-sequential"`` engine's own top-level driver, called from
-    ``run_equiv`` once ``gold``/``gate``/``port_map``/``workspace`` are
-    already resolved -- see this module's docstring, "Engine:
-    yosys-sequential" section, for the two-stage rationale, and
-    "Resumable runs" (issue #2280) for the ``resume`` contract: a
-    fingerprint-matched, log-corroborated ``stage1.commit.json`` skips
-    stage 1 (an ``all_proven`` record yields the final ``"equivalent"``
-    envelope directly; an ``unproven_cells`` record re-enters at stage 2),
-    and every other case re-runs stage 1, committing its own record for
-    the next resume.
+    """Run or resume the sequential proof with one report context for all stages.
 
     ``fsm_encoding`` (issue #10176) is the request's resolved FSM encoding
-    map, or ``None``: it reaches stage 1 (every refinement pass), stage 2
-    and the stage fingerprint, and -- through the report context -- the
-    reset base case every ``"equivalent"`` verdict of a map-based run
-    passes."""
+    map, or ``None``: it reaches stage 1 (every refinement pass), stage 2,
+    the stage fingerprint and, through the report context, the reset base
+    case every ``"equivalent"`` verdict of a map-based run passes."""
     output_dir = str(workspace.path)
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
@@ -226,7 +223,22 @@ def _run_sequential(
 
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
+    started = time.monotonic()
+    encoding_digest = fsm_encoding.digest if fsm_encoding else None
+    if planning_inputs is None:
+        inputs = ProofInputs.capture(
+            gold, gate, encoding_digest, scratch_dir=output_dir
+        )
+        run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
+    else:
+        inputs = planning_inputs.inputs
+        hashes = {**inputs.hashes, **planning_inputs.provenance(request_dir)}
+        planning_inputs.check_revision()
+        # All cut proof stages consume the private, validated RTLIL.
+        inputs = replace(inputs, hashes=hashes, file_states={})
+        run_yosys = _run_yosys_subprocess
     report_ctx = _SequentialReportContext(
+        inputs=inputs,
         engine=engine,
         engine_version=engine_version,
         yosys_binary=yosys_binary,
@@ -243,18 +255,18 @@ def _run_sequential(
         fsm_encoding=fsm_encoding,
         encfile=encfile,
         output_dir=output_dir,
-        run_yosys=_run_yosys_subprocess,
+        run_yosys=run_yosys,
         pdk_liberty=pdk_liberty,
     )
     report_ctx, preparation_elapsed, stopped = prepare_mapped_inputs(
-        report_ctx, output_dir
+        report_ctx, output_dir, started
     )
     if stopped is not None:
         return stopped
-    elaboration_hash = (report_ctx.input_hashes or {}).get(ELABORATION_HASH)
+    elaboration_hash = report_ctx.inputs.hashes.get(ELABORATION_HASH)
     fingerprint = stage_fingerprint(
-        gold=gold,
-        gate=gate,
+        gold=inputs.gold,
+        gate=inputs.gate,
         port_map=port_map,
         effective_timeout_s=effective_timeout_s,
         engine=engine,
@@ -263,8 +275,8 @@ def _run_sequential(
         sim_backend=sim_backend,
         fsm_encoding_digest=fsm_encoding.digest if fsm_encoding else None,
         elaboration_hash=elaboration_hash,
+        source_hashes=report_ctx.inputs.hashes["source_hashes"],
     )
-
     stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
         record_path,
@@ -272,24 +284,24 @@ def _run_sequential(
         log_path=str(workspace.checkpoint / "equiv_seq_stage1.log"),
         netlist_path=str(workspace.checkpoint / "equiv_seq_netlist.v"),
         # The elaboration hash covers files the sources read themselves.
-        sides={"gold": gold, "gate": gate} if elaboration_hash is None else {},
+        sides={"gold": inputs.gold, "gate": inputs.gate}
+        if elaboration_hash is None
+        else {},
     )
 
-    # Stage 1, run as a bounded cut-point refinement loop: each pass drops
-    # the wrongly-paired *internal* wires the previous pass could not prove
-    # (never a top-level port) from `equiv_make`'s matching, so their false
-    # cut points stop poisoning every downstream proof. See this module's
-    # docstring, "Stage 1 cut-point refinement" (issue #1353).
+    # Stage 1, run as a bounded cut-point refinement loop: each pass drops the
+    # wrongly-paired *internal* wires the previous pass could not prove (never a
+    # top-level port) from `equiv_make`'s matching, so their false cut points
+    # stop poisoning every downstream proof (module docstring, issue #1353).
     blacklisted: set[str] = set()
     refinements = 0
     total_elapsed_s = round(preparation_elapsed, 3)
     active_blacklist_path: str | None = None
 
     if stage1_record is not None:
-        # Resume reuse path (issue #2280): reconstruct stage 1's outcome
-        # from the committed record. An `all_proven` record yields the
-        # final envelope directly; an `unproven_cells` record falls
-        # through to stage 2 with the reconstructed state.
+        # Resume reuse path (issue #2280): reconstruct stage 1 from the
+        # committed record. `all_proven` yields the final envelope directly;
+        # `unproven_cells` falls through to stage 2 with the restored state.
         workspace.adopt(stage1_record)
         (
             resumed_report,
@@ -316,8 +328,8 @@ def _run_sequential(
             script1_path=script1_path,
             log1_path=log1_path,
             blacklist_path=blacklist_path,
-            gold=gold,
-            gate=gate,
+            gold=inputs.gold,
+            gate=inputs.gate,
             port_map=port_map,
             netlist_path=netlist_path,
             induction_depth=induction_depth,
@@ -326,6 +338,7 @@ def _run_sequential(
             encfile=encfile,
             elaborated_path=report_ctx.elaborated_path,
             protected=frozenset(fsm_encoding.encoding.signals if fsm_encoding else ()),
+            run_yosys=run_yosys,
         )
         total_elapsed_s = round(total_elapsed_s + preparation_elapsed, 3)
 
@@ -341,6 +354,7 @@ def _run_sequential(
             write_partial_stage_record(
                 record_path, fingerprint, reason="process_timeout"
             )
+            report_ctx = replace(report_ctx, stage1_completed=False)
             # A timed-out stage supplies no evidence either way, so the pair
             # is exactly where a completed stage 1 with unproven cells left
             # it: the transition proof gets its own full budget (#8204). The
@@ -359,8 +373,6 @@ def _run_sequential(
             ]
             transition, total_elapsed_s, proven = _run_transition_stage(
                 report_ctx=report_ctx,
-                output_dir=output_dir,
-                effective_timeout_s=effective_timeout_s,
                 diagnostics=diagnostics,
                 total_elapsed_s=total_elapsed_s,
                 stage1_blacklist_path=active_blacklist_path,
@@ -411,8 +423,6 @@ def _run_sequential(
     # timeout) falls through to stage 2 unchanged.
     transition, total_elapsed_s, proven = _run_transition_stage(
         report_ctx=report_ctx,
-        output_dir=output_dir,
-        effective_timeout_s=effective_timeout_s,
         diagnostics=refinement_diagnostics,
         total_elapsed_s=total_elapsed_s,
         stage1_blacklist_path=active_blacklist_path,
@@ -427,8 +437,8 @@ def _run_sequential(
     # patch of this module's names is honored there too.
     return run_stage2(
         report_ctx=report_ctx,
-        gold=gold,
-        gate=gate,
+        gold=inputs.gold,
+        gate=inputs.gate,
         port_map=port_map,
         output_dir=output_dir,
         effective_timeout_s=effective_timeout_s,
@@ -443,7 +453,7 @@ def _run_sequential(
         active_blacklist_path=active_blacklist_path,
         transition=transition,
         total_elapsed_s=total_elapsed_s,
-        run_yosys=_run_yosys_subprocess,
+        run_yosys=run_yosys,
         parse_module_ports=_parse_module_ports,
         confirm_counterexample=_confirm_sequential_counterexample,
         encfile=encfile,

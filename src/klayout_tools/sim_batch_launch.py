@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from . import remote_transport, sim_batch_observer, sim_batch_transport
 from .sim_batch_contract import (
     _BATCH_LAUNCH_TIMEOUT_S,
+    BatchClientInterrupted,
     BatchError,
 )
 from .sim_batch_headroom import HeadroomWait
@@ -127,6 +128,8 @@ def _verify_launch_limit(
                 redact=config.bucket,
             )
             break
+        except BatchClientInterrupted:
+            raise
         except (BatchError, UnicodeError) as exc:
             # The report launches nothing, so a lookup that timed out is replayed.
             transient = isinstance(exc, BatchCredentialError) and exc.transient
@@ -152,6 +155,12 @@ def _verify_launch_limit(
             f"fleet launch report did not confirm max_launch_attempts={limit}",
             code=LAUNCH_LIMIT_UNSUPPORTED,
         )
+
+
+def is_refusal(exc: BaseException) -> bool:
+    """Whether ``exc`` is a refusal that left its job unlaunched."""
+    codes = (BATCH_RESERVATION_UNCONFIRMED_CODE, *_RETRYABLE_LAUNCH_CODES)
+    return isinstance(exc, BatchError) and exc.code in codes
 
 
 class RefusalWait:
@@ -190,7 +199,7 @@ class RefusalWait:
         limit runs out. Every refusal reports ``launch_refused`` first, which
         returns a shard map entry to ``submitted``."""
         unconfirmed = exc.code == BATCH_RESERVATION_UNCONFIRMED_CODE
-        if not unconfirmed and exc.code not in _RETRYABLE_LAUNCH_CODES:
+        if not is_refusal(exc):
             raise exc
         self._on_phase("launch_refused")
         hint = RESERVATION_HINT if unconfirmed else exc.recovery_hint

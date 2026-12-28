@@ -17,6 +17,7 @@ every connection.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -231,3 +232,19 @@ def build_miter(
     asserts, in assertion order."""
 
     return _Miter(gold, gate, pairs).build()
+
+
+def compared_output_ports(miter_path: str | None) -> dict[str, int] | None:
+    """``{port: width}`` of the primary outputs the comparison circuit written
+    at ``miter_path`` asserts equal, or ``None`` when it cannot be read."""
+    try:
+        with open(miter_path or "", encoding="utf-8") as handle:
+            netnames = json.load(handle)["modules"][MODULE]["netnames"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    output = re.compile(rf"^{re.escape(_CMP_PREFIX)}out\.(.+)\[\d+\]$")
+    widths: dict[str, int] = {}
+    for match in filter(None, map(output.match, netnames)):
+        name = match.group(1).removeprefix("\\")
+        widths[name] = widths.get(name, 0) + 1
+    return widths

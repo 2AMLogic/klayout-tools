@@ -204,6 +204,12 @@ held constant, pin the **version**, not just the hash:
 If `klt deck resolve` exits 1 (the hash is unreleased, a dev-edited deck, or
 predates the table), no release can reproduce it — re-review and re-pin the
 coverage disclosure against the new deck rather than guessing a version.
+A recording that came from an unreleased build (`provenance.klt_version` is
+`X.Y.Z.devN+g<sha>`) still names its producing build: its
+`provenance.klt_reinstall_spec` re-obtains that build, the deck that
+produced the hash included, straight from the commit
+([`version.md`](version.md#reproducing-a-recorded-pin-issue-3985);
+[`lvs.md`](lvs.md#a-verdict-that-flipped-after-a-toolchain-bump-issue-10304)).
 Releases note every change to a built-in deck's hash in `CHANGELOG.md` with
 the literal phrase `deck hash changes` (search for it).
 
@@ -310,7 +316,7 @@ The example uses a placeholder hash and shows selected device classes.
         "diode_pd2nw_06v0"
       ],
       "provides": ["curated_drc", "extraction"],
-      "enforced_rule_count": 146,
+      "enforced_rule_count": 147,
       "released": false,
       "release": null,
       "unmodeled_rules": ["CO.6a", "MSLOT.1", "MT.2b", "MT30.1a"]
@@ -363,8 +369,10 @@ The example uses a placeholder hash and shows selected device classes.
   `coverage.unmodeled_rules`; `[]` for a deck that declares none. Sky130
   qualifies the legacy MiM checks `capm.3`–`capm.5` with `(sky130A.lydrc)`
   because their met2/via2 definitions differ from the transcribed met3/via3
-  checks in `sky130A_mr.drc`. It also lists the published W11 ESD tap enclosure
-  `hvntm.7`, which neither open KLayout runset checks. For gf180mcu
+  checks in `sky130A_mr.drc`. It also lists the published W11 `hvntm` rows
+  `hvntm.6b`, `hvntm.7` and `hvntm.10`, which neither open KLayout runset
+  emits (issue #10997). The list is not an exhaustive inventory of the
+  published rule tables. For gf180mcu
   this is the thick-MetalTop `MT30.*`, `MT.2b`/`MT.3`/`MT.4` and `MSLOT.*`
   families, plus the Metal1–5 wide-metal `M1.2b`–`M5.2b` and the narrow-line
   end-of-line `CO.6a`/`CO.6b`/`Vn.3c`/`Vn.4b` ids (issue #3968) (the example above is abbreviated; the conditional via side overlap `Vn.3d`/`Vn.4c` is enforced since issue #10348). A clean `klt drc` result covers only the
