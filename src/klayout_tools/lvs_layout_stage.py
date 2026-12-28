@@ -41,6 +41,7 @@ from .lvs_pin_interface import (
     _declared_cell_pins,
     _subcircuit_wired_pin_names,
 )
+from .lvs_port_short import stage_port_label_nets
 from .lvs_stack_normalise import (
     is_flat,
     normalise_stacks_pairs,
@@ -98,6 +99,9 @@ class _LayoutStage(NamedTuple):
     #: Issue #11647: what ``options.resume_extract`` did -- ``{}`` when it
     ## was not asked for.
     checkpoint: dict[str, Any]
+    #: Issue #11759: the layout top's nets carrying two or more top-cell
+    #: labels, for `pin.short` (`[]` for every engine but `"klayout"`).
+    port_label_nets: list[dict[str, Any]]
 
 
 @crash_stage("layout resolution")
@@ -184,6 +188,17 @@ def _resolve_layout_stage(
         select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
         opts.supply_nets,
         layout_net_label_positions,
+    )
+
+    # Issue #11759: read before any transform below can join nets.
+    port_labels = stage_port_label_nets(
+        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+        layout_net_label_positions,
+        layout_hash_source,
+        layout_spec,
+        opts,
+        checkpoint,
+        extracted_netlist_path,
     )
 
     dimensions = _implausible_dimensions(
@@ -387,6 +402,7 @@ def _resolve_layout_stage(
         deck_missing_warnings,
         extraction_deck,
         checkpoint,
+        port_labels,
     )
 
 

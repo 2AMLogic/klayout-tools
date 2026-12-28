@@ -8,7 +8,7 @@ sidecar beside it that names what produced it -- the layout file's SHA-256,
 the deck and its content hash, every request input that shapes the
 extraction, the klt and KLayout versions -- and the report state the
 netlist alone cannot carry (the ``abstracted_cells`` report, the pin
-renames, the coverage counts).
+renames, the coverage counts, the drawn labels ``pin.short`` reads).
 
 ``options.resume_extract: true`` asks the next run of the same request to
 read that netlist instead of extracting again. :func:`find_checkpoint`
@@ -41,6 +41,11 @@ KIND = "klt.lvs.layout-checkpoint/1"
 
 #: Appended to the retained netlist's name.
 SIDECAR_SUFFIX = ".checkpoint.json"
+
+#: Issue #11759: the ``state`` key of the drawn port labels
+#: (:func:`~klayout_tools.lvs_port_short.port_label_nets`), which the netlist
+#: cannot carry and ``pin.short`` needs.
+PORT_LABELS_STATE = "port_label_nets"
 
 
 class Checkpoint(NamedTuple):
@@ -156,13 +161,36 @@ def write_checkpoint(
     }
     try:
         record["netlist_sha256"] = sha256_file_required(netlist_path)
-        with open(sidecar_path(netlist_path), "w", encoding="utf-8") as handle:
-            json.dump(record, handle, indent=1, sort_keys=True)
-            handle.write("\n")
+        _write_sidecar(sidecar_path(netlist_path), record)
     except (OSError, TypeError, ValueError) as exc:
         raise LvsError(
             f"could not write the extraction checkpoint beside '{netlist_path}': {exc}"
         ) from exc
+
+
+def record_checkpoint_state(netlist_path: str, key: str, value: Any) -> None:
+    """Add ``state[key]`` to the sidecar this run has just written beside
+    ``netlist_path``, replacing the file in one step."""
+    path = sidecar_path(netlist_path)
+    record = _read_sidecar(path)
+    try:
+        if record is None:
+            raise ValueError("the sidecar is missing or unreadable")
+        record["state"][key] = value
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as directory:
+            staged = os.path.join(directory, os.path.basename(path))
+            _write_sidecar(staged, record)
+            os.replace(staged, path)
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise LvsError(
+            f"could not update the extraction checkpoint beside '{netlist_path}': {exc}"
+        ) from exc
+
+
+def _write_sidecar(path: str, record: Mapping[str, Any]) -> None:
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, indent=1, sort_keys=True)
+        handle.write("\n")
 
 
 def find_checkpoint(
@@ -315,6 +343,8 @@ def resume_layout_checkpoint(
             extraction=dict(identity),
             klayout_version=klayout_version(),
         )
+        if reason is None and PORT_LABELS_STATE not in found.record.get("state", {}):
+            reason = "it was written before the drawn port labels were recorded"
         if reason is None:
             netlist, error = read_checkpoint_netlist(
                 found.path, deck_name, deck_options, found.record.get("netlist_sha256")
