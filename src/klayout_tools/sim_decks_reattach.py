@@ -19,13 +19,11 @@ from __future__ import annotations
 import math
 import threading
 from collections.abc import Callable
-from datetime import datetime, timezone
 from functools import partial
 from typing import Any
 
 from . import (
     sim_batch,
-    sim_batch_async,
     sim_batch_observer,
     sim_batch_plan,
     sim_decks,
@@ -36,7 +34,18 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
+from .sim_batch_launch_record import shard_launch_unconfirmed, wait_for_unknown_launch
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks_jobs import RecordedJob, settle_receipt
+from .sim_decks_liveness import (
+    NEVER_LAUNCHED,
+    confirm_launch,
+    listed,
+    may_still_run,
+    never_started,
+    occupies_slot,
+    reconcile_launch,
+)
 from .sim_decks_shard_map import DeckShardManifest, launch_facts, slice_request
 from .sim_decks_split_failure import (
     failure_report,
@@ -52,9 +61,6 @@ SHARD_LOST_CODE = "lost_shard"
 #: is taken by earlier jobs that may still be running.
 CONCURRENCY_HELD_CODE = "batch_concurrency_held"
 
-#: Map entry states of a job no launch was accepted for. ``failed`` is a shard
-#: held back after a runner version refusal.
-_NEVER_LAUNCHED = ("pending", "submitted", "failed")
 #: :func:`_state_to_follow`'s answer for a job to give up on.
 _REPLACE_INTERRUPTED = "replace-interrupted"
 
@@ -108,17 +114,6 @@ def cap_held_report(
     return held_back_report(worker, message, outdir, code=CONCURRENCY_HELD_CODE)
 
 
-def may_still_run(config: sim_batch.BatchConfig, job_id: str) -> bool:
-    """Whether nothing shows that ``job_id`` has ended or is gone."""
-    try:
-        status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
-        if status is None:
-            return sim_batch.job_exists(config, job_id)
-    except sim_batch.BatchError:
-        return True
-    return status.get("state") not in sim_batch.BATCH_TERMINAL_STATES
-
-
 def keeps_slot(
     config: sim_batch.BatchConfig,
     manifest: sim_batch._ShardManifest | DeckShardManifest,
@@ -135,12 +130,14 @@ def keeps_slot(
         return False  # no slot to keep, so no status to read
     with manifest._lock:
         entry = manifest._entries.get(str(index), manifest.prior[str(index)])
+    if shard_launch_unconfirmed(entry):
+        return True
     if not followed:
         # A refused or skipped launch is back at "submitted". A launch command
         # that could not be started (OSError) never reached the fleet.
         state = entry.get("state")
         unstarted = isinstance(getattr(error, "__cause__", None), OSError)
-        if state in _NEVER_LAUNCHED or (state == "launching" and unstarted):
+        if state in NEVER_LAUNCHED or (state == "launching" and unstarted):
             return False
     return may_still_run(config, entry["job_id"])
 
@@ -164,24 +161,6 @@ def mark_settled(
     return True
 
 
-def _never_started(config: sim_batch.BatchConfig, job: RecordedJob) -> bool:
-    """An unknown launch outcome, and no status for as long as a poll waits
-    for a first one (issue #9100)."""
-    started = job.entry.get("launch_started_at")
-    if job.entry.get("allocation_confirmed") is True:
-        return False  # it got an instance, however late that was seen
-    if job.entry["state"] != "launching" or not isinstance(started, str):
-        return False
-    age = datetime.now(timezone.utc) - datetime.fromisoformat(started)
-    return (
-        age.total_seconds() >= sim_batch._BATCH_PROVISION_SLACK_S
-        and sim_batch_async._job_head(
-            config, job.job_id, sim_batch._run_subprocess, "status.json"
-        )
-        is None
-    )
-
-
 def _outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | None:
     """The state a Spot-reclaimed job reaches. The fleet may relaunch it, so it
     is polled as any job is. ``None`` when it stayed ``interrupted`` for
@@ -203,15 +182,19 @@ def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | N
     """The state of a job that may still answer for its decks, ``None`` when
     they have to be submitted. Only evidence that the job cannot return them
     gives ``None``: an unreadable status is ``unknown``, not absence."""
-    if job.entry["state"] in _NEVER_LAUNCHED:
+    if job.entry["state"] in NEVER_LAUNCHED:
         return None
     if job.reported and None not in job.inputs.values():
         return None  # older maps also say "collected" after a poll timeout
     sim_decks_jobs.verify_location(config, job)
+    if job.unconfirmed:
+        # Keep following even if job.json is missing or the ordinary grace elapsed.
+        return "unknown"
     status = sim_batch._read_status(config, job.job_id, sim_batch._run_subprocess)
     if status is None:
-        gone = not sim_batch.job_exists(config, job.job_id)
-        return None if gone or _never_started(config, job) else "unknown"
+        if sim_batch.job_exists(config, job.job_id):
+            return None if never_started(config, job) else "unknown"
+        return "unknown" if listed(config, job.job_id) else None
     state = str(status.get("state") or "unknown")
     if state == "interrupted":
         reached = _outlast_interruption(config, job.job_id)
@@ -223,22 +206,6 @@ def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | N
     if state in sim_batch.BATCH_TERMINAL_STATES and job.reported:
         return None
     return state
-
-
-def _occupies_slot(config: sim_batch.BatchConfig, job: RecordedJob) -> bool:
-    """Whether a recorded job may still be running, whatever its results are
-    worth. A location that cannot be checked counts as running."""
-    if job.entry["state"] in _NEVER_LAUNCHED:
-        return False
-    if job.reported and None not in job.inputs.values():
-        return False
-    try:
-        sim_decks_jobs.verify_location(config, job)
-        if _never_started(config, job):
-            return False
-    except sim_batch.BatchError:
-        return True
-    return may_still_run(config, job.job_id)
 
 
 def occupied_slots(
@@ -261,13 +228,10 @@ def occupied_slots(
     ]
     if not others:
         return 0
-    try:
-        config = _collect_config(request, pending)
-    except sim_batch.BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    config = _resume_config(request, pending)
     if config.max_concurrent_jobs is None:
         return 0
-    held = [job.job_id for job in others if _occupies_slot(config, job)]
+    held = [job.job_id for job in others if occupies_slot(config, job)]
     if held:
         print_diagnostic(
             f"klt sim: notice: {len(held)} earlier batch job(s) that may still "
@@ -288,6 +252,24 @@ def _replace_interrupted(request: dict[str, Any], outdir: str, job_id: str) -> N
     )
 
 
+def _newest_first(
+    request: dict[str, Any],
+    pending: list[dict[str, Any]],
+    jobs: dict[str, RecordedJob],
+    left: dict[str, str],
+    outdir: str,
+) -> list[RecordedJob]:
+    """``jobs``, newest launch first. A timed-out launch of a deck in ``left``
+    that now shows evidence is confirmed, so that the usual interruption and
+    changed-input rules apply to its job."""
+    found = sorted(jobs.values(), key=lambda j: j.launched_at, reverse=True)
+    for at, job in enumerate(found):
+        if job.unconfirmed and job.inputs.keys() & left.keys():
+            config = _resume_config(request, pending)
+            found[at] = reconcile_launch(config, outdir, job)
+    return found
+
+
 def plan(
     request: dict[str, Any],
     pending: list[dict[str, Any]],
@@ -305,7 +287,7 @@ def plan(
     left = sim_decks_inputs.input_digests(request, pending, request_dir)
     follow: list[RecordedJob] = []
     config = None
-    for job in sorted(jobs.values(), key=lambda j: j.launched_at, reverse=True):
+    for job in _newest_first(request, pending, jobs, left, outdir):
         inputs = job.shared_with(left)
         if not inputs or sim_batch_observer.is_retired_job(job.job_id):
             continue
@@ -345,6 +327,15 @@ def plan(
     return follow, [unit for unit in pending if unit["id"] in left]
 
 
+def _resume_config(
+    request: dict[str, Any], units: list[dict[str, Any]]
+) -> sim_batch.BatchConfig:
+    try:
+        return _collect_config(request, units)
+    except sim_batch.BatchError as exc:
+        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+
+
 def _collect_config(
     request: dict[str, Any],
     units: list[dict[str, Any]],
@@ -381,9 +372,11 @@ def follow_job(
 ) -> tuple[dict[str, Any], str]:
     """Wait for a recorded job and collect it, telling a batch set about it.
     ``sleep`` is the poll's, for a caller that can be stopped mid-wait."""
-    sim_batch_observer.notify_attached(
-        config, job.job_id, allocated=job.entry.get("allocation_confirmed") is True
-    )
+    if job.unconfirmed:
+        wait_for_unknown_launch(config, job.job_id, sim_batch._run_subprocess, sleep)
+        job = confirm_launch(outdir, job, manifest or job.manifest)
+    allocated = job.entry.get("allocation_confirmed") is True
+    sim_batch_observer.notify_attached(config, job.job_id, allocated=allocated)
     report, state = attach_shard(
         config, manifest, job.entry, worker, outdir, policy, sleep=sleep
     )
@@ -400,6 +393,10 @@ def collect_job(
         sim_decks_jobs.keep_reported_job(request, outdir)
         report, state = follow_job(config, None, job, worker, outdir, request)
     except sim_batch.BatchError as exc:
+        if isinstance(exc, BatchLaunchUnknown) and len(job.inputs) < len(
+            request[sim_decks.DECKS_FIELD]
+        ):
+            exc.deck_ids = tuple(job.inputs)
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     if job.manifest is not None and is_settled(report, state):
         job.manifest.mark(job.entry["index"], "collected")

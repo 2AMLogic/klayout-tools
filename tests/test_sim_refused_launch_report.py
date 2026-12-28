@@ -20,15 +20,20 @@ from test_output_lock import _lock_registry as _lock_registry
 from test_output_lock import holder_factory as holder_factory
 from test_output_lock import stub_ngspice as stub_ngspice
 from test_sim_batch import (
+    _SET_MEASUREMENT,
     _VCPU_REFUSAL,
+    _batch_request,
     _FakeRunner,
     _image,
     _install_fake_batch_transport,
     _launches,
+    _write_body,
+    _write_request,
 )
 from test_sim_batch_attach_recovery_gate import _interrupted_submit, _never_launched
 from test_sim_batch_attach_runner_gate import SKEWED, _publish
 from test_sim_batch_launch_retry import _RESERVATION_REFUSAL
+from test_sim_batch_launch_timeout import timed_out
 from test_sim_batch_resume_attach_map import HOSTS
 from test_sim_decks import TestBatchAsync as DeckBatchFixture
 from test_sim_decks import write_request
@@ -422,3 +427,32 @@ def test_refused_recovery_launch_on_map_attach_saves_error_envelope(
     assert json.loads(document)["error"]["code"] == "batch_runner_version_mismatch"
     assert saved.read_bytes() == document.encode()
     assert _launches(world.runner) == launches
+
+
+@pytest.mark.parametrize("decks", [False, True], ids=["corner", "deck"])
+def test_unconfirmed_launch_saves_job_id_and_recovery_commands(
+    tmp_path, capsys, monkeypatch, decks
+):
+    """The saved report is the only record a caller without stderr has of a
+    job that may still start (#10665)."""
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    for command in ("--apply", "status.json", "status --json"):
+        runner.queue(command, timed_out())
+    if decks:
+        request = _request(tmp_path, count=1)
+    else:
+        _write_body(tmp_path)
+        request = _batch_request(tmp_path, measurements=[_SET_MEASUREMENT])
+    path = _write_request(tmp_path, request)
+    saved = tmp_path / "out" / "report.json"
+
+    assert main(["sim", str(path), "-o", str(saved.parent), "--format", "json"]) == 1
+
+    err = capsys.readouterr().err
+    document = err[err.index("{\n") :]
+    error = json.loads(document)["error"]
+    (apply,) = runner.argvs_matching("--apply")
+    assert error["code"] == "batch_launch_unknown"
+    assert error["job_id"] == apply[3]
+    assert f"--attach {apply[3]}" in error["message"]
+    assert saved.read_bytes() == document.encode()

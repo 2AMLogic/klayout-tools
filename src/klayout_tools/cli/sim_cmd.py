@@ -198,6 +198,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             submit_only=getattr(args, "submit_only", False),
             submit_token=getattr(args, "submit_token", None),
             attach_job_id=getattr(args, "attach_job_id", None),
+            attach_decks=getattr(args, "attach_decks", None),
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
             capacity_retries=getattr(args, "capacity_retries", None),
             command_approvals=getattr(args, "command_approvals", None),
@@ -226,8 +227,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
         return EXIT_PASS
 
     if report.get("dry_run"):
-        # Issue #3064: a dry run reaching here passed every pre-dispatch
-        # check (a failure raised SimError above -> exit 1).
+        # Issue #3064: a dry run reaching here passed every pre-dispatch check.
         emit_success(report, args.format, _print_dry_run_text)
         return EXIT_PASS
 
@@ -284,13 +284,13 @@ def _print_submitted_text(report: dict) -> None:
 
 @keeping_request_strings()
 def _run_batch_set(args: argparse.Namespace) -> int:
-    """Submit a request set. Validation and usage failures return 1 and 2;
-    a completed or partial set returns its worst member exit code."""
+    """Submit a request set and return its worst member exit code."""
     conflicts = [
         flag
         for flag, value in (
             ("a positional request", args.request),
             ("--attach", getattr(args, "attach_job_id", None)),
+            ("--attach-deck", getattr(args, "attach_decks", None)),
             ("--plot", args.plot),
             ("--op-lint", getattr(args, "op_lint", False)),
             ("--submit-only", getattr(args, "submit_only", False)),

@@ -47,13 +47,14 @@ def sim_error_envelope(
     exc: SimError | OutputLockError,
     *,
     details: dict[str, Any] | None = None,
+    recovery: str = "",
 ) -> dict[str, Any]:
     """The error envelope ``klt sim`` emits for ``exc`` (issue #11288).
 
-    ``details`` are as :func:`emit_sim_error` takes them. The dict is what
-    that function renders to stderr under ``--format json``, so a file
-    written from it is byte-identical to the emitted document."""
-    return error_envelope("sim", str(exc), exc.code, details)
+    ``details`` and ``recovery`` are as :func:`emit_sim_error` takes them.
+    The dict is what that function renders to stderr under ``--format json``,
+    so a file written from it is byte-identical to the emitted document."""
+    return error_envelope("sim", f"{exc}{recovery}", exc.code, details)
 
 
 def emit_sim_error(
@@ -63,6 +64,7 @@ def emit_sim_error(
     details: dict[str, Any] | None = None,
     requests: Sequence[str] = (),
     unsaved: tuple[str, str] | None = None,
+    recovery: str = "",
 ) -> int:
     """Emit ``exc`` as ``klt sim``'s error envelope and return the exit code.
 
@@ -71,13 +73,16 @@ def emit_sim_error(
     the request files the invocation names: under ``--format text`` each such
     path, and each string read from a request, that the message holds is
     shown with its control characters as escapes, as the strings in
-    ``exc.carried`` are.
+    ``exc.carried`` are. The ``recovery`` suffix can quote other paths
+    supplied by the caller, so it is also escaped in text.
 
     ``unsaved`` is ``(path, reason)`` when the report destination could not
-    be written (issue #11288); the message then names both after ``exc``'s,
+    be written (issue #11288); the message then names both after the rest,
     so a caller does not read what is still at ``path`` as this run's."""
-    message = str(exc)
+    message = f"{exc}{recovery}"
     carried = _carried(exc, format, requests)
+    if recovery:
+        carried = (*carried, recovery)
     if unsaved is not None:
         path, reason = unsaved
         message += f"; could not write report to '{path}': {reason}"

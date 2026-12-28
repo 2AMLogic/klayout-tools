@@ -61,6 +61,7 @@ def test_report_collision_cannot_erase_a_paid_launch_receipt(
     report = outdir / "evidence.json"
     argv = ["sim", request, "-o", str(outdir), "--format", "json"]
     fleet.launch_outcomes = [("paid", subprocess.TimeoutExpired("launch", 900.0))]
+    fleet.status_reads, fleet.inventory_readable = [fake_completed(returncode=1)], False
 
     assert main([*argv, "--report-out", str(collision)]) == 1
     assert json.loads(_document(capsys))["error"]["code"] == "sim_report_out_collision"
@@ -70,6 +71,7 @@ def test_report_collision_cannot_erase_a_paid_launch_receipt(
 
     assert main([*argv, "--report-out", str(report)]) == 1
     assert report.read_text() == _document(capsys)
+    assert '"batch_launch_unknown"' in report.read_text()  # unconfirmed (#10665)
     receipt_bytes = receipt_path.read_bytes()
     receipt = json.loads(receipt_bytes)
     assert fleet.paid == [receipt["job_id"]]

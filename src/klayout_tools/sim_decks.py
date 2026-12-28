@@ -1638,9 +1638,9 @@ def run_deck_request(
     launch = sim_decks_launch.resolve(
         options.get("threads_per_worker"), workers, len(pending), ngspice_init_lines
     )
-    # Issue #10710: the worker every off-host job re-invokes records its pool
-    # before the first unit starts, so the width survives a lost report.
-    sim_decks_pool_width.record_pool(backend, units=pending, fields=pool_env)
+    sim_decks_pool_width.record_pool(
+        backend, units=pending, fields=pool_env, launch=launch.environment
+    )
     report = _run_decks_local(
         pending,
         staging_root=request_dir,

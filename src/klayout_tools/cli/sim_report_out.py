@@ -16,7 +16,6 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from ..output_lock import OutputLockError, hold_output_dir
-from ..sim_batch_refusal import refusal_fields
 from ..sim_errors import SimError
 from ..sim_report_destination import (
     error_report_enabled,
@@ -25,6 +24,7 @@ from ..sim_report_destination import (
 )
 from .output import emit_error, write_json_file
 from .sim_error import emit_sim_error, sim_error_envelope
+from .sim_job_text import launch_recovery
 
 
 def _implicit_report_out(report: dict, args: argparse.Namespace) -> str | None:
@@ -168,11 +168,12 @@ def _save_error_report(
     args: argparse.Namespace,
     *,
     details: dict[str, Any],
+    recovery: str,
 ) -> tuple[str, str] | None:
     """Save an eligible error and return the destination and reason on write failure."""
     if isinstance(exc, OutputLockError) or not error_report_enabled():
         return None
-    envelope = sim_error_envelope(exc, details=details)
+    envelope = sim_error_envelope(exc, details=details, recovery=recovery)
     target = _report_target(envelope, args, implicit_outdir=True)
     if target is None:
         return None
@@ -185,8 +186,8 @@ def _save_error_report(
 
 def emit_sweep_error(exc: SimError | OutputLockError, args: argparse.Namespace) -> int:
     """Publish a single-request refusal and include any save failure on stderr."""
-    details = refusal_fields(exc)
-    unsaved = _save_error_report(exc, args, details=details)
+    launch = launch_recovery(exc, args)
+    unsaved = _save_error_report(exc, args, **launch)
     return emit_sim_error(
-        exc, args.format, details=details, requests=(args.request,), unsaved=unsaved
+        exc, args.format, requests=(args.request,), unsaved=unsaved, **launch
     )

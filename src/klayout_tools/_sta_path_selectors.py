@@ -2,14 +2,16 @@
 validation, the in-session resolution Tcl and the request error a rejected
 selector becomes.
 
-Two request fields select paths this way. ``constraints.multicycle_paths``
+Four request fields select paths this way. ``constraints.multicycle_paths``
 (issues #6921, #10036; :mod:`klayout_tools._sta_multicycle`) applies a timing
 exception to the selection; ``constraints.report_paths`` (issue #10679;
-:mod:`klayout_tools.post_route_sta_selected_paths`) only reports it. Each is
-one :class:`SelectionField`, which names the field in errors and keeps the two
-blocks' Tcl variables and stdout markers apart, so one session can carry both.
-Moved out of ``_sta_multicycle`` when #10679 added the second field; the Tcl
-and the messages ``multicycle_paths`` produces are unchanged.
+:mod:`klayout_tools.post_route_sta_selected_paths`) only reports it;
+``constraints.path_delays`` and ``constraints.false_paths`` (issue #11551;
+:mod:`klayout_tools._sta_exceptions`) bound or cut it. Each is one
+:class:`SelectionField`, which names the field in errors and keeps the
+blocks' Tcl variables and stdout markers apart, so one session can carry
+them all. Moved out of ``_sta_multicycle`` when #10679 added the second
+field; the Tcl and the messages ``multicycle_paths`` produces are unchanged.
 
 Selector grammar (bounded, data-only): ``from``/``to``/``through`` are each
 one non-empty string over ``[A-Za-z0-9_./*?\\[\\]]`` -- ``*`` and ``?`` are
@@ -227,6 +229,42 @@ def selector_fields(entry: dict[str, Any], side: str) -> dict[str, Any]:
     }
 
 
+def endpoint_text(entry: dict[str, Any], side: str) -> str:
+    """One endpoint's selection as requested: ``from 'ff_fb'`` or, for a
+    port selector, ``from_port 'clk_in'``, with ``from_edge 'fall'`` after it
+    when the edge is qualified (#10036)."""
+    return " ".join(
+        f"{key} {value!r}" for key, value in selector_fields(entry, side).items()
+    )
+
+
+def selector_text(entry: dict[str, Any]) -> str:
+    """A validated entry's whole selection as requested, the way a request
+    error quotes it: ``from 'ff_fb' through 'u_mux/X' to 'ff_fb'``."""
+    selection = endpoint_text(entry, "from")
+    if entry["through"] is not None:
+        selection += f" through {entry['through']!r}"
+    return f"{selection} {endpoint_text(entry, 'to')}"
+
+
+#: The in-session ``error`` of a connectivity probe -- ``klt sta``'s
+#: ``false_paths`` block (:mod:`klayout_tools._sta_exceptions`) and ``klt
+#: place-and-route``'s multicycle validation: a selection whose objects
+#: exist but that no timed path runs through.
+NO_TIMED_PATH = "no timed path connects the selection"
+
+
+def no_timed_path_error(name: str, entry: dict[str, Any]) -> str:
+    """The request error of an exception entry whose selection matches
+    existing objects but no timed path -- an exception must select at least
+    one timed path, never a silent no-op."""
+    return (
+        f"{name}[{entry['index']}] rejected: the selection ({selector_text(entry)}) "
+        "matches existing objects but no timed path runs through it -- an "
+        "exception must select at least one timed path"
+    )
+
+
 def _resolution_words(entry: dict[str, Any], qualified: bool) -> list[str]:
     """One entry's words in the resolution loop's list: ``index from through
     to``, with each endpoint's kind, request key and option after its
@@ -289,11 +327,33 @@ def is_qualified(entries: list[dict[str, Any]]) -> bool:
     return any(key in entry for entry in entries for key in _QUALIFIER_KEYS)
 
 
+#: The resolver's pin result when a field names registers only through their
+#: instances: the pins ``get_pins`` found that belong to no selected register.
+#: A selected register's own pins are dropped -- the instance already names
+#: its data pins, and handing OpenSTA its clock pin besides is not redundant
+#: but different: ``set_max_delay -to <clock pin>`` is OpenSTA's way of
+#: bounding the clock network (it opens the pin as a timed path end), which a
+#: register selection must never imply.
+_WITHOUT_REGISTER_PINS = (
+    "    set klt_pins [get_pins -quiet $klt_sel]",
+    "    if {[llength $klt_regs] > 0} {",
+    "        set klt_kept {}",
+    "        foreach klt_p $klt_pins {",
+    "            if {[get_cells -of_objects $klt_p] ni $klt_regs} { "
+    "lappend klt_kept $klt_p }",
+    "        }",
+    "        set klt_pins $klt_kept",
+    "    }",
+    "    return [list $klt_regs $klt_unclk $klt_pins]",
+)
+
+
 def resolution_lines(
     entries: list[dict[str, Any]],
     selection_field: SelectionField,
     *,
     connected_check: Sequence[str] = (),
+    register_pins: bool = True,
 ) -> list[str]:
     """Resolve every entry's selectors against the linked design
     (``<tcl>_end_objs``): ``get_cells -quiet <sel>`` filtered to registers (an
@@ -304,7 +364,10 @@ def resolution_lines(
     ``through`` matching no pin are rows that end the session with exit 3 --
     request errors naming the entry index, surfaced by
     :func:`selection_request_error`. ``connected_check`` is Tcl run per entry
-    after its selectors resolved, whose own ``error`` rejects the entry too."""
+    after its selectors resolved, whose own ``error`` rejects the entry too.
+    ``register_pins`` (issue #11551) keeps a selected register's own pins out
+    of the pin result (:data:`_WITHOUT_REGISTER_PINS`); the default keeps the
+    #6921 block byte for byte."""
     tcl, row = selection_field.tcl, selection_field.row
     qualified = is_qualified(entries)
     loop_vars = _QUALIFIED_LOOP_VARS if qualified else _LEGACY_LOOP_VARS
@@ -341,7 +404,11 @@ def resolution_lines(
         "else { lappend klt_unclk $klt_c }",
         "        }",
         "    }",
-        "    return [list $klt_regs $klt_unclk [get_pins -quiet $klt_sel]]",
+        *(
+            ["    return [list $klt_regs $klt_unclk [get_pins -quiet $klt_sel]]"]
+            if register_pins
+            else _WITHOUT_REGISTER_PINS
+        ),
         "}",
         f"foreach {loop_vars} [list " + resolved + "] {",
         "    if {[catch {",
@@ -391,6 +458,12 @@ def _format_resolution_error(
                 f"{field}.{key} selects unclocked register '{detail}' -- "
                 f"{selection_field.purpose} needs a clocked launch and capture"
             )
+    if message == NO_TIMED_PATH:
+        return (
+            f"{field} rejected: the selection matches existing objects but no "
+            "timed path runs through it -- an exception must select at least "
+            "one timed path"
+        )
     return f"{field}: {message}"
 
 

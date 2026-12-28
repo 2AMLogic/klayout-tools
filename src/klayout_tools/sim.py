@@ -208,6 +208,7 @@ from .sim_alter_scan import (
 )
 from .sim_alter_scan import resolve_netlist_include as resolve_netlist_include
 from .sim_attach import apply_attach as _apply_attach
+from .sim_attach import select_decks as _select_attach_decks
 from .sim_batch import (
     _run_batch,
     _run_batch_fleet,
@@ -228,7 +229,7 @@ from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
-from .sim_batch_resume import _is_unrun_batch_corner, _record_batch_checkpoint
+from .sim_batch_resume import _record_batch_checkpoint, _split_unrun
 from .sim_batch_submit_record import check_submit_token
 from .sim_cause import _NGSPICE_FATAL_CODES
 from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports working
@@ -1305,6 +1306,7 @@ def run_sim(
     require_pdk_match: bool | None = None,
     submit_only: bool = False,
     attach_job_id: str | None = None,
+    attach_decks: list[str] | None = None,
     capacity_wait_s: float | None = None,
     capacity_retries: int | None = None,
     command_approvals: str | None = None,
@@ -1391,8 +1393,8 @@ def run_sim(
     - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
       only to ``batch``. Submit-only returns ``status: "submitted"`` without
       polling or collecting. Pass the receipt's ``job_id`` to ``attach_job_id``,
-      or its ``manifest_path`` for sharded corners or split decks (#9978);
-      the latter returns per-shard job IDs and attaches a combined report.
+      or its ``manifest_path`` to collect a sharded report. Use ``attach_decks``
+      to name the submitted decks when a single job ran a subset.
       For a single deck job, ``job_ceiling`` assesses the serial worst case
       of the decks' ``timeout_s`` or stated ``batch.job_timeout_s``, the same
       bound as ``environment.remote.job_ceiling`` in a blocking report.
@@ -1430,21 +1432,19 @@ def run_sim(
     ones that error. The CLI derives its exit codes from the aggregate
     ``status`` (the guide's "Exit codes").
 
-    **Output-directory ownership (issue #2770).** Corner runs lock
-    ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
-    an off-host backend. They also lock ``plot_dir`` when set. Dry runs
-    take no lock. Command and non-dry-run deck requests lock their outdir.
-    A competing run that uses :func:`klayout_tools.output_lock.hold_output_dir`
-    raises :class:`~klayout_tools.output_lock.OutputDirLockedError`. Only new
-    work refused on the shared default gets a distinct ``-o`` remedy (#11323).
-    Nested runs inherit locks; ``_ownership`` holds them until publication.
-    See the guide's "Output-directory ownership".
+    The internal ``_ownership`` stack releases this run's output locks on exit.
+    A nested run inherits its ancestor's lock. Competing runs raise
+    :class:`~klayout_tools.output_lock.OutputDirLockedError`; new work on the
+    default root is offered a distinct ``-o`` (#11323). See the guide's
+    "Output-directory ownership" for which requests lock their outputs.
     """
     assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_batch_pdk.apply_request_gate(
         load_request(request_path), require_pdk_match
     )
+    if attach_decks is not None:
+        request = _select_attach_decks(request, attach_job_id, attach_decks)
     # Deck dispatch resolves its output root separately so it also has the
     # original -o spelling the CLI uses for the implicit attach report.
     absolute_artifacts_dir = (
@@ -1673,7 +1673,9 @@ def _dispatch_deck_request(
             "list across its own worker pool (options.max_workers)"
         )
     if resume is None:
-        resume = bool((request.get("options") or {}).get("resume", False))
+        resume = attach_job_id is None and bool(
+            sim_errors.request_options(request).get("resume")
+        )
     sim_decks_resume.refuse(request, resume, resolved_backend)
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
@@ -1691,8 +1693,7 @@ def _dispatch_deck_request(
             _resolve_ngspice_binary(request.get("options") or {}, request_dir),
         )
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
-    # Submits acquire their lock with the recorded plan in hand.
-    # An attach may update a map outside the collected trees. Own outermost first.
+    # Submits lock with their plan in hand; an attach may update an outside map.
     if not submit_only and not dry_run:
         map_dir = None
         if attach_job_id and attach_job_id.endswith(".json"):
@@ -2667,9 +2668,8 @@ def _run_sim_corners(
     # ngspice, #10329; no `.lib` only a batch worker reads, #10632), which are
     # never re-dispatched. The backend persists each newly-completed corner to
     # `checkpoint`, so an interrupted run loses only the corners completed here.
-    # Issue #2770: own every persistent artifact root before the first write
-    # to it. Temporary-only runs (no keep_artifacts/resume/plots, local
-    # backends) never touch `artifacts_dir`, so they take no lock.
+    # Issue #2770: own every persistent artifact root before the first write to
+    # it. Temporary-only local runs never touch `artifacts_dir`, so no lock.
     sim_outdir.own_persistent_roots(
         _ownership,
         artifacts_dir,
@@ -2800,8 +2800,7 @@ def _run_sim_corners(
     # was its only pin -- false there -- disagreeing with the `--format text`
     # `pdk: WARNING` line. Emitted from the recorded value so they cannot drift.
     _warn_pdk_ambiguity(provenance_pdk, backend=backend_provenance["resolved"])
-    # The off-host runner feature gates cover transfer and dual injection
-    # (#2924, #3159, #3161) because the rawfile stays on the worker.
+    # Off-host runner feature gates cover transfer/dual injection (#2924, #3159).
 
     # Hoisted above the probe (issue #6047): it takes the corners' pinned init.
     effective_threads = _effective_threads_per_worker(
@@ -3128,30 +3127,20 @@ def _run_sim_corners(
         else loaded_engine_version
     )
 
-    budget_exceeded = any(
-        diag["code"] == "budget_exceeded"
-        for corner in corners
-        for diag in corner["diagnostics"]
+    # Issue #3367: a corner that never ran -- one the batch backend reported
+    # as unrun (`_UNRUN_BATCH_CODES`) -- is outstanding, so a checkpoint
+    # holding the rest must outlive this run. So is one the worker skipped
+    # (`budget_exceeded`, `orphaned`, `timeout_budget_unreachable`), whichever
+    # of the three reported it (issue #10998). `corners_skipped` (the reported
+    # `environment.budget.corners_skipped`) keeps its narrower scope: budget
+    # and orphan skips only, never a fail-fast-probe abort.
+    corners_lost, worker_skips = _split_unrun(corners)
+    budget_exceeded = "budget_exceeded" in worker_skips
+    orphaned = "orphaned" in worker_skips
+    corners_skipped = worker_skips.count("budget_exceeded") + worker_skips.count(
+        "orphaned"
     )
-    orphaned = any(
-        diag["code"] == "orphaned"
-        for corner in corners
-        for diag in corner["diagnostics"]
-    )
-    corners_skipped = sum(
-        1
-        for corner in corners
-        if any(
-            diag["code"] in ("budget_exceeded", "orphaned")
-            for diag in corner["diagnostics"]
-        )
-    )
-    # Issue #3367: a corner that never ran on `batch` (`_UNRUN_BATCH_CODES`)
-    # is outstanding too, so a checkpoint holding the rest must outlive this
-    # run. Kept out of `corners_skipped` (the reported
-    # `environment.budget.corners_skipped`) to leave its meaning unchanged.
-    corners_lost = sum(1 for corner in corners if _is_unrun_batch_corner(corner))
-    outstanding = corners_skipped + corners_lost
+    outstanding = corners_lost + len(worker_skips)
     # On the final subset, keep the previous checkpoint and the last job's receipt
     # until the completion record is durable, so a retry can collect that job.
     _record_batch_checkpoint(
@@ -3362,6 +3351,7 @@ def _run_sim_corners(
             remote_environment,
             request=request,
             corners_lost=corners_lost,
+            worker_skips=worker_skips,
             artifacts_dir=artifacts_dir,
             checkpoint_path=checkpoint_path if checkpoint_retained else None,
         )

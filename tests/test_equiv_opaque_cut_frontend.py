@@ -213,6 +213,24 @@ def test_a_nested_cut_follows_the_flatten_separator(tmp_path, gate_rtl):
 
 
 @needs_yosys
+def test_nested_cut_reuses_its_checkpoint_until_the_prepared_design_changes(tmp_path):
+    request = _nested_request(tmp_path, _NESTED, "u_a/u_sram")
+    (tmp_path / "gate.v").write_text('`include "bank.vh"\n')
+    bank = tmp_path / "bank.vh"
+    bank.write_text(_NESTED)
+
+    assert equiv.run_equiv(request, resume=True)["status"] == "equivalent"
+    resumed = equiv.run_equiv(request, resume=True)
+    assert resumed["status"] == "equivalent"
+    assert resumed["resume"]["resumed_stage"] == 1
+
+    bank.write_text(_NESTED.replace("r <= d;", "r <= ~d;"))
+    changed = equiv.run_equiv(request, resume=True)
+    assert changed["resume"]["resumed_stage"] == 0
+    assert changed["status"] == "counterexample"
+
+
+@needs_yosys
 def test_a_nested_cut_with_a_separator_still_finds_a_divergence(tmp_path):
     mutated = _FLAT.replace(r"\u_a/r <= d;", r"\u_a/r <= ~d;")
     report = equiv.run_equiv(_nested_request(tmp_path, mutated, "u_a/u_sram"))
