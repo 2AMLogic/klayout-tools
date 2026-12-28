@@ -107,9 +107,7 @@ def _mark_resumed(result: _ShardResult, resumed: bool) -> _ShardResult:
     return corners, engine_version, environment
 
 
-def reused_unnamed_job(
-    artifacts_dir: str, environment: dict[str, Any] | None
-) -> bool:
+def reused_unnamed_job(artifacts_dir: str, environment: dict[str, Any] | None) -> bool:
     """Whether ``environment`` reports results of an earlier job that the
     retained shard map ties to no request (issue #11034): a ``fleet[]`` entry
     the harvest or the dispatch took up (``resumed``) and saw reach a terminal
