@@ -390,13 +390,13 @@ def test_non_dividing_database_unit_rounds_minimums_up():
     row = sizes(cell({"N1": N["N1"]}, {"P1": P["P1"]}), w=3333, length=500)
     row["dbu_um"] = 0.0003
     rules = strip_rules(row)[1]
-    assert (rules.contact_region, rules.gap, rules.offset(500)) == (1400, 2400, 167)
+    assert (rules.contact_region, rules.gap, rules.offset(500)) == (1402, 2402, 167)
     assert rules.isolation(False, False) == 900
     geometry = schedule_row(row, layout("N1[S-D]", "P1[S-D]", [("N1", "P1", "A")]))
-    assert geometry["bounds_dbu"] == [0, 0, 3634, 9066]
+    assert geometry["bounds_dbu"] == [0, 0, 3638, 9068]
     assert [r["box_dbu"] for r in regions(geometry, "n")] == [
-        [0, 0, 1400, 3333],
-        [2234, 0, 3634, 3333],
+        [0, 0, 1402, 3333],
+        [2236, 0, 3638, 3333],
     ]
 
 

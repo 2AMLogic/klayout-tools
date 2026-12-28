@@ -129,3 +129,43 @@ def test_invalid_dimensions(key, value):
         "invalid_dimension",
         "N1: w_dbu and l_dbu must be positive integers",
     )
+
+
+def _without(plan, key):
+    return {k: v for k, v in plan.items() if k != key}
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        _without(BASE_PLAN, "gate_pairs"),
+        _without(BASE_PLAN, "rows"),
+        _without(BASE_PLAN, "breaks_before"),
+        BASE_PLAN | {"breaks_before": {"n": [["N2"]], "p": []}},
+        BASE_PLAN | {"breaks_before": {"n": [{}], "p": []}},
+        BASE_PLAN | {"rows": {"n": [None], "p": []}},
+        BASE_PLAN | {"rows": {"n": [{"id": ["N1"]}], "p": []}},
+        BASE_PLAN | {"rows": {"n": [{"id": "N1", "left": ["S"]}], "p": []}},
+        BASE_PLAN
+        | {"rows": {"n": [{"id": "N1", "left": "S", "right": ["D"]}], "p": []}},
+        BASE_PLAN | {"gate_pairs": [{"n": ["N1"], "p": "P1", "net": "A"}]},
+    ],
+)
+def test_malformed_plan_fields_raise_invalid_plan(plan):
+    with pytest.raises(RowScheduleError) as exc:
+        schedule_row(copy.deepcopy(BASE), plan)
+    assert exc.value.code == "invalid_plan"
+
+
+@pytest.mark.parametrize(
+    "change,code",
+    [
+        ({"devices": [None]}, "invalid_input"),
+        ({"devices": ["N1"]}, "invalid_input"),
+        ({"pdk": ["sky130"]}, "unsupported_pdk"),
+    ],
+)
+def test_malformed_input_fields_raise_named_errors(change, code):
+    with pytest.raises(RowScheduleError) as exc:
+        schedule_row(copy.deepcopy(BASE) | change, BASE_PLAN)
+    assert exc.value.code == code

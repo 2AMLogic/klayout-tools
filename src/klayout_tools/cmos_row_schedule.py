@@ -15,6 +15,7 @@ from .cmos_row_strip_rules import (
     RowScheduleError,
     Rules,
     Sized,
+    fit_segment,
     sized_devices,
     strip_rules,
 )
@@ -139,7 +140,8 @@ def _rows(pol: str, plan: RowPlan, sized: dict[str, Sized]) -> _Trail:
         if (
             found is None
             or found.device["polarity"] != pol
-            or entry.get("left") not in _OTHER
+            or not isinstance(entry.get("left"), str)
+            or entry["left"] not in _OTHER
             or entry.get("right") != _OTHER[entry["left"]]
         ):
             raise RowScheduleError(
@@ -155,13 +157,28 @@ def _rows(pol: str, plan: RowPlan, sized: dict[str, Sized]) -> _Trail:
         raise RowScheduleError(
             "invalid_plan", f"rows.{pol} must list each {pol} device once"
         )
-    if len(set(breaks)) != len(breaks) or not set(breaks) <= set(ids[1:]):
+    if (
+        not all(isinstance(b, str) for b in breaks)
+        or len(set(breaks)) != len(breaks)
+        or not set(breaks) <= set(ids[1:])
+    ):
         raise RowScheduleError(
             "invalid_plan",
             f"breaks_before.{pol} must name later devices in rows.{pol} once",
         )
     _facing(pol, trail, set(breaks))
     return _Trail(trail, {k for k, device_id in enumerate(ids) if device_id in breaks})
+
+
+def _fitted(pdk: str, rules: Rules, trail: _Trail) -> _Trail:
+    """Size each device for the diffusion segment the plan draws it in."""
+    bounds = sorted({0, *trail.breaks, len(trail.devices)})
+    devices: list[tuple[OrientedDevice, Sized]] = []
+    for lo, hi in zip(bounds, bounds[1:], strict=False):
+        oriented, sized = zip(*trail.devices[lo:hi], strict=True)
+        fitted = fit_segment(pdk, rules, list(sized))
+        devices.extend(zip(oriented, fitted, strict=True))
+    return _Trail(devices, trail.breaks)
 
 
 def _uncrossed(by_n: dict[int, int], trails: dict[str, _Trail]) -> None:
@@ -191,7 +208,7 @@ def _pairs(
     plan: RowPlan, sized: dict[str, Sized], trails: dict[str, _Trail]
 ) -> dict[int, int]:
     """Map each paired n position to its p position; reject bad nets and crossings."""
-    pairs = plan["gate_pairs"]
+    pairs = plan.get("gate_pairs")
     if not isinstance(pairs, list):
         raise RowScheduleError("invalid_plan", "Expected a list of gate pairs")
     position = {
@@ -417,7 +434,7 @@ def schedule_row(row: RowInput, plan: RowPlan) -> RowGeometry:
         raise RowScheduleError(
             "invalid_plan", "Expected rows and breaks_before keyed by polarity"
         )
-    trails = {pol: _rows(pol, plan, sized) for pol in _POLARITIES}
+    trails = {pol: _fitted(pdk, rules, _rows(pol, plan, sized)) for pol in _POLARITIES}
     index = _columns(trails, _pairs(plan, sized, trails))
     refs = _earliest(*_constraints(trails, index, rules))
     n_strip, n_access = _strip("n", trails["n"], index, refs, rules, 0)

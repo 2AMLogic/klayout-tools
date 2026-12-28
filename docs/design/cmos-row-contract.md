@@ -208,13 +208,22 @@ Between consecutive gates of a strip the schedule reserves the pad-to-gate
 clearance of each gate (the rule of `gen._sd_pad_gate_offset_um`: the S/D pads
 stay `SD_PAD_GATE_GAP_MIN_UM` apart and the family's contact-to-gate floor
 applies) and a contact region of `CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM`
+(the cut and each enclosure rounded up to whole DBU before they are summed, so a
+legal cut placement exists on any grid)
 on each strip end; a planned break adds a second contact region and the deck's
 diffusion spacing (`diff.space.1`; gf180mcu `comp.space.1`, or
-`comp.space.mv.1` when both devices are Dualgate models). Rule minimums are
-rounded up to whole DBU so they hold at any `dbu_um`. A device whose `w_dbu`
-is below the deck's diffusion width rule for its voltage column is
-`narrow_width`; below the contact region the channel keeps `w_dbu` and the S/D
-regions grow heads, as `dogbone_terminals` does.
+`comp.space.mv.1` when both segments are in the MV column). Rule minimums are
+rounded up to whole DBU so they hold at any `dbu_um`.
+
+gf180mcu's Dualgate mark selects a whole `Comp` polygon, so the voltage column
+belongs to a segment: one Dualgate model puts every device that shares its
+diffusion under the MV width and spacing rules. A device whose `w_dbu` is below
+the deck's diffusion width rule for its segment's column is `narrow_width`;
+below the contact region the channel keeps `w_dbu` and the S/D regions grow
+heads, as `dogbone_terminals` does. A channel lower than both adjoining S/D
+regions (the contact region, or a wider neighbor's head) leaves a notch in the
+diffusion between them, so both of that gate's clearances grow until `l_dbu`
+plus the two clearances meets the segment's diffusion spacing.
 
 The **width** of a schedule is the X span from the leftmost to the rightmost
 edge of the two strips, terminal contact regions and isolation gaps included.
@@ -354,7 +363,7 @@ as ordinary Python exceptions.
 | `pinned_adjacency_conflict` | Two pinned neighbors cannot share a common net without a break. The message names the polarity and the pair. |
 | `search_limit` | The `max_nodes` budget ran out before the optimum was proven. No plan is returned. |
 | `invalid_limit` | `max_nodes` is not a non-negative `int`. |
-| `narrow_width` | Scheduler: a device's `w_dbu` is below the deck's diffusion width rule for its voltage column. The message gives the deficit in DBU. |
+| `narrow_width` | Scheduler: a device's `w_dbu` is below the deck's diffusion width rule for the voltage column of its model or of the diffusion segment it shares. The message gives the deficit in DBU and, for a segment, names the Dualgate device. |
 | `invalid_plan` | Scheduler: not a `klt.cmos_row.plan/1` consistent with the input. Rows must list each device once with opposite S and D labels, breaks must name later devices once, neighbors that share diffusion must present one net, and each pair must name one n and one p device of its net that no other pair uses. |
 | `alignment_conflict` | Scheduler: two gate pairs cross, so the n order of their devices opposes the p order and no schedule aligns both. The message names both pairs. No geometry is returned. |
 | `unsupported_variant` | A PDK variant outside the family's supported list. |

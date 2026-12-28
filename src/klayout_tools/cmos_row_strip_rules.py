@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 from .cmos_row import RowDevice, RowError, RowInput
@@ -50,7 +50,7 @@ class RowScheduleError(RowError):
 class Rules:
     """One family's strip rules at the input database unit.
 
-    ``widths`` and ``spaces`` are keyed by whether every device concerned is
+    ``widths`` and ``spaces`` are keyed by whether the diffusion concerned is
     drawn under gf180mcu's Dualgate mark (``pdk_models._MOS_MODEL_FLAVOURS``
     flavours ``06v0*`` and ``10v0_asym_*``); sky130 has one column.
     """
@@ -75,7 +75,7 @@ class Rules:
         return _unit(max(makeup, self.extra), self.dbu)
 
     def isolation(self, a: bool, b: bool) -> int:
-        """Isolation gap between the diffusion of devices ``a`` and ``b``.
+        """Isolation gap between two segments of voltage classes ``a`` and ``b``.
 
         The 3.3V rule is a general Comp-to-Comp check on the LV region, so it
         binds every pair; the Dualgate rule measures within the MV set only.
@@ -85,7 +85,11 @@ class Rules:
 
 @dataclass(frozen=True)
 class Sized:
-    """A device with the clearance its gate keeps on each side."""
+    """A device with the clearance its gate keeps on each side.
+
+    ``mv`` is the class of its model until :func:`fit_segment` replaces it with
+    the class of the diffusion segment it is drawn in.
+    """
 
     device: RowDevice
     offset: int
@@ -112,7 +116,7 @@ def _decimal(value: float) -> Fraction:
 def strip_rules(row: RowInput) -> tuple[str, Rules]:
     """Validate the input's family, scale and version; return its rules."""
     pdk = row.get("pdk") if isinstance(row, Mapping) else None
-    if pdk not in _PDK_RULES:
+    if not isinstance(pdk, str) or pdk not in _PDK_RULES:
         raise RowScheduleError("unsupported_pdk", f"No CMOS row contract for {pdk!r}")
     dbu_um = row.get("dbu_um")
     if type(dbu_um) not in (int, float) or not 0 < dbu_um <= sys.float_info.max:
@@ -130,14 +134,18 @@ def strip_rules(row: RowInput) -> tuple[str, Rules]:
         return ids[key], math.ceil(deck[ids[key]].threshold_dbu * nominal / dbu)
 
     lv_width, lv_space = scaled("width"), scaled("space")
-    region = _decimal(CONTACT_SIZE_UM) + 2 * _decimal(ENCLOSURE_MARGIN_UM)
+    # The cut and each enclosure are whole database units of their own, so a
+    # legal cut placement exists inside the region on any grid.
+    region = _unit(_decimal(CONTACT_SIZE_UM), dbu) + 2 * _unit(
+        _decimal(ENCLOSURE_MARGIN_UM), dbu
+    )
     metal = PDK_ROLE_LAYERS[pdk]["metal"]
     return pdk, Rules(
         dbu=dbu,
-        contact_region=_unit(region, dbu),
-        gap=_unit(
+        contact_region=region,
+        gap=region
+        + _unit(
             _decimal(_gate_pad_clearance_um(pdk))
-            + region
             + _decimal(_gate_bottom_endcap_um(pdk)),
             dbu,
         ),
@@ -163,16 +171,9 @@ def sized_devices(row: RowInput, pdk: str, rules: Rules) -> dict[str, Sized]:
     result: dict[str, Sized] = {}
     seen: set[str] = set()
     for device in devices:
-        terminals = device.get("terminals") if isinstance(device, Mapping) else None
-        w, length = device.get("w_dbu"), device.get("l_dbu")
-        valid = (
-            isinstance(terminals, Mapping)
-            and device.get("polarity") in _POLARITIES
-            and isinstance(device.get("id"), str)
-            and all(isinstance(terminals.get(k), str) for k in "DGS")
-        )
-        if not valid:
+        if not _well_formed(device):
             raise RowScheduleError("invalid_input", f"Invalid device {device!r}")
+        w, length = device.get("w_dbu"), device.get("l_dbu")
         if type(w) is not int or type(length) is not int or w <= 0 or length <= 0:
             raise RowScheduleError(
                 "invalid_dimension",
@@ -185,11 +186,59 @@ def sized_devices(row: RowInput, pdk: str, rules: Rules) -> dict[str, Sized]:
         seen.add(device["id"].upper())
         model = device.get("model")
         mv = isinstance(model, str) and mos_flavour_for_subckt(model) in _MV_FLAVOURS
-        rule, minimum = rules.widths[mv]
-        if w < minimum:
-            raise RowScheduleError(
-                "narrow_width",
-                f"{device['id']}: W {w} DBU is {minimum - w} DBU below {rule} ({pdk})",
-            )
+        _width_floor(pdk, rules, device, mv)
         result[device["id"]] = Sized(device, rules.offset(length), mv)
     return result
+
+
+def _well_formed(device: object) -> bool:
+    """Whether ``device`` has the identity, polarity and terminal nets."""
+    if not isinstance(device, Mapping):
+        return False
+    terminals = device.get("terminals")
+    return (
+        isinstance(terminals, Mapping)
+        and device.get("polarity") in _POLARITIES
+        and isinstance(device.get("id"), str)
+        and all(isinstance(terminals.get(k), str) for k in "DGS")
+    )
+
+
+def _width_floor(
+    pdk: str, rules: Rules, device: RowDevice, mv: bool, why: str = ""
+) -> None:
+    """Reject a channel below the diffusion width rule of its voltage class."""
+    rule, minimum = rules.widths[mv]
+    w = device["w_dbu"]
+    if w < minimum:
+        raise RowScheduleError(
+            "narrow_width",
+            f"{device['id']}: W {w} DBU is {minimum - w} DBU below {rule} ({pdk}){why}",
+        )
+
+
+def fit_segment(pdk: str, rules: Rules, segment: list[Sized]) -> list[Sized]:
+    """Apply the rules that bind one continuous diffusion region as a whole.
+
+    gf180mcu's Dualgate mark selects the whole ``Comp`` polygon, so one MV
+    device puts every channel and the isolation of the segment in the MV
+    column. A channel lower than both adjoining S/D regions leaves a notch as
+    wide as the gate and its two clearances, so those clearances grow until the
+    notch meets the diffusion spacing.
+    """
+    marked = next((s.device["id"] for s in segment if s.mv), None)
+    mv = marked is not None
+    widths = [s.device["w_dbu"] for s in segment]
+    heights = [
+        max(rules.contact_region, a, b)
+        for a, b in zip([0, *widths], [*widths, 0], strict=True)
+    ]
+    fitted = []
+    for k, s in enumerate(segment):
+        _width_floor(pdk, rules, s.device, mv, f"; it shares diffusion with {marked}")
+        offset = s.offset
+        if min(heights[k], heights[k + 1]) > widths[k]:
+            notch = rules.spaces[mv] - s.device["l_dbu"]
+            offset = max(offset, (notch + 1) // 2)
+        fitted.append(replace(s, offset=offset, mv=mv))
+    return fitted
