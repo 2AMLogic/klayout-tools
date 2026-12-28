@@ -241,8 +241,9 @@ def finish(
     (#10653) and the retry ledger (issue #11689). Return False when the
     checkpoint and last receipt are needed for a retry. A record already here
     is the one this run replayed (a fresh run discards it first), so only the
-    map is left to remove -- unless ``--retry-errored`` re-opened it: a record
-    that lacks a unit of this sweep is replaced by the whole result.
+    map is left to remove unless ``--retry-errored`` re-opened it. Replace a
+    re-opened record with the whole result, even if the entire sweep was
+    retried in one job and some units timed out again.
     """
     if backend != "batch" or outstanding or attach_job_id is not None:
         return True
@@ -254,14 +255,18 @@ def finish(
         else checkpoint.request_sha256
     )
     has_map = os.path.isfile(map_path)
-    superseded = record_lacks_units(path, {point.corner_id for point in corner_points})
-    if (superseded or not os.path.isfile(path)) and (
-        has_map or (resume_subset and request_sha256 is not None)
-    ):
+    reopened_record = record_lacks_units(
+        path, {point.corner_id for point in corner_points}
+    )
+    needs_new_record = has_map or (resume_subset and request_sha256 is not None)
+    if reopened_record or (needs_new_record and not os.path.isfile(path)):
         # The last job's receipt checks every option; the completion record
-        # ignores execution limits. Keep the checkpoint paired with that receipt
-        # so the same limits collect the job and changed ones rerun it.
-        if not has_map and any(map(sim_batch_shards.stopped_by_limit, corners)):
+        # ignores execution limits. Keep the receipt's behavior for a new
+        # unsharded record. A re-opened record must persist even a timed-out
+        # retry so changed limits cannot bill the same attempt again.
+        if not (has_map or reopened_record) and any(
+            map(sim_batch_shards.stopped_by_limit, corners)
+        ):
             return False
         document = {
             "schema_version": _SCHEMA_VERSION,

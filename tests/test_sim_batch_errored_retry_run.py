@@ -308,6 +308,35 @@ def test_retry_errored_is_bounded_when_the_unit_times_out_again(sweep, capsys):
     )
 
 
+@pytest.mark.parametrize("retry_error", ["sim_failed", "timeout"])
+def test_retry_errored_replays_a_whole_sweep_retried_in_one_job(sweep, retry_error):
+    fleet = sweep.fleet
+    fleet.keep_report = True
+    fleet.default = fake_completed(_status("failed", exit_code="4"))
+    fleet.stops = lambda corner: "timeout"
+    first = sweep.run(4, *SHARDED)
+    assert _launches(fleet) == 2
+    assert not (sweep.local / "batch-shards.json").exists()
+    attempts = {corner["corner_id"]: 1 for corner in first["corners"]}
+
+    fleet.stops = lambda corner: retry_error
+    retried = sweep.run(4, "--resume", "--retry-errored")
+    assert _launches(fleet) == 3
+    assert _graded(fleet) == {24, 25, 26, 27}
+
+    plain = sweep.run(4, "--resume", "--budget-s", "600")
+    assert _launches(fleet) == 3
+    assert plain["environment"]["resume"]["resumed_corners"] == 4
+    assert plain["corners"] == retried["corners"]
+    replay = sweep.run(4, "--resume", "--retry-errored")
+    assert _launches(fleet) == 3
+    assert replay["corners"] == retried["corners"]
+    assert replay["environment"]["resume"]["retry_errored"] == {
+        "units": [],
+        "attempts": attempts,
+    }
+
+
 def _submit_two_shards(sweep):
     """Submit both shards without collecting (``--submit-only``), then let the
     fleet report the shard holding the timed-out unit ``failed`` with exit 4
