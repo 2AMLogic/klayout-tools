@@ -52,6 +52,7 @@ class Tiling:
 
     def __init__(self, kdb: Any, bounds: Any, window_dbu: int, step_dbu: int) -> None:
         self.kdb = kdb
+        self.bounds = bounds
         self.window_dbu = window_dbu
         self.step_dbu = step_dbu
         box = bounds.bbox()
@@ -70,7 +71,6 @@ class Tiling:
             for win in self.windows
         ]
         self.areas = [_area2(region) for region in self.regions]
-        self.sloped_boundary = not bounds.non_rectilinear().is_empty()
 
     def covered(self, region: Any) -> list[int]:
         """``region``'s area inside each window, doubled in DBU².
@@ -138,6 +138,39 @@ class Tiling:
             window.touches(box) and not marker.interacting(region).is_empty()
             for window, region in zip(self.windows, self.regions, strict=True)
         ]
+
+    def rounding_windows(self, source: Any) -> set[int]:
+        """Find windows where merging or clipping a slope can change coverage."""
+        # Use the original edges, since snapping can occur while merging them.
+        slopes = self.kdb.Edges(
+            [
+                edge
+                for region in (source, self.bounds)
+                for polygon in region.each()
+                if not polygon.is_rectilinear()
+                for edge in polygon.each_edge()
+                if edge.dx() and edge.dy()
+            ]
+        )
+        if slopes.is_empty():
+            return set()
+        # Probe a DBU beyond the window for rounding at a clip edge. Clamp
+        # to the existing coordinate range to avoid overflow at its ends.
+        extent = self.bounds.bbox() + slopes.bbox()
+        probes = [
+            self.kdb.Box(
+                max(w.left - 1, extent.left),
+                max(w.bottom - 1, extent.bottom),
+                min(w.right + 1, extent.right),
+                min(w.top + 1, extent.top),
+            )
+            for w in self.windows
+        ]
+        windows = self.kdb.Region(probes)
+        # Keep overlapping stepped windows as separate probes.
+        windows.merged_semantics = slopes.merged_semantics = False
+        near_slopes = {p.bbox() for p in windows.interacting(slopes).each()}
+        return {i for i, probe in enumerate(probes) if probe in near_slopes}
 
 
 class Tilings:
@@ -260,9 +293,15 @@ class Limit:
             for i, a, level in self._held(overlaps)
         )
 
-    def already_over(self, overlaps: list[tuple[int, int]]) -> bool:
-        """A held window overlaps the tile and the input already exceeds its cap."""
-        return any(self.before[i] > level for i, _, level in self._held(overlaps))
+    def can_retry(
+        self, have: Sequence[int], overlaps: list[tuple[int, int]], rounding: set[int]
+    ) -> bool:
+        """A rejected tile can pass only if rounding can affect every blocking cap."""
+        held = self._held(overlaps)
+        if any(self.before[i] > level for i, _, level in held):
+            return False
+        blocked = [i for i, area, level in held if have[i] + area > level]
+        return bool(blocked) and rounding.issuperset(blocked)
 
     def needs(self, have: Sequence[int], overlaps: list[tuple[int, int]]) -> bool:
         """A minimum: a held window the tile lies in that still lacks it."""
@@ -356,12 +395,16 @@ def choose_fill(
     cap = next((limit for limit in limits if limit.is_max), None)
     floors = [limit for limit in limits if not limit.is_max]
     have: dict[Limit, Sequence[int]] = {limit: limit.before for limit in limits}
+    original = source
+    rounding_windows = None
     selected: list[Any] = []
     while candidates:
         added, source, drawn = _take(source, drawn, candidates, cap, have)
         if not added and cap is not None and floors:
+            if rounding_windows is None:
+                rounding_windows = cap.tiling.rounding_windows(original)
             added, source, drawn = _retry_site(
-                source, drawn, candidates, cap, floors, have
+                source, drawn, candidates, cap, floors, have, rounding_windows
             )
         selected.extend(added)
         if not added or not floors or not _measure_floors(drawn, cap, floors, have):
@@ -390,18 +433,17 @@ def _retry_site(
     cap: Limit,
     floors: list[Limit],
     have: dict[Limit, Sequence[int]],
+    rounding_windows: set[int],
 ) -> tuple[list[Any], Any, Any]:
     """Retry an estimate-rejected site whose merged geometry can obey the cap."""
-    if not cap.tiling.sloped_boundary and all(
-        p.is_rectilinear() for p in source.each()
-    ):
+    if not rounding_windows:
         return [], source, drawn
     for tile in candidates:
+        if not cap.can_retry(have[cap], cap.tiling.overlapped(tile), rounding_windows):
+            continue
         if not any(
             floor.needs(have[floor], floor.tiling.overlapped(tile)) for floor in floors
         ):
-            continue
-        if cap.already_over(cap.tiling.overlapped(tile)):
             continue
         trial, merged = _with_tiles(source, [tile])
         covered = cap.tiling.covered(merged)

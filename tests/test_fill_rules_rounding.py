@@ -73,6 +73,37 @@ def test_a_cap_rechecks_the_only_site_that_can_meet_a_minimum(tmp_path):
             assert 100 * _area2(out, [FIN, FIN_FILL], win) <= 22 * win.area()
 
 
+@pytest.mark.parametrize(
+    ("offset", "max_measurements"), [(-10_000, 3), (0, 8)], ids=["outside", "inside"]
+)
+def test_a_diagonal_does_not_trigger_retries_in_distant_windows(
+    tmp_path, monkeypatch, offset, max_measurements
+):
+    src = _shapes(
+        tmp_path / "in.gds",
+        (FIN, [(offset, offset), (offset + 500, offset + 250), (offset, offset + 500)]),
+    )
+    path = rules(tmp_path, entry(grid_um=1.0, min_density=0.46, max_density=0.55))
+    measurements = 0
+    covered = Tiling.covered
+
+    def count_coverage(self, region):
+        nonlocal measurements
+        measurements += 1
+        return covered(self, region)
+
+    monkeypatch.setattr(Tiling, "covered", count_coverage)
+    [report] = run(
+        src, path, tmp_path / "out.gds", extent_um=(0, 0, 24, 24), window_um=3
+    )["layers"]
+
+    # Each window takes four tiles. The fifth would exceed its cap. Only the
+    # window containing the triangle can need an exact retry of the estimate.
+    assert report["fill_shape_count"] == 4 * 64
+    assert [miss["missed"] for miss in report["misses"]] == ["min"] * 64
+    assert measurements <= max_measurements
+
+
 @pytest.mark.parametrize("extra", [0, 1], ids=["at_cap", "above_cap"])
 def test_a_large_window_preserves_one_dbu2_at_the_cap(tmp_path, extra):
     dbu, size = 0.0001, 200_000_000
