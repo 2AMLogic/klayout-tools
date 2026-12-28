@@ -9396,6 +9396,28 @@ one going `null` ↔ path (missing or newly appearing), still reports
 `warnings[]` that quote them) use its file name only (issue #6146), so a
 lint-clean report is not made to drift by prose.
 
+A [batch](#single-unit-batch-run-issue-5799) report also carries values that
+differ from one fleet job to the next. These are excluded too (issue #11718):
+
+- In `environment.remote`, and in each `environment.remote.fleet[]` entry of a
+  multi-corner report: `job_id` and `elapsed_seconds` (the job itself);
+  `region`, `instance_type`, `lifecycle` and `spot` (where the fleet placed
+  it); `client_klt_version` (the submitting build, excluded like
+  `provenance.klt_version`) and `runner_compatibility_warning` (prose that
+  quotes it).
+- `corner_runs[].job_id`.
+
+Everything else in the block is compared, including `provider`,
+`image_profile`, `runner_klt_version`, `runner_compatibility`, `concurrency`
+and `physical_cores`. A re-run that lands on a different instance shape can
+therefore still drift on the last two. A corner that failed as a batch unit
+keeps its `error` message compared, job id included.
+
+Re-run a single-unit batch report with `--backend batch` (or set
+`request.backend`). A host-default `$KLT_SIM_BACKEND=batch` keeps one unit
+[local](#single-unit-batch-run-issue-5799); a local re-run carries no
+`environment.remote`, so it reports `drifted` on `environment`.
+
 **`--rerun` overwrites this request's own artifacts.** Unlike `klt
 synthesize`'s retained per-`run_id` directories, the output directory is
 fixed, so a re-run rewrites the DEF/GDS/Verilog the committed report names —
