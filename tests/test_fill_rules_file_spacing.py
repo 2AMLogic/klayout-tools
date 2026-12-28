@@ -135,7 +135,7 @@ def test_a_spacing_to_neighbour_may_fill_onto_its_own_drawing_layer(
         entry(layer=list(GATE), fill_layer=fill_layer),
     )
 
-    assert list(load_fill_rules(path)[0].spacing_to) == [GATE]
+    assert list(load_fill_rules(path).layers[0].spacing_to) == [GATE]
 
 
 def test_keep_out_distances_and_neighbour_spacings_are_read_in_file_order(tmp_path):
@@ -147,7 +147,7 @@ def test_keep_out_distances_and_neighbour_spacings_are_read_in_file_order(tmp_pa
         ),
     )
 
-    [rule] = load_fill_rules(path)
+    [rule] = load_fill_rules(path).layers
 
     assert rule.exclude_layers == ((91, 0), (90, 5))
     assert rule.exclude_spacing_um == (0.0, 1.5)

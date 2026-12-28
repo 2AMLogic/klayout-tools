@@ -24,6 +24,7 @@ from ._jsonnum import is_finite_number
 from .extract_base import ExtractError, spice_safe_net_name
 from .extract_cut_resistance import cut_resistance_resolver
 from .extract_declared_port_geometry import FLAG, declared_electrodes
+from .extract_graph_budget import bounded_net_graph, note_graph_size
 from .extract_graph_ports import ResistanceGraphCollector, _graph_landings_and_ports
 from .extract_resistance_graph import (
     MAX_GRAPH_TERMINALS,
@@ -34,6 +35,7 @@ from .extract_resistance_graph import (
     build_resistance_graph,
     terminal_resistance_matrix,
 )
+from .extract_resistance_graph_caps import ResistanceGraphCaps, size_caps
 from .extract_resistance_split import split_report
 
 if TYPE_CHECKING:
@@ -228,7 +230,7 @@ def require_measured_nets(
 
 
 def _over_terminal_cap(
-    declared: int, caps: Mapping[str, int] | None
+    declared: int, caps: ResistanceGraphCaps | None
 ) -> ResistanceGraph | None:
     """The refusal for a net with more declared ports than the terminal cap.
     Every declaration is a row of the report's matrix, so ports that miss or
@@ -264,7 +266,7 @@ def declared_port_report(
     cell_box: kdb.Box,
     dbu: float,
     legacy_resistance_ohm: float,
-    caps: Mapping[str, int] | None = None,
+    caps: ResistanceGraphCaps | None = None,
 ) -> dict[str, Any]:
     """One net's ``resistance_graph`` report with ``ports`` as its terminals.
 
@@ -283,8 +285,9 @@ def declared_port_report(
         attached,
         list(landings),
         dbu,
-        **(caps or {}),
+        **size_caps(caps),
     )
+    note_graph_size(len(ports), len(graph.nodes))
     matrix = terminal_resistance_matrix(graph, dbu=dbu)
     status = matrix.status
     matrix_notes = [_by_declared_name(d, electrode_of) for d in matrix.diagnostics]
@@ -368,7 +371,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         deck: ParasiticsDeck,
         *,
         extraction_deck: ExtractionDeck,
-        caps: Mapping[str, int] | None = None,
+        caps: ResistanceGraphCaps | None = None,
         ports: Sequence[ResistancePort] = (),
         resistor_bodies: Mapping[str, kdb.Region] | None = None,
         drawn: Mapping[str, kdb.Region] | None = None,
@@ -399,7 +402,15 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         ports = self._ports.get(spice_safe_net_name(entry["net"]))
         if ports is None:
             super().attach(entry, net, dbu)
-            return
+        else:
+            self._attach_declared(entry, net, dbu)
+
+    @bounded_net_graph
+    def _attach_declared(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
+        """:meth:`attach` for a net with declared ports, held to the same
+        per-net budget (issue #11175)."""
+        ports = self._ports[spice_safe_net_name(entry["net"])]
+        note_graph_size(len(ports))
         contacts, vias = self._landings[net]
         # No MOS source/drain roles here: their zero sheet resistance stands
         # for the way to a device face, and would short the rail between its

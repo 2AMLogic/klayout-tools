@@ -15,6 +15,13 @@ from helpers.signoff_record_git import init_repo, stage
 from klayout_tools import signoff_attest_resolve_merge as merge
 from klayout_tools.cli import main
 from test_signoff import _attest_repo, _write_inventory
+from test_signoff_attest_migrate import (
+    MIGRATE,
+    _cite,
+    _classic,
+    _manifest_file,
+    _tree,
+)
 from test_signoff_attest_record_format import RECORDS, _attest, _check
 from test_signoff_attest_record_resolve import (
     _CI,
@@ -273,6 +280,25 @@ def test_the_flags_need_attest(tmp_path, capsys):
         "only apply to --attest"
         in json.loads(capsys.readouterr().err)["error"]["message"]
     )
+
+
+@pytest.mark.parametrize(
+    "argv", [["--resolve"], ["--accept-member", "README.md"]], ids=["resolve", "accept"]
+)
+def test_the_flags_are_refused_beside_migrate_records(tmp_path, capsys, argv):
+    # ``--migrate-records`` writes, and dispatches before the ``--attest``
+    # flag checks: it must refuse these itself, not convert and ignore them.
+    repo = _attest_repo(tmp_path)
+    inventory = _write_inventory(repo, 10)
+    classic = _classic(repo, capsys, 10, inventory)
+    manifest = _manifest_file(repo, {"10": _cite(classic)})
+    before = _tree(repo)
+
+    code = main([*MIGRATE, "--manifest", manifest, "--format", "json", *argv])
+
+    assert code == 2
+    assert argv[0] in json.loads(capsys.readouterr().err)["error"]["message"]
+    assert _tree(repo) == before
 
 
 # --- the branches' own artifacts --------------------------------------------- #

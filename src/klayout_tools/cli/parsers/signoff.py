@@ -407,6 +407,26 @@ def add_signoff_parser(
         ),
     )
     add_require_grading_ruleset_argument(signoff_parser)
+    signoff_parser.add_argument(
+        "--migrate-records",
+        action="store_true",
+        help=(
+            "with --manifest FILE (issue #5947): convert every classic klt "
+            "signoff --attest envelope the manifest cites to the record "
+            "format (issue #5945) in place -- a <envelope>.records file "
+            "beside each envelope, the envelope rewritten as the judgment "
+            "envelope, and each citation's content_hash moved to the "
+            "inventory's hash -- carrying every judgment verbatim and "
+            "running nothing. Already-converted items and non-attestation "
+            "citations are skipped; a citation that cannot be converted "
+            "faithfully (stale, failing, malformed or unsupported evidence, "
+            "a stale manifest pin, a refused destination) is reported and "
+            "left byte-identical while the rest convert; exit 3 when any "
+            "was refused, 0 otherwise. Writes nothing when run again. See "
+            "docs/cli/signoff.md's 'Migrating classic evidence to the "
+            "record format' section."
+        ),
+    )
     _add_format_arg(signoff_parser)
     # Issue #2227: `signoff` is the one verb that colours its `--format text`
     # rendering, and the rendering it colours is also a *committed* artifact.
