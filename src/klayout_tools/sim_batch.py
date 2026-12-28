@@ -3254,6 +3254,35 @@ class _BatchFleetRun:
         _mark_collected(manifest, index, result)
         return _mark_resumed(result, False)
 
+    def report_environment(
+        self,
+        config: BatchConfig,
+        environment: dict[str, Any] | None,
+        *,
+        shard_count: int,
+        resume: bool,
+    ) -> dict[str, Any] | None:
+        """The merged ``environment`` plus what holds for the whole run: the
+        launch block, resumability, unfinished shards and a legacy adoption."""
+        from . import sim_batch_shards
+
+        environment = fleet_launch_environment(
+            config,
+            environment,
+            shard_count=shard_count,
+            resume=resume,
+            attach_only=self.attach_only,
+            interrupted=self.abort.is_set(),
+        )
+        environment = _batch_common.resumable(environment, self.manifest)
+        if self.unfinished:
+            environment = sim_batch_shards.with_unfinished(
+                environment, self.unfinished, self.manifest
+            )
+        if self.legacy_adoption is not None:
+            environment = self.legacy_adoption.attach(environment)
+        return environment
+
     def on_interrupt(self, exc: BaseException) -> str | None:
         if not isinstance(exc, (KeyboardInterrupt, BatchClientInterrupted)):
             return None
@@ -3430,21 +3459,9 @@ def _run_batch_fleet(
                 fleet, shards, (corners, engine_version, environment)
             )
         corners = sim_batch_shard_map.in_request_order(corners, corner_points, shards)
-        environment = fleet_launch_environment(
-            config,
-            environment,
-            shard_count=len(shards),
-            resume=resume,
-            attach_only=attach_only,
-            interrupted=fleet.abort.is_set(),
+        environment = fleet.report_environment(
+            config, environment, shard_count=len(shards), resume=resume
         )
-        environment = _batch_common.resumable(environment, manifest)
-        if fleet.unfinished:
-            environment = sim_batch_shards.with_unfinished(
-                environment, fleet.unfinished, manifest
-            )
-        if legacy_adoption is not None:
-            environment = legacy_adoption.attach(environment)
         return (
             corners,
             engine_version,
