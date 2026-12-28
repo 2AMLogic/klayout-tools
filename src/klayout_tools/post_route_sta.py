@@ -279,6 +279,7 @@ from . import post_route_sta_derived_input_delay as _derived
 from . import post_route_sta_multicycle as _multicycle
 from . import post_route_sta_register_nets as _register_nets
 from . import post_route_sta_selected_paths as _selected
+from . import post_route_sta_worst_paths as _worst_n
 from . import sdf_time_unit as _sdf_unit
 from ._digest import canonical_json_sha256
 from ._jsonnum import is_finite_number
@@ -309,7 +310,9 @@ from ._provenance import (
     sha256_file,
 )
 from ._request_fields import check_known_fields
-from ._sta_artifact_inputs import StoredInputs, resolve_geometry
+from ._sta_artifact_inputs import StoredInputs
+from ._sta_artifact_inputs import resolve_def as _resolve_def
+from ._sta_artifact_inputs import resolve_verilog as _resolve_verilog
 from ._sta_clock_transition import (
     validate_propagated_clock as _validate_propagated_clock,
 )
@@ -1366,6 +1369,7 @@ def _run_corner_session(
         output_delay_ns=constraints.output_delay_ns,
         macro_lefs=macro_files.lefs,
         macro_liberty_paths=macro_files.liberty_paths,
+        macro_cells=[macro["cell"] for macro in run.macros],
         input_delays=input_delays,
         output_delays=output_delays,
         input_transition_ns=constraints.input_transition_ns,
@@ -1873,20 +1877,6 @@ def _spef_annotation_block(
 # --------------------------------------------------------------------------- #
 # Request-field resolution
 # --------------------------------------------------------------------------- #
-
-
-def _resolve_def(def_field: Any, request_dir: str) -> str:
-    """Resolve ``request.def`` -- :func:`._sta_artifact_inputs.resolve_geometry`,
-    the one rule both geometry sources share: a path relative to the request
-    file's own directory, or (issue #10185) an ``artifact:`` URI."""
-    return resolve_geometry("def", def_field, request_dir)
-
-
-def _resolve_verilog(verilog_field: Any, request_dir: str) -> str:
-    """Resolve ``request.verilog`` (issue #1825) -- the mutually-exclusive
-    counterpart to :func:`_resolve_def` for a from-scratch, netlist-input
-    request, resolved by the same rule."""
-    return resolve_geometry("verilog", verilog_field, request_dir)
 
 
 def _validate_constraints(
@@ -2774,8 +2764,12 @@ def _build_sta_session_lines(
     exception_lines: list[str] | None = None,
     timing_derate: dict[str, float | None] | None = None,
     false_path_edges: list[dict[str, str]] | None = None,
+    macro_cells: list[str] | None = None,
 ) -> list[str]:
-    """Assemble constraints, parasitics and reports in their engine order."""
+    """Assemble constraints, parasitics and reports in their engine order.
+
+    ``macro_cells`` (issue #11198) names the ``request.macros`` cells, the
+    hard macros a ``report_paths`` ``*_registers`` end leaves out."""
     lefs = [
         f"read_lef {_tcl_literal(path)}"
         for path in [tech_lef, cell_lef, *(macro_lefs or [])]
@@ -2812,7 +2806,7 @@ def _build_sta_session_lines(
         false_path_edges,
         ports[1:],
     )
-    lines += _selected.selected_path_resolution_lines(selected_paths)
+    lines += _selected.selected_path_resolution_lines(selected_paths, macro_cells)
     # Issue #6921: after the port check and I/O exceptions, before every report.
     parasitics = design.parasitic_lines(ports)
     delays = (input_delays, output_delay_ns, output_delays)
@@ -2837,6 +2831,7 @@ def _build_sta_session_lines(
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)
     lines += _selected.selected_path_lines(selected_paths)
+    lines += _worst_n.worst_path_lines(selected_paths)
     lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.

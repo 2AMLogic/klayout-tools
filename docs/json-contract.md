@@ -191,6 +191,23 @@ found (that is `status: "no_paths"`). See
 [`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
 "Selected path queries".
 
+A `report_paths` entry with `max_paths` (issue #11198) is additive in the
+same way: the entry's record then carries `max_paths` and a `worst_paths`
+object (`{status, reason, setup, hold}`, like `worst_paths_by_group`), each
+side a list of up to N `worst_*_path`-shaped rows, worst first and one per
+endpoint, every row with its own `stages` block; `from_registers` /
+`to_registers` are alternatives to the `from` / `to` pattern keys. Every
+`stages[]` row -- these and `report_path_stages`' -- gains `fanout`,
+`cap_pf` and `slew_ns`, `null` where the engine's column is blank. No
+`schema_version` bump: a request without the new keys generates byte-identical
+Tcl (`report_path_stages` excepted: its stage query now sorts by slack). A
+`klt` that has `report_paths` but predates #11198 validates the entry keys, so
+it rejects `max_paths`, `from_registers` and `to_registers` with the entry's
+unknown-key error: a client targeting such a version must omit them or handle
+that rejection. See
+[`docs/cli/sta.md`](cli/sta.md#worst-n-paths-of-a-selection-constraintsreport_pathsmax_paths-issue-11198)'s
+"Worst-N paths of a selection".
+
 `klt sta`'s I/O delay `reference_pin` is a sixth case (issue #11037): the
 optional key `reference_pin` on a `constraints.input_delays[]` /
 `output_delays[]` entry, naming the top-level port or `instance/PIN` whose
