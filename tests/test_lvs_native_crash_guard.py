@@ -213,7 +213,10 @@ def test_worker_announces_effective_default_before_native_call(
 
     def check_stage(comparer, *args):
         assert reader.poll(1)
-        assert reader.recv() == f"netlist compare (top-level pin anchoring {setting})"
+        latest = reader.recv()
+        while reader.poll():
+            latest = reader.recv()
+        assert latest == f"netlist compare (top-level pin anchoring {setting})"
         return original(comparer, *args)
 
     monkeypatch.setattr(kdb.NetlistComparer, "compare", check_stage)

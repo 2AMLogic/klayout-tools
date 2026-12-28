@@ -6,12 +6,13 @@
 
 ``klt sta`` reports a per-session ``constraint_completeness`` block (issue
 #2780) that is separate from ``timing_status``: a design can report finite
-slack and still carry unconstrained endpoints or unclocked registers. An
-evidence entry citing a `sta` envelope may set
-``"require_complete_constraints": true``; item 5 then grades ``unmet`` when
-any graded corner's ``constraint_completeness.status`` is not literal
-``"complete"`` (missing, ``null``, malformed and ``unknown`` all fail
-closed). Off by default, so existing citations grade unchanged.
+slack and still carry unconstrained endpoints, unclocked registers or inputs
+without an arrival (issue #11277). An evidence entry citing a `sta` envelope
+may set ``"require_complete_constraints": true``; item 5 then grades
+``unmet`` when any graded corner's ``constraint_completeness.status`` is not
+literal ``"complete"`` (missing, ``null``, malformed and ``unknown`` all fail
+closed), and each shortfall names the three counts. Off by default, so
+existing citations grade unchanged.
 """
 
 from __future__ import annotations
@@ -199,8 +200,10 @@ def constraint_completeness_status(scope: Mapping[str, Any]) -> str | None:
 
 def sta_constraint_shortfalls(envelope: dict[str, Any]) -> list[dict[str, Any]]:
     """Corners whose ``constraint_completeness.status`` is not ``"complete"``,
-    as ``{corner, status, unconstrained_endpoints, unclocked_registers}``
-    (counts only; ``None`` when that check was unavailable)."""
+    as ``{corner, status, unconstrained_endpoints, unclocked_registers,
+    unconstrained_inputs}`` (counts only; ``None`` when that check was
+    unavailable, and for an envelope written before issue #11277 added the
+    input check)."""
     shortfalls: list[dict[str, Any]] = []
     # A multi-corner response with no usable entry proves nothing either.
     scopes = _scopes(envelope)
@@ -211,6 +214,7 @@ def sta_constraint_shortfalls(envelope: dict[str, Any]) -> list[dict[str, Any]]:
                 "status": None,
                 "unconstrained_endpoints": None,
                 "unclocked_registers": None,
+                "unconstrained_inputs": None,
             }
         ]
     for scope in scopes:
@@ -226,6 +230,7 @@ def sta_constraint_shortfalls(envelope: dict[str, Any]) -> list[dict[str, Any]]:
                     block, "unconstrained_endpoints"
                 ),
                 "unclocked_registers": _check_count(block, "unclocked_registers"),
+                "unconstrained_inputs": _check_count(block, "unconstrained_inputs"),
             }
         )
     return shortfalls

@@ -16,7 +16,10 @@ from collections.abc import Mapping
 from typing import Any
 
 from .extract_graph_terminals import resistor_terminal_rule
-from .extract_resistance_graph_caps import effective_resistance_graph_caps
+from .extract_resistance_graph_caps import (
+    ResistanceGraphCaps,
+    effective_resistance_graph_caps,
+)
 from .pex_errors import PexError
 
 
@@ -55,7 +58,7 @@ def _resistance_graph_fallback_reason(graph: Mapping[str, Any]) -> str | None:
 def _resistance_graph_echo(
     parasitics: Mapping[str, Any],
     r_cut_ohm: float | None,
-    caps: Mapping[str, int] | None = None,
+    caps: ResistanceGraphCaps | None = None,
 ) -> dict[str, Any]:
     """The ``extraction.resistance_graph`` block (issue #4037): the request
     (``r_cut_ohm``, and ``resistance_network`` for the reduced-network mode

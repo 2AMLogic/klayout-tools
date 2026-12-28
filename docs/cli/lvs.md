@@ -1073,6 +1073,34 @@ so it does not prove the pinned reader accepts every name that contains a
 token: it only decides what the census can read. A reference that cannot be
 read even so is still `null` / unscanned, and every other deck reads as before.
 
+**Metal resistor cards (issue #11513).** The same reader reads the supported
+IHP `R` card forms for `res_metal*` and `res_topmetal*` as a two-terminal
+resistor between the original nets. The PDK's own
+`res_devices/res_metal1` and `res_topmetal1` controls spell one model three
+ways, and all three count under the model:
+
+```spice
+Rm1 net1 net2 $[res_metal1] 22m l=1u w=5u
+Rm2 net3 net4 res_metal1 \ l=1.5u w=5u
+Rm3 net5 net6 res_metal1 / length=1u width=6u
+```
+
+A `$[model]` wrapper or a bare `$` prefix comes off, and a standalone
+backslash or slash is a separator. A numeric value may stand before or
+after the model, and `R=` supplies the resistance when present. The reader
+carries the model through parsing in an explicit `MODEL=` field, as in
+`rewrite_res_from_model_position` of `rule_decks/custom_reader.lvs`. This
+keeps the same model and nets when parameters precede the model or the
+runset accepts a trailing expression such as `{rv}` with a stand-in value
+of `0`. Previously, the first card read as a three-terminal `RES3` (the
+wrapped model as a third net) and the second as a class named `\`.
+`reference_source` exceeded `reference`, so `klt signoff` refused the `match` as
+`runset_unrecognised_device`. The first field that names a resistor model
+decides: a poly model (`rsil`, `rppd`, `rhigh`) still takes the three-terminal
+reading above. Regression tests:
+`tests/test_lvs_runset_sg13g2_resistors.py` (deck-free) and
+`tests/test_lvs_runset_parallel_unit_cards.py` (both pinned runsets).
+
 **RF/bipolar subcircuits and differently named tops (issue #5402).** Under
 `reference.form: "subckt-call"`, an `X` card whose subcircuit is in the
 runset's own `DEVICE_LIST` and is
@@ -1501,7 +1529,10 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   reference and the source count says so too. Metal resistors (`res_metal*`,
   `res_topmetal*`) keep KLayout's own resistor class, which still combines
   them, so their identical parallel cards count once whatever the option
-  says.
+  says. Each metal resistor card counts under its model however it is
+  spelled: the `$[model]` wrapper, a standalone backslash or slash before the
+  parameters, and a value before or after the model all read as the
+  two-terminal card the runset reads (issue #11513).
 
   Set `deck_vars.no_simplify` to `true` and leave `deck_vars.combine_devices`
   disabled to count each card separately. Series chains, other cards that
@@ -2109,6 +2140,25 @@ and the compare fails with `device.unmatched`, which is the layout's fault,
 not the tooling's. So a routed ASAP7 block that mismatches should be bisected
 the same way (cells only, then +M1/V0, then +V1/M2, then labels) before
 suspecting extraction.
+
+- **Known native-crash report at scale (#5630, unresolved).** At v0.9.1 /
+  KLayout 0.30.12 the full three-option recipe was reported to SIGSEGV
+  (exit 139, empty stdout and stderr, no report file) on a routed
+  ~1070-instance, 44-cell-type DEF-merged block, while each half of the
+  recipe completed to a verdict on the same input (`finfet_bulk` only:
+  mismatch; flatten only: mismatch). It has not been reproduced on any
+  shape available to this repo: routed 44-type synthetic chains up to 1056
+  instances reach `match` (`tests/test_lvs_crash_diagnostics.py`), and the
+  in-repo routed canary `blocks/asap7-ucie-phy` slice (2427 logic
+  instances, 43 types, tapcells, fillers, router vias, reference CDL
+  derived from its own extracted netlist) reaches `mismatch`. The
+  v0.9.0 -> v0.9.1 delta on this path is the post-flatten
+  `combine_devices()` (#4954), which stays the prime suspect together with
+  the per-circuit bulk join (#4514). If the supervised KLayout worker exits
+  unexpectedly, `klt lvs` reports the stage it was in (layout resolution,
+  FinFET bulk join, layout flatten and FinFET combine, or reference read)
+  and says no LVS verdict was reached. The CLI exits 1 with empty stdout.
+  With `--format json`, the diagnostic is in `error.message` on stderr.
 
 - **Cell rails must abut.** The fixture's cells share the 648-dbu (0.162 um)
   pitch of the cell's `100/0` boundary so the M1 rails touch; with a gap the

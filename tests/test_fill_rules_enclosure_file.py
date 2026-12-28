@@ -150,8 +150,8 @@ def test_a_group_may_name_the_entrys_own_fill_layer_among_its_drawn_layers(tmp_p
     group = {"fill_layer": [20, 4], "margin_um": 0, "drawn_layers": [list(FIN_FILL)]}
     path = rules(tmp_path, gate_entry(), entry(enclosed_by=[group]))
 
-    [dependent] = [r for r in load_fill_rules(path) if r.layer == FIN]
-    [other] = [r for r in load_fill_rules(path) if r.layer != FIN]
+    [dependent] = [r for r in load_fill_rules(path).layers if r.layer == FIN]
+    [other] = [r for r in load_fill_rules(path).layers if r.layer != FIN]
     assert (dependent.enclosed_by[0].drawn_layers, other.enclosed_by) == (
         (FIN_FILL,),
         (),
@@ -216,7 +216,7 @@ def test_fill_order_takes_the_first_ready_entry_in_file_order():
                     entry(),
                 ]
             }
-        )
+        ).layers
     )
 
     assert [r.name for r in ordered] == ["20/0", "50/0", "10/0", "40/0"]
@@ -228,7 +228,7 @@ def test_the_documented_enclosure_examples_are_valid_and_reorder_the_entries(
 ):
     """The docstring's file lists a via above the producer it names; the
     reference's via names two producers, one with a drawn layer."""
-    docstring = load_fill_rules(rules(tmp_path, text=docstring_examples()[1]))
+    docstring = load_fill_rules(rules(tmp_path, text=docstring_examples()[1])).layers
 
     assert [r.name for r in docstring] == ["3/0", "1/0"]
     assert [r.name for r in fill_order(docstring)] == ["1/0", "3/0"]
@@ -244,7 +244,7 @@ def test_the_documented_enclosure_examples_are_valid_and_reorder_the_entries(
             {"layer": [1, 0], "fill_layer": [1, 4], "spacing_um": 0, "fill_size_um": 1},
             {"layer": [2, 0], "fill_layer": [2, 4], "spacing_um": 0, "fill_size_um": 1},
         )
-    )
+    ).layers
 
     assert [r.name for r in reference] == ["3/0", "1/0", "2/0"]
     assert [r.name for r in fill_order(reference)] == ["1/0", "2/0", "3/0"]

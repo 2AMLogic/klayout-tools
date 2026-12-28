@@ -164,6 +164,16 @@ def _thread_preflight(threads: int | str) -> str:
     )
 
 
+def _stage_copy(stage_dir: str) -> str:
+    """Shell that copies ``stage_dir`` -- when it exists -- into
+    ``$EDA_OUTPUT_DIR/artifacts/``; safe to run twice."""
+    out = f'"$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}'
+    return (
+        f'if [ -d {stage_dir} ]; then mkdir -p {out}" && '
+        f'cp -a {stage_dir}/. {out}/"; fi'
+    )
+
+
 def build_job_spec(
     *,
     request_name: str,
@@ -181,7 +191,14 @@ def build_job_spec(
     local --format json``. The report goes to ``report.json`` and stderr is
     teed to ``stderr.log`` (where klt writes an error envelope), the channels
     ``klt sim``'s batch job uses; the stage output is copied to
-    ``$EDA_OUTPUT_DIR/artifacts/`` whether or not the run succeeded.
+    ``$EDA_OUTPUT_DIR/artifacts/`` when ``klt place-and-route`` returns,
+    whether or not the run succeeded, and once more when the harness ends the
+    job at its ceiling instead (issue #11572). The harness runs this command
+    under ``timeout``, whose ``TERM`` reaches the job's shell while it waits
+    on ``klt``, so a ``TERM``/``INT``/``HUP`` trap repeats the copy before
+    the shell goes on: a timed-out route's stage records and engine logs
+    still reach ``outputs/``. A job killed outright (``SIGKILL`` after the
+    harness's grace, a reclaimed instance) copies nothing.
     """
     name = shlex.quote(request_name)
     argv = ["klt place-and-route", name]
@@ -192,6 +209,7 @@ def build_job_spec(
     if "threads" in unit:
         preflight += _thread_preflight(unit["threads"])
         argv.append('--threads "$klt_threads"')
+    killed_dir = f'"$w/{STAGE_DIRNAME}"'  # expanded when the trap runs
     command = _batch_common.build_job_command(
         tree_member=BATCH_TREE_FILENAME,
         run=" ".join(argv),
@@ -199,14 +217,14 @@ def build_job_spec(
         stdout_target=sim_batch.BATCH_REPORT_FILENAME,
         version_check=version_check,
         preflight_extra=preflight,
-        extra_setup=(f'cp "$EDA_INPUT_DIR/{BATCH_REQUEST_FILENAME}" "$w/"{name}',),
-        tree_root_subdir=STAGE_DIRNAME,
-        extra_tail=(
-            f"if [ -d {STAGE_DIRNAME} ]; then "
-            f'mkdir -p "$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}" && '
-            f"cp -a {STAGE_DIRNAME}/. "
-            f'"$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}/"; fi'
+        extra_setup=(
+            f'cp "$EDA_INPUT_DIR/{BATCH_REQUEST_FILENAME}" "$w/"{name}',
+            # Installed before `cd "$w"`, so the handler names the tree by
+            # `$w`; the tail below runs inside it and uses the relative name.
+            f"trap {shlex.quote(_stage_copy(killed_dir))} TERM INT HUP",
         ),
+        tree_root_subdir=STAGE_DIRNAME,
+        extra_tail=_stage_copy(STAGE_DIRNAME),
     )
     return _batch_common.build_job_spec(
         cmd=command,

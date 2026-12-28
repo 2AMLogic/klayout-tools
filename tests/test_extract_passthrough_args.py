@@ -1,6 +1,6 @@
 """Parity of the ``klt extract`` options ``klt pex`` forwards (issue #8406).
 
-The 31 options ``klt pex`` passes through to ``klt extract`` declare their
+The options ``klt pex`` passes through to ``klt extract`` declare their
 argparse attributes once, in
 :mod:`klayout_tools.cli._extract_passthrough_args`. These tests pin that
 contract from the outside:
@@ -49,6 +49,7 @@ PEX_PASSTHROUGH_FLAGS = frozenset(
         "--resistance-graph-max-cells",
         "--resistance-graph-max-nodes",
         "--resistance-graph-max-edges",
+        "--resistance-graph-max-net-seconds",
         "--parasitic-variant",
         "--parasitics-file",
         "--substrate-tie-ohms",
@@ -128,8 +129,8 @@ def _signature(action: argparse.Action) -> tuple[object, ...]:
     return (type(action), *(getattr(action, name) for name in ATTRIBUTES))
 
 
-def test_pinned_set_has_31_flags() -> None:
-    assert len(PEX_PASSTHROUGH_FLAGS) == 31
+def test_pinned_set_has_32_flags() -> None:
+    assert len(PEX_PASSTHROUGH_FLAGS) == 32
 
 
 def test_spec_holds_exactly_the_pinned_set() -> None:
