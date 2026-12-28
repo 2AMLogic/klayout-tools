@@ -150,10 +150,6 @@ def _record_batch_checkpoint(
 _STATUS_READ_ATTEMPTS = 3
 _STATUS_READ_BACKOFF_S = 2.0
 
-#: Map states of a shard whose launch never started: `pending` (id minted,
-#: not even submitted) and `submitted`; neither has a `status.json` to read.
-_UNLAUNCHED_SHARD_STATES = frozenset({"pending", "submitted"})
-
 
 def _shard_status(config: sim_batch.BatchConfig, job_id: str) -> dict[str, Any] | None:
     """A shard job's remote ``status.json``, re-read a small fixed number of
@@ -195,7 +191,7 @@ def _collect_resume_entry(
     jobs for grouped replacement and hold the units of a shard that could not be
     probed or collected, unless its outputs are confirmed unusable or it came
     back with no remote block: those are left for the dispatch to replace."""
-    if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
+    if entry.get("state") in {"pending", "submitted"}:
         # Never launched: nothing to read or harvest (a `pending` shard has not
         # even uploaded its job, #8441). Launching is the dispatch's decision
         # (`launch_if_unlaunched`): same partition, same submitted job id.

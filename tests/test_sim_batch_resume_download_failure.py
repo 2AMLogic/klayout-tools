@@ -57,7 +57,7 @@ def _diagnostics(report):
     ids=["throttled", "denied", "timed-out", "unspawnable"],
 )
 def test_resume_launches_nothing_when_a_finished_shards_download_fails(
-    tmp_path, monkeypatch, failure
+    tmp_path, monkeypatch, capsys, failure
 ):
     """The issue's second row: shard 0 downloads, shard 1's download fails once.
     Shard 0's units are reported, shard 1's are held under its recorded job,
@@ -69,6 +69,9 @@ def test_resume_launches_nothing_when_a_finished_shards_download_fails(
 
     report = run(resume=True)
 
+    notice = capsys.readouterr().err
+    assert f"--resume could not re-attach to shard job {job_id}" in notice
+    assert "its units stay outstanding" not in notice
     assert len(_launches(runner)) == 2
     assert [c["status"] for c in report["corners"]] == [
         "pass",

@@ -11,5 +11,6 @@
   job is launched, and the map keeps the job ID so a later `--resume` with a
   working download collects it. A shard whose outputs are confirmed absent
   (`batch_outputs_missing`) or whose report is unreadable
-  (`batch_report_invalid`) is still replaced, as before. The unsharded
-  behavior and the all-downloads-fail case are unchanged.
+  (`batch_report_invalid`) is still replaced. If transport errors prevent
+  every download, the map retains all job IDs and no new jobs launch. The
+  report now gives each held unit a `lost_shard` diagnostic.

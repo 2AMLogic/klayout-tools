@@ -62,11 +62,9 @@ def _skip_notice(entry: dict[str, Any], reason: str) -> None:
 
 
 def _reattach_notice(job_id: str, exc: Exception) -> None:
-    """One stderr line for a shard whose re-attach failed, naming the job its
-    units are held under or left outstanding for."""
+    """Report the job and cause of a failed re-attach."""
     print_diagnostic(
-        f"klt sim: notice: --resume could not re-attach to shard "
-        f"job {job_id} ({exc}); its units stay outstanding"
+        f"klt sim: notice: --resume could not re-attach to shard job {job_id} ({exc})"
     )
 
 
