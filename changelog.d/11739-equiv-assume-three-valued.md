@@ -6,5 +6,6 @@
   true` compares an `x` output bit as a value of its own, so `x` against `0` is
   no longer `equivalent`. The default is unchanged and still solves `x` as `0`.
   The report echoes either field, `--check` / `--rerun` report a changed one as
-  drift, and `"yosys-sequential"` refuses both. Note that both names were
+  drift, and `"yosys-sequential"` refuses both. Both combine with
+  `ignore_gold_x` (#11742). Note that both names were
   previously ignored: a request that already carried one now has it applied.

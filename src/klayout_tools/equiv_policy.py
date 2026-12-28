@@ -4,9 +4,11 @@ not compared, and ``request.three_valued``, which compares an unknown (``x``)
 output bit as a value of its own instead of solving it as ``0``.
 
 This module reads and validates both fields, echoes them into the report and
-compares that echo under ``--check``. How an assumption becomes part of the
-proof is :mod:`klayout_tools.equiv_assume`'s. Both fields belong to the
-combinational ``"yosys"`` engine; ``"yosys-sequential"`` refuses them.
+compares that echo under ``--check``. It also owns the ``sat`` options for
+unknown values and the bit rule a three-valued replay is judged by. How an
+assumption becomes part of the proof is :mod:`klayout_tools.equiv_assume`'s.
+Both fields belong to the combinational ``"yosys"`` engine;
+``"yosys-sequential"`` refuses them. Leaf module: ``equiv_gold_x`` imports it.
 """
 
 from __future__ import annotations

@@ -15,7 +15,7 @@ from typing import Any
 
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
-from .equiv_assume import classify_assumed_result, plan_assumption
+from .equiv_assume import AssumptionPlan, classify_assumed_result, plan_assumption
 from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
 from .equiv_gold_x import GOLD_X_OUTPUTS_FIELD, IGNORE_GOLD_X_FIELD
@@ -34,6 +34,67 @@ from .equiv_yosys import (
     _write_yosys_log,
     _YosysRunResult,
 )
+
+
+def _run_proof(
+    *,
+    policy: ComparisonPolicy,
+    ignore_gold_x: bool,
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    port_map: dict[str, str],
+    output_dir: str,
+    netlist_path: str,
+    miter_path: str | None,
+    run_yosys: Callable[..., _YosysRunResult],
+    yosys_binary: str,
+    timeout_s: float,
+) -> tuple[_YosysRunResult, AssumptionPlan | None, str, float]:
+    """Write the proof script and run it, first building the lines that apply
+    ``request.assume`` when ``policy`` has one: ``(run, plan, script_path,
+    elapsed_s)``. A preparation run that timed out stands in for the proof."""
+    # Either field needs unknown values modelled; an assumed proof takes the
+    # same flags, or a gate-only `x` would be solved as `0` under it.
+    sat_flags = UNDEF_SAT_FLAGS if policy.three_valued or ignore_gold_x else ""
+    plan = None
+    if policy.assume is not None:
+        plan = plan_assumption(
+            expression=policy.assume,
+            sat_flags=sat_flags,
+            gold=gold,
+            output_dir=output_dir,
+            run_yosys=run_yosys,
+            yosys_binary=yosys_binary,
+            timeout_s=timeout_s,
+        )
+        if plan.timed_out is not None:
+            return plan.timed_out, plan, plan.script_path, plan.elapsed_s
+
+    script_path = os.path.join(output_dir, "equiv.ys")
+    _write_script(
+        script_path=script_path,
+        gold=gold,
+        gate=gate,
+        port_map=port_map,
+        netlist_path=netlist_path,
+        sat_timeout_s=max(1, round(timeout_s)),
+        gold_x_miter_path=miter_path,
+        sat_flags=sat_flags,
+        proof_lines=None if plan is None else plan.proof_lines,
+    )
+    run = run_yosys(script_path, timeout_s, yosys_binary)
+    elapsed_s = run.elapsed_s + (0.0 if plan is None else plan.elapsed_s)
+    return run, plan, script_path, round(elapsed_s, 3)
+
+
+def _classify_proof(
+    stdout: str, plan: AssumptionPlan | None
+) -> tuple[str, list[dict[str, str]], str]:
+    """``(status, diagnostics, proof text)`` of a completed proof run; the
+    text is where a counterexample table is read from."""
+    if plan is not None:
+        return classify_assumed_result(stdout)
+    return *_classify_sat_result(stdout), stdout
 
 
 def run_combinational(
@@ -63,49 +124,27 @@ def run_combinational(
     the proof to an assumption and/or compares ``x`` as a value."""
     # `resume` has no effect on this engine beyond the envelope block --
     # re-entry *is* the re-run.
-    script_path = os.path.join(output_dir, "equiv.ys")
     netlist_path = os.path.join(output_dir, "equiv_netlist.v")
     log_path = os.path.join(output_dir, "equiv.log")
     miter_path = (
         os.path.join(output_dir, "gold_x_miter.json") if ignore_gold_x else None
     )
 
-    int_timeout = max(1, round(effective_timeout_s))
     inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
     run_yosys = inputs.snapshot.runner(run_yosys_fn)
-    # Either field needs unknown values modelled; an assumed proof takes the
-    # same flags, or a gate-only `x` would be solved as `0` under it.
-    sat_flags = UNDEF_SAT_FLAGS if policy.three_valued or ignore_gold_x else ""
-    plan = None
-    if policy.assume is not None:
-        plan = plan_assumption(
-            expression=policy.assume,
-            sat_flags=sat_flags,
-            gold=inputs.gold,
-            output_dir=output_dir,
-            run_yosys=run_yosys,
-            yosys_binary=yosys_binary,
-            timeout_s=effective_timeout_s,
-        )
-
-    if plan is not None and plan.timed_out is not None:
-        run, script_path, elapsed_s = plan.timed_out, plan.script_path, plan.elapsed_s
-    else:
-        _write_script(
-            script_path=script_path,
-            gold=inputs.gold,
-            gate=inputs.gate,
-            port_map=port_map or {},
-            netlist_path=netlist_path,
-            sat_timeout_s=int_timeout,
-            gold_x_miter_path=miter_path,
-            sat_flags=sat_flags,
-            proof_lines=None if plan is None else plan.proof_lines,
-        )
-        run = run_yosys(script_path, effective_timeout_s, yosys_binary)
-        elapsed_s = run.elapsed_s
-        if plan is not None:
-            elapsed_s = round(elapsed_s + plan.elapsed_s, 3)
+    run, plan, script_path, elapsed_s = _run_proof(
+        policy=policy,
+        ignore_gold_x=ignore_gold_x,
+        gold=inputs.gold,
+        gate=inputs.gate,
+        port_map=port_map or {},
+        output_dir=output_dir,
+        netlist_path=netlist_path,
+        miter_path=miter_path,
+        run_yosys=run_yosys,
+        yosys_binary=yosys_binary,
+        timeout_s=effective_timeout_s,
+    )
     _write_yosys_log(log_path, run)
 
     # Issue #2423: re-derive `engine_version` from the *same* binary that was
@@ -138,11 +177,7 @@ def run_combinational(
             raise EquivError(message)
         diagnostics = [opaque]
     else:
-        proof = run.stdout
-        if plan is None:
-            status, diagnostics = _classify_sat_result(proof)
-        else:
-            status, diagnostics, proof = classify_assumed_result(run.stdout)
+        status, diagnostics, proof = _classify_proof(run.stdout, plan)
 
         if status == "counterexample":
             signals = _parse_signal_table(proof)
