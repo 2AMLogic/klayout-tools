@@ -179,26 +179,21 @@ followed only while its target stays inside the same top-level directory.
 If the sandbox mounts its own private `/tmp` directory, place any copy
 outside `/tmp` so the engine can read it.
 
-**File names in the engine script (issue #10258).** Every path `klt equiv`
-writes into a Yosys script is absolute, and one containing whitespace, `;`
-or `#` is double-quoted -- Yosys strips the quotes before opening the file
--- so a request directory, source, stub or liberty whose path carries those
-characters reads exactly like any other, and `; log …` inside a path runs
-nothing. What quoting cannot make Yosys do is refused before any engine
-runs (exit `1`, naming the field and the path): a path containing a double
-quote or a line break, which no script token can carry; a backslash, which
-Yosys reads as a pattern escape; and a path containing `*`, `?` or `[`
-while that pattern also matches another file, since Yosys expands every
-`read_*` file name as a pattern, quotes or not, and would open the other
-file. A pattern that matches only its own file is read as written. The
-request directory is held to the same rule, as the run directory under it
-carries every artifact a script names. One engine option takes no quotes:
-`equiv_make` opens its `-blacklist` and `-encfile` file as written, so under
-a request directory whose path must be quoted the two files are named by
-bare file name and stage 1, stage 2 and the reset analysis start Yosys in
-the run directory. Yosys looks a relative `` `include `` or `$readmem` file
-up in its working directory before the source's own, so such a request finds
-one only beside its source, never in the invocation directory.
+**File names in the engine script (issue #10258).** `klt equiv` quotes
+paths containing whitespace, `;` or `#` so Yosys reads each as one filename.
+Yosys expands filename patterns inside quotes, so any engine path with
+`*`, `?`, `[` or a backslash is refused even if no sibling matches.
+Paths containing a double quote, a line break or undecodable bytes are
+also refused. The error names the request field and path (exit `1`).
+Liberty inputs can reach Yosys through a representable link target while
+reports retain the supplied path.
+
+In a quoted run directory, sequential proofs elaborate the Verilog in
+the invocation directory before using the resulting RTLIL in later passes.
+This preserves the usual lookup order for relative includes and memory
+images. A pass using an `equiv_make` option file starts in the run directory
+so that it can use the bare filename for `-blacklist` or `-encfile`.
+Opaque-cut proofs already prepare their own RTLIL.
 
 ### `"yosys"` (default) — combinational
 
@@ -553,11 +548,12 @@ stage uses that snapshot, and its bytes determine the stage fingerprint and
 the report's auxiliary-input digest. The report echoes the original path,
 which `--check` reads to detect edits made after the snapshot was taken.
 
-For a mapped proof, Yosys also elaborates both sides once into
-`.klt/equiv/equiv_seq_inputs.il`. The induction, reset, register-transition,
-and bounded SAT stages all read that file. It carries resolved includes,
-library logic, parameter values, and register initialization. Its digest is
-recorded as `provenance.input.elaboration_hash` and used to validate resumes.
+For a mapped proof or a sequential proof with a quoted run directory,
+Yosys elaborates both sides once into `.klt/equiv/equiv_seq_inputs.il`.
+The proof stages read that file, which carries resolved includes, library
+logic, parameter values and register initialization. Its digest is recorded
+as `provenance.input.elaboration_hash` and used to validate resumes.
+Opaque cuts use their own prepared inputs.
 
 Sequential runs acquire the output-directory lock for their shared scripts
 and resume records. A competing run using the same directory exits with an
@@ -1392,12 +1388,13 @@ reproduce *from this request*".
     one reports `status: "drifted"` against such a report, with `expected:
     null` on the `provenance.input.aux_content_hash` entry and no `skipped`
     list.
-  - **Mapped proofs also verify the elaboration.** After the file and
+  - **Reports with an elaboration pin verify it.** After the file and
     request-value checks pass, Yosys elaborates the current request in a
-    temporary directory. It runs no proof. A missing or different
-    `provenance.input.elaboration_hash` reports `drifted`, including when
-    an included file changed the elaboration or Yosys could not produce it.
-    Check mapped evidence with the same source paths and Yosys build.
+    temporary directory. A different `provenance.input.elaboration_hash`
+    reports `drifted`, including when an included file changed the
+    elaboration or Yosys could not produce it. Mapped proofs also report
+    drift when the pin is missing. Use the original source paths and Yosys
+    build to verify elaborated evidence.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
@@ -1413,8 +1410,8 @@ reproduce *from this request*".
   limitation is the mirror
   image of cheap mode's strength: the echoed `gold`/`gate` paths are
   absolute, so a full-mode re-run on a different host legitimately drifts
-  on those paths even when the verdict is identical. For mapless proofs,
-  cheap mode supports cross-host checks. Pass
+  on those paths even when the verdict is identical. Cheap mode supports
+  relocation for reports without an elaboration pin. Pass
   the same `--timeout-s`/`--sim-backend` the original run used (the
   response does not echo them). A report written before #9665 lacks
   `provenance.input.aux_content_hash`, so for a request that declares a

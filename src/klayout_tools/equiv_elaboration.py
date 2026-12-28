@@ -1,4 +1,4 @@
-"""The elaborated input shared by all mapped sequential proof stages.
+"""The elaborated input shared across sequential proof stages.
 
 RTLIL preserves resolved includes, Liberty models, parameters, and register
 initialization. Each stage can build its own miter from the same two modules
@@ -18,9 +18,12 @@ from typing import TYPE_CHECKING, Any
 from ._jsonnum import is_finite_number
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
+from ._yosys_script import require_literal_path, yosys_path_needs_quoting
 from .equiv_aux import _equiv_aux_provenance, _equiv_input_hash
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import FSM_ENCODING_FIELD
 from .equiv_opaque import stage1_failure_report
+from .equiv_paths import validate_engine_paths
 from .equiv_yosys import (
     _resolve_yosys_binary,
     _run_yosys_subprocess,
@@ -86,19 +89,27 @@ def elaborate_pair(
     return result, digest
 
 
-def prepare_mapped_inputs(
+def prepare_sequential_inputs(
     report_ctx: _SequentialReportContext,
     output_dir: str,
 ) -> tuple[_SequentialReportContext, float, dict[str, Any] | None]:
-    """Capture provenance and elaborate once, using stage 1's budget."""
+    """Capture provenance and elaborate once, using stage 1's budget.
+
+    Mapped proofs share one elaboration. Quoted run directories also need
+    it: a retry can run in the option file's directory without changing
+    Verilog include or memory lookup. An opaque cut already supplies
+    prepared RTLIL.
+    """
     encoding = report_ctx.fsm_encoding
-    if encoding is None:
-        return report_ctx, 0.0, None
     gold, gate = report_ctx.gold, report_ctx.gate
+    if encoding is None and (
+        gold.get("opaque_cut") or not yosys_path_needs_quoting(output_dir)
+    ):
+        return report_ctx, 0.0, None
     started = time.monotonic()
     hashes = {
         "content_hash": _equiv_input_hash(gold, gate),
-        **_equiv_aux_provenance(gold, gate, encoding.digest),
+        **_equiv_aux_provenance(gold, gate, encoding.digest if encoding else None),
     }
     remaining = report_ctx.timeout_s - (time.monotonic() - started)
     result, digest = None, None
@@ -163,26 +174,32 @@ def check_elaboration(
     gate: dict[str, Any],
     request_doc: dict[str, Any],
     request_dir: str,
-) -> dict[str, Any]:
+) -> list[dict[str, Any]]:
     """Re-elaborate to resolve includes and library inputs the way Yosys does.
 
     A missing pin or an elaboration failure cannot verify a mapped proof.
     The proof's artifact directory is untouched by verification.
     """
-    recorded = get_path(committed, ("provenance", "input", ELABORATION_HASH))
+    inputs = get_path(committed, ("provenance", "input"))
+    pins = inputs if isinstance(inputs, dict) else {}
+    if ELABORATION_HASH not in pins and request_doc.get(FSM_ENCODING_FIELD) is None:
+        return []
+    recorded = pins.get(ELABORATION_HASH)
     actual = None
     timeout_s = committed.get("timeout_s")
     if recorded is not None and is_finite_number(timeout_s) and timeout_s > 0:
         port_map = _validate_port_map(request_doc) or {}
+        validate_engine_paths(request_dir, gold, gate)
         try:
             yosys = _resolve_yosys_binary(request_doc, request_dir)
             with TemporaryDirectory(prefix="klt-equiv-check-") as directory:
+                require_literal_path(directory, "elaboration directory", EquivError)
                 _, actual = elaborate_pair(
                     gold, gate, port_map, directory, timeout_s, yosys
                 )
         except (EquivError, OSError):
             pass
-    return hash_check(f"provenance.input.{ELABORATION_HASH}", recorded, actual)
+    return [hash_check(f"provenance.input.{ELABORATION_HASH}", recorded, actual)]
 
 
 def _validate_port_map(request_doc: dict[str, Any]) -> dict[str, str] | None:

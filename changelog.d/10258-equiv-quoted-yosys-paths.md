@@ -4,13 +4,12 @@
   and `write_*` line double-quotes such a path, which Yosys strips before
   opening the file, where before Yosys split it at the whitespace or ended
   the command at the `;`, so a path such as `c.lib; log X` also ran `log X`.
-  Under a request directory that must be quoted, stage 1, stage 2 and the
-  reset analysis name the `equiv_make` `-blacklist` / `-encfile` file by bare
-  name and start Yosys in the run directory, because that pass opens its
-  option files as written, quotes included. Before any engine runs, a path
-  Yosys could not open literally is now exit `1` naming the field and the
-  path: one carrying a double quote, a line break or a backslash, and one
-  whose `*`, `?` or `[` pattern also matches another file, which Yosys
-  would read instead. Ordinary paths produce byte-identical scripts.
+  Sequential proofs in quoted request directories elaborate from the
+  invocation directory so that Verilog includes and memory images resolve
+  as usual. Later passes can start next to an `equiv_make` option file and
+  name it without quotes. Proofs and report verification refuse paths
+  containing a double quote, line break, backslash, undecodable byte, or
+  the pattern characters `*`, `?` and `[` before starting Yosys. The error
+  names the field and path. Ordinary paths produce byte-identical scripts.
   `klt synthesize` reads its sources through the same `read_verilog` writer,
   so a source path of that kind is quoted there too.

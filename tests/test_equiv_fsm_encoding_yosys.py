@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv_fsm_reset, equiv_seq_stage1
+from klayout_tools import equiv_fsm_reset, equiv_seq_stage1, equiv_yosys
 from klayout_tools.cli import main
-from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv import EquivError, check_equiv_report, run_equiv
 from klayout_tools.equiv_fsm_encoding import load_fsm_encoding
 from klayout_tools.equiv_verdict import require_equivalence
 from klayout_tools.equiv_yosys import _run_yosys_subprocess
@@ -214,6 +214,31 @@ def test_cheap_check_compares_the_map_digest(tmp_path, gate):
     assert [c["field"] for c in drifted["checks"] if not c["match"]] == [
         "provenance.input.aux_content_hash"
     ]
+
+
+def test_cheap_check_refuses_an_unsafe_path_before_elaboration(
+    tmp_path, gate, monkeypatch
+):
+    request = gate(_RING_RTL)
+    report = run_equiv(request)
+    report_path = _write_request(tmp_path / "report.json", report)
+    assert check_equiv_report(report_path, request)["status"] == "match"
+
+    # The renamed file has the same content, so the earlier checks match.
+    unsafe = (tmp_path / "gate.v").rename(tmp_path / 'gate".v')
+    doc = json.loads(Path(request).read_text())
+    doc["gate"]["sources"] = [str(unsafe)]
+    _write_request(Path(request), doc)
+    launched = []
+    monkeypatch.setattr(
+        equiv_yosys, "run_in_group", lambda *args, **kwargs: launched.append(args)
+    )
+
+    with pytest.raises(EquivError, match="request.gate.sources entry") as refused:
+        check_equiv_report(report_path, request)
+
+    assert str(unsafe) in str(refused.value)
+    assert launched == []
 
 
 def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):

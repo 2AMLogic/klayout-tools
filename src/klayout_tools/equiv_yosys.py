@@ -9,7 +9,7 @@ directly instead of back through the ``equiv`` facade, which is what broke the
 ``equiv`` <-> ``equiv_sequential`` import cycle. Behaviour and JSON output are
 unchanged; ``equiv.py`` re-exports every name moved here.
 
-Its only imports from the ``equiv`` group are two leaves: errors and flatten.
+Within the ``equiv`` group it imports the error, flatten and path helpers.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from ._verilog_params import chparam_lines, equiv_source_lines, equiv_stub_lines
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
+from .equiv_paths import liberty_path_token
 
 #: Environment-variable overrides for this module's three wrapped engine
 #: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
@@ -167,46 +168,9 @@ def _write_yosys_log(log_path: str, run: _YosysRunResult) -> None:
         pass
 
 
-def _engine_liberty_path(path: str) -> str:
-    """A liberty input argument for the engine (issue #10195): ``path``
-    quoted as a Yosys script token needs it (issue #10258), or -- when
-    ``path`` reaches the file through a link and the target can be
-    represented safely -- ``os.path.realpath`` of it, quoted the same way.
-
-    A WASI-sandboxed Yosys build (e.g. ``yowasp-yosys``) preopens each
-    top-level host directory separately and does not follow a link whose
-    target is an absolute path, so it reports a linked liberty as ``File
-    `<path>' not found or is a directory`` right after request validation
-    read it. A native build follows the link, so the same request passes
-    there and fails only under the sandbox. Only this ``.ys`` line changes:
-    the resolved side keeps ``os.path.abspath`` of the path as given (the
-    link), so the report's ``gold`` / ``gate`` path fields and the stage
-    fingerprint are unchanged. Resolving a liberty cannot change what is
-    read, because Yosys does not follow a liberty ``include_file(...)`` --
-    which is exactly why Verilog inputs are not resolved too.
-    """
-    resolved = os.path.realpath(path)
-    if resolved != path and _link_target_representable(resolved):
-        path = resolved
-    return yosys_path_token(path)
-
-
-def _link_target_representable(resolved: str) -> bool:
-    """Whether a link's target can replace the link in a script: POSIX can
-    return undecodable filename bytes as surrogate characters, which the
-    UTF-8 script cannot carry, and Yosys expands filename patterns and
-    backslash escapes even in quotes, so such a target could select a
-    different library. Native Yosys can still follow the link, and sandbox
-    failures get a hint."""
-    try:
-        resolved.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    return not re.search(r'["\r\n*?\[\]\\]', resolved)
-
-
-def _side_read_lines(side: dict[str, Any]) -> list[str]:
+def _side_read_lines(label: str, side: dict[str, Any]) -> list[str]:
     """Read this side's sources, declarations and parameters in proof order."""
+    prefix = f"request.{label}"
     lines: list[str] = []
     if side.get("liberty"):
         # No `-lib`: turns each cell's liberty `function` string into
@@ -216,7 +180,7 @@ def _side_read_lines(side: dict[str, Any]) -> list[str]:
         # (e.g. a pure sequential cell) rather than erroring the whole
         # liberty read; such a cell surfaces instead as a missing-submodule
         # `hierarchy` error if the netlist actually instantiates it.
-        liberty = _engine_liberty_path(side["liberty"])
+        liberty = liberty_path_token(side["liberty"], f"{prefix}.liberty")
         lines.append(f"read_liberty -ignore_miss_func {liberty}")
     lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
@@ -227,11 +191,14 @@ def _side_read_lines(side: dict[str, Any]) -> list[str]:
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
     # would reject as a re-definition. A macro stays an opaque `-lib` module.
     if side.get("liberty_fallback"):
-        fallback = _engine_liberty_path(side["liberty_fallback"])
+        fallback = liberty_path_token(
+            side["liberty_fallback"], f"{prefix}.liberty_fallback"
+        )
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
     lines += equiv_stub_lines(side)
+    blackbox_field = f"{prefix}.blackbox_liberty entry"
     lines += [
-        f"read_liberty -lib {_engine_liberty_path(path)}"
+        f"read_liberty -lib {liberty_path_token(path, blackbox_field)}"
         for path in side.get("blackbox_liberty", ())
     ]
     # Issue #3466: optional top-level parameter overrides.
@@ -267,7 +234,7 @@ def _side_prep_lines(
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
         lines = [f"read_rtlil {yosys_path_token(side['opaque_cut'].design)}"]
     else:
-        lines = _side_read_lines(side)
+        lines = _side_read_lines(label, side)
         # Module-qualified overrides defer elaboration until hierarchy (#9770).
         lines += [f"hierarchy -check -top {side['top']}", "proc"]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower

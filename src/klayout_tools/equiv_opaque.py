@@ -253,12 +253,11 @@ def _plan_in(
         label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_original.json")
         for label in sides
     }
-    revision = PlanningInputs(sides, work_dir)
     logs: dict[str, list[Path]] = {}
     lines: list[str] = []
     for label, side in sides.items():
         reads, logs[label] = capture_declarations(
-            _side_read_lines(side), work_dir, label
+            _side_read_lines(label, side), work_dir, label
         )
         lines += reads
         lines += [
@@ -275,6 +274,7 @@ def _plan_in(
             *_dump_lines(paths[label]),
             "design -reset",
         ]
+    revision = PlanningInputs(sides, work_dir, logs)
     elapsed = _run_plan(lines, _PLAN_NAME, work_dir, timeout_s, yosys_binary)
     # A header or data file which only the frontend can discover had no
     # before-read identity. Repeat the read under its newly recorded identity.
@@ -284,7 +284,7 @@ def _plan_in(
         )
         revision.verify(_PLAN_NAME)
     for label, side in sides.items():
-        refuse_two_state(_side_read_lines(side), logs[label], label)
+        refuse_two_state(_side_read_lines(label, side), logs[label], label)
     if port_map:
         _check_port_map(port_map, originals, sides)
     interfaces = {
@@ -296,7 +296,7 @@ def _plan_in(
     if probed:
         elapsed += _run_probe(
             {
-                label: probe_reads(_side_read_lines(sides[label]), logs[label])
+                label: probe_reads(_side_read_lines(label, sides[label]), logs[label])
                 for label in probed
             },
             {label: interfaces[label] for label in probed},

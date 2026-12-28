@@ -309,10 +309,9 @@ def test_option_files_are_named_for_the_working_directory(tmp_path):
     spaced = str(tmp_path / "run dir" / "equiv_seq_blacklist.txt")
     assert option_file_name(plain) == plain
     assert option_file_name(spaced) == "equiv_seq_blacklist.txt"
-    assert engine_run_kwargs(str(tmp_path / "rundir")) == {}
-    assert engine_run_kwargs(str(tmp_path / "run dir")) == {
-        "cwd": str(tmp_path / "run dir")
-    }
+    assert engine_run_kwargs(None) == {}
+    assert engine_run_kwargs(plain) == {}
+    assert engine_run_kwargs(spaced) == {"cwd": str(tmp_path / "run dir")}
 
 
 @pytest.mark.parametrize(
@@ -363,11 +362,11 @@ def test_validate_engine_paths_reports_the_first_field_in_resolution_order(tmp_p
 
 
 def test_validate_engine_paths_accepts_an_ordinary_request(tmp_path):
-    competing = _write(tmp_path / "PDK[1]" / "cells.lib", _LIBERTY_AND)
+    library = _write(tmp_path / "lib cells" / "cells.lib", _LIBERTY_AND)
     side = {
         "sources": [str(tmp_path / "gate.v")],
         "liberty": None,
-        "liberty_fallback": str(competing),
+        "liberty_fallback": str(library),
         "blackbox_verilog": [str(tmp_path / "bb.v")],
         "blackbox_liberty": [],
     }
@@ -375,8 +374,3 @@ def test_validate_engine_paths_accepts_an_ordinary_request(tmp_path):
     _write(tmp_path / "bb.v", _BLACKBOX)
 
     validate_engine_paths(str(tmp_path), _side(str(tmp_path / "gate.v")), side)
-
-    _write(tmp_path / "PDK1" / "cells.lib", _LIBERTY_OR)
-    with pytest.raises(EquivError, match="request.gate.liberty_fallback '") as refused:
-        validate_engine_paths(str(tmp_path), _side(str(tmp_path / "gate.v")), side)
-    assert str(tmp_path / "PDK1" / "cells.lib") in str(refused.value)

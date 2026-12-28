@@ -217,8 +217,16 @@ class PlanningInputs:
     Verilog includes and memory images. Later passes must use pinned inputs.
     """
 
-    def __init__(self, sides: dict[str, dict[str, Any]], work_dir: str) -> None:
+    def __init__(
+        self,
+        sides: dict[str, dict[str, Any]],
+        work_dir: str,
+        frontend_logs: dict[str, list[Path]],
+    ) -> None:
         self.work_dir = Path(work_dir)
+        self.tee_log_tokens = {
+            yosys_path_token(log) for logs in frontend_logs.values() for log in logs
+        }
         self.roots = _root_files(sides)
         self.declared = frozenset(
             Path(path).absolute()
@@ -258,14 +266,13 @@ class PlanningInputs:
         if not sep or not prerequisites or "\n" in rule:
             raise EquivError(f"{CUT_FIELD}: malformed Yosys input dependencies")
         # Yosys escapes spaces with a backslash. Dollars and colons are
-        # literal filename characters in its dependency output. A name in
-        # double quotes is the `tee -o` file, which Yosys lists as the
-        # script spells it, quotes and all: klt quoted it (issue #10258),
-        # and a request path carrying a double quote is refused.
-        deps = {
-            Path(token.replace(r"\ ", " ").strip('"')).absolute()
+        # literal filename characters in its dependency output. Only the
+        # generated tee logs are listed with their script token's quotes.
+        names = {
+            token.replace(r"\ ", " ")
             for token in re.findall(r"(?:\\ |[^ ])+", prerequisites)
         }
+        deps = {Path(name).absolute() for name in names - self.tee_log_tokens}
         return {p for p in deps if p.parent != self.work_dir}
 
     def discover(self, name: str) -> bool:

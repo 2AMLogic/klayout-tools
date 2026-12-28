@@ -164,7 +164,7 @@ def run_stage2(
         script2_path,
         effective_timeout_s,
         yosys_binary,
-        **engine_run_kwargs(output_dir),
+        **engine_run_kwargs(encfile),
     )
     _write_yosys_log(log2_path, stage2)
 

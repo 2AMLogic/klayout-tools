@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -156,13 +157,20 @@ def test_an_edit_while_hashing_the_planned_design_aborts_before_stage_one(
 
 
 @needs_yosys
-def test_a_cut_resumes_over_a_memory_image_and_notices_its_edit(tmp_path):
+@pytest.mark.parametrize(
+    ("directory", "name"), [("plain", "lut.hex"), ("cut dir", 'lut.hex"')]
+)
+def test_a_cut_resumes_over_a_memory_image_and_notices_its_edit(
+    tmp_path, directory, name
+):
     """The proof reads the prepared design, whose digest covers the image."""
+    tmp_path = tmp_path / directory
+    tmp_path.mkdir()
     gold = _SEQ.replace(
         "wire [3:0] q;",
-        """wire [3:0] q;
+        f"""wire [3:0] q;
   reg [3:0] lut [0:3];
-  initial $readmemh("lut.hex", lut);""",
+  initial $readmemh({json.dumps(name)}, lut);""",
     ).replace(".A(r)", ".A(lut[r[1:0]])")
     request = _request(
         tmp_path,
@@ -170,12 +178,18 @@ def test_a_cut_resumes_over_a_memory_image_and_notices_its_edit(tmp_path):
         gate_rtl=_SEQ.replace(".A(r)", ".A({2'b00, r[1:0]})"),
         opaque_cut="u_sram",
     )
-    image = tmp_path / "lut.hex"
+    image = tmp_path / name
     _write(image, "0\n1\n2\n3\n")
-    assert equiv.run_equiv(request, resume=True)["status"] == "equivalent"
+    report = equiv.run_equiv(request, resume=True)
+    assert report["status"] == "equivalent"
+    inputs = report["provenance"]["input"]["opaque_cut_inputs"]
+    assert [entry["path"] for entry in inputs] == [name]
+    saved = _commit(tmp_path, report)
+    assert equiv.check_equiv_report(saved, request)["status"] == "match"
     assert equiv.run_equiv(request, resume=True)["resume"]["resumed_stage"] == 1
 
     _write(image, "3\n2\n1\n0\n")
+    assert equiv.check_equiv_report(saved, request)["status"] == "drifted"
     edited = equiv.run_equiv(request, resume=True)
 
     assert edited["resume"]["resumed_stage"] == 0

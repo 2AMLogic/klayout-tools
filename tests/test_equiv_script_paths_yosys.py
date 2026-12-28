@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv, equiv_opaque, equiv_sequential, equiv_yosys
-from klayout_tools.equiv import EquivError, run_equiv
+from klayout_tools.equiv import EquivError, check_equiv_report, run_equiv
 from klayout_tools.equiv_fsm_design import MODULE as RESET_MODULE
 from klayout_tools.equiv_fsm_reset import (
     ANALYSIS_SCRIPT,
@@ -30,6 +30,7 @@ from test_equiv_script_paths import (
     _LIBERTY_OR,
     _write,
 )
+from test_equiv_transition import _RENAMED_POISON_GATE, _RENAMED_POISON_GOLD
 
 needs_yosys = pytest.mark.skipif(
     shutil.which("yosys") is None, reason="yosys is not installed"
@@ -55,17 +56,18 @@ _GOLD_AND = "module top(input a, b, output y); assign y = a & b; endmodule\n"
 #: opposite polarity: stage 1's cut-point refinement blacklists ``n1`` and
 #: re-runs ``equiv_make`` (the issue #1353 shape).
 _REFINE_GOLD = """\
+`include "config.vh"
 module top(input clk, input rst, input a, input b, input c,
            output reg y, output reg z);
   (* keep *) wire n1;
-  assign n1 = a & b;
+  assign n1 = `AND_EXPR;
   always @(posedge clk) begin
     if (rst) begin y <= 1'b0; z <= 1'b0; end
     else begin y <= n1 | c; z <= n1 & c; end
   end
 endmodule
 """
-_REFINE_GATE = _REFINE_GOLD.replace("assign n1 = a & b;", "assign n1 = ~(a & b);")
+_REFINE_GATE = _REFINE_GOLD.replace("assign n1 = `AND_EXPR;", "assign n1 = ~`AND_EXPR;")
 _REFINE_GATE = _REFINE_GATE.replace(
     "y <= n1 | c; z <= n1 & c;", "y <= (~n1) | c; z <= (~n1) & c;"
 )
@@ -227,21 +229,17 @@ def test_a_path_no_token_can_carry_is_refused_before_any_engine_run(
 
 
 _PATTERNS = {
-    "request directory": ("request directory '", "", ""),
-    "liberty": ("request.gate.liberty '", "PDK[1]/cells.lib", "PDK1/cells.lib"),
-    "sources": ("request.gate.sources entry '", "a[1].v", "a1.v"),
-    "blackbox_verilog": ("request.gate.blackbox_verilog entry '", "bb[1].v", "bb1.v"),
-    "blackbox_liberty": (
-        "request.gate.blackbox_liberty entry '",
-        "PDK[1]/m.lib",
-        "PDK1/m.lib",
-    ),
+    "request directory": ("request directory '", ""),
+    "liberty": ("request.gate.liberty '", "PDK[1]/cells.lib"),
+    "sources": ("request.gate.sources entry '", "a[1].v"),
+    "blackbox_verilog": ("request.gate.blackbox_verilog entry '", "bb[1].v"),
+    "blackbox_liberty": ("request.gate.blackbox_liberty entry '", "PDK[1]/m.lib"),
 }
 
 
 @needs_yosys
 @pytest.mark.parametrize("where", sorted(_PATTERNS))
-def test_a_pattern_matching_another_file_is_refused_before_any_engine_run(
+def test_a_pattern_with_a_matching_sibling_is_refused_before_any_engine_run(
     tmp_path, monkeypatch, where
 ):
     launched = []
@@ -267,7 +265,7 @@ def test_a_pattern_matching_another_file_is_refused_before_any_engine_run(
         "PDK1/m.lib": _LIBERTY_AND,
     }.items():
         _write(directory / name, text)
-    message, intended, other = _PATTERNS[where]
+    message, intended = _PATTERNS[where]
     gate = {"sources": ["gate.v"], "top": "top", "liberty": "cells.lib"}
     named = str(directory)
     if where != "request directory":
@@ -283,41 +281,36 @@ def test_a_pattern_matching_another_file_is_refused_before_any_engine_run(
 
     text = str(refused.value)
     assert message in text and named in text
-    assert "is a file name pattern Yosys expands" in text
-    if other:
-        assert f"also matches '{directory / other}'" in text
+    assert "Yosys filename pattern character" in text
     assert launched == []
 
 
 @needs_yosys
-@pytest.mark.parametrize(
-    ("directory", "liberty"),
-    [("req[1]", "cells lib.lib"), ("plain", "PDK[1]/cells lib.lib")],
-)
-def test_a_pattern_matching_only_its_own_file_is_read(tmp_path, directory, liberty):
-    _write(tmp_path / directory / "PDK[1]" / "cells lib.lib", _LIBERTY_AND)
-    report = run_equiv(_cell_request(tmp_path / directory, liberty=liberty))
-
-    assert report["status"] == "equivalent", report["diagnostics"]
-    assert f"Executing Liberty frontend: {tmp_path / directory / liberty}\n" in _text(
-        report, "log_path"
-    )
+def test_a_pattern_is_refused_even_without_a_matching_sibling(tmp_path):
+    _write(tmp_path / "PDK[1]" / "cells lib.lib", _LIBERTY_AND)
+    request = _cell_request(tmp_path, liberty="PDK[1]/cells lib.lib")
+    with pytest.raises(EquivError, match="Yosys filename pattern character"):
+        run_equiv(request)
 
 
 @needs_yosys
-def test_stage1_refinement_names_its_blacklist_for_the_run_directory(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("quoted_dir", ["run dir", "pdk#1"])
+def test_stage1_refinement_keeps_caller_include_lookup(
+    tmp_path, monkeypatch, quoted_dir
 ):
     seen = []
     real = equiv_yosys.run_in_group
 
     def spying(argv, **kwargs):
-        seen.append(kwargs.get("cwd"))
+        seen.append((Path(argv[2]).name, kwargs.get("cwd")))
         return real(argv, **kwargs)
 
     monkeypatch.setattr(equiv_yosys, "run_in_group", spying)
+    invocation = tmp_path / "invocation"
+    _write(invocation / "config.vh", "`define AND_EXPR (a & b)\n")
+    monkeypatch.chdir(invocation)
     requests = {}
-    for directory in ("plain", "run dir"):
+    for directory in ("plain", quoted_dir):
         _write(tmp_path / directory / "gold.v", _REFINE_GOLD)
         _write(tmp_path / directory / "gate.v", _REFINE_GATE)
         requests[directory] = _request(
@@ -329,7 +322,7 @@ def test_stage1_refinement_names_its_blacklist_for_the_run_directory(
 
     plain = run_equiv(requests["plain"])
     plain_cwds = list(seen)
-    spaced = run_equiv(requests["run dir"])
+    spaced = run_equiv(requests[quoted_dir])
 
     assert plain["status"] == spaced["status"] == "equivalent"
     assert (
@@ -343,14 +336,59 @@ def test_stage1_refinement_names_its_blacklist_for_the_run_directory(
             }
         ]
     )
-    assert plain_cwds and set(plain_cwds) == {None}
+    assert plain_cwds == [("equiv_seq_stage1.ys", None)] * 2
     run_dir = spaced["artifacts"]["attempt_dir"]
-    assert run_dir.startswith(str(tmp_path / "run dir"))
-    assert set(seen[len(plain_cwds) :]) == {run_dir}
+    assert run_dir.startswith(str(tmp_path / quoted_dir))
+    assert seen[len(plain_cwds) :] == [
+        ("equiv_seq_elaborate.ys", None),
+        ("equiv_seq_stage1.ys", None),
+        ("equiv_seq_stage1.ys", run_dir),
+    ]
     script = _text(spaced, "script_path")
     assert f'write_verilog -noattr "{run_dir}/equiv_seq_netlist.v"\n' in script
     assert "\nequiv_make -blacklist equiv_seq_blacklist.txt gold gate equiv\n" in script
     assert _text(spaced, "stage1_blacklist_path") == "n1\n"
+    report_file = str(_write(tmp_path / "report.json", json.dumps(spaced)))
+    assert check_equiv_report(report_file, requests[quoted_dir])["status"] == "match"
+
+    _write(invocation / "config.vh", "`define AND_EXPR (a | b)\n")
+    assert check_equiv_report(report_file, requests[quoted_dir])["status"] == "drifted"
+
+
+@needs_yosys
+def test_transition_and_resume_use_the_memory_from_the_invocation_directory(
+    tmp_path, monkeypatch
+):
+    invocation = tmp_path / "invocation"
+    memory = _write(invocation / "lut.hex", "0\n0\n0\n1\n")
+    monkeypatch.chdir(invocation)
+    directory = tmp_path / "req dir"
+    for name, rtl in (
+        ("gold.v", _RENAMED_POISON_GOLD),
+        ("gate.v", _RENAMED_POISON_GATE),
+    ):
+        rtl = rtl.replace(
+            "  (* keep *) wire n1;",
+            """\
+  reg lut [0:3];
+  initial $readmemh("lut.hex", lut);
+  (* keep *) wire n1;""",
+        )
+        _write(directory / name, rtl.replace("a & b", "lut[{a, b}]"))
+    request = _request(
+        directory,
+        {"sources": ["gold.v"], "top": "top"},
+        {"sources": ["gate.v"], "top": "top"},
+        engine="yosys-sequential",
+    )
+
+    report = run_equiv(request, resume=True)
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["transition_check"]["status"] == "proven"
+    assert run_equiv(request, resume=True)["resume"]["resumed_stage"] == 1
+
+    _write(memory, "0\n1\n1\n1\n")
+    assert run_equiv(request, resume=True)["resume"]["resumed_stage"] == 0
 
 
 @needs_yosys

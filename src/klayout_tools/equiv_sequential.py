@@ -22,7 +22,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
 )
-from .equiv_elaboration import ELABORATION_HASH, prepare_mapped_inputs
+from .equiv_elaboration import ELABORATION_HASH, prepare_sequential_inputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput
 from .equiv_opaque_sources import PlanningInputs
@@ -157,13 +157,13 @@ def _run_stage1_refinement(
         # Every refinement pass shares the single `timeout_s` budget (the
         # first pass gets all of it, since `total_elapsed_s` is still 0), so
         # the loop can never push stage 1 past the one-stage budget the JSON
-        # contract documents. Every pass also starts in the same directory
-        # (`engine_run_kwargs`), so each reads the same files.
+        # contract documents. A pass with a bare option filename reads
+        # prepared RTLIL and so can start beside the option file.
         stage1 = _run_yosys_subprocess(
             script1_path,
             effective_timeout_s - total_elapsed_s,
             yosys_binary,
-            **engine_run_kwargs(os.path.dirname(script1_path)),
+            **engine_run_kwargs(active_blacklist_path or encfile),
         )
         total_elapsed_s = round(total_elapsed_s + stage1.elapsed_s, 3)
         _write_yosys_log(log1_path, stage1)
@@ -250,7 +250,7 @@ def _run_sequential(
         pdk_liberty=pdk_liberty,
         provenance=provenance,
     )
-    report_ctx, preparation_elapsed, stopped = prepare_mapped_inputs(
+    report_ctx, preparation_elapsed, stopped = prepare_sequential_inputs(
         report_ctx, output_dir
     )
     if stopped is not None:

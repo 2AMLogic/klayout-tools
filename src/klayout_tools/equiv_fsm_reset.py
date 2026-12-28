@@ -249,10 +249,13 @@ def _outcome(
 
 
 def _run(
-    report_ctx: _SequentialReportContext, script: str, budget: Budget, log: str
+    report_ctx: _SequentialReportContext,
+    script: str,
+    budget: Budget,
+    log: str,
+    option_path: str | None = None,
 ) -> tuple[str, str | None]:
-    """One Yosys run of this check: ``(stdout, failure)``. Both runs start
-    where the analysis script's option files are named (``engine_run_kwargs``)."""
+    """One Yosys run of this check: ``(stdout, failure)``."""
 
     remaining = budget.remaining
     try:
@@ -260,7 +263,7 @@ def _run(
             script,
             remaining,
             report_ctx.yosys_binary,
-            **engine_run_kwargs(report_ctx.output_dir or "."),
+            **engine_run_kwargs(option_path),
         )
     except EquivError as exc:
         budget.spent("launching Yosys")
@@ -300,7 +303,11 @@ def _analyze(
     if expired:
         return "inconclusive", None, expired
     stdout, failure = _run(
-        report_ctx, script, budget, os.path.join(output_dir, ANALYSIS_LOG)
+        report_ctx,
+        script,
+        budget,
+        os.path.join(output_dir, ANALYSIS_LOG),
+        option_path=blacklist_path or report_ctx.encfile,
     )
     if failure is not None:
         return "inconclusive", None, f"the analysis {failure}"
