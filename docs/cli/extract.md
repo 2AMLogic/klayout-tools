@@ -10371,6 +10371,8 @@ Each `nets[]` entry:
 - Only the landing level (TopMetal1) is shielded by this rule. TopMetal2 over the capacitor is treated as it is anywhere else.
 - The Metal5 plate keeps its own ground term.
 
+`capacitance_ff_top_cell` (`--parasitics-top-cell-only`) is computed before this deduction, as it is before the coupling ones, so it still counts the covered area.
+
 The result does not depend on whether `--parasitics-net` also names the bottom-plate net, nor on where the coefficients come from (`--deck sg13g2 --parasitics-file` included). On the `sky130` and `gf180mcu` MiM stacks the excluded area still stays on both nets' ground term, so the upper plate metal there is charged to substrate even over its own bottom plate.
 
 Two device terminals on the same net now sit in series through their two
