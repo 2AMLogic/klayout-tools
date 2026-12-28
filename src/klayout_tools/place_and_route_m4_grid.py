@@ -42,6 +42,17 @@ repair_power_stack` (#6909) repairs what it owns:
   counted in ``left`` and stays exactly what the packaged ASAP7 deck
   flags (``klt drc --engine klayout --deck-file``).
 
+Every question a candidate asks is about the nanometres around its target,
+so each is answered from an index of the layer near the band -- the patched
+M4 index of :mod:`~klayout_tools.place_and_route_power_stack_index`, and
+the merged V3/V4 cuts and the M4.pin labels each in a scratch ``Shapes``
+container -- never by a boolean over the whole layer, which made a pass on
+a large block cost targets x layer polygons (issue #11644). The answers
+are the whole-layer ones: a candidate is judged against whole merged
+polygons, and the patches drawn for earlier targets are visible to later
+ones. Once the scan has found the targets, the pass says how many there
+are on the merge's log before it repairs the first.
+
 Other PDK families skip this pass.
 """
 
@@ -49,7 +60,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._touching_region_index import TouchingRegionIndex
 from .pdk_families import pdk_variant_family
+from .place_and_route_post_route import post_route_count, post_route_note
+from .place_and_route_power_stack_index import PatchedLayer
 
 _ASAP7_FAMILY = "asap7"
 
@@ -110,10 +124,82 @@ def _sections(kdb: Any, poly: Any) -> list[tuple[int, int, int, int]]:
     """The polygon cut into rectangles at every vertex x (the deck's own
     ``vwidth_not_multiple`` decomposition): within one strip the
     cross-section is constant, so each piece's height is a local
-    across-track width ``W.1``/``W.2``/``W.3``/``AUX.1`` can measure."""
+    across-track width ``W.1``/``W.2``/``W.3``/``AUX.1`` can measure.
+
+    A rectilinear polygon is cut by a sweep over its horizontal edges, which
+    costs its outline plus the pieces it outputs; a Region boolean per strip
+    cost the whole outline again per strip (issue #11644). Any other
+    polygon keeps the booleans."""
     box = poly.bbox()
     if poly.is_box():
         return [(box.left, box.right, box.bottom, box.top)]
+    edges = _horizontal_edges(poly)
+    if edges is None:
+        return _region_sections(kdb, poly)
+    xs = sorted(set(_vertex_xs(poly)))
+    edges.sort()
+    sections: list[tuple[int, int, int, int]] = []
+    active: list[tuple[int, int, int, int]] = []
+    entering = 0
+    for x0, x1 in zip(xs, xs[1:], strict=False):
+        while entering < len(edges) and edges[entering][0] <= x0:
+            active.append(edges[entering])
+            entering += 1
+        active = [edge for edge in active if edge[1] >= x1]
+        # The strip's cross-section: where the winding over the edges
+        # spanning it is non-zero. Every edge at one y is counted before
+        # the level is read, so a bridge to a hole (two edges on one line,
+        # opposite signs) does not cut the section there.
+        events = sorted((edge[2], edge[3]) for edge in active)
+        level, since, i = 0, None, 0
+        while i < len(events):
+            y = events[i][0]
+            while i < len(events) and events[i][0] == y:
+                level += events[i][1]
+                i += 1
+            if level and since is None:
+                since = y
+            elif not level and since is not None:
+                sections.append((x0, x1, since, y))
+                since = None
+    return sections
+
+
+def _horizontal_edges(poly: Any) -> list[tuple[int, int, int, int]] | None:
+    """``(x0, x1, y, sign)`` for every horizontal edge of the polygon, the
+    sign being +1 where the polygon lies above the edge and -1 below: a
+    contour's own orientation says which side its interior is on, and a
+    hole's is the polygon's exterior. ``None`` for a polygon with a
+    slanted edge."""
+    edges: list[tuple[int, int, int, int]] = []
+    for hole in range(-1, poly.holes()):
+        if hole < 0:
+            points = [(p.x, p.y) for p in poly.each_point_hull()]
+        else:
+            points = [(p.x, p.y) for p in poly.each_point_hole(hole)]
+        turns = sum(
+            xa * yb - xb * ya
+            for (xa, ya), (xb, yb) in zip(points, points[1:] + points[:1], strict=True)
+        )
+        # A contour traced counter-clockwise has its interior above an edge
+        # that runs to the right. A hole's interior is the polygon's
+        # exterior; a hole resolved into the hull's contour needs no flip,
+        # its trace runs the other way round.
+        side = 1 if turns > 0 else -1
+        if hole >= 0:
+            side = -side
+        for (xa, ya), (xb, yb) in zip(points, points[1:] + points[:1], strict=True):
+            if ya != yb and xa != xb:
+                return None
+            if ya == yb and xa != xb:
+                edges.append((min(xa, xb), max(xa, xb), ya, side if xb > xa else -side))
+    return edges
+
+
+def _region_sections(kdb: Any, poly: Any) -> list[tuple[int, int, int, int]]:
+    """The strip decomposition by Region booleans, for a polygon the edge
+    sweep does not cover."""
+    box = poly.bbox()
     region = kdb.Region(poly)
     xs = sorted(set(_vertex_xs(poly)))
     sections: list[tuple[int, int, int, int]] = []
@@ -342,23 +428,66 @@ def _family_violations(
     return found
 
 
+class _CutIndex:
+    """One cut layer (V3 or V4), merged once and loaded into a
+    :class:`~klayout_tools._touching_region_index.TouchingRegionIndex`
+    (issue #11644): a probe's candidates are the merged polygons near it,
+    and the layer's ``Region.interacting`` runs on those alone, where on the
+    whole layer it merged and swept every cut per question. The merge is the
+    whole layer's, so two touching cuts still answer as the one polygon the
+    layer's own ``interacting`` reported."""
+
+    def __init__(self, cuts: Any) -> None:
+        self._index = TouchingRegionIndex(cuts.merged())
+
+    def interacting(self, probe: Any) -> Any:
+        """What ``cuts.interacting(probe)`` returned: the merged cut
+        polygons overlapping or touching the ``probe`` region."""
+        return self._index.touching(probe.bbox()).interacting(probe)
+
+
+class _LabelIndex:
+    """The M4 pin labels in a scratch ``Shapes`` container, so that
+    ``Texts.interacting`` runs on the labels near the probe alone."""
+
+    def __init__(self, kdb: Any, labels: Any) -> None:
+        self._kdb = kdb
+        self._layout = kdb.Layout()
+        self._shapes = self._layout.create_cell("LABELS").shapes(
+            self._layout.layer(0, 0)
+        )
+        self._shapes.insert(labels)
+
+    def interacting(self, probe: Any) -> Any:
+        """What ``labels.interacting(probe)`` returned: the labels inside
+        or on the edge of the ``probe`` region."""
+        near = self._kdb.Texts(
+            [shape.text for shape in self._shapes.each_touching(probe.bbox())]
+        )
+        return near.interacting(probe)
+
+
 def _adds_family_violation(
     kdb: Any,
     *,
-    m4: Any,
+    layer: PatchedLayer,
+    v3: _CutIndex,
     patch: Any,
     band_box: Any,
-    v3: Any,
     dbu_um: float,
 ) -> bool:
     """True when drawing ``patch`` would give the local M4 -- or a local
     V3 landing on it -- a violation of :func:`_family_violations`' rules
     that the layout does not already have. A violation the patch removes
-    never counts; one it leaves untouched never counts either."""
+    never counts; one it leaves untouched never counts either.
+
+    The local M4 is the whole merged polygon of every conductor the
+    context reaches, earlier patches included, exactly what
+    ``m4.interacting(context)`` returned from the whole layer."""
     reach = _nm_to_dbu(_REACH_NM, dbu_um)
-    context = kdb.Region(band_box.enlarged(reach, reach))
-    local = m4.interacting(context).merged()
-    v3_local = v3.interacting(context) if v3 is not None else None
+    context = band_box.enlarged(reach, reach)
+    local = layer.polygons(context)
+    v3_local = v3.interacting(kdb.Region(context))
     before = _family_violations(kdb, local, v3_local, dbu_um)
     after = _family_violations(kdb, (local + patch).merged(), v3_local, dbu_um)
     return bool(after - before)
@@ -369,22 +498,22 @@ def _repair_polygon(
     *,
     top_cell: Any,
     m4_index: int,
-    m4: Any,
+    layer: PatchedLayer,
     poly: Any,
-    cuts: tuple[Any, Any],
-    labels: Any,
+    cuts: tuple[_CutIndex, _CutIndex],
+    labels: _LabelIndex,
     dbu_um: float,
 ) -> Any | None:
     """Draw the first safe band for one target polygon and return the
     patch region that was inserted (``None`` when no candidate is
-    safe)."""
+    safe). ``layer`` holds the M4 as merged plus every patch drawn so far;
+    the caller adds the returned patch to it."""
     grid = _nm_to_dbu(_GRID_NM, dbu_um)
     track = 2 * grid
     wmax = _nm_to_dbu(_MAX_WIDTH_NM, dbu_um)
     along = _nm_to_dbu(_ALONG_SPACE_NM, dbu_um)
     across = _nm_to_dbu(_ACROSS_SPACE_NM, dbu_um)
     poly_region = kdb.Region(poly)
-    others = m4 - poly_region
     bbox = poly.bbox()
     for bottom, top in _candidate_bands(bbox, grid, track, wmax):
         band_box = kdb.Box(bbox.left, bottom, bbox.right, top)
@@ -394,24 +523,25 @@ def _repair_polygon(
         # The band together with the S.1/S.2 spacing ring around it must
         # hold no other M4 polygon: the patch can only ever merge with
         # the conductor it repairs, and no new spacing pair appears at
-        # less than the thresholds the ring already keeps clear.
+        # less than the thresholds the ring already keeps clear. The zone
+        # lies outside the target, so any M4 in it is another conductor's.
         zone = kdb.Region(band_box.enlarged(along, across)) - poly_region
-        if not (zone & others).is_empty():
+        if not (zone & layer.near(zone.bbox())).is_empty():
             continue
         if (
             any(
-                not layer.interacting(patch).not_overlapping(poly_region).is_empty()
-                for layer in cuts
+                not cut.interacting(patch).not_overlapping(poly_region).is_empty()
+                for cut in cuts
             )
             or not labels.interacting(patch).not_interacting(poly_region).is_empty()
         ):
             continue
         if _adds_family_violation(
             kdb,
-            m4=m4,
+            layer=layer,
+            v3=cuts[0],
             patch=patch,
             band_box=band_box,
-            v3=cuts[0],
             dbu_um=dbu_um,
         ):
             continue
@@ -436,6 +566,53 @@ def _contacts(kdb, layout, top_cell, lef_to_gds):
         else kdb.Texts()
     )
     return cuts, labels
+
+
+def _repair_targets(
+    kdb: Any,
+    *,
+    layout: Any,
+    top_cell: Any,
+    m4_index: int,
+    m4: Any,
+    targets: list[Any],
+    lef_to_gds: dict[str, tuple[int, int]],
+    report: dict[str, Any],
+) -> None:
+    """Draw a band for every target that has a safe one, in the order they
+    were sorted, and count them into ``report``.
+
+    The whole-layer work is done once, here: the M4 with the patches as
+    they are drawn, the merged cuts and the pin labels. Each patch joins
+    the M4 index, so later targets are checked against the geometry the
+    earlier ones left behind, exactly as merging it back into the layer
+    did. The pass's log gets the target count before the first repair and
+    a ``done/total`` count as it goes (issue #11644)."""
+    count = len(targets)
+    post_route_note(f"found {count} target{'s' if count != 1 else ''}")
+    layer = PatchedLayer(kdb, m4, layout.dbu)
+    cuts, labels = _contacts(kdb, layout, top_cell, lef_to_gds)
+    lookups = tuple(_CutIndex(cut) for cut in cuts)
+    pins = _LabelIndex(kdb, labels)
+    for done, poly in enumerate(targets, start=1):
+        patch = _repair_polygon(
+            kdb,
+            top_cell=top_cell,
+            m4_index=m4_index,
+            layer=layer,
+            poly=poly,
+            cuts=lookups,
+            labels=pins,
+            dbu_um=layout.dbu,
+        )
+        if patch is None:
+            report["left"] += 1
+        else:
+            for piece in patch.each():
+                layer.add(piece)
+            report["repaired"] += 1
+            report["patches"] += patch.count()
+        post_route_count(done, count, "targets")
 
 
 def repair_m4_grid(
@@ -464,34 +641,30 @@ def repair_m4_grid(
     if m4.is_empty():
         return _report("clean")
 
-    cuts, labels = _contacts(kdb, layout, top_cell, lef_to_gds)
     grid = _nm_to_dbu(_GRID_NM, layout.dbu)
     track = 2 * grid
     wmax = _nm_to_dbu(_MAX_WIDTH_NM, layout.dbu)
 
+    # One scan of the merged layer names every target first: its count is
+    # the size of the job, said before the first repair.
+    targets = [
+        poly
+        for poly in sorted(m4.each(), key=lambda polygon: polygon.bbox())
+        if _is_target(kdb, poly, grid, track, wmax)
+    ]
     report = _report("clean")
-    for poly in sorted(m4.each(), key=lambda polygon: polygon.bbox()):
-        if not _is_target(kdb, poly, grid, track, wmax):
-            continue
-        report["targets"] += 1
-        patch = _repair_polygon(
+    report["targets"] = len(targets)
+    if targets:
+        _repair_targets(
             kdb,
+            layout=layout,
             top_cell=top_cell,
             m4_index=m4_index,
             m4=m4,
-            poly=poly,
-            cuts=cuts,
-            labels=labels,
-            dbu_um=layout.dbu,
+            targets=targets,
+            lef_to_gds=lef_to_gds,
+            report=report,
         )
-        if patch is None:
-            report["left"] += 1
-            continue
-        # The drawn band merges with the conductor it repairs, so later
-        # targets are checked against the geometry it leaves behind.
-        m4 = (m4 + patch).merged()
-        report["repaired"] += 1
-        report["patches"] += patch.count()
     if report["left"]:
         report["status"] = "violations"
     elif report["patches"]:

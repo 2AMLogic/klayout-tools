@@ -263,6 +263,17 @@ class StageTimer:
             name, started, _ = self._current
             self._current = (name, started, (done, total, unit))
 
+    def note(self, note: str) -> None:
+        """Print one line ``<stage> <note>`` about the open stage.
+
+        Written under the lock, so it lands after the stage's ``started``
+        line and before its ``finished`` one, never beside a heartbeat.
+        Nothing when no stage is open or narration is off (issue #11644).
+        """
+        with self._lock:
+            if self._current is not None and self._narrate_stages:
+                self._emit(f"{self._current[0]} {note}")
+
     def credit(self, name: str, seconds: float, report: dict[str, Any]) -> None:
         """Count ``seconds`` another timer measured as stage ``name`` (#11432).
 
