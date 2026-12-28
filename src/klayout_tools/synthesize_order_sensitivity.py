@@ -435,6 +435,7 @@ def _measure_variant(
                 copy: (os.path.dirname(original),) for original, copy in staged
             },
             stats_capture=capture,
+            genlib_path=options.genlib_path,
         )
         entry["script_path"] = relative(script_path)
         run_mapping(

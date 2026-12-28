@@ -26,9 +26,20 @@ from ..signoff_attest_input import input_line, with_entry
 from ..signoff_attest_live import attach_live_fields
 from ..signoff_attest_pin_bump import ToolPinUsageError, update_tool_pin
 from ..signoff_attest_pin_remedy import attach_pin_remedy, pin_remedy_lines
+from ..signoff_attest_resolve import (
+    Resolution,
+    attach_resolve,
+    prepare_resolution,
+    resolve_lines,
+)
+from ..signoff_attest_resolve import (
+    resolve_mode_problem as _resolve_mode_problem,
+)
+from ..signoff_attest_resolve_merge import Refusal
 from ..signoff_attest_retry import scope as retry_scope
 from ..signoff_attest_text import attestation_check_line as _attestation_check_line
 from ..signoff_attest_text import check_label, note_lines
+from ..signoff_base import checkout_index
 from ..signoff_output import non_attest_problem
 from ._stdout_encoding import encodable_on_stdout, escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
@@ -81,14 +92,20 @@ def offline_usage_error(args: argparse.Namespace) -> int | None:
 def usage_error(args: argparse.Namespace) -> int | None:
     """The exit code of the first flag misuse every mode shares, or ``None``:
     ``--cwd``/``--timeout-s`` without ``--record-run`` (issue #9121), then an
-    inapplicable ``--update-tool-pin``, then ``--offline`` without
-    ``--attest``. Gated ahead of every mode's dispatch, because
-    ``--diff-reports``, ``--repin`` and ``--attest`` all return before their
-    own flag checks would see those."""
+    inapplicable ``--update-tool-pin``, then ``--resolve`` beside another
+    mode (issue #5946), then ``--offline`` without ``--attest``. Gated ahead
+    of every mode's dispatch, because ``--diff-reports``, ``--repin`` and
+    ``--attest`` all return before their own flag checks would see those."""
     problem = record_run_option_problem(args)
     if problem is not None:
         return emit_error("signoff", problem, args.format, EXIT_USAGE_ERROR)
-    return tool_pin_usage_error(args) or offline_usage_error(args)
+    exit_code = tool_pin_usage_error(args)
+    if exit_code is not None:
+        return exit_code
+    problem = _resolve_mode_problem(args)
+    if problem is not None:
+        return emit_error("signoff", problem, args.format)
+    return offline_usage_error(args)
 
 
 def maybe_run_attest(
@@ -153,6 +170,33 @@ def _attest_flag_problem(
     return None
 
 
+def _publish(
+    args: argparse.Namespace,
+    result: dict,
+    resolution: Resolution | None,
+    output: str | None,
+) -> None:
+    """Write a passing generate-mode result to ``--output`` (and, in record
+    format, its records file). Reconcile the merge first when requested."""
+    if not (
+        result["status"] == "pass"
+        and output
+        and not getattr(args, "update_tool_pin", False)
+    ):
+        return
+    if resolution is not None:
+        attach_resolve(resolution, result, output, args.accept_member or [])
+    problem = write_result(
+        result,
+        output,
+        getattr(args, "records", None),
+        carry=args.skip_local_only,
+        resolution=resolution,
+    )
+    if problem is not None:
+        raise SignoffError(problem)
+
+
 def _run_attest(
     args: argparse.Namespace,
     manifest_source: str | None,
@@ -166,7 +210,10 @@ def _run_attest(
     attestation exits ``3`` and writes nothing, so a committed passing
     envelope is never silently replaced by a failing one. ``--check`` writes
     nothing ever and exits ``0`` only when the committed envelope still
-    reproduces *and* still passes."""
+    reproduces *and* still passes. ``--resolve`` (issue #5946) holds a
+    record-format write until the pair is reconciled with the merge in
+    progress (:mod:`..signoff_attest_resolve`); a refusal is exit ``1``
+    with both artifacts as they were."""
     if (
         args.files
         or manifest_source
@@ -191,12 +238,28 @@ def _run_attest(
     if problem is not None:
         return emit_error("signoff", problem, args.format)
     try:
-        with retry_scope(getattr(args, "retry_failed", False)):
+        resolution = None
+        if getattr(args, "resolve", False):
+            assert inventory is not None and output is not None  # required by --records
+            resolution = prepare_resolution(inventory, args.records, output)
+        with (
+            checkout_index(resolution is not None),
+            retry_scope(getattr(args, "retry_failed", False)),
+        ):
             if getattr(args, "update_tool_pin", False):
                 assert inventory is not None  # Required above for item 9.
                 result = update_tool_pin(args, inventory)
             else:
                 result = _compute_attestation(args, inventory, stream, committed)
+        _publish(args, result, resolution, output)
+    except Refusal as exc:
+        return emit_error(
+            "signoff",
+            exc.message,
+            args.format,
+            details={"resolve": exc.resolve} if exc.resolve else None,
+            carried=exc.carried,
+        )
     except ToolPinUsageError as exc:
         return emit_error("signoff", str(exc), args.format, EXIT_USAGE_ERROR)
     except SignoffError as exc:
@@ -210,16 +273,6 @@ def _run_attest(
         ok = result["status"] == "match" and result["fresh_status"] == "pass"
         return EXIT_PASS if ok else EXIT_FAIL
 
-    if (
-        result["status"] == "pass"
-        and output
-        and not getattr(args, "update_tool_pin", False)
-    ):
-        problem = write_result(
-            result, output, getattr(args, "records", None), carry=args.skip_local_only
-        )
-        if problem is not None:
-            return emit_error("signoff", problem, args.format)
     attach_live_fields(result)
     attach_pin_remedy(result, args, inventory)
     emit_success(with_entry(result, output), args.format, _print_attestation_text)
@@ -258,6 +311,8 @@ def _print_attestation_text(result: dict) -> None:
     for check in attestation["checks"]:
         _say(_attestation_check_line(check, escaped))
     for line in skip_lines(result, check_label):
+        _say(escaped(line))
+    for line in resolve_lines(result):
         _say(escaped(line))
     _print_pin_remedy(result)
 

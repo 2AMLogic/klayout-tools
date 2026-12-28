@@ -14,7 +14,7 @@ import os
 import secrets
 import stat
 from collections.abc import Callable, Iterable, Sequence
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
 
 try:  # pragma: no cover - exercised implicitly per platform
@@ -71,9 +71,29 @@ def lock_publication_directories(files: ExitStack, paths: Iterable[str]) -> None
             raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
 
 
+def _stage_changes(
+    files: ExitStack, artifacts: Sequence[tuple[str, bytes]]
+) -> list[tuple[str, Path, Path, Path | None]]:
+    staged: list[tuple[str, Path, Path, Path | None]] = []
+    for path, data in artifacts:
+        try:
+            target = Path(os.path.realpath(path))
+            previous = _previous_bytes(target)
+            if previous == data:
+                continue
+            fresh = _stage(files, target, data)
+            backup = None if previous is None else _stage(files, target, previous)
+        except OSError as exc:
+            raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
+        staged.append((path, target, fresh, backup))
+    return staged
+
+
 def publish_together(
     artifacts: Sequence[tuple[str, bytes]],
     refusal: Callable[[], str | None] | None = None,
+    *,
+    guard: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> str | None:
     """Write every ``(path, bytes)`` or none: stage each changed file and a
     copy of what it replaces, then rename into place in the order given,
@@ -82,24 +102,17 @@ def publish_together(
     Waits for any other publisher into the same directories first, and holds
     them until done. ``refusal`` is asked once the directories are held, so no
     other publisher can change its answer; a reason it returns is returned
-    here with nothing written. Raises ``OSError`` naming the path as given."""
+    here with nothing written. After staging, ``guard`` can verify and hold a
+    prerequisite for the duration of the renames. Raises ``OSError`` naming
+    the path as given."""
     with ExitStack() as files:
         lock_publication_directories(files, (path for path, _ in artifacts))
         problem = None if refusal is None else refusal()
         if problem is not None:
             return problem
-        staged: list[tuple[str, Path, Path, Path | None]] = []
-        for path, data in artifacts:
-            try:
-                target = Path(os.path.realpath(path))
-                previous = _previous_bytes(target)
-                if previous == data:
-                    continue
-                fresh = _stage(files, target, data)
-                backup = None if previous is None else _stage(files, target, previous)
-            except OSError as exc:
-                raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
-            staged.append((path, target, fresh, backup))
+        staged = _stage_changes(files, artifacts)
+        if guard is not None:
+            files.enter_context(guard())
         published: list[tuple[Path, Path | None]] = []
         try:
             for path, target, fresh, backup in staged:

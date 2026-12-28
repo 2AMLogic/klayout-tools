@@ -29,22 +29,33 @@ Split out of :mod:`klayout_tools.sim_batch` (file-size ratchet):
 * :func:`capacity_wait_field` -- the additive ``capacity_wait`` object a job
   launched by the reporting client carries in ``environment.remote``;
 * :func:`_capacity_backoff_s` -- the schedule those waits sleep by (moved
-  here unchanged; ``sim_batch._capacity_backoff_s`` re-exports it).
+  here unchanged; ``sim_batch._capacity_backoff_s`` re-exports it), and
+  :func:`resolve_capacity_backoff_cap_s` -- the request setting that lowers
+  its ceiling (issue #11352).
 """
 
 from __future__ import annotations
 
+import math
 import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ._jsonnum import is_finite_number
 from .sim_batch_contract import _CAPACITY_BACKOFF_BASE_S, _CAPACITY_BACKOFF_CAP_S
 from .sim_batch_knobs import _resolve_capacity_wait_env
+from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Callable
 
     from .sim_batch import BatchConfig
+
+
+# Once the default ceiling is reached, a larger exponent cannot change the delay.
+_MAX_BACKOFF_DOUBLINGS = math.ceil(
+    math.log2(_CAPACITY_BACKOFF_CAP_S / _CAPACITY_BACKOFF_BASE_S)
+)
 
 
 @dataclass(frozen=True)
@@ -170,13 +181,52 @@ def capacity_wait_field(
     }
 
 
-def _capacity_backoff_s(retry_index: int, jitter: Callable[[], float]) -> float:
+def resolve_capacity_backoff_cap_s(batch_spec: dict[str, Any]) -> float | None:
+    """``request.batch.capacity_backoff_cap_s`` (issue #11352): a lower
+    ceiling, in seconds, on the backoff a capacity wait sleeps between
+    re-launches, or ``None`` when the request gives none (the schedule's own
+    :data:`~klayout_tools.sim_batch_contract._CAPACITY_BACKOFF_CAP_S`).
+
+    A finite number from the schedule's base
+    (:data:`~klayout_tools.sim_batch_contract._CAPACITY_BACKOFF_BASE_S`) up to
+    its cap, else :class:`~klayout_tools.sim.SimError` -- raised from
+    :func:`~klayout_tools.sim_batch.resolve_batch_config`, i.e. before any S3
+    write. The base is the floor because it is the schedule's own first
+    retry, and the length the headroom watch never cuts a backoff below
+    (:data:`~klayout_tools.sim_batch_headroom.HEADROOM_FLOOR_S`): every
+    re-launch holds a counted reservation while the fleet decides (issue
+    #11274), so a cap is a trade of fleet reads for a shorter ask. A ``bool``
+    is refused, as for ``capacity_wait_s``.
+
+    Lives beside the schedule rather than with the other knob resolvers:
+    that module is at its size ratchet and imports this one (issue #9930).
+    """
+    value = batch_spec.get("capacity_backoff_cap_s")
+    if value is None:
+        return None
+    if not is_finite_number(value) or not (
+        _CAPACITY_BACKOFF_BASE_S <= value <= _CAPACITY_BACKOFF_CAP_S
+    ):
+        raise SimError(
+            "request.batch.capacity_backoff_cap_s must be a number of seconds "
+            f"between {_CAPACITY_BACKOFF_BASE_S:g} and {_CAPACITY_BACKOFF_CAP_S:g}, "
+            f"the backoff schedule's own range (got {value!r})"
+        )
+    return float(value)
+
+
+def _capacity_backoff_s(
+    retry_index: int, jitter: Callable[[], float], cap_s: float | None = None
+) -> float:
     """The jittered, capped delay before capacity re-launch ``retry_index``
     (``0`` = the first re-launch). ``jitter`` returns a float in ``[0, 1)``.
-
-    Moved from :mod:`klayout_tools.sim_batch` (issue #9729) so its size
-    ratchet stays green; re-imported there under the same name, unchanged."""
+    ``cap_s`` (``request.batch.capacity_backoff_cap_s``, issue #11352) lowers
+    the ceiling the doubling stops at; ``None`` keeps
+    :data:`~klayout_tools.sim_batch_contract._CAPACITY_BACKOFF_CAP_S`. The
+    first re-launch is never changed: the cap is never below the base."""
+    doublings = min(retry_index, _MAX_BACKOFF_DOUBLINGS)
     nominal = min(
-        _CAPACITY_BACKOFF_CAP_S, _CAPACITY_BACKOFF_BASE_S * (2.0**retry_index)
+        _CAPACITY_BACKOFF_CAP_S if cap_s is None else cap_s,
+        _CAPACITY_BACKOFF_BASE_S * (2.0**doublings),
     )
     return nominal * (0.5 + 0.5 * jitter())
