@@ -27,6 +27,7 @@ from .lvs_combine import (
     _unmatched_combine_devices_per_circuit_warnings,
 )
 from .lvs_coverage import _implausible_dimensions
+from .lvs_crash_diagnostics import crash_stage
 from .lvs_extraction_deck import ExtractionDeck, read_extraction_deck
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
@@ -99,6 +100,7 @@ class _LayoutStage(NamedTuple):
     checkpoint: dict[str, Any]
 
 
+@crash_stage("layout resolution")
 def _resolve_layout_stage(
     layout_spec: dict[str, Any],
     reference_spec: dict[str, Any],
@@ -398,11 +400,12 @@ def _apply_finfet_bulk_policy(
     the layout is FinFET and the policy is set."""
     if not (finfet_layout and finfet_bulk):
         return []
-    return apply_finfet_bulk_hierarchy(
-        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
-        finfet_bulk,
-        deck_name=layout_spec["deck"],
-    )
+    with crash_stage("FinFET bulk join"):
+        return apply_finfet_bulk_hierarchy(
+            select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+            finfet_bulk,
+            deck_name=layout_spec["deck"],
+        )
 
 
 def _stack_normalise(

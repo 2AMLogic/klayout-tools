@@ -94,6 +94,43 @@ def test_a_held_lock_with_the_thread_running_gets_the_same_lines(capfd):
 
 
 @posix_only
+@pytest.mark.parametrize(
+    "latest, suffix",
+    [("net 'b': 2 terminals", " -- net 'b': 2 terminals"), (None, "")],
+)
+def test_the_forked_heartbeat_names_the_latest_stage_detail(capfd, latest, suffix):
+    """Set and replaced after the fork (issue #11175's net name)."""
+    timer = StageTimer(progress="heartbeat", heartbeat_s=_INTERVAL_S)
+    with active_timer(timer), stage("resistance_graph"), heartbeat_paused():
+        timer.stage_detail("net 'a': 1234 terminals")
+        timer.stage_detail(latest)
+        _hold_gil(_HOLD_S)
+    lines = capfd.readouterr().err.splitlines()
+
+    assert lines
+    assert all(line.endswith(f"s total){suffix}") for line in lines)
+
+
+@posix_only
+def test_many_detail_updates_do_not_retire_a_child_that_cannot_read_them():
+    """A loop over many small nets, with the child never scheduled."""
+    timer = StageTimer(progress="heartbeat")
+    with active_timer(timer), stage("resistance_graph"):
+        stall = timer._stall
+        os.kill(stall._pid, signal.SIGSTOP)
+        for index in range(5000):
+            timer.stage_detail(f"resistance graph on net 'n{index}': 2 terminals")
+        assert timer._stall is stall
+
+
+def test_a_long_stage_detail_is_cut_to_the_shared_room():
+    detail = stall_heartbeat._Detail()
+    detail.write("\udcff" + "x" * 10_000)
+
+    assert detail.read() == "?" + "x" * (stall_heartbeat._DETAIL_BYTES - 3)
+
+
+@posix_only
 def test_an_in_memory_stream_keeps_the_thread_alone():
     stream = io.StringIO()
     timer = StageTimer(progress=True, heartbeat_s=_INTERVAL_S, stream=stream)
@@ -254,10 +291,11 @@ def test_the_child_loop_applies_updates_before_emitting(monkeypatch):
     timer = StageTimer(progress="heartbeat", heartbeat_s=0.02, stream=stream)
     reader, writer = os.pipe()
     writing = threading.Lock()
-    stall = Stall(os.getpid(), writer, writing)
+    detail = stall_heartbeat._Detail()
+    stall = Stall(os.getpid(), writer, writing, detail)
     child = threading.Thread(
         target=stall_heartbeat._run,
-        args=(timer, reader, writing, 0.02, os.getppid()),
+        args=(timer, reader, writing, detail, 0.02, os.getppid()),
         daemon=True,
     )
     child.start()

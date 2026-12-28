@@ -5,12 +5,17 @@ takes the output lock when a heartbeat is due, then checks the pipe again
 before writing. A narrated close publishes the new stage and waits only for
 a write already in flight. A child asleep in poll, or descheduled between
 beats, never has to run for a stage to finish.
+
+What the stage is working on (issue #11175) changes per item of a loop, so it
+goes through shared memory instead: an update costs no system call and the
+child reads only the latest value, when it writes a line.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import mmap
 import multiprocessing
 import os
 import select
@@ -25,6 +30,8 @@ MIN_STALL_S = 1.0
 _PARENT_CHECK_S = 1.0
 # Only an in-flight output write can hold the lock. Retire a stuck writer.
 _WRITE_TIMEOUT_S = 0.25
+# Room for the stage detail; a longer one is cut.
+_DETAIL_BYTES = 4096
 
 
 def fork_stall(timer: Any, interval_s: float) -> Stall | None:
@@ -34,6 +41,8 @@ def fork_stall(timer: Any, interval_s: float) -> Stall | None:
     try:
         os.fstat(timer._stream.fileno())
         writing = multiprocessing.get_context("fork").Lock()
+        detail = _Detail()
+        detail.write(timer._detail)
         reader, writer = os.pipe()
     except (AttributeError, OSError, TypeError, ValueError):
         return None
@@ -52,18 +61,39 @@ def fork_stall(timer: Any, interval_s: float) -> Stall | None:
     if pid == 0:
         try:
             os.close(writer)
-            _run(timer, reader, writing, interval_s, parent)
+            _run(timer, reader, writing, detail, interval_s, parent)
         finally:
             os._exit(0)
     os.close(reader)
-    return Stall(pid, writer, writing)
+    return Stall(pid, writer, writing, detail)
+
+
+class _Detail:
+    """One optional string in memory the parent and the forked child share.
+
+    A length, then the bytes. Not locked: the child writes a line only after
+    the parent has been silent for a stall, so the two do not normally overlap,
+    and an overlap garbles at most that one line's detail.
+    """
+
+    def __init__(self) -> None:
+        self._map = mmap.mmap(-1, _DETAIL_BYTES)
+
+    def write(self, detail: str | None) -> None:
+        data = (detail or "").encode(errors="replace")[: _DETAIL_BYTES - 2]
+        self._map[: 2 + len(data)] = len(data).to_bytes(2, "little") + data
+
+    def read(self) -> str | None:
+        size = int.from_bytes(self._map[:2], "little")
+        return self._map[2 : 2 + size].decode(errors="replace") or None
 
 
 class _Beat:
     """The child's copy of the stage and the earliest time it may emit."""
 
-    def __init__(self, timer: Any, interval_s: float) -> None:
+    def __init__(self, timer: Any, detail: _Detail, interval_s: float) -> None:
         self.timer = timer
+        self.detail = detail
         self.interval_s = interval_s
         self.stall_s = max(3 * interval_s, MIN_STALL_S)
         self.due = math.inf
@@ -82,14 +112,22 @@ class _Beat:
         )
 
     def emit(self) -> None:
+        self.timer._detail = self.detail.read()
         line = self.timer._heartbeat_line()
         if line is not None:
             self.timer._emit(line)
         self.due = time.monotonic() + self.interval_s
 
 
-def _run(timer: Any, reader: int, writing: Any, interval_s: float, parent: int) -> None:
-    beat = _Beat(timer, interval_s)
+def _run(
+    timer: Any,
+    reader: int,
+    writing: Any,
+    detail: _Detail,
+    interval_s: float,
+    parent: int,
+) -> None:
+    beat = _Beat(timer, detail, interval_s)
     poller = select.poll()
     poller.register(reader, select.POLLIN)
     pending = b""
@@ -115,10 +153,11 @@ def _run(timer: Any, reader: int, writing: Any, interval_s: float, parent: int) 
 class Stall:
     """Parent endpoint. Only a heartbeat already writing can delay a close."""
 
-    def __init__(self, pid: int, writer: int, writing: Any) -> None:
+    def __init__(self, pid: int, writer: int, writing: Any, detail: _Detail) -> None:
         self._pid = pid
         self._writer = writer
         self._writing = writing
+        self.set_detail = detail.write
 
     def send(self, message: dict[str, Any], *, closing: bool = False) -> bool:
         """False if the child must be retired before it can print stale state."""

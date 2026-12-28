@@ -21,10 +21,12 @@ it, so a dropped entry never emits a diagnostic at all.
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from ._digest import sha256_file_required
 from .functional_verification_base import (
     SDF_ALIAS_PORT_DROPPED_CLASS,
     SDF_ANNOTATE_MODULE,
@@ -78,6 +80,7 @@ from .functional_verification_sdf_steps import (
     _write_sdf_drop_step,
 )
 from .functional_verification_sdf_timingcheck import _reconcile_sdf_dropped
+from .sdf_syntax import interconnect_delays
 
 #: A human-readable reason per dropped class, surfaced in
 #: ``environment.sdf.dropped`` (issue #1102) so a caller can explain *why* a
@@ -129,9 +132,10 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "from an Icarus limitation: on a timing-clean design (positive setup/hold "
         "slack at the SDF's own corner) IOPATH annotation on the sky130 specify-branch "
         "models kills the design in Icarus even at a 10x-relaxed clock period, while "
-        "INTERCONNECT-only annotation simulates correctly (issue #2364) -- this mode "
-        "makes that configuration first-class and honestly reported instead of "
-        "hand-filtered. A run that did not select the mode never carries this class"
+        "INTERCONNECT-only annotation simulates correctly (issue #2364). The cell "
+        "models' own specify path delays then stay in force unless options.build_args "
+        "carries -gno-specify; model_path_delays_in_force says which (issue #11383). "
+        "A run that did not select the mode never carries this class"
     ),
     SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS: (
         "The cell's own Verilog model declares this arc only through 'ifnone' "
@@ -229,13 +233,8 @@ def _sdf_extend_sources(
 
 @dataclass(frozen=True)
 class _PreparedSdf:
-    """What :func:`prepare_sdf_annotation` hands its caller: the build
-    sources with the SDF scaffolding appended, the Verilog toplevel the build
-    must elaborate, the ``iverilog`` flags the annotation needs
-    (:data:`SDF_BUILD_ARGS` plus ``-T <corner>``, the compile-time corner
-    selection), the ``vvp`` arguments for after the compiled design (issue
-    #9917; ``[]`` when none), the files ``$sdf_annotate`` reads in call order,
-    and the two ``environment.sdf`` report lists."""
+    """Build inputs, runtime arguments, annotation files in call order and
+    the rename and output-concat records for the report."""
 
     sources: list[str]
     build_hdl_toplevel: str
@@ -246,26 +245,38 @@ class _PreparedSdf:
     output_concat: list[dict[str, Any]]
 
 
+def _capture_sdf(sdf: dict[str, Any], output_dir: str) -> str:
+    """Pin the caller's bytes before any validation or transformation reads them."""
+    source = sdf["file"]
+    snapshot = os.path.join(output_dir, "klt_sdf_snapshot.sdf")
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+        shutil.copyfile(source, snapshot)
+        sdf["file_sha256"] = sha256_file_required(snapshot)
+    except OSError as exc:
+        raise FunctionalVerificationError(
+            f"Cannot capture SDF {source!r} for annotation: {exc}"
+        ) from exc
+    return snapshot
+
+
 def _reject_unannotatable_sdf(
+    snapshot: str,
     sdf: dict[str, Any],
     sources: list[str],
     hdl_toplevel: str,
     parameters: dict[str, Any],
 ) -> None:
-    """Refuse, before any build artifact is written, what would otherwise
+    """Refuse, before generating the build scaffolding, what would otherwise
     abort ``vvp`` rather than read as a request error: an escaped-divider
     pin/port in an ``INTERCONNECT`` (#1890; an *instance* of that shape is
     renamed instead, #2897), an SDF rooted below the annotation scope
     (#4521), an endpoint naming an instance the netlist lacks (#3740), and
     ``request.parameters``, whose override would silently target the
     generated wrapper instead of the real DUT (#1056)."""
-    _reject_sdf_escaped_divider_interconnects(sdf["file"])
-    _reject_sdf_mis_scoped_top_cell(
-        sdf["file"], sources, hdl_toplevel, sdf.get("scope")
-    )
-    _reject_sdf_unresolvable_scopes(
-        sdf["file"], sources, hdl_toplevel, sdf.get("scope")
-    )
+    _reject_sdf_escaped_divider_interconnects(snapshot)
+    _reject_sdf_mis_scoped_top_cell(snapshot, sources, hdl_toplevel, sdf.get("scope"))
+    _reject_sdf_unresolvable_scopes(snapshot, sources, hdl_toplevel, sdf.get("scope"))
     if parameters:
         raise FunctionalVerificationError(
             "request.parameters cannot currently be combined with "
@@ -284,18 +295,15 @@ def _write_annotation_shim(
     ports: list[tuple[str, str, str]],
 ) -> tuple[list[str], str]:
     """Write what ``$sdf_annotate`` reads and the module calling it; return
-    ``(sdf_paths, shim_path)``. ``ports`` are those of the SDF's root module
-    (the scope's module under ``hdl_toplevel``, issue #8380), which is what
-    its paths resolve against.
+    ``(sdf_paths, shim_path)``. ``ports`` are the SDF root (scope) module's (#8380).
 
     Issue #1619: a bit-selected top-level-port ``INTERCONNECT`` entry can
     poison a sibling entry on its own net within one ``$sdf_annotate`` call,
     so those entries are deferred to their own, later call
     (:func:`_split_sdf_bus_port_interconnects`; the scalar-ports-only no-op
-    of #1069 keeps ``sdf_paths`` single-element). Issue #5769: those files are
-    stashed into ``sdf`` (internal keys, never reported), so a later refusal
-    resolves its intermodpath locators against what Icarus reads, not the request's SDF.
-    """
+    of #1069 keeps ``sdf_paths`` single-element). The files are frozen and
+    their net delays counted before the run (#11383), then stashed into
+    ``sdf``, so a later refusal resolves against what Icarus reads (#5769)."""
     vector_ports = {name for _, width, name in ports if width}
     split = _split_sdf_bus_port_interconnects(annotate_source_path, vector_ports)
     if split is None:
@@ -310,6 +318,7 @@ def _write_annotation_shim(
             handle.write(deferred_text)
         sdf_paths = [safe_path, deferred_path]
     sdf.update(_sdf_refusal_attribution(sdf_paths, ports))
+    sdf["interconnect_delays"] = interconnect_delays(sdf_paths)
     shim_path = os.path.join(output_dir, f"{SDF_ANNOTATE_MODULE}.v")
     _write_sdf_annotate_shim(
         shim_path,
@@ -332,28 +341,19 @@ def prepare_sdf_annotation(
     pre_dropped_counts: dict[str, int],
     pre_dropped_arcs: dict[str, list[dict[str, str]]],
 ) -> _PreparedSdf:
-    """Prepare an ``options.sdf`` run's annotation; the caller then builds
-    with what comes back.
+    """Prepare the SDF and build sources for both runners.
 
-    ``engine_version`` is the probed Icarus version, resolved by the caller
-    (``None`` when the probe found none -- the capability check of issue
-    #1004 is a courtesy, not a gate). ``sdf`` is the resolved option dict,
-    mutated in place only by the #5769 attribution stash and the #11246
-    ``cond_wrappers`` stash. ``sources`` are the request's build sources; the
-    #2897 escaped-divider rename, the #7534 concat rewrite and the #11246
-    conditional-path wrapper may replace some with build-dir copies (the
-    caller's files are untouched), and on the cocotb path the transparent
-    pass-through wrapper (issue #1056) and ``$sdf_annotate`` shim are appended.
-    Every drop is recorded in place into ``pre_dropped_counts`` / ``pre_dropped_arcs``.
+    Each step reads the snapshot or the preceding step's output. Renames,
+    output concats and conditional wrappers can substitute build-dir copies
+    for the caller's sources. Both paths append the annotation shim and
+    cocotb also gets the pass-through wrapper (#1056).
 
-    Each normalization step reads the file the previous one wrote (or the
-    request's own SDF while nothing has matched) and is a no-op -- returning
-    its input path untouched, the SDF not even read -- on an SDF it does not
-    touch. The steps are applied directly rather than through one wrapper per
-    drop: those existed only to keep ``run_functional_verification``'s complexity flat.
+    Update ``sdf`` with the captured digest, annotation details and wrapper
+    records. Record drops in ``pre_dropped_counts`` and ``pre_dropped_arcs``.
     """
     _check_sdf_engine_capability(engine_version)
-    _reject_unannotatable_sdf(sdf, sources, hdl_toplevel, parameters)
+    snapshot = _capture_sdf(sdf, output_dir)
+    _reject_unannotatable_sdf(snapshot, sdf, sources, hdl_toplevel, parameters)
     ports = _parse_toplevel_ports(sources, hdl_toplevel)
     # SDF paths are relative to the annotation scope's module (the DUT when
     # a bench wraps it), so the SDF-path passes read *its* ports; only the
@@ -364,7 +364,7 @@ def prepare_sdf_annotation(
     wrapper_parameters = _parse_toplevel_parameters(sources, hdl_toplevel)
     wrapper_path = os.path.join(output_dir, f"{SDF_WRAPPER_MODULE}.v")
     annotate_source_path, sources, renamed = _apply_sdf_escaped_divider_rename(
-        sdf["file"], sources, output_dir
+        snapshot, sources, output_dir
     )
     annotate_source_path = _apply_sdf_header_normalization(
         annotate_source_path, output_dir

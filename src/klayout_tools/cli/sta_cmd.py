@@ -314,17 +314,33 @@ def _print_instance_paths(fields: dict, *, indent: str) -> None:
 
 def _print_selected_paths(fields: dict, *, indent: str) -> None:
     """Issue #10679: per `constraints.report_paths` entry, the selection as
-    requested and its two records, rendered like the records above."""
+    requested and its two records, rendered like the records above. Issue
+    #11198: a bounded entry's `worst_paths` rows follow, one line each worst
+    first; the `stages` blocks stay JSON-only, like `report_path_stages`'."""
     for entry in fields.get("selected_paths") or ():
         label = f"{indent}selected_paths[{entry['index']}]"
         selection = " ".join(
             f"{key}={value}"
             for key, value in entry.items()
-            if key not in ("index", "setup", "hold") and value is not None
+            if key not in ("index", "setup", "hold", "worst_paths")
+            and value is not None
         )
         print(f"{label}: {selection}")
         for side in ("setup", "hold"):
             _print_path_record(f"{label}.{side}", entry[side])
+        block = entry.get("worst_paths")
+        if block is None:
+            continue
+        if block["status"] != "ok":
+            print(f"{label}.worst_paths: {block['status']} ({block['reason']})")
+            continue
+        for side in ("setup", "hold"):
+            for index, row in enumerate(block[side]):
+                print(
+                    f"{label}.worst_paths.{side}[{index}]: {row['check_type']} "
+                    f"{row['startpoint']} -> {row['endpoint']} "
+                    f"slack_ns={row['slack_ns']}"
+                )
 
 
 def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:
@@ -346,13 +362,24 @@ def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:
             )
 
 
+#: The completeness records in print order; a report written before the
+#: third existed (issue #11277) carries the first two only.
+_COMPLETENESS_KEYS = (
+    "unconstrained_endpoints",
+    "unclocked_registers",
+    "unconstrained_inputs",
+)
+
+
 def _print_constraint_completeness(block: dict | None, *, indent: str) -> None:
     """Issue #2780: one summary line plus a sample line per check that found
     offending pins. A check that could not run prints its status
-    (``unavailable``) in place of a count -- never ``0``."""
+    (``unavailable``) in place of a count -- never ``0``. The
+    ``unconstrained_inputs`` sample (issue #11277) names each port with the
+    bound(s) it lacks, e.g. ``rst_n (max)``."""
     if not block:
         return
-    keys = ("unconstrained_endpoints", "unclocked_registers")
+    keys = [key for key in _COMPLETENESS_KEYS if key in block]
     summary = ", ".join(
         f"{key}="
         + str(
@@ -365,9 +392,16 @@ def _print_constraint_completeness(block: dict | None, *, indent: str) -> None:
     print(f"{indent}constraint_completeness: {block['status']} ({summary})")
     for key in keys:
         check = block[key]
-        if check["sample"]:
-            more = f" ... ({check['count']} total)" if check["truncated"] else ""
-            print(f"{indent}  {key} (sample): {', '.join(check['sample'])}{more}")
+        if not check["sample"]:
+            continue
+        more = f" ... ({check['count']} total)" if check["truncated"] else ""
+        sample = check["sample"]
+        names = (
+            ", ".join(f"{row['port']} ({','.join(row['bounds'])})" for row in sample)
+            if key == "unconstrained_inputs"
+            else ", ".join(sample)
+        )
+        print(f"{indent}  {key} (sample): {names}{more}")
 
 
 def _print_liberty_warnings(block: dict | None, *, indent: str) -> None:
