@@ -1,0 +1,16 @@
+Re-grade the archived corners of a `klt sim --format json` report under
+on_unreached "null" for the named top-level .meas cards, reading each corner's
+retained ngspice log as evidence. Runs no simulation and never writes the
+inputs; the output is a derived report whose additive `reassess` block names
+the source. Exit 0 pass, 3 fail, 4 errored/inconclusive, 1 could not reassess.
+See docs/cli/sim-reassess.md.
+
+positional arguments:
+  request klt sim request JSON that produced the report
+  report archived klt sim report JSON (plain or gzipped)
+
+options:
+  -h, --help show this help message and exit
+  --on-unreached-null NAME top-level spice measurement to grade on_unreached "null" (repeatable); a confirmed miss becomes status not_reached
+  --report-out PATH also write the derived report to PATH, byte-identical to `--format json` stdout; gzip-compressed when PATH ends `.gz`. May not name the request or the source report
+  --format {text,json} output format (default: text)

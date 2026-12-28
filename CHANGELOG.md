@@ -15,6 +15,23 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim-reassess` re-grades an archived `klt sim` report offline after a
+  `.meas` `on_unreached` policy change** (#11395, additive — the `klt sim`
+  report's `schema_version` unchanged). A new verb takes the request that
+  produced a report, the saved report and `--on-unreached-null NAME` (repeatable)
+  for top-level `spice` cards, and re-grades each archived miss under
+  `on_unreached: "null"` by reading the corner's retained ngspice log
+  (`options.keep_artifacts`) with the runtime's own eligibility check; nothing
+  is simulated. The output is the source report with the confirmed misses
+  `not_reached`, every aggregate recomputed, and one additive top-level
+  `reassess` block (`schema_version` 1) naming the source by `content_hash`,
+  the applied policy and each candidate's outcome -- a candidate whose evidence
+  is missing or inconclusive keeps its archived grade with a `reason`. Exits
+  with `klt sim`'s own verdicts (`0`/`3`/`4`), `1` (a request that does not
+  correspond to the report, out-of-scope input) or `2` (usage). The source
+  report and its artifacts are never written. See
+  [`docs/cli/sim-reassess.md`](docs/cli/sim-reassess.md).
+
 - **`klt functional-verification` locates its outputs when the request's
   directory is git-ignored** (#11483, additive — `schema_version` unchanged).
   A request kept in a directory the repository excludes (a `scratch/` sweep

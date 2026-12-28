@@ -42,6 +42,7 @@ def emit_sim_error(
     *,
     details: dict[str, Any] | None = None,
     requests: Sequence[str] = (),
+    command: str = "sim",
 ) -> int:
     """Emit ``exc`` as ``klt sim``'s error envelope and return the exit code.
 
@@ -50,9 +51,10 @@ def emit_sim_error(
     the request files the invocation names: under ``--format text`` each such
     path, and each string read from a request, that the message holds is
     shown with its control characters as escapes, as the strings in
-    ``exc.carried`` are."""
+    ``exc.carried`` are. ``command`` names the verb in the envelope when a
+    ``klt sim`` reader mode is its own verb (``klt sim-reassess``)."""
     return emit_error(
-        "sim",
+        command,
         str(exc),
         format,
         code=exc.code,

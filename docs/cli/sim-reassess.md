@@ -1,0 +1,193 @@
+# `klt sim-reassess`
+
+Re-grade the archived corners of a `klt sim` report **offline** after a `.meas`
+card's `on_unreached` policy changed (issue #11395). After a costly ngspice
+campaign an operator may decide that a target the completed analysis never
+reached should have been `on_unreached: "null"` rather than the default
+`error`. The archive already holds the observations *and* the evidence the live
+eligibility check reads, so the campaign does not run again: nothing is
+simulated, no solver or fleet job is started, and neither input is written.
+
+```
+klt sim-reassess <request.json> <report.json> --on-unreached-null NAME
+                [--on-unreached-null NAME]... [--report-out PATH]
+                [--format text|json]
+```
+
+- `request` is the request that produced the report.
+- `report` is that run's `klt sim --format json` report, plain or gzipped (the
+  form `klt sim --report-out report.json.gz` writes).
+- `--on-unreached-null NAME` (repeatable, required) names each top-level
+  `spice` measurement to grade `on_unreached: "null"` from now on. The
+  direction is the opt-in only: an omitted or `"error"` policy becomes
+  `"null"`.
+
+```sh
+klt sim request.json --format json --report-out report.json.gz   # the campaign, once
+klt sim-reassess request.json report.json.gz \
+    --on-unreached-null tsettle --format json --report-out reassessed.json.gz
+```
+
+## What evidence an archive needs
+
+Run the campaign with `options.keep_artifacts: true`, so every corner keeps
+its ngspice log (`corners[].artifacts.log`). That log is the evidence; the
+report's own `measurement` diagnostic carries only ngspice's reason and a hint,
+which never establish eligibility on their own.
+
+A **candidate** is a `corners[].measurements[]` entry of a selected name that
+the archive graded `status: "error"` with `value: null`. A measurement that
+was reached, or one an archive already graded `not_reached`, is not a
+candidate and is left alone.
+
+The re-grade applies the runtime's own check (see "Unreached `.meas` targets"
+in [`sim.md`](sim.md)) to the retained evidence, and a candidate is re-graded
+only when **all** of the following hold:
+
+| Check | Evidence read | When it fails: `reason` |
+| --- | --- | --- |
+| The log is retained | `corners[].artifacts.log` names a readable, non-empty file | `log_not_retained` |
+| It is a window miss | the log pairs ngspice's `out of interval` reason with that card's own `failed!` line (matched by `klt sim`'s own matcher) | `not_a_window_miss` |
+| No engine error remains effective | no error-severity engine diagnostic: a diverged solve (`timestep_too_small`), a timeout or ngspice's `simulation(s) aborted` trailer keeps the miss `error`, exactly as at run time | `blocked_by_engine_error` |
+| The grade is attributable to the miss | the corner carries that card's `measurement` error diagnostic (`produced no value`) | `measurement_diagnostic_missing` |
+
+The one exception is the one the live run makes (#7906): gmin/source-stepping
+narration (`singular_matrix` / `nonconvergence`) in a log *without* the abort
+trailer is noise on the way to a completed solve, so it does not block the
+opt-in; such a corner gets the recovered-stepping downgrade to `warning`, as
+at run time.
+
+A candidate that fails a check **keeps its archived grade** and says why: its
+row in `reassess.candidates[]` is `outcome: "retained"` with the `reason` from
+the table and a `detail` sentence. The other candidates are unaffected.
+
+## What changes, and what does not
+
+A confirmed miss becomes what the live grader writes for an opted-in card:
+
+- the entry reads `status: "not_reached"`, `value: null`, `margin: null`, and
+  its `error` `measurement` diagnostic is replaced, in place, by the `info`
+  `measurement_not_reached` one;
+- its `limits` are not evaluated: a declared bound lands in
+  `coverage.skipped` with `reason: "not_reached"`;
+- the corner is re-graded from its *other* measurements (`pass`/`fail`), after
+  the recovered-stepping downgrade and `options.fail_on_diagnostic` are applied
+  as at run time. A second measurement that still errored keeps the corner
+  `error` even when the selected miss qualifies.
+
+Every aggregate the source report carries is then recomputed over the
+re-graded corners with the helpers `klt sim` itself uses, so they agree with
+the derived statuses: `status`, `passed`, `failed`, `errored`, `inconclusive`,
+`metrics`, `diagnostic_counts`, `coverage`, the per-measurement `measurements[]`
+rollup (each entry keeping its `plot` if the source had one) and the top-level
+`not_reached` count (present in every derived report; `0` when nothing was
+re-graded). Everything else -- `environment`, artifacts, runtimes, waveforms
+-- is the source report's own, unchanged.
+
+The source report and its artifacts are never written. `--report-out PATH`
+adds a durable copy of the derived report, byte-identical to `--format json`
+stdout (gzip-compressed when `PATH` ends `.gz`); it may not name the request
+or the source report (exit `2`).
+
+## Identifying the derived output
+
+The output is a `klt sim` report (`schema_version` `4`) with one **additive**
+top-level `reassess` block (its own `schema_version` `1`) that names the
+source by content hash. A report without `reassess` was not produced by this
+verb; the block's `source_report.content_hash` is `sha256:<hex>` of the source
+file's stored bytes, so a reader can tie the derived verdict to exactly the
+archive that was re-graded.
+
+## Scope and refusals
+
+The scope is the scalar ngspice corner request and the opt-in direction. These
+are refused by name (exit `1`, the error envelope with
+`error.command: "sim-reassess"`, nothing re-graded) rather than graded
+approximately:
+
+- **The request does not correspond to the report.** Another engine on either
+  side; a request whose measurement list differs from the report's
+  `measurements[]` rollup; a selected name missing from the report, missing
+  from the request, or not a `spice` card.
+- **Ambiguous measurement identity.** A name the report rolls up more than
+  once, or that a corner reports more than once.
+- **Out of scope.** A `monte_carlo` request or report, an `analysis_steps[]`
+  request or report (step-scoped cards), a cross-corner `derive` measurement,
+  a `decks`/`commands` request; a `mode:` document (a `--regrade`, `decks` or
+  `commands` report) or a report with no `corners[]`.
+- **An input cannot be read** or is not a JSON object.
+
+Reversing a prior opt-in (`"null"` back to `"error"`) and any change to a deck
+or a measurement definition are out of scope: those need a new run.
+
+The tightened re-run (`klt sim --regrade`, issue #6778) is unaffected and
+still works as documented in [`sim.md`](sim.md). The two answer different
+questions: `--regrade` runs selected check-failing corners *again* with
+tightened solver settings and keeps both observations; `klt sim-reassess` runs
+nothing and changes only how an already-archived miss is graded.
+
+## Exit codes
+
+| `status` | Exit | Meaning |
+| --- | --- | --- |
+| `pass`, `pass_partial` | `0` | every corner passed under the reassessed policy |
+| `fail` | `3` | at least one measurement failed a limit |
+| `error`, `inconclusive`, `not_checked` | `4` | a corner errored (including every candidate retained), was graded inconclusive, or nothing was checked |
+| (none) | `1` | could not reassess: a request that does not correspond to the report, an out-of-scope input, an unreadable input |
+| (none) | `2` | usage error, including a `--report-out` that names an input |
+
+A retained candidate is a verdict, not a tool failure: the derived report is
+on stdout and the exit is taken from its `status`.
+
+## JSON output
+
+The [shared envelope](../json-contract.md): the derived `klt sim` report on
+stdout for exits `0`, `3` and `4`; the error envelope on stderr with stdout
+empty for exit `1`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `reassess.schema_version` | integer | `1` |
+| `reassess.source_report` | object | `path`: the `{path, scope}` [envelope](../json-contract.md#path-fields-envelope-vs-plain-string-issue-2073) of the source report, anchored on the checkout containing it; `content_hash`: `sha256:<hex>` of its stored bytes; `status`, `passed`, `failed`, `errored`, `inconclusive`: the source report's own counters |
+| `reassess.request.path` | object | the request's `{path, scope}` envelope, anchored on the same checkout |
+| `reassess.policy.on_unreached` | object | `{<name>: "null"}` for every selected measurement |
+| `reassess.measurements` | array | one per selected measurement: `name`, `on_unreached` (the policy applied), `request_on_unreached` (what the request itself declares), `status: {from, to}` (its rollup status before and after), `candidates`, `regraded`, `retained` |
+| `reassess.regraded`, `reassess.retained` | integer | candidate counts over the whole grid |
+| `reassess.candidates` | array | one per candidate: `corner_id`, `measurement`, `outcome` (`"regraded"` or `"retained"`), `measurement_status: {from, to}`, `corner_status: {from, to}`; a retained row also carries `reason` and `detail` |
+
+```json
+{
+  "schema_version": 4,
+  "status": "error",
+  "reassess": {
+    "schema_version": 1,
+    "source_report": {
+      "path": {"path": "report.json.gz", "scope": "repo"},
+      "content_hash": "sha256:...",
+      "status": "error", "passed": 0, "failed": 0, "errored": 2, "inconclusive": 0
+    },
+    "request": {"path": {"path": "request.json", "scope": "repo"}},
+    "policy": {"on_unreached": {"tsettle": "null"}},
+    "measurements": [
+      {"name": "tsettle", "on_unreached": "null", "request_on_unreached": null,
+       "status": {"from": "error", "to": "not_reached"},
+       "candidates": 2, "regraded": 1, "retained": 1}
+    ],
+    "regraded": 1,
+    "retained": 1,
+    "candidates": [
+      {"corner_id": "tt/1.800V/27C", "measurement": "tsettle", "outcome": "regraded",
+       "measurement_status": {"from": "error", "to": "not_reached"},
+       "corner_status": {"from": "error", "to": "pass"}},
+      {"corner_id": "ss/1.620V/125C", "measurement": "tsettle", "outcome": "retained",
+       "reason": "blocked_by_engine_error",
+       "detail": "an error-severity engine diagnostic remains effective: timestep_too_small",
+       "measurement_status": {"from": "error", "to": "error"},
+       "corner_status": {"from": "error", "to": "error"}}
+    ]
+  }
+}
+```
+
+Only the additive `reassess` block is shown; the rest of the envelope is the
+[`klt sim` report](sim.md) of the source, re-graded.
