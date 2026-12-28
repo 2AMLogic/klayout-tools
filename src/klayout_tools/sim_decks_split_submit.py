@@ -33,6 +33,7 @@ from . import (
     sim_outdir,
 )
 from .output_lock import hold_output_dir
+from .sim_batch_job_identity import manifest_shard
 from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
@@ -385,7 +386,11 @@ def _launch_shard(
         with sim_batch_transport.scope_sharded_metadata_env():
             if index in uploads:
                 sim_batch.submit_job(
-                    item.config, job_id, item.spec, staged_inputs_root=uploads[index]
+                    item.config,
+                    job_id,
+                    item.spec,
+                    staged_inputs_root=uploads[index],
+                    identity=manifest_shard(manifest, index, len(item.ids)),
                 )
             manifest.mark(index, "submitted")
             _, observed = watch.launch(

@@ -21,6 +21,7 @@ from . import (
     sim_decks_shard_map,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_job_identity import manifest_shard
 from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY, slice_request
 from .sim_errors import SimError
 from .sim_request_overrides import _with_capacity_retries_override
@@ -166,7 +167,11 @@ class DeckJob:
             return
         self.submitted_at = timestamps.client_submitted_at = sim_batch._utc_now()
         sim_batch.submit_job(
-            self.config, self.job_id, self.spec, staged_inputs_root=self.upload_root
+            self.config,
+            self.job_id,
+            self.spec,
+            staged_inputs_root=self.upload_root,
+            identity=manifest_shard(manifest, self.index, len(self.ids)),
         )
         manifest.mark(self.index, "submitted")
         self.upload_root = None

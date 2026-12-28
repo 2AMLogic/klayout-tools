@@ -49,6 +49,7 @@ from . import (
 )
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_contract_jobspec import physical_cores_worker_flag
+from .sim_batch_job_identity import request_digest, single_job
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks import DECKS_FIELD
@@ -372,7 +373,14 @@ def _run_decks_batch(
                 outdir, config, job_id, request, deck_inputs
             )
             timestamps.client_submitted_at = sim_batch._utc_now()
-            sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
+            units = len(worker_request[DECKS_FIELD])
+            sim_batch.submit_job(
+                config,
+                job_id,
+                spec,
+                staged_inputs_root=root,
+                identity=single_job(request_digest(request), units),
+            )
         observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
         timestamps.client_launched_at = sim_batch._utc_now()
         receipt.mark("launched")

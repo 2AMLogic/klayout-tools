@@ -92,9 +92,11 @@ class PaidFleet(_FakeRunner):
 
     @property
     def submitted(self) -> set[str]:
-        """Every job id whose ``job.json`` was uploaded."""
-        return {
-            argv[-2].split("/")[-2]
-            for argv in self.calls
-            if argv[-1] == "--only-show-errors" and argv[-2].endswith("/job.json")
-        }
+        """Every job id whose ``job.json`` was uploaded (its object metadata,
+        since #11675, follows the key on the command line)."""
+        uploaded = []
+        for argv in self.calls:
+            keys = [arg for arg in argv if arg.endswith("/job.json")]
+            if keys and "--only-show-errors" in argv:
+                uploaded.append(keys[-1].split("/")[-2])
+        return set(uploaded)

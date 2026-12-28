@@ -7110,7 +7110,7 @@ def test_manifest_entry_is_written_before_the_shard_is_submitted(tmp_path, monke
     _, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
     seen: list[str] = []
 
-    def _killed_submit(config, job_id, spec, *, runner=None):
+    def _killed_submit(config, job_id, spec, **kwargs):
         seen.append(job_id)
         assert job_id in manifest_path.read_text()
         raise sb.BatchError("client died")
@@ -7413,7 +7413,7 @@ def test_shard_map_records_every_shard_before_the_first_submit(tmp_path, monkeyp
     _, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
     seen: list[list[dict]] = []
 
-    def _first_submit(config, job_id, spec, *, runner=None):
+    def _first_submit(config, job_id, spec, **kwargs):
         seen.append(json.loads(manifest_path.read_text())["shards"])
         raise sb.BatchError("client died")
 

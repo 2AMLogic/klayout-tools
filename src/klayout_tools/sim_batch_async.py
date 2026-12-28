@@ -53,6 +53,7 @@ from .sim_batch import (
     refuse_hosts_over_units as refuse_hosts_over_units,
 )
 from .sim_batch_capacity_watch import launch_single_job
+from .sim_batch_job_identity import JobIdentity, status_fields
 from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
@@ -324,14 +325,14 @@ def launch_prepared_job(
     record = sim_batch_submit_record.write_submit_record(
         artifacts_dir, config, job_id, digest, submit_token
     )
-    stored = sim_batch_submit_record.token_upload_args(submit_token)
     try:
         submit_job(
             config,
             job_id,
             spec,
             runner=runner,
-            job_json_args=stored,
+            identity=JobIdentity(digest, unit_count, 0, 1),
+            submit_token=submit_token,
             **(submit_extra or {}),
         )
         observed = launch_single_job(
@@ -430,7 +431,9 @@ def read_job_status(
     STALE_AFTER_S`, or for an old ``running`` / ``executing`` record the
     job's own submitted timeout when that is longer (one bounded, best-effort
     ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
-    A job staged with a ``--submit-token`` carries it as ``submit_token``.
+    A job staged with a ``--submit-token`` carries it as ``submit_token``, and
+    one staged since #11675 its request identity: ``request_sha256``,
+    ``unit_count``, ``shard_index`` and ``shard_count`` as stored.
     ``now`` is for tests.
     """
     _check_job_id(job_id)
@@ -469,9 +472,7 @@ def read_job_status(
         payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
     payload.update(unstarted_fields(job_id, status, job_head, now))
-    payload.update(
-        sim_batch_submit_record.submit_token_field(config, job_id, job_head, run)
-    )
+    payload.update(status_fields(config, job_id, job_head, run))
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:
         payload["instance"] = instance

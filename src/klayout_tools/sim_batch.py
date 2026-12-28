@@ -149,6 +149,13 @@ from .sim_batch_hints import (
     with_runner_hints,
 )
 from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
+from .sim_batch_job_identity import (
+    JobIdentity,
+    job_metadata,
+    metadata_args,
+    request_digest,
+    single_job,
+)
 from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
@@ -1116,9 +1123,14 @@ def submit_job(
     runner: remote_transport.CommandRunner | None = None,
     progress: bool = True,
     staged_inputs_root: str | None = None,
-    job_json_args: tuple[str, ...] = (),
+    identity: JobIdentity | None = None,
+    submit_token: str | None = None,
 ) -> None:
-    """Upload inputs, optionally pre-staged, then publish and register job.json."""
+    """Upload inputs, optionally pre-staged, then publish and register job.json.
+
+    ``identity`` and ``submit_token`` are stored as the object's metadata, so
+    a later status read can tie the job to its request (#11675) and to the
+    caller's name for it (#10745); the body stays 2am's contract."""
     sim_batch_observer.admit_dispatch()
     run = runner if runner is not None else _run_subprocess
     prefix = job_uri(config, job_id)
@@ -1126,6 +1138,7 @@ def submit_job(
         _progress(
             f"klt: batch job {job_id} submitting to {report_job_uri(config, job_id)}"
         )
+    metadata = metadata_args(job_metadata(identity, submit_token))
     with (
         sim_batch_transport.apply_sharded_metadata_env(),
         tempfile.TemporaryDirectory(prefix="klt-batch-") as staging,
@@ -1149,7 +1162,7 @@ def submit_job(
                 spec = replace(spec, image_profile=config.image_profile)
             spec = replace(spec, capacity=config.staged_capacity)
             json.dump(spec.to_job_json(), handle)
-        spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json", *job_json_args)
+        spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json", *metadata)
         with sim_batch_observer.publication(job_id):
             _run_checked(
                 run,
@@ -2418,6 +2431,7 @@ def _run_batch_job(
     now: Callable[[], str] = _utc_now,
     receipt_name: str | None = None,
     shard_record: tuple[_ShardManifest, int] | None = None,
+    shard_position: tuple[int, int] | None = None,
     batch_netlist: BatchNetlist | None = None,
     captured_netlist: sim_staging.StagedNetlist | None = None,
     on_phase: Callable[[str], None] | None = None,
@@ -2438,7 +2452,9 @@ def _run_batch_job(
     The phase hook records submit, launch and capacity refusal (#4018).
     ``on_state`` is the poller's per-observed-state-change hook (issue #8518:
     a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
-    ``captured_netlist`` is the closure its fleet staged once (#8947).
+    ``captured_netlist`` is the closure its fleet staged once (#8947), and
+    ``shard_position`` -- ``(index, count)``, for a shard of a fleet run --
+    is stored with the job as which part of the request it is (#11675).
 
     The environment records client-observed phase times via ``now``.
     A phase that was not reached is ``None``, never fabricated.
@@ -2530,7 +2546,12 @@ def _run_batch_job(
     if admit_dispatch is not None:
         admit_dispatch()
     notify("submitting")
-    submit_job(config, job_id, spec, runner=runner)
+    identity = single_job(request_digest(request), len(corner_points))
+    if shard_position is not None:
+        identity = JobIdentity(
+            identity.request_sha256, identity.unit_count, *shard_position
+        )
+    submit_job(config, job_id, spec, runner=runner, identity=identity)
     notify("submitted")
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
@@ -3160,6 +3181,9 @@ class _BatchFleetRun:
                 shard_record=(self.manifest, index)
                 if self.manifest is not None and index is not None
                 else None,
+                shard_position=(index, len(self.shard_indexes))
+                if index is not None
+                else None,
                 attach=attach,
                 launch_if_unlaunched=launch_if_unlaunched,
                 on_phase=self._phase_hook(index, job_id, shard_points),
@@ -3557,7 +3581,10 @@ def _submit_batch_shards(
                     explicit_points=_points_to_push(request, points, points),
                     request_dir=request_dir,
                 )
-                submit_job(config, job_id, spec, runner=runner)
+                identity = JobIdentity(
+                    request_identity["request_sha256"], len(points), index, len(shards)
+                )
+                submit_job(config, job_id, spec, runner=runner, identity=identity)
                 manifest.mark(index, "submitted")
                 state = "submitted"
             if state == "submitted":

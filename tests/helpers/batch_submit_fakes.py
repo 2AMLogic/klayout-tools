@@ -80,8 +80,9 @@ class FakeBucket(_FakeRunner):
         if name == "job.json":
             metadata = {}
             if "--metadata" in argv:
-                pair = argv[argv.index("--metadata") + 1]
-                metadata = dict([pair.split("=", 1)])
+                # One `--metadata`, comma-separated pairs, as the CLI writes it.
+                pairs = argv[argv.index("--metadata") + 1]
+                metadata = dict(pair.split("=", 1) for pair in pairs.split(","))
             body = json.loads(Path(source).read_text())
             self.jobs[job_id] = {"body": body, "metadata": metadata}
         return fake_completed()
