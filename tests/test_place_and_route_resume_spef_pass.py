@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.place_and_route_macro_view_fakes import _stub_view_writers
 from klayout_tools import place_and_route, place_and_route_sta
 from klayout_tools import place_and_route_resume as resume
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
@@ -19,7 +20,6 @@ from test_place_and_route import (
     _stub_openroad_success_with_post_route_spef,
     _stub_run_extract_for_post_route_spef,
 )
-from test_place_and_route_macro_views import _stub_view_writers
 from test_place_and_route_resume import STAGES, _env, _record_stage_runs, _strip
 from test_sdf_time_unit import _write_fixture_sdf_after
 

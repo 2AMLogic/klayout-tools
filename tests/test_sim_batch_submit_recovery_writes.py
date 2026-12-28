@@ -82,8 +82,9 @@ def test_a_launch_that_cannot_be_recorded_is_not_made(tmp_path, capsys, monkeypa
         )
         assert main(submit) == 1
     error = _cli_error(capsys)
-    assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
-    assert "its job was not launched" in error["message"]
+    assert error["code"] == sim_batch_launch_record.RECEIPT_UNWRITABLE_CODE
+    assert "was not launched" in error["message"]
+    assert str(path) in error["message"]
     assert _launched(runner) == []
 
     assert main(submit) == 0

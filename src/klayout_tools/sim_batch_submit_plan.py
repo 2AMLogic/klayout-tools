@@ -28,6 +28,7 @@ from . import (
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_REQUEST_FILENAME
 from .sim_batch_contract_spec import BatchJobInput, BatchJobSpec
+from .sim_batch_refusal import attach_through
 from .sim_batch_shards import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
@@ -38,7 +39,6 @@ from .sim_batch_shards import (
 )
 from .sim_batch_submit_contract import (
     reconcile_launched,
-    record_launch_phase,
     retain_submission,
     verify_uploaded_contracts,
 )
@@ -470,12 +470,13 @@ def _dispatch_shards(
                 manifest.mark(index, "submitted")
                 state = "submitted"
             if state == "submitted":
-                launch_process.interruptible(sim_batch.launch_job)(
-                    config,
-                    job_id,
-                    runner=runner,
-                    on_phase=partial(record_launch_phase, manifest, index),
-                )
+                with attach_through(manifest.path):
+                    launch_process.interruptible(sim_batch.launch_job)(
+                        config,
+                        job_id,
+                        runner=runner,
+                        on_phase=partial(manifest.mark, index),
+                    )
                 manifest.mark(index, "launched")
             elif state == "launching":
                 print_diagnostic(

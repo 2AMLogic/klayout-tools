@@ -72,21 +72,6 @@ def reconcile_launched(
             entries[key] = updated or entries[key]
 
 
-def record_launch_phase(
-    manifest: sim_batch._ShardManifest, index: int, state: str
-) -> None:
-    """Record a launch phase. ``launching`` precedes each paid command and must
-    reach the disk first: without it a retry would launch the job again."""
-    manifest.mark(index, state)
-    if state == "launching" and manifest.unsaved:
-        raise SimError(
-            f"--submit-only: could not record the launch of shard {index} in the "
-            f"shard map {manifest.path}, so its job was not launched; make it "
-            "writable and retry",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
-
-
 def _settings(document: dict[str, Any]) -> dict[str, Any]:
     """``job.json`` with fleet defaults spelled out and without the command's
     identity line, which follows the request digest and the staged inputs."""

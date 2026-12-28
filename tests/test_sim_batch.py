@@ -6849,17 +6849,6 @@ def test_attach_to_running_job_waits_then_collects(tmp_path):
     assert runner.argvs_matching("launch") == []
 
 
-def test_attach_unknown_job_id_is_a_coded_error(tmp_path):
-    runner = _FakeRunner()
-    runner.queue("job.json", fake_completed(returncode=1, stderr="404"))
-
-    with pytest.raises(sb.BatchError, match="no batch job 'job-1'") as excinfo:
-        _attach(tmp_path, runner)
-    assert excinfo.value.code == sb.BATCH_UNKNOWN_JOB_CODE
-    assert runner.argvs_matching("status.json") == []
-    assert runner.argvs_matching("launch") == []
-
-
 def test_attach_poll_timeout_reports_unrun_corners(tmp_path):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("running"))

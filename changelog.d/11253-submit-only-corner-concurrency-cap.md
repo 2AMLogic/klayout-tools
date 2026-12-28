@@ -36,8 +36,8 @@
   uploaded again under its recorded job ID. Each shard map row keeps the identity its worker was given,
   so attach (by shard map or job ID) and resume recover completed corners after
   a job timeout even when a retry changed how the request is dispatched. A
-  submit-only split whose shard map cannot be written launches nothing and
-  returns no receipt.
+  submit-only split that cannot publish its initial shard map launches nothing
+  and returns no receipt.
   Submit, attach and resume verify the jobs prefix, region, profile and
   bucket before using recorded jobs. The map stores the bucket as
   `bucket_sha256`.
