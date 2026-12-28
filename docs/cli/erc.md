@@ -3677,6 +3677,9 @@ and `levels[0]` is graded on
 antenna_ratio = perimeter × thickness / gate area
 ```
 
+The verdict compares the unrounded ratio with the limit. The JSON rounds
+`antenna_ratio` to six decimal places, so a small excess can display as the limit.
+
 With `--pdk sky130`, `{}` uses the built-in values: limit 50 and film
 thickness 0.180 µm, the `Max EA/A w/o diode` and `FLT` columns of the
 `.poly.1` row in

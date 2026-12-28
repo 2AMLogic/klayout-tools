@@ -30,10 +30,13 @@ A leaf module: :mod:`klayout_tools.erc_antenna` imports from it.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Iterator
+from fractions import Fraction
 from typing import Any
 
 from ._jsonnum import is_finite_number
-from ._layout import region
+from ._layout import ActiveIndex, region
 from ._paths import reject_unknown_keys
 from .erc_errors import ErcError
 
@@ -182,17 +185,48 @@ class _DrawnPolygons:
         self._layer = self._layout.layer(0, 0)
         self._cell.shapes(self._layer).insert(drawn.merged())
 
-    def touching(self, probe: Any) -> Any:
-        """The whole polygons that touch or overlap ``probe``."""
+    def overlapping(self, probe: Any) -> Any:
+        """The whole drawn polygons holding some of the probe's gate oxide."""
         nearby = self._cell.begin_shapes_rec_touching(self._layer, probe.bbox())
-        return self._kdb.Region(nearby).interacting(probe)
+        return self._kdb.Region(nearby).overlapping(probe)
+
+
+def _twice_area_dbu2(oxide: Any) -> int:
+    """Twice the area in DBU², including the half units lost by Region.area()."""
+    return sum(polygon.area2() for polygon in oxide.each_merged())
+
+
+def _oxide_pieces(gate_region: Any, active: ActiveIndex) -> Iterator[Any]:
+    """Clip each net polygon separately. A combined KLayout intersection can
+    drop a half-DBU² triangle when there are other polygons on the net."""
+    import klayout.db as kdb
+
+    for piece in gate_region.each_merged():
+        oxide = active.intersect(kdb.Region(piece))
+        if not oxide.is_empty():
+            yield oxide
+
+
+def net_gate_area_dbu2(
+    gate_region: Any, active: ActiveIndex | None, *, perimeter_rule: bool
+) -> float:
+    """Gate-population area. Keep the historical whole-DBU² accumulation
+    unless the opt-in rule needs every positive poly/active overlap."""
+    if active is None:
+        return gate_region.area()
+    if perimeter_rule:
+        return (
+            sum(_twice_area_dbu2(oxide) for oxide in _oxide_pieces(gate_region, active))
+            / 2
+        )
+    return active.intersect(gate_region).area()
 
 
 def _worst_polygon(
     polygons: _DrawnPolygons,
-    active: _DrawnPolygons,
+    active: ActiveIndex,
     gate_region: Any,
-    thickness_um: float,
+    thickness_dbu: Fraction,
     dbu: float,
 ) -> dict[str, Any]:
     """The highest-ratio drawn polygon among those holding the gate oxide of
@@ -201,23 +235,25 @@ def _worst_polygon(
     import klayout.db as kdb
 
     holding: set[Any] = set()
-    for piece in gate_region.each():
-        net_piece = kdb.Region(piece)
-        oxide = (net_piece & active.touching(net_piece)).merged()
-        if not oxide.is_empty():
-            holding.update(polygons.touching(oxide).each())
+    for oxide in _oxide_pieces(gate_region, active):
+        holding.update(polygons.overlapping(oxide).each())
     measured = []
     for polygon in holding:
         single = kdb.Region(polygon)
-        oxide = (single & active.touching(single)).merged()
-        gate_area = oxide.area() * dbu * dbu
-        perimeter = (single.edges() - oxide).length() * dbu
-        measured.append((perimeter * thickness_um / gate_area, perimeter, gate_area))
-    ratio, perimeter, gate_area = max(measured)
+        oxide = active.intersect(single)
+        area2 = _twice_area_dbu2(oxide)
+        # Edges.length() rounds diagonal lengths to whole database units.
+        field_edges = single.edges() - oxide
+        perimeter_dbu = math.fsum(
+            math.hypot(edge.dx(), edge.dy()) for edge in field_edges.each_merged()
+        )
+        ratio = Fraction(perimeter_dbu) * thickness_dbu * 2 / area2
+        measured.append((ratio, perimeter_dbu, area2))
+    ratio, perimeter_dbu, area2 = max(measured)
     return {
         "ratio": ratio,
-        "perimeter": perimeter,
-        "gate_area": gate_area,
+        "perimeter": perimeter_dbu * dbu,
+        "gate_area": area2 / 2 * dbu * dbu,
         "count": len(measured),
         "role_area": gate_region.area() * dbu * dbu,
     }
@@ -234,7 +270,7 @@ def _gate_remedy(net: str | None, layer: str, ratio: float, limit: float) -> dic
         "target_layer": None,
         "justification": (
             f"{net_desc} exceeds the gate-layer antenna limit at {layer!r} "
-            f"(perimeter-area ratio {ratio:.3g} > {limit:.3g}) -- shorten the "
+            f"(perimeter-area ratio {ratio} > {limit}) -- shorten the "
             f"{layer!r} run on this polygon (contact up to the next conductor "
             "closer to the gate) or enlarge its gate area; an antenna diode or "
             "a change of metal level cannot help, since neither is connected "
@@ -272,16 +308,16 @@ def _grade_level(
         gate_area_um2=round(measured["gate_area"], 9),
         polygon_count=measured["count"],
     )
-    ratio = round(measured["ratio"], 6)
+    ratio = measured["ratio"]
     limit = rule["max_ratio"]
-    violates = ratio > limit
+    violates = ratio > Fraction(str(limit))
     level.update(
-        antenna_ratio=ratio,
+        antenna_ratio=float(round(ratio, 6)),
         antenna_ratio_max=limit,
         antenna_ratio_source=rule["max_ratio_source"],
         verdict="violate" if violates else "pass",
         remedy=(
-            _gate_remedy(gate["net"], level["layer"], ratio, limit)
+            _gate_remedy(gate["net"], level["layer"], float(ratio), limit)
             if violates
             else None
         ),
@@ -314,9 +350,8 @@ def _unevaluated(
 
 
 def grade_gate_antenna(
-    spec: dict[str, Any],
+    config: dict[str, Any] | None,
     pdk: str | None,
-    findings_only: bool,
     gates: list[dict[str, Any]],
     gate_regions: list[Any],
     layout: Any,
@@ -333,18 +368,22 @@ def grade_gate_antenna(
     and its ``antenna_verdict`` moves off ``"unchecked"`` only to report a
     violation.
     """
-    config = None if findings_only else spec.get(GATE_KEY)
     if config is not None:
         active_layer = stackup[0]["active_layer"]
         rule = _resolve_rule(config, pdk, active_layer)
         if rule["unavailable_reason"] is None:
             polygons = _DrawnPolygons(region(layout, top_cell, stackup[0]["layer"]))
-            active = _DrawnPolygons(region(layout, top_cell, active_layer))
+            active = ActiveIndex(region(layout, top_cell, active_layer))
+            # Use the decimal unit scale for grading. Converting perimeter and
+            # area to µm separately can turn an exact limit into a violation.
+            thickness_dbu = Fraction(str(rule["thickness_um"])) / Fraction(
+                str(layout.dbu)
+            )
         for gate, gate_region in zip(gates, gate_regions, strict=True):
             measured = None
             if rule["unavailable_reason"] is None:
                 measured = _worst_polygon(
-                    polygons, active, gate_region, rule["thickness_um"], layout.dbu
+                    polygons, active, gate_region, thickness_dbu, layout.dbu
                 )
             _grade_level(gate, rule, measured)
             verdict = antenna_verdict(gate["levels"])

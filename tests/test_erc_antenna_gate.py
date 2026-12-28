@@ -1,7 +1,7 @@
 """The gate role's opt-in perimeter antenna rule (spec ``gate_antenna``, issue
 #11774) and the ``antenna_rules_not_evaluated`` disclosure without it.
 
-Every expected ratio is computed by hand from the fixture's own boxes:
+Every expected ratio is computed by hand from the fixture's geometry:
 
     ratio = poly outline outside diffusion x thickness / (poly AND diffusion)
 
@@ -12,10 +12,12 @@ modes are covered in ``test_erc_antenna_gate_modes.py``.
 from __future__ import annotations
 
 import json
+import math
 
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.cli import main
 from klayout_tools.erc import ErcError, run_erc, validate_erc_spec
 
 POLY, DIFF, LICON = (66, 20), (65, 20), (66, 44)
@@ -38,18 +40,20 @@ def tmp_path(tmp_path):
 
 
 class _Draw:
-    def __init__(self) -> None:
+    def __init__(self, dbu=0.001) -> None:
         self.layout = kdb.Layout()
-        self.layout.dbu = 0.001
+        self.layout.dbu = dbu
         self.top = self.layout.create_cell("TOP")
 
     def box(self, layer, x0, y0, x1, y1) -> None:
-        coords = (int(round(v * 1000)) for v in (x0, y0, x1, y1))
-        self.top.shapes(self.layout.layer(*layer)).insert(kdb.Box(*coords))
+        self.top.shapes(self.layout.layer(*layer)).insert(kdb.DBox(x0, y0, x1, y1))
+
+    def polygon(self, layer, points) -> None:
+        polygon = kdb.DPolygon([kdb.DPoint(x, y) for x, y in points])
+        self.top.shapes(self.layout.layer(*layer)).insert(polygon)
 
     def label(self, text, x, y) -> None:
-        trans = kdb.Trans(int(round(x * 1000)), int(round(y * 1000)))
-        self.top.shapes(self.layout.layer(*LI1_LABEL)).insert(kdb.Text(text, trans))
+        self.top.shapes(self.layout.layer(*LI1_LABEL)).insert(kdb.DText(text, x, y))
 
     def finger(self, x, tail, *, contact=True) -> None:
         """One 0.15 um gate at ``x`` whose poly runs ``tail`` um up from y=0,
@@ -176,6 +180,82 @@ def test_short_stub_passes_the_gate_level(tmp_path):
     assert report["gates"][0]["antenna_verdict"] == "pass"
     assert report["status"] == "clean"
     assert len(report["coverage"]["checked"]) == 2
+
+
+@pytest.mark.parametrize("dbu", [0.001, 0.0001])
+def test_chamfered_poly_exceeds_sky130_limit_at_both_resolutions(tmp_path, capsys, dbu):
+    draw = _Draw(dbu)
+    draw.polygon(POLY, [(0, 0), (0.15, 0), (0.15, 8.96), (0.065, 9.045), (0, 9.045)])
+    draw.box(DIFF, -0.3, 0.1, 0.45, 0.52)
+    draw.box(LICON, 0.02, 0.6, 0.12, 0.7)
+    draw.box(LI1, 0, 0.56, 0.15, 0.75)
+    gds = draw.write(tmp_path / "gate.gds")
+    spec = _spec(tmp_path, gate_antenna={})
+    assert main(["erc", gds, spec, "--pdk", "sky130", "--format", "json"]) == 3
+    report = json.loads(capsys.readouterr().out)
+    [gate] = report["gates"]
+    poly, li1 = gate["levels"]
+    # Cut the corner off a rectangle and exclude both sides over diffusion.
+    perimeter = 2 * (0.15 + 9.045) - 2 * 0.085 + math.sqrt(2) * 0.085 - 2 * 0.42
+    assert poly["gate_antenna"]["perimeter_um"] == pytest.approx(perimeter, abs=5e-10)
+    assert poly["antenna_ratio"] == pytest.approx(perimeter * 0.18 / GATE_UM2, abs=5e-7)
+    assert (poly["verdict"], li1["verdict"]) == ("violate", "pass")
+    assert gate["antenna_verdict"] == "violate" and report["status"] == "violations"
+
+
+@pytest.mark.parametrize("dbu", [0.001, 0.0001])
+@pytest.mark.parametrize("with_stub", [True, False])
+def test_half_square_nm_gate_overlap(tmp_path, dbu, with_stub):
+    draw = _Draw(dbu)
+    draw.box(POLY, 2, 0, 2.15, 0.75)
+    draw.polygon(DIFF, [(1, 0), (2.001, 0), (1, 1.001)])
+    draw.box(LICON, 2.02, 0.6, 2.12, 0.7)
+    draw.box(LI1, 2, 0.56, 2.15, 0.75)
+    if with_stub:
+        draw.finger(0, 0.75)
+        draw.box(LI1, 0, 0.56, 2.15, 0.75)
+    report = _run(tmp_path, draw, gate_antenna={})
+    [gate] = report["gates"]
+    poly = gate["levels"][0]
+    # The triangle covers 1 nm on each of two sides of the poly at x=2.
+    oxide = 0.001**2 / 2
+    perimeter = 2 * (0.15 + 0.75) - 2 * 0.001
+    detail = poly["gate_antenna"]
+    assert detail["polygon_count"] == (2 if with_stub else 1)
+    assert detail["gate_area_um2"] == oxide
+    assert gate["gate_area_um2"] == pytest.approx(
+        oxide + (GATE_UM2 if with_stub else 0)
+    )
+    assert poly["antenna_ratio"] == pytest.approx(perimeter * 0.18 / oxide, abs=5e-7)
+    assert poly["verdict"] == "violate" and report["status"] == "violations"
+
+
+@pytest.mark.parametrize(
+    ("limit", "verdict"), [(112.742857, "violate"), (LONG_RATIO, "pass")]
+)
+def test_unrounded_ratio_determines_gate_verdict(tmp_path, limit, verdict):
+    report = _run(
+        tmp_path, _long(), gate_antenna={"max_ratio": limit, "source": "test"}
+    )
+    poly, li1 = report["gates"][0]["levels"]
+    # Both display identically. Only the smaller limit is exceeded.
+    assert poly["antenna_ratio"] == 112.742857
+    assert (poly["verdict"], li1["verdict"]) == (verdict, "pass")
+    assert report["status"] == ("violations" if verdict == "violate" else "clean")
+
+
+@pytest.mark.parametrize("dbu", [0.001, 0.0001])
+def test_rectangular_gate_exactly_at_sky130_limit_passes(tmp_path, dbu):
+    draw = _Draw(dbu)
+    draw.box(POLY, 0, 0, 0.1, 4.858)
+    draw.box(DIFF, -0.2, 0.1, 0.3, 0.433)
+    draw.box(LICON, 0.02, 0.6, 0.08, 0.7)
+    draw.box(LI1, 0, 0.56, 0.1, 0.75)
+    report = _run(tmp_path, draw, gate_antenna={})
+    poly = report["gates"][0]["levels"][0]
+    # 9.25 µm of field perimeter × 0.180 µm / 0.0333 µm² = 50 exactly.
+    assert poly["antenna_ratio"] == poly["antenna_ratio_max"] == 50
+    assert poly["verdict"] == "pass" and report["status"] == "clean"
 
 
 def test_poly_only_gate_with_no_contact_at_all(tmp_path):
