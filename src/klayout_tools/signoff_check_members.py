@@ -61,7 +61,14 @@ _MOVED = "moved"
 _ITEM_FIELD = re.compile(r"items\.(\d+)(?:\.|\Z)")
 #: A drifted field that states how a bound file verified.
 _VERIFICATION_FIELD = re.compile(
-    r"\.(?:input_verified|pex_layout_verified|pex_inputs|fv_inputs|sim_closure)(?:\.|\Z)"
+    r"\.(?:input_verified|pex_inputs|fv_inputs|sim_closure)(?:\.|\Z)"
+)
+#: A drifted layout verdict of one ``pex`` citation (issue #11577), at the only
+#: paths that carry it: the item index, the citation's slot, its list position.
+#: It speaks for that citation's layout alone, not for the item's other files.
+_LAYOUT_FIELD = re.compile(
+    r"items\.(\d+)\.(citation|citations\.(\d+)|detail\.cited_evidence)"
+    r"\.pex_layout_verified\Z"
 )
 
 #: Spec-row artifact refusals, whose item ``detail.file`` names the artifact.
@@ -92,6 +99,9 @@ class Findings:
 
     repo_root: str | Path | None
     entries: list[_Finding] = field(default_factory=list)
+    #: A ``pex`` citation's own unverified layout, by ``(row, block, file,
+    #: command)`` -- kept apart so a layout verdict names nothing else.
+    layouts: dict[tuple[Any, ...], list[_File]] = field(default_factory=dict)
 
 
 _ACTIVE: ContextVar[Findings | None] = ContextVar("signoff_findings", default=None)
@@ -237,6 +247,9 @@ def resolved(resolution: Mapping[str, Any]) -> None:
     _add(_MOVED, _resolution_files(resolution, findings.repo_root))
     _add(_MOVED, _member_files(resolution))
     _add(_PIN, _pin_file(resolution))
+    if resolution.get("kind") == "pex":
+        key = (_ROW.get(), _BLOCK.get(), resolution["file"], resolution["command"])
+        findings.layouts[key] = list(_primary_file(resolution, findings.repo_root))
 
 
 def _refused(
@@ -345,36 +358,86 @@ def _item_files(
         yield detail["file"], status, detail.get("document"), None
 
 
+def _layout_moves(
+    result: Mapping[str, Any],
+) -> tuple[list[tuple[int, str]], set[str]]:
+    """``(item index, slot)`` of each drifted layout verdict, and the drift
+    paths that only restate one: its own field and the ``input_verified`` it
+    folds into, on that citation and on its ``citations_graded[]`` row."""
+    moves: list[tuple[int, str]] = []
+    restated: set[str] = set()
+    for entry in result["drift"]:
+        if not (matched := _LAYOUT_FIELD.match(entry["field"])):
+            continue
+        index, slot, position = int(matched[1]), matched[2], matched[3]
+        moves.append((index, slot))
+        restated.add(entry["field"])
+        restated.add(f"items.{index}.{slot}.input_verified")
+        if slot == "detail.cited_evidence":  # the first member not `met`
+            graded = result["fresh"]["items"][index].get("citations_graded") or ()
+            position = next(
+                (i for i, row in enumerate(graded) if row.get("status") != "met"), None
+            )
+        if position is not None:
+            restated.add(f"items.{index}.citations_graded.{position}.input_verified")
+    return moves, restated
+
+
+def _slot_citation(item: Mapping[str, Any], slot: str) -> Mapping[str, Any]:
+    """The citation a :data:`_LAYOUT_FIELD` slot names."""
+    value: Any = item
+    for part in slot.split("."):
+        value = value[int(part)] if part.isdigit() else value[part]
+    return value
+
+
 def annotate(result: dict[str, Any], findings: Findings) -> None:
     """Add ``drift_files[]`` to a ``--check`` response, in place, when a bound
     file is behind a drifted item; ``result`` is otherwise unchanged."""
     fresh = result["fresh"]
+    moves, restated = _layout_moves(result)
     drifted: dict[int, bool] = {}
     for entry in result["drift"]:
+        if entry["field"] in restated:
+            continue
         if matched := _ITEM_FIELD.match(entry["field"]):
             index = int(matched.group(1))
             verification = _VERIFICATION_FIELD.search(entry["field"]) is not None
             drifted[index] = drifted.get(index, False) or verification
-    files: dict[tuple[int, str, str, str | None], dict[str, Any]] = {}
-    for index, moved in sorted(drifted.items()):
-        if index >= len(fresh["items"]):
-            continue
+    behind = [
+        (index, found)
+        for index, moved in sorted(drifted.items())
+        if index < len(fresh["items"])
+        for found in _item_files(fresh["items"][index], fresh["kind"], findings, moved)
+    ]
+    for index, slot in moves:
         item = fresh["items"][index]
-        for path, status, role, block in _item_files(
-            item, fresh["kind"], findings, moved
-        ):
-            files.setdefault(
-                (index, path, status, block),
-                {
-                    "field": f"items.{index}",
-                    "item": item.get("id"),
-                    "partition": item.get("partition"),
-                    "path": path,
-                    "status": status,
-                    **({"role": role} if role else {}),
-                    **({"block": block} if block else {}),
-                },
-            )
+        citation = _slot_citation(item, slot)
+        key = (
+            (item.get("id"), item.get("partition") or fresh["kind"]),
+            None,
+            citation.get("file"),
+            citation.get("command"),
+        )
+        behind.extend(
+            (index, (path, status, role, None))
+            for path, status, role in findings.layouts.get(key, ())
+        )
+    files: dict[tuple[int, str, str, str | None], dict[str, Any]] = {}
+    for index, (path, status, role, block) in sorted(behind, key=lambda b: b[0]):
+        item = fresh["items"][index]
+        files.setdefault(
+            (index, path, status, block),
+            {
+                "field": f"items.{index}",
+                "item": item.get("id"),
+                "partition": item.get("partition"),
+                "path": path,
+                "status": status,
+                **({"role": role} if role else {}),
+                **({"block": block} if block else {}),
+            },
+        )
     if files:
         result["drift_files"] = list(files.values())
         result["fresh"] = result.pop("fresh")

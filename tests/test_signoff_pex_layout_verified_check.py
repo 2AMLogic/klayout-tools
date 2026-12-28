@@ -75,6 +75,149 @@ def test_check_names_a_layout_that_stopped_verifying(tmp_path):
     ]
 
 
+def _check_cli(tmp_path, capsys, manifest, committed):
+    manifest_path = _write(tmp_path, "manifest.json", manifest)
+    code = main(
+        ["signoff", "--manifest", manifest_path, "--check", committed]
+        + ["--format", "json"]
+    )
+    return code, json.loads(capsys.readouterr().out)
+
+
+def _named(result):
+    return [(f["path"], f["status"]) for f in result.get("drift_files", [])]
+
+
+@pytest.mark.parametrize("request_state", ["stale", "missing"])
+def test_check_restoring_the_layout_names_no_other_file(
+    tmp_path, capsys, request_state
+):
+    """The request was already bad when the report was committed, so restoring
+    the layout must not blame it."""
+    pex, files = _pex(tmp_path)
+    original = files["layout.oas"].read_bytes()
+    if request_state == "stale":
+        files["req.json"].write_text("edited\n")
+    else:
+        files["req.json"].unlink()
+    files["layout.oas"].unlink()
+    manifest, committed = _committed(tmp_path, pex)
+    files["layout.oas"].write_bytes(original)
+
+    code, result = _check_cli(tmp_path, capsys, manifest, committed)
+
+    assert code == 3
+    assert f"items.{_ROW}.citation.pex_layout_verified" in [
+        entry["field"] for entry in result["drift"]
+    ]
+    assert _named(result) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "status"), [("unlink", "unverifiable"), ("edit", "stale")]
+)
+@pytest.mark.parametrize("request_state", ["stale", "missing"])
+def test_check_names_only_the_layout_beside_an_already_bad_request(
+    tmp_path, capsys, request_state, change, status
+):
+    pex, files = _pex(tmp_path)
+    if request_state == "stale":
+        files["req.json"].write_text("edited\n")
+    else:
+        files["req.json"].unlink()
+    manifest, committed = _committed(tmp_path, pex)
+    if change == "unlink":
+        files["layout.oas"].unlink()
+    else:
+        files["layout.oas"].write_text("edited\n")
+
+    code, result = _check_cli(tmp_path, capsys, manifest, committed)
+
+    assert code == 3
+    assert _named(result) == [(str(files["layout.oas"]), status)]
+
+
+def test_check_still_names_a_schematic_input_that_moved_with_the_layout(
+    tmp_path, capsys
+):
+    pex, files = _pex(tmp_path)
+    manifest, committed = _committed(tmp_path, pex)
+    files["layout.oas"].unlink()
+    files["req.json"].write_text("edited\n")
+
+    _code, result = _check_cli(tmp_path, capsys, manifest, committed)
+
+    assert sorted(_named(result)) == [
+        (str(files["layout.oas"]), "unverifiable"),
+        (str(files["req.json"]), "stale"),
+    ]
+
+
+def test_check_names_only_that_members_layout(tmp_path, capsys):
+    """Member ``a`` already has a missing request; only ``b``'s layout moves."""
+    (first, a), (second, b) = _pex(tmp_path / "a"), _pex(tmp_path / "b")
+    a["req.json"].unlink()
+    manifest = _manifest(evidence={"7": [first, second]})
+    committed = _write(tmp_path, "committed.json", build_tier_report(manifest))
+    b["layout.oas"].unlink()
+
+    code, result = _check_cli(tmp_path, capsys, manifest, committed)
+
+    assert code == 3
+    assert f"items.{_ROW}.citations.1.pex_layout_verified" in [
+        entry["field"] for entry in result["drift"]
+    ]
+    assert _named(result) == [(str(b["layout.oas"]), "unverifiable")]
+
+
+def test_check_names_only_the_layout_of_an_unmet_citation(tmp_path, capsys):
+    """The slot is ``detail.cited_evidence`` when the item is not ``met``."""
+    pex, files = _pex(tmp_path)
+    envelope = json.loads(open(pex).read())
+    pex = _write(tmp_path, "pex.json", {**envelope, "status": "fail"})
+    files["req.json"].unlink()
+    manifest = _manifest(evidence={"7": pex})
+    committed = _write(tmp_path, "committed.json", build_tier_report(manifest))
+    files["layout.oas"].unlink()
+
+    _code, result = _check_cli(tmp_path, capsys, manifest, committed)
+
+    assert f"items.{_ROW}.detail.cited_evidence.pex_layout_verified" in [
+        entry["field"] for entry in result["drift"]
+    ]
+    assert _named(result) == [(str(files["layout.oas"]), "unverifiable")]
+
+
+@pytest.mark.parametrize("rule_id", ["pex_layout_verified", "control_rule"])
+def test_check_attributes_a_waiver_count_the_same_for_any_rule_id(
+    tmp_path, capsys, rule_id
+):
+    """The DRC input is unreadable in both runs, so only the count differs."""
+    drc = _write(
+        tmp_path,
+        "drc.json",
+        {
+            **DRC_CLEAN_ENVELOPE,
+            "file": str(tmp_path / "design.gds"),
+            "waived_count": 3,
+            "waived_rule_counts": {rule_id: 3},
+        },
+    )
+    manifest = _manifest(evidence={"3": drc})
+    report = build_tier_report(manifest)
+    assert report["items"][2]["citation"]["input_verified"] is None
+    report["items"][2]["citation"]["waived"]["waived_rule_counts"].clear()
+    committed = _write(tmp_path, "committed.json", report)
+
+    code, result = _check_cli(tmp_path, capsys, manifest, committed)
+
+    assert code == 3
+    assert [entry["field"] for entry in result["drift"]] == [
+        f"items.2.citation.waived.waived_rule_counts.{rule_id}"
+    ]
+    assert _named(result) == []
+
+
 def test_check_matches_a_list_report_committed_before_the_field(tmp_path):
     """Each ``citations[]`` member predates the key, not only the primary."""
     members = [_pex(tmp_path / name)[0] for name in ("a", "b")]

@@ -6271,6 +6271,12 @@ a drifted item when:
 - a manifest pin taken over the file's own bytes (the `yield` samples
   document, a self-pinned report) no longer matches.
 
+A `pex` citation's `pex_layout_verified` (#11577) speaks for that citation's
+layout alone. When it drifts, only that layout is listed, and only if it still
+fails to verify: restoring a layout lists nothing, and the `input_verified` that
+drifted with it names no other input. A schematic-side input that also moved
+drifts `pex_inputs` and is listed as above.
+
 Drift that no file caused names no file: a manifest pin that does not match
 the hash its envelope records, for example. A `drift[]` entry on the whole
 `items` list (the two sides have different lengths) names no single item, so
