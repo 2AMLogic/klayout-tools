@@ -13,7 +13,6 @@ from __future__ import annotations
 from typing import Any
 
 from ._devices import conductor_role_layers, device_body_cuts
-from .erc import _extract_connectivity, _parse_erc_spec
 from .erc_ties import match_net_clusters
 
 
@@ -40,6 +39,9 @@ def supply_bound_nets(
     is also labelled with another, unaliased supply binds neither. Raises
     :class:`~klayout_tools.erc_errors.ErcError` for a bad spec.
     """
+    # Deferred: importing this module must not load the ``erc`` orchestrator.
+    from .erc import _extract_connectivity, _parse_erc_spec
+
     parsed = _parse_erc_spec(spec_path)
     stackup, vias, nets, devices = parsed[1], parsed[3], parsed[4], parsed[7]
     cuts, _ = device_body_cuts(
