@@ -10,6 +10,7 @@ import pytest
 from klayout_tools import functional_verification as fv
 from klayout_tools.functional_verification_check import _current_pins
 from klayout_tools.functional_verification_run_inputs import resolve_run_inputs
+from klayout_tools.pdk_cell_models import file_identity
 from test_functional_verification_pdk import (
     _make_install,
     _make_verilog_view,
@@ -143,3 +144,11 @@ def test_two_spellings_of_one_moved_source_keep_both_defines(work):
     )
 
     assert defines == {dut: {"A": None, "B": "1"}}
+
+
+def test_unstattable_model_path_compares_by_resolved_name(tmp_path):
+    """A missing file (a descriptor can name one) is left for the simulator to
+    report, not turned into a traceback here."""
+    missing = str(tmp_path / "missing.v")
+
+    assert file_identity(missing) == os.path.realpath(missing)
