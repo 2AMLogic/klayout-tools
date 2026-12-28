@@ -135,7 +135,8 @@ two disagree, this document (and the code) win.
   JSON. When omitted, the output is byte-identical to a schematic-equivalent
   extraction. See "Parasitic (RC) extraction" below.
 - `--parasitics-file` — optional, unset by default; requires `--parasitics`
-  (a usage error, exit `2`, otherwise); refused by name under
+  (a usage error, exit `2`, otherwise), except beside `--deck` when the file
+  declares `sub_metals`, which changes connectivity; refused by name under
   `--backend batch` and `--engine klayout-runset`. A JSON file whose R/C
   coefficient tables replace the deck's curated ones, so a process with no
   curated deck here extracts with its own numbers (issue #11236). Unknown or
@@ -7310,7 +7311,8 @@ written netlist naming the file's basename and its digest. `--check` compares th
 recorded digest with the file's current one: a changed file is `drifted`
 (exit `3`), a missing or unreadable one `unverifiable` (exit `4`), as for the input
 layout and the netlist. `--check --rerun` replays `--parasitics` with the
-recorded coefficient file, including for a deck-less report; the other
+recorded coefficient file, including for a deck-less report (a `sub_metals`
+report made without `--parasitics` replays the file alone); the other
 parasitics flags (`--critical-net` and so on) are still not replayed. A file
 recorded as outside the checkout has no path to replay and is an error.
 A run without the flag writes the same report and netlist as before.

@@ -9,11 +9,13 @@ import hashlib
 import inspect
 import json
 import re
+import subprocess
 
 import klayout.db as kdb
 import pytest
 
 from klayout_tools import extract_parasitics_cross, pex_netlist_text, pex_runset
+from klayout_tools.cli import main
 from klayout_tools.decks import (
     ExtractionDeck,
     ParasiticsDeck,
@@ -166,9 +168,9 @@ def test_gap_report_lists_sub_metal_pairs_until_curated(tmp_path):
     assert not listed(_document(cross_layer_sidewalls=[row]))
 
 
-def test_device_only_leg_keeps_sub_metal_connectivity(tmp_path):
-    """Beside ``--deck`` the file joins the floating sky130 gate to a pad;
-    both PEX legs must see that net."""
+def _floating_gate_fixture(tmp_path):
+    """A sky130 NMOS whose floating gate only a ``sub_metals`` level joins to
+    the ``G`` pad: writes the layout and the coefficient file."""
     from helpers.parasitics_file_fixtures import sky130_document
 
     layout = kdb.Layout()
@@ -194,6 +196,13 @@ def test_device_only_leg_keeps_sub_metal_connectivity(tmp_path):
     doc.pop("layers", None)
     path = tmp_path / "g.json"
     path.write_text(json.dumps(doc))
+    return doc, path
+
+
+def test_device_only_leg_keeps_sub_metal_connectivity(tmp_path):
+    """Beside ``--deck`` the file joins the floating sky130 gate to a pad;
+    both PEX legs must see that net."""
+    doc, path = _floating_gate_fixture(tmp_path)
 
     options = pex_runset.PexExtractOptions(
         **{
@@ -230,6 +239,48 @@ def test_device_only_leg_keeps_sub_metal_connectivity(tmp_path):
     path.write_text(json.dumps(doc) + " ")
     _, row = hash_checks(reports["device"], report_path=str(tmp_path / "r.json"))
     assert row is not None and row["match"] is False
+
+
+@pytest.mark.parametrize("as_request", [False, True])
+def test_cli_takes_a_sub_metals_file_without_parasitics(tmp_path, capsys, as_request):
+    """The verb itself, not only ``run_extract``, and ``--check --rerun``
+    replays the file it names."""
+    # Inside a checkout, so the report records repo-relative paths to replay.
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    _, path = _floating_gate_fixture(tmp_path)
+    gds, spice = str(tmp_path / "g.gds"), str(tmp_path / "s.spice")
+    if as_request:
+        request = tmp_path / "request.json"
+        fields = {"file": gds, "deck": "sky130", "parasitics_file": str(path)}
+        request.write_text(json.dumps({**fields, "output": spice}))
+        argv = [str(request)]
+    else:
+        argv = [gds, "--deck", "sky130", "--parasitics-file", str(path), "-o", spice]
+    assert main(["extract", *argv, "--format", "json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["parasitics"] is None
+    assert "G" in report["devices"][0]["nets"].values()
+    record = report["provenance"]["deck"]["coefficient_file"]
+    assert record["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+    committed = tmp_path / "r.json"
+    committed.write_text(json.dumps(report))
+    check = ["extract", "--check", str(committed), "--format", "json"]
+    for extra in ([], ["--rerun"]):
+        code = main([*check, *extra])
+        result = json.loads(capsys.readouterr().out)
+        assert code == 0, result
+    path.write_text(path.read_text() + " ")
+    assert main([*check, "--rerun"]) == 3
+
+
+def test_cli_still_needs_parasitics_for_a_coefficient_only_file(tmp_path, capsys):
+    path = tmp_path / "c.json"
+    path.write_text("{}")
+    argv = ["extract", "x.gds", "--deck", "sky130", "--parasitics-file", str(path)]
+    assert main([*argv, "--format", "json"]) == 2
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert message == "--parasitics-file requires --parasitics"
 
 
 def test_device_only_leg_skips_a_coefficient_only_file(tmp_path):

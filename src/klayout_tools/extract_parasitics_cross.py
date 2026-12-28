@@ -107,8 +107,9 @@ def _neighbour_index(
                 shape.property(0)
                 for shape in shapes.each_touching(kdb.Shapes.SAll, window)
             )
-        # `layout` is referenced so the shapes outlive this function's caller.
-        assert layout is not None
+        # The closure must hold `layout`, which owns `shapes`. Not an
+        # `assert`: `python -O` would compile the reference away.
+        _ = layout
         return sorted(found)
 
     return near

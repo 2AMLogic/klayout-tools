@@ -50,6 +50,7 @@ from ..extract import (
 )
 from ..extract_runset import DEFAULT_ENGINE, RUNSET_ENGINE, parse_device_params
 from ..extract_runset_flags import refuse_batch
+from ..parasitics_file import layer_source_file
 from . import _request_document as reqdoc
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_flag_parsing import (
@@ -473,12 +474,21 @@ def _parasitics_usage_error(args: argparse.Namespace) -> str | None:
     """The requirement a parasitic-only flag breaks without ``--parasitics``
     (``--parasitic-variant``, and ``--parasitics-file`` -- issue #11236), or
     ``None``. The runset engine is left to refuse ``--parasitics-file`` by
-    name itself, whichever other flags are given."""
+    name itself, whichever other flags are given. Beside ``--deck`` a file
+    declaring ``sub_metals`` changes connectivity, so it applies to a
+    parasitic-free run too (issue #11529)."""
     if args.parasitics:
         return None
     if args.parasitic_variants:
         return "--parasitic-variant requires --parasitics"
-    if args.parasitics_file and args.engine != RUNSET_ENGINE:
+    if (
+        args.parasitics_file
+        and args.engine != RUNSET_ENGINE
+        and (
+            args.deck is None
+            or layer_source_file(args.deck, args.parasitics_file) is None
+        )
+    ):
         return "--parasitics-file requires --parasitics"
     return None
 
