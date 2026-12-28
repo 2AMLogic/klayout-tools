@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING
 
 from ._common_params import (
     declare_cut_and_metal_params,
-    declare_dummy_marker_params,
     declare_metal_label_present,
     declare_mos_array_extra_params,
     declare_mos_stack_params,
@@ -26,9 +25,9 @@ from ._common_params import (
     union_box,
 )
 from ._mos_array_attrs import _MosArrayAttrs
+from ._mos_array_dummy import _insert_dummy_markers, declare_mos_array_dummy_params
 from ._mos_array_ring_mv import declare_ring_mv_params, mv_cover_box
 from ._mos_array_shapes import (
-    _insert_dummy_markers,
     _insert_guard_ring,
     _insert_mos_cap_mark,
     _insert_npc_marks,
@@ -74,7 +73,8 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         """Matched MOS transistor array (spike section 4's family 1): a
         ``rows`` x ``cols`` grid of identical unit devices (see
         :func:`_mos_unit_layout`), with ``dummy`` extra unit-device columns
-        flanking each side. The topology numbers ports via :func:`_centroid_order`.
+        flanking each side and ``dummy_rows`` extra rows below and above
+        (#11783). The topology numbers ports via :func:`_centroid_order`.
         PFETs enclose the real and dummy devices in a shared well when the
         PDK supports it (``well_present``). NFETs draw no well (#208).
 
@@ -145,12 +145,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "'common_centroid' (centroid-symmetric pairing)",
                 default="common_centroid",
             )
-            self.param(
-                "dummy",
-                self.TypeInt,
-                "Dummy unit-device columns added on each side of the array",
-                default=1,
-            )
+            declare_mos_array_dummy_params(self, kdb)
             self.param(
                 "flavor",
                 self.TypeString,
@@ -207,16 +202,6 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "> 1; anything else is rejected",
                 default="single",
             )
-            self.param(
-                "dummy_ports",
-                self.TypeBoolean,
-                "Report the dummy units' S/D/G as D<k>_S/D<k>_D/D<k>_G ports "
-                "(series fingers: D<k>_S<n>/D<k>_D<n>/D<k>_G<n>) so a "
-                "gen-compose request can tie them off. False (default) "
-                "reports only the real units' ports, byte-for-byte as before "
-                "(issue #2904)",
-                default=False,
-            )
             declare_mos_stack_params(self, kdb)
             declare_cut_and_metal_params(self, kdb)
             self.param(
@@ -227,15 +212,6 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_well_present(self)
-            self.param(
-                "dummy_layer",
-                self.TypeLayer,
-                "PDK dummy-device marker drawing layer, covering each dummy "
-                "unit device's gate footprint (only used when dummy_present)",
-                default=kdb.LayerInfo(0, 0),
-                hidden=True,
-            )
-            declare_dummy_marker_params(self)
             declare_mos_well_tie_params(self, kdb)
             declare_metal_label_present(self)
             self.param(
@@ -402,6 +378,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 mirror=self.mirror,
                 dogbone_terminals=self.dogbone_terminals,
                 gate_contacts=self.gate_contacts,
+                dummy_rows=self.dummy_rows,
             )
             unit_boxes = info["unit"]["boxes_um"]
             _insert_unit_shapes(

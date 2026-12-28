@@ -239,6 +239,7 @@ from .gen_layer_params import (
 from .gen_layer_params import (
     resolve_expected_device_class as resolve_expected_device_class,
 )
+from .gen_mos_array_dummy import _mos_array_dummy_cells
 from .gen_mos_gate_contacts import check_gate_contacts, gate_comb
 from .gen_pcells import (
     _build_asap7_pcells,
@@ -1111,23 +1112,6 @@ def _shared_sd_col_pitch(
     return unit["total_len_um"] - (CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM)
 
 
-def _dummy_col_x0s(
-    dc: int,
-    cols: int,
-    col_pitch: float,
-    isolated_col_pitch: float,
-    share_sd: bool,
-) -> tuple[float, float]:
-    """x0 of the ``dc``-th left/right dummy column. Under ``share_sd`` dummies
-    stay at the isolated-unit pitch, measured from the abutted real columns."""
-    if share_sd:
-        return (
-            -dc * isolated_col_pitch,
-            (cols - 1) * col_pitch + dc * isolated_col_pitch,
-        )
-    return -dc * col_pitch, (cols - 1 + dc) * col_pitch
-
-
 def _mos_array_layout(
     w_um: float,
     l_um: float,
@@ -1161,9 +1145,12 @@ def _mos_array_layout(
     well_enclosure_um: float = WELL_ENCLOSURE_MARGIN_UM,
     gate_contacts: str = "single",
     tap_pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
+    dummy_rows: int = 0,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` grid of :func:`_mos_unit_layout` unit devices,
-    with ``dummy`` extra unit-device columns flanking each side.
+    with ``dummy`` extra unit-device columns flanking each side and
+    ``dummy_rows`` extra rows below and above (#11783, see
+    :func:`~klayout_tools.gen_mos_array_dummy._mos_array_dummy_cells`).
 
     ``finger_topology`` is forwarded to :func:`_mos_unit_layout` and decides
     whether a ``fingers > 1`` unit is one parallel folded device (the default)
@@ -1326,23 +1313,17 @@ def _mos_array_layout(
         for idx, (r, c) in enumerate(order)
     ]
 
-    dummy_cells = []
-    for r in range(rows):
-        for dc in range(1, dummy + 1):
-            left_x0, right_x0 = _dummy_col_x0s(
-                dc, cols, col_pitch, isolated_col_pitch, share_sd
-            )
-            dummy_cells.append(
-                {"row": r, "col": -dc, "x0_um": left_x0, "y0_um": r * row_pitch}
-            )
-            dummy_cells.append(
-                {
-                    "row": r,
-                    "col": cols - 1 + dc,
-                    "x0_um": right_x0,
-                    "y0_um": r * row_pitch,
-                }
-            )
+    dummy_cells = _mos_array_dummy_cells(
+        rows,
+        cols,
+        dummy,
+        dummy_rows,
+        col_pitch,
+        isolated_col_pitch,
+        row_pitch,
+        share_sd,
+        mirror,
+    )
 
     all_cells = cells + dummy_cells
     min_x0 = min(c["x0_um"] for c in all_cells)

@@ -700,8 +700,10 @@ not yet bound from above.
 A `rows` x `cols` grid of identical unit MOS-like devices (active/diffusion
 strip + poly gate(s) + contact + local-metal source/drain pads), with
 `dummy` extra unit-device columns flanking each side for etch/gradient
-matching. On sky130 (issue #491), gf180mcu (issue #2599) and sg13g2 (issue
-#2590), each dummy column's gate footprint is also covered by the curated
+matching, and `dummy_rows` extra rows below and above (see "Dummy ring, and
+dummies as LVS devices" below). On sky130 (issue #491), gf180mcu (issue #2599)
+and sg13g2 (issue #2590), each dummy unit's gate footprint is also covered by
+default by the curated
 `dummy` marker layer `klayout_tools.decks.sky130`/
 `klayout_tools.decks.gf180mcu`/`klayout_tools.decks.sg13g2` declares, so
 `klt extract`'s dummy-device suppression (see "Dummy devices:
@@ -709,7 +711,7 @@ the `dummy` marker layer" in `docs/cli/extract.md`) drops it from the
 extracted netlist instead of reporting it as a spurious unmatched device
 under `klt lvs`. Those are all three families `mos_array` runs on
 (sg13cmos5l is deferred — see "PDK-family support" above), so every
-`mos_array` dummy column is suppressed this way.
+`mos_array` dummy is suppressed this way unless `dummy_marker` is `false`.
 Dummy units report no ports by default, so their pads float and `klt extract`
 lists them under `dead_metal`; set `dummy_ports: true` (issue #2904) to report
 them as `D<k>_S`/`D<k>_D`/`D<k>_G` and tie them off through `klt gen-compose`.
@@ -1153,7 +1155,9 @@ with their `.drc.json` reports checked in alongside).
 | `rows`/`cols`  | int    | `2`/`2`            | Array shape. Must each be `>= 1`. |
 | `topology`     | string | `"common_centroid"`| `"array"` or `"common_centroid"` — see above. |
 | `dummy`        | int    | `1`                | Dummy unit-device columns added on each side. Must be `>= 0`. |
-| `dummy_ports`  | bool   | `false`            | Also report each dummy unit's terminals (issue #2904) as `D<k>_S`/`D<k>_D`/`D<k>_G` (`finger_topology: "series"` with `fingers > 1`: `D<k>_S<n>`/`D<k>_D<n>`/`D<k>_G<n>`, matching the real units' naming), appended after every real-unit port. `k` counts dummies row by row, left to right (`D0` is row 0's leftmost dummy). Same layers, positions and directions as a real unit's ports, so `klt gen-compose` `connectivity[]` can tie dummy gates and S/D to a rail instead of leaving them floating (which `klt extract` reports as `dead_metal`). `false` (the default) leaves `ports[]` byte-for-byte unchanged. |
+| `dummy_rows`   | int    | `0`                | Dummy unit-device rows added below and above the array (issue #11783), each spanning the real and dummy columns, so `(rows + 2*dummy_rows) x (cols + 2*dummy)` units are drawn. Must be `>= 0`. `0` (the default) is byte-for-byte unchanged. |
+| `dummy_marker` | bool   | `true`             | Cover each dummy unit's gate with the PDK's dummy-device marker, so `klt extract` drops it. `false` (issue #11783) leaves the marker off, so every dummy extracts as an ordinary device; `device_count` still counts `rows x cols` only. |
+| `dummy_ports`  | bool   | `false`            | Also report each dummy unit's terminals (issue #2904) as `D<k>_S`/`D<k>_D`/`D<k>_G` (`finger_topology: "series"` with `fingers > 1`: `D<k>_S<n>`/`D<k>_D<n>`/`D<k>_G<n>`, matching the real units' naming), appended after every real-unit port. `k` counts dummies row by row from the bottom, left to right (`D0` is the leftmost dummy of the lowest row that has one: the bottom-left unit of the lowest dummy row when `dummy_rows > 0`, else row 0's leftmost dummy). Same layers, positions and directions as a real unit's ports, so `klt gen-compose` `connectivity[]` can tie dummy gates and S/D to a rail instead of leaving them floating (which `klt extract` reports as `dead_metal`). `false` (the default) leaves `ports[]` byte-for-byte unchanged. |
 | `flavor`       | string | `"nfet"`           | Device flavor: `"nfet"` (no well drawn) or `"pfet"` (unit devices enclosed in a well on PDK families that check one, plus a `WELL_TAP` well-tie tap-pad port on `sg13cmos5l` — see above). Must be `"nfet"` or `"pfet"`. |
 | `voltage_flavor` | string | `""`             | Optional medium-voltage/thick-oxide device-class marker: `""` (default, no marker drawn) or a name the resolved PDK family's voltage-flavour table recognises — `"medium_voltage"` on `gf180mcu` (its `Dualgate` layer), `"hv"` on `ihp-sg13g2`/`ihp-sg13cmos5l` (their shared `ThickGateOx` layer), or `"hvi"`/`"lvt"`/`"native"`/`"nvt"` on `sky130`. An unrecognised name on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names; only a family with no table at all falls back to `drc_hints.notes`. |
 | `gate_contact` | bool   | `false`            | Draw a contact + local-metal pad on each gate landing pad and report `U<i>_G` on the `metal` role instead of `poly` — see above. Grows the unit device by `0.4` µm to keep the gate metal clear of the S/D pads. |
@@ -1167,6 +1171,38 @@ with their `.drc.json` reports checked in alongside).
 | `pitch_x_um`/`pitch_y_um` | double | `0.0`      | Override the column/row pitch (µm) between adjacent unit devices (issue #3299). Must be `>= 0`. `0.0` (the default) means no override — byte-for-byte identical geometry to every request that predates these params. The default pitch is already the legal minimum (unit extent + the fixed `0.4` µm same-layer spacing), so an override can only *widen* it: a value below that minimum is **clamped up** to it, never emitted as DRC-violating geometry. When either is set, `drc_hints.pitch` reports `col_pitch_um`/`row_pitch_um` (effective), `min_col_pitch_um`/`min_row_pitch_um` and `pitch_x_clamped`/`pitch_y_clamped`, and a clamp adds a `warnings` entry. Composes with `interior_channel_um`: the channel is added on top of the effective pitch. |
 | `share_sd` | boolean | `false` | Abut horizontally adjacent unit devices so each pair shares one contacted S/D segment (issue #3551, Phase 2 of #3299): column pitch drops from `unit extent + 0.4` µm to `unit extent − one contact region`, and unit *c*'s drain segment **is** unit *c+1*'s source segment (identical drawn coordinates). **This changes electrical topology** — each row extracts as a series chain with `cols + 1` S/D nets instead of `2 × cols`. `U<i>_D`/`U<i+1>_S` stay reported, at the same position; `drc_hints.shared_sd_nodes` lists each shared pair. Dummy columns stay isolated at the normal pitch. Requires `topology: "array"` and `fingers: 1`, and is exclusive with `pitch_x_um`/`interior_channel_um`; any other combination is rejected with `GenError`. `false` (the default) is byte-for-byte identical to every request that predates it. |
 | `mirror` | boolean | `false` | Mirror every odd real column about its vertical axis (issue #3552, Phase 3 of #3299) so facing terminals alternate S\|S / D\|D; the pitch and device count are unchanged. `U<i>_S`/`U<i>_D` ports follow the flipped geometry (a mirrored unit has D on its left, S on its right, with `direction_deg` swapped), and `drc_hints.mirror` reports `mirrored_columns` and each unit's `terminal_sides`. With `share_sd`, `drc_hints.shared_sd_nodes` lists the abutted pairs as `U0_D`/`U1_D`, `U1_S`/`U2_S`, … instead of `D`/`S`. Dummy columns stay unmirrored; columns only (no row mirroring). **Unrelated to `diff_pair`'s `params.mirror`** (current-mirror device labels). Requires `topology: "array"`, `fingers: 1` and no `mos_cap`; `common_centroid` is rejected with `GenError`. `false` (the default) is byte-for-byte identical to every request that predates it. |
+
+#### Dummy ring, and dummies as LVS devices (issue #11783)
+
+`dummy` alone flanks each real row. Add `dummy_rows` to close the ring:
+`{"rows": 4, "cols": 4, "dummy": 1, "dummy_rows": 1}` draws 6 x 6 = 36 units,
+corners included. The well, the guard ring, the tap pads and every device
+mark are sized around the dummy rows too. Each dummy row repeats a real row's
+x positions: under `share_sd` the units over the real columns abut and share
+S/D segments as the real ones do (the dummy columns, corners included, stay
+isolated), and under `mirror` they are flipped like their column. A shared
+node between two dummy units is one node: `drc_hints.shared_sd_nodes` lists
+the real units' pairs only.
+
+By default the dummies carry the PDK's dummy-device marker and `klt extract`
+drops them. Set `dummy_marker: false` to keep them as devices, so a schematic
+can list each one and [`klt lvs`](lvs.md) checks that all are present and
+tied as intended. For the request above with `w_um`/`l_um` of 5, on sky130:
+
+| `dummy_marker`   | Extracted devices | `dummy_devices_dropped` | `device_count` |
+|------------------|-------------------|-------------------------|----------------|
+| `true` (default) | 16                | 20                      | 16             |
+| `false`          | 36                | 0                       | 16             |
+
+**With the marker off, extraction sees more devices than `device_count`
+reports.** `device_count` and `drc_hints.matched_group_id` keep meaning the
+real `rows x cols` array.
+
+The generator does not route the dummies. Set `dummy_ports: true` and tie each
+`D<k>_S`/`D<k>_D`/`D<k>_G` to its rail (for example through `klt
+gen-compose` `connectivity[]`; `gate_contact: true` puts the gates on the
+same metal as S/D), then list each dummy in the reference netlist with those
+nets — `VSS VSS VSS VSS` for an NMOS dummy tied off to the substrate rail.
 
 #### Tighter than the generator allows: draw your own primitives
 
