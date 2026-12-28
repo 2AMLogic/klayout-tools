@@ -28,7 +28,12 @@ not `klt --version`, if you need to detect this kind of drift. See
   accepts its own run. The schema-2 manifest already round-trips `top` as a
   list in its `request` block and compares the combined netlist's hash, so a
   bare `--attach` restores every top in order and an `--attach` with another
-  list is refused. `--dry-run --resume` validates a multi-top request;
+  list is refused -- including a `--top` list typed on a bare `--attach`,
+  which was previously restored over (single-`--top` runs too). A multi-top
+  run now reads, hashes and simulates its own
+  `<outdir>/extracted-dut.combined.spice`, so a concurrent run publishing to the same
+  default `-o` cannot change what it simulates or resumes. `--dry-run
+  --resume` validates a multi-top request;
   `--dry-run` with `--submit-only`/`--attach` keeps the dry run's own
   refusal. The other multi-top refusals are unchanged.
 

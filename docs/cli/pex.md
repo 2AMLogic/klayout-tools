@@ -224,7 +224,12 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   made absolute). `klt pex --attach pex-submit.json` with no layout, `--deck`
   or testbenches rebuilds the run from it, from any working directory. Any
   positional or `--deck` given alongside `--attach` keeps the original
-  behaviour (inputs re-given, hashes verified). A manifest written before
+  behaviour (inputs re-given, hashes verified). A `--top` typed on a bare
+  `--attach` must be the recorded list, in the same order, or the attach is
+  refused with `resume_fingerprint_mismatch` and no leg is collected
+  ([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)); when the
+  submit recorded no `--top`, the typed one is judged by the netlist hash.
+  A manifest written before
   schema 2 has no `request`: a bare `--attach` of it fails with
   `pex_manifest_no_request`. Without `--attach`, layout and `--deck` stay
   required (exit `2`). Per-invocation plumbing is **not** part of `request`
@@ -1362,6 +1367,15 @@ the combined file is written **only once every extraction has succeeded** —
 so a failed extraction names the top that failed and leaves `-o` untouched,
 never half-written.
 
+The same text is also written to `<outdir>/extracted-dut.combined.spice`, and that
+copy is what the run itself reads, hashes and simulates
+([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)). The run
+holds a lock on its `--outdir`, not on `-o`: runs with different `--outdir`s
+and no `-o` all publish to the same `<layout>.spice`, which then holds the
+netlist of whichever wrote last. The report's `netlist` names `-o` and
+`extraction.netlist_sha256` identifies the bytes this run simulated; the
+pin and DUT mismatch blocks name the copy.
+
 The combined file is the per-top files concatenated in `--top` order, with
 two edits:
 
@@ -1459,7 +1473,8 @@ original arguments. Two things carry the `--top` list:
 - **The extracted leg's identity is the combined netlist.** A sharded leg's
   resume fingerprint content-hashes every `.include`d file of its deck
   ([#8395](https://github.com/2AMLogic/klayout-tools/issues/8395)), and the
-  extracted leg's DUT `.include` names the combined netlist — so a retained
+  extracted leg's DUT `.include` names the run's own copy of the combined
+  netlist, `<outdir>/extracted-dut.combined.spice` — so a retained
   shard map or completion record written for one `--top` list is refused for
   another's with `resume_fingerprint_mismatch` (nothing of the first list's
   is reused; delete the map or drop `--resume`). Re-extracting the same
@@ -1471,7 +1486,8 @@ original arguments. Two things carry the `--top` list:
   `request` block, so a bare `--attach` restores every top in order; the
   manifest's `extracted_netlist_sha256` is the combined netlist's, so an
   `--attach` whose `--top` list is not the submitted one is refused with
-  `resume_fingerprint_mismatch` like any other changed input.
+  `resume_fingerprint_mismatch` like any other changed input. That holds for a
+  bare `--attach` with `--top` typed on it too.
 
 ## A switching digital block beside the analog cell (`--digital-in-place`)
 

@@ -2444,8 +2444,10 @@ def run_pex(
         "layout": env_provenance.repo_relative_path(
             layout_path or None, repo_root=repo_root
         ),
+        # Multi-top legs read a private copy; the report names `-o` (#11583).
         "netlist": env_provenance.repo_relative_path(
-            extracted_netlist_path or None, repo_root=outputs_root
+            extract_report.get("published_netlist_path", extracted_netlist_path),
+            repo_root=outputs_root,
         ),
         "reference_netlist": env_provenance.repo_relative_path(
             reference_netlist_path or None, repo_root=repo_root
