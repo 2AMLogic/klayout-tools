@@ -14717,6 +14717,11 @@ Put `exclude` at the top level of the request, alongside `corners`.
   same variant*, e.g. `"vb": "va*0.5"`), resolved host-side to a number
   before `alter <source>=<value>`; cycles, unknown names and malformed
   expressions are rejected before any corner runs, naming the offender. A
+  source that resolves to a non-finite number is rejected the same way,
+  naming the variant and the source: the `NaN`, `Infinity` or `-Infinity`
+  literal, an integer too large for a float, or an expression that evaluates
+  to one of them such as `"1e999"` or `"1e999 - 1e999"`
+  (see ["Non-finite numbers"](#non-finite-numbers)). A
   variant source overrides a same-named `corners.supply_v` key; the resolved
   values appear in `corners[].supply_v`. The `supply_v` rules apply to variant
   source keys (no waveform sources, no `.param`s). `exclude[]` entries may
@@ -17832,13 +17837,17 @@ member before it submits any: one refused member fails the set with
 
 A corner timeout error names `options.timeout_s`. Command-list errors include
 the `request.` prefix, for example `request.options.timeout_s` or
-`request.commands[0].timeout_s`.
+`request.commands[0].timeout_s`. A variant source error names the variant
+and the source, for example
+`corners.variants['a'].sources['vdd'] must be finite (got nan)`.
 
 Since [#10405](https://github.com/2AMLogic/klayout-tools/issues/10405) the
 list is:
 
 - each `corners.supply_v` and `corners.temperature_c` entry, and each
   `corners.units[]` record's `supply_v` values and `temperature_c`;
+- each `corners.variants[].sources` value, both as declared and as its
+  expression resolves ([#10430](https://github.com/2AMLogic/klayout-tools/issues/10430));
 - `options.timeout_s` and `options.wall_clock_budget_s`;
 - `measurements[].k_sigma`, `monte_carlo.k_sigma` and
   `monte_carlo.injected_scale`;
@@ -17862,11 +17871,9 @@ reached. Finite values are handled exactly as before, `0` included for
 either `k_sigma` and for `injected_scale`.
 
 This is a list of fields, not a rule for every number in a request. A field
-that is not on it follows its own entry in the tables above, and two are
+that is not on it follows its own entry in the tables above, and one is
 known to take these literals where the fields above do not:
 
-- `corners.variants[].sources.<src>` still accepts them
-  ([#10430](https://github.com/2AMLogic/klayout-tools/issues/10430)).
 - `batch.poll_interval_s` and `batch.poll_timeout_s` are refused when the
   batch configuration resolves, before any S3 write. A `--dry-run` on a host
   without a provision script and bucket does not parse them and can report
