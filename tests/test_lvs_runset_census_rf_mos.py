@@ -5,8 +5,8 @@ name the card by that class rather than by the model as written.
 Issue #11213: ``sg13g2.lvs`` reads the same ``rf*`` aliases, but maps every
 such card to its base model and keeps the mode as a parameter, so its census
 names the card after the base class and folds it with a base card of the same
-mode. The pinned-runset counterparts are in ``tests/test_lvs_runset_cmos5l_cards.py``
-and ``tests/test_lvs_runset_parallel_unit_cards.py``."""
+mode. See ``test_lvs_runset_cmos5l_cards.py`` and
+``test_lvs_runset_sg13g2_rf_mos_cards.py`` for the pinned RF MOS controls."""
 
 from __future__ import annotations
 
