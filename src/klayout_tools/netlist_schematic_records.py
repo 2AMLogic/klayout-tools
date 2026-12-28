@@ -3,14 +3,13 @@
 The field order and record boundaries follow read_xschem_file() and the
 load_* functions in xschem 3.4.7's save.c. Every check needs the same cursor:
 a missing number or brace can consume part of a subsequent record. So each
-gate of ``klt netlist`` that reads the schematics takes them from
-:func:`schematics` or :func:`sources` and walks them with :func:`records`,
-and keeps only its own selection of records, warning handling and reporting.
+gate of ``klt netlist`` that reads the schematics takes the files from
+:mod:`klayout_tools.netlist_sources`, walks them with :func:`records`, and
+keeps only its own selection of records, warning handling and reporting.
 """
 
 from __future__ import annotations
 
-import os
 import platform
 import re
 from collections.abc import Callable, Iterable, Iterator
@@ -112,19 +111,6 @@ RECORD_SHAPES: dict[bytes, str] = {
 }
 # glibc scans %d with strtol, then assigns the result to a C int.
 _LONG_MAX = (1 << (8 * sizeof(c_long) - 1)) - 1
-
-#: Each ``** sch_path:`` of an exported deck, with the two lines xschem
-#: writes above it for a subcircuit: ``* expanding   symbol:  gen.py(1) # of
-#: pins=1``, naming the program when a generator printed the subcircuit and
-#: the symbol otherwise, then ``** sym_path:``.
-_DECK_SOURCES_RE = re.compile(
-    rb"^(?:\*[ \t]+expanding[ \t]+symbol:[ \t]+([^\r\n]+?)"
-    rb"[ \t]+#[ \t]+of[ \t]+pins=\d+\r?\n"
-    rb"\*\*[ \t]*sym_path:[^\n]*\n)?\*\*[ \t]*sch_path:[ \t]*(.*?)[ \t]*\r?$",
-    re.MULTILINE,
-)
-#: A file whose first record is xschem's version record.
-_VERSION_RECORD_RE = re.compile(_WS + rb"v" + _WS + rb"\{")
 
 
 def string_end(data: bytes, brace: int) -> int | None:
@@ -352,6 +338,7 @@ def records(
     layer_count: int | None = None,
     *,
     loaded: set[bytes | None] | None = None,
+    embedded: bool = False,
     resume: Callable[[Record], int] | None = None,
 ) -> Iterator[Record]:
     """Follow xschem's reader record by record through schematic ``data``.
@@ -362,7 +349,9 @@ def records(
     ``embedded`` set; a ``]`` inside a string does not close it. A definition
     of a symbol already loaded is skipped a line at a time to the first line
     that starts with ``]``, and yields nothing. ``loaded`` holds the symbol
-    references loaded before this sheet, and gains this sheet's.
+    references loaded before this sheet, and gains this sheet's. A symbol file
+    starts inside its definition: read it with ``embedded=True``, as xschem's
+    ``load_sym_def()`` does.
 
     ``resume`` may move the cursor after a record, for a gate that knows where
     xschem stopped: called with the record, it returns where the next one is
@@ -371,7 +360,6 @@ def records(
     loaded = set() if loaded is None else loaded
     instances: set[bytes | None] = set()
     instance: bytes | None = None
-    embedded = False
     pos = 0
     while (tag := TAG_RE.search(data, pos)) is not None:
         bracket = _bracket(data, tag, embedded, instance, loaded)
@@ -400,89 +388,6 @@ def attributes_end(data: bytes, pos: int) -> int:
         return line_end(data, pos)
     closed = string_end(data, opening)
     return len(data) if closed is None else line_end(data, closed)
-
-
-def _generator(symbol: bytes, path: bytes) -> bool:
-    """Whether the deck says xschem ran ``path`` as a generator: its
-    ``* expanding symbol:`` line names the program, with its arguments."""
-    command, opening, _ = symbol.partition(b"(")
-    return (
-        bool(opening)
-        and symbol.endswith(b")")
-        and os.path.basename(command) == os.path.basename(path)
-    )
-
-
-def deck_sources(work_dir: str, decks: Iterable[str]) -> Iterator[tuple[str, bool]]:
-    """``(path, generator)`` for each ``** sch_path:`` of the exported
-    ``decks`` (file names in ``work_dir``), in the order xschem wrote them.
-    ``generator`` is set when the deck names a generator xschem ran."""
-    for name in decks:
-        with open(os.path.join(work_dir, name), "rb") as handle:
-            for symbol, path in _DECK_SOURCES_RE.findall(handle.read()):
-                yield os.fsdecode(path), _generator(symbol, path)
-
-
-def _program(real: str, data: bytes, top: bool) -> bool:
-    """Whether xschem ran ``real`` instead of reading it as a schematic. A
-    file that starts with ``#!`` is a program wherever it is named. One
-    without that line has to be executable to be run, so a file that is
-    executable is a schematic only when it starts with xschem's version
-    record, which every schematic xschem saves does. The top sheet, ``top``,
-    xschem reads whatever its permissions."""
-    if data.startswith(b"#!"):
-        return True
-    return not top and os.access(real, os.X_OK) and not _VERSION_RECORD_RE.match(data)
-
-
-def read_sources(
-    named: Iterable[tuple[str, bool]],
-) -> Iterator[tuple[str, bytes | None]]:
-    """``(path, content)`` of each distinct source in ``named``, a
-    ``(path, generator)`` pair per candidate in first-seen order.
-
-    A generator's content is ``None``: its text is a program, never a
-    schematic, and what it printed is not on disk. A deck says so with
-    ``generator``; otherwise :func:`_program` decides from the file. A path
-    that cannot be read here is skipped.
-    """
-    seen: set[str] = set()
-    for index, (path, generator) in enumerate(named):
-        try:
-            real = os.path.realpath(path)
-            if real in seen:
-                continue
-            if generator:
-                data = None
-            else:
-                with open(real, "rb") as handle:
-                    data = handle.read()
-        except (OSError, ValueError):  # ValueError: a NUL byte in the path
-            continue
-        seen.add(real)
-        if data is not None and _program(real, data, index == 0):
-            data = None
-        yield path, data
-
-
-def sources(
-    schematic: str, work_dir: str, decks: Iterable[str]
-) -> Iterator[tuple[str, bytes | None]]:
-    """``(path, content)`` of each distinct source of the run in the order
-    xschem read it: ``schematic``, then each one the exported ``decks`` name
-    in a ``** sch_path:`` comment. A generator's content is ``None``; see
-    :func:`read_sources` for which sources are generators."""
-    return read_sources(chain([(schematic, False)], deck_sources(work_dir, decks)))
-
-
-def schematics(
-    schematic: str, work_dir: str, decks: Iterable[str]
-) -> Iterator[tuple[str, bytes]]:
-    """``(path, content)`` of each distinct schematic xschem read as a file:
-    :func:`sources` without the generator programs."""
-    for path, data in sources(schematic, work_dir, decks):
-        if data is not None:
-            yield path, data
 
 
 def shown(data: bytes, begin: int, end: int) -> str:

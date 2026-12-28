@@ -45,6 +45,7 @@ from .decks import DerivedLayer
 from .drc_butted_enclosed_spec import ButtedDiffusionSpec
 from .drc_check_kinds import _GRID_CHECKS
 from .drc_operand_spec import OperandSpec
+from .drc_poly_res import PolyResSpec
 
 #: ``(source_cell, source_path)`` -- both ``None`` when unattributed.
 Attribution = tuple[str | None, list[str] | None]
@@ -225,20 +226,20 @@ def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
     """The drawn layers a ``rule`` marker is made of: what the checked region
     is built from and, for a two-layer rule, its other operand.
 
-    A derived region contributes the layers its derivation takes geometry
-    from -- ``base``, plus ``intersect_with`` where the mode clips or joins
-    it -- and not ``rule.layer``, which on a derived rule is only the
-    reporting name; a butted-enclosure rule (issue #11309) adds the cut and
-    the butted implant to that. A layer that merely *selects* whole polygons
-    or edges (a voltage marker, the poly that scopes ``gate_endcap``, a well
-    context, the zone a ``"scope_other"`` rule selects with, issue #11285,
-    the other implant of a butted pair) forms no part of a marker and is
-    deliberately absent; a ``"scope_other"`` marker is made of the raw
-    ``layer`` shapes its selected polygons are measured against.
+    A derived region contributes the layers its derivation takes geometry from --
+    ``base``, plus ``intersect_with`` where the mode clips or joins it -- and not
+    ``rule.layer``, which on a derived rule is only the reporting name; a
+    butted-enclosure rule (issue #11309) adds the cut and the butted implant to
+    that. A layer that merely *selects* whole polygons or edges (a voltage marker,
+    the poly that scopes ``gate_endcap``, a well context, the zone a
+    ``"scope_other"`` rule selects with, issue #11285, the other implant of a
+    butted pair) forms no part of a marker and is deliberately absent; a
+    ``"scope_other"`` marker is made of the raw ``layer`` shapes its selected
+    polygons are measured against.
     """
     derived = rule.derived_layer
     operand = rule.region_spec
-    if isinstance(operand, OperandSpec):
+    if isinstance(operand, (OperandSpec, PolyResSpec)):
         layers = set(operand.geometry_layers())
     elif isinstance(operand, ButtedDiffusionSpec):
         layers = {rule.layer, *operand.geometry_layers()}
@@ -327,10 +328,9 @@ def _single_owner_chain(
     ``None``): the single child whose subtree owns a source shape touching
     ``bbox``, then the single such child below it, and so on.
 
-    The walk stops where the owners fork -- no single child owns, or the cell
-    draws a source shape of its own -- so every placement it returns has a
-    subtree holding *all* of the marker's source shapes that lie below
-    ``start``.
+    The walk stops where the owners fork -- no single child owns, or the cell draws
+    a source shape of its own -- so every placement it returns has a subtree
+    holding *all* of the marker's source shapes that lie below ``start``.
     """
     import klayout.db as kdb
 

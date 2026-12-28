@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from tempfile import TemporaryDirectory
 
 from ._text import read_text
-from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_base import FunctionalVerificationError, _icarus_options
 
 # Keep escaped identifiers and the language names consumed by `begin_keywords.
 _LANGUAGE = r"(?:1364|1800)-\d{4}(?:-noconfig)?"
@@ -93,6 +93,7 @@ _UNIT_NEUTRAL_SWITCHES = {
     "-v",
     "-tvvp",
     "-gspecify",
+    "-gno-specify",
     "-ginterconnect",
     "-gsupported-assertions",
     "-Tmin",
@@ -140,33 +141,11 @@ def _non_system_verilog_generation(args: list[str]) -> str | None:
     return verilog_generation
 
 
-# The letters to which the iverilog driver's getopt gives an operand, -T aside
-# (Icarus 13.0: "B:c:D:d:Ef:g:hl:I:iL:M:m:N:o:P:p:RSs:T:t:uvVW:y:Y:").
-_OPERAND_OPTIONS = frozenset("BcDdfgIlLMmNoPpstWyY")
-
-
 def _corner_build_arg(args: list[str]) -> str | None:
-    """Return the entry in which Icarus would read a ``-T`` option, if any.
-
-    Follows the driver's getopt. A letter that takes an operand consumes the
-    rest of its entry, or else the next entry. Any other letter can be
-    followed by more options in the same entry (``-vTmax``). That includes a
-    letter this table does not know, so a new flag cannot hide a corner.
-    """
-    entries = iter(args)
-    for entry in entries:
-        if entry == "--":
-            break
-        if not entry.startswith("-"):
-            continue  # A source file. GNU getopt keeps scanning past it.
-        for end, letter in enumerate(entry[1:], 2):
-            if letter == "T":
-                return entry
-            if letter in _OPERAND_OPTIONS:
-                if end == len(entry):
-                    next(entries, None)
-                break
-    return None
+    """Return the entry in which Icarus would read a ``-T`` option, if any."""
+    return next(
+        (entry for entry, letter, _ in _icarus_options(args) if letter == "T"), None
+    )
 
 
 def _active_sources(

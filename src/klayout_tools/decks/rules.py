@@ -23,6 +23,7 @@ from typing import Any
 
 from ..drc_butted_enclosed_spec import ButtedDiffusionSpec
 from ..drc_operand_spec import OperandSpec
+from ..drc_poly_res import PolyResSpec
 
 
 @dataclass(frozen=True)
@@ -225,13 +226,12 @@ class RuleProvenance:
     :class:`DrcRule` was transcribed from (issue #747, the deck-compiler
     proposal's `§5 item 2 <../../docs/design/deck-compiler-proposal.md>`_).
 
-    Every rule in ``sky130.py``/``gf180mcu.py`` already carries a *prose*
-    citation in its own inline comment (a source repo, file, and official
-    rule id -- e.g. ``# sky130.lydrc rule "poly.1a"``); that prose is real,
-    specific, and re-verifiable by a human, but not queryable. ``provenance``
-    turns the same information into a structured field so a caller (or a
-    coverage-audit script) can ask "which rules trace to open-pdks commit X"
-    without grepping Python source comments by hand.
+    Every rule in ``sky130.py``/``gf180mcu.py`` already carries a *prose* citation in
+    its own inline comment (a source repo, file, and official rule id -- e.g.
+    ``# sky130.lydrc rule "poly.1a"``); that prose is real, specific, and re-verifiable
+    by a human, but not queryable. ``provenance`` turns the same information into a
+    structured field so a caller (or a coverage-audit script) can ask "which rules
+    trace to open-pdks commit X" without grepping Python source comments by hand.
 
     ``source_repo`` is the upstream repository the value was transcribed
     from, as ``"owner/repo"`` (e.g. ``"fossi-foundation/open-pdks"``,
@@ -534,17 +534,15 @@ class DrcRule:
     claim a specific DRM scope, extracts exactly as it did before the field
     existed.
 
-    ``provenance`` (issue #747) is a machine-readable, **per-rule** citation
-    of the exact upstream source line/table row this rule was transcribed
-    from -- see :class:`RuleProvenance` for its fields and how it differs
-    from the deck-level-aggregated ``scope`` above (short version: ``scope``
-    answers "what DRM section/rule-id family does this deck claim," shared
-    by many rules; ``provenance`` answers "what exact upstream file and
-    official rule id did *this* rule come from," unique per rule).
-    ``None`` (the default) means no structured provenance has been
-    backfilled for this rule yet -- the prose citation in its own inline
-    comment remains the only record, exactly as for every rule before this
-    field existed.
+    ``provenance`` (issue #747) is a machine-readable, **per-rule** citation of the
+    exact upstream source line/table row this rule was transcribed from -- see
+    :class:`RuleProvenance` for its fields and how it differs from the
+    deck-level-aggregated ``scope`` above (short version: ``scope`` answers "what DRM
+    section/rule-id family does this deck claim," shared by many rules; ``provenance``
+    answers "what exact upstream file and official rule id did *this* rule come from,"
+    unique per rule). ``None`` (the default) means no structured provenance has been
+    backfilled for this rule yet -- the prose citation in its own inline comment remains
+    the only record, exactly as for every rule before this field existed.
 
     ``area_min_dbu2`` / ``area_max_dbu2`` (issue #812) are the fields
     ``check="area"`` uses instead of ``threshold_dbu``: a minimum and/or
@@ -682,11 +680,10 @@ class DrcRule:
     90 permits axis-aligned edges and 45 also permits both diagonals. Each
     boundary edge of the merged layer outside those directions is one violation.
 
-    ``"net_space"`` (issue #3572) is a net-aware spacing check: like
-    ``"space"`` it measures ``layer`` against itself at ``threshold_dbu``,
-    but reports only facing edges of polygons on *different* nets, as
-    decided by ``net_spec`` (:class:`NetSpaceSpec`, required). An isolated
-    polygon (no tap) is its own net.
+    ``"net_space"`` (issue #3572) is a net-aware spacing check: like ``"space"`` it
+    measures ``layer`` against itself at ``threshold_dbu``, but reports only facing
+    edges of polygons on *different* nets, as decided by ``net_spec``
+    (:class:`NetSpaceSpec`, required). An isolated polygon (no tap) is its own net.
 
     ``requires_any_layer`` (issue #2634) skips this rule entirely -- the
     same ``coverage.rules_skipped`` path a missing ``layer``/``other_layer``
@@ -822,7 +819,12 @@ class DrcRule:
     other_layer_selection: str | None = None
     layer_selection: str | None = None
     region_spec: (
-        CompCoverageSpec | TapDistanceSpec | OperandSpec | ButtedDiffusionSpec | None
+        CompCoverageSpec
+        | TapDistanceSpec
+        | OperandSpec
+        | PolyResSpec
+        | ButtedDiffusionSpec
+        | None
     ) = None
     net_spec: NetSpaceSpec | None = None
     report_escapes: bool = True

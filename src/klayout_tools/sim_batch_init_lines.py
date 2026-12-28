@@ -50,9 +50,9 @@ def refuse_map(
 
     if document.get(INIT_KEYED) is True:
         return
-    if document.get("request_sha256") in (
-        sim_batch_shards.request_sha256(request),
-        sim_batch_shards.legacy_request_sha256(request),
+    if (
+        sim_batch_shards.shard_map_mismatch(document, request, require_digest=True)
+        is None
     ):
         return
     if action == "--attach":

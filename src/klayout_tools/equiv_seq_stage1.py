@@ -23,6 +23,7 @@ from .equiv_fsm_reset import run_reset_check
 from .equiv_opaque import stage1_failure_report
 from .equiv_pdk import _PdkLiberty
 from .equiv_report import _build_report
+from .equiv_reset_start import with_reset_echo
 from .equiv_stage import (
     EQUIV_ALL_PROVEN_RE,
     STAGE1_ALL_PROVEN,
@@ -244,6 +245,7 @@ class _SequentialReportContext:
     run_yosys: Callable[..., Any] = _run_yosys_subprocess
     elaborated_path: str | None = None
     stage1_completed: bool = True
+    reset: dict[str, Any] | None = None
 
     def check_transition(self) -> TransitionOutcome:
         return run_transition_check(
@@ -356,7 +358,7 @@ class _SequentialReportContext:
             at = [key for key, _ in items].index("port_map") + 1
             items.insert(at, ("fsm_encoding", self.fsm_encoding.path))
             items.append(("reset_check", reset.block if reset is not None else None))
-        return dict(items)
+        return with_reset_echo(dict(items), self.reset)
 
 
 def _finish_stage1(

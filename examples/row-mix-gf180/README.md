@@ -88,9 +88,9 @@ verticals and the `ny` trunk. **Every routing coordinate is hand-chosen** (see
 All three on one backend, curated gf180mcu deck, in-process `klayout.db`, no
 standalone KLayout and no PDK install:
 
-- **`klt drc` curated deck: `clean`, 0 violations**, 48 rules checked, 103
+- **`klt drc` curated deck: `clean`, 0 violations**, 48 rules checked, 115
   inapplicable to the geometry. This is **not** full coverage: the report's
-  `coverage.unmodeled_rules` lists 726 rules the deck does not transcribe
+  `coverage.unmodeled_rules` lists 714 rules the deck does not transcribe
   (gf180mcu `DF.*_MV`, `MT.2b`/`MT.3`/`MT.4`, `MT30.*`, `MSLOT<n>.*`, the
   `DF.*_LV` remainder, antenna, dummy fill and density rules, …). Since
   #10165 that list names every id the PDK's own runset emits on the 5LM
