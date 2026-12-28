@@ -141,6 +141,14 @@ def test_only_the_failed_cold_start_runs_again_until_it_passes(
 
     # A direct --check of the resumed envelope sees no drift from the marks.
     monkeypatch.delenv(LEDGER_ENV)
+    if records:
+        # The pair --records just wrote is unstaged, and --check names that
+        # before it passes the file (issue #11578): stage it, as a user must.
+        assert _attest(inventory, "--check", str(out)) == 3
+        unstaged = json.loads(capsys.readouterr().out)
+        assert [entry["committed"] for entry in unstaged["drift"]] == ["untracked"]
+        _launches(tmp_path)
+        _git(repo, "add", str(records_path))
     assert _attest(inventory, "--check", str(out)) == 0
     checked = json.loads(capsys.readouterr().out)
     assert (checked["status"], checked["drift"]) == ("match", [])
