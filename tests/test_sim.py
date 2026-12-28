@@ -10065,14 +10065,16 @@ def test_integration_supply_and_temperature_sweep(tmp_path):
 @_SKIP_NO_NGSPICE
 def test_integration_timeout_is_killed_and_classified(tmp_path):
     _write_body(tmp_path)
-    # Ten million time steps take seconds, far past the budget on any machine.
-    # A short run with a tiny budget is not enough: ngspice can finish before
-    # the timeout is first checked. Many more steps fail on memory instead.
+    # Ten million internal steps (1 ns over 10 ms) take seconds, far past the
+    # budget on any machine. A short run with a tiny budget is not enough:
+    # ngspice can finish before the timeout is first checked. The 1 us output
+    # step keeps the saved data small, because newer ngspice versions refuse to
+    # start when the output would not fit in free memory.
     request = _write_request(
         tmp_path,
         {
             "netlist": "body.spice",
-            "analysis": {"kind": "tran", "args": "1n 10m 0 1n"},
+            "analysis": {"kind": "tran", "args": "1u 10m 0 1n"},
             "options": {"timeout_s": 0.1},
         },
     )
