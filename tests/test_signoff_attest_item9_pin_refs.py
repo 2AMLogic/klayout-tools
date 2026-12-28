@@ -284,3 +284,102 @@ def test_truncated_gzip_reference_fails_the_check_without_raising(tmp_path):
 
     assert envelope["status"] == "fail"
     assert _pin_check(envelope, "tools")["passed"] is False
+
+
+_MAJOR_REF = {"from": "config/toolchain.json", "key": "major"}
+_PDK = {"name": "sky130A", "revision": "0fe599b2"}
+
+
+def _wrong_type(name: str, kind: str) -> str:
+    return f"pins.tools.{name} is not a string (got {kind})"
+
+
+@pytest.mark.parametrize(
+    "leaf, kind",
+    [
+        (_MAJOR_REF, "int"),
+        (3, "int"),
+        (3.5, "float"),
+        (True, "bool"),
+        (None, "NoneType"),
+        (["3"], "list"),
+        ({"major": "3"}, "dict"),
+    ],
+)
+def test_non_string_tool_version_names_the_tool_and_type(tmp_path, leaf, kind):
+    _, inventory = _toolchain_repo(
+        tmp_path, {"pdk": _PDK, "tools": {"x": leaf}}, {"major": 3}
+    )
+
+    envelope = build_attestation(9, inventory)
+
+    assert envelope["status"] == "fail"
+    tools = _pin_check(envelope, "tools")
+    assert tools["passed"] is False
+    assert tools["value"] is None
+    assert tools["reason"] == f"wrong type: {_wrong_type('x', kind)}"
+    assert "reason" not in _pin_check(envelope, "pdk")
+
+
+@pytest.mark.parametrize(
+    "target, kind", [(False, "bool"), (0, "int"), ([], "list"), ({}, "dict")]
+)
+def test_reference_to_a_falsy_non_string_is_still_wrong_typed(tmp_path, target, kind):
+    _, inventory = _toolchain_repo(
+        tmp_path, {"tools": {"x": _MAJOR_REF}}, {"major": target}
+    )
+
+    tools = _pin_check(build_attestation(9, inventory), "tools")
+
+    assert tools["reason"] == f"wrong type: {_wrong_type('x', kind)}"
+    assert tools["resolved_from"] == {"x": _MAJOR_REF}
+
+
+def test_every_wrong_typed_tool_is_named_in_name_order(tmp_path):
+    _, inventory = _toolchain_repo(
+        tmp_path,
+        {"tools": {"zeta": 1, "ok": "1.0", "alpha": _MAJOR_REF}},
+        {"major": 3},
+    )
+
+    tools = _pin_check(build_attestation(9, inventory), "tools")
+
+    assert tools["reason"] == (
+        f"wrong type: {_wrong_type('alpha', 'int')}; {_wrong_type('zeta', 'int')}"
+    )
+
+
+def test_wrong_type_reason_reaches_text_output(tmp_path, capsys):
+    _, inventory = _toolchain_repo(
+        tmp_path, {"pdk": _PDK, "tools": {"x": _MAJOR_REF}}, {"major": 3}
+    )
+    capsys.readouterr()
+
+    code = main(["signoff", "--attest", "9", "--inventory", inventory])
+
+    assert code == 3
+    assert (
+        f"[FAIL] pin tools: wrong type: {_wrong_type('x', 'int')}"
+        in capsys.readouterr().out.splitlines()
+    )
+
+
+@pytest.mark.parametrize(
+    "pins",
+    [
+        {},
+        {"tools": {}},
+        {"tools": {"x": ""}},
+        {"tools": {"x": {"from": "config/absent.json", "key": "major"}}},
+        {"tools": {"x": {"from": "config/toolchain.json", "key": "absent"}}},
+        {"tools": {"x": {"from": "config/toolchain.json", "key": "empty"}}},
+        {"tools": {"x": {"from": "config/toolchain.json", "key": 5}}},
+    ],
+)
+def test_missing_or_unresolvable_tool_is_not_called_wrong_typed(tmp_path, pins):
+    _, inventory = _toolchain_repo(tmp_path, pins, {"major": 3, "empty": ""})
+
+    tools = _pin_check(build_attestation(9, inventory), "tools")
+
+    assert tools["passed"] is False
+    assert "reason" not in tools

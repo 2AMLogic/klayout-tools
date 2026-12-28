@@ -115,6 +115,8 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "options.ngspice_init": "0.7.0",
     # 4186f747e (#5738), first in v0.10.0: an older deck runner drops the lines (#9024).
     "decks[] options.ngspice_init": "0.10.0",
+    # 0f4a9e37b (#9908), first in v0.10.8: an older deck runner drops the pin (#11400).
+    "decks[] options.threads_per_worker": "0.10.8",
     # 75f738422 options.ngspice_options (#3111); first in v0.8.0
     # (`git tag --contains 75f738422` -> v0.8.0 only, #4212).
     "options.ngspice_options": "0.8.0",
@@ -128,6 +130,7 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     # (`git tag --contains b24141ef9`). An older runner ignores the axis and
     # runs one default corner.
     "corners.units": "0.8.0",
+    "corners.units[].params": None,  # #10667: untagged; older runners refuse it
     # 0380f2a05 corners.temperature_param, after v0.7.0; first in v0.8.0
     # (`git tag --contains 0380f2a05`).
     "corners.temperature_param": "0.8.0",
@@ -229,8 +232,7 @@ def _batch_job_tool_label(remote_request: dict[str, Any]) -> str:
 
 
 #: `aws` CLI profile *name* the submit path runs under by default -- 2am's
-#: ``BATCH_SUBMIT_PROFILE``. A profile name is not a credential (see this
-#: module's docstring); overridable via ``request.batch.profile``.
+#: ``BATCH_SUBMIT_PROFILE`` (no credential); overridable via ``request.batch.profile``.
 DEFAULT_BATCH_PROFILE = "batch-runner-submit"
 
 #: S3 key prefix jobs live under, when neither the request nor the fleet
@@ -414,9 +416,8 @@ MAX_JOB_SECONDS_ENV = "KLT_BATCH_MAX_JOB_SECONDS"
 #: 2am's own fleet config, read (never written) from beside the resolved
 #: provision script -- the file whose ``BATCH_JOB_BUCKET``/``BATCH_JOBS_PREFIX``
 #: values 2am's docs describe as bound to the IAM policy the submit identity
-#: was minted under. Reading it is how this module avoids baking a bucket
-#: name into source while still having a working default on any host that
-#: has the script.
+#: was minted under. Reading it is how this module avoids baking a bucket name
+#: into source while still having a working default on any host that has the script.
 FLEET_CONFIG_FILENAME = "batch-fleet.env"
 
 
@@ -446,9 +447,9 @@ class BatchClientInterrupted(BatchError):
     """SIGINT/SIGTERM arrived while waiting on a submitted job (issue #3065).
 
     Re-raised by :func:`_run_batch` as a ``SimError`` carrying
-    :data:`BATCH_INTERRUPTED_CODE`. The fleet exposes no cancel primitive, so
-    the remote job keeps running; the message names it so the caller can
-    tell whether resubmitting would pay twice.
+    :data:`BATCH_INTERRUPTED_CODE`. Stopping the client does not cancel the
+    remote job; the message names it so the caller can tell whether
+    resubmitting would pay twice, or withdraw it with ``klt sim --cancel``.
     """
 
     def __init__(self, message: str, *, job_id: str, signum: int) -> None:

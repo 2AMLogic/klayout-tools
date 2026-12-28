@@ -8,7 +8,7 @@ the ``"source_cell"`` / ``"source_path"`` pair (both ``None`` when no single
 placement can be named; the caller's top-cell attribution is then the only
 honest answer).
 
-Three attribution rules live here:
+The curated engine uses these attribution rules:
 
 - :func:`attribute_to_instance` -- the containment lookup: the innermost
   placement whose bounding box wholly contains the violation's ``bbox``. Right
@@ -17,11 +17,12 @@ Three attribution rules live here:
   can land on a child's boundary without the child having drawn anything
   there, and a marker on a *derived* polygon can leave the bbox of the
   placement that drew it altogether.
-- :func:`attribute_marker` -- the rule for every non-``"ongrid"`` marker of the
-  curated engine (issue #9548): the innermost containing placement that owns a
-  source shape of the marker, unless a deeper placement owns all of them --
-  which is also the answer when no containing placement owns any. A marker is
-  thereby filed under nobody that drew none of it.
+- :func:`attribute_marker` -- the rule for other markers (issue #9548): the
+  innermost containing placement that owns a source shape of the marker,
+  unless a deeper placement owns all of them. That placement is also the
+  answer when no containing placement owns any.
+- clipped-operand spacing -- the deepest placement enclosing the
+  source shapes of both measured edges in a clipped-operand spacing pair.
 - :func:`attribute_grid_marker` -- the rule for ``"ongrid"`` point markers on a
   physical layer (issue #6447). The check runs on the *merged* region, whose
   boundary gains T-vertices where one shape's edge crosses another's. A
@@ -41,7 +42,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from .decks import DerivedLayer
 from .drc_check_kinds import _GRID_CHECKS
+from .drc_operand_spec import OperandSpec
 
 #: ``(source_cell, source_path)`` -- both ``None`` when unattributed.
 Attribution = tuple[str | None, list[str] | None]
@@ -210,26 +213,43 @@ def attribute_marker(rule: Any, cell: Any, bbox: Any) -> Attribution:
     return chain[-1][0][-1], chain[-1][0]
 
 
+def _derived_geometry_layers(derived: DerivedLayer) -> set[tuple[int, int]]:
+    """Drawn layers that supply geometry to a derived region."""
+    layers = {derived.base}
+    if derived.mode in ("sized_intersection", "union") and (
+        derived.intersect_with is not None
+    ):
+        layers.add(derived.intersect_with)
+    return layers
+
+
 def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
     """The drawn layers a ``rule`` marker is made of: what the checked region
-    is built from and, for a two-layer rule, ``other_layer``.
+    is built from and, for a two-layer rule, its other operand.
 
     A derived region contributes the layers its derivation takes geometry
     from -- ``base``, plus ``intersect_with`` where the mode clips or joins
     it -- and not ``rule.layer``, which on a derived rule is only the
     reporting name. A layer that merely *selects* whole polygons or edges (a
-    voltage marker, the poly that scopes ``gate_endcap``, a well context)
-    forms no part of a marker and is deliberately absent.
+    voltage marker, the poly that scopes ``gate_endcap``, a well context,
+    the zone a ``"scope_other"`` rule selects with, issue #11285) forms no
+    part of a marker and is deliberately absent; a ``"scope_other"`` marker
+    is made of the raw ``layer`` shapes its selected polygons are measured
+    against.
     """
     derived = rule.derived_layer
-    if derived is None:
+    operand = rule.region_spec
+    if isinstance(operand, OperandSpec):
+        layers = set(operand.geometry_layers())
+    elif derived is None or derived.mode == "scope_other":
         layers = {rule.layer}
     else:
-        layers = {derived.base}
-        if derived.mode in ("sized_intersection", "union"):
-            layers.add(derived.intersect_with)
+        layers = _derived_geometry_layers(derived)
     if rule.other_layer is not None:
         layers.add(rule.other_layer)
+    other = rule.other_derived_layer
+    if other is not None:
+        layers.update(_derived_geometry_layers(other))
     return tuple(layers)
 
 

@@ -15,7 +15,12 @@ the CLI adds them to the *live* ``--format json`` result only, after any
 - which ledger entry served a command that was not launched at all
   (``reused``, issue #8481), plus the report of the ledger write for one
   that was -- the wrapper ``klt signoff --record-run`` reads that report,
-  an attestation never does.
+  an attestation never does;
+- why ``--retry-failed`` launched a command an earlier run had passed
+  (``launched_again``, issue #11132);
+- a warning a passing command printed (``warnings``, issue #10799): the
+  whole merged output is read for it, where the tail above is kept for
+  failures only.
 
 None is ever written to an ``-o`` file, appears in a ``--check`` diff, or
 is produced by an attestation builder: a wall-clock value never repeats, so
@@ -29,11 +34,14 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import signoff_attest_ledger as ledger
-from .signoff_attest_env import command_env
+from . import signoff_attest_retry as retry
+from ._engine_proc import run_with_group_stop
+from .signoff_attest_env import command_env, scratch_argv
+from .signoff_attest_warnings import printed_warnings
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 
 
@@ -44,6 +52,9 @@ class CommandEvidence:
     duration_s: float | None = None
     output_tail: str = ""
     reused: dict[str, Any] | None = None
+    carried: dict[str, Any] | None = None
+    launched_again: dict[str, Any] | None = None
+    warnings: tuple[dict[str, str], ...] = ()
 
 
 # Bounded tail of a failing command's captured output (issue #4698). Held out
@@ -67,7 +78,8 @@ def _bound_evidence(check: Mapping[str, Any]) -> CommandEvidence | None:
 def bind_check_evidence(check: dict[str, Any]) -> dict[str, Any]:
     """Bind the evidence of the command run that just produced ``check`` to
     this specific check occurrence, and mark ledger-sourced results in the
-    envelope itself (``"ledger_sourced": True``).
+    envelope itself (``"ledger_sourced": True``), plus ``"carried"`` when
+    ``--retry-failed`` took it from an earlier run.
 
     Preserving evidence per check occurrence avoids collisions when two
     checks share ``argv`` and ``cwd`` (different timeouts or nonadjacent
@@ -77,6 +89,8 @@ def bind_check_evidence(check: dict[str, Any]) -> dict[str, Any]:
         _check_evidence[id(check)] = (check, evidence)
         if evidence.reused is not None:
             check["ledger_sourced"] = True
+        if evidence.carried is not None:
+            check["carried"] = dict(evidence.carried)
     return check
 
 
@@ -180,6 +194,36 @@ def command_duration(check: Mapping[str, Any]) -> float | None:
     return _durations.get((tuple(check.get("argv") or ()), check.get("cwd", "")))
 
 
+# The warnings each command this run launched printed (issue #10799): a
+# passing command's included, since a warning that leaves the exit code alone
+# is otherwise reported nowhere. Read from the whole merged output, unlike the
+# tail above, and attached to passing and failing checks alike.
+_warnings: dict[tuple[tuple[str, ...], str], tuple[dict[str, str], ...]] = {}
+
+
+def command_warnings(check: Mapping[str, Any]) -> tuple[dict[str, str], ...]:
+    """The ``{"code", "file"}`` warnings the command ``check`` printed in the
+    most recent attestation run, or ``()``."""
+    bound = _bound_evidence(check)
+    if bound is not None:
+        return bound.warnings
+    if check.get("check") == "command" and _check_evidence:
+        return ()
+    return _warnings.get((tuple(check.get("argv") or ()), check.get("cwd", "")), ())
+
+
+def attach_warnings(envelope: Mapping[str, Any]) -> None:
+    """Add the additive ``warnings`` list to each command check of
+    ``envelope`` that printed one (in place) -- a passing check included.
+    Live-result only: call after the envelope has been written or diffed,
+    never before."""
+    for check in (envelope.get("attestation") or {}).get("checks") or []:
+        if check.get("check") == "command":
+            warnings = command_warnings(check)
+            if warnings:
+                check["warnings"] = [dict(warning) for warning in warnings]
+
+
 def attach_durations(envelope: Mapping[str, Any]) -> None:
     """Add the additive ``duration_s`` float to each command check of
     ``envelope`` that this run actually launched (in place) -- passing,
@@ -241,6 +285,16 @@ def attach_reuse(envelope: Mapping[str, Any]) -> None:
                 check["reused"] = evidence
 
 
+def attach_launched_again(envelope: Mapping[str, Any]) -> None:
+    """Add the additive ``launched_again`` object to each command check of
+    ``envelope`` that ``--retry-failed`` launched although an earlier run had
+    passed it (in place). Live-result only, like :func:`attach_reuse`."""
+    for check in (envelope.get("attestation") or {}).get("checks") or []:
+        bound = _bound_evidence(check)
+        if bound is not None and bound.launched_again is not None:
+            check["launched_again"] = dict(bound.launched_again)
+
+
 def recorded_run(check: Mapping[str, Any]) -> dict[str, Any] | None:
     """The ledger write for the command ``check`` in the most recent run --
     the evidence :func:`attach_reuse` describes, or ``{"error": <reason>}``
@@ -250,16 +304,18 @@ def recorded_run(check: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def reset_command_side_channels() -> None:
     """Start-of-build reset for every live side channel: forget every
-    recorded output tail, wall time and ledger reuse, so a later build in
-    the same process cannot serve an earlier build's values to a check it
-    did not run (issues #5817, #6804, #8481). Each attestation builder
-    calls this once from its single reset line -- :mod:`.signoff_attest` sits
-    at its file-size ceiling, so the per-channel resets compose here rather
-    than growing every call site."""
+    recorded output tail, wall time, ledger reuse and printed warning, so a
+    later build in the same process cannot serve an earlier build's values to
+    a check it did not run (issues #5817, #6804, #8481, #10799). Each
+    attestation builder calls this once from its single reset line --
+    :mod:`.signoff_attest` sits at its file-size ceiling, so the per-channel
+    resets compose here rather than growing every call site."""
     global _last_evidence
     reset_failed_output()
     reset_durations()
     reset_reuse()
+    _warnings.clear()
+    retry.reset()
     _check_evidence.clear()
     _last_evidence = None
 
@@ -271,16 +327,18 @@ def _run_command(
     is ``"launch_failed"``/``"timeout"`` (stable tokens, not host-specific
     messages, so the envelope stays reproducible) or ``None``. A failing
     command's output tail is kept for :func:`failed_output_tail`; every
-    launched command's wall time is kept for :func:`command_duration`.
+    launched command's wall time is kept for :func:`command_duration`, and
+    the warnings it printed for :func:`command_warnings`.
 
     With ``$KLT_SIGNOFF_ATTEST_LEDGER`` set and ``reuse`` (issue #8481), a
     result klt recorded earlier in this job for the same command on a
     provably unchanged tree is served instead of launching, and every launch
     is recorded. ``reuse=False`` is the ``--record-run`` wrapper's form: it
-    always launches."""
+    always launches. ``--retry-failed`` narrows what is served
+    (:func:`~.signoff_attest_retry.screen`)."""
     global _last_evidence
     key = (tuple(spec["argv"]), spec["cwd"])
-    for channel in (_failed_output, _durations, _reused, _recorded):
+    for channel in (_failed_output, _durations, _reused, _recorded, _warnings):
         channel.pop(key, None)
     _last_evidence = CommandEvidence()
     if spec.get("takes_candidate"):
@@ -288,10 +346,12 @@ def _run_command(
         return _launch(root, spec, key)
     if not reuse:
         return _launch_and_record(root, spec, key)
-    recorded = ledger.consult(root, spec)
-    if recorded is not None:
-        return _from_ledger(key, recorded)
-    return _launch_and_record(root, spec, key)
+    screened = retry.screen(root, spec, ledger.consult(root, spec))
+    if screened.serve is not None:
+        return _from_ledger(key, screened.serve, screened.carried)
+    outcome = _launch_and_record(root, spec, key)
+    _last_evidence = replace(_last_evidence, launched_again=screened.launched_again)
+    return outcome
 
 
 def _launch_and_record(
@@ -299,7 +359,10 @@ def _launch_and_record(
 ) -> CommandOutcome:
     outcome = _launch(root, spec, key)
     if ledger.ledger_directory() is not None:
-        _recorded[key] = ledger.record(root, spec, outcome, _failed_output.get(key, ""))
+        _recorded[key] = ledger.record(
+            root, spec, outcome, _failed_output.get(key, ""), _warnings.get(key, ())
+        )
+        retry.note_recorded(_recorded[key])
     return outcome
 
 
@@ -308,21 +371,25 @@ def _launch(
 ) -> CommandOutcome:
     """The launch itself: the same one for a declared check and for the
     ``--record-run`` wrapper, so a record describes exactly what an
-    attestation would have run."""
+    attestation would have run.
+
+    A ``{klt_scratch}`` token in ``argv`` is substituted here and only here
+    (issue #11139); ``spec`` and ``key`` keep it verbatim."""
     global _last_evidence
     cwd = os.path.join(root, spec["cwd"]) if spec["cwd"] != "." else root
     started = time.monotonic()
     try:
-        completed = subprocess.run(
-            spec["argv"],
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
-            check=False,
-            env=command_env(bool(spec.get("takes_candidate"))),
-        )
+        with scratch_argv(root, spec["argv"]) as argv:
+            completed = run_with_group_stop(  # issue #11165
+                argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
+                check=False,
+                env=command_env(bool(spec.get("takes_candidate"))),
+            )
     except subprocess.TimeoutExpired:
         _last_evidence = CommandEvidence(duration_s=record_duration(key, started))
         return None, "timeout"
@@ -330,21 +397,30 @@ def _launch(
         _last_evidence = CommandEvidence()
         return None, "launch_failed"
     duration = record_duration(key, started)
+    text = completed.stdout.decode("utf-8", errors="replace")
     tail = ""
     if completed.returncode != 0:
-        tail = _bounded_tail(completed.stdout.decode("utf-8", errors="replace"))
+        tail = _bounded_tail(text)
         if tail:
             _failed_output[key] = tail
-    _last_evidence = CommandEvidence(duration_s=duration, output_tail=tail)
+    warnings = tuple(printed_warnings(text))
+    if warnings:
+        _warnings[key] = warnings
+    _last_evidence = CommandEvidence(
+        duration_s=duration, output_tail=tail, warnings=warnings
+    )
     return completed.returncode, None
 
 
 def _from_ledger(
-    key: tuple[tuple[str, ...], str], recorded: ledger.Recorded
+    key: tuple[tuple[str, ...], str],
+    recorded: ledger.Recorded,
+    carried: dict[str, Any] | None,
 ) -> CommandOutcome:
     """Serve a ledger hit exactly as the launch that produced it reported
-    it: same exit status and error token, and for a failing command the same
-    bounded tail. No wall time is recorded -- nothing launched."""
+    it: same exit status and error token, for a failing command the same
+    bounded tail, and the same warnings. No wall time is recorded -- nothing
+    launched."""
     global _last_evidence
     tail = (
         recorded.output_tail
@@ -354,7 +430,14 @@ def _from_ledger(
     if tail:
         _failed_output[key] = tail
     _reused[key] = recorded.evidence
-    _last_evidence = CommandEvidence(output_tail=tail, reused=dict(recorded.evidence))
+    if recorded.warnings:
+        _warnings[key] = recorded.warnings
+    _last_evidence = CommandEvidence(
+        output_tail=tail,
+        reused=dict(recorded.evidence),
+        carried=carried,
+        warnings=recorded.warnings,
+    )
     return recorded.exit_status, recorded.error
 
 

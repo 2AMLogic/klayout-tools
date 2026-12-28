@@ -19,7 +19,12 @@ import re
 from typing import Any
 
 from ._jsonnum import is_int
-from ._provenance import combined_content_hash, content_hash
+from ._provenance import content_hash
+from ._verilog_params import uses_systemverilog
+from .equiv_coverage import source_hashes_by_side
+from .equiv_errors import EquivError
+from .equiv_resume_inputs import stage_resume_refusal
+from .equiv_seq_trace import _parse_module_ports
 
 #: ``equiv_status``'s own exact success line (verified live against the
 #: pinned Yosys v0.67 this repo's own CI installs, `equiv_status.cc`'s
@@ -41,6 +46,10 @@ STAGE1_ALL_PROVEN = "all_proven"
 STAGE1_UNPROVEN_CELLS = "unproven_cells"
 _STAGE1_CLASSIFICATIONS = (STAGE1_ALL_PROVEN, STAGE1_UNPROVEN_CELLS)
 
+# Bump when a change to stage 1 invalidates proofs from the previous recipe.
+# Version 2 requires stable input files before committing the proof.
+_STAGE1_PROOF_VERSION = 2
+
 
 def stage_record_path(output_dir: str, stage: int) -> str:
     """Where stage ``stage``'s commit record lives: ``stage<N>.commit.json``
@@ -59,8 +68,12 @@ def stage_fingerprint(
     port_map: dict[str, str],
     effective_timeout_s: float,
     engine: str,
+    engine_version: str | None,
     induction_depth: int,
     sim_backend: str,
+    fsm_encoding_digest: str | None = None,
+    elaboration_hash: str | None = None,
+    source_hashes: dict[str, Any] | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a
     sequential run's stages actually compute -- the basis for deciding
@@ -79,44 +92,87 @@ def stage_fingerprint(
     fingerprint identically -- they are the same budget, and a resume must
     not discard a valid record over encoding.
 
-    A fingerprint mismatch means "the request changed since the stage
-    committed" -- the record is discarded (with a
-    ``resume_stage_record_discarded`` diagnostic, never silently), exactly
-    like ``sim._load_checkpoint``'s mismatched checkpoint.
+    Each side's sources contribute their content digest and SystemVerilog
+    mode in request order (issue #10903). A define reaches later files, and
+    identical bytes can elaborate differently under ``read_verilog -sv``.
+    The fingerprint also includes the reported Yosys version token (or
+    None if unavailable). Builds can share a version token.
+
+    What the request's own files cannot cover: a file a source reads through
+    `` `include `` or ``$readmemb``/``$readmemh``, which the request never
+    names. For such a request :func:`stage_resume_refusal` has the loader
+    refuse the resume instead. A mapped run passes ``elaboration_hash`` -- the
+    digest of the elaborated design every proof stage reads -- which stands in
+    for both sides and does cover those files (issue #10176).
+    A side with an ``opaque_cut`` is exempt from the refusal: the digest of
+    the prepared design its proof reads covers those files (issue #10869).
+
+    The stage-1 proof version invalidates earlier recipes even when the
+    request and Yosys version are identical.
     """
     payload: dict[str, Any] = {
+        "stage1_proof_version": _STAGE1_PROOF_VERSION,
         "engine": engine,
-        "gold": {
-            "top": gold["top"],
-            "sources_sha256": combined_content_hash(gold["sources"]),
-            "liberty_sha256": (
-                content_hash(gold["liberty"]) if gold.get("liberty") else None
-            ),
-        },
-        "gate": {
-            "top": gate["top"],
-            "sources_sha256": combined_content_hash(gate["sources"]),
-            "liberty_sha256": (
-                content_hash(gate["liberty"]) if gate.get("liberty") else None
-            ),
-        },
+        "engine_version": engine_version,
         "port_map": port_map,
         "timeout_s": float(effective_timeout_s),
         "induction_depth": induction_depth,
         "sim_backend": sim_backend,
     }
-    # Issue #3466: only fingerprinted when set, so existing records stay valid.
-    for label, side in (("gold", gold), ("gate", gate)):
-        if side.get("parameters"):
-            payload[label]["parameters"] = side["parameters"]
-        # Issue #9652: the declared-module files change what elaborates, so a
-        # stage record made without (or with other) ones must not resume.
-        for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):
-            if side.get(key):
-                files = side[key] if isinstance(side[key], list) else [side[key]]
-                payload[label][f"{key}_sha256"] = [content_hash(f) for f in files]
+    if elaboration_hash is None:
+        if source_hashes is None:
+            source_hashes = source_hashes_by_side(gold, gate)
+        payload.update(
+            gold=_side_fingerprint(gold, source_hashes["gold"]),
+            gate=_side_fingerprint(gate, source_hashes["gate"]),
+        )
+    else:
+        payload["elaboration_hash"] = elaboration_hash
+    # Invalidate both edited-map records and records predating snapshots.
+    if fsm_encoding_digest is not None:
+        payload["fsm_encoding_snapshot_sha256"] = fsm_encoding_digest
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
+
+
+def _side_fingerprint(
+    side: dict[str, Any], sources: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Mapless checkpoint inputs, with optional values present when set.
+
+    Issue #9652: the declared-module files change what elaborates, so a stage
+    record made without (or with other) ones must not resume.
+    """
+    fields = {
+        "top": side["top"],
+        "sources": [
+            (
+                f"sha256:{entry['sha256']}" if entry["sha256"] is not None else None,
+                uses_systemverilog(str(entry["path"])),
+            )
+            for entry in sources
+        ],
+        "liberty_sha256": content_hash(side["liberty"])
+        if side.get("liberty")
+        else None,
+    }
+    for key in ("parameters", "defines", "flatten_separator"):
+        if side.get(key):
+            fields[key] = side[key]
+    for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):
+        if side.get(key):
+            files = side[key] if isinstance(side[key], list) else [side[key]]
+            fields[f"{key}_sha256"] = [content_hash(path) for path in files]
+    # Issue #10869: the cut changes what every stage computes, so a record
+    # made without (or with another) selection must not resume.
+    if side.get("opaque_cut"):
+        # The design the proof consumes, so that anything it was read from
+        # (a header as much as a source) invalidates the record. The cut
+        # evidence is versioned so records from builds that could mix
+        # artifacts from overlapping runs are discarded.
+        fields["opaque_cut_v2"] = side["opaque_cut"]["instance"]
+        fields["opaque_cut_design_sha256"] = side["opaque_cut"].sha256
+    return fields
 
 
 def write_stage_record(path: str, record: dict[str, Any]) -> None:
@@ -204,10 +260,7 @@ def _stage_record_shape_error(data: Any, fingerprint: str) -> str | None:
     if data.get("stage") != 1:
         return "record is not for stage 1"
     if data.get("fingerprint") != fingerprint:
-        return (
-            "fingerprint mismatch -- the request changed since this stage "
-            "record was committed"
-        )
+        return "fingerprint mismatch with the current proof recipe or inputs"
     if data.get("classification") not in _STAGE1_CLASSIFICATIONS:
         return "record carries no valid stage-1 classification"
     blacklist = data.get("blacklist")
@@ -236,34 +289,80 @@ def _stage_log_corroborates(log_text: str, classification: str) -> bool:
     )
 
 
+def _blacklist_discard_reason(blacklist: list[str], netlist_path: str) -> str | None:
+    """Why a structurally valid record's ``blacklist`` discards it (issue
+    #10975), or ``None`` when the record is adoptable.
+
+    The live cut-point refinement loop never blacklists a top-level port:
+    before each widening it asks
+    :func:`~klayout_tools.equiv_sequential._parse_module_ports` which unproven
+    names are ports (``_new_blacklist_candidates``). A committed record that
+    names one was therefore written by a build whose port parser missed that
+    port's declaration -- a ``signed`` port, before issue #10963 -- and its
+    ``all_proven`` classification is the false ``"equivalent"`` that fix
+    corrected. Even with a matching fingerprint and a successful proof log,
+    the blacklist must agree with the netlist committed beside the record.
+
+    So a non-empty ``blacklist`` is compared with the ``gold`` module's
+    top-level ports, parsed from the committed stage netlist by the
+    *current* parser. A name that is a port discards the record, and so do
+    ports that cannot be established at all -- a missing or unreadable
+    netlist, a parser error, no ports found for ``gold`` -- because an
+    unchecked blacklist is exactly the state that let the false verdict
+    through, and discarding only costs a stage-1 re-run. An empty
+    ``blacklist`` cannot contradict the port list and never opens the
+    netlist, so every record the loop converged without refinement is
+    adopted exactly as before.
+    """
+    if not blacklist:
+        return None
+    if not os.path.isfile(netlist_path):
+        return (
+            "the record's blacklist is not empty and the committed stage "
+            "netlist artifact is missing, so its top-level ports cannot be checked"
+        )
+    try:
+        ports = _parse_module_ports(netlist_path, "gold")
+    except (EquivError, OSError, ValueError) as exc:
+        return (
+            "the record's blacklist is not empty and the top-level ports of "
+            f"the committed stage netlist could not be read ({exc})"
+        )
+    if not ports:
+        return (
+            "the record's blacklist is not empty and the committed stage "
+            "netlist has no top-level ports for module 'gold'"
+        )
+    hit = sorted(name for name in blacklist if name.removeprefix("\\") in ports)
+    if not hit:
+        return None
+    return (
+        "the record's blacklist names top-level port(s) "
+        f"{', '.join(repr(name) for name in hit)} of the committed stage netlist"
+    )
+
+
 def load_committed_stage1(
     record_path: str,
     fingerprint: str,
     *,
     log_path: str,
     netlist_path: str,
+    refusal: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Read and fully validate stage 1's commit record for a ``--resume``
-    run. Returns ``(record, None)`` when the record is committed, intact,
-    fingerprint-matched, and corroborated by its own committed log bytes;
-    ``(None, None)`` when no record exists at all (the ordinary first-run
-    shape -- nothing was discarded, so no diagnostic is owed); and
-    ``(None, reason)`` when a record exists but is rejected -- the caller
-    surfaces ``reason`` as a ``resume_stage_record_discarded`` warning and
-    re-runs the stage.
+    """Return ``(record, None)`` on adoption, ``(None, None)`` if no record
+    exists, or ``(None, reason)`` for the caller's discard warning.
 
-    Every rejection below is issue #2280's negative-control property made
-    structural: the only verdict-bearing field a record carries is its
-    ``classification`` (an ``all_proven`` classification *is* the final
-    ``"equivalent"`` verdict for the resumed run), so each check exists to
-    make sure nothing but a fully-corroborated commit can reach it -- see
-    :func:`_stage_record_shape_error` (the structural checks) and
-    :func:`_stage_log_corroborates` (the log-bytes check). An
-    ``unproven_cells`` record additionally requires the committed stage-1
-    netlist (stage 2's own input) to still be on disk.
+    An external source dependency (``refusal``) rules out an existing record
+    before it is read. Otherwise the record must match the request fingerprint
+    and its committed log must corroborate its classification. Stage 2 needs
+    the netlist for an ``unproven_cells`` record. For either classification,
+    a non-empty blacklist must exclude the gold module's top-level ports.
     """
     if not os.path.isfile(record_path):
         return None, None
+    if refusal is not None:
+        return None, refusal
     try:
         with open(record_path, encoding="utf-8") as handle:
             data = json.load(handle)
@@ -288,6 +387,9 @@ def load_committed_stage1(
         netlist_path
     ):
         return None, "the committed stage netlist artifact (stage 2's input) is missing"
+    blacklist_error = _blacklist_discard_reason(data["blacklist"], netlist_path)
+    if blacklist_error is not None:
+        return None, blacklist_error
     return data, None
 
 
@@ -324,6 +426,7 @@ def load_stage1_for_resume(
     *,
     log_path: str,
     netlist_path: str,
+    sides: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """The resume-only record load for :func:`_run_sequential`:
     ``(record, resume_diagnostics)`` -- ``record`` is what
@@ -332,11 +435,21 @@ def load_stage1_for_resume(
     ``resume_stage_record_discarded`` warning when a record existed but
     was rejected. A rejected record is never silently ignored: the
     envelope must describe truthfully that stage 1 re-ran because the
-    commit on disk did not satisfy the resume contract (issue #2280)."""
+    commit on disk did not satisfy the resume contract (issue #2280).
+
+    ``sides`` (issue #10903) is ``{label: resolved side}`` for the request
+    being resumed: a request whose sources read files the fingerprint
+    cannot see refuses the resume (:func:`stage_resume_refusal`) before
+    the record's own bytes are judged.
+    """
     if resume_block is None:
         return None, []
     record, discard_reason = load_committed_stage1(
-        record_path, fingerprint, log_path=log_path, netlist_path=netlist_path
+        record_path,
+        fingerprint,
+        log_path=log_path,
+        netlist_path=netlist_path,
+        refusal=stage_resume_refusal(sides),
     )
     if record is None and discard_reason is not None:
         return None, [

@@ -35,8 +35,9 @@ class CornerPoint:
     unsampled one.
 
     ``params`` (issue #3035) is the normalized ``{name: scalar}`` row of the
-    ``corners.params`` axis this point sits on -- ``{}`` for a request with
-    no parameter axis, in which case :attr:`corner_id` and :attr:`slug` are
+    ``corners.params`` axis this point sits on, or its own
+    ``corners.units[].params`` map (issue #10667) -- ``{}`` for a point with
+    no parameters, in which case :attr:`corner_id` and :attr:`slug` are
     exactly the legacy ones.
 
     ``nodeset`` (issue #3036) is the normalized ``{lowercase node: volts}``
@@ -223,7 +224,7 @@ class CornerPoint:
 
 def _params_report_field(point: CornerPoint) -> dict[str, Any]:
     """The additive ``params`` field of a corner report: present only for a
-    point on a ``corners.params`` axis, so every other report is unchanged."""
+    point that carries parameters, so every other report is unchanged."""
     return {"params": dict(point.params)} if point.params else {}
 
 
@@ -246,6 +247,35 @@ def _options_report_field(point: CornerPoint) -> dict[str, Any]:
     """The additive ``options`` field of a corner report (issue #3125):
     present only for a point on a ``corners.options`` axis."""
     return {"options": dict(point.options)} if point.options else {}
+
+
+def _options_deck_cards(point: CornerPoint) -> tuple[str | None, str | None]:
+    """The ``.options`` cards a ``corners.options`` point contributes: the
+    ``(seed card, solver card)`` pair, each ``None`` when the sweep sets
+    nothing of that kind (issue #11398).
+
+    The two kinds obey opposite rules in ngspice (measured on ngspice-47),
+    so the deck writer places them apart. A swept ``seed`` is taken from the
+    FIRST ``.options seed=`` card (a later one is ignored), so that card
+    leads the deck; a numeric tolerance (``reltol``, ``itl1``, ``gmin``, ...)
+    is taken from the LAST card that sets the name, so that one trails the
+    body and the request-level options. A seed-only sweep keeps the single
+    leading card it always had.
+    """
+    options = point.options or {}
+    seed = options.get("seed")
+    solver = {name: value for name, value in options.items() if name != "seed"}
+    seed_card = None if seed is None else f".options seed={_format_param_value(seed)}"
+    solver_card = (
+        ".options "
+        + " ".join(
+            f"{name}={_format_param_value(value)}"
+            for name, value in sorted(solver.items())
+        )
+        if solver
+        else None
+    )
+    return seed_card, solver_card
 
 
 def _format_number(value: float) -> str:
@@ -355,7 +385,7 @@ def _normalize_numeric_row(
         if lowered in supply_names:
             raise SimError(
                 f"{where} name {name!r} is also a supply_v key: a name may "
-                "not be in both corners.params and corners.supply_v"
+                "not be in both params and supply_v"
             )
         row[lowered] = validate_value(lowered, value, f"{where}.{name}")
     return dict(sorted(row.items()))

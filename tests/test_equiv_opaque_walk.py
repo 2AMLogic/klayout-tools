@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools._verilog_params import chparam_lines
+from klayout_tools._verilog_params import UNSET_WHITEBOX_LINE, chparam_lines
 from klayout_tools.equiv_errors import EquivError
-from klayout_tools.equiv_opaque import _opaque_instance, opaque_check
+from klayout_tools.equiv_opaque_check import _opaque_instance, opaque_check
 from klayout_tools.equiv_yosys import (
     _side_prep_lines,
     _side_read_lines,
@@ -63,6 +63,16 @@ def test_walk_enters_a_shared_submodule_once():
     )
 
     assert _opaque_instance(design, "t") == ("u_a.u_m", "mac")
+
+
+def test_walk_skips_only_one_instance_even_if_an_escaped_name_matches():
+    design = _design(
+        t=_module(**{"sub": "child", "sub.u": "mac"}),
+        child=_module(u="mac"),
+        mac=_BLACKBOX_MODULE,
+    )
+
+    assert _opaque_instance(design, "t", "sub.u") == ("sub.u", "mac")
 
 
 def test_walk_reports_a_parameterised_module_by_its_declared_name():
@@ -156,17 +166,19 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
     )
 
     [script] = scripts
-    assert script[:6] == [
-        "read_verilog /gold.v",
-        "read_verilog -lib /bb.v",
+    assert script[:7] == [
+        "read_verilog -nowb /gold.v",
+        UNSET_WHITEBOX_LINE,
+        "read_verilog -lib -nowb /bb.v",
         "hierarchy -check -top t",
         "proc",
         f"write_json {tmp_path}/equiv_opaque_gold.json",
         "design -reset",
     ]
-    assert script[6:10] == [
-        "read_verilog /gate.v",
-        "read_verilog -lib /bb.v",
+    assert script[7:12] == [
+        "read_verilog -nowb /gate.v",
+        UNSET_WHITEBOX_LINE,
+        "read_verilog -lib -nowb /bb.v",
         "hierarchy -check -top t",
         "proc",
     ]
@@ -174,6 +186,18 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
     assert stop.elapsed_s == 0.25
     assert stop.script_path == f"{tmp_path}/equiv_opaque.ys"
     assert Path(stop.log_path).is_file()
+
+
+@pytest.mark.parametrize("dump", [None, "{}", "not JSON"])
+def test_check_refuses_to_prove_without_a_usable_design_dump(tmp_path, dump):
+    def run(*args):
+        if dump is not None:
+            (tmp_path / "equiv_opaque_gold.json").write_text(dump)
+        return _YosysRunResult(False, 0, "", "", 0.1)
+
+    side = _declared("t", "/a.v")
+    with pytest.raises(EquivError, match="opaque-instance check.*gold"):
+        opaque_check(side, side, str(tmp_path), 5.0, "yosys", run_yosys=run)
 
 
 def test_check_reports_its_own_timeout_and_raises_a_yosys_error(tmp_path):
@@ -222,9 +246,10 @@ def test_read_lines_are_what_precedes_hierarchy_in_the_side_preparation():
 
     assert read == [
         "read_liberty -ignore_miss_func /cells.lib",
-        "read_verilog /a.v",
+        "read_verilog -nowb /a.v",
+        UNSET_WHITEBOX_LINE,
         "read_liberty -ignore_miss_func -ignore_redef /fb.lib",
-        "read_verilog -lib /bb.v",
+        "read_verilog -lib -nowb /bb.v",
         "read_liberty -lib /m.lib",
         *chparam_lines({"W": 4}, "t"),
     ]

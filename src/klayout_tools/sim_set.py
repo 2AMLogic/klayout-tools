@@ -42,7 +42,7 @@ from typing import Any
 
 from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
-from .sim_batch_observer import RetryInputs, observe_batch_jobs
+from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
 from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_set_dry_run import dry_run_report
@@ -65,6 +65,7 @@ from .sim_set_runtime import (
     NOT_LAUNCHED_CODE,  # noqa: F401  (re-exported)
     REPORT_FILENAME,
     SET_INTERRUPTED_CODE,  # noqa: F401  (re-exported)
+    _check_aggregate_destination,
     _launch_budget,
     _Manifest,
     _MemberScheduler,
@@ -123,23 +124,6 @@ def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
     return dirs
 
 
-def _check_aggregate_destination(aggregate_path: str | None, dirs: list[str]) -> None:
-    if not aggregate_path:
-        return
-    aggregate = os.path.realpath(aggregate_path)
-    for directory in dirs:
-        member = os.path.join(directory, REPORT_FILENAME)
-        if aggregate == os.path.realpath(member) or (
-            os.path.exists(aggregate)
-            and os.path.exists(member)
-            and os.path.samefile(aggregate, member)
-        ):
-            raise SimError(
-                f"--report-out '{aggregate_path}' would overwrite "
-                f"member report '{member}'"
-            )
-
-
 @owns_run
 def _run_one(
     index: int,
@@ -160,8 +144,15 @@ def _run_one(
     _ownership: ExitStack,
 ) -> dict[str, Any]:
     retry_inputs = RetryInputs() if run is run_sim and capacity_retries else None
-    # Inventory probes can update a resume record after run_sim returns.
-    member_run = partial(run_sim, _ownership=_ownership) if retry_inputs else run
+    retry_checkpoint = (
+        RetryCheckpoint() if capacity_retries or retry_interrupted else None
+    )
+    # Keep the output lock through backoff and through the final report write.
+    member_run = (
+        partial(run_sim, _ownership=_ownership)
+        if run is run_sim and retry_checkpoint is not None
+        else run
+    )
     tracker = tracker if tracker is not None else _ShardTracker()
     entry: dict[str, Any] = {
         "index": index,
@@ -178,6 +169,7 @@ def _run_one(
     interrupted_retries = 0
     resuming = False
     record = _record_job(manifest, index)
+    planned_jobs: set[str] = set()
 
     def _on_job(job_id: str) -> None:
         record(job_id)
@@ -200,7 +192,9 @@ def _run_one(
             observer,
             retry_inputs=retry_inputs,
             retry_report=previous_report if retry_inputs else None,
-            same_run_retry=resuming,
+            on_job_planned=planned_jobs.add,
+            retry_jobs=frozenset(planned_jobs),
+            retry_checkpoint=retry_checkpoint,
         )
         resume = resuming or observer.retry_report is not None
         with observe_batch_jobs(observer):
@@ -231,7 +225,8 @@ def _run_one(
             announce_resume(path, interrupted_retries, retry_interrupted, backoff)
             sleep(backoff)
     except Exception as exc:  # one request must never sink its siblings
-        entry.update(raised_fields(exc, tracker.outstanding_jobs, directory))
+        jobs = tracker.outstanding_jobs
+        entry.update(raised_fields(exc, jobs, directory, path, run_kwargs))
         entry["shards"] = tracker.summary(None)
         if manifest:
             manifest.record_error(index, entry)
@@ -410,8 +405,7 @@ def run_sim_set(
     run_kwargs = _with_member_capacity_retries(run_kwargs, member_capacity_retries)
 
     dirs = _request_dirs(request_paths, outdir)
-    protected_aggregate = aggregate_path if portable_paths else None
-    _check_aggregate_destination(protected_aggregate, dirs)
+    _check_aggregate_destination(aggregate_path, dirs, reports=portable_paths)
 
     # Use the same shard-map decision in preflight and execution.
     attaches = [
@@ -464,7 +458,7 @@ def run_sim_set(
     )
 
     # A previously absent file can now resolve through a filesystem case alias.
-    _check_aggregate_destination(protected_aggregate, dirs)
+    _check_aggregate_destination(aggregate_path, dirs, reports=portable_paths)
     errored = sum(1 for r in requests if r["status"] == "error")
     failed = sum(1 for r in requests if r["status"] == "fail")
     worst = max((r["exit_code"] for r in requests), default=0)

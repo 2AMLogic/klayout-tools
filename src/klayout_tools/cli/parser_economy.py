@@ -166,6 +166,18 @@ def add_economy_parser(
         ),
     )
     economy_parser.add_argument(
+        "--critical-paths",
+        action="store_true",
+        dest="critical_paths",
+        help=(
+            "add a 'critical_paths' block attributing tight_bbox_um's width "
+            "and height to ordered chains of child footprints (one per array "
+            "member, on the content layers), the top cell's own drawn pieces "
+            "and the gaps between them, with per-contributor slack_x_um/"
+            "slack_y_um; null when tight_bbox_um is (issue #11305)"
+        ),
+    )
+    economy_parser.add_argument(
         "--footprint-boundary",
         default=None,
         dest="footprint_boundary",

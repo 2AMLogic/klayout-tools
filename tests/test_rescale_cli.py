@@ -11,10 +11,15 @@ import klayout.db as kdb
 import pytest
 
 from helpers.rescale_fixture import (
+    OASIS_SPAN_LIMIT,
     SOURCE_DBU,
     TARGET_DBU,
+    TOO_WIDE,
+    box_corners,
+    build_box_fixture,
     build_fixture,
     build_odd_fixture,
+    on_axis,
     read,
 )
 from klayout_tools.cli import main
@@ -140,7 +145,10 @@ def test_cli_refuses_a_box_grid_beyond_the_grid_check_limit(tmp_path, capsys):
     assert captured.out == ""
     error = json.loads(captured.err)["error"]
     assert error["command"] == "rescale"
-    assert f"factor {factor} exceeds the maximum grid spacing" in error["message"]
+    assert error["message"] == (
+        f"'{fixture}' cannot check vertices on layer 1/0 in cell 'TOP': "
+        f"factor {factor} exceeds the maximum grid spacing of {factor - 1} dbu"
+    )
     assert out_path.read_bytes() == b"existing output"
 
 
@@ -204,6 +212,71 @@ def test_cli_unreadable_input_is_an_application_error(tmp_path, capsys, kind):
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err.startswith("klt rescale: ")
     assert not out_path.exists()
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+@pytest.mark.parametrize("extension", [".oas", ".oas.gz"])
+@pytest.mark.parametrize("existing_output", [False, True], ids=["new", "existing"])
+def test_cli_oas_copy_of_a_too_wide_cell_is_an_error_envelope(
+    tmp_path, capsys, axis, extension, existing_output
+):
+    """The report's rectangle: exit 1, one error envelope on stderr naming the
+    cell, nothing on stdout, no output, an existing one byte-identical
+    (issue #10534)."""
+    fixture, out_path = tmp_path / "wide.gds", tmp_path / f"copy{extension}"
+    build_box_fixture(fixture, on_axis(TOO_WIDE["report_box"][0], axis))
+    if existing_output:
+        out_path.write_bytes(b"earlier output")
+
+    exit_code = main(_rescale_args(fixture, out_path, "--format", "json"))
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err) == {
+        "schema_version": 1,
+        "error": {
+            "command": "rescale",
+            "message": (
+                f"cell 'TOP' layer 66/20 shape[0] makes the OASIS {axis} span "
+                f"{TOO_WIDE['report_box'][1]} database units (maximum "
+                f"{OASIS_SPAN_LIMIT}, including the cell origin), so the request "
+                "is refused and no output is written"
+            ),
+        },
+    }
+    if existing_output:
+        assert out_path.read_bytes() == b"earlier output"
+    else:
+        assert not out_path.exists()
+
+
+def test_cli_oas_refusal_in_text_output_names_the_cell(tmp_path, capsys):
+    fixture, out_path = tmp_path / "wide.gds", tmp_path / "copy.oas"
+    build_box_fixture(fixture, on_axis(TOO_WIDE["box_at_int32_min"][0], "y"))
+
+    assert main(_rescale_args(fixture, out_path)) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "klt rescale: cell 'TOP' layer 66/20 shape[0] makes the OASIS y span "
+        f"{2**31} database units (maximum {OASIS_SPAN_LIMIT}, including the cell "
+        "origin), so the request is refused and no output is written\n"
+    )
+    assert not out_path.exists()
+
+
+def test_cli_the_same_stream_is_copied_to_gds2(tmp_path, capsys):
+    """GDS2 carries what OASIS cannot: the refused stream is copied exactly."""
+    fixture, out_path = tmp_path / "wide.gds", tmp_path / "copy.gds"
+    box = on_axis(TOO_WIDE["report_box"][0], "x")
+    build_box_fixture(fixture, box)
+
+    assert main(_rescale_args(fixture, out_path, "--format", "json")) == 0
+
+    assert json.loads(capsys.readouterr().out)["factor"] == 1
+    assert box_corners(out_path) == [(box.left, box.bottom, box.right, box.top)]
 
 
 @pytest.mark.parametrize(

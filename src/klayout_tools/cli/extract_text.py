@@ -11,15 +11,60 @@ The only behaviour change in the move is the additive ``_print_engine`` block
 (issue #5481): a report carrying ``engine`` -- which only the
 ``klayout-runset`` engine emits -- also prints its runset and ``-rd`` globals.
 A curated-deck report has no such key and its text output is unchanged.
+
+Every name a layout can carry -- a net label, a cell, an instance or a pin
+name, and each ``warnings:`` entry that repeats one -- is printed through
+:func:`cli._stdout_encoding.escaped` (issue #10839). Written raw, a label
+holding a line break added a line that read as another result -- a ``probe``
+row putting a gate on a net it is not connected to -- and an escape code
+reached the terminal. The report is left as it was given.
 """
 
 from __future__ import annotations
 
+from .._deck_refusal import RegistryRefusal
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
 from ..env_provenance import render_path_field
+from ..extract_base import ExtractError
 from ..extract_output_paths import scope_output_paths
 from ._stdout_encoding import escaped
-from .output import emit_success
+from .output import emit_error, emit_success
+
+
+def render_deck_option_error(message: str, exc: BaseException | None) -> str:
+    """Render the registry's fields in the diagnostic appended by extract/pex.
+
+    The refusal is read off the ``__cause__`` chain, so a ``PexError`` that
+    re-raised the extraction failure renders too. In ``klt lvs``, Netgen
+    preserves the chain and the KLayout worker sends the refusal itself as
+    ``LvsError.refusal``. Both rejected ``--deck-option`` entries and unknown
+    ``--label-layer`` roles retain their fields (issues #10859, #10875).
+    Any other error, or one
+    whose message does not end in the refusal, is returned as it is.
+    """
+    while exc is not None and not isinstance(exc, RegistryRefusal):
+        exc = exc.__cause__
+    if exc is None or not exc.fields or not message.endswith(str(exc)):
+        return message
+    rendered = exc.prefix + "".join(
+        escaped(value) + suffix for value, suffix in exc.fields
+    )
+    return message.removesuffix(str(exc)) + rendered
+
+
+def emit_extract_error(exc: ExtractError, format: str) -> int:
+    """Emit the error envelope or the rendered extraction diagnostic."""
+    message = str(exc)
+    if format == "text":
+        message = render_deck_option_error(message, exc)
+    return emit_error(
+        "extract",
+        message,
+        format,
+        code=getattr(exc, "code", None),
+        details=getattr(exc, "details", None),
+        carried=getattr(exc, "carried", ()),
+    )
 
 
 def _print_resistance_paths(parasitics: dict) -> None:
@@ -28,15 +73,16 @@ def _print_resistance_paths(parasitics: dict) -> None:
     for query in parasitics.get("resistance_paths") or ():
         head = (
             f"resistance_path: net_id={query['net_id']} "
-            f"{query['from']} -> {query['to']}  status={query['status']}"
+            f"{escaped(query['from'])} -> {escaped(query['to'])}  "
+            f"status={query['status']}"
         )
         if query["status"] == "ok":
             print(
                 f"{head}  series_R={query['resistance_ohm']} ohm  "
-                f"via {' -> '.join(query['path_nodes'])}"
+                f"via {' -> '.join(map(escaped, query['path_nodes']))}"
             )
         else:
-            print(f"{head}  ({query['reason']})")
+            print(f"{head}  ({escaped(query['reason'])})")
 
 
 def _print_device_models(device_models: dict | None) -> None:
@@ -84,12 +130,13 @@ def _print_probes(probes: list | None) -> None:
     nothing when none was given."""
     for probe in probes or []:
         where = f"{probe['layer']} ({probe['x_um']}, {probe['y_um']})"
+        name = escaped(probe["name"])
         if probe["found"]:
             # Unnamed: a FinFET layout with child cells has no `$N` to quote.
             net = probe["net"] or f"unnamed net (cluster_id {probe['cluster_id']})"
-            print(f"probe {probe['name']}: {where} -> {net}")
+            print(f"probe {name}: {where} -> {escaped(net)}")
         else:
-            print(f"probe {probe['name']}: {where} -> not found")
+            print(f"probe {name}: {where} -> not found")
 
 
 def _print_substrate_spreading(block: dict | None) -> None:
@@ -105,7 +152,7 @@ def _print_substrate_spreading(block: dict | None) -> None:
     if block is None:
         return
     print(
-        f"substrate_spreading: net={block['net']}  "
+        f"substrate_spreading: net={escaped(block['net'])}  "
         f"taps={block['tap_count']}  "
         f"pairs={block['pair_count']}  "
         f"R={block['min_resistance_ohm']}..{block['max_resistance_ohm']} ohm  "
@@ -115,13 +162,19 @@ def _print_substrate_spreading(block: dict | None) -> None:
 
 
 def _print_engine(report: dict) -> None:
-    """Additive (issue #5481): printed only by the ``klayout-runset`` engine,
-    whose report carries ``engine``. A curated-deck report has no such key, so
-    its text output is unchanged -- ``deck`` below names its deck instead."""
-    if not report.get("engine"):
+    """Additive (issue #5481): ``engine``/``deck_vars`` are printed only by
+    the ``klayout-runset`` engine, whose report carries ``engine``; a
+    curated-deck report has no such key, so its text output is unchanged --
+    ``deck`` below names its deck instead. ``deck_file`` is printed whenever
+    the report carries one: the runset's own path, or the deck module a
+    default-engine run was made with (issue #11060)."""
+    engine = report.get("engine")
+    if engine:
+        print(f"engine: {engine}")
+    if report.get("deck_file") is not None:
+        print(f"deck_file: {render_path_field(report.get('deck_file'))}")
+    if not engine:
         return
-    print(f"engine: {report['engine']}")
-    print(f"deck_file: {render_path_field(report.get('deck_file'))}")
     deck_vars = report.get("deck_vars")
     if deck_vars:
         rendered = ", ".join(f"{k}={v}" for k, v in sorted(deck_vars.items()))
@@ -168,7 +221,7 @@ def _print_text(report: dict) -> None:
     print_label_scope(report.get("label_scope"))
     _print_device_models(report.get("device_models"))
     _print_probes(report.get("probes"))
-    print(f"top: {report['top']}")
+    print(f"top: {escaped(report['top'])}")
     print(f"dbu_um: {report['dbu_um']}")
     print(f"status: {report['status']}")
     # Both are None under `--no-netlist` (issue #2850), which stays `None`
@@ -214,7 +267,7 @@ def _print_text(report: dict) -> None:
         # so say why rather than leaving a reader to guess.
         parasitics_nets = parasitics.get("parasitics_nets")
         if parasitics_nets:
-            print(f"parasitics_nets: {', '.join(parasitics_nets)}")
+            print(f"parasitics_nets: {', '.join(map(escaped, parasitics_nets))}")
         # Additive (issue #3056): only printed when --parasitic-variant was given.
         if parasitics.get("parasitic_variant"):
             print(f"parasitic_variant: {', '.join(parasitics['parasitic_variant'])}")
@@ -241,7 +294,7 @@ def _print_text(report: dict) -> None:
         mom_crosscheck = parasitics.get("mom_crosscheck")
         if mom_crosscheck is not None:
             print(
-                f"mom_crosscheck: net={mom_crosscheck['net']}  "
+                f"mom_crosscheck: net={escaped(mom_crosscheck['net'])}  "
                 f"lumped_rc={mom_crosscheck['lumped_rc_capacitance_ff']} fF  "
                 f"mom={mom_crosscheck['mom_capacitance_ff']} fF  "
                 f"delta={mom_crosscheck['delta_ff']} fF "
@@ -255,7 +308,7 @@ def _print_text(report: dict) -> None:
         mom_rlc_override = parasitics.get("mom_rlc_override")
         if mom_rlc_override is not None:
             print(
-                f"mom_rlc_override: net={mom_rlc_override['net']}  "
+                f"mom_rlc_override: net={escaped(mom_rlc_override['net'])}  "
                 f"r_ohm={mom_rlc_override['resistance_ohm']}  "
                 f"c_ff={mom_rlc_override['capacitance_ff']}  "
                 f"l_nh={mom_rlc_override['inductance_nh']}"
@@ -299,14 +352,21 @@ def _print_text(report: dict) -> None:
         print("matched_device_groups (--matched-group):")
         for group in matched_device_groups:
             status = "OK" if not group["mismatched_fields"] else "MISMATCH"
-            print(f"  {group['name']}: {', '.join(group['instances'])} [{status}]")
+            print(
+                f"  {escaped(group['name'])}: "
+                f"{', '.join(map(escaped, group['instances']))} [{status}]"
+            )
             for mismatch in group["mismatched_fields"]:
                 values_str = ", ".join(
-                    f"{name}={value}" for name, value in mismatch["values"].items()
+                    f"{escaped(name)}={value}"
+                    for name, value in mismatch["values"].items()
                 )
                 print(f"    {mismatch['field']}: {values_str}")
             if group["unresolved_instances"]:
-                print(f"    unresolved: {', '.join(group['unresolved_instances'])}")
+                print(
+                    f"    unresolved: "
+                    f"{', '.join(map(escaped, group['unresolved_instances']))}"
+                )
 
     # Additive (issue #2245): a no-op unless --subcircuit was given.
     _print_subcircuit_text(report.get("subcircuit"))
@@ -324,7 +384,7 @@ def _print_text(report: dict) -> None:
         print()
         print("warnings:")
         for warning in warnings:
-            print(f"  {warning}")
+            print(f"  {escaped(warning)}")
 
 
 def _print_def_pin_promotion_text(promotion: dict | None) -> None:
@@ -345,7 +405,7 @@ def _print_def_pin_promotion_text(promotion: dict | None) -> None:
         print(
             f"  [{finding['severity']}] {finding['layer']}/"
             f"{finding['datatype']} (outside this deck's connectivity "
-            f"graph): {', '.join(finding['pins'])}"
+            f"graph): {', '.join(map(escaped, finding['pins']))}"
         )
 
 
@@ -360,7 +420,7 @@ def _print_lvs_net_names_text(block: dict | None) -> None:
         "their LVS reference name(s)"
     )
     for entry in block["renamed_sample"]:
-        print(f"  {entry['from']} -> {entry['to']}")
+        print(f"  {escaped(entry['from'])} -> {escaped(entry['to'])}")
     more = block["renamed_count"] - len(block["renamed_sample"])
     if more > 0:
         print(f"  +{more} more")
@@ -382,9 +442,9 @@ def _print_hierarchy_text(hierarchy: dict | None) -> None:
     )
     for entry in hierarchy["cells"]:
         print(
-            f"  {entry['cell']}: {entry['placements']} placement(s)  "
+            f"  {escaped(entry['cell'])}: {entry['placements']} placement(s)  "
             f"devices: {entry['device_count']}  "
-            f"pins: {' '.join(entry['pins'])}"
+            f"pins: {' '.join(map(escaped, entry['pins']))}"
         )
 
 
@@ -396,7 +456,7 @@ def _print_subcircuit_text(subcircuit: dict | None) -> None:
     if subcircuit is None:
         return
     print()
-    print(f"subcircuit ({subcircuit['cell']}):")
+    print(f"subcircuit ({escaped(subcircuit['cell'])}):")
     print(f"  path: {render_path_field(subcircuit['path'])}")
     print(
         f"  devices: {subcircuit['device_count']}  "
@@ -404,8 +464,8 @@ def _print_subcircuit_text(subcircuit: dict | None) -> None:
         f"pins: {len(subcircuit['pins'])}"
     )
     for pin in subcircuit["pins"]:
-        print(f"    {pin['name']} [{pin['role']}]")
-    print(f"  instance_line: {subcircuit['instance_line']}")
+        print(f"    {escaped(pin['name'])} [{pin['role']}]")
+    print(f"  instance_line: {escaped(subcircuit['instance_line'])}")
     excluded = subcircuit["excluded_parasitics"]
     if excluded["r_count"] or excluded["c_count"] or excluded["l_count"]:
         print(

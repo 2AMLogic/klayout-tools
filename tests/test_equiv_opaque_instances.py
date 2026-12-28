@@ -4,7 +4,7 @@
 blackbox whose outputs nothing read, and ``yosys-sequential`` never compared a
 surviving one: both engines answered ``"equivalent"`` for a pair that differs
 at the macro or where one side lacks it. Both now elaborate each side before
-any proof is built, and any instance of a declared blackbox ends the run
+any proof is built, and any unselected declared instance ends the run
 ``"inconclusive"`` naming it.
 
 Live-Yosys regressions for the reported cases on both engines, with the
@@ -14,6 +14,7 @@ is tested without Yosys in ``tests/test_equiv_opaque_walk.py``.
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -173,6 +174,7 @@ def test_difference_at_a_declared_blackbox_is_inconclusive(
         other = "gate" if side == "gold" else "gold"
         alone = all(named != other for named, _, _ in expected)
         assert (f"{other} instantiates no declared blackbox" in message) is alone
+        assert "yosys-sequential with opaque_cut" in message
 
 
 @needs_yosys
@@ -309,17 +311,17 @@ def test_a_declaration_nobody_instantiates_changes_nothing(tmp_path, engine):
 
 
 @needs_yosys
-@pytest.mark.parametrize(
-    ("engine", "status"),
-    [("yosys", "counterexample"), ("yosys-sequential", "inconclusive")],
-)
-def test_a_design_that_differs_keeps_its_verdict(tmp_path, engine, status):
-    """The sequential engine's own answer for a combinational difference is
-    not this issue's; what matters is that the check leaves it untouched."""
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_design_that_differs_keeps_its_verdict(tmp_path, engine):
     rtl = "module t(input [3:0] d, output [3:0] o); assign o = d ^ 4'h3; endmodule\n"
     gate = "module t(input [3:0] d, output [3:0] o); assign o = d ^ 4'h5; endmodule\n"
 
     report = _run(tmp_path, rtl, gate, engine)
+    request = tmp_path / "eq.json"
+    plain = json.loads(request.read_text())
+    for label in ("gold", "gate"):
+        del plain[label]["blackbox_verilog"]
+    baseline = equiv.run_equiv(_write_request(request, plain))
 
-    assert report["status"] == status
-    assert "opaque_cell_unprovable" not in [d["code"] for d in report["diagnostics"]]
+    assert report["status"] == baseline["status"] == "counterexample"
+    assert report["diagnostics"] == baseline["diagnostics"]

@@ -11,14 +11,21 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from . import lvs as _lvs
+from ._instance_parameters import recording
+from .lvs_composite_reference import appending, check_binding
 from .lvs_coverage import _implausible_dimensions
+from .lvs_finfet_power import ungraded_device_less_cells
 from .lvs_flatten import resolved_keep, root_selected_circuit
-from .lvs_gate_level_preparation import _GateLevelPreparation, _prepare_reference_stage
+from .lvs_gate_level_preparation import (
+    _apply_gate_level_steps,
+    _GateLevelPreparation,
+    _prepare_reference_stage,
+)
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_pin_interface import _CellPins, _declared_cell_pins
 from .lvs_progress import REFERENCE_PREPARATION, staged
+from .lvs_reference_parameters import reference_parameter_report
 from .lvs_source_cards import SourceCard, apply_source_cards
-from .lvs_substrate import layout_substrate_bulk
 from .netlist_normalize import sim_model_classes
 
 
@@ -35,13 +42,21 @@ class _ReferenceStage(NamedTuple):
     reference_placeholder_classes: dict[str, str]
     reference_gate_level_case_folds: list[dict[str, str]]
     supply_universe: _lvs._SupplyPinUniverse | None
-    unresolved_subckt_call_findings: list[dict[str, Any]]
-    dimensions: list[dict[str, Any]]
+    forced_mismatch_findings: list[dict[str, Any]]
+    precompare_findings: list[dict[str, Any]]
     reference_pin_order_files: list[str]
     reference_netlist: Any
     reference_known_limit_counts: dict[str, int]
     declared_cell_pins: dict[str, _CellPins]
     reference_source_card_findings: list[dict[str, Any]]
+    reference_parameter_coverage: list[dict[str, Any]] | None
+    #: ``"gate-level-verilog"`` for that form and for a composite reference
+    #: (issue #11156), else :attr:`reference_form`.
+    gate_level_form: str
+    #: Issue #11263: ``ungraded_device_less_cells`` over the reference's
+    #: library cells beneath the top, read before any flatten -- ``[]`` off
+    #: the FinFET gate-level route, where nothing grades them.
+    ungraded_cells: list[dict[str, Any]]
 
 
 def _flatten_reference(
@@ -101,12 +116,15 @@ def _read_reference_stage(
             f"{', '.join(repr(f) for f in _lvs._REFERENCE_FORMS)}; got "
             f"{reference_form!r}"
         )
+    binding = preparation or _prepare_reference_stage(reference_spec, request_dir, opts)
+    composite = binding.composite if binding is not None else None
+    gate_level_form = "gate-level-verilog" if composite else reference_form
     # Issue #2692: resolved here, the first point both the caller's own
     # `options.anchor_top_level_pins` and the `reference.form` its default
     # depends on are known -- see `_anchor_top_level_pins_enabled` for why the
     # default is form-dependent (on for `gate-level-verilog`, off elsewhere).
     anchor_top_level_pins = _lvs._anchor_top_level_pins_enabled(
-        opts.anchor_top_level_pins_requested, reference_form
+        opts.anchor_top_level_pins_requested, gate_level_form
     )
     # Issue #1952: the `power_connectivity` report block, replaced below for
     # a `gate-level-verilog` reference. Every other form's reference is
@@ -136,7 +154,6 @@ def _read_reference_stage(
             "device-class/model name to the reference net its implicit bulk "
             "terminal carries"
         )
-    binding = preparation or _prepare_reference_stage(reference_spec, request_dir, opts)
     reference_pin_orders = reference_pdk_info = converted_text = None
     reference_pin_order_files: list[str] = []
     reference_pin_order_sources: list[dict[str, Any]] = []
@@ -162,31 +179,36 @@ def _read_reference_stage(
     # Issue #9183: every card `reference.source_cards` removed from the
     # reference text, filled by the read below.
     reference_source_card_records: list[SourceCard] = []
-    reference_netlist = _lvs.read_reference_netlist(
-        reference_netlist_path,
-        form=reference_form,
-        deck=reference_spec.get("deck"),
-        device_map=reference_device_map,
-        library=reference_spec.get("library"),
-        pdk_variant=reference_spec.get("pdk"),
-        pdk_root=reference_spec.get("pdk_root"),
-        pin_orders=reference_pin_orders,
-        placeholder_value_classes=reference_placeholder_classes,
-        resistor_value_classes=_lvs._resistor_value_classes(opts.compare_parameters),
-        deck_options=(
-            opts.deck_options
-            if layout_spec.get("deck") == reference_spec.get("deck")
-            else None
-        ),
-        gate_level_port_aliases=reference_gate_level_port_aliases,
-        gate_level_port_case_folds=reference_gate_level_case_folds,
-        gate_level_converted=converted_text,
-        finfet=opts.finfet_layout,
-        finfet_top=reference_spec.get("top"),
-        mos_flavour_classes=opts.compare_mos_flavour,
-        source_cards=opts.source_cards,
-        source_card_records=reference_source_card_records,
-    )
+    # Issue #10538: record which instance parameters the conversion of a
+    # `subckt-call` reference reads from each card it converts.
+    with recording() as converted_cards, appending(composite):
+        reference_netlist = _lvs.read_reference_netlist(
+            reference_netlist_path,
+            form=reference_form,
+            deck=reference_spec.get("deck"),
+            device_map=reference_device_map,
+            library=reference_spec.get("library"),
+            pdk_variant=reference_spec.get("pdk"),
+            pdk_root=reference_spec.get("pdk_root"),
+            pin_orders=reference_pin_orders,
+            placeholder_value_classes=reference_placeholder_classes,
+            resistor_value_classes=_lvs._resistor_value_classes(
+                opts.compare_parameters
+            ),
+            deck_options=(
+                opts.deck_options
+                if layout_spec.get("deck") == reference_spec.get("deck")
+                else None
+            ),
+            gate_level_port_aliases=reference_gate_level_port_aliases,
+            gate_level_port_case_folds=reference_gate_level_case_folds,
+            gate_level_converted=converted_text,
+            finfet=opts.finfet_layout,
+            finfet_top=reference_spec.get("top"),
+            mos_flavour_classes=opts.compare_mos_flavour,
+            source_cards=opts.source_cards,
+            source_card_records=reference_source_card_records,
+        )
     # Issue #9183: a removed card's `"short"` treatment joins its two nets in
     # the circuit that owns it -- right after the read, before anything below
     # reads the reference topology (the dimension scan, the X-card guard,
@@ -195,6 +217,7 @@ def _read_reference_stage(
     reference_source_card_findings = apply_source_cards(
         reference_source_card_records, reference_netlist
     )
+    check_binding(composite, reference_netlist, reference_spec.get("top"))
     dimensions = _implausible_dimensions(
         reference_netlist,
         _lvs._reachable_circuits(
@@ -218,10 +241,14 @@ def _read_reference_stage(
     # `mismatches[]` and applied to `status` at the end of the compare.
     unresolved_subckt_call_findings = _lvs._unresolved_reference_subckt_calls(
         reference_netlist,
-        layout_circuit_names,
+        # Composite stubs are defined, just not in `reference.netlist`.
+        layout_circuit_names | (composite.defined if composite else set()),
         form=reference_form,
         top=reference_spec.get("top"),
         reference_path=reference_netlist_path,
+    )
+    parameters = reference_parameter_report(
+        converted_cards, reference_form, opts.strict_reference_parameters
     )
 
     if reference_form == "gate-level-verilog" and opts.finfet_layout:
@@ -239,75 +266,22 @@ def _read_reference_stage(
             "in the ordinary compare (a 'match' evidences it) and the "
             "stub-form power-pin check does not apply"
         )
-
-    if reference_form == "gate-level-verilog" and not opts.finfet_layout:
-        # Issue #2021: joins every `assign`-aliased reference port's net onto
-        # its canonical target's net -- run first, before anything else below
-        # reads `reference_netlist`'s topology (the power connectivity report,
-        # the power-only prune, and the comparer itself all need the
-        # corrected shape).
-        gate_level_port_alias_warnings.extend(
-            _lvs._apply_gate_level_port_aliases(
-                reference_gate_level_port_aliases, reference_netlist
-            )
-        )
-        # Issue #2136: derived here, before the power-only prune below, for
-        # the same reason `_power_pin_connections` must run before it -- the
-        # prune removes exactly the filler/tap instances whose power pins are
-        # part of the evidence that the layout's rails are supply nets. Not
-        # gated on `options.power_connectivity`: this is a disclosure about
-        # what the *compare* did or did not verify, which a caller who turned
-        # the separate power-connectivity check off needs at least as much.
-        supply_universe = _lvs._supply_pin_universe(
-            layout_netlist, reference_netlist, reference_pin_orders
-        )
-        # Issue #1952: the power/ground half of the compare, run *before*
-        # the power-only prune below -- see `_power_pin_connections`'s
-        # docstring for why that order is load-bearing (the prune removes
-        # exactly the filler/tap instances whose power connectivity is the
-        # only thing about them any check could verify).
-        power_connectivity = _lvs._stub_gate_level_power_connectivity(
-            opts.power_connectivity_enabled,
+    elif gate_level_form == "gate-level-verilog":
+        supply_universe, power_connectivity = _apply_gate_level_steps(
+            reference_gate_level_port_aliases,
+            reference_pin_orders,
+            composite,
             layout_netlist,
             reference_netlist,
-            reference_pin_orders,
-            expected_nets=opts.power_connectivity_expected_nets,
-            domains=opts.power_connectivity_domains,
-            layout_abstraction=opts.layout_abstraction,
-            layout_netlist_path=(
-                _lvs.resolve_relative(layout_spec["netlist"], request_dir)
-                if "netlist" in layout_spec
-                else None
-            ),
-            layout_abstracted_cells=layout_abstracted_cells,
-            # Issue #8325: called only when `expected_nets` names a
-            # substrate-layer LEF pin -- a flat extraction of the same GDS.
-            substrate_bulk=lambda: layout_substrate_bulk(
-                layout_spec, request_dir, opts
-            ),
+            layout_spec,
+            reference_spec,
+            request_dir,
+            opts,
+            layout_abstracted_cells,
+            gate_level_port_alias_warnings,
+            power_only_pruning_warnings,
+            flatten_warnings,
         )
-        # Issue #1622 (layout side) / #2244 (reference side, symmetric): a
-        # `klt place-and-route` `verilog_path` reference never instantiates a
-        # power-only cell (filler/tap) at all -- but a DEF-derived reference
-        # Verilog (any other `write_verilog` consumer) can, with an empty
-        # connection list per instance. See
-        # `_prune_power_only_circuits`'s docstring for why both sides must
-        # be pruned before `compare()` runs, rather than only suppress the
-        # resulting mismatch report after the fact. Run right after
-        # `reference_netlist` is read (the earliest point the
-        # library-derived power-pin universe is available), and before the
-        # `combine_devices_per_circuit`/flatten/`combine_devices` steps
-        # below, none of which have anything to do with a power-only
-        # circuit's own (device-less) content.
-        power_only_pruning_warning = _lvs._prune_power_only_circuits(
-            layout_netlist,
-            reference_netlist,
-            reference_pin_orders,
-            layout_keep_name=layout_spec.get("top"),
-            reference_keep_name=reference_spec.get("top"),
-        )
-        if power_only_pruning_warning is not None:
-            power_only_pruning_warnings.append(power_only_pruning_warning)
 
     if opts.combine_devices_per_circuit is not None:
         reference_targets, reference_unmatched = (
@@ -378,11 +352,21 @@ def _read_reference_stage(
     # Scoped to the circuits reachable from the compared top, as the compare
     # is. Under `normalize_stacks` that flatten is `_stack_normalise`'s,
     # after this stage returns, so this one point precedes it in every mode.
+    reference_reachable = _lvs._reachable_circuits(
+        reference_netlist, reference_spec.get("top"), "reference"
+    )
     reference_declared_cell_pins = _declared_cell_pins(
-        _lvs._reachable_circuits(
-            reference_netlist, reference_spec.get("top"), "reference"
-        ),
-        layout_abstracted_cells or [],
+        reference_reachable, layout_abstracted_cells or []
+    )
+    # Issue #11263: the device-less cells whose pins the FinFET gate-level
+    # compare cannot grade (a hard macro whose `.SUBCKT` has pins and no
+    # devices), at the same pre-flatten point and beneath the same root --
+    # `reference_reachable` visits it first. `power_connectivity` is derived
+    # from that compare later, and only when this is empty.
+    ungraded_cells = (
+        ungraded_device_less_cells(reference_reachable[1:], opts.supply_nets)
+        if reference_form == "gate-level-verilog" and opts.finfet_layout
+        else []
     )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
     # layout has been normalised against this netlist
@@ -393,7 +377,7 @@ def _read_reference_stage(
             reference_spec.get("top"),
             opts.flatten_reference,
             layout_netlist,
-            gate_level=reference_form == "gate-level-verilog",
+            gate_level=gate_level_form == "gate-level-verilog",
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)
@@ -408,13 +392,18 @@ def _read_reference_stage(
         reference_placeholder_classes=reference_placeholder_classes,
         reference_gate_level_case_folds=reference_gate_level_case_folds,
         supply_universe=supply_universe,
-        unresolved_subckt_call_findings=unresolved_subckt_call_findings,
-        dimensions=dimensions,
+        # Both move `status`: an unresolved call (#2952) and, under
+        # `options.strict_reference_parameters`, a dropped parameter.
+        forced_mismatch_findings=(unresolved_subckt_call_findings + parameters.errors),
+        precompare_findings=dimensions + parameters.warnings,
         reference_pin_order_files=reference_pin_order_files,
         reference_netlist=reference_netlist,
         reference_known_limit_counts=reference_known_limit_counts,
         declared_cell_pins=reference_declared_cell_pins,
         reference_source_card_findings=reference_source_card_findings,
+        reference_parameter_coverage=parameters.coverage,
+        gate_level_form=gate_level_form,
+        ungraded_cells=ungraded_cells,
     )
 
 

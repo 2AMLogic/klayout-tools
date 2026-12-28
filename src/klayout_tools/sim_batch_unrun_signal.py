@@ -1,0 +1,119 @@
+"""The "incomplete, resumable" signal of a ``klt sim`` batch run that ended
+with units that never ran (issues #5364 and #10998).
+
+Two producers add the same additive ``environment.remote`` fields, so an
+unattended caller can tell "incomplete, rerun with ``--resume`` and the same
+outdir" from a real failure:
+
+* :func:`_batch_common.resumable` -- shards submitted but never launched;
+* :func:`with_unrun_signal` / :func:`apply_unrun_signal` here -- corners that
+  never ran: the ones the batch backend reported as unrun (``lost_shard``,
+  ``batch_job_interrupted``, ...) and, since #10998, the ones the *worker*
+  skipped itself (``budget_exceeded``, ``orphaned``,
+  ``timeout_budget_unreachable``).
+
+``unrun_units`` counts every corner that never ran, both kinds together;
+``corners[].diagnostics[].code`` says which is which. The stderr hint this
+module prints is not deferred under ``--format json`` (see
+``docs/json-contract.md``, "Warning delivery").
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Sequence
+from typing import Any
+
+from ._batch_common import repo_relative_str
+from ._broken_pipe import print_diagnostic
+
+#: The request option to raise before resuming past each worker skip; under
+#: the same limit a skipped corner is skipped again.
+_SKIP_LIMIT_OPTIONS = {
+    "budget_exceeded": "options.wall_clock_budget_s",
+    "timeout_budget_unreachable": "options.timeout_s",
+}
+
+
+def with_unrun_signal(
+    environment: dict[str, Any] | None, unrun: int, state_path: str | None
+) -> tuple[dict[str, Any] | None, bool]:
+    """``environment`` plus the additive "incomplete, resumable" signal for
+    corners that never ran (``lost_shard``, ``batch_job_interrupted``, ...;
+    issue #5364): ``unrun_units`` (count), ``resumable: true`` and -- unless
+    ``_batch_common.resumable`` already set it -- ``shard_map``
+    (``state_path``, the retained shard map or checkpoint, repo-relative when
+    it lies inside a git repo; issue #5542). Returns ``(environment,
+    hint_needed)``; ``hint_needed`` is False when the unlaunched-shard hint
+    already covers the rerun. Unchanged for ``unrun == 0`` or no retained
+    state."""
+    if not unrun or not state_path or environment is None:
+        return environment, False
+    out = {**environment, "unrun_units": unrun, "resumable": True}
+    out.setdefault("shard_map", repo_relative_str(state_path))
+    return out, "unlaunched_shards" not in environment
+
+
+def _unrun_hint_parts(unrun: int, worker_skips: Sequence[str]) -> tuple[str, list[str]]:
+    """``(reason, limits)`` for the rerun hint: why the units never ran and
+    the request options to raise first (issue #10998). With no worker skip
+    the reason reads exactly as before #10998."""
+    codes = sorted(set(worker_skips))
+    limits = [
+        _SKIP_LIMIT_OPTIONS[code] for code in codes if code in _SKIP_LIMIT_OPTIONS
+    ]
+    lost = "lost or interrupted batch shard"
+    if not codes:
+        return lost, limits
+    skipped = f"skipped by the worker: {', '.join(codes)}"
+    return (
+        f"{unrun} {lost}; {len(worker_skips)} {skipped}" if unrun else skipped
+    ), limits
+
+
+def apply_unrun_signal(
+    environment: dict[str, Any] | None,
+    unrun: int,
+    artifacts_dir: str,
+    checkpoint_path: str | None,
+    *,
+    worker_skips: Sequence[str] = (),
+) -> dict[str, Any] | None:
+    """Issue #5364 wiring for ``run_sim``: when ``unrun`` corners never ran
+    (only a ``batch`` run synthesizes them), pick the retained resume state
+    (the shard map in ``artifacts_dir``, else ``checkpoint_path``; ``None``
+    when no checkpoint was retained), add the :func:`with_unrun_signal`
+    fields and print the ``--resume`` hint to stderr once. Returns
+    ``environment`` unchanged when nothing applies.
+
+    ``worker_skips`` (issue #10998) names the diagnostic code of each corner
+    the worker skipped itself (``budget_exceeded``, ``orphaned``,
+    ``timeout_budget_unreachable``). Those units count towards
+    ``unrun_units`` like the synthesized ones, and the one hint names the
+    option to raise before the rerun."""
+    if not unrun and not worker_skips:
+        return environment
+    from .sim_batch import BATCH_SHARDS_FILENAME  # circular at import time
+
+    manifest = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
+    state = manifest if os.path.exists(manifest) else checkpoint_path
+    total = unrun + len(worker_skips)
+    environment, hint = with_unrun_signal(environment, total, state)
+    if hint:
+        collect = (
+            f" Collect finished jobs with --attach {manifest} --collect-partial."
+            if state == manifest
+            else ""
+        )
+        reason, limits = _unrun_hint_parts(unrun, worker_skips)
+        remedy = (
+            f"raise {' or '.join(limits)} and rerun with --resume"
+            if limits
+            else "rerun with --resume"
+        )
+        print_diagnostic(
+            f"klt sim: {total} unit(s) never ran ({reason}). For verifiable "
+            f"inputs, {remedy} and the same outdir to finish them (state: "
+            f"{state}).{collect}"
+        )
+    return environment

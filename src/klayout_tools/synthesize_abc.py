@@ -1,4 +1,5 @@
-"""ABC mapping settings shared by synthesis, arithmetic trials and verification."""
+"""``request.synthesis`` settings: ABC mapping effort and the ``synth`` flags
+shared by synthesis, arithmetic trials and verification."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from . import env_provenance
 from ._paths import reject_unknown_keys
 from .synthesize_timeout import validate_budget
 
@@ -52,6 +54,7 @@ class AbcMapping:
     script_name: str | None
     script_bytes: bytes | None
     timeout_s: float | None = None
+    memory_nordff: bool = False
 
     def report(self) -> dict[str, Any]:
         script = None
@@ -63,11 +66,15 @@ class AbcMapping:
         reduced_passes = ["synth_internal", "liberty"] if self.fast else []
         if script is not None:
             reduced_passes = ["liberty"]
-        return {
+        disclosure = {
             "abc_fast": self.fast,
             "abc_script": script,
             "reduced_passes": reduced_passes,
         }
+        # Issue #11130: present only when set, so other reports keep their shape.
+        if self.memory_nordff:
+            disclosure["memory_nordff"] = True
+        return disclosure
 
     def fast_mode(self, supports_option: Callable[[str], bool]) -> FastMode:
         if not self.fast:
@@ -105,6 +112,14 @@ def record_mapping(
         provenance["abc_script"] = disclosure["abc_script"]
 
 
+def _flag(spec: dict[str, Any], key: str, error_cls: type[Exception]) -> bool:
+    """One optional boolean ``request.synthesis`` field, ``False`` when omitted."""
+    value = spec.get(key, False)
+    if not isinstance(value, bool):
+        raise error_cls(f"request.synthesis.{key} must be a boolean")
+    return value
+
+
 def resolve_mapping(
     request: dict[str, Any], request_path: str, error_cls: type[Exception]
 ) -> AbcMapping | None:
@@ -115,7 +130,7 @@ def resolve_mapping(
         raise error_cls("request.synthesis must be an object")
     reject_unknown_keys(
         spec,
-        ("abc_fast", "abc_script", "abc_timeout_s"),
+        ("abc_fast", "abc_script", "abc_timeout_s", "memory_nordff"),
         request_path,
         "synthesis",
         error_cls,
@@ -127,11 +142,10 @@ def resolve_mapping(
         if "abc_timeout_s" in spec
         else None
     )
-    fast = spec.get("abc_fast", False)
-    if not isinstance(fast, bool):
-        raise error_cls("request.synthesis.abc_fast must be a boolean")
+    fast = _flag(spec, "abc_fast", error_cls)
+    memory_nordff = _flag(spec, "memory_nordff", error_cls)
     if "abc_script" not in spec:
-        return AbcMapping(fast, None, None, timeout_s)
+        return AbcMapping(fast, None, None, timeout_s, memory_nordff)
     if "abc_fast" in spec:
         raise error_cls(
             "request.synthesis.abc_fast and request.synthesis.abc_script "
@@ -152,7 +166,8 @@ def resolve_mapping(
         raise error_cls(
             f"could not read request.synthesis.abc_script {raw!r}: {exc}"
         ) from exc
-    return AbcMapping(False, os.path.relpath(path, directory), data, timeout_s)
+    name = os.path.relpath(path, directory)
+    return AbcMapping(False, name, data, timeout_s, memory_nordff)
 
 
 def _stime_flags(stats_dump: bool) -> str:
@@ -169,10 +184,102 @@ def generic_abc(fast: FastMode) -> str:
     return "abc -fast" if fast == "native" else "abc -script +strash;dretime;map"
 
 
-def synth_lines(top: str, fast: FastMode) -> list[str]:
+#: Suffix of the FSM encoding map ``synth -encfile`` writes beside the netlist
+#: (issue #10176): ``<top>_fsm.enc``, Yosys's own ``.fsm``/``.map`` text.
+FSM_ENCODING_SUFFIX = "_fsm.enc"
+
+#: Response keys naming artifacts of the FSM encoding map and of the
+#: sequential equivalence gate's reset base case (issue #10176): both live
+#: under the run directory, so ``klt synthesize --rerun`` drops them from
+#: its diff like every other run-scoped path.
+FSM_ENCODING_RERUN_KEYS: frozenset[str] = frozenset(
+    {
+        "fsm_encoding_path",
+        "reset_design_path",
+        "reset_script_path",
+        "reset_log_path",
+    }
+)
+
+
+def fsm_encoding_path(netlist_path: str, top: str) -> str:
+    """Where the synthesis script tells ``synth`` to write its FSM encoding
+    map: ``<top>_fsm.enc`` in the netlist's own directory (issue #10176).
+
+    Yosys re-encodes every state machine ``synth`` detects (``fsm_recode``,
+    ``auto`` to one-hot), so the netlist has a different state register than
+    the RTL. ``synth -encfile`` records that recoding without changing the
+    netlist; the file is empty when no state machine was recoded.
+    """
+    return os.path.join(os.path.dirname(netlist_path), f"{top}{FSM_ENCODING_SUFFIX}")
+
+
+def fsm_encoding_artifact(
+    netlist_path: str, top: str, *, repo_root: str | None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The ``fsm_encoding_path`` response field and the absolute path a
+    ``klt equiv`` request names as ``fsm_encoding`` (issue #10176):
+    ``(field, path)`` when ``synth -encfile`` wrote a non-empty map beside
+    ``netlist_path``, ``(None, None)`` when Yosys recoded no state machine
+    (it then leaves an empty file behind).
+
+    A map that cannot be read is reported as absent rather than failing a
+    synthesis that succeeded: an equivalence gate then runs without one,
+    exactly as before this issue.
+    """
+    path = fsm_encoding_path(netlist_path, top)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            if not handle.read().strip():
+                return None, None
+    except (OSError, UnicodeDecodeError):
+        return None, None
+    return env_provenance.repo_relative_path(path, repo_root=repo_root), path
+
+
+def record_fsm_encoding(
+    response: dict[str, Any], netlist_path: str, *, repo_root: str | None
+) -> None:
+    """Attach ``fsm_encoding_path`` to a synthesis response (issue #10176):
+    the encoding map ``synth -encfile`` wrote beside ``netlist_path``, or
+    ``None`` when no state machine was recoded. Synthesis output is
+    unchanged by the map; a ``klt equiv`` request names the file to prove
+    the RTL against this netlist or anything derived from it. In place, in
+    the documented key order (after ``run_script_path``): the caller keeps
+    adding to the same response object."""
+    field, _ = fsm_encoding_artifact(
+        netlist_path, response["hdl_toplevel"], repo_root=repo_root
+    )
+    items = list(response.items())
+    keys = [key for key, _ in items]
+    at = keys.index("run_script_path") + 1 if "run_script_path" in keys else len(keys)
+    response.clear()
+    response.update(items[:at] + [("fsm_encoding_path", field)] + items[at:])
+
+
+def synth_flags(memory_nordff: bool) -> str:
+    """Optional flags every ``synth`` invocation of one run carries.
+
+    ``-nordff`` (issue #11130) stops Yosys's ``memory`` pass merging
+    flip-flops into memory read ports, ROMs inferred from ``case`` tables
+    included, so those registers stay in the netlist as the RTL wrote them.
+    """
+    return " -nordff" if memory_nordff else ""
+
+
+def synth_lines(
+    top: str,
+    fast: FastMode,
+    encfile: str | None = None,
+    *,
+    memory_nordff: bool = False,
+) -> list[str]:
+    flags = synth_flags(memory_nordff)
+    if encfile:
+        flags += f" -encfile {encfile}"
     if fast is None:
-        return [f"synth -top {top}"]
-    return [f"synth -noabc -top {top}", generic_abc(fast), "opt -fast"]
+        return [f"synth -top {top}{flags}"]
+    return [f"synth -noabc -top {top}{flags}", generic_abc(fast), "opt -fast"]
 
 
 def liberty_command(
@@ -219,11 +326,18 @@ def _identity(report: Any) -> dict[str, Any] | None:
             fast = False
         case _:
             return None
-    return {
+    memory_nordff = report.get("memory_nordff", False)
+    if not isinstance(memory_nordff, bool):
+        return None
+    identity = {
         "abc_fast": fast,
         "abc_script_sha256": digest,
         "reduced_passes": passes,
     }
+    # Added only when set: a run without the option compares as it always has.
+    if memory_nordff:
+        identity["memory_nordff"] = True
+    return identity
 
 
 def mapping_check(

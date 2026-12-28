@@ -15,6 +15,81 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt extract --resistance-graph` names each terminal's convention and
+  splits every pair value into sheet and per-cut parts** (#11573, additive
+  -- `schema_version` unchanged; one default changes). Each
+  `parasitics.nets[].resistance_graph` gains `terminal_details[]`
+  (`{name, site, roles}` per terminal), `pair_sheet_resistance_ohm` /
+  `pair_cut_resistance_ohm` (the two parts of every `pair_resistance_ohm`
+  entry, which add up to it to rounding) and `selected_resistance_split_ohm`;
+  `klt pex --resistance-graph` echoes them under
+  `extraction.resistance_graph.nets[]`, and `parasitics.model` gains
+  `resistor_terminal` when the new convention applied. **Default change:**
+  a drawn resistor whose card value carries the compact model's end term
+  (the deck entries with `fixed_offset_ohm` / `end_term_ohm_um`: sky130
+  `res_high_po`, sg13g2 / sg13cmos5l `rsil` / `rppd` / `rhigh`) now has its
+  graph port at the contacted end -- the conductor its head's contact lands
+  on -- so the head poly and the contact are no longer added to the net
+  resistance on top of the model's term; before, every such net counted
+  them twice. Its inter-device net resistance drops accordingly (a sky130
+  `res_high_po` chain loses about `2 x poly_contact` plus the head poly per
+  link). Multi-cut heads use the full contacted pad, including one-sided
+  Metal1 contacts on SG13G2. With `--defer-resistor-fixed-offset`, the
+  report identifies the end correction as deferred to the consumer.
+  See `docs/cli/extract.md`, "Drawn-resistor terminal convention".
+
+- **`klt functional-verification` locates its outputs when the request's
+  directory is git-ignored** (#11483, additive — `schema_version` unchanged).
+  A request kept in a directory the repository excludes (a `scratch/` sweep
+  directory, or a `.git`-less copy of a checkout staged under an unrelated
+  repository) has every output envelope withheld as
+  `{"path": null, "scope": "external"}` (#9454, #9460), which left a JSON
+  consumer with no machine-readable path to the JUnit report it was asked to
+  publish. Each such envelope — `environment.results_xml`, `test_log`,
+  `build_log`, `coverage.info_path`, `initial_state.runs[].results_xml`,
+  generated SDF artifacts and each mutation `log_path` — now carries an
+  additive `request_dir_path`: the file's location relative to the request's
+  directory, never absolute and never naming anything above it. It is `null`
+  for `-o/--outdir` outside that directory, and absent whenever the handle is
+  kept, so every other report is byte-identical. The `klt: warning:` line of
+  #10993 names this verb's own layout for such a run
+  (`.klt/functional-verification/`, or `-o/--outdir`).
+
+## 0.10.14 (2026-12-27)
+
+- **`klt lvs` inherits the deck that extracted a pre-extracted
+  `layout.netlist`** (#11045, additive — `schema_version` unchanged). A new
+  request key `layout.extract_report` (pre-extracted shape only) names the
+  curated-deck `klt extract` report that wrote `layout.netlist` (a runset
+  engine report or a malformed deck hash is refused); once its `netlist_sha256`
+  is shown to be the netlist's digest, its `provenance.deck` is recorded
+  under `provenance.extraction_deck` (`{name, content_hash, report}`), beside
+  an unchanged `provenance.deck`. `klt lvs --check` compares that hash under
+  `provenance.extraction_deck.content_hash` and `--check --rerun` replays the
+  report. An `lvs` citation's `deck_drift` in `klt signoff` reads the
+  inherited deck — `current`/`stale` instead of a permanent `unverifiable` —
+  and, when `layout.deck` is also recorded, takes the worse state and reports
+  both entries under `deck_drift.decks`. Report-only: `status`, `reason` and
+  `tier` do not change. A request, report or citation without the key is
+  unchanged.
+
+- **`klt yield` count entries accept an integer `seed` up to `2^64 - 1`**
+  (#11110). The `seed` of an operating point in a count entry was typed
+  `integer | string` from its first release (0.10.8), but an integer above the
+  signed 64-bit maximum (`9223372036854775807`) -- where an unsigned 64-bit seed
+  derived from a hash often lands -- was refused with `invalid yield request
+  JSON: data did not match any variant of untagged enum Seed`. The whole range
+  `-2^63` to `2^64 - 1` is now accepted, and the report echoes the seed as that
+  exact integer, not a string or a rounded float. Negative and string seeds are
+  unchanged; a larger value is still refused as an integer and must be passed
+  as a string.
+
+## 0.10.13 (2026-12-26)
+
+## 0.10.12 (2026-12-25)
+
+## 0.10.11 (2026-12-24)
+
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`
   (#10170). The cross-check records native stability and the retained file
   manifest under `reports.native`. Native run 1 supplies the comparison and

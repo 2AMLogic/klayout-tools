@@ -29,7 +29,13 @@ def _footprint_request(
     if any(not selector.strip() for selector in selectors):
         raise EconomyError("--footprint-select must name a placement")
     text = boundary if boundary.lstrip().startswith("[") else f"[{boundary}]"
-    rectangle = load_region(text, EconomyError, "--footprint-boundary", parse_int=float)
+    rectangle = load_region(
+        text,
+        EconomyError,
+        "--footprint-boundary",
+        parse_int=float,
+        require_finite=False,
+    )
     assert rectangle is not None  # load_region returns None only for a None value
     return FootprintRequest(rectangle, tuple(selectors))
 
@@ -130,6 +136,7 @@ def run(args: argparse.Namespace) -> int:
             deck=args.deck,
             device_class_map=args.device_class_map,
             footprint=footprint,
+            critical_paths=args.critical_paths,
         )
     except EconomyError as exc:
         return emit_error("economy", str(exc), args.format)
@@ -317,6 +324,37 @@ def _print_footprint_utilization(block: dict | None) -> None:
         )
 
 
+def _print_critical_paths(report: dict) -> None:
+    """Print the ``critical_paths`` block; nothing without ``--critical-paths``
+    (absent), one line when the selection draws nothing (``None``)."""
+    if "critical_paths" not in report:
+        return
+    block = report["critical_paths"]
+    if block is None:
+        print("critical_paths: null (no selected content)")
+        return
+    for axis in ("critical_path_x", "critical_path_y"):
+        path = block[axis]
+        print(
+            f"{axis}: span={path['span_um']:.3f} um  "
+            f"covered={path['covered_um']:.3f} um  gap={path['gap_um']:.3f} um"
+        )
+        for n, span in enumerate(path["spans"]):
+            if n:
+                edge = path["edges"][n - 1]
+                print(f"  {edge['from']} -> {edge['to']}  gap={edge['gap_um']:.3f} um")
+            print(
+                f"  [{span['low_um']:g}, {span['high_um']:g}]  "
+                f"{', '.join(span['contributors'])}"
+            )
+    print("slack_um:")
+    for contributor in block["contributors"]:
+        print(
+            f"  {contributor['name']}: x={contributor['slack_x_um']:.3f}  "
+            f"y={contributor['slack_y_um']:.3f}"
+        )
+
+
 def _print_text(report: dict) -> None:
     print(f"file: {report['file']}")
     print(f"top: {report['top']}")
@@ -410,6 +448,7 @@ def _print_text(report: dict) -> None:
     _print_device_classes(report.get("device_classes"))
     _print_footprint(report.get("cell_footprint"))
     _print_footprint_utilization(report.get("footprint_utilization"))
+    _print_critical_paths(report)
 
     cells = report["cells"]
     if not cells:

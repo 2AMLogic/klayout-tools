@@ -43,3 +43,21 @@ So the expected `violation_count` is **1** for `max_transition` and **1** for
 `max_capacitance`. (`worst_excess` differs slightly in `klt sta` because its
 session also applies the request's clock and input constraints; only the
 counts are asserted.)
+
+## Limit census capture (issue #11278)
+
+- `limit_census_capture.json` -- the electrical region (violator blocks and
+  limit-census blocks) of a real `run_sta` session on this directory's
+  `request.json` / `top.def` / `top.spef` at `ff_n40C_1v95`, OpenROAD
+  `26Q3-1510-g6cb3f2b704`, with the `limit_census` the parser read from it.
+  `tests/test_post_route_sta_limit_census.py` replays it offline. The
+  population is 22 pins (the four clock buffers' and two flops' pins plus
+  the ports). The ideal clock's fanout -- the clock buffers, the flops'
+  `CLK` pins and the `clk` port -- is 11 pins the engine leaves out of the
+  maximum-limit classes (`skipped_count`). Six pins carry a `max_transition`
+  and two a `max_capacitance` (the flops' `Q`). The five other ports are
+  unlimited for the first. Capacitance also skips the six other pins that
+  drive nothing (the flops' `D` and `RESET_B`, `q1`, `q2`; 17 skipped in
+  all), leaving `d1`, `d2` and `rst_n` unlimited; both flops carry low
+  and high pulse-width limits; no `min_period` exists in sky130, so that
+  class reads `checked` / 0 violators with `limited_count: 0`.

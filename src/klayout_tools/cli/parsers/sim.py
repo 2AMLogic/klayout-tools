@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import sim_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from ..sim_submit_args import add_submit_only_args
 from .sim_check import add_sim_check_args
 
 
@@ -42,15 +43,14 @@ def add_sim_parser(
         metavar="REQUEST",
         default=None,
         help=(
-            "submit several independent request files to the batch fleet in "
-            "one invocation (issue #2869) instead of the single positional "
-            "request: at most --max-in-flight run at once, the rest queue, "
-            "and one aggregate JSON envelope reports every request. Each "
-            "member gets its own directory under -o named after the request "
-            "stem (a trailing `.request.json` is stripped); read "
-            "`requests[].report` from the envelope to locate a member's "
-            "report. Always backend `batch`; never falls back to local "
-            "ngspice. See docs/cli/sim.md 'Submitting a set of requests'."
+            "submit several independent request files to the batch fleet in one "
+            "invocation (issue #2869) instead of the single positional request: at "
+            "most --max-in-flight run at once, the rest queue, and one aggregate JSON "
+            "envelope reports every request. Each member gets its own directory under "
+            "-o named after the request stem (a trailing `.request.json` is stripped); "
+            "read `requests[].report` from the envelope to locate a member's report. "
+            "Always backend `batch`; never falls back to local ngspice. See "
+            "docs/cli/sim.md 'Submitting a set of requests'."
         ),
     )
     sim_parser.add_argument(
@@ -90,21 +90,7 @@ def add_sim_parser(
             "(issue #9310)"
         ),
     )
-    sim_parser.add_argument(
-        "--submit-only",
-        dest="submit_only",
-        action="store_true",
-        default=False,
-        help=(
-            "with --backend batch, upload and launch the job, print its "
-            "identity (job_id, bucket, region, launched_at, request_sha256) "
-            "and exit 0 immediately -- no polling, no collection (issue "
-            "#3073). Read the job later with --job-status. --hosts N submits "
-            "one job per shard (issue #5281). Refused with --batch-set, "
-            "--resume, --plot, or a non-batch backend. See docs/cli/sim.md "
-            "'Asynchronous submit'."
-        ),
-    )
+    add_submit_only_args(sim_parser)
     add_wait_for_capacity_arg(
         sim_parser,
         "Also applies with --submit-only (issue #3564). With --batch-set, "
@@ -157,17 +143,18 @@ def add_sim_parser(
         "--outdir",
         default=None,
         help=(
-            "override where per-corner logs/rawfiles are written when the "
-            "request sets options.keep_artifacts "
-            "(default: a `.klt/sim/` directory next to the request file). "
-            "Without --report-out, a completed run also writes its report "
-            "envelope to <dir>/report.json (issue #5776); --report-out "
-            "chooses another path instead and wins when given. "
-            "With --batch-set, -o is instead the parent of one directory "
-            "per member, each named after its request's stem (a trailing "
-            "`.request.json` is stripped); `requests[].report` in the "
-            "aggregate envelope is the authoritative path to each member's "
-            "report. See docs/cli/sim.md 'Submitting a set of requests'."
+            "override where per-corner logs/rawfiles are written when the request sets "
+            "options.keep_artifacts (default: a `.klt/sim/` directory next to the "
+            "request file, shared by every request in that directory: one run owns "
+            "<dir> at a time and one batch receipt lives there, so give requests run "
+            "from one directory a distinct -o each and attach each job with the same "
+            "-o, issue #11323). Without --report-out, a completed run also writes its "
+            "report envelope to <dir>/report.json (issue #5776); --report-out chooses "
+            "another path instead and wins when given. With --batch-set, -o is instead "
+            "the parent of one directory per member, named after its request's stem (a "
+            "trailing `.request.json` is stripped); `requests[].report` in the "
+            "aggregate envelope is the authoritative path to each member's report. See "
+            "docs/cli/sim.md 'Submitting a set of requests'."
         ),
     )
     sim_parser.add_argument(
@@ -185,23 +172,22 @@ def add_sim_parser(
         "--attach",
         dest="attach_job_id",
         metavar="JOB_ID_OR_SHARD_MAP",
-        default=None,
         help=(
-            "re-attach to an already-submitted batch job (the id `klt sim` "
-            "prints on stderr at launch), or to the shards of a sharded "
-            "--submit-only (the batch-shards.json path it reports), instead "
-            "of submitting a new one: "
-            "waits for it (bounded by the request's `batch.poll_timeout_s`) "
-            "and reports it, never re-launching. Pass the same request the "
-            "job was submitted from (and --hosts), with --backend batch. See "
-            "docs/cli/sim.md."
+            "collect an existing batch job by ID, or a sharded submit by its "
+            "batch-shards.json path. Use the submitted request and --backend "
+            "batch. Waits up to batch.poll_timeout_s without launching."
         ),
     )
     sim_parser.add_argument(
+        "--attach-deck",
+        dest="attach_decks",
+        action="append",
+        metavar="ID",
+        help="for --attach JOB_ID, select a submitted deck ID (repeat for each deck)",
+    )
+    sim_parser.add_argument(
         "--collect-partial",
-        dest="collect_partial",
         action="store_true",
-        default=False,
         help=(
             "with `--attach <batch-shards.json>`: read each shard's status "
             "once instead of waiting; finished shards are merged, every "
@@ -245,12 +231,12 @@ def add_sim_parser(
         type=int,
         default=None,
         help=(
-            "shard the expanded corner/Monte-Carlo unit list across this "
-            "many hosts and merge the per-shard reports (default: 1, or "
-            "the request's `remote.hosts` field); overrides the request "
-            "field when given. `local`/`local-parallel` shard in-process, "
-            "`remote` provisions this many instances, `batch` submits one "
-            "fleet job per shard -- see docs/cli/sim.md 'Fleet sharding'."
+            "shard the expanded corner/Monte-Carlo unit list across this many hosts "
+            "and merge the per-shard reports (default: 1, or the request's "
+            "`remote.hosts` field); overrides the request field when given. "
+            "`local`/`local-parallel` shard in-process, `remote` provisions this many "
+            "instances, `batch` submits one fleet job per shard -- see docs/cli/sim.md "
+            "'Fleet sharding'."
         ),
     )
     sim_parser.add_argument(
@@ -385,8 +371,8 @@ def add_sim_parser(
         "--portable-paths",
         action="store_true",
         help=(
-            "omit the client binary path from batch reports and make set member "
-            "report paths relative"
+            "omit the client binary path from batch reports, reduce a local report's "
+            "ngspice_binary to a basename and make set member report paths relative"
         ),
     )
     sim_parser.add_argument(

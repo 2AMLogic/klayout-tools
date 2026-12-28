@@ -63,7 +63,9 @@ class _Fleet(_FakeRunner):
         return [argv[3] for argv in _launches(self)]
 
 
-def _deck(tmp_path, monkeypatch, state: str | None) -> tuple[_Fleet, Path]:
+def _deck(
+    tmp_path, monkeypatch, state: str | None, *, poll_timeout_s: float = 0.05
+) -> tuple[_Fleet, Path]:
     fleet = _Fleet(state)
     _install_fake_batch_transport(monkeypatch, runner=fleet)
     (tmp_path / "local.inc").write_text("C1 out 0 1n\n")
@@ -73,7 +75,7 @@ def _deck(tmp_path, monkeypatch, state: str | None) -> tuple[_Fleet, Path]:
     request = _batch_request(
         tmp_path, models={"pdk": "sky130A", "pdk_root": WORKER_PDK}
     )
-    request["batch"].update(poll_timeout_s=0.05, interrupted_grace_s=0.02)
+    request["batch"].update(poll_timeout_s=poll_timeout_s, interrupted_grace_s=0.02)
     return fleet, _write_request(tmp_path, request)
 
 
@@ -135,6 +137,22 @@ def test_resume_refuses_beside_a_submit_only_job(tmp_path, monkeypatch):
     assert fleet.launched == [_receipt(path, out)["job_id"]]
 
 
+def test_legacy_receipt_cannot_reuse_an_unshipped_include(tmp_path, monkeypatch):
+    fleet, path = _deck(tmp_path, monkeypatch, "done")
+    out = tmp_path / "out"
+    assert _invoke(path, out, as_set=False, submit_only=True) is None
+    receipt = _receipt(path, out)
+    del receipt["netlist_closure"]
+    (out / path.stem / sb.BATCH_RECEIPT_FILENAME).write_text(json.dumps(receipt))
+
+    fleet.calls.clear()
+    error = _invoke(path, out, as_set=False, resume=True)
+
+    assert error is not None and error["code"] == REFUSED
+    assert TARGET in error["message"] and receipt["job_id"] in error["message"]
+    assert fleet.calls == []
+
+
 @pytest.mark.parametrize("state", ["done", "failed"])
 def test_resume_still_submits_once_the_recorded_job_has_finished(
     tmp_path, monkeypatch, state
@@ -172,7 +190,7 @@ def test_retry_interrupted_keeps_its_policy(tmp_path, monkeypatch, relaunched):
     it collects the job when the fleet has brought it back, and only replaces
     one that is still interrupted."""
     monkeypatch.setattr(sb, "_RESUME_INTERRUPTED_GRACE_S", 0.01)
-    fleet, path = _deck(tmp_path, monkeypatch, "interrupted")
+    fleet, path = _deck(tmp_path, monkeypatch, "interrupted", poll_timeout_s=60.0)
     out = tmp_path / "out"
 
     def back_off(_seconds: float) -> None:

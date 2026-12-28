@@ -79,13 +79,10 @@ def add_extract_parser(
         default=None,
         help=(
             f"extraction deck to run (currently: {_deck_names_str()}). "
-            "Required unless --check is given (an omitted --deck with "
-            "positional 'file' is an application error, exit 1, not an "
-            "argparse usage error -- see docs/cli/extract.md's exit-code "
-            "contract). Not validated by argparse -- an unknown deck name "
-            "also exits 1 with a clean error. Belongs to --engine klayout "
-            "(the default); a clean error (exit 1) under --engine "
-            "klayout-runset, which is selected by --deck-file instead."
+            "Optional with --check, --deck-file, or a --parasitics-file "
+            "that supplies layers. A missing or unknown deck is an "
+            "application error (exit 1). Mutually exclusive with --deck-file "
+            "under --engine klayout and refused under --engine klayout-runset."
         ),
     )
     add_shared_arg(
@@ -109,10 +106,16 @@ def add_extract_parser(
         extract_parser,
         "--deck-file",
         help=(
-            "path to the PDK's KLayout LVS runset for --engine "
-            "klayout-runset (issue #5481), spelled as on `klt lvs`. Required "
-            "under that engine, and a clean error (exit 1) under any other. "
-            "A relative PATH resolves against the current directory"
+            "a deck file, read per --engine. Under the default 'klayout' "
+            "engine it is a deck module (issue #11060): a Python file "
+            "defining EXTRACTION_DECK in the built-in decks' own form, run "
+            "on the pip engine under its file stem in place of --deck, "
+            "with --parasitics and --pdk/--pdk-root refused. Under "
+            "'klayout-runset' it is the PDK's KLayout LVS runset (issue "
+            "#5481), spelled as on `klt lvs`: required there, and a clean "
+            "error (exit 1) under any other engine. A relative PATH "
+            "resolves against the current directory. Loading a deck module "
+            "runs its Python code"
         ),
     )
     add_shared_arg(
@@ -185,7 +188,9 @@ def add_extract_parser(
             "when given, an unresolvable PDK is an application error. "
             "Omitted, MOS devices are written as bare M cards that are not "
             "mismatch-capable under Monte Carlo; pass --pdk for the "
-            "subckt-wrapper X call."
+            "subckt-wrapper X call. With --check --rerun, selects the PDK "
+            "of the fresh run ahead of the variant REPORT records "
+            "(issue #10892)."
         ),
     )
     extract_parser.add_argument(
@@ -205,6 +210,24 @@ def add_extract_parser(
             "`hub_net`. Off by "
             "default; when omitted, output is byte-identical to a "
             "schematic-equivalent extraction. See docs/cli/extract.md."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--parasitics-file",
+        help=(
+            "take every parasitic R/C coefficient from this JSON file "
+            "instead of the deck's curated tables (issue #11236); requires "
+            "--parasitics. With --deck the curated deck still supplies the "
+            "devices and layers and the file's lists must match its metal "
+            "stack. Without --deck the file's 'layers' block binds each role "
+            "to a layer/datatype and the file is the deck, so a process with "
+            "no curated deck extracts with its own numbers. Unknown or "
+            "missing keys, wrong list lengths and negative or non-numeric "
+            "values are errors naming the key; null says a role is not "
+            "modelled. The report's parasitics.coefficient_file names the "
+            "file and its SHA-256, and --check verifies it. See "
+            "docs/cli/extract.md, 'Parasitic coefficients from a file'"
         ),
     )
     extract_parser.add_argument(
@@ -452,12 +475,18 @@ def add_extract_parser(
     add_extract_args_part2(extract_parser)
     add_extract_args_part3(extract_parser)
     _add_format_arg(extract_parser)
-    # Where the run executes is not request content: these flags may
-    # accompany a request document.
+    # Backend controls and the cheap-check netlist override are CLI-only.
     _record_request_argv_flags(
         extract_parser,
         exclude=_REQUEST_ARGV_FLAG_EXCLUDE
-        + ("backend", "timeout_s", "batch_root", "batch_include", "batch_exclude"),
+        + (
+            "backend",
+            "timeout_s",
+            "batch_root",
+            "batch_include",
+            "batch_exclude",
+            "netlist",
+        ),
     )
     extract_parser.set_defaults(
         func=extract_cmd.run,

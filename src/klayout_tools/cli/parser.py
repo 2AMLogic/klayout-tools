@@ -16,7 +16,6 @@ from . import (
     fill_cmd,
     keepout_check_cmd,
     lef_abstract_cmd,
-    mom_cmd,
     route_cmd,
     techmap_cmd,
     wave_cmd,
@@ -25,6 +24,7 @@ from . import (
 from ._argv_flags import _REQUEST_ARGV_FLAG_EXCLUDE as _REQUEST_ARGV_FLAG_EXCLUDE
 from ._argv_flags import _record_request_argv_flags as _record_request_argv_flags
 from ._argv_flags import _require_one_input as _require_one_input
+from ._build_version_action import BuildVersionAction
 from ._doc_paths import DocArgumentParser
 from ._lvs_parser_args import add_lvs_parser
 from .parser_artifact import add_artifact_parser
@@ -65,6 +65,7 @@ from .parsers.layout_inspect import (
 )
 from .parsers.liberty import add_liberty_parser
 from .parsers.mcp import add_mcp_parser
+from .parsers.mom import add_mom_parser
 from .parsers.pdk import add_pdk_parser
 from .parsers.pex import add_pex_parser
 from .parsers.physical_checks import (
@@ -77,10 +78,11 @@ from .parsers.physical_checks import (
     add_socket_check_parser,
     add_tap_distance_parser,
 )
+from .parsers.polygons import add_polygons_parser
 from .parsers.rescale import add_rescale_parser
 from .parsers.signoff import add_signoff_parser
 from .parsers.sim import add_sim_parser
-from .parsers.sim_shards import add_sim_merge_parser, add_sim_plan_parser
+from .parsers.sim_shards import add_sim_report_parsers
 from .parsers.sizing_opt import (
     add_design_centering_parser,
     add_report_parser,
@@ -141,29 +143,6 @@ def _deck_names_str() -> str:
     return ", ".join(deck_names())
 
 
-class _BuildVersionAction(argparse.Action):
-    """``--version``, printing the *build* identity (issue #1202).
-
-    Replaces argparse's built-in ``action="version"`` for one reason: the
-    string is computed when the flag is used, not when the parser is built.
-    Resolving a source checkout's identity shells out to git, and every ``klt``
-    invocation builds this parser -- an eagerly-formatted version string would
-    put those subprocesses in front of every single command.
-    """
-
-    def __init__(self, option_strings, dest=argparse.SUPPRESS, help=None):
-        super().__init__(
-            option_strings=option_strings, dest=dest, default=argparse.SUPPRESS, nargs=0
-        )
-        self.help = help
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        from ..build_identity import build_version
-
-        print(f"klt {build_version()}")
-        parser.exit()
-
-
 def _no_subcommand_handler(parser: argparse.ArgumentParser):
     """Build a ``func`` default that prints ``parser``'s help and exits 2.
 
@@ -204,7 +183,7 @@ def create_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--version",
-        action=_BuildVersionAction,
+        action=BuildVersionAction,
         help=(
             "print the running build's identity and exit -- bare `klt X.Y.Z` "
             "for a tagged release, a dev version such as "
@@ -225,6 +204,7 @@ def create_parser() -> argparse.ArgumentParser:
     cell_hash_cmd.add_parser(subparsers, _add_format_arg)
     add_clip_parser(subparsers, _add_format_arg)
     add_inspect_parser(subparsers, _add_format_arg)
+    add_polygons_parser(subparsers, _add_format_arg)
     add_components_parser(subparsers, _add_format_arg)
     add_cut_parser(subparsers, _add_format_arg)
     add_rescale_parser(subparsers, _add_format_arg)
@@ -324,8 +304,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     add_sim_parser(subparsers, _add_pdk_args, _add_format_arg)
 
-    add_sim_merge_parser(subparsers, _add_format_arg)
-    add_sim_plan_parser(subparsers, _add_format_arg)
+    add_sim_report_parsers(subparsers, _add_format_arg)
 
     add_pex_parser(
         subparsers,
@@ -344,7 +323,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     add_kb_parser(subparsers, _no_subcommand_handler, _add_format_arg)
 
-    _add_mom_parser(subparsers)
+    add_mom_parser(subparsers, _add_format_arg)
 
     add_em_parser(subparsers, _add_format_arg)
 
@@ -444,63 +423,6 @@ def _add_eval_parser(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     eval_parser.set_defaults(func=eval_cmd.run)
-
-
-def _add_mom_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register the ``mom`` verb for Method-of-Moments capacitance extraction.
-
-    Discretises conductor surfaces from a layout per a stackup spec and
-    solves for the Maxwell capacitance matrix (issue #718, Phase 0/1 of the
-    Method-of-Moments epic #701). Numerics run in the klt_mom_native Rust
-    extension. See docs/cli/mom.md.
-    """
-    mom_parser = subparsers.add_parser(
-        "mom",
-        help="quasi-static capacitance extraction (Method of Moments)",
-        description=(
-            "Discretise conductor surfaces from a GDSII/OASIS layout per a "
-            "stackup spec, fill the potential-coefficient matrix, and solve "
-            "for the Maxwell capacitance matrix -- issue #718, Phase 0/1 of "
-            "the Method-of-Moments epic #701. Numerics run in the "
-            "klt_mom_native Rust extension (native/mom/); see "
-            "docs/cli/mom.md for the spec-file schema, the JSON contract, "
-            "and how to build the extension."
-        ),
-    )
-    mom_parser.add_argument("file", help="path to a GDSII or OASIS layout file")
-    mom_parser.add_argument(
-        "spec",
-        help=(
-            "path to a JSON spec file: a non-empty 'stackup' array mapping "
-            "GDS layer/datatype pairs to conductor names + z-extents, plus "
-            "'background_permittivity' and optional 'panel_size_um' -- see "
-            "docs/cli/mom.md's 'Spec file' section"
-        ),
-    )
-    mom_parser.add_argument(
-        "--top",
-        default=None,
-        help=(
-            "top cell to discretise when the stream has more than one "
-            "(required in that case -- klt mom operates on exactly one "
-            "top cell, unlike klt layers' default of summing across all)"
-        ),
-    )
-    mom_parser.add_argument(
-        "--touchstone",
-        default=None,
-        metavar="PATH",
-        help=(
-            "write a standard 2-port Touchstone (.s2p) file to PATH from the "
-            "report's full_wave_sweep S-parameters (issue #1518) -- requires "
-            "'ports' (exactly two entries) in the spec file; errors clearly if "
-            "the report has no S-parameters or the two ports' "
-            "reference_impedance_ohm differ. See docs/cli/mom.md's Touchstone "
-            "export section"
-        ),
-    )
-    _add_format_arg(mom_parser)
-    mom_parser.set_defaults(func=mom_cmd.run)
 
 
 def _add_arith_gen_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -653,13 +575,13 @@ def _add_flow_verify_args(
     engine: str,
     docs: str,
     rerun_extra: str = "",
+    check_extra: str = "",
 ) -> None:
-    """Register the shared ``--check``/``--rerun`` committed-evidence
-    verification flags on a *flow* verb (issue #2224).
+    """Register the shared ``--check``/``--rerun`` flags of a flow verb (#2224).
 
-    Deliberately **not** the input-exclusive group ``klt drc``/``klt lvs``/
-    ``klt extract``/``klt erc`` use: their reports echo their own inputs; a flow
-    verb's report does not, so ``request`` stays required for the re-run inputs.
+    Not the input-exclusive group ``klt drc``/``klt lvs``/``klt extract``/``klt
+    erc`` use: a flow verb's report echoes no inputs, so ``request`` supplies
+    them. ``rerun_extra``/``check_extra`` extend either flag's help (#5863, #10946).
     """
     parser.add_argument(
         "--check",
@@ -673,7 +595,7 @@ def _add_flow_verify_args(
             "compare against REPORT's recorded provenance.input.content_hash"
             f"/provenance.deck.content_hash -- no {engine} run. Combine with "
             "--rerun for full mode. Exits 0 if still consistent, 3 if "
-            f"drifted -- see {docs}, '--check'"
+            f"drifted{check_extra} -- see {docs}, '--check'"
         ),
     )
     parser.add_argument(

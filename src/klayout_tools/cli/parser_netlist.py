@@ -13,11 +13,15 @@ def add_netlist_parser(
     _add_pdk_args: Callable[..., Any],
     _add_format_arg: Callable[..., Any],
 ) -> None:
-    """Register the ``netlist`` verb: xschem schematic -> SPICE netlist, and
-    the ``--check`` staleness gate over a committed netlist (issue #55)."""
+    """Register the ``netlist`` verb: xschem schematic -> SPICE netlist, the
+    ``--check`` staleness gate over a committed netlist (issue #55), and
+    ``--render``, the schematic drawn to an SVG image (issue #11345)."""
     netlist_parser = subparsers.add_parser(
         "netlist",
-        help="export an xschem schematic to a SPICE netlist (headless)",
+        help=(
+            "export an xschem schematic to a SPICE netlist, or draw it to an "
+            "SVG image (headless)"
+        ),
         description=(
             "Export an xschem schematic to a SPICE netlist, headlessly and "
             "with a real exit status (issue #55). This verb owns the xschem "
@@ -31,8 +35,10 @@ def add_netlist_parser(
             "SIGTERM -> SIGKILL across the whole process group if it is "
             "exceeded. Success is judged by the output netlist existing and "
             "being freshly written, NOT by xschem's exit status, which is "
-            "non-zero even on a successful batch netlist. See "
-            "docs/cli/netlist.md."
+            "non-zero even on a successful batch netlist. With --render PATH "
+            "the schematic is drawn to an SVG image instead of a netlist, "
+            "under the same rcfile, symbol path and bound (issue #11345). "
+            "See docs/cli/netlist.md."
         ),
     )
     netlist_parser.add_argument(
@@ -53,6 +59,22 @@ def add_netlist_parser(
         help=(
             "export the top-level and split SPICE netlists with their original "
             "names and bytes (local generate only)"
+        ),
+    )
+    destination.add_argument(
+        "--render",
+        metavar="PATH",
+        help=(
+            "draw the schematic to PATH as an SVG image instead of netlisting "
+            "it, with no display: the same xschem, --rcfile, --symbol-path "
+            "and PDK resolution as the export, bounded by --timeout-s with "
+            "the same SIGTERM -> SIGKILL escalation. Success is a fresh, "
+            "well-formed image at PATH, never xschem's exit status or a file "
+            "already there, so a run that hangs or draws nothing exits 1 and "
+            "leaves PATH untouched. PATH must end in .svg: xschem's PNG "
+            "export needs X11. The flags that shape the SPICE export "
+            "(--check, --block, ...) do not apply. Local backend only "
+            "(issue #11345)"
         ),
     )
     netlist_parser.add_argument(
@@ -99,8 +121,10 @@ def add_netlist_parser(
         default=None,
         metavar="DIR",
         help=(
-            "extra xschem symbol directory (repeatable), exported to xschem "
-            "as XSCHEM_USER_LIBRARY_PATH ahead of any value already in the "
+            "extra xschem symbol directory (repeatable), added to xschem's "
+            "search path with or without an rc file; a directory an rc file "
+            "already places keeps its position. Also exported as "
+            "XSCHEM_USER_LIBRARY_PATH ahead of any value already in the "
             "environment. DIR must exist. With --backend batch each DIR must "
             "be under the batch root and hold git-tracked files, and is "
             "forwarded root-relative; the batch runner needs a klt that "
@@ -126,6 +150,22 @@ def add_netlist_parser(
             "without a duplicate .end terminating it early (issue #2680, "
             "edge 1). Off by default -- xschem's unmodified export is "
             "correct for a testbench top sheet"
+        ),
+    )
+    netlist_parser.add_argument(
+        "--subckt",
+        metavar="NAME",
+        default=None,
+        help=(
+            "with --block --check: compare only the top-level '.subckt NAME' "
+            "definition (whole tokens, case-insensitive) of the committed "
+            "--output deck against the regenerated block, for a deck that "
+            "concatenates several independently exported cells. Nothing "
+            "else in the deck is compared -- other blocks, deck-level cards "
+            "and comments -- so check each cell with its own invocation and "
+            "keep the deck complete yourself. A missing, duplicate or "
+            "unterminated definition on either side is 'drifted' (exit 3). "
+            "Local backend only (issue #10851)"
         ),
     )
     netlist_parser.add_argument(

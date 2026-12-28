@@ -1,92 +1,69 @@
 """A proof that stops at a declared opaque module (issues #9652, #10887).
 
-A side may declare modules it has no logic for (``blackbox_verilog`` /
-``blackbox_liberty`` -- a hard macro, see
-:func:`klayout_tools.equiv_report._resolve_side`). Elaboration then succeeds,
-but neither engine can *prove* anything through an instance of such a module:
-Yosys has no SAT model for a cell with no logic. The honest answer is
-``"inconclusive"``, naming the opaque cell, never an ``EquivError`` and never
-``"equivalent"``.
-
-Yosys cannot be left to say so. The ``opt_clean`` in the shared side
-preparation (:func:`klayout_tools.equiv_yosys._side_prep_lines`) drops an
-instance whose outputs nothing reads, and on ``"yosys-sequential"`` a surviving
-instance is a shared free source whose inputs no proof compares. Both engines
-therefore call :func:`opaque_check` before any proof is built
-(#10887): one elaboration of each side, walked for such an instance, ends the
-run ``"inconclusive"`` naming it. A proof that stops at one anyway -- "No SAT
-model available for cell" -- is classified the same way by
-:func:`opaque_cell_diagnostic`.
+An unmodelled blackbox makes a proof inconclusive. A named cut (issue #10869)
+validates one macro on both sides and exposes its pins before optimization.
+Every proof stage consumes those prepared designs. The solver shares the
+macro outputs and compares its inputs under the same-macro assumption.
 """
 
 from __future__ import annotations
 
-import json
+import copy
+import hashlib
 import os
 import re
-from collections import deque
-from collections.abc import Callable
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
+from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
-from .equiv_yosys import _run_yosys_subprocess, _side_read_lines, _write_yosys_log
+from .equiv_flatten import flatten_command
+from .equiv_fsm_encoding import FSM_ENCODING_FIELD
+from .equiv_opaque_check import check_planned_instances
+from .equiv_opaque_check import opaque_cell_diagnostic as opaque_cell_diagnostic
+from .equiv_opaque_interface import (
+    PROBE_MODULE,
+    Interface,
+    matching_interface,
+    probe_source,
+    read_elaboration,
+    read_side,
+    top_ports,
+    verify_cut_ports,
+)
+from .equiv_opaque_parameters import CUT_FIELD
+from .equiv_opaque_sources import (
+    PlanningInputs,
+    capture_declarations,
+    check_declarations,
+    frontend_error,
+    isolated_cwd,
+    probe_reads,
+)
+from .equiv_opaque_types import refuse_two_state
+from .equiv_yosys import (
+    OPAQUE_CUT_READY,
+    _port_rename_lines,
+    _run_yosys_subprocess,
+    _side_read_lines,
+    _write_yosys_log,
+)
 
-if TYPE_CHECKING:
-    from .equiv_seq_stage1 import _SequentialReportContext
+#: A ``request.opaque_cut`` value, matched with :meth:`fullmatch`: a
+#: *flattened* instance name -- simple Verilog identifiers joined by ``.`` or
+#: ``/``, the two ``flatten_separator`` values (``u_sram``, ``u_a/u_sram``) --
+#: so the value can carry neither a selection wildcard nor a command separator
+#: into the ``expose -evert c:<name>`` line it is written to.
+_INSTANCE_NAME_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_$]*(?:[./][A-Za-z_][A-Za-z0-9_$]*)*$"
+)
 
-#: Yosys's refusal to model a cell: ``<name>`` is the (miter-prefixed)
-#: instance, ``<type>`` the module it instantiates.
-_NO_SAT_MODEL_RE = re.compile(r"No SAT model available for cell (\S+) \((\S+)\)")
-
-#: The side fields that declare an opaque module.
-_BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
-
-#: Artifacts of the pre-proof check, under the request's ``.klt/equiv/``.
-_CHECK_SCRIPT = "equiv_opaque.ys"
-_CHECK_LOG = "equiv_opaque.log"
-_CHECK_DESIGN = "equiv_opaque_{}.json"
-
-
-def _declares_blackbox(gold: dict[str, Any], gate: dict[str, Any]) -> bool:
-    """Whether either side declares an opaque module."""
-    return any(side.get(key) for side in (gold, gate) for key in _BLACKBOX_KEYS)
-
-
-def _unprovable_message(cell: str, cell_type: str) -> str:
-    """Why an instance of a declared blackbox ends the proof."""
-    return (
-        f"cell '{cell}' instantiates '{cell_type}', a declared "
-        "blackbox with no logic model (a hard macro): the proof "
-        "cannot reason through it, so equivalence is neither "
-        "proven nor refuted -- inconclusive, not 'equivalent'"
-    )
-
-
-def _unprovable_diagnostic(message: str) -> dict[str, str]:
-    return {"severity": "error", "code": "opaque_cell_unprovable", "message": message}
-
-
-def opaque_cell_diagnostic(
-    stdout: str, stderr: str, gold: dict[str, Any], gate: dict[str, Any]
-) -> dict[str, str] | None:
-    """The ``opaque_cell_unprovable`` diagnostic for a failed Yosys run that
-    stopped at an instance of a declared opaque module, else ``None``.
-
-    Only a request that declared blackboxes on a side is reclassified: for any
-    other request a "no SAT model" abort stays the application error it always
-    was, so no existing run changes. :func:`opaque_check` normally
-    ends such a run before a proof starts; this classifies a proof that
-    stopped at an instance anyway.
-    """
-    if not _declares_blackbox(gold, gate):
-        return None
-    for stream in (stderr, stdout):
-        match = _NO_SAT_MODEL_RE.search(stream)
-        if match:
-            return _unprovable_diagnostic(_unprovable_message(*match.groups()))
-    return None
+_CUT_ENGINE = "yosys-sequential"
+_PLAN_NAME = "equiv_opaque_cut"
+_PROBE_NAME = "equiv_opaque_cut_probe"
 
 
 def stage1_failure_report(
@@ -112,7 +89,7 @@ def stage1_failure_report(
         raise EquivError(
             yosys_error_message(stage1.stdout, stage1.stderr, stage1.returncode)
         )
-    return report_ctx.build(
+    return replace(report_ctx, stage1_completed=False).build(
         status="inconclusive",
         elapsed_s=elapsed_s,
         counterexample=None,
@@ -121,227 +98,381 @@ def stage1_failure_report(
     )
 
 
-@dataclass(frozen=True)
-class OpaqueStop:
-    """What :func:`opaque_check` established: the seconds its Yosys
-    run took, the script and log it wrote, and the ``diagnostics`` that end
-    the run -- empty when neither side instantiates a declared blackbox and
-    the proof may be built."""
-
-    elapsed_s: float
-    script_path: str
-    log_path: str
-    diagnostics: list[dict[str, str]]
+# --------------------------------------------------------------------------- #
+# -- The opt-in named cut (issue #10869)
+# --------------------------------------------------------------------------- #
 
 
-def opaque_check(
+class CutPlan(dict[str, Any]):
+    """One side's ``opaque_cut`` report echo (the mapping itself), carrying
+    the validated design the proof consumes and its digest (attributes, so
+    that neither enters the report)."""
+
+    def __init__(self, echo: dict[str, Any], design: str, sha256: str) -> None:
+        super().__init__(echo)
+        self.design = design
+        self.sha256 = sha256
+
+
+def opaque_cut_checks(
+    committed: dict[str, Any], request_doc: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The cheap-mode ``checks[]`` entries for the cut (issue #10869):
+    ``gold.opaque_cut`` and ``gate.opaque_cut``, each the committed report's
+    own ``gold``/``gate`` echo of the selected instance against the value
+    this request gives.
+
+    The selection is a request value, not a file, so no content hash covers
+    it -- the rule ``defines``/``parameters`` follow (issue #9668). A report
+    or request that carries no cut contributes nothing on that side, so a
+    request without ``opaque_cut`` keeps its payload unchanged; a value on
+    only one side reports ``drifted`` naming ``<side>.opaque_cut``. An
+    explicit ``null`` is a value, not an omission: a run would reject it.
+    """
+    selected = request_doc.get("opaque_cut")
+    given = "opaque_cut" in request_doc
+    checks = []
+    for label in ("gold", "gate"):
+        recorded = get_path(committed, (label, "opaque_cut"))
+        if recorded is None and not given:
+            continue
+        expected = recorded.get("instance") if isinstance(recorded, dict) else None
+        checks.append(
+            {
+                "field": f"{label}.opaque_cut",
+                "expected": expected,
+                "actual": selected,
+                "match": given == (recorded is not None) and expected == selected,
+            }
+        )
+    return checks
+
+
+def plan_opaque_cut(
+    request_doc: dict[str, Any],
     gold: dict[str, Any],
     gate: dict[str, Any],
+    port_map: dict[str, str] | None,
     output_dir: str,
     timeout_s: float,
     yosys_binary: str,
-    *,
-    run_yosys: Callable[..., Any] = _run_yosys_subprocess,
-) -> OpaqueStop:
-    """Look on both sides for an instance of a declared blackbox, before any
-    proof is built (issue #10887).
+) -> tuple[float, PlanningInputs | None]:
+    """Validate ``request.opaque_cut`` against both elaborated sides and arm
+    the cut, before any proof is constructed (issue #10869).
 
-    A request that declares no blackbox launches no Yosys and is unchanged.
-    Otherwise one Yosys run reads each side exactly as the proof scripts do
-    (:func:`klayout_tools.equiv_yosys._side_read_lines`), runs ``hierarchy
-    -check`` and ``proc``, and dumps the design as JSON *before* the first
-    ``opt_clean`` -- the pass that silently drops an instance nothing reads.
-    Each dump is walked from the top (:func:`_opaque_instance`), so an
-    instance nested in a submodule is found like a top-level one. Nothing can
-    be proved through such an instance, so one ends the run whatever the two
-    sides hold -- also when they instantiate the same macro identically.
-
-    Each side with an instance gets one ``opaque_cell_unprovable`` diagnostic
-    naming its first instance, gold before gate; when the other side has
-    none, the message says so. The check's own process timeout is a
-    ``process_timeout`` diagnostic, never raised. A Yosys error raises
-    :class:`EquivError` with Yosys's own message: the proof's elaboration
-    would have failed the same way, at the same step. ``timeout_s`` is the
-    check's whole budget, independent of the proof's.
+    Read the selected cell from each flattened design before memory mapping or
+    cleanup. Derive a parameterized macro separately to check its effective
+    interface. Evert exactly that cell in each validated snapshot, then check
+    the exported proof ports after optimization. Every proof stage consumes
+    the resulting RTLIL, named by content and fingerprinted for resume.
+    Other planning files stay private to this call. Return the time charged
+    to the Yosys planning budget and the input revision it validated.
     """
-    script_path = os.path.join(output_dir, _CHECK_SCRIPT)
-    log_path = os.path.join(output_dir, _CHECK_LOG)
-    if not _declares_blackbox(gold, gate):
-        return OpaqueStop(0.0, script_path, log_path, [])
-    designs = {
-        label: os.path.join(output_dir, _CHECK_DESIGN.format(label))
-        for label in ("gold", "gate")
+    if "opaque_cut" not in request_doc:
+        return 0.0, None
+    instance = request_doc["opaque_cut"]
+    if not isinstance(instance, str) or not _INSTANCE_NAME_RE.fullmatch(instance):
+        raise EquivError(
+            f"{CUT_FIELD} must be the flattened instance name of one declared "
+            "blackbox instance -- simple Verilog identifiers joined by '.' "
+            'or \'/\' (for example "u_sram" or "u_a.u_sram")'
+        )
+    if request_doc.get("engine") != _CUT_ENGINE:
+        given = request_doc.get("engine") or 'the default "yosys"'
+        raise EquivError(
+            f'{CUT_FIELD} requires engine "{_CUT_ENGINE}"; this request '
+            f"selects {given}, which does not support the cut"
+        )
+    if request_doc.get(FSM_ENCODING_FIELD) is not None:
+        raise EquivError(
+            f"{CUT_FIELD} cannot be combined with request.{FSM_ENCODING_FIELD}: "
+            "the state-map reset proof does not support a cut"
+        )
+
+    try:
+        work = tempfile.TemporaryDirectory(prefix=f"{_PLAN_NAME}_", dir=output_dir)
+    except OSError as exc:
+        raise EquivError(f"{CUT_FIELD} could not create a work dir: {exc}") from exc
+    with work as work_dir:
+        return _plan_in(
+            work_dir,
+            output_dir,
+            instance,
+            {"gold": gold, "gate": gate},
+            port_map or {},
+            timeout_s,
+            yosys_binary,
+        )
+
+
+def _plan_in(
+    work_dir: str,
+    output_dir: str,
+    instance: str,
+    sides: dict[str, dict[str, Any]],
+    port_map: dict[str, str],
+    timeout_s: float,
+    yosys_binary: str,
+) -> tuple[float, PlanningInputs]:
+    paths = {label: _dump_paths(work_dir, _PLAN_NAME, label) for label in sides}
+    hierarchy = {
+        label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_hierarchy.json")
+        for label in sides
     }
+    originals = {
+        label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_original.json")
+        for label in sides
+    }
+    revision = PlanningInputs(sides, work_dir, output_dir)
+    captured = {"gold": revision.inputs.gold, "gate": revision.inputs.gate}
+    logs: dict[str, list[Path]] = {}
     lines: list[str] = []
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_read_lines(side)
+    for label, side in captured.items():
+        reads, logs[label] = capture_declarations(
+            _side_read_lines(side), work_dir, label
+        )
+        lines += reads
         lines += [
             f"hierarchy -check -top {side['top']}",
-            "proc",
-            f"write_json {designs[label]}",
+            # Keep assignments directional until the cut is validated.
+            "insbuf",
+            "proc -noopt -norom",  # Keep each 'case' recognisable as one.
+            # Flatten can erase a declared stub with `blackbox=0`.
+            f"write_json {hierarchy[label]}",
+            flatten_command(side),
+            "opt_expr -keepdc t:$meminit*",  # Resolve constant memory init enables.
+            "memory_collect",
+            "insbuf",  # Include assignments introduced by lowering and flattening.
+            *([f"write_json {originals[label]}"] if port_map else []),
+            *_port_rename_lines(label, side["top"], port_map),
+            *_dump_lines(paths[label]),
             "design -reset",
         ]
-    _write_script(script_path, lines)
-    run = run_yosys(script_path, timeout_s, yosys_binary)
-    _write_yosys_log(log_path, run)
-    stop = OpaqueStop(run.elapsed_s, script_path, log_path, [])
-    if run.timed_out:
-        return replace(
-            stop,
-            diagnostics=[
-                {
-                    "severity": "error",
-                    "code": "process_timeout",
-                    "message": (
-                        f"yosys (opaque-instance check) did not complete "
-                        f"within {timeout_s}s (process killed) -- proof is "
-                        "inconclusive, not 'equivalent'"
-                    ),
-                }
-            ],
+    elapsed = _run_plan(lines, _PLAN_NAME, work_dir, timeout_s, yosys_binary)
+    # A header or data file which only the frontend can discover had no
+    # before-read identity. Repeat the read under its newly recorded identity.
+    if revision.discover(_PLAN_NAME):
+        elapsed += _run_plan(
+            lines, _PLAN_NAME, work_dir, timeout_s - elapsed, yosys_binary
         )
-    if run.returncode != 0:
-        raise EquivError(yosys_error_message(run.stdout, run.stderr, run.returncode))
-    return replace(stop, diagnostics=_instance_diagnostics(gold, gate, designs))
+        revision.verify(_PLAN_NAME)
+    for label, side in captured.items():
+        refuse_two_state(_side_read_lines(side), logs[label], label)
+    if port_map:
+        _check_port_map(port_map, originals, sides)
+    interfaces = {
+        label: _read_interface(paths[label], side["top"], instance, label, logs[label])
+        for label, side in sides.items()
+    }
+
+    probed = [label for label in sides if interfaces[label].probe]
+    if probed:
+        elapsed += _run_probe(
+            {
+                label: probe_reads(_side_read_lines(captured[label]), logs[label])
+                for label in probed
+            },
+            {label: interfaces[label] for label in probed},
+            work_dir,
+            timeout_s - elapsed,
+            yosys_binary,
+        )
+        revision.verify(_PROBE_NAME)
+        for label in probed:
+            dumps = _dump_paths(work_dir, _PROBE_NAME, label)
+            interfaces[label] = read_elaboration(
+                interfaces[label], *dumps, instance, label
+            )
+
+    ports = matching_interface(instance, interfaces)
+    # Transform the exact snapshots just validated. All three proof stages
+    # consume the resulting RTLIL, including when stage 1 retries refinement.
+    lines = []
+    for label, side in sides.items():
+        lines += [
+            f"read_rtlil {paths[label][1]}",
+            f"select -module {side['top']}",
+            f"select -assert-count 1 c:{instance}",
+            f"expose -evert c:{instance}",
+            "select -clear",
+            "memory_map",
+            "opt_clean",
+            "opt -noff",
+            *_dump_lines(_dump_paths(work_dir, OPAQUE_CUT_READY, label)),
+            "design -reset",
+        ]
+    elapsed += _run_plan(
+        lines, OPAQUE_CUT_READY, work_dir, timeout_s - elapsed, yosys_binary
+    )
+    ready: dict[str, tuple[str, str]] = {}
+    for label, side in sides.items():
+        ready_json, ready_il = _dump_paths(work_dir, OPAQUE_CUT_READY, label)
+        verify_cut_ports(ready_json, side["top"], instance, label, interfaces[label])
+        ready[label] = _publish_design(ready_il, output_dir, label)
+    plan = {
+        "instance": instance,
+        "module": interfaces["gold"].module,
+        "ports": {
+            name: {"direction": direction, "width": width}
+            for name, (direction, width) in sorted(ports.items())
+        },
+        "assumes_same_macro": True,
+    }
+    for label, side in sides.items():
+        cut = CutPlan(copy.deepcopy(plan), *ready[label])
+        side["opaque_cut"] = captured[label]["opaque_cut"] = cut
+    revision.opaque_stop = check_planned_instances(
+        sides,
+        hierarchy,
+        Path(work_dir) / _PLAN_NAME,
+        output_dir,
+    )
+    return elapsed, revision
 
 
-def _write_script(path: str, lines: list[str]) -> None:
+#: The directory part of the source path inside a Yosys-generated name
+#: (``$xor$/work/gate.v:6$2``). The trailing ``:line$`` keeps a string
+#: constant that merely looks like a path out of it.
+_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/$"]*/)*(?=[^\s/$"]*:\d+\$)')
+# Flatten preserves the original module and cell locations on $scopeinfo cells.
+_RTLIL_LOCATION_RE = re.compile(r"\s*attribute \\(?:src|module_src|cell_src) ")
+
+
+def _publish_design(path: str, output_dir: str, label: str) -> tuple[str, str]:
+    """Move a validated design to a name taken from its content, so the proof
+    stages and the resume fingerprint refer to exactly this one.
+
+    The digest ignores source-location attributes and source directories: the same
+    request checked out elsewhere must still resume.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+        text = "\n".join(
+            _RTLIL_DIR_RE.sub("", line)
+            for line in lines
+            if not _RTLIL_LOCATION_RE.match(line)
+        )
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        published = os.path.join(
+            output_dir, f"{OPAQUE_CUT_READY}_{label}_{digest[:16]}.il"
+        )
+        os.replace(path, published)
+    except (OSError, ValueError) as exc:
+        raise EquivError(
+            f"{CUT_FIELD} could not keep the validated {label} design: {exc}"
+        ) from exc
+    return published, digest
+
+
+def _check_port_map(
+    port_map: dict[str, str],
+    originals: dict[str, str],
+    sides: dict[str, dict[str, Any]],
+) -> None:
+    """With a cut, ``port_map`` may only rename top-level ports: renaming a
+    cell would let a missing instance be supplied by another one."""
+    ports = {
+        label: top_ports(originals[label], side["top"], label)
+        for label, side in sides.items()
+    }
+    for gate_name, gold_name in port_map.items():
+        for label, name in (("gate", gate_name), ("gold", gold_name)):
+            if name not in ports[label]:
+                raise EquivError(
+                    f"{CUT_FIELD}: request.port_map names '{name}', which is not "
+                    f"a top-level port of {label} -- with a cut, port_map may "
+                    "only rename top-level ports"
+                )
+
+
+def _dump_lines(paths: tuple[str, str]) -> list[str]:
+    json_path, rtlil_path = paths
+    return [f"write_json {json_path}", f"write_rtlil {rtlil_path}"]
+
+
+def _dump_paths(output_dir: str, name: str, label: str) -> tuple[str, str]:
+    """One side's ``(design JSON, RTLIL)`` dump paths for the run ``name``."""
+    stem = os.path.join(output_dir, f"{name}_{label}")
+    return f"{stem}.json", f"{stem}.il"
+
+
+def _read_interface(
+    paths: tuple[str, str], top: str, instance: str, label: str, logs: list[Path]
+) -> Interface:
+    interface = read_side(*paths, top, instance, label)
+    if interface.from_verilog:
+        check_declarations(
+            logs,
+            interface.module,
+            set(interface.ports),
+            interface.parameters,
+            freeze=bool(interface.probe),
+        )
+    elif interface.probe:
+        raise EquivError(
+            f"{CUT_FIELD}: cannot validate parameters of Liberty cell "
+            f"'{interface.module}'"
+        )
+    return interface
+
+
+def _run_probe(
+    reads: dict[str, list[str]],
+    interfaces: dict[str, Interface],
+    output_dir: str,
+    timeout_s: float,
+    yosys_binary: str,
+) -> float:
+    """Derive each macro from the captured Verilog and its cell's overrides."""
+    lines: list[str] = []
+    for label, interface in interfaces.items():
+        source = os.path.join(output_dir, f"{_PROBE_NAME}_{label}_cell.il")
+        _write_script(source, probe_source(interface.probe))
+        lines += [
+            *reads[label],
+            f"read_rtlil {source}",
+            f"hierarchy -top {PROBE_MODULE}",
+            *_dump_lines(_dump_paths(output_dir, _PROBE_NAME, label)),
+            "design -reset",
+        ]
+    return _run_plan(lines, _PROBE_NAME, output_dir, timeout_s, yosys_binary)
+
+
+def _write_script(path: str, text: str) -> None:
     try:
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
+            handle.write(text)
     except OSError as exc:
         raise EquivError(f"could not write equiv script '{path}': {exc}") from exc
 
 
-def _load_design(path: str, label: str) -> dict[str, Any]:
-    """One side's dumped design; an unreadable dump is an :class:`EquivError`,
-    never a run that goes on to prove."""
-    try:
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
-    except (OSError, ValueError) as exc:
+def _run_plan(
+    lines: list[str],
+    name: str,
+    output_dir: str,
+    timeout_s: float,
+    yosys_binary: str,
+) -> float:
+    """Run one planning script and log it; returns its elapsed seconds."""
+    if timeout_s <= 0:
+        raise EquivError(f"{CUT_FIELD}: planning exhausted its timeout before {name}")
+    script_path = os.path.join(output_dir, f"{name}.ys")
+    _write_script(script_path, "\n".join(lines) + "\n")
+    deps = f"{script_path}.d" if name in (_PLAN_NAME, _PROBE_NAME) else None
+    if deps:
+        # A verified reread must produce its own dependency evidence.
+        _write_script(deps, "")
+    cwd = isolated_cwd(output_dir)
+    run = _run_yosys_subprocess(script_path, timeout_s, yosys_binary, deps, cwd)
+    _write_yosys_log(os.path.join(output_dir, f"{name}.log"), run)
+    if run.timed_out:
         raise EquivError(
-            f"the opaque-instance check wrote no readable design JSON for "
-            f"{label} ({exc})"
-        ) from exc
-    return document if isinstance(document, dict) else {}
-
-
-def _instance_diagnostics(
-    gold: dict[str, Any], gate: dict[str, Any], designs: dict[str, str]
-) -> list[dict[str, str]]:
-    """One ``opaque_cell_unprovable`` diagnostic per side that instantiates a
-    declared blackbox, gold first, each naming that side's first instance."""
-    found = {
-        label: _opaque_instance(_load_design(designs[label], label), side["top"])
-        for label, side in (("gold", gold), ("gate", gate))
-    }
-    diagnostics: list[dict[str, str]] = []
-    for label, other in (("gold", "gate"), ("gate", "gold")):
-        instance = found[label]
-        if instance is None:
-            continue
-        message = _unprovable_message(f"{label}.{instance[0]}", instance[1])
-        if found[other] is None:
-            message += f"; {other} instantiates no declared blackbox"
-        diagnostics.append(_unprovable_diagnostic(message))
-    return diagnostics
-
-
-def _opaque_instance(design: Any, top: str) -> tuple[str, str] | None:
-    """The first instance of a blackbox module under ``top`` in a Yosys design
-    JSON, as ``(instance path, module)``, or ``None``.
-
-    The walk follows module instantiations out from the top, breadth first
-    and in sorted name order, so an instance in a submodule is reported by its
-    path (``u_sub.u_m``) and a module nothing instantiates is ignored. A
-    module is entered once whatever the design, however many times it is
-    instantiated. A parameterised module is reported by the name it was
-    declared with, without Yosys's ``$paramod`` suffix.
-    """
-    modules = design.get("modules") if isinstance(design, dict) else None
-    if not isinstance(modules, dict):
-        return None
-    queue: deque[tuple[str, str]] = deque([(top, "")])
-    entered = {top}
-    while queue:
-        module, prefix = queue.popleft()
-        nested: list[tuple[str, str]] = []
-        for name, cell_type in _cells(modules.get(module)):
-            target = modules.get(cell_type)
-            if _is_blackbox(target):
-                return f"{prefix}{name}", cell_type.split("$paramod", 1)[0]
-            if isinstance(target, dict) and cell_type not in entered:
-                entered.add(cell_type)
-                nested.append((cell_type, f"{prefix}{name}."))
-        queue.extend(nested)
-    return None
-
-
-def _cells(definition: Any) -> list[tuple[str, str]]:
-    """``(name, type)`` of a module's cells, by sorted name, for any shape."""
-    cells = definition.get("cells") if isinstance(definition, dict) else None
-    if not isinstance(cells, dict):
-        return []
-    return [
-        (name, str(cell.get("type")))
-        for name in sorted(cells)
-        if isinstance(cell := cells[name], dict)
-    ]
-
-
-def _is_blackbox(module: Any) -> bool:
-    """Whether a design-JSON module carries any blackbox-like attribute:
-    ``blackbox``, ``whitebox`` or ``lib_whitebox``. ``flatten`` keeps an
-    instance of a ``whitebox`` module in place just as it does a
-    ``blackbox`` one, and ``read_verilog -lib`` leaves such a stub without
-    ``blackbox``. The attribute's value is not read -- ``(* blackbox=0 *)``
-    in a declared file is still read empty -- so presence fails safe."""
-    attributes = module.get("attributes") if isinstance(module, dict) else None
-    names = ("blackbox", "whitebox", "lib_whitebox")
-    return isinstance(attributes, dict) and any(name in attributes for name in names)
-
-
-def add_check_elapsed(report: dict[str, Any], elapsed_s: float) -> dict[str, Any]:
-    """``report`` with the opaque check's own Yosys seconds added to its
-    ``elapsed_s``: they ran in this invocation, so the envelope counts them
-    (a resumed run that adopts an ``all_proven`` record reports ``0.0`` of
-    its own)."""
-    return {**report, "elapsed_s": round(report["elapsed_s"] + elapsed_s, 3)}
-
-
-def opaque_stop_report(
-    report_ctx: _SequentialReportContext,
-) -> tuple[dict[str, Any] | None, float]:
-    """The ``"yosys-sequential"`` engine's use of :func:`opaque_check`:
-    ``(report, elapsed_s)``, the report ``None`` when the proof may be built.
-
-    It runs before the stage record is read, so a record committed before the
-    check existed -- ``all_proven``, for a design that has an instance -- is
-    never adopted into ``"equivalent"``. A stopped report keeps the engine's
-    envelope and names the check's own script and log as the run's artifacts:
-    no stage ran and none was written.
-    """
-    assert report_ctx.yosys_binary is not None
-    stop = opaque_check(
-        report_ctx.gold,
-        report_ctx.gate,
-        report_ctx.output_dir,
-        report_ctx.timeout_s,
-        report_ctx.yosys_binary,
-    )
-    if not stop.diagnostics:
-        return None, stop.elapsed_s
-    stopped = replace(
-        report_ctx,
-        stage1_script_path=stop.script_path,
-        stage1_log_path=stop.log_path,
-        netlist_path="",  # not an earlier run's netlist left in the directory
-    )
-    report = stopped.build(
-        status="inconclusive",
-        elapsed_s=stop.elapsed_s,
-        counterexample=None,
-        diagnostics=stop.diagnostics,
-    )
-    return report, stop.elapsed_s
+            f"yosys ({CUT_FIELD} planning) did not complete within "
+            f"{timeout_s:g}s (process killed) -- the cut could not be "
+            "validated, so no proof was constructed"
+        )
+    if run.returncode != 0:
+        stderr = run.stderr or frontend_error(output_dir)
+        raise EquivError(yosys_error_message(run.stdout, stderr, run.returncode))
+    return run.elapsed_s

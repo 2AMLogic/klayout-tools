@@ -27,11 +27,14 @@ EXIT_OK = 0
 _REPIN_EXCLUSIVE_FLAGS = (
     ("--fleet", "fleet"),
     ("--attest", "attest"),
+    ("--records", "records"),
     ("--check", "check"),
     ("--describe-grader", "describe_grader"),
     ("--reproducible", "reproducible"),
     ("-o/--output", "output"),
     ("--require-grading-ruleset", "require_grading_ruleset"),
+    ("--bound-by", "bound_by"),
+    ("--retry-failed", "retry_failed"),
 )
 
 

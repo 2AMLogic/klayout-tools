@@ -57,7 +57,7 @@ if TYPE_CHECKING:
     from .decks.extraction_resistor_well import ResistorWell
 
 
-def _sever_terminal_enclosure_bands(
+def sever_terminal_enclosure_bands(
     layout: kdb.Layout,
     recognised: list[tuple[ResistorDevice, kdb.Region, tuple[int, int]]],
     bases: dict[tuple[int, int], kdb.Region],
@@ -72,6 +72,11 @@ def _sever_terminal_enclosure_bands(
     uses the same pre-cut conductor (nearby bodies can share the poly as
     a series lead) and, at local cost (#6493), only the whole conductor
     polygons interacting with ``ring.sized(2 * enc_dbu)`` (#6688, no clipping).
+
+    Public because ``klt erc``'s deck-driven carve-out applies this same
+    function to the conductor it walks (#11508,
+    :mod:`klayout_tools.erc_deck_devices`), so the two verbs sever the
+    identical band rather than two derivations that could drift.
     """
     import klayout.db as kdb
 
@@ -235,7 +240,7 @@ def _resolve_resistors(
         bases[spec.body] = bases[spec.body] - (body if split is None else split[0])
 
     # A split-terminal body has no enclosure band: its scope is already cut.
-    _sever_terminal_enclosure_bands(
+    sever_terminal_enclosure_bands(
         layout,
         [
             (spec, body, layer)
@@ -270,6 +275,34 @@ def _resolve_resistors(
         poly_candidate_bodies,
         dummy_devices_dropped,
     )
+
+
+def device_cut_conductors(
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: ExtractionDeck,
+    poly: kdb.Region,
+    active: kdb.Region,
+    metals: list[kdb.Region],
+    vias: list[kdb.Region],
+) -> tuple[kdb.Region, kdb.Region, list[kdb.Region], list[kdb.Region]]:
+    """``(poly, active, metals, vias)`` with recognised device terminals kept
+    apart by extraction's own rules, for a connectivity graph that extracts no
+    devices (``klt lef-abstract --antenna``, issue #11330): resistor bodies
+    and enclosure bands (:func:`_resolve_resistors`, honouring the deck's
+    ``dummy`` marker) leave their conductor, and each capacitor's
+    ``top_plate_via`` over its bottom plate leaves its via layer."""
+    _, poly, active, metals, _, _ = _resolve_resistors(
+        layout,
+        top_cell,
+        deck,
+        poly,
+        active,
+        metals,
+        _region(layout, top_cell, deck.dummy),
+    )
+    vias = _exclude_capacitor_top_via_overlap(layout, top_cell, deck, vias)
+    return poly, active, metals, vias
 
 
 def _detect_unclaimed_resistor_markers(

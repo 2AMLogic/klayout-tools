@@ -10,11 +10,18 @@ name that comes from the design rather than from the mapper. Each pair must
 have the same flip-flop type and input ports and compatible ``init`` values,
 and the primary interfaces must be identical. The map is only a hint for the
 SAT proof: a wrong hint fails to prove, it cannot prove something false.
+
+A flattened netlist commonly spells hierarchy with ``/`` where this engine's
+own preparation writes ``.`` (``u_c/q`` vs ``u_c.q``, issue #11218). The map
+is built from the exact names first; only when those leave it unusable is it
+built again with every ``/`` read as ``.``, and only a total one-to-one map
+from that second attempt is used, recorded as such.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from .equiv_transition_miter import FF_TYPE_RE, Plan, Register
@@ -32,15 +39,37 @@ _UNSUPPORTED_RE = re.compile(
 #: different mapping renumbers.
 _AUTO_COMPONENT_RE = re.compile(r"^_\d+_$")
 
+#: The hierarchy separator a flattened netlist's names commonly carry (P&R
+#: tools write ``u_c/q``), read as this engine's own ``.`` when the exact
+#: names leave the register map unusable (issue #11218).
+_FLAT_SEPARATOR = "/"
+_FLATTEN_SEPARATOR = "."
 
-def _stable_keys(module: dict[str, Any]) -> dict[int, set[tuple[str, int]]]:
+#: Appended to the incomplete-map reason when the gate holds more registers
+#: than gold (issue #11130): state was added, so naming alone cannot fix it.
+_EXTRA_GATE_REGISTERS_HINT = (
+    "; the gate has more registers than gold -- possible causes include "
+    "synthesis merging an address register into an inferred ROM's read port "
+    "(klt synthesize's request.synthesis.memory_nordff prevents this) and "
+    "FSM re-encoding"
+)
+
+
+def _stable_keys(
+    module: dict[str, Any], *, normalise_separator: bool = False
+) -> dict[int, set[tuple[str, int]]]:
     """``{bit id: {(public stable name, bit index)}}`` for one module. A
     private name, a name with whitespace, or one with an auto-generated
-    component identifies nothing across two netlists."""
+    component identifies nothing across two netlists. With
+    ``normalise_separator``, every ``/`` of a name reads as ``.`` first, so
+    ``u_c/q`` and ``u_c.q`` are one name and the auto-generated-component
+    rule judges the normalised name (``u_c/_34_/q`` identifies nothing)."""
 
     keys: dict[int, set[tuple[str, int]]] = {}
     for name, info in module["netnames"].items():
         unstable = bool(info.get("hide_name")) or name.startswith("$")
+        if normalise_separator:
+            name = name.replace(_FLAT_SEPARATOR, _FLATTEN_SEPARATOR)
         if unstable or name.split() != [name]:
             continue
         if any(_AUTO_COMPONENT_RE.match(part) for part in name.split(".")):
@@ -100,6 +129,17 @@ def _registers(module: dict[str, Any]) -> tuple[list[Register], str | None]:
     return registers, None
 
 
+def _normalised(registers: list[Register], module: dict[str, Any]) -> list[Register]:
+    """``registers`` keyed by their stable names with every ``/`` read as
+    ``.`` (issue #11218); the cells are unchanged, so only the keys move."""
+
+    keys = _stable_keys(module, normalise_separator=True)
+    return [
+        replace(register, keys=frozenset(keys.get(register.q, ())))
+        for register in registers
+    ]
+
+
 def _grouped(
     gold: list[Register], gate: list[Register]
 ) -> dict[object, dict[str, list[int]]]:
@@ -151,42 +191,50 @@ def _map_registers(
         pairs.append((gold[left[0]], gate[right[0]], f"{shared[0][0]}[{shared[0][1]}]"))
     if len(pairs) != len(gold) or len(pairs) != len(gate):
         nameless = sum(1 for register in gold + gate if not register.keys)
+        hint = _EXTRA_GATE_REGISTERS_HINT if len(gate) > len(gold) else ""
         return (
             f"incomplete register map: {len(pairs)} of {len(gold)} gold and "
             f"{len(gate)} gate registers are paired by a shared stable RTL "
-            f"name ({nameless} carry no stable name at all)"
+            f"name ({nameless} carry no stable name at all){hint}"
         )
     pairs.sort(key=lambda pair: pair[2])
     return pairs
 
 
-def _init_values(module: dict[str, Any], bit: int) -> set[str]:
-    """Every ``init`` attribute value recorded for ``bit`` on any of its
-    alias names."""
+#: What a Q net with no ``init`` attribute on any of its names reads as.
+_NO_INIT: frozenset[str] = frozenset()
 
-    values: set[str] = set()
+
+def _init_index(module: dict[str, Any]) -> dict[Any, set[str]]:
+    """``{bit id: init values}``: every ``init`` attribute value recorded for
+    a bit over all of its alias names. Built once per module (#10996): the
+    pairing consults it for every register pair, and rescanning ``netnames``
+    per pair made :func:`plan` quadratic in the register count."""
+
+    index: dict[Any, set[str]] = {}
     for info in module["netnames"].values():
         init = info.get("attributes", {}).get("init")
         if isinstance(init, str):
-            for index, member in enumerate(info["bits"]):
-                if member == bit and index < len(init):
-                    values.add(init[len(init) - 1 - index])
-    return values
+            for position, bit in enumerate(info["bits"]):
+                if position < len(init):
+                    index.setdefault(bit, set()).add(init[len(init) - 1 - position])
+    return index
 
 
 def _pair_problem(
-    gold: dict[str, Any],
-    gate: dict[str, Any],
     label: str,
     left: Register,
     right: Register,
+    gold_init: dict[Any, set[str]],
+    gate_init: dict[Any, set[str]],
 ) -> str | None:
     """Why ``left``/``right`` cannot be paired: a different flip-flop type or
     input-port set, or incompatible initial values."""
 
     if left.type != right.type or set(left.inputs) != set(right.inputs):
         return f"register {label} is {left.type} in gold but {right.type} in gate"
-    before, after = _init_values(gold, left.q), _init_values(gate, right.q)
+    before = gold_init.get(left.q, _NO_INIT)
+    after = gate_init.get(right.q, _NO_INIT)
     if len(before) > 1 or len(after) > 1 or before != after:
         return (
             f"register {label} has initial value {sorted(before) or 'none'} in "
@@ -214,24 +262,35 @@ def _ports_problem(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
 
 
 def plan(document: dict[str, Any]) -> Plan | str:
-    """Validate the exported design and return ``(gold, gate, pairs)``, or
-    the reason the pair is unsupported."""
+    """Validate the exported design and return the correspondence plan, or
+    the reason the pair is unsupported. The map comes from the exact stable
+    names; when those leave no usable map it is built once more with every
+    ``/`` of a name read as ``.`` and used only if it is then total and
+    one-to-one (issue #11218). A normalisation that would merge two names of
+    one side makes that attempt ambiguous, so it is refused too and the
+    exact names' own reason stands."""
 
     try:
         gold, gate = document["modules"]["gold"], document["modules"]["gate"]
         problem = _ports_problem(gold, gate)
         left, problem_left = _registers(gold)
         right, problem_right = _registers(gate)
+        inits = _init_index(gold), _init_index(gate)
     except (KeyError, TypeError, AttributeError) as exc:
         return f"the analysis export is not a Yosys design ({exc!r})"
     problem = problem or problem_left or problem_right
     if problem:
         return problem
     pairs = _map_registers(left, right)
+    normalised = False
+    if isinstance(pairs, str):
+        retried = _map_registers(_normalised(left, gold), _normalised(right, gate))
+        if not isinstance(retried, str):
+            pairs, normalised = retried, True
     if isinstance(pairs, str):
         return pairs
     for left_reg, right_reg, label in pairs:
-        problem = _pair_problem(gold, gate, label, left_reg, right_reg)
+        problem = _pair_problem(label, left_reg, right_reg, *inits)
         if problem:
             return problem
-    return gold, gate, pairs
+    return Plan(gold, gate, pairs, normalised)

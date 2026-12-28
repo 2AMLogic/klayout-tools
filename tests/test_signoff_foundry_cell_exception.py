@@ -313,9 +313,10 @@ def test_malformed_bare_report_provenance_lapses_unreadable(tmp_path, path, valu
     a non-string `content_hash`, is a report that cannot be read -- it
     lapses instead of raising."""
     report, exc = _with_bare_report(tmp_path, path, value)
-    assert foundry_cell._check_one({"file": str(tmp_path / "block.gds")}, exc) == [
-        "bare_cell_report_unreadable"
-    ]
+    assert foundry_cell.evaluate(json.loads(report.read_text()), [exc]) == (
+        None,
+        ["bare_cell_report_unreadable"],
+    )
     item = _item3(report, [exc])
     assert item["status"] == "unmet"
     assert item["reason"] == "check_failed"

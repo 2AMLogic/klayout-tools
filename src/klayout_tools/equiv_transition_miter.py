@@ -17,9 +17,10 @@ every connection.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 #: The comparison module's name.
 MODULE = "equiv_transition"
@@ -63,8 +64,16 @@ class Comparison:
     gate: Any
 
 
-#: ``(gold module, gate module, [(gold register, gate register, label)])``.
-Plan = tuple[dict[str, Any], dict[str, Any], list[tuple[Register, Register, str]]]
+class Plan(NamedTuple):
+    """What an established register map hands the proof: the gold and gate
+    modules, the ``(gold register, gate register, label)`` pairs, and whether
+    the pairs were matched through stable names with ``/`` read as ``.``
+    (issue #11218), which the report then records."""
+
+    gold: dict[str, Any]
+    gate: dict[str, Any]
+    pairs: list[tuple[Register, Register, str]]
+    separator_normalised: bool = False
 
 
 def _max_bit(module: dict[str, Any]) -> int:
@@ -223,3 +232,19 @@ def build_miter(
     asserts, in assertion order."""
 
     return _Miter(gold, gate, pairs).build()
+
+
+def compared_output_ports(miter_path: str | None) -> dict[str, int] | None:
+    """``{port: width}`` of the primary outputs the comparison circuit written
+    at ``miter_path`` asserts equal, or ``None`` when it cannot be read."""
+    try:
+        with open(miter_path or "", encoding="utf-8") as handle:
+            netnames = json.load(handle)["modules"][MODULE]["netnames"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    output = re.compile(rf"^{re.escape(_CMP_PREFIX)}out\.(.+)\[\d+\]$")
+    widths: dict[str, int] = {}
+    for match in filter(None, map(output.match, netnames)):
+        name = match.group(1).removeprefix("\\")
+        widths[name] = widths.get(name, 0) + 1
+    return widths

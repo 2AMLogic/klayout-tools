@@ -1,12 +1,17 @@
 """What protects a paid layout-benchmark session (issue #10783): the size gate
-before it, and its result kept until the scorer has read it."""
+before it, its result kept until the scorer has read it, and -- so a run is
+never bought twice (#10847) -- the directory held by one command at a time."""
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 import os
 import shutil
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -20,6 +25,28 @@ if TYPE_CHECKING:
 
 SESSION_FILENAME = "session.json"
 SUBMITTED_FILENAME = "submitted.gds"
+LOCK_FILENAME = "sweep.lock"
+
+
+@contextmanager
+def sweep_lock(out_dir: Path) -> Iterator[None]:
+    """Hold ``out_dir`` for one whole command, so that two of them never share
+    it: a second sweep beside a live session would record that run as
+    ``interrupted`` and buy it again. The hold is an ``flock`` on a file that
+    is never removed, so it dies with the command that took it and the next
+    one resumes; a busy directory is refused at once."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / LOCK_FILENAME).open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                raise
+            raise LayoutExecutorError(
+                f"{out_dir} is in use by another run-layout command "
+                f"(it holds {LOCK_FILENAME}); wait for it to finish"
+            ) from exc
+        yield
 
 
 def require_approval(
@@ -30,11 +57,12 @@ def require_approval(
     replicates: int,
     approved: bool,
 ) -> None:
-    """A live 2.0.0 run names its model, and anything above the protocol's own
-    ``live_smoke`` size waits for an explicit approval."""
-    if layout.protocol_major(protocol) != 2 or not live:
+    """A live run above its protocol's own ``live_smoke`` size waits for an
+    explicit approval, whatever the protocol; a live 2.0.0 run also names its
+    model."""
+    if not live:
         return
-    if any(not agent.model for agent in live):
+    if layout.protocol_major(protocol) == 2 and any(not agent.model for agent in live):
         raise LayoutExecutorError("a live 2.0.0 run needs --model")
     smoke = protocol["budget"]["ci"]["live_smoke"]
     sizes = {"tasks": len(tasks), "arms": len(arms), "replicates": replicates}

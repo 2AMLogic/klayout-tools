@@ -1,0 +1,1 @@
+- `klt place-and-route` no longer fails its routed Verilog port-binding audit for a bus-bit port whose net OpenROAD renamed (for example `io_addr[0]` on `io_addr[0]134`), whose brackets `write_def` leaves bare while `write_verilog` escapes them; the audit still keeps a bus bit (`bus[0]`) distinct from the escaped identifier `\bus[0]` (#10885).

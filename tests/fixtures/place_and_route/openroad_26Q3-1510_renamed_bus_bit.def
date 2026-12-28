@@ -1,0 +1,51 @@
+VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+COMPONENTS 24 ;
+    - u0a BUF ;
+    - u0l0 BUF ;
+    - u0l1 BUF ;
+    - u0l2 BUF ;
+    - u0l3 BUF ;
+    - u0l4 BUF ;
+    - u0l5 BUF ;
+    - u0l6 BUF ;
+    - u1a BUF ;
+    - u1l0 BUF ;
+    - u1l1 BUF ;
+    - u1l2 BUF ;
+    - u1l3 BUF ;
+    - u1l4 BUF ;
+    - u1l5 BUF ;
+    - u1l6 BUF ;
+    - ur BUF ;
+    - url0 BUF ;
+    - url1 BUF ;
+    - url2 BUF ;
+    - url3 BUF ;
+    - url4 BUF ;
+    - url5 BUF ;
+    - url6 BUF ;
+END COMPONENTS
+PINS 6 ;
+    - io_addr[0] + NET io_addr[0] + DIRECTION INPUT + USE SIGNAL ;
+    - io_addr[1] + NET io_addr[1] + DIRECTION INPUT + USE SIGNAL ;
+    - io_q[0] + NET io_q[0]134 + DIRECTION OUTPUT + USE SIGNAL ;
+    - io_q[1] + NET io_q[1] + DIRECTION OUTPUT + USE SIGNAL ;
+    - io_qr + NET io_qr + DIRECTION OUTPUT + USE SIGNAL ;
+    - io_read + NET io_read + DIRECTION INPUT + USE SIGNAL ;
+END PINS
+NETS 6 ;
+    - io_addr[0] ( PIN io_addr[0] ) ( u0a A ) + USE SIGNAL ;
+    - io_addr[1] ( PIN io_addr[1] ) ( u1a A ) + USE SIGNAL ;
+    - io_q[0]134 ( PIN io_q[0] ) ( u0l6 A ) ( u0l5 A ) ( u0l4 A ) ( u0l3 A ) ( u0l2 A ) ( u0l1 A )
+      ( u0l0 A ) ( u0a Y ) + USE SIGNAL ;
+    - io_q[1] ( PIN io_q[1] ) ( u1l6 A ) ( u1l5 A ) ( u1l4 A ) ( u1l3 A ) ( u1l2 A ) ( u1l1 A )
+      ( u1l0 A ) ( u1a Y ) + USE SIGNAL ;
+    - io_qr ( PIN io_qr ) ( url6 A ) ( url5 A ) ( url4 A ) ( url3 A ) ( url2 A ) ( url1 A )
+      ( url0 A ) ( ur Y ) + USE SIGNAL ;
+    - io_read ( PIN io_read ) ( ur A ) + USE SIGNAL ;
+END NETS
+END DESIGN

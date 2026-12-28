@@ -188,6 +188,7 @@ def find_pdk(
     variant: str | None = None,
     root: str | None = None,
     expect_version: str | None = None,
+    root_label: str | None = None,  # names `root` in a failed search (#11086)
 ) -> dict[str, Any]:
     """Resolve one PDK install/variant and return its discovery payload.
 
@@ -339,7 +340,8 @@ def find_pdk(
             )
         return report
 
-    raise PdkNotFoundError(_not_found_message(candidates, effective_variant))
+    tried = [(p, via if root is None else root_label or via) for p, via in candidates]
+    raise PdkNotFoundError(_not_found_message(tried, effective_variant))
 
 
 def _ambiguous_roots(
@@ -508,22 +510,22 @@ def _candidate_roots(root: str | None) -> list[tuple[str, str]]:
     ``resolved_via`` uses the unexpanded ``~``-form for stable, human-readable labels.
     """
     if root is not None:
-        return [(_abspath(root), "--pdk-root flag")]
+        return [(normalize_root(root), "--pdk-root flag")]
 
     candidates: list[tuple[str, str]] = []
     pdk_root = os.environ.get("PDK_ROOT")
     if pdk_root:
-        candidates.append((_abspath(pdk_root), "PDK_ROOT environment variable"))
+        candidates.append((normalize_root(pdk_root), "PDK_ROOT environment variable"))
     for store in STORE_DIRS:
-        candidates.append((_abspath(store), f"search root: {store}"))
+        candidates.append((normalize_root(store), f"search root: {store}"))
     for shared in SHARED_ROOTS:
-        candidates.append((_abspath(shared), f"search root: {shared}"))
+        candidates.append((normalize_root(shared), f"search root: {shared}"))
     for prefix in CONVENTIONAL_PREFIXES:
-        candidates.append((_abspath(prefix), f"search root: {prefix}"))
+        candidates.append((normalize_root(prefix), f"search root: {prefix}"))
     return candidates
 
 
-def _abspath(path: str) -> str:
+def normalize_root(path: str) -> str:  # the form `find_pdk` reports a root in
     return os.path.abspath(os.path.expanduser(path))
 
 
@@ -585,18 +587,16 @@ def _probe_root(root_path: str) -> list[dict[str, Any]]:
 
 
 def _probe_flat_variant(root_path: str) -> list[dict[str, Any]]:
-    """Fallback probe for a *flat* single-PDK install (issue #522) --
-    IHP-Open-PDK's SG13G2 when ``--pdk-root``/``$PDK_ROOT`` names the PDK's
-    own directory directly, rather than a parent that holds it as a named
-    sibling the way a multi-process open_pdks store does (see the module
-    docstring's "Flat, single-PDK installs" section for the real-install
-    provenance).
+    """Fallback probe for a *flat* single-PDK install (issue #522) -- IHP-Open-PDK's
+    SG13G2 when ``--pdk-root``/``$PDK_ROOT`` names the PDK's own directory directly,
+    rather than a parent that holds it as a named sibling the way a multi-process
+    open_pdks store does (see the module docstring's "Flat, single-PDK installs" section
+    for the real-install provenance).
 
-    Only called when :func:`_probe_root`'s nested subdirectory scan finds no
-    variant at all, so this can never shadow a real open_pdks-shaped root
-    (an install that ships both shapes at once does not occur in practice --
-    a variant subdirectory and a variant *at* the root are mutually
-    exclusive placements of the same tree).
+    Only called when :func:`_probe_root`'s nested subdirectory scan finds no variant at
+    all, so this can never shadow a real open_pdks-shaped root (an install that ships
+    both shapes at once does not occur in practice -- a variant subdirectory and a
+    variant *at* the root are mutually exclusive placements of the same tree).
 
     Returns a single-entry list -- ``root_path`` treated as its own variant,
     named after its own basename (mirroring every other variant's name being

@@ -9,8 +9,253 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 
 ## Entries
 
+### 2026-12-24
+
+- **PR #10864**: fix(drc): disclose unchecked IHP transistor rules, mark lists partial
+- **PR #10585**: fix(pex): reduce nets with coincident card terminals or an isolated gate face
+- **PR #10862**: fix: refuse klt cut and fill outputs that alias the input
+- **PR #10858**: fix(sta): report SDC input delays on clock ports in sdc_check
+- **PR #10579**: fix: verify the written netlist in cheap extraction checks
+- **PR #8497**: ci: move CodeQL to advanced setup and path-gate the Rust leg
+- **PR #10843**: feat(benchmark): add layout protocol 2.0.0 with klt and bare arms
+- **PR #10837**: fix: refuse a below-floor klayout module in extract and lvs
+- **PR #10836**: feat: answer klt extract --probe on FinFET decks
+- **PR #10835**: feat(erc): let floating_gate_allowed entries pin the layout
+- **PR #10834**: docs(signoff): explain how item 1 binds a value a helper script reads
+- **PR #10827**: fix: name anonymous layout devices by their wiring in the lvs rerun view
+- **PR #10826**: fix(lvs): name uncalled circuits in the topology.flattened disclosure
+- **PR #10823**: fix: escape test names in functional-verification text output
+- **PR #10810**: feat: record klt yield input digests and re-hash them with --check
+- **PR #10809**: fix: keep pex attach shard maps until every leg collects clean
+- **PR #10802**: feat: support caller-scored functional regressions
+- **PR #10786**: fix: grade gf180mcu Metal5 as MetalTop on the 5LM variants
+- **PR #10781**: fix(drc): measure a MiM bottom plate's own lead in mim.space.1
+- **PR #10661**: fix(sim): stop batch --resume launching beside an unfinished job
+- **PR #10553**: fix(netlist): fail on an instance with an empty symbol reference
+- **PR #10498**: fix: retry a batch launch refused before allocation and replay credential lookups
+- **PR #10850**: Merge 16 approved PRs in one step
+- **Issue #10737** (closed): IHP curated DRC decks: Gat.c, Gat.f, Cnt.j, pSD.i1 and pSD.j1 are neither checked nor disclosed, and the report does not say the list is partial
+- **Issue #10576** (closed): pex --resistance-network: zero-ohm terminal pairs and an isolated second gate face send a solved net back to the legacy star
+- **Issue #10764** (closed): klt cut and klt fill replace their input when -o names it in other letter case, or as ~/ or file:
+- **Issue #10687** (closed): klt sta: sdc_check reports match for an SDC input delay on a clock port the session leaves out
+- **Issue #10569** (closed): klt extract --check: the cheap check does not verify the written netlist against netlist_sha256
+- **Issue #6376** (closed): klt signoff --records: wrong path in the write-failure message, and vestigial 'sources' handling
+- **Issue #10828** (closed): klt erc: a floating_gate_allowed box needs a per-gate attribution the tool cannot produce (no point-to-net probe on a FinFET deck; reported gates merge fingers across rows)
+- **Issue #10822** (closed): extract: 0.9.1 crashes with AttributeError on klayout 0.28.x (Netlist has no top_circuits)
+- **Issue #10804** (closed): klt pex --attach: a failed or partial sharded leg loses its batch-shards.json, so its paid jobs cannot be collected again
+- **Issue #10800** (closed): functional-verification: no envelope for a bit-exact regression whose oracle is the caller's runner (bare replay bench plus golden model), so signoff item 5 stays no_evidence
+- **Issue #10831** (closed): signoff --attest: item-1 sources are bound whole, so a comment-only edit to a helper drifts the evidence while the one value the flow consumes is unchanged
+- **Issue #10829** (closed): klt erc: floating_gate_allowed boxes are bound to coordinates only, so a different gate that lands in an old box on a new layout is excused silently
+- **Issue #10819** (closed): lvs canonical view: layout_structural_id still depends on per-run anonymous device handles
+- **Issue #10816** (closed): lvs: topology.flattened counts device-less cells as top-level circuits and names none of them
+- **Issue #10813** (closed): functional-verification: a test name with a line break can fake a [passed] line in the text output
+- **Issue #10807** (closed): klt yield: record input digests and add --check, for item-8 envelope_checks
+- **Issue #10759** (closed): gf180mcu curated deck: mim.space.1 misses a bottom-plate lead routed within 1.2 um of its own MIM plate (MIMTM.1)
+- **Issue #10758** (closed): gf180mcu curated deck grades Metal5 at 0.28 um width and space on 5LM variants, where the PDK deck applies MT.1 0.44 and MT.2a 0.46
+- **Issue #10652** (closed): klt sim --backend batch --resume pays for another job on every call when the deck has a worker-read .include and the first job is still running
+- **Issue #10545** (closed): klt netlist: an instance with an empty symbol reference is dropped and the run reports generated
+- **Issue #10485** (closed): klt sim batch backend: a transient failure inside the launch step fails the submit at once instead of being retried under --wait-for-capacity
+
 ### 2026-12-23
 
+- **PR #10383**: fix(sim): size deck-list batch jobs by their planned slices
+- **PR #10719**: fix: escape control characters in generate-mode attest pin remedy
+- **PR #10700**: fix(sim): say when batch --resume mixes two worker models.lib versions
+- **PR #10699**: fix: show mixed device flavour skews in pdk corner tables
+- **PR #10698**: feat(sta): name the register output net at each end of a path
+- **PR #10697**: fix(sim): refuse corners.options beside corners.units
+- **PR #10691**: feat(sim): report a single job's capacity wait while it waits
+- **PR #10680**: fix: keep klt sta's scalar input delay off secondary clock ports
+- **PR #10664**: fix(sim): refuse netlist library targets shadowed by staged models
+- **PR #10659**: fix(sim): name worker-only files that batch deck --resume could not check
+- **PR #10658**: fix(pex): treat PDK library subcircuits as devices in model_mismatch
+- **PR #10654**: fix(ci): register gf180-tiny10-mcu in the canary manifest
+- **PR #10647**: fix: start the PEX stderr relay's grace period once it is running
+- **PR #10641**: feat(mom): solve layered Maxwell capacitance and shunt admittance
+- **PR #10630**: test: keep PEX stderr encoding cases independent of relay startup
+- **PR #10623**: fix(sim): accept an absolute .lib path in local override and sensitivity requests
+- **PR #10622**: fix(bench): follow the uv and pip sh trampoline behind klt
+- **PR #10616**: fix(sim): resolve relative netlist libraries under forwarded PDK roots
+- **PR #10607**: feat: report non-adjacent metal overlaps --parasitics leaves uncoupled
+- **PR #10603**: docs: list git-ignored request dirs as an external-scope cause
+- **PR #10600**: feat(gen): contact a folded mos_array unit's gate comb at every finger
+- **PR #10598**: feat(pex): attach MiM capacitor plates in the resistance network
+- **PR #10597**: fix(gen): round resistor masks without a deck grid to the PDK grid
+- **PR #10593**: test: sample the extraction heartbeat while the nested stage is open
+- **PR #10589**: fix: escape control characters in LVS text report lines
+- **PR #10583**: feat: report the largest graph pair for legacy resistor stars
+- **PR #10582**: fix: fail klt netlist when xschem drops an incomplete wire record
+- **PR #10574**: fix(lvs): name runset device pairs graded MatchWithWarning
+- **PR #10565**: fix: write the batch receipt before the "launched" stderr line
+- **PR #10558**: fix: reject unsupported SPICE parameter separators before native reads
+- **PR #10548**: fix: write sky130 metal-resistor L=/W= in bare microns and report its corner-fixed value
+- **PR #10541**: fix: keep a command-list batch job's collected outputs when the install is refused
+- **PR #10530**: fix: escape control characters in sim unit report rows
+- **PR #10522**: fix: escape external text on every signoff report line
+- **PR #10518**: fix(sim): read a commented .lib section header inside a deck library
+- **PR #10511**: feat: add footprint utilization block to klt economy
+- **PR #10499**: fix(sim): stop POSIX deck engines when their runner dies
+- **PR #10479**: fix(artifact): report a download the store cuts short as transfer_failed
+- **PR #10473**: fix(signoff): refuse sta and functional-verification input drift
+- **PR #10471**: fix(signoff): refuse a passing pex report whose model sets differ
+- **PR #10469**: feat(version): add --require-option to feature-detect a CLI option
+- **PR #10452**: fix: report too-deep JSON in draw/gen --params via the envelope
+- **PR #10449**: refactor(mom): store one full-wave geometry per request conductor
+- **PR #10439**: fix: keep klt's report exit code when its stdout reader has closed
+- **PR #10419**: fix(draw): cap each shape array at 1,000,000 placements
+- **PR #10400**: feat(drc): check merged boundary edge orientation
+- **PR #10387**: fix(sim): read an unquoted include target as its first token
+- **PR #10779**: fix: show control characters in erc stderr names and paths as escapes
+- **PR #10776**: fix: escape control characters of input names in klt extract/pex text
+- **PR #10773**: feat(synthesize): measure order sensitivity over every used module
+- **PR #10772**: feat: report per-module area and cell counts in klt synthesize
+- **PR #10769**: docs(sim): record measured sg13g2 mismatch_scale stddev linearity
+- **PR #10767**: fix: show control characters in erc text names as escapes
+- **PR #10763**: fix: escape control characters in klt sim --batch-set text and errors
+- **PR #10762**: fix: escape control characters of side-output paths in text errors
+- **PR #10760**: fix: refuse a klt fill output that resolves to its input
+- **PR #10752**: fix: preserve PCell draw evidence when the previous layout is released
+- **PR #10746**: fix: refuse Magic output from klt rescale
+- **PR #10744**: feat(erc): add --progress with stage lines and a net count to klt erc
+- **PR #10740**: fix: exempt a sim sweep's first corner from the wall-clock deadline
+- **PR #10736**: fix(gen): refuse negative gf180mcu PCell array and finger counts
+- **PR #10734**: fix: keep the output file intact when a layout write fails partway
+- **PR #10731**: fix(sim): escape control characters in --dry-run text rows
+- **PR #10729**: docs: clarify noise runner support and batch verification status
+- **PR #10728**: feat: accept glob members in signoff item 9 testbenches
+- **PR #10727**: fix: report a region edge too large for a float as an error envelope
+- **PR #10722**: ci: reuse the cached pinned klayout .deb across a rolled cache key
+- **PR #10718**: fix: escape bidi, zero-width and separator characters in text renders
+- **PR #10715**: feat(pex): carry staged_model_inputs in each side's environment
+- **PR #10711**: fix(place-and-route): echo full strap records in the power response
+- **PR #10708**: fix: disclose unchecked transistor rules on both IHP DRC decks
+- **PR #10703**: fix: refuse unencodable database units at three direct stream writers
+- **PR #10695**: fix(extract): grade the resistance-graph mesh around small contacts
+- **PR #10671**: fix(sim): subtract launch reservations from --list-jobs vCPU headroom
+- **PR #10655**: ci: print peak memory for each Tests (Python) job
+- **PR #10844**: Merge 76 approved PRs in one step
+- **PR #10551**: feat: name the reference and compare stages in klt lvs --progress
+- **PR #10425**: fix: refuse deck-list unit ids that collide by letter case or Unicode normalization
+- **PR #10555**: test: expect deck device_classes drift in legacy Netgen replays
+- **PR #10524**: fix: escape control characters of -o paths in extract/pex text errors
+- **PR #10515**: fix(netlist): reject xschem missing-symbol diagnostics
+- **PR #10504**: fix: supply GF_PDK_OPTION to gf180mcu vendor PCells from the resolved PDK variant
+- **PR #10543**: fix: contain batch corner-record failures, correct timeout log note
+- **PR #10542**: fix(extract): state square plate sides as drawn on bound cards
+- **PR #10537**: fix: report oversized grid spacing during rescale
+- **PR #10287**: fix: escape report control characters in --check text output
+- **PR #10540**: test(erc): pin that a tap touching a substrate piece's edge does not tie it
+- **PR #10536**: docs(gen): warn that two gf180mcu diode PCells hang at default size
+- **PR #10517**: fix(sim): escape and bound engine identity in resume notices
+- **PR #10523**: fix: escape checkpoint values in simulation text reports
+- **PR #10513**: fix: supply the account name as USER while vendor PCell packages load
+- **PR #10516**: fix: refuse a database unit the output stream format cannot carry
+- **PR #10512**: feat: report macro pin edges against the tracks of the gap they face
+- **PR #10508**: fix(signoff): escape report labels on five more tier text lines
+- **Issue #10375** (closed): klt sim decks: the pre-submit ceiling check sizes the whole list as one unit and ignores --max-units-per-job and job_ceiling_check split
+- **Issue #10689** (closed): klt sta: path reports name generated flip-flop instances, not the RTL register they hold
+- **Issue #10653** (closed): klt sim --backend batch --resume mixes corners from two versions of a worker-read models.lib without saying so
+- **Issue #10649** (closed): klt sim batch: a single-job capacity wait prints nothing until the budget is spent
+- **Issue #10642** (closed): sim: a staged netlist's own .lib dependencies ignore that the corner's models.lib is expanded first
+- **Issue #10638** (closed): test flake: two more stderr relay tests fail when the relay starts slowly
+- **Issue #10577** (closed): pex --resistance-network: a card terminal with no graph port (MiM capacitor plate) sends the whole net back to the legacy star
+- **Issue #10573** (closed): gen mos_array: a folded unit's gate comb gets one contact whatever the finger count
+- **Issue #10570** (closed): klt extract --parasitics: overlap between non-adjacent metal levels gets no coupling and no finding
+- **Issue #10564** (closed): klt lvs klayout-runset: a device pair with a wrong parameter is counted as matched and reported only as net.unmatched
+- **Issue #10562** (closed): klt sim batch: a failed stderr write (disk full) on the "launched" line leaves a paid job with no receipt, and --resume launches a second one
+- **Issue #10554** (closed): klt lvs hangs with growing memory on a card with comma-separated parameters (L=1U,W=1U)
+- **Issue #10519** (closed): Escape every manifest- and report-derived string in klt signoff text output, not one line at a time
+- **Issue #10496** (closed): klt economy: report union utilization for selected placements in a declared boundary
+- **Issue #10494** (closed): klt sta: scalar input_delay_ns on a secondary clock port puts that clock's sinks in the primary clock's propagation evidence
+- **Issue #10462** (closed): klt signoff still accepts pre-#9443 pex reports that pass with a model_set mismatch
+- **Issue #10460** (closed): klt signoff --manifest: sta and functional-verification citations stay met after their inputs are edited (input_verified false or null never refuses)
+- **Issue #10459** (closed): klt version --format json lists verbs but not their options, so a caller needing a newer option must grep --help text
+- **Issue #10429** (closed): sky130 metal-resistor R card: explicit value bypasses PDK corners; L=/W= mis-scaled under the library's scale=1u
+- **Issue #10424** (closed): klt --check exits 120 with a BrokenPipeError traceback when its stdout reader has closed
+- **Issue #10412** (closed): klt draw: array.count is unbounded, so a zero pitch can spin instead of erroring
+- **Issue #10402** (closed): klt sim commands batch: an install that fails after the job ran still discards the collected outputs (unremovable earlier unit dir, path blocked mid-run)
+- **Issue #10389** (closed): Curated decks: add an edge-orientation check for rules such as sky130 x.2
+- **Issue #10374** (closed): sim: deck-list scan refuses a commented .lib section definition that ngspice reads inside a library file
+- **Issue #10343** (closed): sim: off-host stager reads an unquoted .include target as the rest of the line; ngspice reads the first token
+- **Issue #10293** (closed): klt sim decks: engine outlives a runner-only SIGTERM/SIGKILL on macOS (follow-up to #10199)
+- **Issue #10059** (closed): klt mom: substrate-aware capacitance through the layered stack (#10057 phase 2)
+- **Issue #10771** (closed): klt erc: stderr warning and errors print spec names and paths raw, so a name can forge an erc_status line
+- **Issue #10766** (closed): klt extract/pex: text errors and the critical_nets row print input names raw, so a name can forge a line
+- **Issue #10756** (closed): synthesize: --order-sensitivity moves only the top module's declarations, so a hierarchical design gets no band
+- **Issue #10755** (closed): synthesize: the report gives one area for the whole design, so the area of a module has to be read from Yosys's own stats file
+- **Issue #10754** (closed): klt fill -o on its own input overwrites the input, although its docs say the input is never modified
+- **Issue #10742** (closed): klt rescale to .mag exits 0 but drops every sub-cell file
+- **Issue #10741** (closed): klt sim: --batch-set text and stderr errors print file names raw, so a name can forge a status row
+- **Issue #10730** (closed): gen --pdk-pcell: a negative array or finger count on gf180mcu cells never returns
+- **Issue #10726** (closed): sim: --dry-run text rows print request ids, seeds, staged names and warnings raw
+- **Issue #10725** (closed): klt draw: a failed OASIS write leaves an existing output file truncated and unreadable
+- **Issue #10724** (closed): test flake: test_run_sim_resume_persists_and_skips_completed_corners fails on Tests (Python 3.10)
+- **Issue #10721** (closed): klt clip/cut/fill/inspect/components/keepout-check/ring-check/tap-distance: an integer region edge too large for a float escapes load_region as an OverflowError traceback
+- **Issue #10717** (closed): klt erc: no --progress, so a long run on a dense layout is indistinguishable from a hang
+- **Issue #10714** (closed): CI flake: Fetch the pinned klayout .deb fails on Native extraction cross-checks (www.klayout.org connect timeout, PR #10708)
+- **Issue #10713** (closed): klt pex: report omits the client's staged_model_inputs, so a staged model's source hash is absent
+- **Issue #10712** (closed): signoff --attest 9: testbenches refuses glob members, so a bench missing from the inventory goes unnoticed
+- **Issue #10705** (closed): sg13g2 and sg13cmos5l curated decks: Act.c, Cnt.f, pSD.i and pSD.j are neither checked nor disclosed
+- **Issue #10704** (closed): place-and-route: power.straps[] in the response omits width, pitch and offset
+- **Issue #10686** (closed): klt pdk corners: text table hides the per-flavour MOS skew that the JSON output reports
+- **Issue #10685** (closed): sim: corners.options beside corners.units is silently ignored
+- **Issue #10682** (closed): extract: --resistance-graph overstates resistance where current spreads into wide metal
+- **Issue #10668** (closed): klt sim --list-jobs: vcpu_headroom ignores unreleased launch reservations, so a blocked fleet reads as idle
+- **Issue #10650** (closed): CI on main fails the canary manifest check: gf180-tiny10-mcu is missing
+- **Issue #10648** (closed): CI flake: Python 3.10 hosted runner disconnects during pytest
+- **Issue #10639** (closed): klt sim batch --resume on a deck list skips units that load a worker-resolved .lib without saying so
+- **Issue #10627** (closed): test flake: test_cli_progress_and_error_share_encoding fails on Tests (Python 3.12) when the progress relay starts slowly
+- **Issue #10617** (closed): sim: netlist_overrides refuses a local request whose netlist names a .lib by absolute path
+- **Issue #10580** (closed): klt lvs: text output prints netlist names with control characters raw
+- **Issue #10578** (closed): pex --resistance-graph: state per net how far the kept star is from the solved graph, and document the pass's cost and scoping
+- **Issue #10559** (closed): klt netlist: a wire record with missing coordinate fields is dropped and the run reports generated
+- **Issue #10533** (closed): klt extract/pex: text errors print --spef, --subcircuit-output and --envelope-out paths with control characters raw
+- **Issue #10527** (closed): Stream writers that bypass write_layout miss the database-unit check from #10381
+- **Issue #10525** (closed): sim: a deck-list --resume prints unit.json values raw on the text report's unit rows
+- **Issue #10493** (closed): klt pex: an unbound PDK device subcircuit reached through .include is still called local hierarchy
+- **Issue #10474** (closed): klt artifact get: a download the store cuts short is reported as hash_mismatch, not transfer_failed
+- **Issue #10444** (closed): Text renderers show bidi overrides, zero-width characters and U+2028/2029 raw (escaped() covers Cc only)
+- **Issue #10440** (closed): bench: follow the uv/pip '''exec' sh trampoline when locating klt's Python (long or spaced venv paths)
+- **Issue #10431** (closed): gen res_array: sky130 xhigh urpm and sg13g2 rppd masks leave 1 nm gaps / off-grid vertices at odd-dbu column gaps (no curated grid for those layers)
+- **Issue #10428** (closed): klt draw/gen: a deeply nested JSON document in --params escapes as a RecursionError traceback, not an error envelope
+- **Issue #10365** (closed): signoff --attest (generate mode) text prints pin-remedy inventory paths with control characters raw
+- **Issue #10344** (closed): sim: relative netlist .lib under a forwarded PDK root fails from the staged job directory
+- **Issue #5503** (closed): klt sim: run the measured two-point mismatch_scale check on real sg13g2 models (#5486 acceptance criterion)
+- **Issue #10761** (closed): klt erc text prints layout labels and spec names raw, so a label can forge an erc_status row
+- **Issue #10738** (closed): Flaky CI: test_native_sibling_keeps_wrapper_diagnostic_and_live_handle fails with 'was not drawn: another layout still holds a variant'
+- **Issue #10601** (closed): docs: synthesize.md omits a git-ignored request directory as a cause of scope: "external"
+- **Issue #10587** (closed): Make the nested extraction heartbeat test independent of thread scheduling
+- **Issue #10147** (closed): MoM full-wave layout: remove the unused straight-wire summaries for windings
+- **Issue #10846** (closed): klt pex --resume: after --attach reports a lost shard, --resume re-submits the leg instead of re-attaching and overwrites the shard maps
+- **Issue #10815** (closed): lvs: topology.known_limitation is keyed on the top cell only, so known-limit cells instantiated in a block are never disclosed
+- **Issue #10791** (closed): klt place-and-route: no request field excludes cells from repair_design/repair_timing
+- **Issue #10792** (closed): klt place-and-route: pdk.sweep_corners finds no corners for a descriptor root while pdk.corner resolves
+- **Issue #10793** (closed): klt place-and-route: floorplan.tracks cannot state several offsets per layer (non-uniform reference grid)
+- **Issue #10790** (closed): klt signoff item 11 requires power_connectivity "match", which klt lvs never reports on a FinFET deck with a gate-level reference
+- **Issue #9352** (closed): place-and-route: live-verify #9323 on a real sky130 SRAM (met3/met4 ports) with post_route_spef
+- **Issue #10418** (closed): klt sim decks: deck ids differing only by letter case share one unit directory on a case-insensitive filesystem, and one unit's outputs are lost
+- **Issue #10074** (closed): Report reference conversion and compare stages in gate-level klt lvs
+- **Issue #10549** (closed): Two netgen legacy-replay tests fail on main where netgen 1.5.133 is installed: the replay drifts on device_classes
+- **Issue #10507** (closed): klt netlist: an unresolved symbol is reported as generated when the instance carries a custom format
+- **Issue #10481** (closed): klt extract/pex: text-mode write errors print control characters from the output path unescaped
+- **Issue #7872** (closed): klt sim: verify artifacts.waveform_spectrum from a batch runner built with the #7866 change
+- **Issue #5332** (closed): klt sim batch deck-list: options.max_workers makes the job never start (pending forever, no diagnostic)
+- **Issue #6347** (closed): Live fleet re-verification of #5870: six sub-milli units must return six distinct measurement sets (post-AMI)
+- **Issue #6898** (closed): place-and-route: no thread-count control, so OpenROAD's detailed route runs on one core whatever the host has and a large block cannot finish inside any executor cap
+- **Issue #10492** (closed): gen --pdk-pcell: a vendor PCell that reads a PDK-variant environment variable fails unless the caller exports it, although --pdk names the variant
+- **Issue #10526** (closed): extract (gf180mcu MiM): capacitor c_length/c_width carry floating-point noise instead of the drawn plate size
+- **Issue #10420** (closed): Batch corner recovery: document new report fields, test record atomicity, contain publication failures
+- **Issue #6897** (closed): Publish the v0.10.0 bridge release for consumers pinned to PyPI
+- **Issue #10529** (closed): klt rescale: a factor above 2**31-1 escapes as a grid_check TypeError traceback, not an error envelope
+- **Issue #10410** (closed): klt erc tests: pin that an in-well tap touching a substrate piece's edge does not tie that piece
+- **Issue #10263** (closed): check text output writes control characters from a committed report's recorded paths to the terminal raw
+- **Issue #10359** (closed): sim: escape and bound recorded engine identity in the --resume discard notice
+- **Issue #10500** (closed): gen: gf180mcu KLayout PCell discovery loses the library when USER is unset
+- **Issue #10520** (closed): sim: --resume prints the checkpoint's stored engine_version raw on the text report's engine row
+- **Issue #10495** (closed): Escape report labels in the remaining signoff tier text diagnostics
+- **Issue #10486** (closed): place-and-route: report each macro edge's pin count against the tracks in the gap it faces
+- **Issue #10381** (closed): klt rescale writes an unreadable OASIS file for a --dbu above the OASIS limit (exit 0, overwrites the output)
+- **Issue #10692** (closed): flaky test: pex measure-command progress line missing from stderr (test_cli_progress_and_error_share_encoding)
 - **PR #10497**: feat(sta): report propagated-clock evidence for every port clock
 - **PR #10514**: test: stop pinning member start order in the batch-set deck submit test
 - **PR #10509**: fix: document sky130-only folds in res_array parameter listings
@@ -6140,43 +6385,3 @@ Merged pull requests and closed issues from the last 30 days at initialization. 
 - **PR #4163**: chore(loom): resync installed Loom to v0.19.1225
 - **PR #4162**: fix: name unrecovered runner preflight reject in batch job failures
 
-### 2026-10-24
-
-- **PR #4158**: feat: add klt evidence lint for evidence-record/1 trees
-- **Issue #4043** (closed): klt gap: evidence-record lint for append-only sim records (G1)
-- **PR #4157**: feat: accept caller-supplied antenna_limits in klt erc spec
-- **Issue #4090** (closed): erc: no antenna-ratio limit table for ASAP7 (--pdk is sky130 / ihp-sg13g2 only), so every antenna level is skipped
-- **PR #4159**: feat: name over-subscribed pin_constraints entry in place-stage slot errors
-- **Issue #4155** (closed): place-and-route io.pin_constraints: slot-count error is opaque, ranges do not fix positions, no abutment check
-- **PR #4152**: fix: show failing attest command output and handle klayout launch OSError
-- **Issue #4151** (closed): Friction: --attest hides failing check output; klt drc leaks PermissionError traceback when launching klayout
-- **PR #4148**: chore(decks): regenerate deck history table for v0.8.0
-- **Issue #3805** (closed): release: `klt signoff --attest` (#2844) is not in any PyPI release; latest 0.7.0 rejects it
-- **Issue #4146** (closed): batch backend: client does not detect a fleet runner too old for deck-list requests before submitting
-- **PR #4145**: chore(release): bump version to 0.8.0
-- **Issue #3776** (closed): Live-verify klt sta set_driving_cell/set_load syntax and *NAME_MAP SPEF annotation against OpenROAD/OpenSTA
-- **Issue #4143** (closed): gen mos_array: contacted body taps are unreported and cannot be disabled
-- **PR #4144**: feat(gen): report gf180mcu tap pads as TAP_PAD ports
-- **PR #4142**: chore(loom): resync installed Loom to v0.19.1218
-- **PR #4141**: docs(size): trim module docstring to purpose and entry points
-- **Issue #4139** (closed): Consolidate 7 duplicated _print_check_text renderers into cli/output.py
-- **PR #4140**: refactor(cli): share one --check text renderer across seven verbs
-- **PR #4137**: docs(erc): trim module docstring to purpose and entry points
-- **Issue #4098** (closed): Consolidate duplicated batch helpers across netlist/place_and_route/sim/signoff batch modules
-- **PR #4116**: refactor: share batch job-id, tarball, runner-root and failure helpers
-- **Issue #4136** (closed): Patch affected Undici dependencies from October security advisories
-- **PR #4138**: fix(site): bump dev-only undici lock entry to 8.12.3
-- **PR #4131**: docs(place-and-route): trim module docstring to purpose and entry points
-- **Issue #4134** (closed): klt lvs: NetlistComparer.compare internal assertion (bt_count != failed_match) escapes as a traceback instead of a mismatch report
-- **PR #4135**: fix(lvs): report KLayout comparer-internal failures as LvsError
-- **Issue #4132** (closed): test flake: test_sim_set_forwards_resume_to_every_request fails on Tests (Python 3.13)
-- **PR #4133**: test(sim-set): assert resume forwarding by path, not call order
-- **Issue #4127** (closed): place-and-route: no request override for routing-layer range, antenna diode, tapcell or filler, so a no-table library cannot reach route
-- **PR #4130**: feat(place-and-route): accept route, antenna, tapcell and filler overrides in request.library
-- **Issue #4124** (closed): place-and-route --backend batch: fleet runner klt rejects '--backend local', all rebuild_corners jobs fail
-- **PR #4125**: feat(place-and-route): fail fast when the batch runner predates --backend
-- **PR #4129**: docs(signoff): trim module docstring to purpose and entry points
-- **Issue #4120** (closed): klt sim batch: feature preflight in --dry-run, OSDI local hint, no threshold-search measurement, bucket in stderr
-- **PR #4122**: feat(sim): batch pre-launch runner check on --dry-run, bucket redaction, OSDI toolchain hints
-- **Issue #4121** (closed): klt sim: bounded bisection / threshold-search measurement (graded scalar for limits, monte_carlo, yield)
-- **PR #4123**: feat(sim): add measurements[].search bisection measurement

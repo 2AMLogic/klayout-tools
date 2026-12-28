@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import post_route_sta_electrical as electrical
+from klayout_tools.post_route_sta_limit_census import _empty_census
 
 #: The OpenSTA commands the emitted Tcl calls, reduced to what the loop needs:
 #: ``report_check_types`` records its flag, ``sta::redirect_string_end`` returns
@@ -39,6 +40,7 @@ proc get_pins {args} {
   return {}
 }
 proc get_nets {args} { return [list n1] }
+proc sta::get_ports_or_pins {args} { return {} }
 proc get_full_name {obj} { return $obj }
 """
 
@@ -80,6 +82,18 @@ def _klt_lines(stdout: str) -> list[str]:
     return [line for line in stdout.splitlines() if line.startswith("KLT_ELECTRICAL")]
 
 
+def _census(unit, population, limited, unlimited, sample, skipped) -> dict:
+    """One ``limit_census`` member (issue #11278)."""
+    return {
+        "count_unit": unit,
+        "population": population,
+        "limited_count": limited,
+        "unlimited_count": unlimited,
+        "unlimited_sample": sample,
+        "skipped_count": skipped,
+    }
+
+
 def test_emitted_tcl_guards_the_pin_parse():
     """Needs no ``tclsh``: the unguarded list-parse is gone from the emitted Tcl."""
     tcl = "\n".join(electrical._electrical_check_lines())
@@ -119,17 +133,37 @@ def test_corrupt_row_keeps_script_running_and_is_attributed(
         "KLT_ELECTRICAL_OK",
         *_LATER_CLASSES,
     ]
-    # Every class still opens and closes: nothing after the bad row is lost.
+    # Every class still opens and closes, violators and census alike:
+    # nothing after the bad row is lost.
     markers = [line for line in result.stdout.splitlines() if line.startswith("===")]
     assert markers == [
-        electrical._MAX_SLEW_BEGIN,
-        electrical._MAX_SLEW_END,
-        electrical._MAX_CAP_BEGIN,
-        electrical._MAX_CAP_END,
-        electrical._MIN_PULSE_BEGIN,
-        electrical._MIN_PULSE_END,
-        electrical._MIN_PERIOD_BEGIN,
-        electrical._MIN_PERIOD_END,
+        marker
+        for begin, end in (
+            (
+                electrical._MAX_SLEW_BEGIN,
+                electrical._MAX_SLEW_END,
+            ),
+            (
+                electrical._MAX_SLEW_CENSUS_BEGIN,
+                electrical._MAX_SLEW_CENSUS_END,
+            ),
+            (electrical._MAX_CAP_BEGIN, electrical._MAX_CAP_END),
+            (
+                electrical._MAX_CAP_CENSUS_BEGIN,
+                electrical._MAX_CAP_CENSUS_END,
+            ),
+            (electrical._MIN_PULSE_BEGIN, electrical._MIN_PULSE_END),
+            (
+                electrical._MIN_PULSE_CENSUS_BEGIN,
+                electrical._MIN_PULSE_CENSUS_END,
+            ),
+            (electrical._MIN_PERIOD_BEGIN, electrical._MIN_PERIOD_END),
+            (
+                electrical._MIN_PERIOD_CENSUS_BEGIN,
+                electrical._MIN_PERIOD_CENSUS_END,
+            ),
+        )
+        for marker in (begin, end)
     ]
     # The later classes still parse as checked from the script's real output.
     block = electrical._electrical_checks_block(result.stdout, has_spef=False)
@@ -137,6 +171,16 @@ def test_corrupt_row_keeps_script_running_and_is_attributed(
     assert block["max_capacitance"]["violation_count"] == 1
     assert block["min_pulse_width"]["coverage"] == "checked"
     assert block["min_period"]["coverage"] == "checked"
+    # The census blocks (issue #11278) all closed too. These canned tables
+    # have no header rule, so the two maximum-limit censuses read them as
+    # unreadable -- never as zero -- while the two minimum-limit censuses ran
+    # over an empty report and no pins; neither touched the violator fields.
+    assert result.stdout.count("KLT_LIMIT_CENSUS_UNSUPPORTED") == 2
+    assert result.stdout.count("KLT_LIMIT_CENSUS_OK") == 2
+    for key in ("max_transition", "max_capacitance"):
+        assert block[key]["limit_census"] == _empty_census("pins"), key
+    for key, unit in (("min_pulse_width", "checks"), ("min_period", "pins")):
+        assert block[key]["limit_census"] == _census(unit, 0, 0, 0, [], 0), key
 
 
 @needs_tclsh

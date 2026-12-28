@@ -26,7 +26,7 @@ This file contains PR auto-merge instructions for the Champion role. **Read this
 - [Auto-Merge Workflow](champion-pr-merge-part8.md#auto-merge-workflow)
 - [PR Rejection Workflow](champion-pr-merge-part12.md#pr-rejection-workflow)
 - [Capped-PR Recovery Pass (`loom:blocked` + `loom:changes-requested`)](champion-pr-merge-part12.md#capped-pr-recovery-pass-loomblocked--loomchanges-requested)
-- [PR Auto-Merge Batch Processing](champion-pr-merge-part12.md#pr-auto-merge-batch-processing)
+- [PR Auto-Merge Batch Processing](champion-pr-merge-part13.md#pr-auto-merge-batch-processing)
 - [Error Handling](champion-pr-merge-part13.md#error-handling)
 - [Return to Main Champion File](champion-pr-merge-part13.md#return-to-main-champion-file)
 <!-- toc:end -->
@@ -48,7 +48,7 @@ This file contains PR auto-merge instructions for the Champion role. **Read this
 | 10 of 13 | [`champion-pr-merge-part10.md`](./champion-pr-merge-part10.md) | Step 4: Issue closure is the daemon's; Champion only reads (#14905) |
 | 11 of 13 | [`champion-pr-merge-part11.md`](./champion-pr-merge-part11.md) | Step 5: Unblock Dependent Issues; Step 5.5: Create Follow-on Issues |
 | 12 of 13 | [`champion-pr-merge-part12.md`](./champion-pr-merge-part12.md) | PR Rejection Workflow; Transient failures — keep `loom:pr`, retry next tick; Stale PR (recency check failed), hold-plus-feedback or unheld — comment once, route to Doctor |
-| 13 of 13 | [`champion-pr-merge-part13.md`](./champion-pr-merge-part13.md) | Error Handling; Exception: exit codes 3-7 — not merged, re-queue, not a failure (#5579, #8896, #10256); Return to Main Champion File |
+| 13 of 13 | [`champion-pr-merge-part13.md`](./champion-pr-merge-part13.md) | PR Auto-Merge Batch Processing; Error Handling; Exception: exit codes 3-7 — not merged, re-queue, not a failure (#5579, #8896, #10256) |
 
 ## Overview
 
@@ -633,7 +633,11 @@ an array of classes, read from the **resolved effective config**
 (`loom-daemon config get champion.standingAuthorizations --json`, #12591), so a
 class declared only in the fleet / repo-class tier is honoured and a class in the
 committed `.loom/config.json` still works; if the verb is missing or fails the
-committed file is read directly:
+committed file is read directly. In a private-clone seat (`LOOM_PRIVATE_WORKSPACE=1`,
+#17695) the clone lacks the fleet tiers, so only the set the dispatching host passed
+counts (`"tier": "dispatcher"`). Without it the set is **unresolved**: no class
+waives a criterion in this run, the committed file is not read, the loader prints
+why, and a hold records no `auth=` digest:
 
 ```json
 {

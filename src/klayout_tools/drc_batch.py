@@ -21,13 +21,20 @@ runner-version preflight and the fleet-config / job-ceiling resolution are all
    ``output`` stays a caller-side copy of the collected report, and
    ``portable_paths`` (issue #9007) is applied to it on this host, never
    sent: the extracted tree has no repository, so only the caller can write
-   the repo-relative forms a local run does.
+   the repo-relative forms a local run does. One field is not forwarded as
+   the caller left it: with ``engine`` ``klayout`` or ``both`` and no
+   ``timeout_s`` stated, that budget is derived from ``--batch-timeout-s``
+   (:func:`derived_deck_timeout_s`, issue #11420) rather than left to the
+   runner's own local default.
 2. **What runs.** ``klt drc request.json`` on the runner under ``timeout``
    (``--batch-timeout-s``), with ``KLT_DRC_BACKEND=local`` so it cannot
-   recurse. The deck pin (``expect_deck_hash``) travels in the request, so a
-   runner whose deck hashes differently fails with the deck-pin error itself.
-   A verdict exit (3 violations, 4 no verdict) is a finished job: the verdict
-   is in the report, and the exit code is recomputed from it here.
+   recurse. Before it starts, the job command refuses a runner whose klt
+   predates a request field's floor (:mod:`._drc_batch_runner_floor`, issue
+   #11421) and checks a deck pin (``expect_deck_hash``) against the runner's
+   own deck, on either engine (:mod:`._drc_batch_deck_pin`); the pin is
+   asserted again on the report. Verdict exits (3 violations, 4 no verdict)
+   finish the job; the report carries them. The job command and
+   :class:`DrcBatchError` live in :mod:`._drc_batch_job`.
 3. **What comes back.** The runner's report becomes this run's report, with
    runner scratch paths rewritten to the caller's root and
    ``environment.remote`` added; a ``portable_paths`` request is then applied
@@ -49,9 +56,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
-import math
 import os
-import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
@@ -66,21 +71,37 @@ from . import (
     sim_batch,
     sim_batch_job_timeout,
 )
-from .drc import DrcError
+from ._broken_pipe import print_diagnostic
+from ._drc_batch_job import (
+    BACKEND_ENV,
+    BATCH_REQUEST_FILENAME,
+    BATCH_TREE_FILENAME,
+    DrcBatchError,
+    build_job_spec,
+)
+from ._drc_batch_runner_floor import submit_refusal
 from .sim_errors import SimError
 
-#: ``--backend`` > ``$KLT_DRC_BACKEND`` > ``local``. A dedicated variable, as
-#: for ``klt extract``: a host's blanket sim default must not reroute DRC.
-BACKEND_ENV = "KLT_DRC_BACKEND"
 SUPPORTED_BACKENDS = ("local", "batch")
 
 #: Default ``--batch-timeout-s``: 50 minutes, so the default job (timeout plus
 #: the batch overhead) fits the fleet's default 3600 s whole-job ceiling.
 DEFAULT_TIMEOUT_S = 3000.0
 
-BATCH_TREE_FILENAME = "tree.tar.gz"
-BATCH_REQUEST_FILENAME = "request.json"
-BATCH_JOB_TOOL = "klayout"
+#: The engines whose ``klayout`` subprocesses the request's ``timeout_s``
+#: bounds; the curated engine ignores the field.
+DECK_ENGINES = ("klayout", "both")
+
+#: The share of ``--batch-timeout-s`` that bounds each ``klayout`` subprocess
+#: when a batch request states no ``timeout_s`` (issue #11420). The parser's
+#: default is ``None``, never the local 300 s, so an unstated budget is known
+#: to be unstated here; the remainder is the runner's own ``klt drc`` work
+#: around the deck (hashing the upload, resolving the PDK, writing the
+#: report), so a slow deck meets its own actionable timeout before the job's
+#: opaque kill. It bounds *each* subprocess: ``repeat``, ``negative_control``
+#: and ``engine: both`` run several, and ``--batch-timeout-s`` still bounds
+#: them all together.
+DECK_TIMEOUT_SHARE = 0.9
 
 #: Request fields naming an input file: must be git-tracked under the root.
 INPUT_FILE_FIELDS = (
@@ -93,29 +114,12 @@ INPUT_FILE_FIELDS = (
 #: Request fields naming a host path the runner cannot see or return.
 REFUSED_PATH_FIELDS = ("keep_deck_artifacts", "klayout_binary", "pdk_root")
 #: Request fields applied on this host to the collected report, so never sent
-#: to the runner: ``output`` is written here, and ``portable_paths`` (issue
-#: #9007) rewrites the report here, after its runner paths are re-rooted under
-#: the caller's checkout -- the only place a repository exists.
-CALLER_SIDE_FIELDS = ("output", "portable_paths")
+#: to the runner: ``output`` is written here, ``omit_deck_output`` (#11117) is
+#: applied here, and ``portable_paths`` (#9007) rewrites the report here once
+#: its runner paths are re-rooted under the caller's checkout (its repository).
+CALLER_SIDE_FIELDS = ("output", "portable_paths", "omit_deck_output")
 
 _NO_FALLBACK = "(no local fallback: DRC was not run on this host)"
-
-
-class DrcBatchError(DrcError):
-    """A :class:`~klayout_tools.drc.DrcError` that also carries the batch
-    job id and the transport's ``details``, as :class:`ExtractError` does on
-    the extract batch path. ``code`` becomes the envelope's ``error.code``."""
-
-    def __init__(
-        self,
-        message: str = "",
-        code: str | None = None,
-        job_id: str | None = None,
-        details: dict[str, Any] | None = None,
-    ) -> None:
-        super().__init__(message, code=code)
-        self.job_id = job_id
-        self.details = {**(details or {}), **({"job_id": job_id} if job_id else {})}
 
 
 def resolve_backend(flag: str | None) -> str:
@@ -145,6 +149,13 @@ def resolve_capacity_wait_s(flag: float | None, batch_spec: Any) -> float:
         raise DrcBatchError(
             str(exc).replace("request.batch", "--wait-for-capacity / batch")
         ) from exc
+
+
+def derived_deck_timeout_s(batch_timeout_s: float) -> float:
+    """Each ``klayout`` subprocess's budget for a request that states no
+    ``timeout_s``: :data:`DECK_TIMEOUT_SHARE` of ``--batch-timeout-s`` --
+    strictly below it, and following a non-default value."""
+    return batch_timeout_s * DECK_TIMEOUT_SHARE
 
 
 # --------------------------------------------------------------------------- #
@@ -180,8 +191,7 @@ def package(
     if not isinstance(layout, str) or not layout:
         raise DrcBatchError("--backend batch requires an input layout file")
     layout = _abs(layout, base_dir)
-    if not os.path.isfile(layout):
-        raise DrcBatchError(f"layout file not found: {layout}")
+    _batch_tree.require_layout(layout, DrcBatchError)
     root = _batch_tree.resolve_root(
         layout, batch_root, what="layout", err_cls=DrcBatchError
     )
@@ -204,6 +214,8 @@ def package(
             err_cls=DrcBatchError,
         )
         _batch_tree.require_selected(rel, chosen, what=key, err_cls=DrcBatchError)
+        if key == "negative_control":  # the other layout stream the runner reads
+            _batch_tree.require_layout(_abs(request[key], base_dir), DrcBatchError)
         runner_request[key] = rel
 
     tree = _batch_tree.measure_tree_within_cap(
@@ -221,44 +233,23 @@ def build_tarball(
     )
 
 
-def build_job_spec(
-    *,
-    tarball_path: str,
-    pdk: str,
-    timeout_s: float,
-    client_version: str | None = None,
-    version_check: str = "enforce",
-) -> sim_batch.BatchJobSpec:
-    """The DRC job: runner-version preflight, extract the tree, run ``klt drc
-    request.json`` there under ``timeout`` (report to ``report.json``, stderr
-    teed to ``stderr.log``, per-rule checkpoint to ``drc-checkpoint.ndjson``).
-    Exit 3/4 are verdicts carried by the report, so they finish the job
-    ``done``; any other non-zero exit fails it."""
-    command = _batch_common.build_job_command(
-        tree_member=BATCH_TREE_FILENAME,
-        run=(
-            f'{drc_checkpoint.CHECKPOINT_ENV}="$EDA_OUTPUT_DIR/'
-            f'{drc_checkpoint.CHECKPOINT_FILENAME}" '
-            f"{BACKEND_ENV}=local timeout --kill-after=30 "
-            f"{int(math.ceil(timeout_s))} "
-            f"klt drc {BATCH_REQUEST_FILENAME} --format json"
-        ),
-        err_cls=DrcBatchError,
-        stdout_target=sim_batch.BATCH_REPORT_FILENAME,
-        client_version=client_version,
-        version_check=version_check,
-        tree_root_subdir="",
-        extra_tail="case $rc in 3|4) rc=0;; esac",
-    )
-    return _batch_common.build_job_spec(
-        cmd=command,
-        tool=BATCH_JOB_TOOL,
-        pdk_variant=pdk,
-        tree_member=BATCH_TREE_FILENAME,
-        tree_label="layout tree",
-        tarball_path=tarball_path,
-        timeout_s=timeout_s,
-    )
+def _with_deck_timeout(
+    runner_request: dict[str, Any], batch_timeout_s: float
+) -> dict[str, Any]:
+    """``runner_request`` with a ``timeout_s`` for the ``klayout`` engine
+    when the caller stated none (issue #11420): derived from
+    ``--batch-timeout-s``, instead of the runner's own local 300 s default --
+    which used to cut a large layout off five minutes in, after the capacity
+    wait. A stated value (``300`` included) and the curated engine, which
+    ignores the field, pass through unchanged."""
+    if runner_request.get("timeout_s") is not None:
+        return runner_request
+    if runner_request.get("engine") not in DECK_ENGINES:
+        return runner_request
+    return {
+        **runner_request,
+        "timeout_s": derived_deck_timeout_s(batch_timeout_s),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -416,9 +407,15 @@ def run_drc_batch(
         include=batch_include,
         exclude=batch_exclude,
     )
+    runner_request = _with_deck_timeout(runner_request, timeout_s)
     config = _batch_common.resolve_batch_config(
         pdk, timeout_s, DrcBatchError, _NO_FALLBACK
     )
+    if why := submit_refusal(request, config.runner_images):  # issue #11421
+        raise DrcBatchError(
+            f"backend 'batch' refused before submission: {why} {_NO_FALLBACK}",
+            code=sim_batch.BATCH_RUNNER_FEATURE_CODE,
+        )
     config = dataclasses.replace(config, capacity_wait_s=capacity_wait_s)
     ceiling = sim_batch_job_timeout.check_single_unit_job_ceiling(
         config,
@@ -439,6 +436,7 @@ def run_drc_batch(
             pdk=pdk,
             timeout_s=timeout_s,
             version_check=config.runner_version_check,
+            request=runner_request,
         )
         try:
             sim_batch.submit_job(config, job_id, spec, runner=runner, progress=False)
@@ -479,19 +477,20 @@ def run_drc_batch(
         "remote": remote,
     }
     if remote["stderr_tail"]:
-        print(
-            f"klt drc: runner stderr (tail):\n{remote['stderr_tail']}", file=sys.stderr
-        )
+        print_diagnostic(f"klt drc: runner stderr (tail):\n{remote['stderr_tail']}")
     return report
 
 
 __all__ = [
     "BACKEND_ENV",
     "DEFAULT_TIMEOUT_S",
+    "DECK_ENGINES",
+    "DECK_TIMEOUT_SHARE",
     "SUPPORTED_BACKENDS",
     "DrcBatchError",
     "build_job_spec",
     "build_tarball",
+    "derived_deck_timeout_s",
     "package",
     "resolve_backend",
     "resolve_capacity_wait_s",

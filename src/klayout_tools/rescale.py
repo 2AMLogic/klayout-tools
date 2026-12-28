@@ -29,7 +29,12 @@ Nothing else changes. The stream is read, rescaled in place, and written
 back through the shared :func:`~klayout_tools._layout.write_layout` -- no
 flattening, no renaming, every cell of the stream including those under a
 second top cell. What the copy can carry is what KLayout's reader held, as
-for every ``klt``-written stream.
+for every ``klt``-written stream. OASIS cannot carry a cell whose x or y
+span, the cell origin included, exceeds ``2**31 - 1`` database units, and
+KLayout's writer silently writes such a cell wrong or as a stream it cannot
+read, so an OASIS copy with such a cell is refused before anything is
+written, by the rule ``klt draw`` applies (issue #10534); a GDS2 copy of
+the same stream is written.
 
 The copy is one GDSII or OASIS file. An output name that selects KLayout's
 Magic writer is refused (issue #10742): a Magic layout is one file per cell
@@ -50,6 +55,7 @@ from typing import Any
 from ._c_stdout import output_dbu_problem, stream_format
 from ._jsonnum import is_finite_number
 from ._layout import load_layout, write_layout
+from ._oasis_span import require_oasis_span
 from .gen_compose_dbu import DbuReconcileError, rescale_stream
 
 
@@ -59,8 +65,9 @@ class RescaleError(Exception):
     stream format cannot carry, an output name that selects Magic output, an
     output path that is the input, a target unit the stream's own does not
     divide a whole number of times (a finer one included), a stored value the
-    factor does not divide, or a write failure. The CLI turns this into a
-    clean stderr message + exit code 1, never a traceback."""
+    factor does not divide, a rescaled cell whose coordinate span OASIS output
+    cannot carry, or a write failure. The CLI turns this into a clean stderr
+    message + exit code 1, never a traceback."""
 
 
 def _selects_magic_writer(output_name: str) -> bool:
@@ -69,6 +76,31 @@ def _selects_magic_writer(output_name: str) -> bool:
     import klayout.db as kdb  # lazy, as in _layout.load_layout()
 
     return stream_format(output_name, kdb.SaveLayoutOptions()) == "MAG"
+
+
+#: How a refused OASIS coordinate span closes its message, as this verb's
+#: other refusals close theirs.
+_SPAN_REFUSAL = ", so the request is refused and no output is written"
+
+
+def _require_oasis_span(output_name: str, layout) -> None:
+    """Refuse a rescaled stream with a cell OASIS cannot carry (issue #10534).
+
+    KLayout's OASIS writer takes every coordinate its reader held, and writes
+    a cell whose x or y span, the cell origin included, exceeds ``2**31 - 1``
+    database units as a rectangle with the wrong corners, or as a stream it
+    cannot read back. It reports neither. The rule is ``klt draw``'s, on
+    every cell of the stream after it was divided by the factor. GDS2 output
+    carries each such coordinate and is not checked.
+    """
+    import klayout.db as kdb  # lazy, as in _layout.load_layout()
+
+    require_oasis_span(
+        layout,
+        stream_format(output_name, kdb.SaveLayoutOptions()),
+        RescaleError,
+        _SPAN_REFUSAL,
+    )
 
 
 def run_rescale(
@@ -97,6 +129,10 @@ def run_rescale(
     file that name gives, a Magic layout is one file per cell, and none of
     them stores the database unit.
 
+    For OASIS output, every cell of the rescaled stream must also fit the
+    coordinate span OASIS carries (:func:`_require_oasis_span`, issue
+    #10534); one that does not is refused before anything is written.
+
     Returns a dict matching the schema ``docs/cli/rescale.md`` documents::
 
         {
@@ -114,8 +150,9 @@ def run_rescale(
 
     Raises :class:`RescaleError` for a missing/unreadable input layout, a bad
     ``target_dbu``, an ``output_path`` that selects Magic output or that is
-    ``layout_path``, a lossy request, or a write failure. The output path is
-    updated atomically after a successful write.
+    ``layout_path``, a lossy request, a cell too wide for OASIS output, or a
+    write failure. The output path is updated atomically after a successful
+    write.
     """
     if not is_finite_number(target_dbu) or target_dbu <= 0:
         raise RescaleError(
@@ -160,6 +197,7 @@ def run_rescale(
         raise RescaleError(f"'{layout_path}' {exc}") from exc
 
     cell_count = layout.cells()
+    _require_oasis_span(output_name, layout)
     try:
         with TemporaryDirectory(
             dir=os.path.dirname(destination) or ".", prefix=".klt-rescale-"

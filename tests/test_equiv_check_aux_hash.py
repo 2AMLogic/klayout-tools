@@ -1,25 +1,8 @@
-"""`klt equiv --check` re-hashes the input files ``sources`` does not cover
-(issue #9665).
+"""Check that reports pin auxiliary inputs separately from sources (#9665).
 
-``_equiv_input_hash`` hashes only ``gold.sources + gate.sources``, and that
-value was the sole comparison ``--check`` made. A committed ``equivalent``
-report for a gate-level netlist therefore still read ``match`` after its
-liberty was edited -- including an edit that flips the verdict, because a
-gate-level proof is a function of the liberty's ``function`` strings. The
-report now records ``provenance.input.aux_content_hash`` beside
-``content_hash`` whenever a side declares a liberty, and ``--check`` compares
-it.
-
-Three groups:
-
-- **What the report records**, with a stubbed engine: the new key beside an
-  untouched ``content_hash``, and nothing new for a request without a
-  liberty.
-- **What ``--check`` answers**, against hand-committed envelopes -- the shape
-  of a retrieved remote envelope and of a report written by an older ``klt``.
-  No engine is involved.
-- **Real Yosys**: the reproduction itself, on a gate netlist whose liberty
-  cell is edited after the report was committed.
+The stubbed engine tests the report shape. Hand-written envelopes cover
+older and remote reports. Live Yosys verifies that a Liberty function edit
+changes the verdict and is detected by ``--check``.
 """
 
 from __future__ import annotations
@@ -34,7 +17,11 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import equiv
-from klayout_tools._digest import content_hash, legacy_combined_content_hash
+from klayout_tools._digest import (
+    content_hash,
+    legacy_combined_content_hash,
+    sha256_file,
+)
 from klayout_tools._provenance import combined_content_hash
 from klayout_tools.cli import main
 from klayout_tools.equiv import check_equiv_report, run_equiv
@@ -153,10 +140,17 @@ def _commit(tmp_path: Path, input_block: dict) -> str:
 
 
 def _input_block(gold: dict, gate: dict, *liberties: Path) -> dict:
-    """A ``provenance.input`` block: the sources-only digest of the resolved
-    sides, plus -- when ``liberties`` are given -- their digest, written out
-    rather than taken from the code under test."""
-    block = {"content_hash": equiv._equiv_input_hash(gold, gate), "role": "source"}
+    """A ``provenance.input`` block -- the sources digest, each source file's
+    digest per side (#11252) and, for ``liberties``, their digest -- written
+    out rather than taken from the code under test."""
+    block = {
+        "content_hash": equiv._equiv_input_hash(gold, gate),
+        "role": "source",
+        "source_hashes": {
+            label: [{"path": p, "sha256": sha256_file(p)} for p in side["sources"]]
+            for label, side in (("gold", gold), ("gate", gate))
+        },
+    }
     if len(liberties) == 1:
         block["aux_content_hash"] = content_hash(str(liberties[0]))
     elif liberties:
@@ -180,7 +174,7 @@ def test_report_records_the_liberty_digest_beside_an_untouched_content_hash(
     liberty_request, gold, gate = _scenario(
         tmp_path, gate=_side(["gate.v"], liberty="cells.lib")
     )
-    plain_request, _, _ = _scenario(tmp_path / "plain")
+    plain_request, plain_gold, plain_gate = _scenario(tmp_path / "plain")
 
     report = run_equiv(liberty_request)
     plain = run_equiv(plain_request)
@@ -192,12 +186,12 @@ def test_report_records_the_liberty_digest_beside_an_untouched_content_hash(
     assert list(report["provenance"]["input"]) == [
         "content_hash",
         "role",
+        "source_hashes",
         "aux_content_hash",
     ]
-    assert plain["provenance"]["input"] == {
-        "content_hash": report["provenance"]["input"]["content_hash"],
-        "role": "source",
-    }
+    assert plain["provenance"]["input"] == _input_block(plain_gold, plain_gate)
+    liberty_hash = report["provenance"]["input"]["content_hash"]
+    assert plain["provenance"]["input"]["content_hash"] == liberty_hash
 
 
 @pytest.mark.parametrize(

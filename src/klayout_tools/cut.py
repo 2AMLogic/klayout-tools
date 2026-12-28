@@ -35,6 +35,10 @@ renumbering, the same database unit, and the remaining records where the
 reader put them. What the copy can carry is therefore what KLayout's reader
 held, as for every ``klt``-written stream.
 
+GDSII and OASIS are the recommended output formats. Magic output is
+refused because KLayout writes one file per cell and can overwrite
+existing cell files beside the output path (issue #10748).
+
 Headless invariant: uses only the pip ``klayout`` package's batch database
 API (``klayout.db``) -- no GUI, no Qt, and no dependency on the standalone
 ``klayout`` application binary.
@@ -42,13 +46,13 @@ API (``klayout.db``) -- no GUI, no Qt, and no dependency on the standalone
 
 from __future__ import annotations
 
-import os
 from collections.abc import Sequence
 from typing import Any
 
+from ._c_stdout import magic_output_problem, require_distinct_output
 from ._jsonnum import is_finite_number, is_int
-from ._layout import clip_box as _clip_box
 from ._layout import load_layout, resolve_top_cell, write_layout
+from ._region_box import region_box
 
 #: ``error.code`` of the refusal raised when the rules matched no shape:
 #: the one failure a driver committing negative controls wants to tell from
@@ -58,11 +62,14 @@ CODE_NOTHING_REMOVED = "nothing_removed"
 
 class CutError(Exception):
     """Raised when no cut copy can be written: an unreadable input, an output
-    path that is the input, a request naming no layer, an unknown
+    path that is the input under any name that denotes its file or whose name
+    selects Magic output, a request naming no layer, an unknown
     ``cell``/``top``/layer, a malformed or degenerate ``box_um``, rules that
-    removed nothing, or a write failure. ``code`` is the envelope's
-    ``error.code`` -- set only for the removed-nothing case. The CLI turns
-    this into a clean stderr message + exit code 1, never a traceback.
+    removed nothing, an OASIS output with a cell whose coordinate span OASIS
+    cannot carry, or a write failure.
+    ``code`` is the envelope's ``error.code`` -- set only for the
+    removed-nothing case. The CLI turns this into a clean stderr message +
+    exit code 1, never a traceback.
     """
 
     def __init__(self, message: str, code: str | None = None) -> None:
@@ -103,6 +110,15 @@ def run_cut(
     zero width or height at the layout's database unit is refused rather than
     read as "nothing is there".
 
+    The name of ``output_path`` selects the stream format. Use ``.gds`` for
+    GDSII or ``.oas`` for OASIS. A name that selects KLayout's Magic writer
+    (such as ``.mag``, ``.MAG`` or ``.mag.gz``) raises :class:`CutError` before
+    the input is read. For OASIS output, every cell of the copy -- those the
+    rules did not edit included -- must fit the coordinate span OASIS carries,
+    the rule ``klt draw`` and ``klt rescale`` apply (issue #10539); one that
+    does not raises :class:`CutError` before anything is written, while GDS2
+    carries every coordinate and is not held to it.
+
     Returns a dict matching the schema ``docs/cli/cut.md`` documents::
 
         {
@@ -128,15 +144,22 @@ def run_cut(
     Raises :class:`CutError` (``code`` ``"nothing_removed"``) when the rules
     removed nothing -- no output is written, so a caller cannot commit an
     unchanged copy as a control. Every other failure raises it without a
-    code and before anything is written, except a write failure.
+    code and before anything is written, except a write failure. An
+    ``output_path`` that names ``layout_path``'s file is one of them, however
+    it is spelled (:func:`~klayout_tools._c_stdout.require_distinct_output`).
     """
     pairs = _distinct_layers(layers)
     box = _validated_box(box_um)
-    if os.path.realpath(output_path) == os.path.realpath(layout_path):
-        raise CutError(
-            "--output must differ from the input: klt cut writes a copy, it "
-            "never edits a stream in place"
-        )
+    problem = magic_output_problem(output_path)
+    if problem:
+        raise CutError(problem)
+    require_distinct_output(
+        layout_path,
+        output_path,
+        CutError,
+        "--output must differ from the input: klt cut writes a copy, it "
+        "never edits a stream in place",
+    )
 
     import klayout.db as kdb  # lazy, as load_layout() does
 
@@ -256,7 +279,7 @@ def _window_box(
     """
     if box is None:
         return None
-    window = _clip_box(kdb, box, dbu)
+    window = region_box(kdb, box, dbu, CutError, "--remove-box")
     if window.width() <= 0 or window.height() <= 0:
         left, bottom, right, top = box
         raise CutError(
