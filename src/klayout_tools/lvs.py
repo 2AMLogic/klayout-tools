@@ -238,6 +238,7 @@ from .lvs_combine import (
     _validate_combine_device_classes,
 )
 from .lvs_combine_lineage import FoldLineage
+from .lvs_committed_verdict import with_committed_verdict
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_composite_reference import read_netlist
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind, _warning_absent
@@ -373,6 +374,7 @@ from .lvs_replay import (
     _omit_mismatches_replay,
     _reference_conversion_echo,  # noqa: F401 (re-export: lvs_report)
     _reference_conversion_replay,
+    _strict_top_level_pin_count_replay_options,
     _supply_nets_replay_options,
     _validate_omit_mismatches,
     rerun_with_conversion_paths,
@@ -1362,7 +1364,6 @@ def _run_loaded_lvs(
         layout_abstracted_cells=layout_abstracted_cells,
     )
     anchor_top_level_pins = ref_stage.anchor_top_level_pins
-    power_connectivity = ref_stage.power_connectivity
     reference_netlist = ref_stage.reference_netlist
     with stage(NETLIST_PREPARATION):
         # Issue #8191: `options.normalize_stacks` reduces every circuit pair the
@@ -1387,7 +1388,7 @@ def _run_loaded_lvs(
             reference_spec,
             opts,
             flatten_warnings,
-            power_connectivity,
+            ref_stage.power_connectivity,
             ref_stage.gate_level_form,
         )
 
@@ -1558,6 +1559,7 @@ def _run_loaded_lvs(
         derived_anchors=comparison.derived_anchors,
         device_parameter_coverage=comparison.device_parameter_coverage,
         reference_parameter_coverage=ref_stage.reference_parameter_coverage,
+        ungraded_cells=ref_stage.ungraded_cells,
         counts=comparison.counts,
         device_classes=device_classes,
         net_correspondence=comparison.net_correspondence,
@@ -1616,9 +1618,11 @@ def check_lvs_report(
     includes (#8306), ``provenance.deck``/``provenance.extraction_deck`` (#11045)
     or ``provenance.runset``, and ``environment.*_netlist_closure`` (#8424, #9551).
     ``--layout`` (#2699), ``--reference`` (#5845) and the #9886 pin-order options
-    override or waive recorded inputs. Curated-deck drift alone is marked
-    ``deck_only_drift`` (#11456). Raises :class:`LvsError` for a missing or
-    unparseable report or bad override; ``advisories`` (#1373) never affects ``status``.
+    override or waive recorded inputs. Curated-deck drift alone sets ``deck_only_drift``
+    (#11456). ``status`` describes the input checks; ``report_status`` and
+    ``report_error_count`` echo the committed LVS verdict (#11112).
+    Raises :class:`LvsError` for a missing or unparseable report or bad override.
+    Version ``advisories`` (#1373) never affect the check's verdict.
     """
     committed = _load_committed_report(report_path, LvsError)
     pin_checks, skipped = pin_order_source_checks(
@@ -1664,18 +1668,8 @@ def check_lvs_report(
     overrides = layout_path, reference_path
     result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
-    return mark_deck_only_drift(result, committed)
-
-
-def _strict_top_level_pin_count_replay_options(
-    echoed: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Issue #2845: re-assert ``strict_top_level_pin_count`` only when it was
-    on (``false`` is the default). A helper keeps
-    :func:`_reconstruct_lvs_request` within its complexity baseline."""
-    # Issues #2845/#3650/#5125: each is re-asserted only when it was on.
-    keys = ("strict_top_level_pin_count", "compare_mos_flavour", "ignore_mos_bulk")
-    return {key: True for key in keys if echoed.get(key) is True}
+    result = mark_deck_only_drift(result, committed)
+    return with_committed_verdict(result, committed)
 
 
 def _reconstruct_runset_request(
@@ -2058,6 +2052,11 @@ def rerun_lvs_report(
     ``provenance.deck.content_hash``: an edited module is never imported, and the
     response is ``status: "drifted"`` on that field with a ``not_rerun`` reason.
 
+    ``status`` is the check's own verdict here too (issue #11112): a committed
+    ``mismatch`` report is ``"match"`` only if its re-run reproduces every
+    compared field (mismatching again is not enough); the fresh verdict is in
+    ``fresh``, the committed one in ``report_status``/``report_error_count``.
+
     Raises :class:`LvsError` for a missing/unparseable committed report, a
     report with no layout/reference to rerun (both sides tested
     post-override, issue #6461, so either flag rescues a missing echo), one
@@ -2093,7 +2092,7 @@ def rerun_lvs_report(
     try:
         fresh = rerun_with_conversion_paths(request, committed, report_path, run)
     except DeckChanged as exc:
-        return deck_drift_result(report_path, exc)
+        return with_committed_verdict(deck_drift_result(report_path, exc), committed)
     exclude = (
         passthrough_rerun_excludes(committed)
         | netlist_closures_rerun_excludes(committed)
@@ -2143,9 +2142,10 @@ def rerun_lvs_report(
         _combine_lineage_rerun_excludes(committed, fresh),
         net_location_rerun_excludes(committed, fresh),
     )
-    return rerun_result_for(
+    result = rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude
     )
+    return with_committed_verdict(result, committed)
 
 
 # --------------------------------------------------------------------------- #
