@@ -4351,6 +4351,22 @@ klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
   and the system temp directory read-write, so keep `DIR` under one of them;
   a `DIR` outside every mount is not visible inside the container (see the
   mount-gap note under [Retained OpenROAD logs](#retained-openroad-logs)).
+- **No whitespace or Tcl metacharacter in the path** (issue #11679). OpenROAD
+  splices its script argument into Tcl source instead of opening it as a
+  file, so a script under a path holding a space, tab, newline, `;`, `$`,
+  `[` or `\` never reaches the engine: before `klt sta` the same run failed
+  inside OpenROAD with `wrong # args: should be "sta::include_file filename
+  echo verbose"`. Such a path is now refused before anything is launched,
+  exit 1, with `could not launch openroad: the script path '<DIR>/sta_<top>.tcl'
+  contains ' ', which OpenROAD re-evaluates as Tcl in its script argument;
+  keep the run's files in a directory whose path has no whitespace or Tcl
+  metacharacters ...`. The default `.klt/sta/` beside a request in `checkout
+  a b/` needs this flag; the request's own files may stay there, since the
+  script quotes the paths it reads and the wrapper mounts them. `"`, `{`,
+  `}`, `]` and `#` are not refused: Tcl gives them a meaning only at the
+  start of a word or command, never where OpenROAD puts the path. Nor is a
+  script `klt sta` names itself: a netlist stem holding a metacharacter
+  (`top$x.v`) is percent-encoded in `sta_<stem>.tcl` (`sta_top%24x.tcl`).
 - **`--check`.** `--check REPORT --rerun --work-dir DIR` runs the analysis in
   `DIR`; a plain `--check REPORT` runs nothing, so it accepts the flag and
   creates no directory. See [`--check` / `--rerun`](#--check----rerun-issue-5841).

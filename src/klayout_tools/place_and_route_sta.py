@@ -31,7 +31,7 @@ from ._openroad_engine import (
     timing_status,
     write_sdf_line,
 )
-from ._openroad_io import read_metrics, write_script
+from ._openroad_io import read_metrics, script_stem, stage_script_path, write_script
 from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
 from ._sta_request_diag import SPEF_SKIP_DRIVER_ONLY
@@ -680,7 +680,7 @@ def _post_route_spef_metrics(
     parasitics = extraction["parasitics"]
     net_names = sorted({entry["net"] for entry in parasitics["nets"]})
 
-    script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_route_spef.tcl")
+    script_path = stage_script_path(output_dir, hdl_toplevel, "route_spef")
     metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_route_spef_metrics.json")
     sdf_path = (
         os.path.join(output_dir, f"{hdl_toplevel}_route.sdf") if write_sdf else None
@@ -928,7 +928,7 @@ def _run_corner_sweep(
     if not corners:
         return None, None, [], None, None, None, None, None
 
-    script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_route_corners.tcl")
+    script_path = stage_script_path(output_dir, hdl_toplevel, "route_corners")
     metrics_path = os.path.join(
         output_dir, f"{hdl_toplevel}_route_corners_metrics.json"
     )
@@ -1022,7 +1022,7 @@ def _run_corner_sweep(
     corner_breakdown = []
     for corner in corners:
         corner_name = corner["name"]
-        stem = f"{hdl_toplevel}_route_corner_{quote(corner_name, safe='')}"
+        stem = f"{script_stem(hdl_toplevel)}_route_corner_{quote(corner_name, safe='')}"
         corner_script_path = os.path.join(output_dir, f"pnr_{stem}.tcl")
         corner_metrics_path = os.path.join(output_dir, f"{stem}_metrics.json")
         corner_lines = _corner_sweep_script_lines(

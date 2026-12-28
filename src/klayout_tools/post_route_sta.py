@@ -292,7 +292,7 @@ from ._openroad_engine import (
     timing_violation_report_lines,
     write_sdf_line,
 )
-from ._openroad_io import format_engine_error, read_metrics, write_script
+from ._openroad_io import format_engine_error, read_metrics, script_stem, write_script
 from ._openroad_mount_hint import mount_namespace_hint
 from ._paths import (
     count_spef_nets_annotated,
@@ -757,7 +757,7 @@ def run_sta(
 
     input_path = def_path if has_def else verilog_path
     assert input_path is not None
-    basename = os.path.splitext(os.path.basename(input_path))[0]
+    basename = script_stem(os.path.splitext(os.path.basename(input_path))[0])
 
     report_paths = _ReportPaths.build(
         def_path=def_path,

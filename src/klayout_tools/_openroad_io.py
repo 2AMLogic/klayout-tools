@@ -23,11 +23,39 @@ from collections.abc import Iterable
 from typing import Any, AnyStr
 
 from ._openroad_engine import OpenRoadResult, openroad_version
+from ._tcl import TCL_METACHARACTERS
 
 #: Bound on the stderr head quoted when OpenROAD rejects its invocation
 #: without a diagnostic (issue #9763).
 _STDERR_HEAD_LINES = 5
 _STDERR_TAIL_LINES = 3
+
+
+def script_stem(name: str) -> str:
+    """``name`` as a generated OpenROAD script may be named after it
+    (issue #11679).
+
+    OpenROAD splices its script argument into Tcl source, so a script whose
+    own file name holds a Tcl metacharacter never opens -- and the verbs
+    name scripts after identifiers a caller controls: ``pnr_<top>_<stage>.tcl``
+    after ``hdl_toplevel``, ``sta_<input stem>.tcl`` after the netlist. A
+    Yosys ``$paramod\\some_module\\N=8`` escaped identifier is such a top.
+    Each character of :data:`~klayout_tools._tcl.TCL_METACHARACTERS` is
+    percent-encoded (``$`` as ``%24``, ``\\`` as ``%5C``, a space as
+    ``%20``), the way corner names already are; an ordinary name comes back
+    byte-for-byte, so every existing script name is unchanged."""
+    return "".join(
+        f"%{ord(char):02X}" if char in TCL_METACHARACTERS else char for char in name
+    )
+
+
+def stage_script_path(output_dir: str, hdl_toplevel: str, stage: str) -> str:
+    """``<output_dir>/pnr_<top>_<stage>.tcl`` with ``hdl_toplevel`` through
+    :func:`script_stem` -- the one spelling of a stage script's name, for
+    the writer (:mod:`klayout_tools.place_and_route`) and the reader that
+    tells whether a stage ran (:mod:`klayout_tools.place_and_route_search_outputs`)."""
+    return os.path.join(output_dir, f"pnr_{script_stem(hdl_toplevel)}_{stage}.tcl")
+
 
 #: One frame of the stack trace OpenROAD's crash handler prints for a run
 #: that dies on a signal -- ``<n># <symbol or 0x<address>> in <object>``,

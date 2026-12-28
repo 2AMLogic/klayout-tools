@@ -56,7 +56,7 @@ from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_split_cuts as _split_cuts  # issue #9239
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
-from ._openroad_io import read_metrics, write_script
+from ._openroad_io import read_metrics, stage_script_path, write_script
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
@@ -969,7 +969,7 @@ def _run_single_corner(
 
     for stage in stages_to_run:
         clocks = clocks.timed_after(stages)  # issue #10681
-        script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
+        script_path = stage_script_path(output_dir, hdl_toplevel, stage)
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
         next_checkpoint = os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")
 

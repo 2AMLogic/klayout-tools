@@ -25,6 +25,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from ._openroad_io import script_stem
 from ._tcl import tcl_literal
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_completeness import routing_completeness_lines
@@ -258,7 +259,7 @@ class EcoSession:
 
     @property
     def stem(self) -> str:
-        return f"{self.hdl_toplevel}{ECO_STEM}"
+        return f"{script_stem(self.hdl_toplevel)}{ECO_STEM}"
 
     def path(self, suffix: str) -> str:
         return os.path.join(self.output_dir, f"{self.stem}{suffix}")

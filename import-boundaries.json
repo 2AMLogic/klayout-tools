@@ -1499,6 +1499,7 @@
         "klayout_tools._openroad_input_mounts",
         "klayout_tools._openroad_io",
         "klayout_tools._openroad_io_delay",
+        "klayout_tools._openroad_launch",
         "klayout_tools._openroad_logs",
         "klayout_tools._openroad_mount_hint",
         "klayout_tools._openroad_process",
