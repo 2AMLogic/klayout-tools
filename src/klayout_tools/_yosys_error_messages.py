@@ -183,6 +183,59 @@ def _sv_frontend_hint_if_applicable(error_line: str) -> str:
     )
 
 
+# Issue #11667: ABC's own Liberty reader refusing a library too small for its
+# mapper (it prints the reason on stderr, below its `read_lib` banner on
+# stdout), and the crash its `&nf` mapper produces instead on a three-class
+# library with no buffer (a bare `ERROR: ABC failed with status 8B`).
+_ABC_CELL_CLASSES_RE = re.compile(
+    r"Library with only (\d+) cell classes cannot be used"
+)
+_ABC_CRASH_RE = re.compile(r"ERROR: ABC failed with status ([0-9A-Fa-f]+)")
+_ABC_ERROR_RE = re.compile(r"^ABC: Error: (.+)$", re.MULTILINE)
+
+_ABC_GENLIB_HINT = (
+    " -- hint: set request.synthesis.abc_genlib to true to map through a gate "
+    "library generated from this liberty's area/function attributes instead "
+    '(klt synthesize docs, "Genlib mapping")'
+)
+
+
+def abc_library_hint_if_applicable(output: str, error_line: str) -> str:
+    """Hint when ABC could not map against the Liberty (issue #11667).
+
+    ``output`` is the failed run's captured stdout and stderr. Three shapes,
+    in order of how much they know:
+
+    - ABC said ``Library with only N cell classes cannot be used.`` -- quoted
+      verbatim, since Yosys's own ``ERROR:`` line hides it, plus the option.
+    - Yosys's error line is ``ERROR: ABC failed with status <hex>`` -- ABC
+      crashed; the known cause is a library with no buffer or constant gate
+      (verified live, ABC 1.01), so the hint names it and the option without
+      claiming it is the only possible one.
+    - Any other ABC failure with an ``ABC: Error:`` line of its own -- that
+      line is quoted, so the reason is no longer left in the log.
+
+    Output matching none of these gets ``""``.
+    """
+    classes = _ABC_CELL_CLASSES_RE.search(output)
+    if classes:
+        return (
+            f" -- ABC refused the liberty: Library with only {classes.group(1)} "
+            "cell classes cannot be used." + _ABC_GENLIB_HINT
+        )
+    if _ABC_CRASH_RE.search(error_line):
+        return (
+            " -- ABC crashed while mapping against this liberty, which is what "
+            "its mapper does on a library with no buffer or constant gate "
+            "rather than refusing it." + _ABC_GENLIB_HINT
+        )
+    if "ERROR: ABC " in error_line:
+        abc_errors = _ABC_ERROR_RE.findall(output)
+        if abc_errors:
+            return f" -- ABC's own error: {abc_errors[-1]}"
+    return ""
+
+
 def synthesis_error_message(completed: subprocess.CompletedProcess) -> str:
     """Build an actionable error message from a failed ``yosys -s`` run.
 
@@ -209,6 +262,12 @@ def synthesis_error_message(completed: subprocess.CompletedProcess) -> str:
     the ``request.yosys_binary``/``$KLT_YOSYS_BINARY`` native-build remedy
     (issue #5804). Output carrying neither an ``ERROR:`` line nor a trap
     signature keeps today's tail-of-output message verbatim.
+
+    When the ``ERROR:`` line is ABC's -- its reader refused the Liberty
+    (``Library with only N cell classes cannot be used.``), or its mapper
+    crashed -- the shared :func:`abc_library_hint_if_applicable` hint quotes
+    ABC's own reason and names ``request.synthesis.abc_genlib`` (issue
+    #11667); any other ABC failure quotes ABC's own ``Error:`` line.
     """
     for stream in (completed.stderr or "", completed.stdout or ""):
         error_lines = [line.strip() for line in stream.splitlines() if "ERROR:" in line]
@@ -224,6 +283,9 @@ def synthesis_error_message(completed: subprocess.CompletedProcess) -> str:
             if macro_hint is not None:
                 message = f"{message} -- {macro_hint}"
             message += _sv_frontend_hint_if_applicable(error_lines[-1])
+            message += abc_library_hint_if_applicable(
+                f"{completed.stderr or ''}\n{completed.stdout or ''}", error_lines[-1]
+            )
             return message
 
     tail_source = (completed.stderr or completed.stdout or "").strip().splitlines()
