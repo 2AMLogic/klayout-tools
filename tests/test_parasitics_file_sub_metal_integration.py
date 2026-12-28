@@ -148,10 +148,13 @@ def test_declared_port_resistance_traverses_sub_metal_bridge(
     (bus,) = report["parasitics"]["nets"]
     assert bus["net"] == "BUS"
     graph = bus["resistance_graph"]
+    if cut_override is None:
+        # No price is missing data, never an ideal cut (issue #11529).
+        codes = [d["code"] for d in graph["diagnostics"]]
+        assert graph["status"] != "ok" and "via_resistance_unknown" in codes
+        return
     assert graph["pair_resistance_ohm"][0][1] > 0
-    assert graph["pair_cut_resistance_ohm"][0][1] == pytest.approx(
-        2 * (cut_override or 0)
-    )
+    assert graph["pair_cut_resistance_ohm"][0][1] == pytest.approx(2 * cut_override)
 
 
 def test_declared_bridge_stops_between_sub_metal_cuts(

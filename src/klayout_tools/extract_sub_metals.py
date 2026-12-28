@@ -2,8 +2,8 @@
 ``ExtractionDeck.sub_metals``, read off the layout, registered with
 ``LayoutToNetlist`` and connected to what their cuts join.
 
-A leaf like the other ``extract_*`` helpers: it imports ``klayout.db``, the
-deck types and the reserved-annotation predicate, never ``extract``. A
+A leaf like the other ``extract_*`` helpers: it imports ``klayout.db`` and
+the deck types, never ``extract``. A
 **private implementation module, not part of the public API**.
 """
 
@@ -11,9 +11,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from ._annotation import is_reserved_annotation_layer
-
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
@@ -30,31 +30,17 @@ def read_sub_metals(
     layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
 ) -> dict[str, kdb.Region]:
     """``{layer_index key: Region}`` for every ``sub_metals`` conductor and
-    cut layer, the reserved-annotation (black-box) marker subtracted exactly
-    as ``extract.py`` subtracts it from every other conductor layer. Empty
-    for a deck that declares no level, so nothing downstream runs."""
-    import klayout.db as kdb
-
-    if not deck.sub_metals:
-        return {}
-    marker = kdb.Region()
-    for index in layout.layer_indexes():
-        info = layout.get_info(index)
-        if is_reserved_annotation_layer(info.layer, info.datatype):
-            marker += kdb.Region(top_cell.begin_shapes_rec(index))
-    marker = marker.merged()
+    cut layer, as drawn: ``extract.py`` masks and counts the black-box marker
+    for these with every other conductor layer. Empty for a deck that
+    declares no level, so nothing downstream runs."""
     regions = {
-        conductor_key(level): kdb.Region(
-            top_cell.begin_shapes_rec(layout.layer(*level.layer))
-        )
+        conductor_key(level): _drawn(layout, top_cell, level.layer)
         for level in deck.sub_metals
     }
     for level in deck.sub_metals:
         for cut in level.cuts:
-            regions[cut_key(level, cut)] = kdb.Region(
-                top_cell.begin_shapes_rec(layout.layer(*cut.layer))
-            )
-    return {key: region - marker for key, region in regions.items()}
+            regions[cut_key(level, cut)] = _drawn(layout, top_cell, cut.layer)
+    return regions
 
 
 def _drawn(
@@ -151,13 +137,30 @@ def sub_metal_landings(
 
 
 def sub_metal_ports(
-    landings: list[SubMetalLanding],
+    landings: Sequence[SubMetalLanding], conductors: Mapping[str | int, kdb.Region]
 ) -> dict[str | int, list[kdb.Region]]:
-    """Index the shared cut geometry by conductor role for lumped resistance."""
-    ports: dict[str | int, list[kdb.Region]] = {}
+    """The lumped-resistance ports of each conductor role: one region per
+    **conductor interface** (the unordered pair a cut joins), whichever cut
+    layers draw it, holding only the cuts with the net's conductor on both
+    sides. A cut with one side missing leads nowhere and is not a port."""
+    import klayout.db as kdb
+
+    interfaces: dict[frozenset, tuple[str, str | int, kdb.Region]] = {}
     for level, joins, shapes in landings:
-        ports.setdefault(level, []).append(shapes)
-        ports.setdefault(joins, []).append(shapes)
+        if level not in conductors or joins not in conductors:
+            continue
+        both = shapes.merged().overlapping(conductors[level])
+        both = both.overlapping(conductors[joins])
+        if both.is_empty():
+            continue
+        key = frozenset((level, joins))
+        _, _, cuts = interfaces.setdefault(key, (level, joins, kdb.Region()))
+        cuts.insert(both)
+    ports: dict[str | int, list[kdb.Region]] = {}
+    for level, joins, cuts in interfaces.values():
+        cuts = cuts.merged()
+        ports.setdefault(level, []).append(cuts)
+        ports.setdefault(joins, []).append(cuts)
     return ports
 
 

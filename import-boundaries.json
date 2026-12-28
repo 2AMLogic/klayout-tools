@@ -1267,6 +1267,7 @@
         "klayout_tools.pex_model_mismatch",
         "klayout_tools.pex_net_map",
         "klayout_tools.pex_merged_cards",
+        "klayout_tools.pex_merged_coupling",
         "klayout_tools.pex_merged_leg",
         "klayout_tools.pex_merged_names",
         "klayout_tools.pex_merged_pins",

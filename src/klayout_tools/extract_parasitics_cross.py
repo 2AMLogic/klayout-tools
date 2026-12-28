@@ -144,6 +144,11 @@ def _accumulate_role_pair(
     # grid-based measurement. Gate and named-level rows use the physical limit.
     legacy_grid = all(role == POLY_ROLE or isinstance(role, int) for role in roles)
     grid_limit = max(1, round(row.lookback_um / dbu))
+    # Two ``sub_metals`` names sort by spelling, which says nothing physical,
+    # so neither side may be the one the length is measured on.
+    named_pair = all(
+        isinstance(r, str) and r not in (POLY_ROLE, GATE_ROLE) for r in roles
+    )
     nets_b = list(regions_b.items())
     near = _neighbour_index([region for _net, region in nets_b])
     for net_a, region_a in regions_a.items():
@@ -167,6 +172,9 @@ def _accumulate_role_pair(
                 )
             else:
                 facing_length_um = _facing_length_um(source, region_b, lookback, dbu)
+                if named_pair:
+                    reverse = _facing_length_um(region_b, region_a, lookback, dbu)
+                    facing_length_um = (facing_length_um + reverse) / 2
             charge = (facing_length_um or 0.0) * row.cap_ff_um
             if not charge:
                 continue

@@ -126,7 +126,7 @@ from .extract_pin_split import PinLabelScope, split_pin_names
 from .extract_poly_dead_end import poly_dead_end_ohm
 from .extract_resistance_network import reduced_network_plan
 from .extract_star_gate_poly import poly_dominance_fields
-from .extract_sub_metals import sub_metal_landings, sub_metal_ports
+from .extract_sub_metals import sub_metal_landings
 
 # Re-exported (issue #8384): these moved to `extract_terminal_topology` so the
 # emitters can import them without a cycle. `extract_subcircuit` and the tests
@@ -613,7 +613,7 @@ def _measure_ground_roles(
         sub_landings = sub_metal_landings(l2n, net, deck, layer_index)
         graph_collector.begin_net(net, net_contacts, net_vias, sub_landings)
         landing_inventory.begin_net(net, net_contacts, net_vias, sub_landings)
-        state.sub_ports = sub_metal_ports(sub_landings)
+        state.sub_ports = landing_inventory.sub_metal_ports(metal_index)
         c_ff, r_ohm, top_c_ff, top_r_ohm = _measure_non_metal_roles(
             l2n,
             net,
@@ -950,6 +950,10 @@ def _compute_parasitics(
             if net.cluster_id
             and is_synthesized_substrate_net_name(
                 net.expanded_name(), deck.substrate_net
+            )
+            and (
+                parasitics_nets is None
+                or spice_safe_net_name(_net_identity_name(net)) in parasitics_nets
             )
         ]
         if parasitics_deck.gate_sidewalls

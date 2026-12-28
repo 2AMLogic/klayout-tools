@@ -7243,7 +7243,11 @@ cross-layer and same-layer rows, a gate row runs for **every** net pair
 with no `--critical-net` selection. Only shapes within `lookback_um` of a
 gate region are paired with it (a spatial query), so the cost follows the
 number of gates and what is drawn beside them. A qualifying conductor can
-include routing or belong to the substrate reference net. At 0.2 fF/µm,
+include routing or belong to the substrate reference net; under
+`--parasitics-net` both ends must be named, the reference included. A
+`cross_layer_sidewalls` row between two `sub_metals` levels, which have no
+physical order, charges the mean of the facing lengths on the two sides, so
+renaming a level changes no value. At 0.2 fF/µm,
 a 0.5 µm gate edge 0.02 µm from a bar couples 0.1 fF. Separation must be
 strictly below `lookback_um`, and zero lookback disables the row. For a
 tapered contact only the portion of the facing edge inside the limit
@@ -7290,13 +7294,16 @@ other end: `"poly"`, `"diffusion"` (every recognised MOS source/drain
 region), a `metals` index, or another level's `name` (never its own).
 Diffusion cuts require `layers.active` and `layers.nwell` on a deck-less run.
 The level joins nets, takes part in the resistance graph, and reports
-`by_layer[]` under its name. The graph treats these cuts as ideal
-connections by default and uses the uniform `--resistance-graph-r-cut`
-value when supplied. A cut joining diffusion can connect a MOS device face
+`by_layer[]` under its name. The file declares no per-cut resistance, so a
+two-sided landing keeps its net's graph on `legacy`
+(`via_resistance_unknown`) unless the uniform `--resistance-graph-r-cut`
+value prices it (`0` states an ideal cut). A cut joining diffusion can connect a MOS device face
 to its labelled pin in that graph. The default cut inventory includes each
 declared cut, with `ohm_per_cut: null` for a two-sided landing because the
 file declares its geometry alone. The lumped `R` of each conductor a
-cut joins (the level and the other end) treats that cut's shapes as a port.
+cut joins (the level and the other end) has one port per pair of joined
+conductors, made of the cuts that land on both, whichever cut layer draws
+them; a cut with one side missing is not a port.
 On a net with `sub_metals` cuts on poly, the dead-end gate-poly split is not
 computed. Every `sub_metals` layer must be distinct from all effective
 deck bindings, including label layers after overrides, and outside the

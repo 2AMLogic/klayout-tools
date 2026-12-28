@@ -104,19 +104,17 @@ def _graph_landings_and_ports(
     from .extract_resistance_graph import LandingInput, PortInput
 
     region_of = {name: region for name, _rs, region, _drawn in roles}
-    joins: list[tuple[kdb.Region, Sequence[str], str, bool]] = []
+    joins: list[tuple[kdb.Region, Sequence[str], str]] = []
     if contacts is not None:
-        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0", False))
-    joins.extend(
-        (via, [f"metal{i}"], f"metal{i + 1}", False) for i, via in enumerate(vias)
-    )
-    joins.extend((cut.region, *cut.role_pair(), True) for cut in sub_metals)
+        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0"))
+    joins.extend((via, [f"metal{i}"], f"metal{i + 1}") for i, via in enumerate(vias))
+    joins.extend((cut.region, *cut.role_pair()) for cut in sub_metals)
 
     landings: list[LandingInput] = []
     cuts: list[GraphCut] = []
     terminals: dict[str, PortInput] = {}
     metal_only_contacts = kdb.Region()
-    for cut_region, lower_names, upper_name, ideal_if_unpriced in joins:
+    for cut_region, lower_names, upper_name in joins:
         for polygon in checked(cut_region.merged().each()):
             probe = kdb.Region(polygon)
             lower = next(
@@ -142,16 +140,13 @@ def _graph_landings_and_ports(
             patch = shared[0] if shared else box
             cuts.append(GraphCut(polygon, lower, upper, patch))
             if lower is not None and upper is not None:
-                r_cut = r_cut_for(lower, upper)
-                # The sub-metal schema declares geometry only. Its cuts
-                # are ideal unless the run supplies a uniform override.
                 landings.append(
                     LandingInput(
                         lower,
                         upper,
                         patch,
                         max(polygon.area() * dbu * dbu, 1e-12),
-                        0.0 if r_cut is None and ideal_if_unpriced else r_cut,
+                        r_cut_for(lower, upper),
                     )
                 )
             else:

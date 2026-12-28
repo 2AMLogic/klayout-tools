@@ -4417,6 +4417,7 @@ def _resolve_black_box_regions(
     well_label: kdb.Texts,
     poly_label: kdb.Texts,
     metal_labels: list[kdb.Texts],
+    sub_metals: dict[str, kdb.Region],
 ) -> tuple[
     list[dict[str, Any]],
     kdb.Region,
@@ -4449,7 +4450,8 @@ def _resolve_black_box_regions(
     is the JSON response's new field (one entry per geometrically separate
     marker shape -- non-touching marker shapes are reported individually,
     never merged into one bbox) and the remaining values are the caller's
-    originals with every black-box region **subtracted**. A layout with no
+    originals with every black-box region **subtracted** (``sub_metals``, the
+    declared levels and cuts, is masked in place). A layout with no
     reserved-layer geometry returns the inputs unchanged and an empty list,
     so extraction of a layout that never uses this feature is bit-for-bit
     what it was before this feature existed.
@@ -4491,6 +4493,7 @@ def _resolve_black_box_regions(
 
     dbu = layout.dbu
     conductor_regions = [active, poly, nwell, tap, contact, *metals, *vias]
+    conductor_regions.extend(sub_metals.values())
     label_collections = [well_label, poly_label, *metal_labels]
 
     black_box_regions: list[dict[str, Any]] = []
@@ -4512,6 +4515,7 @@ def _resolve_black_box_regions(
     black_box_regions.sort(
         key=lambda entry: (entry["bbox_um"]["left"], entry["bbox_um"]["bottom"])
     )
+    sub_metals.update({key: region - marker for key, region in sub_metals.items()})
 
     return (
         black_box_regions,
@@ -5186,6 +5190,7 @@ def _extract_netlist(
         well_label,
         poly_label,
         metal_labels,
+        sub_metal_regions,
     )
 
     # A well crosses cell boundaries physically. Capture from the original

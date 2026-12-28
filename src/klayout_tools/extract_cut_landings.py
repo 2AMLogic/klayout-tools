@@ -39,8 +39,8 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from .extract_cut_resistance import cut_resistance_resolver
-from .extract_graph_mos import MOS_SD_ROLES, mos_sd_layers
-from .extract_sub_metals import conductor_key
+from .extract_graph_mos import MOS_SD_ROLES, contacted_mos_diffusion, mos_sd_layers
+from .extract_sub_metals import conductor_key, sub_metal_ports
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -190,7 +190,8 @@ class CutLandingInventory:
         parasitics_deck: ParasiticsDeck,
     ) -> None:
         self._l2n = l2n
-        self._source_drain_layers = mos_sd_layers(l2n, deck.mos_flavours).direct
+        self._mos_layers = mos_sd_layers(l2n, deck.mos_flavours)
+        self._source_drain_layers = self._mos_layers.direct
         self._poly_index = (
             l2n.layer_index("poly") if "poly" in l2n.layer_names() else None
         )
@@ -235,6 +236,51 @@ class CutLandingInventory:
             conductors["poly"] = self._l2n.polygons_of_net(net, self._poly_index)
         return conductors
 
+    def _sub_metal_diffusion(self, net: kdb.Net) -> dict[str, kdb.Region]:
+        """:func:`source_drain_regions`, plus the physical diffusion the net's
+        ``sub_metals`` diffusion cuts land on (an LDMOS terminal's own shapes
+        do not reach its contacted stripes)."""
+        import klayout.db as kdb
+
+        regions = source_drain_regions(self._l2n, net, self._source_drain_layers)
+        cuts = kdb.Region()
+        for cut in self._sub_metals:
+            if cut.joins == "diffusion":
+                cuts += cut.region
+        if not cuts.is_empty():
+            found = contacted_mos_diffusion(self._l2n, net, self._mos_layers, cuts)
+            for role, region in found.items():
+                regions[role] = regions.get(role, kdb.Region()) + region
+        return regions
+
+    def sub_metal_ports(
+        self, metal_index: Sequence[int]
+    ) -> dict[str | int, list[kdb.Region]]:
+        """:func:`~klayout_tools.extract_sub_metals.sub_metal_ports` of the net
+        begun last, against its conductor on each side of every cut."""
+        net = self._net
+        assert net is not None, "begin_net() must precede sub_metal_ports()"
+        if not self._sub_metals:
+            return {}
+        import klayout.db as kdb
+
+        indices: dict[str | int, int] = dict(enumerate(metal_index))
+        indices.update(self._level_indices)
+        if self._poly_index is not None:
+            indices["poly"] = self._poly_index
+        wanted = {end for cut in self._sub_metals for end in (cut.level, cut.joins)}
+        conductors = {
+            role: self._l2n.polygons_of_net(net, index)
+            for role, index in indices.items()
+            if role in wanted
+        }
+        if "diffusion" in wanted:
+            diffusion = kdb.Region()
+            for region in self._sub_metal_diffusion(net).values():
+                diffusion += region
+            conductors["diffusion"] = diffusion
+        return sub_metal_ports(self._sub_metals, conductors)
+
     def _side_cut_count(self, net: kdb.Net) -> int:
         """Cuts of ``net`` on the :func:`_side_cut_layers`, leaving out those
         its routing via layer already accounts for."""
@@ -270,6 +316,7 @@ class CutLandingInventory:
         if cuts:
             conductors.update(self._contact_conductors(net))
         if self._sub_metals:
+            conductors.update(self._sub_metal_diffusion(net))
             conductors.update(
                 (name, self._l2n.polygons_of_net(net, index))
                 for name, index in self._level_indices.items()
