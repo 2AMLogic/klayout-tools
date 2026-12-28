@@ -1589,6 +1589,7 @@
         "klayout_tools._vendor.mutation_variants",
         "klayout_tools._version_advisories",
         "klayout_tools._version_scheme",
+        "klayout_tools._verilog_identifiers",
         "klayout_tools._verilog_netlist_assign",
         "klayout_tools._verilog_netlist_expr",
         "klayout_tools._verilog_netlist_parse",

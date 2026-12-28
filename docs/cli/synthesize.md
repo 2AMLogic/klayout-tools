@@ -2761,9 +2761,13 @@ command emits one line per declared macro, in precedence order:
    LEF `PIN DIRECTION`s and written into the run directory as
    `<cell>_blackbox.v`, then loaded the same way. A caller with only a LEF
    never has to hand-write (or hand-maintain, against a vendor's own port
-   list) a stub. Disposition 3 is unreachable for a LEF-less entry (issue
-   #5612) — with no LEF there is nothing to generate the stub from, so such
-   an entry always takes disposition 1 or 2.
+   list) a stub. A pin, bus base or cell name that is a Verilog reserved
+   word (`reg`, `wire`) or not a simple identifier is written as a
+   whitespace-terminated escaped identifier (`input \reg ;`), so the stub
+   parses under the vendor's exact name (issue #11634). Disposition 3 is
+   unreachable for a LEF-less entry (issue #5612) — with no LEF there is
+   nothing to generate the stub from, so such an entry always takes
+   disposition 1 or 2.
 
 Every disposition has the same effect: the macro survives
 `hierarchy`/`synth`/`abc`/`clean` as one opaque instance in
