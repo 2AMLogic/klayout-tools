@@ -403,9 +403,6 @@ class BatchConfig:
     capacity_wait_s: float = 0.0
     #: The budget as configured, and where it came from (issue #9729).
     capacity_wait: CapacityWait = CapacityWait()
-    #: ``request.batch.capacity_backoff_cap_s`` (issue #11352): a lower backoff
-    #: ceiling; ``None`` keeps the schedule's 600 s cap.
-    capacity_backoff_cap_s: float | None = None
     #: Extra ``--capacity-retries`` passes over capacity-refused shards (#5567).
     capacity_retries: int = DEFAULT_CAPACITY_RETRIES
     #: ``request.batch.runner_version_check`` (issue #2719).
@@ -446,6 +443,9 @@ class BatchConfig:
     max_launch_attempts: int | None = None
     capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
     staged_capacity: str | None = None  #: As the request named it, for job.json.
+    #: Lower backoff ceiling (#11352). Keep new fields after existing positional
+    #: arguments so a positional capacity_retries still sets the retry count.
+    capacity_backoff_cap_s: float | None = None
 
     def launch_environment(
         self,

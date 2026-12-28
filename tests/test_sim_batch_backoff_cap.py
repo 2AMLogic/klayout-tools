@@ -150,6 +150,38 @@ def _exhausted(tmp_path, fleet, clock, **kwargs) -> sb.BatchError:
 # --------------------------------------------------------------------------- #
 
 
+def test_positional_capacity_retries_preserves_the_first_backoff():
+    config = sb.BatchConfig(
+        "fake-provision",
+        "bucket",
+        "jobs",
+        "profile",
+        None,
+        5.0,
+        300.0,
+        "aws",
+        60.0,
+        sb.CapacityWait(60.0, "request"),
+        0,
+    )
+    clock = _FakeClock()
+    fleet = _FakeRunner()
+    fleet.queue("launch", fake_completed(returncode=1, stderr=_CAPACITY_REFUSAL))
+    fleet.queue("launch", fake_completed(_LAUNCHED.format(job="job-1")))
+    sb.launch_job(
+        config,
+        "job-1",
+        runner=fleet,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        jitter=lambda: 0.8,
+    )
+    assert len(fleet.argvs_matching("launch")) == 2
+    assert clock.sleeps == [27.0]
+    assert config.capacity_retries == 0
+    assert config.capacity_backoff_cap_s is None
+
+
 def test_the_cap_lowers_the_schedule_s_ceiling_and_nothing_else():
     def high() -> float:
         return 1.0
