@@ -302,11 +302,18 @@ this document (and the code) win.
     `.include` does not resolve, every `diagnostics[].message` (the
     report's, each corner's and each deck or command unit's --
     `netlist_title_line` names the netlist), and a `--dry-run` report's
-    `netlist`, `models_lib`, staged `source_path` entries and `warnings[]`.
+    `netlist`, `models_lib`, staged `source_path` entries and `warnings[]`
+    (the `--regrade --dry-run` preview included).
     Each absolute path becomes checkout-relative, or its basename outside
-    the checkout.
+    the checkout. In this free text, a relative path that `lint-envelope`
+    would read as rooted part way (below `sim (rev A)/`, say) is also
+    reduced to its basename; the fields that hold a single path keep it whole.
   - `environment.remote` is left alone: the worker observations there are
     the worker's own, as on every report.
+  - The companion record of a `--regrade` run (`regrade.json` and its
+    `--report-out` copy) is **not** rewritten: it still names the request,
+    the derived request and the re-run's artifacts by absolute path. Only
+    the `--regrade --dry-run` preview is.
 
   `--format text` names each plot relative to the invocation directory, so
   the printed link opens as it is.

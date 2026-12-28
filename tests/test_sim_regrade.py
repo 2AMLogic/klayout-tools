@@ -395,7 +395,41 @@ def test_dry_run_previews_the_selection_without_dispatch(tmp_path, monkeypatch):
     assert launched == []
 
 
-# --------------------------------------------------------------------------- #
+def test_portable_dry_run_preview_names_no_host_directory(
+    tmp_path, monkeypatch, capsys
+):
+    """The regrade preview is a dry run too (issue #10968): the flag rewrites
+    the derived request's preview the way it does any other."""
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+    _stub_engine(monkeypatch)
+    (tmp_path / "models.lib").write_text(".lib tt\n.endl tt\n")
+    request = _request(tmp_path, corners={"process": ["tt"]})
+    document = json.loads(request.read_text())
+    document["models"] = {"lib": "models.lib"}
+    request.write_text(json.dumps(document))
+    argv = ["sim", str(request), "--backend", "local", "--format", "json"]
+    main([*argv, "--portable-paths", "-o", "runs/first"])
+    Path("baseline.json").write_text(capsys.readouterr().out)
+    (corner,) = json.loads(Path("baseline.json").read_text())["corners"]
+    argv += ["--regrade", "baseline.json", "--check-id", "voltage"]
+    argv += ["--corner", corner["corner_id"], "-o", "runs/second", "--dry-run"]
+
+    assert main(argv) == 0
+    plain = json.loads(capsys.readouterr().out)
+    assert main([*argv, "--portable-paths"]) == 0
+    stdout = capsys.readouterr().out
+    flagged = json.loads(stdout)
+    Path("preview.json").write_text(stdout)
+
+    for key in ("netlist", "models_lib"):
+        assert Path(plain[key]).is_absolute()
+    assert flagged["netlist"] == "body.spice"
+    assert flagged["models_lib"] == "models.lib"
+    assert str(tmp_path) not in stdout
+    lint = ["env-provenance", "lint-envelope", "--format", "json", "preview.json"]
+    assert main(lint) == 0
+
 
 # --------------------------------------------------------------------------- #
 # A request without the policy keeps today's behaviour

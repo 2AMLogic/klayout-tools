@@ -368,9 +368,8 @@ def portable_report(
 
 
 def _checkout_relative(path: str, checkout: Any) -> str:
-    """``path`` as a string that names no host directory: relative to
-    ``checkout`` when it lies inside one and git does not exclude it (the
-    ``netlist`` field's own rule), else its basename."""
+    """``path`` naming no host directory: relative to ``checkout`` when inside
+    it and not git-excluded (the ``netlist`` field's rule), else its basename."""
     if os.name != "nt" and _FOREIGN_WINDOWS_PATH.search(path):
         return ntpath.basename(path.rstrip("/\\")) or "<external>"
     if checkout is not None:
@@ -378,6 +377,14 @@ def _checkout_relative(path: str, checkout: Any) -> str:
         if scoped["path"] is not None:
             return scoped["path"]
     return os.path.basename(os.path.normpath(path)) or "<external>"
+
+
+def _prose_relative(path: str, checkout: Any) -> str:
+    """:func:`_checkout_relative` for free text, which the lint scans: a result
+    it would read as rooted part way (``sim (rev A)/x``) becomes a basename."""
+    relative = _checkout_relative(path, checkout)
+    rooted = env_provenance.absolute_paths_in(relative, ())
+    return os.path.basename(relative) if rooted else relative
 
 
 def _portable_text(text: str, checkout: Any, known: Iterable[str] = ()) -> str:
@@ -395,12 +402,12 @@ def _portable_text(text: str, checkout: Any, known: Iterable[str] = ()) -> str:
         if field == "directories":
             parts.append(
                 ", ".join(
-                    _checkout_relative(d, checkout) if re.match(_PATH_START, d) else d
+                    _prose_relative(d, checkout) if re.match(_PATH_START, d) else d
                     for d in value.split(", ")
                 )
             )
         else:
-            parts.append(_checkout_relative(value, checkout))
+            parts.append(_prose_relative(value, checkout))
         end = stop
     parts.append(_portable_prose(text[end:], checkout))
     return "".join(parts)
@@ -409,12 +416,12 @@ def _portable_text(text: str, checkout: Any, known: Iterable[str] = ()) -> str:
 def _portable_prose(text: str, checkout: Any) -> str:
     """``text`` with every absolute host path the envelope lint would report
     (:func:`klayout_tools.env_provenance.absolute_paths_in`) passed through
-    :func:`_checkout_relative`."""
+    :func:`_prose_relative`."""
     return _replace_paths(text, env_provenance.absolute_paths_in(text, ()), checkout)
 
 
 def _replace_paths(text: str, paths: Iterable[str], checkout: Any) -> str:
-    """``text`` with each of ``paths`` passed through :func:`_checkout_relative`.
+    """``text`` with each of ``paths`` passed through :func:`_prose_relative`.
 
     One pass over the text: a replacement is never rescanned, and a path
     that extends another (``/a/b``, ``/a/b/c``) is rewritten whole.
@@ -422,7 +429,7 @@ def _replace_paths(text: str, paths: Iterable[str], checkout: Any) -> str:
     matches = sorted(set(paths), key=len, reverse=True)
     if not matches:
         return text
-    replaced = {match: _checkout_relative(match, checkout) for match in matches}
+    replaced = {match: _prose_relative(match, checkout) for match in matches}
     pattern = re.compile(
         r"(?<![\w~$.-])(?:" + "|".join(re.escape(match) for match in matches) + ")"
     )

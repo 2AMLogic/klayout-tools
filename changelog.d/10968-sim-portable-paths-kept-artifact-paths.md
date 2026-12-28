@@ -21,6 +21,10 @@
   (`netlist_title_line` names the netlist by path) and a `--dry-run`
   report's `netlist`, `models_lib`, staged `source_path` entries and
   `warnings[]` — checkout-relative inside the checkout, a basename outside.
+  The `--regrade --dry-run` preview is rewritten the same way (the full
+  `--regrade` companion record is not). `klt env-provenance lint-envelope` no
+  longer reads a `/` part way along a relative path as a root in fields that
+  hold exactly one path (`results (rev A)/plots/out.svg`).
   `klt evidence record` resolves a flagged report's `deck`/`log` from
   `outdir.path` under the checkout containing `--request`, and says why it
   cannot when the report withheld the directory. A `--regrade` record keeps

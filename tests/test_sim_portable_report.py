@@ -203,7 +203,7 @@ def test_flagged_report_with_directories_outside_the_checkout_names_no_path(
     assert _lint(capsys, request.parent / _REPORT) == []
 
 
-@pytest.mark.parametrize("plot", ["plots", "chip/plots", None])
+@pytest.mark.parametrize("plot", ["plots", "chip/plots", "results (rev A)/plots", None])
 def test_flagged_plot_paths_resolve_from_the_outdir(
     tmp_path, monkeypatch, capsys, plot
 ):
