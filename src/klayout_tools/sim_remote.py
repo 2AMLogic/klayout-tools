@@ -1042,9 +1042,9 @@ def _default_remote_run_timeout_s(
 def _rewrite_remote_artifact_paths(
     corners: list[dict[str, Any]], *, remote_root: str, local_root: str
 ) -> None:
-    """Rewrite each corner's ``artifacts.*`` paths from the remote host's
-    filesystem (where the pulled report JSON was generated) to the local
-    path :func:`remote_transport.pull_artifacts` just copied them to.
+    """Rewrite each corner's ``artifacts.*`` and ``passes[].raw`` paths from
+    the remote host (where the pulled report was generated) to the local path
+    :func:`remote_transport.pull_artifacts` just copied them to.
 
     The response's ``artifacts`` block always describes paths on the caller's
     own machine (local, local-parallel and remote alike), so a raw remote
@@ -1053,8 +1053,8 @@ def _rewrite_remote_artifact_paths(
     """
     for corner in corners:
         artifacts = corner.get("artifacts") or {}
-        for key, value in list(artifacts.items()):
-            if not isinstance(value, str) or not value:
-                continue
-            relative = os.path.relpath(value, remote_root)
-            artifacts[key] = os.path.join(local_root, relative)
+        slots = [(artifacts, key) for key in artifacts]
+        for entry, key in slots + [(p, "raw") for p in corner.get("passes") or ()]:
+            if isinstance(value := entry.get(key), str) and value:
+                relative = os.path.relpath(value, remote_root)
+                entry[key] = os.path.join(local_root, relative)

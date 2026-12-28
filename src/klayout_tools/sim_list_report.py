@@ -22,13 +22,17 @@ def scoped_outdir(outdir: str, request_dir: str) -> dict[str, Any]:
     directory on the worker. ``scope`` is ``"repo"`` inside that checkout and
     ``"external"`` outside it (the absolute path is never emitted); an output
     follows the request's directory rather than its own ignore status, so the
-    default, git-ignored ``.klt/sim`` keeps its handle.
+    default, git-ignored ``.klt/sim`` keeps its handle. A request in no
+    checkout is ``"external"`` wherever the output lies: the normaliser's
+    ``None`` root would adopt whatever repository holds the *output*, and a
+    reader, which resolves from the request, would open some other file.
     """
+    checkout = env_provenance.find_checkout_root(request_dir)
     return env_provenance.repo_relative_path(
         outdir,
-        repo_root=env_provenance_repo.output_root(
-            env_provenance.find_checkout_root(request_dir)
-        ),
+        repo_root=env_provenance_repo.NO_REPO_ROOT
+        if checkout is None
+        else env_provenance_repo.output_root(checkout),
     )
 
 

@@ -15,7 +15,7 @@ import json
 
 import pytest
 
-from klayout_tools import env_provenance, sim_portable
+from klayout_tools import env_provenance, sim_artifact_paths, sim_portable
 from test_sim_portable_report import _HOME_CHECKOUT
 from test_sim_report_out import _report
 
@@ -195,3 +195,47 @@ def test_two_quoted_paths_in_other_prose_stay_two_fields(tmp_path):
     )
 
     assert portable["diagnostics"][0]["message"] == "'a.lib' then 'b.lib' line 1"
+
+
+def test_pass_rawfiles_are_rebased_with_the_other_artifacts():
+    """``corners[].passes[].raw`` is a kept artifact path too, in a merge of
+    shards with their own outdirs as much as in the report that wrote it."""
+    reports = [
+        {
+            "outdir": {"path": f"runs/{name}", "scope": "repo"},
+            "corners": [
+                {"passes": [{"raw": f"{name}/ac_pass_0.raw"}, {"raw": None}]},
+            ],
+        }
+        for name in ("tt", "ss")
+    ]
+
+    sim_artifact_paths.align_shard_outdirs(reports)
+
+    assert [r["corners"][0]["passes"] for r in reports] == [
+        [{"raw": "runs/tt/tt/ac_pass_0.raw"}, {"raw": None}],
+        [{"raw": "runs/ss/ss/ac_pass_0.raw"}, {"raw": None}],
+    ]
+
+
+@pytest.mark.parametrize("inside", [True, False], ids=["inside-checkout", "outside"])
+def test_a_warnings_unquoted_path_with_spaces_is_rewritten_whole(tmp_path, inside):
+    """The foreign-PDK warning quotes a staged include's ``source_path`` with
+    no delimiter, so the structured field says where the path ends."""
+    checkout = tmp_path / "chip"
+    (checkout / ".git").mkdir(parents=True)
+    root = checkout if inside else tmp_path
+    source = str(root / "Other PDK" / "libs.tech" / "design.ngspice")
+    report = {
+        "dry_run": True,
+        "staged_includes": [{"name": "design.ngspice", "source_path": source}],
+        "warnings": [f"another PDK tree, {source}, which is neither"],
+    }
+
+    portable = sim_portable.portable_report(
+        report, enabled=True, request=str(checkout / "request.json")
+    )
+
+    named = "Other PDK/libs.tech/design.ngspice" if inside else "design.ngspice"
+    assert portable["warnings"] == [f"another PDK tree, {named}, which is neither"]
+    assert portable["staged_includes"][0]["source_path"] == named

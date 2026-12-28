@@ -8,9 +8,10 @@
   report. Under the flag a corner report now carries the top-level
   `{path, scope}` `outdir` the deck- and command-list reports already have
   (the default `.klt/sim` beside the request, or `-o`), and every kept
-  artifact path — `corners[].artifacts.*`, `corners[].artifacts.plots[].path`,
-  top-level `plots[].path`, `measurements[].plot` — is written relative to
-  it as a POSIX path; an artifacts directory outside the checkout is
+  artifact path — `corners[].artifacts.*`, `corners[].passes[].raw`,
+  `corners[].artifacts.plots[].path`, top-level `plots[].path`,
+  `measurements[].plot` — is written relative to it as a POSIX path; an
+  artifacts directory outside the checkout is
   `{"path": null, "scope": "external"}` and the caller supplies it. A
   `batch` report and each `--batch-set` member report follow the same rule.
   The free text that quoted a host path is rewritten too: the include-error
@@ -24,3 +25,7 @@
   cannot when the report withheld the directory. A `--regrade` record keeps
   that base beside each first observation (`units[].first.outdir`), and
   `--format text` prints plot links relative to the invocation directory.
+  Also fixed, with or without the flag: a request in no checkout reports
+  `outdir` as `external` instead of naming it under whatever repository
+  holds the output, and a `batch` or `remote` report's `passes[].raw` names
+  the client's copy of the rawfile rather than the worker's path.

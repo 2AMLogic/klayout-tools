@@ -398,3 +398,47 @@ def test_record_from_a_subdirectory_snapshots_the_recorded_runs_deck(
     entry = json.loads(record_path.read_text())["artifacts"]["corners"][0]
     assert (record_path.parent / entry["deck"]).read_bytes() == decks[0].read_bytes()
     assert decks[0].read_bytes() != decks[1].read_bytes()
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_record_of_a_report_whose_request_had_no_checkout_snapshots_nothing(
+    repo, tmp_path, capsys, monkeypatch
+):
+    """The output's repository is not the request's. Naming ``outdir`` under
+    it let a later run at the same relative path, in a checkout around the
+    request, pass for the recorded one."""
+    block = tmp_path / "bare"
+    block.mkdir()
+    monkeypatch.chdir(block)
+    _stub_subprocess_run_with_waveform(
+        monkeypatch, points=[(0.0, 1.0), (1e-9, 1.0)], log_text=_PASSING_LOG
+    )
+    request = _write_grid_request(block, "first.json", ["tt"])
+    kept = {**json.loads(request.read_text()), "options": {"keep_artifacts": True}}
+    request.write_text(json.dumps(kept))
+    argv = ["sim", "first.json", "--backend", "local", "--format", "json"]
+    flags = ["--portable-paths", "--report-out", "first.report.json"]
+    assert main([*argv, *flags, "-o", str(repo / "run")]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["outdir"] == {"path": None, "scope": "external"}
+
+    _git(block, "init", "-q")
+    _git(block, "config", "user.email", "t@example.com")
+    _git(block, "config", "user.name", "t")
+    _git(block, "add", "-A")
+    _git(block, "commit", "-q", "-m", "init")
+    assert main([*argv, "-o", "run"]) == 0
+
+    summary = er.write_record(
+        "first.report.json",
+        "first.json",
+        block="b",
+        scope="typical",
+        root=".",
+        now=NOW,
+    )
+
+    assert summary["netlist_snapshot"] == "unavailable"
+    record = json.loads((block / summary["record_path"]).read_text())
+    assert 'scope "external"' in record["artifacts"]["netlist_snapshot"]["reason"]
+    assert [c["deck"] for c in record["artifacts"]["corners"]] == [None, None]

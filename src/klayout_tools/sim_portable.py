@@ -377,8 +377,10 @@ def _checkout_relative(path: str, checkout: Any) -> str:
     return os.path.basename(os.path.normpath(path)) or "<external>"
 
 
-def _portable_text(text: str, checkout: Any) -> str:
-    """Rewrite delimited filenames as whole values, including spaces."""
+def _portable_text(text: str, checkout: Any, known: Iterable[str] = ()) -> str:
+    """Rewrite delimited filenames as whole values, including spaces; first
+    any of ``known`` (:func:`_known_paths`), which needs no delimiter."""
+    text = _replace_paths(text, known, checkout)
     parts = []
     end = 0
     for match in _MESSAGE_PATH.finditer(text):
@@ -404,14 +406,17 @@ def _portable_text(text: str, checkout: Any) -> str:
 def _portable_prose(text: str, checkout: Any) -> str:
     """``text`` with every absolute host path the envelope lint would report
     (:func:`klayout_tools.env_provenance.absolute_paths_in`) passed through
-    :func:`_checkout_relative`.
+    :func:`_checkout_relative`."""
+    return _replace_paths(text, env_provenance.absolute_paths_in(text, ()), checkout)
+
+
+def _replace_paths(text: str, paths: Iterable[str], checkout: Any) -> str:
+    """``text`` with each of ``paths`` passed through :func:`_checkout_relative`.
 
     One pass over the text: a replacement is never rescanned, and a path
     that extends another (``/a/b``, ``/a/b/c``) is rewritten whole.
     """
-    matches = sorted(
-        set(env_provenance.absolute_paths_in(text, ())), key=len, reverse=True
-    )
+    matches = sorted(set(paths), key=len, reverse=True)
     if not matches:
         return text
     replaced = {match: _checkout_relative(match, checkout) for match in matches}
@@ -421,15 +426,31 @@ def _portable_prose(text: str, checkout: Any) -> str:
     return pattern.sub(lambda match: replaced[match.group(0)], text)
 
 
+def _known_paths(report: dict[str, Any]) -> list[str]:
+    """The absolute paths a dry run also carries as whole values (``netlist``,
+    ``models_lib``, each staged ``source_path``). A warning may quote one
+    unquoted, where a space in it would end what the prose scanner sees."""
+    values = [report.get("netlist"), report.get("models_lib")]
+    for key in ("staged_files", "staged_includes"):
+        values += [
+            entry.get("source_path")
+            for entry in report.get(key) or ()
+            if isinstance(entry, dict)
+        ]
+    return [v for v in values if isinstance(v, str) and os.path.isabs(v)]
+
+
 def _portable_messages(report: dict[str, Any], checkout: Any) -> None:
     """The free text a report's own code authors: the include errors, every
     ``diagnostics[].message`` (the report's, each corner's and each deck or
-    command unit's) and the ``warnings[]`` of a dry run."""
+    command unit's) and the ``warnings[]`` of a dry run. Call while the
+    report's structured paths are still absolute (:func:`_known_paths`)."""
+    known = _known_paths(report)
     environment = report.get("environment")
     if isinstance(environment, dict):
         for key in _INCLUDE_ERROR_KEYS:
             if isinstance(environment.get(key), str):
-                environment[key] = _portable_text(environment[key], checkout)
+                environment[key] = _portable_text(environment[key], checkout, known)
     holders = [
         entry
         for key in ("corners", "units")
@@ -444,11 +465,13 @@ def _portable_messages(report: dict[str, Any], checkout: Any) -> None:
             if isinstance(diagnostic, dict) and isinstance(
                 diagnostic.get("message"), str
             ):
-                diagnostic["message"] = _portable_text(diagnostic["message"], checkout)
+                diagnostic["message"] = _portable_text(
+                    diagnostic["message"], checkout, known
+                )
     if isinstance(report.get("warnings"), list):
         report["warnings"] = [
-            _portable_text(warning, checkout) if isinstance(warning, str) else warning
-            for warning in report["warnings"]
+            _portable_text(w, checkout, known) if isinstance(w, str) else w
+            for w in report["warnings"]
         ]
 
 

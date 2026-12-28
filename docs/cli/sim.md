@@ -272,8 +272,8 @@ this document (and the code) win.
     `.klt/sim` beside the request or the `-o` directory -- and every kept
     artifact path is written **relative to it**: `corners[].artifacts.*`
     (log, deck, rawfile, waveform, values, the spectrum, the two-port file,
-    ...), `corners[].artifacts.plots[].path`, top-level `plots[].path` and
-    `measurements[].plot`, each a POSIX path. Plots written outside the
+    ...), `corners[].passes[].raw`, `corners[].artifacts.plots[].path`,
+    top-level `plots[].path` and `measurements[].plot`, each a POSIX path. Plots written outside the
     artifacts directory (`--plot` elsewhere) read `../<plot dir>/...`. An
     artifacts directory given as an absolute path is reported the same way
     (by where it is, never by how it was spelled): inside the checkout it is
@@ -6674,8 +6674,9 @@ the `-o` directory, resolved exactly as above -- in the same `{path, scope}`
 form, and its kept-artifact paths are relative to it: join `outdir.path`
 onto the checkout root (`scope: "repo"`), or the directory you passed
 (`scope: "external"`), then the corner's `artifacts.deck`,
-`artifacts.log`, `artifacts.values`, each `artifacts.plots[].path`,
-top-level `plots[].path` and `measurements[].plot` onto that. A plot
+`artifacts.log`, `artifacts.values`, each `passes[].raw` and
+`artifacts.plots[].path`, top-level `plots[].path` and
+`measurements[].plot` onto that. A plot
 directory outside the artifacts directory reads `../..`-relative. Without
 the flag those paths are absolute and there is no `outdir`, as before.
 

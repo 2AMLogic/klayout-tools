@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import posixpath
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 from . import env_provenance
@@ -16,23 +16,29 @@ def _entries(values: Any) -> Iterator[dict[str, Any]]:
         yield from (value for value in values if isinstance(value, dict))
 
 
+def _rewrite_keys(
+    entry: dict[str, Any], keys: Iterable[str], rewrite: Callable[[str], str]
+) -> None:
+    for key in list(keys):
+        if isinstance(entry.get(key), str):
+            entry[key] = rewrite(entry[key])
+
+
 def _rewrite_paths(report: dict[str, Any], rewrite: Callable[[str], str]) -> None:
     """Apply the same base change to every occurrence of an artifact path."""
     plots = list(_entries(report.get("plots")))
     for corner in _entries(report["corners"]):
+        for passed in _entries(corner.get("passes")):
+            _rewrite_keys(passed, ("raw",), rewrite)
         artifacts = corner.get("artifacts")
         if not isinstance(artifacts, dict):
             continue
-        for key, value in artifacts.items():
-            if isinstance(value, str):
-                artifacts[key] = rewrite(value)
+        _rewrite_keys(artifacts, artifacts, rewrite)
         plots.extend(_entries(artifacts.get("plots")))
     for plot in plots:
-        if isinstance(plot.get("path"), str):
-            plot["path"] = rewrite(plot["path"])
+        _rewrite_keys(plot, ("path",), rewrite)
     for entry in _entries(report.get("measurements")):
-        if isinstance(entry.get("plot"), str):
-            entry["plot"] = rewrite(entry["plot"])
+        _rewrite_keys(entry, ("plot",), rewrite)
 
 
 def artifacts_base(request_dir: str, outdir: str | None) -> str:
