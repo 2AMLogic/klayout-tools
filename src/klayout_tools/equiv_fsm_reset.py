@@ -146,8 +146,8 @@ def _analysis_lines(
     same pairs: a wire stage 1 stopped pairing is not compared here either."""
 
     lines = paired_design_lines(
-        report_ctx.gold,
-        report_ctx.gate,
+        report_ctx.inputs.gold,
+        report_ctx.inputs.gate,
         report_ctx.port_map or {},
         report_ctx.elaborated_path,
     )

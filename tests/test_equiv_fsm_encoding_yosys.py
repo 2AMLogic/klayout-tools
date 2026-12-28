@@ -21,8 +21,10 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv_fsm_reset, equiv_seq_stage1
+from klayout_tools._digest import sha256_file
 from klayout_tools.cli import main
 from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv_aux import ProofInputs
 from klayout_tools.equiv_fsm_encoding import load_fsm_encoding
 from klayout_tools.equiv_verdict import require_equivalence
 from klayout_tools.equiv_yosys import _run_yosys_subprocess
@@ -166,6 +168,43 @@ def test_resume_reuses_stage_one_but_still_proves_the_base_case(tmp_path, gate):
     assert resumed["elapsed_s"] >= resumed["reset_check"]["elapsed_s"]
 
 
+def test_a_mapped_proof_reports_coverage_and_per_source_hashes(tmp_path, gate):
+    """Issue #11252 beside #10176: a mapped proof captures its input hashes
+    before elaborating, and its coverage is read off a stage-1 log made from
+    ``read_rtlil`` and ``equiv_make -encfile`` -- resumed or not."""
+
+    request = gate(_RING_RTL)
+    first = run_equiv(request, resume=True)
+    resumed = run_equiv(request, resume=True)
+    assert resumed["resume"]["resumed_stage"] == 1
+
+    block = first["provenance"]["input"]
+    assert list(block) == [
+        "content_hash",
+        "role",
+        "source_hashes",
+        "aux_content_hash",
+        "elaboration_hash",
+    ]
+    assert block["source_hashes"] == {
+        side: [{"path": path, "sha256": sha256_file(path)}]
+        for side, path in (
+            ("gold", str(tmp_path / "gold.v")),
+            ("gate", str(tmp_path / "gate.v")),
+        )
+    }
+    assert first["coverage"] == {
+        "output_bits": {"count": 1, "ports": [{"name": "done", "width": 1}]},
+        "equiv_cells": {"total": 3, "proven": 3, "unproven": 0},
+        "registers": {"gold": 1, "gate": 1, "compared": 1, "names": ["state"]},
+    }
+    assert resumed["coverage"] == first["coverage"]
+    assert resumed["provenance"]["input"] == block
+    keys = list(first)
+    assert keys.index("transition_check") + 1 == keys.index("coverage")
+    assert keys[-1] == "reset_check"
+
+
 def test_mapped_stage_one_commits_its_private_evidence_before_reset_proof(
     gate, monkeypatch
 ):
@@ -230,6 +269,7 @@ def _check_alone(tmp_path: Path):
     def side(name: str) -> dict:
         return {"sources": [str(tmp_path / name)], "top": "top", "liberty": None}
 
+    gold, gate_side = side("gold.v"), side("gate.v")
     encoding = load_fsm_encoding(str(tmp_path / "map.enc"))
     output_dir = str(tmp_path / ".klt" / "equiv")
     return equiv_fsm_reset.run_reset_check(
@@ -238,8 +278,9 @@ def _check_alone(tmp_path: Path):
             engine_version=None,
             yosys_binary="yosys",
             sim_backend="iverilog",
-            gold=side("gold.v"),
-            gate=side("gate.v"),
+            gold=gold,
+            gate=gate_side,
+            inputs=ProofInputs.capture(gold, gate_side, encoding.digest),
             port_map=None,
             timeout_s=60.0,
             induction_depth=4,

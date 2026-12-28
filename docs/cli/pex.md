@@ -130,12 +130,23 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   (`batch_poll_timeout`) or stuck after a Spot interruption
   (`batch_job_interrupted`), or the shard's job failed or timed out
   (`batch_job_failed`, `batch_job_timeout`). Such a leg returns error corners
-  instead of raising. After a poll timeout or an interruption `unfinished[]`
-  does not list it: a schematic or extracted corner shows as an `error`
-  `delta[]` row, a device-only one only as `device_only_status: "error"`. A
-  repeated `--attach` runs every leg again, and a leg whose map is gone cannot
-  be collected. Re-run the same `--attach` to collect what has finished in the
-  meantime; a shard whose job no longer exists or has failed stays that way.
+  instead of raising. After a poll timeout or an interruption the leg is
+  listed in `unfinished[]` with exactly those corners
+  ([#10811](https://github.com/2AMLogic/klayout-tools/issues/10811)), since
+  its job may still be running: a schematic or extracted corner then shows
+  as an `error` `delta[]` row too, a device-only one only as
+  `device_only_status: "error"`; `status` and the exit code are the same as
+  without the entry. To continue an `--attach` run, re-run the same
+  `--attach` while a listed corner's job may still finish, that is while its
+  `testbenches[].sides.<side>.corners[].diagnostics[]` carry
+  `batch_poll_timeout` or `batch_job_interrupted` (and give up after a bound
+  of your own: neither promises that the job will finish). It collects what
+  has finished in the meantime, and `--resume` is refused with `--attach`
+  (`pex_async_unsupported`). Do not loop until `unfinished[]` is empty: a
+  `lost_shard` can be permanent, and is then listed on every attach. To
+  continue a blocking run, re-run with `--resume`. A repeated `--attach` runs
+  every leg again, and a leg whose map is gone cannot be collected; a shard
+  whose job no longer exists or has failed stays that way.
   Under `options.require_pdk_match`
   ([`sim.md`](sim.md#requiring-a-pdk-revision-match)) the maps are kept the
   same way when the check withholds a leg's collected results: every corner
@@ -524,6 +535,13 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   current-carrying terminals. The echoed `terminals` and
   `pair_resistance_ohm` give the graph resistance between named terminals
   (#5894), including individual pairs on nets with three or more terminals.
+  Each echoed entry also carries `terminal_details[]` (where every terminal
+  sits: a drawn resistor's `resistor_body_edge` or `resistor_contacted_end`),
+  the `pair_sheet_resistance_ohm` / `pair_cut_resistance_ohm` parts of every
+  pair and `selected_resistance_split_ohm` (issue #11573; see
+  [`extract.md`](extract.md)'s "Drawn-resistor terminal convention"), and the
+  echo gains `resistor_terminal` `{default, card_end_term}` when some
+  resistor terminal sits at a contacted end.
   Combining the graph with `--distributed-rc` raises `PexError` because the
   ladder uses the legacy scalar. Off by default -- the netlist and JSON
   report are byte-identical
@@ -1681,7 +1699,7 @@ quoting a model the leg did not write. Each entry is read off the
 | --- | --- |
 | `boundary_paths.inter_block_coupling` | `modelled` is `true` exactly when the leg carries the **whole** curated network — every curated parasitic island matched (`unmatched_curated_clusters` empty) and no coupling row dropped (`omitted_couplings` empty). Anything left out makes it `false`: an unmatched net carries no parasitics at all, so nothing couples to or from it. This block currently reports `lateral: false` even when the merged leg carries sidewall coupling. See `extraction.lateral_coupling` for the selected pass and the written netlist for its capacitors. `scope` describes the curated vertical-overlap coupling carried between matched nets, one capacitor between two nets' capacitor hubs per curated coupling row whose two labels each resolve to one matched net. |
 | `boundary_paths.inter_block_coupling.coverage` | `complete` agrees with `modelled`. `matched_nets` counts the correspondence's `matched[]` rows; `unmatched_runset_net_count` the runset nets it listed unmatched (a runset net with no curated counterpart — a body cluster, say — is counted here and is **not** by itself a loss: the curated leg modelled nothing for it); `unmatched_curated_island_count` the curated parasitic islands left unattached; `omitted_couplings[]` each dropped coupling row with its `curated_nets` and `reason` (`ambiguous_label`, `unmatched_endpoint`). |
-| `boundary_paths.shared_supply_ground` | `modelled: false`, `distributed_rc: false` (`--distributed-rc` is refused on this route). `scope`: one lumped series R per matched net, between the net's node and the hub holding its capacitors — every device terminal stays on the node, so no R separates one terminal from another — so on a supply or ground net the two blocks' taps sit on one node and share no impedance at all. |
+| `boundary_paths.shared_supply_ground` | `modelled: false`, `distributed_rc: false` (`--distributed-rc` is refused on this route). `scope`: per matched net, a star over the runset device terminals the terminal join mapped — each mapped terminal on its own leg node (`<net>__kltt<i>`) with one series `R` carrying the curated star's own per-terminal value back to the net, which is the hub — so on a supply or ground net each tap's leg `R` ends at the hub the testbench's ideal source holds, and the taps share no impedance. A terminal that could not be mapped unambiguously is never guessed: it stays on the hub with no leg and its share of `R` is left out; a net with no mappable terminal keeps one lumped `R` between the net's node and its capacitor hub, which no signal crosses. `extraction.net_correspondence.series_resistance[]` says which form each net got. |
 | `boundary_paths.substrate` | `modelled: false`. `scope`: one substrate return node carrying every matched net's ground capacitance — the runset's own substrate net where the correspondence matched it, otherwise a separate global node with the deck's DC tie to SPICE ground — with no substrate network between the blocks' taps. `dc_tie` is the writer's own `extraction.net_correspondence.substrate_return`, `{curated, runset, node, tie_resistance_ohm}`: the node the capacitors return to and the tie written on it. `null` when the leg wrote no ground capacitor and so no tie. |
 
 Partial coverage is disclosed, never graded: a merge that left islands or
@@ -2368,9 +2386,9 @@ network to disclose, so a `mixed-signal` block whose devices only the runset
 recognises can make the analog item-7 claim
 ([`design-evidence-tiers.md`](../design-evidence-tiers.md), T1 item 7). The
 block's `boundary_paths` describe the cards the merge actually wrote — the
-lumped R topology, the one substrate return node and its tie, and how much of
-the curated network the correspondence carried — rather than quoting the
-curated engine's model; see
+star or lumped R topology, the one substrate return node and its tie, and how
+much of the curated network the correspondence carried — rather than quoting
+the curated engine's model; see
 ["On the merged runset leg"](#on-the-merged-runset-leg-issue-11089). A merged
 leg that attached no card at all is refused before any leg simulates, since
 there is then nothing to disclose.
@@ -2468,6 +2486,7 @@ the route existed; `schema_version` stays `2`):
 | `extraction.engine` | `"klayout-runset"`. |
 | `extraction.parasitics_carried` | `false` for a plain runset leg (no R/C cards). For a merged leg (`--deck`, issue #6606): `true` exactly when the net correspondence attached at least one parasitic card; `klt signoff` refuses a `false` for item 7 (`no_parasitics`). |
 | `extraction.net_correspondence` | Merged legs only. Each `matched[]` row gives the runset node and `runset_cluster_id`, plus the curated label and `cluster_id` (the curated parasitic row’s `net_id`). `unmatched_runset_nets` and `unmatched_curated_nets` list names. `unmatched_curated_clusters[]` identifies each unmatched parasitic island by `{curated, cluster_id}`. Split disagreements include `curated_cluster_ids` in the same order as `curated_nets`. Merge disagreements include the curated `cluster_id`. `incomplete_geometry[]` names each affected `runset_net` and the reason (`ambiguous_layer`, `unidentified_layer`, `no_interior_probe`, `unresolved_probe` or `coordinate_mismatch`). Layer-specific entries also give the runset database's `layer_index` and `candidate_roles`. These nets receive no parasitic cards. The block also gives `probe_count`, `deck` and `attached_card_count`. |
+| `extraction.net_correspondence.series_resistance` | Merged legs only ([#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)). One row per matched net that the curated leg reports, in `matched[]` order: `{runset, runset_cluster_id, curated, cluster_id, resistance_ohm, topology, hub, written_resistance_ohm, unwritten_resistance_ohm, legs[], unmapped_terminals[]}`. `topology` is `"star"` when the net’s R was written over its runset device terminals, `"shielding"` when nothing mapped and the net kept one lumped R between its node and its capacitor hub (no signal crosses it), `"none"` when the curated net carries no series R. `hub` is the node the ground capacitor (and any coupling capacitor) hangs on — the net itself under `"star"`, `<net>__kltph` under `"shielding"`. `legs[]` is one `{device, terminal, node, resistance_ohm, curated_device, curated_terminal}` per mapped terminal: the runset `devices[]` name and terminal key, the leg node it was moved to (`<net>__kltt<i>`, `i` its index in the curated net’s `terminals[]`), and the curated star’s own per-terminal value, written as `R<net>_plt<i>`. `written_resistance_ohm` is the R the netlist carries for the net and `unwritten_resistance_ohm` the curated star’s leg R left out. `unmapped_terminals[]` lists, with its net, device and reason, every terminal that stayed on the hub: `{"side": "runset", device, terminal, reason, candidates[]}` for a runset device terminal (`no_curated_terminal`: the curated star gives the net no terminal of that name; `no_resistance`: every same-named curated terminal carries no leg resistance (a `drop-r`-style variant, which this route refuses, is the only way the curated star makes one); `device_mismatch`: the runset device disagrees with every same-named curated terminal on a matched net, or declares a different terminal set; `ambiguous_device`: more than one pairing fits, so none is taken; `card_mismatch`: the device’s `X` card does not carry the nodes the report names, so it was left as written; `child_circuit_pin`: an `X` instance of another circuit, whose terminal sits inside a child circuit the join does not enter), and `{"side": "curated", device, terminal, resistance_ohm, reason, candidates[]}` for a curated star leg with no runset terminal (`no_runset_terminal`, `device_mismatch`, `ambiguous_device`). `candidates[]` names the other side’s same-named terminals. An unmapped terminal is never guessed: it stays connected on the hub, and its share of R is simply not written. |
 | `extraction.params_not_carried` | `{class: [PARAM, …]}` — the measured parameters the `X` cards do **not** carry, per device class, copied from `klt extract`'s own `params_not_carried`. `{}` once every parameter is declared with `--device-param`. |
 | `extraction.device_counts` | `{class: count}` — what the runset recognised, so a reader sees a family is present (or absent) without the extract JSON. Counted over the **instantiated hierarchy**, not the selected circuit alone: a hierarchical runset's top often holds no device itself (its devices sit in called cells), and the selected circuit's own count would read `{}` for a design full of them. Equal to `klt extract`'s `device_counts` for a flat runset, and to its `instantiated_device_counts` always. |
 | `extraction.device_count` | The total of `extraction.device_counts` — under this engine it replaces the echo of `klt extract`'s selected-circuit `device_count`, so the two never disagree. |
@@ -2477,7 +2496,10 @@ the route existed; `schema_version` stays `2`):
 
 `extraction.deck` is `null` and `extraction.model` is `null` on a plain
 runset leg (no curated deck ran); on a merged leg `extraction.deck` is the
-curated deck's name and `extraction.model` identifies the curated model.
+curated deck's name and `extraction.model` is the curated model with its
+`resistance` entry replaced by the merged leg's own statement of what it
+wrote (the star over mapped terminals, the fallback form, and that contact
+and via resistance is not included; [#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)).
 `extraction.parasitic_integrity` is `null` because the merged network has no
 integrity assessment. `provenance.runset` carries the
 runset's `deck_file`, `content_hash` and `klayout_application_version`
@@ -2497,10 +2519,23 @@ coefficient file's own block when `--parasitics-file` stood in for `--deck`
 `extraction.coefficient_file` names that file when one was given. A plain runset leg and a default-engine report
 carry no `curated_deck` key. The merged leg's own netlist header names the
 deck and the match counts, and its written cards are the curated lumped model
-(one series `R` per matched net, a ground `C`, matched coupling, the substrate
-DC tie) — see
-[`../design/runset-pex-net-correspondence.md`](../design/runset-pex-net-correspondence.md)
-for why it is coarser than the curated engine's own star.
+carried onto the runset devices ([#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)):
+per matched net, a star over the device terminals the terminal join mapped
+(one series `R` per mapped terminal, carrying the curated star's own
+per-terminal value, from the terminal's leg node `<net>__kltt<i>` back to the
+net, which is the hub), a ground `C` on the hub, matched coupling between
+hubs, and the substrate DC tie; a net no terminal of which could be mapped
+keeps one lumped series `R` between the net's node and a `<net>__kltph` hub
+that no signal crosses. The join is by evidence — same terminal name, same
+device terminal set, and agreement on every terminal whose net the
+correspondence matched — and never by name or order, so a terminal that
+cannot be placed unambiguously stays on the hub and is listed with its reason
+(`extraction.net_correspondence.series_resistance[]`). Contact and via (cut)
+resistance is not included: the legs come from the sheet resistance of the
+net's conductor fragments only, and `extraction.model.resistance` says so in
+this leg's own words rather than the curated star's (`cut_landings[]` is a
+`klt extract` field this route does not emit). See
+[`../design/runset-pex-net-correspondence.md`](../design/runset-pex-net-correspondence.md).
 The merged extraction publishes the SPICE file after both extractions and the
 merge succeed. A coordinate mismatch with the source geometry withholds all
 matches. A metal fragment without an interior grid point also withholds all
@@ -2721,8 +2756,9 @@ valid, and the report's `status` still grades only those two legs — but:
 - `testbenches[].sides.device_only` carries the leg's evidence when it
   returned a report (see "Per-side execution evidence"), and is `null` when
   it did not;
-- lost device-only shards are listed in `unfinished[]` with
-  `side: "device-only"`;
+- lost device-only shards, and a device-only job still running at the poll
+  timeout or after a Spot interruption ([#10811](https://github.com/2AMLogic/klayout-tools/issues/10811)),
+  are listed in `unfinished[]` with `side: "device-only"`;
 - one line on stderr names the failure and its cause, in either format;
 - the exit code is `4`.
 
@@ -4019,7 +4055,7 @@ checkout.
 | `coverage`           | object            | Issue #1996 (additive field). What this `status` was actually compared over: `testbenches`, `delta_rows`, `corners_compared`, plus the shared `nothing_checked`/`nothing_checked_reasons` roll-up. See "`coverage`: an empty `delta[]` is not a pass" below. |
 | `pin_count_mismatch` | object \| null    | `null` on every run whose extracted side simulated (issue #1030 — additive field). Non-`null` names the schematic/extracted top-level pin-list mismatch that made the extracted-side deck unrunnable: `subcircuit`, a `schematic` and an `extracted` object (each `netlist`, `subcircuit`, `pin_count`, `pins` — `null` pin data when the header could not be read), `ngspice_message` (ngspice's own line, `null` when no per-corner log was kept), and a human-readable `detail`. See "The pin lists must match" above. |
 | `backend_failure`    | object \| null    | `null` unless a `klt sim` call raised something other than a pin-count mismatch (issue #2990 — additive field): an extracted-side call, e.g. a batch-fleet capacity refusal, or — with `--device-only-leg` — the device-only leg's call ([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)). Non-`null` is `{testbench, side, message, code}` (`side` is `"extracted"` or `"device-only"`; `code` is the underlying `SimError.code`, e.g. `batch_no_capacity`, or `null`). An extracted-side failure is the one recorded whichever testbench order the failures arrived in; without one it is the first device-only failure. For `side: "extracted"` the run does **not** abort: that testbench's `delta[]` rows are `status: "error"` with the schematic value intact and `extracted_value: null`, and its `testbenches[].sides.schematic` evidence (including a remote job id) is kept, so only the extracted side needs re-running. For `side: "device-only"` that testbench's rows keep their own `status` and `delta_pct` with `device_only_status: "error"`, and the exit code is `4`. A caller can retry mechanically on `code`. A schematic-side failure still aborts (nothing completed), but its error envelope now carries `error.code` too. |
-| `unfinished`         | array             | `[]` when every sim leg finished (issue #5282 — additive field). A sharded Batch leg with lost shards or a credential failure during dispatch — the schematic, the extracted or, with `--device-only-leg` ([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)), the device-only leg — contributes one `{testbench, side, corner_ids, unfinished_shards, resumable, shard_map}` entry. `corner_ids` lists corners with `lost_shard` or `batch_launch_credentials` diagnostics. Their `delta[]` rows have `status: "error"` (for a device-only entry, `device_only_status: "error"` instead, the row's own `status` unchanged, and the exit code is `4`). `unfinished_shards`, `resumable`, and `shard_map` come from `klt sim`'s own `environment.remote` data (`shard_map` repo-relative when the shard map lies inside a git repo, absolute otherwise). Corners that finished keep their ordinary `delta[]` rows. Re-run with `--resume` (same `-o`/`--outdir`) to re-dispatch outstanding shards. Completed shards re-attach from the shard map instead of being paid for again. |
+| `unfinished`         | array             | `[]` when every sim leg finished (issue #5282 — additive field). A sharded Batch leg with lost shards or a credential failure during dispatch, or a Batch leg whose job may still be running after a poll timeout or a Spot interruption — the schematic, the extracted or, with `--device-only-leg` ([#10787](https://github.com/2AMLogic/klayout-tools/issues/10787)), the device-only leg — contributes one `{testbench, side, corner_ids, unfinished_shards, resumable, shard_map}` entry. `corner_ids` lists exactly the corners whose diagnostics carry `lost_shard` or `batch_launch_credentials`, or `batch_poll_timeout` (the poll gave up) or `batch_job_interrupted` (a Spot interruption left the job unobserved), in a blocking and an `--attach` run alike ([#10811](https://github.com/2AMLogic/klayout-tools/issues/10811)); a leg whose only failures are `batch_job_failed` or `batch_job_timeout` gets no entry. Their `delta[]` rows have `status: "error"` (for a device-only entry, `device_only_status: "error"` instead, the row's own `status` unchanged, and the exit code is `4`); `status` and the exit code do not read this field. `unfinished_shards`, `resumable`, and `shard_map` come from `klt sim`'s own `environment.remote` data (`shard_map` repo-relative when the shard map lies inside a git repo, absolute otherwise): a sharded leg reports `resumable: true` and its `shard_map`. A single-job leg (no `--hosts`) has no shard map. With no retained state (a run without `--resume`) it reports `resumable: false`, `shard_map: null`; a run with `--resume`, the first one included, keeps a checkpoint and reports `resumable: true` with that leg's `checkpoint.json` as `shard_map`. A checkpoint is read by `--resume` only: `--attach` accepts a `batch-shards.json` or a job id, not a `checkpoint.json`. `false`/`null` does not mean the work is lost: the leg's job id is `testbenches[].sides.<side>.environment.remote.job_id` (`<side>` is `schematic`, `extracted` or `device_only`; an entry's `side: "device-only"` is the `device_only` key), and `klt sim --attach <job id>` on that leg's request and output directory collects it. Corners that finished keep their ordinary `delta[]` rows. To continue a blocking run, re-run with `--resume` (same `-o`/`--outdir`): a shard job still running is polled, completed shards re-attach from the shard map instead of being paid for again, and only outstanding shards are re-dispatched. To continue an `--attach` run, re-run the same `--attach` while a listed corner carries `batch_poll_timeout` or `batch_job_interrupted` (see "Recovery" under `--hosts`, `--resume`); `unfinished` need not ever become `[]`, since a `lost_shard` can be permanent. `--resume` is refused with `--attach` (`pex_async_unsupported`). |
 | `flat_dut_mismatch`  | object \| null    | `null` unless the schematic DUT is netlisted flat (no `.SUBCKT` wrapper) against a `.SUBCKT`-wrapped extraction (issue #1255, Gap 2 — additive field). Same shape as `pin_count_mismatch` (`subcircuit`, `schematic`/`extracted` objects, `ngspice_message` — always `null` here, no engine is ever invoked — and `detail`); mutually exclusive with `pin_count_mismatch` (the extracted side is never attempted when this fires). See "Flat schematic DUT vs `.SUBCKT`-wrapped extraction" above. |
 | `pin_order_mismatch` | object \| null    | `null` unless both sides declare the top subcircuit with the same pin set in a different order (issue #2890 — additive field). Same shape as `flat_dut_mismatch` (`ngspice_message` always `null`); mutually exclusive with `pin_count_mismatch`/`flat_dut_mismatch`; `null` in `--measure-command` mode. The extracted leg is skipped and the run exits `4`. See "Pin order must match" above. |
 | `model_mismatch`     | object \| null    | `null` when the reference (schematic) and extracted netlists' `M`/`X`/`Q`/`D` device cards instantiate the same models/`.subckt`s the same number of times (issue #2402 — additive field). Non-`null` names the divergence: `kind` (`model_set` or `count_only`, issue #3054), `reference_only`/`extracted_only` (model names unique to one side, by instance count), `counts` (each side's full per-model instance count), and a human-readable `detail`. Unlike `pin_count_mismatch`/`flat_dut_mismatch`, computed unconditionally (independent of whether the top-level pin lists match) and never skips the extracted-side simulation. Issue #9443: `kind: "model_set"` on a report with `delta[]` rows turns an otherwise passing `status` into `"not_checked"` (exit 4) and adds a `warnings` entry, leaving the rows, `delta[]` and `coverage` as measured; `"fail"`/`"error"` keep precedence and `count_only` changes nothing. Issue #5477: also computed in `--extract-only` mode whenever `--reference-netlist` is given (it compares the two netlists' text, so it needs no measurement leg), which is how an extraction missing a whole device family is named at all; `null` in `--extract-only` without a reference. See "A device-model divergence invalidates the comparison too" above. |

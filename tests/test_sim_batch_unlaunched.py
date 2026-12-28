@@ -255,9 +255,9 @@ def test_clean_sharded_run_has_no_unlaunched_signal(tmp_path, monkeypatch):
 
 def test_unrun_units_are_a_resumable_signal():
     """Issue #5364: lost/interrupted shards carry the same additive signal."""
-    from klayout_tools import _batch_common
+    from klayout_tools import sim_batch_unrun_signal as unrun_signal
 
-    env, hint = _batch_common.with_unrun_signal({"job": "x"}, 3, "/o/batch-shards.json")
+    env, hint = unrun_signal.with_unrun_signal({"job": "x"}, 3, "/o/batch-shards.json")
     assert env == {
         "job": "x",
         "unrun_units": 3,
@@ -270,40 +270,40 @@ def test_unrun_units_are_a_resumable_signal():
 def test_unrun_signal_shard_map_is_repo_relative_inside_a_repo(tmp_path):
     """Issue #5542: the `unrun_units` emission routes its retained state
     (shard map or checkpoint) through the repo-relative normalizer too."""
-    from klayout_tools import _batch_common
+    from klayout_tools import sim_batch_unrun_signal as unrun_signal
 
     (tmp_path / ".git").mkdir()
     state = tmp_path / "out" / "batch-shards.json"
-    env, hint = _batch_common.with_unrun_signal({"job": "x"}, 3, str(state))
+    env, hint = unrun_signal.with_unrun_signal({"job": "x"}, 3, str(state))
     assert env["shard_map"] == "out/batch-shards.json"
     assert hint is True
 
 
 def test_unrun_signal_absent_when_nothing_unrun_or_no_state():
-    from klayout_tools import _batch_common
+    from klayout_tools import sim_batch_unrun_signal as unrun_signal
 
     base = {"job": "x"}
-    assert _batch_common.with_unrun_signal(base, 0, "/p") == (base, False)
-    assert _batch_common.with_unrun_signal(base, 2, None) == (base, False)
+    assert unrun_signal.with_unrun_signal(base, 0, "/p") == (base, False)
+    assert unrun_signal.with_unrun_signal(base, 2, None) == (base, False)
 
 
 def test_unrun_signal_mixed_with_unlaunched_keeps_one_hint():
-    from klayout_tools import _batch_common
+    from klayout_tools import sim_batch_unrun_signal as unrun_signal
 
     base = {"unlaunched_shards": 1, "resumable": True, "shard_map": "/m"}
-    env, hint = _batch_common.with_unrun_signal(base, 4, "/other")
+    env, hint = unrun_signal.with_unrun_signal(base, 4, "/other")
     assert env["shard_map"] == "/m" and env["unrun_units"] == 4
     assert hint is False
 
 
 def _wired(tmp_path, *, manifest, checkpoint, unrun=2):
-    from klayout_tools import _batch_common
+    from klayout_tools import sim_batch_unrun_signal as unrun_signal
     from klayout_tools.sim_batch import BATCH_SHARDS_FILENAME
 
     if manifest:
         (tmp_path / BATCH_SHARDS_FILENAME).write_text("{}")
     ckpt = str(tmp_path / "ckpt.json") if checkpoint else None
-    return _batch_common.apply_unrun_signal({"job": "x"}, unrun, str(tmp_path), ckpt)
+    return unrun_signal.apply_unrun_signal({"job": "x"}, unrun, str(tmp_path), ckpt)
 
 
 def test_apply_unrun_signal_prefers_manifest_and_hints_once(tmp_path, capsys):
@@ -324,4 +324,68 @@ def test_apply_unrun_signal_checkpoint_only(tmp_path, capsys):
 def test_apply_unrun_signal_no_state_or_nothing_unrun(tmp_path, capsys):
     assert _wired(tmp_path, manifest=False, checkpoint=False) == {"job": "x"}
     assert _wired(tmp_path, manifest=True, checkpoint=True, unrun=0) == {"job": "x"}
+    assert capsys.readouterr().err == ""
+
+
+def _wired_skips(tmp_path, *, manifest, checkpoint, unrun=0, worker_skips=()):
+    from klayout_tools import sim_batch_unrun_signal as unrun_signal
+    from klayout_tools.sim_batch import BATCH_SHARDS_FILENAME
+
+    if manifest:
+        (tmp_path / BATCH_SHARDS_FILENAME).write_text("{}")
+    ckpt = str(tmp_path / "ckpt.json") if checkpoint else None
+    return unrun_signal.apply_unrun_signal(
+        {"job": "x"}, unrun, str(tmp_path), ckpt, worker_skips=worker_skips
+    )
+
+
+def test_apply_unrun_signal_counts_worker_skips(tmp_path, capsys):
+    """Issue #10998: a corner the worker skipped is unrun like a lost one
+    and the one hint names the limit to raise before the rerun."""
+    env = _wired_skips(
+        tmp_path, manifest=False, checkpoint=True, worker_skips=["budget_exceeded"]
+    )
+    assert env["unrun_units"] == 1 and env["resumable"] is True
+    assert env["shard_map"] == str(tmp_path / "ckpt.json")
+    err = capsys.readouterr().err
+    assert err.count("rerun with --resume") == 1
+    assert "1 unit(s) never ran (skipped by the worker: budget_exceeded)" in err
+    assert "raise options.wall_clock_budget_s and rerun with --resume" in err
+
+
+def test_apply_unrun_signal_mixed_lost_and_skipped_hints_once(tmp_path, capsys):
+    """Issue #10998: lost shards and worker skips share one signal and one
+    rerun hint; `orphaned` names no limit to raise."""
+    env = _wired_skips(
+        tmp_path,
+        manifest=True,
+        checkpoint=True,
+        unrun=2,
+        worker_skips=[
+            "orphaned",
+            "timeout_budget_unreachable",
+            "timeout_budget_unreachable",
+        ],
+    )
+    assert env["unrun_units"] == 5
+    assert env["shard_map"] == str(tmp_path / "batch-shards.json")
+    err = capsys.readouterr().err
+    assert err.count("rerun with --resume") == 1
+    assert (
+        "5 unit(s) never ran (2 lost or interrupted batch shard; 3 skipped by "
+        "the worker: orphaned, timeout_budget_unreachable)"
+    ) in err
+    assert "raise options.timeout_s and rerun with --resume" in err
+    assert "--collect-partial" in err
+
+
+def test_apply_unrun_signal_worker_skip_without_state(tmp_path, capsys):
+    """Issue #10998: with nothing retained a worker skip gains no signal."""
+    env = _wired_skips(
+        tmp_path,
+        manifest=False,
+        checkpoint=False,
+        worker_skips=["budget_exceeded"],
+    )
+    assert env == {"job": "x"}
     assert capsys.readouterr().err == ""

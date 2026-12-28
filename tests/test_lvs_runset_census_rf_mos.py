@@ -1,8 +1,12 @@
 """Issue #11169: ``sg13cmos5l.lvs`` compares an RF-mode MOS card under a device
 class of its own (``rfnmos``, ...), so ``device_census.reference_source`` must
 name the card by that class rather than by the model as written.
-``sg13g2.lvs`` keeps one class plus an ``rfmode`` parameter and is unchanged.
-The pinned-runset counterpart is in ``tests/test_lvs_runset_cmos5l_cards.py``."""
+
+Issue #11213: ``sg13g2.lvs`` reads the same ``rf*`` aliases, but maps every
+such card to its base model and keeps the mode as a parameter, so its census
+names the card after the base class and folds it with a base card of the same
+mode. See ``test_lvs_runset_cmos5l_cards.py`` and
+``test_lvs_runset_sg13g2_rf_mos_cards.py`` for the pinned RF MOS controls."""
 
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ _MODELS = [
     ("sg13_lv_pmos", "rfpmos"),
     ("sg13_hv_pmos", "rfpmoshv"),
 ]
+_IDS = [m for m, _ in _MODELS]
 
 
 def _census_of(tmp_path, cards: str, deck_name="sg13cmos5l.lvs", deck_vars=None):
@@ -31,7 +36,7 @@ def _card(model: str, params: str = "", name: str = "M1") -> str:
 
 
 @pytest.mark.parametrize("spell", [str.lower, str.upper], ids=["lower", "upper"])
-@pytest.mark.parametrize(("base", "rf"), _MODELS, ids=[m for m, _ in _MODELS])
+@pytest.mark.parametrize(("base", "rf"), _MODELS, ids=_IDS)
 @pytest.mark.parametrize(
     ("written_rf", "params", "is_rf"),
     [
@@ -80,15 +85,67 @@ def test_cmos5l_reads_rfmode_as_the_pinned_reader_does(
     assert _census_of(tmp_path, _card(model, params)) == {expected: 1}
 
 
-@pytest.mark.parametrize("deck_name", ["sg13g2.lvs", "gf180mcu.lvs"])
 @pytest.mark.parametrize(
     ("model", "params"),
-    [("sg13_lv_nmos", " rfmode=1"), ("rfnmos", ""), ("rfnmos", " rfmode=0")],
+    [
+        ("sg13_lv_nmos", " rfmode=1"),
+        ("rfnmos", ""),
+        ("rfnmos", " rfmode=0"),
+        ("$[rfnmos]", ""),
+    ],
 )
-def test_other_decks_keep_the_model_as_written(tmp_path, deck_name, model, params):
-    counts = _census_of(tmp_path, _card(model, params), deck_name)
+def test_other_decks_keep_the_model_as_written(tmp_path, model, params):
+    assert _census_of(tmp_path, _card(model, params), "gf180mcu.lvs") == {
+        model.upper(): 1
+    }
 
-    assert counts == {model.upper(): 1}
+
+# --- Issue #11213: ``sg13g2.lvs`` keeps the base class, the mode a parameter --
+
+
+@pytest.mark.parametrize("spell", [str.lower, str.upper], ids=["lower", "upper"])
+@pytest.mark.parametrize(("base", "rf"), _MODELS, ids=_IDS)
+@pytest.mark.parametrize(
+    ("written_rf", "params"),
+    [
+        (True, ""),
+        (True, " rfmode=1"),
+        # The mode never selects a class: ``rfmode=0`` stays the base class too.
+        (True, " rfmode=0"),
+        (True, " rfmode=yes"),
+        (False, ""),
+        (False, " rfmode=1"),
+        (False, " rfmode=0"),
+    ],
+)
+def test_sg13g2_names_an_rf_alias_after_its_base_class(
+    tmp_path, spell, base, rf, written_rf, params
+):
+    """``map_mos_model`` maps the alias to the base model, whatever the mode,
+    so the census keys the card under the base class in every spelling."""
+    model = spell(rf if written_rf else base)
+
+    counts = _census_of(tmp_path, _card(model, spell(params)), "sg13g2.lvs")
+
+    assert counts == {base.upper(): 1}
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("$[rfnmos]", "SG13_LV_NMOS"),
+        ("$[sg13_hv_pmos]", "SG13_HV_PMOS"),
+        # Any other model keeps its name, whatever its ``rfmode``.
+        ("nmod", "NMOD"),
+        ("sg13_lv_nmosx", "SG13_LV_NMOSX"),
+    ],
+)
+def test_sg13g2_reads_the_cdl_wrapper_and_leaves_other_models_alone(
+    tmp_path, model, expected
+):
+    assert _census_of(tmp_path, _card(model, " rfmode=1"), "sg13g2.lvs") == {
+        expected: 1
+    }
 
 
 @pytest.mark.parametrize(
@@ -96,7 +153,7 @@ def test_other_decks_keep_the_model_as_written(tmp_path, deck_name, model, param
     [({}, 1), ({"no_simplify": "true"}, 2)],
     ids=["simplified", "no_simplify"],
 )
-def test_cmos5l_folds_the_two_spellings_of_one_rf_card(tmp_path, deck_vars, expected):
+def test_sg13g2_folds_the_two_spellings_of_one_rf_card(tmp_path, deck_vars, expected):
     """A capacitor and a listed subcircuit sharing M1's number still count."""
     cards = (
         _card("rfnmos")
@@ -105,9 +162,9 @@ def test_cmos5l_folds_the_two_spellings_of_one_rf_card(tmp_path, deck_vars, expe
         + "X1 p m pdk__res\n"
     )
 
-    counts = _census_of(tmp_path, cards, deck_vars=deck_vars)
+    counts = _census_of(tmp_path, cards, "sg13g2.lvs", deck_vars=deck_vars)
 
-    assert counts == {"CAP_CMIM": 1, "PDK__RES": 1, "RFNMOS": expected}
+    assert counts == {"CAP_CMIM": 1, "PDK__RES": 1, "SG13_LV_NMOS": expected}
 
 
 @pytest.mark.parametrize(
@@ -122,10 +179,10 @@ def test_cmos5l_folds_the_two_spellings_of_one_rf_card(tmp_path, deck_vars, expe
         " rfmode='2 * 0.5'",
     ],
 )
-def test_cmos5l_folds_rf_cards_however_their_assignments_are_spaced(tmp_path, params):
+def test_sg13g2_folds_rf_cards_however_their_assignments_are_spaced(tmp_path, params):
     cards = _card("rfnmos") + (f"M2 d g s b sg13_lv_nmos w = 3u l =0.13u{params}\n")
 
-    assert _census_of(tmp_path, cards) == {"RFNMOS": 1}
+    assert _census_of(tmp_path, cards, "sg13g2.lvs") == {"SG13_LV_NMOS": 1}
 
 
 @pytest.mark.parametrize(
@@ -139,47 +196,97 @@ def test_cmos5l_folds_rf_cards_however_their_assignments_are_spaced(tmp_path, pa
     ],
     ids=["ng", "ng-and-m", "expressions", "unresolved", "comments"],
 )
-def test_cmos5l_folds_rf_cards_whatever_their_other_parameters(tmp_path, first, second):
+def test_sg13g2_folds_rf_cards_whatever_their_other_parameters(tmp_path, first, second):
     """The deck's MOS4 class has no ``ng``, so its combiner merges these cards
     (issue #11149); counting both would refuse a matching report."""
     cards = _card("rfnmos", first)
     cards += _card("sg13_lv_nmos", " rfmode=1" + second, name="M2")
 
-    assert _census_of(tmp_path, cards) == {"RFNMOS": 1}
-
-
-def test_cmos5l_does_not_fold_duplicate_card_names(tmp_path):
-    cards = _card("rfnmos") + _card("rfnmos") + _card("rfnmos", name="M2")
-
-    assert _census_of(tmp_path, cards) == {"RFNMOS": 3}
-
-
-def test_cmos5l_keeps_an_rf_card_apart_from_its_base_twin(tmp_path):
-    cards = _card("sg13_lv_nmos") + _card("sg13_lv_nmos", " rfmode=1", name="M2")
-
-    assert _census_of(tmp_path, cards) == {"RFNMOS": 1, "SG13_LV_NMOS": 1}
+    assert _census_of(tmp_path, cards, "sg13g2.lvs") == {"SG13_LV_NMOS": 1}
 
 
 @pytest.mark.parametrize(
-    ("cards", "missing"),
+    ("second", "expected"),
     [
-        (_card("sg13_lv_nmos", " rfmode=1"), []),
+        # The alias states no mode: the deck reads it as on, so a base card
+        # that states on is the same device and one that states off is not.
+        (" rfmode=1", 1),
+        (" rfmode=0", 2),
+        (" rfmode=0.5", 1),
+        (" rfmode=0.4", 2),
+        ("", 2),
+        (" rfmode=yes", 2),
+    ],
+    ids=["on", "off", "half", "below-half", "omitted", "word"],
+)
+def test_sg13g2_keeps_an_alias_apart_from_a_base_card_of_another_mode(
+    tmp_path, second, expected
+):
+    """Both cards land in the base class; the implied mode of the alias is on
+    (issue #11149), so only a base card read as on folds with it."""
+    cards = _card("rfnmos") + _card("sg13_lv_nmos", second, name="M2")
+
+    assert _census_of(tmp_path, cards, "sg13g2.lvs") == {"SG13_LV_NMOS": expected}
+
+
+def test_sg13g2_does_not_fold_duplicate_card_names(tmp_path):
+    cards = _card("rfnmos") + _card("rfnmos") + _card("sg13_lv_nmos", name="M2")
+
+    assert _census_of(tmp_path, cards, "sg13g2.lvs") == {"SG13_LV_NMOS": 3}
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "M2 s g d b sg13_lv_nmos w=3u l=0.26u rfmode=1\n",
+        "M2 d g2 s b sg13_lv_nmos w=3u l=0.13u rfmode=1\n",
+        "M2 d g s2 b sg13_lv_nmos w=3u l=0.13u rfmode=1\n",
+    ],
+    ids=["length", "gate", "source"],
+)
+def test_sg13g2_keeps_an_alias_apart_from_a_base_twin_that_is_not_parallel(
+    tmp_path, second
+):
+    """Only the alias and its base name differ; the rest of the MOS fold
+    criteria (issue #11149) still apply."""
+    assert _census_of(tmp_path, _card("rfnmos") + second, "sg13g2.lvs") == {
+        "SG13_LV_NMOS": 2
+    }
+
+
+@pytest.mark.parametrize(
+    ("cards", "kept", "missing"),
+    [
         (
-            _card("sg13_lv_nmos", " rfmode=1")
-            + _card("sg13_lv_pmos", " rfmode=1", name="M2"),
-            [("RFPMOS", 1, 0)],
+            _card("rfnmos") + _card("sg13_lv_nmos", " rfmode=1", name="M2"),
+            {"sg13_lv_nmos": 1},
+            [],
         ),
         (
-            _card("rfnmos") + "M2 d g s b rfnmos w=3u l=0.26u\n",
-            [("RFNMOS", 2, 1)],
+            _card("rfnmos") + _card("sg13_hv_nmos", " rfmode=1", name="M2"),
+            {"sg13_hv_nmos": 1, "sg13_lv_nmos": 1},
+            [],
+        ),
+        (
+            _card("rfnmos") + _card("sg13_lv_nmos", " rfmode=0", name="M2"),
+            {"sg13_lv_nmos": 1},
+            [("SG13_LV_NMOS", 2, 1)],
+        ),
+        (
+            _card("rfnmos") + _card("rfpmos", name="M2"),
+            {},
+            [("SG13_LV_NMOS", 1, 0), ("SG13_LV_PMOS", 1, 0)],
         ),
     ],
-    ids=["matching", "card_lost", "different-length"],
+    ids=["matching", "matching-two-classes", "card_lost", "all_lost"],
 )
-def test_cmos5l_rf_cards_are_graded_under_the_runset_class(tmp_path, cards, missing):
-    deck = _write_spice(tmp_path / "sg13cmos5l.lvs", _DECK_TEXT)
+def test_sg13g2_rf_cards_are_graded_under_the_base_class(
+    tmp_path, cards, kept, missing
+):
+    """The issue's phantom gap: two source devices in the base class, one
+    written with the alias, against a reference that accounts for one."""
+    deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
     ref = _write_spice(tmp_path / "ref.spice", cards)
-    kept = {"rfnmos": 1}
     verdict = {"coverage": {}, "device_census": {"layout": kept, "reference": kept}}
 
     lvs_runset_census._attach_reference_source(verdict, ref, deck, {})
@@ -190,3 +297,49 @@ def test_cmos5l_rf_cards_are_graded_under_the_runset_class(tmp_path, cards, miss
         "dropped on both sides or converted under an unverified class name"
         for name, source_count, ref_count in missing
     ]
+
+
+@pytest.mark.parametrize(
+    ("cards", "source"),
+    [
+        (_card("rfnmos") + _card("sg13_lv_nmos", " rfmode=1", name="M2"), 1),
+        (_card("rfnmos") + _card("sg13_lv_nmos", " rfmode=0", name="M2"), 2),
+        (_card("rfnmos") + _card("rfnmos", name="M2"), 1),
+    ],
+    ids=["same-mode", "other-mode", "two-aliases"],
+)
+def test_sg13g2_folding_an_alias_with_its_base_twin_is_the_only_credit(
+    tmp_path, cards, source
+):
+    """A matching report: the layout and the converted reference each hold the
+    one device the runset folded (or the two it kept), and the source agrees."""
+    deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
+    ref = _write_spice(tmp_path / "ref.spice", cards)
+    kept = {"sg13_lv_nmos": source}
+    verdict = {"coverage": {}, "device_census": {"layout": kept, "reference": kept}}
+
+    lvs_runset_census._attach_reference_source(verdict, ref, deck, {})
+
+    assert verdict["device_census"]["reference_source"] == {"SG13_LV_NMOS": source}
+    assert unrecognised_device_gaps(verdict) == []
+
+
+@pytest.mark.parametrize(
+    ("cards", "expected"),
+    [
+        (
+            _card("rfnmos") + _card("sg13_lv_nmos", " rfmode=1", name="M2"),
+            {"RFNMOS": 1},
+        ),
+        (
+            _card("rfnmos") + _card("sg13_lv_nmos", " rfmode=0", name="M2"),
+            {"RFNMOS": 1, "SG13_LV_NMOS": 1},
+        ),
+        (_card("$[rfnmos]"), {"RFNMOS": 1}),
+    ],
+    ids=["same-mode", "other-mode", "wrapped"],
+)
+def test_cmos5l_names_an_alias_after_the_rf_class_still(tmp_path, cards, expected):
+    """The sibling deck's rule (issue #11169) is unchanged: the alias is the
+    RF class unless a stated ``rfmode`` turns it off."""
+    assert _census_of(tmp_path, cards) == expected
