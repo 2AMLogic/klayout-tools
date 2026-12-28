@@ -264,7 +264,19 @@ def run_replay_backend(
                 binaries,
             )
         vvp_path = os.path.join(output_dir, f"{stem}.vvp")
-        compile_cmd = [iverilog_binary, "-g2012", "-o", vvp_path, netlist_path, tb_path]
+        compile_cmd = [
+            iverilog_binary,
+            "-g2012",
+            # Icarus reserves `bool`/`wreal` as extension types by default.
+            # Yosys does not, and writes such a port unescaped into the
+            # netlist, which then fails to compile (#11562). Neither input
+            # uses an extension type.
+            "-gno-xtypes",
+            "-o",
+            vvp_path,
+            netlist_path,
+            tb_path,
+        ]
         compile_tool = "iverilog"
         compile_timeout_s = replay_compile_timeout_s(backend, request_doc)
         if vvp_binary is None:

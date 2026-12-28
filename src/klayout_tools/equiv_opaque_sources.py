@@ -17,6 +17,7 @@ from typing import Any, TextIO
 
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
+from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
 from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
 
@@ -211,12 +212,20 @@ class PlanningInputs:
     Verilog includes and memory images. Later passes must use pinned inputs.
     """
 
-    def __init__(self, sides: dict[str, dict[str, Any]], work_dir: str) -> None:
+    def __init__(
+        self, sides: dict[str, dict[str, Any]], work_dir: str, output_dir: str
+    ) -> None:
         self.work_dir = Path(work_dir)
+        self.inputs = ProofInputs.capture(
+            sides["gold"], sides["gate"], scratch_dir=output_dir
+        )
         self.roots = _root_files(sides)
+        self.captured_roots = _root_files(
+            {"gold": self.inputs.gold, "gate": self.inputs.gate}
+        )
         self.declared = frozenset(
             Path(path).absolute()
-            for fields in self.roots.values()
+            for fields in self.captured_roots.values()
             for paths in fields.values()
             for path in paths
         )
@@ -224,9 +233,15 @@ class PlanningInputs:
 
     def provenance(self, request_dir: str) -> dict[str, Any]:
         """Pin discovered inputs and the request file selection that led to them."""
+        mirror = Path(self.inputs.snapshot.root)
         found = [
             {
-                "path": _lookup_path(path, request_dir),
+                "path": _lookup_path(
+                    Path(mirror.anchor) / path.relative_to(mirror)
+                    if path.is_relative_to(mirror)
+                    else path,
+                    request_dir,
+                ),
                 "content_hash": content_hash(str(path)),
             }
             for path in sorted(self.states)
@@ -237,7 +252,7 @@ class PlanningInputs:
         return {
             _INPUTS_KEY: found,
             _PATH_VERSION_KEY: _PATH_VERSION,
-            _ROOTS_KEY: _root_manifest(self.roots, request_dir),
+            _ROOTS_KEY: _root_manifest(self.roots, request_dir, self.captured_roots),
         }
 
     def _external_inputs(self, name: str) -> set[Path]:
@@ -275,6 +290,7 @@ class PlanningInputs:
         self.check_revision()
 
     def check_revision(self) -> None:
+        self.inputs.verified_hashes()
         for path, state in self.states.items():
             if _file_state(path) != state:
                 raise EquivError(
@@ -309,18 +325,21 @@ def _lookup_path(path: str | Path, request_dir: str) -> str:
 
 
 def _root_manifest(
-    roots: dict[str, dict[str, list[str]]], request_dir: str
+    roots: dict[str, dict[str, list[str]]],
+    request_dir: str,
+    captured_roots: dict[str, dict[str, list[str]]] | None = None,
 ) -> dict[str, dict[str, list[dict[str, str | None]]]]:
     # Keep side, order and the file at each location. A content hash over the
     # union of sources would also match a swapped file or a relocated source.
+    captured = roots if captured_roots is None else captured_roots
     return {
         label: {
             field: [
                 {
                     "path": _lookup_path(path, request_dir),
-                    "content_hash": content_hash(path),
+                    "content_hash": content_hash(proof_path),
                 }
-                for path in paths
+                for path, proof_path in zip(paths, captured[label][field], strict=True)
             ]
             for field, paths in fields.items()
         }

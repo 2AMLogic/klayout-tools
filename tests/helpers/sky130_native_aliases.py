@@ -1,10 +1,13 @@
-"""Native sky130A DRC output id -> deck rule id aliases (#5252, #5251).
+"""Implemented sky130A DRC rule ids, including native aliases (#5252, #5251).
 
 Split out of ``test_drc_sky130_unmodeled_vs_native.py`` to keep it under the
 per-file size ratchet. Each target must exist in the deck.
 """
 
 from __future__ import annotations
+
+from klayout_tools.decks.sky130 import DECK
+from klayout_tools.decks.sky130_offgrid import native_offgrid_aliases
 
 #: Native output ids the deck implements under a different citation (#5252):
 #: native id -> deck rule id. ``<layer>_OFFGRID`` / ``<layer>_angle`` are the
@@ -68,3 +71,33 @@ NATIVE_ALIASES.update(
         if k.endswith("_OFFGRID")
     }
 )
+
+DECK_IDS = {r.id for r in DECK}
+
+IMPLEMENTED = {r.provenance.rule_id for r in DECK if r.provenance is not None}
+IMPLEMENTED |= {n for n, deck_id in NATIVE_ALIASES.items() if deck_id in DECK_IDS}
+# <layer>_OFFGRID / <layer>_angle are implemented by the deck's ongrid/angle rules,
+# which cite the official x.1b/x.2*/x.3a ids in provenance (#5254). The stems
+# listed here are credited through that map; the others are credited via
+# NATIVE_ALIASES above (#5252) or cite the native id in provenance directly.
+_ALIAS_STEMS = (
+    "areaid_re",
+    "diff",
+    "lvtn",
+    "ncm",
+    "npc",
+    "nsdm",
+    "poly",
+    "psdm",
+    "tap",
+    "tunm",
+    "via",
+    "via2",
+    "via3",
+    "via4",
+)
+IMPLEMENTED |= {
+    native
+    for native, rule_id in native_offgrid_aliases().items()
+    if rule_id in DECK_IDS and native.rsplit("_", 1)[0] in _ALIAS_STEMS
+}

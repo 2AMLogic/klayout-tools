@@ -4,7 +4,10 @@ builder, and the multi-cycle simulation testbench and replay helpers
 (#8734). The flattened-netlist port parser lives in
 :mod:`klayout_tools.equiv_seq_ports` (#10930), which this module re-imports
 under the names that predate the split, as does the clock-port parser its
-testbench's drive order reads (#10948). Split out of ``equiv_sequential.py``
+testbench's drive order reads (#10948). The Verilog-identifier spelling
+helper both engines' testbenches share lives in the leaf
+:mod:`klayout_tools.equiv_replay_testbench` (#11562), re-imported here under
+its historical name. Split out of ``equiv_sequential.py``
 so that module and ``equiv_counterexample.py`` no longer import each other;
 every name this module exported before the split is re-exported from
 :mod:`klayout_tools.equiv_sequential`.
@@ -22,7 +25,11 @@ from .equiv_replay import (
     diverging_names,
     run_counterexample_confirmation,
 )
-from .equiv_replay_linewrap import instance_lines
+from .equiv_replay_testbench import (  # noqa: F401  (re-exported)
+    _SIMPLE_IDENT_RE,
+    _verilog_ident,
+    instance_lines,
+)
 from .equiv_seq_ports import (  # noqa: F401  (re-exported)
     _MODULE_END_RE,
     _MODULE_START_RE,
@@ -40,30 +47,6 @@ from .equiv_yosys import _decode_bin
 _SEQ_TIME_HEADER_RE = re.compile(r"Time Signal Name.*Bin\s*$")
 
 _SEQ_SIM_DISPLAY_RE = re.compile(r"^EQUIV_SIM_CYCLE (\d+) (gold|gate) (\S+) ([01xz]+)$")
-
-#: A Verilog-2005 *simple* identifier: no escape needed when emitting it
-#: into generated source. Anything else (a flattened hierarchical name
-#: `q.x`, a bit-blasted `q[0]`, a path-shaped `top/u1/z`) must be written as
-#: a whitespace-terminated escaped identifier -- see `_verilog_ident`.
-_SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
-
-
-def _verilog_ident(name: str) -> str:
-    """Render ``name`` -- a port name as
-    :func:`_parse_module_ports`/:func:`_parse_multicycle_signal_table`
-    return it, i.e. already stripped of Yosys's leading ``\\`` -- as a
-    legal Verilog identifier for emission into generated source.
-
-    Simple identifiers pass through verbatim, so every testbench this
-    module already generated is byte-for-byte unchanged. A name that is not
-    a simple identifier (a flattened hierarchical output ``q.x``, a
-    bit-blasted ``q[0]``) becomes a Verilog *escaped* identifier: a leading
-    ``\\`` and a **trailing space**, which is the escape's terminator and
-    therefore part of the token, not decoration (issue #1999).
-    """
-    if _SIMPLE_IDENT_RE.match(name):
-        return name
-    return f"\\{name} "
 
 
 def _parse_multicycle_signal_table(stdout: str) -> dict[str, dict[str, str]]:
@@ -314,11 +297,12 @@ def _build_sequential_testbench(
     :func:`_testbench_net_widths` for why anything narrower hides a
     counterexample.
 
-    Port names that are not simple Verilog identifiers (a flattened
-    hierarchical ``q.x``, a bit-blasted ``q[0]``) are emitted through
-    :func:`_verilog_ident` so the generated testbench still compiles; the
-    ``$display`` *text* keeps the plain, unescaped spelling, since that is
-    what :data:`_SEQ_SIM_DISPLAY_RE` parses back out (issue #1999).
+    Port names that are not simple, non-reserved Verilog identifiers (a
+    flattened hierarchical ``q.x``, a bit-blasted ``q[0]``, a reserved word
+    such as ``reg``) are emitted through :func:`_verilog_ident` so the
+    generated testbench still compiles; the ``$display`` *text* keeps the
+    plain, unescaped spelling, since that is what
+    :data:`_SEQ_SIM_DISPLAY_RE` parses back out (issues #1999, #11562).
     """
     input_names = sorted(
         name for name, direction in ports.items() if direction == "input"
@@ -356,8 +340,8 @@ def _build_sequential_testbench(
         ]
         return conns
 
-    lines += instance_lines("gold u_gold", _conns("gold"))
-    lines += instance_lines("gate u_gate", _conns("gate"))
+    lines.extend(instance_lines("gold u_gold", _conns("gold")))
+    lines.extend(instance_lines("gate u_gate", _conns("gate")))
     lines.append("  initial begin")
     for cycle in cycles:
         if clock_names:

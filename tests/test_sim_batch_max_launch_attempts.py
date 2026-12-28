@@ -461,7 +461,7 @@ def test_attach_launches_submitted_shards_only_after_probe(tmp_path, monkeypatch
     # No fleet report confirms the limit on the first submission.
     sim.run_sim(path, artifacts_dir=str(out))
     jobs = [entry["job_id"] for entry in json.loads(manifest.read_text())["shards"]]
-    for job in jobs:
+    for job in jobs * 2:  # the probe, and the one after the runner check
         runner.queue(f"{job}/status.json", fake_completed(returncode=1))
 
     observed = {}

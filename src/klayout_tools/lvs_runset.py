@@ -44,8 +44,16 @@ from .lvs_runset_gate_level import (
     pin_order_files_echo,
 )
 from .lvs_runset_label_scope import prepare_label_scope
+from .lvs_runset_layout_ties import (
+    COMPARISON_MODE_OVERLAY,
+    hints_echo,
+    layout_tie_section,
+    parse_layout_ties,
+    read_layout_ties,
+)
 from .lvs_runset_name_binding import (
     NAME_BINDING_OPTION,
+    name_binding_enabled,
     name_binding_findings,
     name_binding_script,
     read_name_binding,
@@ -269,6 +277,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     binary = runset_launch.resolve_klayout_binary(
         options, request_dir, error_cls=LvsError
     )
+    ties = parse_layout_ties(request.get("hints"), RUNSET_ENGINE)  # issue #11557
 
     from .lvs import layout_str_list
     from .lvs_passive_pairing import runset_report_field
@@ -294,7 +303,13 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             work_dir,
             deck_vars.get("metal_level", "6LM"),
         )
-        script = name_binding_script(work_dir, deck_file, abstract_echo, options)
+        script = name_binding_script(
+            work_dir,
+            deck_file,
+            abstract_echo,
+            options,
+            pre_compare=layout_tie_section(work_dir, ties),
+        )
         lvsdb_path, completed = runset_launch.run_runset(
             binary=binary,
             deck_file=script,
@@ -306,6 +321,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             work_dir=work_dir,
             error_cls=LvsError,
         )
+        # Issue #11557: grade the asserted ties before the database -- an
+        # unresolved net or a pair no tap bridges is the run's answer.
+        layout_ties = read_layout_ties(work_dir, ties)
         try:
             diagnose_passives = (
                 request["reference"].get("deck") == "sg13g2"
@@ -332,7 +350,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             verdict, lvsdb_path, scope.layout, deck_file, shown_top, scope.texts
         )
         _attach_reference_source(verdict, ref_sp, deck_file, deck_vars)
-        record = read_name_binding(script, deck_file)
+        record = read_name_binding(
+            script, deck_file, ran=name_binding_enabled(options, abstract_echo)
+        )
         unresolved = (
             _unresolved_reference_calls(
                 ref_sp,
@@ -360,8 +380,11 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
-    # Removed-card disclosures are warnings, never the status decision (#9316, #11087).
-    mismatches = verdict["mismatches"] + unresolved + filtered.disclosures
+    # Removed-card disclosures are warnings, never the status decision (#9316, #11087);
+    # so is each asserted layout tie the wrapper applied (#11557).
+    mismatches = (
+        verdict["mismatches"] + unresolved + filtered.disclosures + layout_ties.warnings
+    )
     if unresolved:
         verdict["status"] = STATUS_MISMATCH
     category_counts = Counter(m["category"] for m in mismatches)
@@ -389,6 +412,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "xref_log": verdict.pop("runset_xref_log", []),
     }
     record_name_binding(abstract_echo, runset_block, record)
+    if record is None and layout_ties.applied:
+        # Issue #11557: the deck ran behind the wrapper for the layout ties.
+        runset_block["comparison_mode"] = COMPARISON_MODE_OVERLAY
     provenance["runset"] = runset_block
 
     return {
@@ -404,7 +430,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             deck_file,
             net_ties,
         ),
-        **net_ties.echo,
+        **hints_echo(net_ties.echo, ties),
         **module_names_echo(gate),
         "layout": repo_relative_path(layout, repo_root=repo_root),
         "reference": request["reference"]["netlist"],

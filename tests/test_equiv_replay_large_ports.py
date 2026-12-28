@@ -6,7 +6,7 @@ connection list on one line. At a few thousand ports Verilator's
 preprocessor refuses that line (``Too many preprocessor tokens on a line
 (>40000)``), so a ``sim_backend: "verilator"`` replay of such a
 counterexample could not compile at all. The list is now wrapped
-(:mod:`klayout_tools.equiv_replay_linewrap`). The token-count tests need no
+(:mod:`klayout_tools.equiv_replay_testbench`). The token-count tests need no
 Verilator; the replay tests at the end run only where the backend is
 installed.
 """
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv_replay, equiv_replay_linewrap, equiv_seq_trace
+from klayout_tools import equiv_replay, equiv_replay_testbench, equiv_seq_trace
 
 HAVE_VERILATOR = shutil.which("verilator") is not None
 HAVE_IVERILOG = shutil.which("iverilog") is not None
@@ -49,7 +49,9 @@ def _max_tokens_per_line(source: str) -> int:
 
 
 def _many_port_counterexample() -> tuple[list[str], dict]:
-    names = [f"a{i}" for i in range(MANY_PORTS)]
+    # Include a reserved word to exercise identifier escaping and wrapping
+    # together in both testbench generators and in the live replay.
+    names = ["reg", *(f"a{i}" for i in range(1, MANY_PORTS))]
     counterexample = {
         "inputs": {name: {"width": 1, "bin": "0"} for name in names},
         "gold_outputs": {"y": {"width": 1, "bin": "0"}},
@@ -81,11 +83,12 @@ def test_many_port_testbench_stays_under_verilator_token_limit(sequential):
 
     assert _max_tokens_per_line(source) <= VERILATOR_MAX_TOKENS_PER_LINE
     assert max(len(line) for line in source.splitlines()) <= (
-        equiv_replay_linewrap.MAX_LINE_CHARS
+        equiv_replay_testbench.MAX_LINE_CHARS
     )
     # Every connection is still made, on both instances.
-    for name in ("a0", f"a{MANY_PORTS - 1}"):
-        assert source.count(f".{name}({name})") == 2
+    last_plain_port = f"a{MANY_PORTS - 1}"
+    assert source.count(f".{last_plain_port}({last_plain_port})") == 2
+    assert source.count(r".\reg (\reg )") == 2
 
 
 def test_short_connection_list_stays_on_one_line_as_before():
@@ -110,23 +113,23 @@ def test_wrapped_instance_is_the_same_statement():
     one-line spelling, so nothing about the replay changed but the layout."""
     connections = [f".p{i}(p{i})" for i in range(500)]
 
-    lines = equiv_replay_linewrap.instance_lines("gold u_gold", connections)
+    lines = equiv_replay_testbench.instance_lines("gold u_gold", connections)
 
     assert len(lines) > 1
-    assert all(len(line) <= equiv_replay_linewrap.MAX_LINE_CHARS for line in lines)
+    assert all(len(line) <= equiv_replay_testbench.MAX_LINE_CHARS for line in lines)
     assert " ".join(line.strip() for line in lines) == (
         f"gold u_gold ({', '.join(connections)});"
     )
 
 
 def test_instance_without_connections_and_oversized_single_connection():
-    assert equiv_replay_linewrap.instance_lines("gold u_gold", []) == [
+    assert equiv_replay_testbench.instance_lines("gold u_gold", []) == [
         "  gold u_gold ();"
     ]
     # A single connection longer than the width cannot be split; it gets a
     # line of its own rather than being dropped or broken.
     long_connection = f".{'p' * 150}({'p' * 150})"
-    lines = equiv_replay_linewrap.instance_lines(
+    lines = equiv_replay_testbench.instance_lines(
         "gold u_gold", [".a(a)", long_connection, ".b(b)"]
     )
     assert " ".join(line.strip() for line in lines) == (
@@ -155,17 +158,18 @@ def _wrapped(items: list[str], indent: str = "", width: int = 118) -> str:
 
 def _many_port_netlist(path: Path, names: list[str]) -> str:
     """A flattened ``gold``/``gate`` pair with the one-bit inputs ``names``
-    that differs on ``y`` for ``a0 = 0``: ``gold`` buffers ``a0``, ``gate``
+    that differs on ``y`` for ``reg = 0``: ``gold`` buffers ``reg``, ``gate``
     inverts it. Every other input is untouched, as a flattened netlist of a
     cone-of-logic would still declare it."""
-    ports = _wrapped([*names, "y"])
-    inputs = _wrapped(names, "  ")
+    declared_names = [r"\reg " if name == "reg" else name for name in names]
+    ports = _wrapped([*declared_names, "y"])
+    inputs = _wrapped(declared_names, "  ")
     netlist_path = path / "netlist.v"
     netlist_path.write_text(
         f"module gold({ports});\n  input {inputs};\n  output y;\n"
-        "  assign y = a0;\nendmodule\n"
+        "  assign y = \\reg ;\nendmodule\n"
         f"module gate({ports});\n  input {inputs};\n  output y;\n"
-        "  assign y = ~a0;\nendmodule\n",
+        "  assign y = ~\\reg ;\nendmodule\n",
         encoding="utf-8",
     )
     return str(netlist_path)
