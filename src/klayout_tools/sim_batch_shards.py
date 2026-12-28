@@ -149,12 +149,7 @@ def without_submission_only(
 ) -> dict[str, Any]:
     """The request fields used to identify and collect an already submitted job."""
     batch = request.get("batch")
-    if drop_empty and batch == {}:
-        return {k: v for k, v in request.items() if k != "batch"}
-    if not (
-        isinstance(batch, dict)
-        and any(k in batch for k in _SUBMISSION_ONLY_BATCH_FIELDS)
-    ):
+    if not isinstance(batch, dict):
         return request
     kept = {k: v for k, v in batch.items() if k not in _SUBMISSION_ONLY_BATCH_FIELDS}
     if drop_empty and not kept:
@@ -208,13 +203,24 @@ def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def matches_shard_digest(recorded: object, request: dict[str, Any]) -> bool:
+    """Accept empty or omitted batch blocks and legacy full-request digests."""
+    kept = without_submission_only(request, drop_empty=True)
+    return (
+        recorded == _canonical_sha256(kept)
+        or (
+            "batch" not in kept and recorded == _canonical_sha256({**kept, "batch": {}})
+        )
+        or recorded == legacy_request_sha256(request)
+    )
+
+
 def shard_map_mismatch(document: dict[str, Any], request: dict[str, Any]) -> str | None:
     """Why ``request`` is not the one ``document`` (a shard map) was submitted
     from: ``None`` when it is (or the map records no digest), else the text to
     show the caller."""
     recorded = document.get("request_sha256")
-    current = request_sha256(request)
-    if recorded in (None, current, legacy_request_sha256(request)):
+    if recorded is None or matches_shard_digest(recorded, request):
         return None
     sections = document.get("request_sections")
     differing = (
@@ -228,6 +234,7 @@ def shard_map_mismatch(document: dict[str, Any], request: dict[str, Any]) -> str
         else "re-run with exactly the request file, overrides (--max-units-per-job, "
         "--budget-s, --max-workers, --pdk-root) and environment used at --submit-only"
     )
+    current = request_sha256(request)
     return f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
 
 

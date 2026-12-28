@@ -50,10 +50,7 @@ def refuse_map(
 
     if document.get(INIT_KEYED) is True:
         return
-    if document.get("request_sha256") in (
-        sim_batch_shards.request_sha256(request),
-        sim_batch_shards.legacy_request_sha256(request),
-    ):
+    if sim_batch_shards.matches_shard_digest(document.get("request_sha256"), request):
         return
     if action == "--attach":
         then = sim_batch_shard_fingerprint.kept_map_route(document)

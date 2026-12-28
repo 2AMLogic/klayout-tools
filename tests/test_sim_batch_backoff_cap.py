@@ -24,7 +24,6 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_capacity import (
-    CapacityWaitObserved,
     _capacity_backoff_s,
     resolve_capacity_backoff_cap_s,
 )
@@ -260,9 +259,9 @@ def test_a_sixty_second_cap_asks_during_the_opening_and_is_admitted(tmp_path, re
     # 27 s, then 54 s at a time: the opening is asked at 1323 s and admitted.
     assert fleet.launched_at == CAPPED_ATTEMPTS
     assert fleet.launched_at[-1] == 1323.0 and OPENING[0] <= 1323.0 <= OPENING[1]
-    assert observed == CapacityWaitObserved(
-        waited_s=1323.0, attempts=len(CAPPED_ATTEMPTS) - 1, allocated=True
-    )
+    assert observed.waited_s == 1323.0
+    assert observed.attempts == len(CAPPED_ATTEMPTS) - 1
+    assert observed.allocated
     assert sum(clock.sleeps) == 1323.0
     # Every retry is the same launch of the same job, and nothing else was
     # asked of the fleet but a status read (which takes no reservation).
@@ -350,7 +349,9 @@ def test_a_fitting_headroom_reading_still_ends_a_capped_backoff_early(tmp_path):
 
     assert fleet.launched_at == [0.0, 27.0, 72.0]
     assert fleet.read_at == [57.0, 72.0]
-    assert observed == CapacityWaitObserved(waited_s=72.0, attempts=2, allocated=True)
+    assert observed.waited_s == 72.0
+    assert observed.attempts == 2
+    assert observed.allocated
 
 
 # --------------------------------------------------------------------------- #
@@ -402,3 +403,16 @@ def test_klt_sim_without_the_cap_keeps_the_default_schedule(tmp_path, monkeypatc
 
     assert excinfo.value.code == "batch_no_capacity"
     assert fleet.launched_at == DEFAULT_ATTEMPTS
+
+
+def test_overnight_wait_at_minimum_cap_reaches_its_deadline(tmp_path, monkeypatch):
+    clock = _FakeClock()
+    fleet = _Fleet(clock, REFUSALS["shared_vcpu_budget"][0], opening=None)
+    budget = 8 * 3600
+
+    with pytest.raises(sim.SimError) as excinfo:
+        _run_single(tmp_path, monkeypatch, fleet, clock, cap=30, flag=budget)
+
+    assert excinfo.value.code == "batch_no_capacity"
+    assert len(fleet.launched_at) > 1024
+    assert fleet.launched_at[-1] == sum(clock.sleeps) == budget

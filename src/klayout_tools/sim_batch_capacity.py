@@ -36,6 +36,7 @@ Split out of :mod:`klayout_tools.sim_batch` (file-size ratchet):
 
 from __future__ import annotations
 
+import math
 import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -49,6 +50,12 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Callable
 
     from .sim_batch import BatchConfig
+
+
+# Once the default ceiling is reached, a larger exponent cannot change the delay.
+_MAX_BACKOFF_DOUBLINGS = math.ceil(
+    math.log2(_CAPACITY_BACKOFF_CAP_S / _CAPACITY_BACKOFF_BASE_S)
+)
 
 
 @dataclass(frozen=True)
@@ -216,12 +223,10 @@ def _capacity_backoff_s(
     ``cap_s`` (``request.batch.capacity_backoff_cap_s``, issue #11352) lowers
     the ceiling the doubling stops at; ``None`` keeps
     :data:`~klayout_tools.sim_batch_contract._CAPACITY_BACKOFF_CAP_S`. The
-    first re-launch is never changed: the cap is never below the base.
-
-    Moved from :mod:`klayout_tools.sim_batch` (issue #9729) so its size
-    ratchet stays green; re-imported there under the same name, unchanged."""
+    first re-launch is never changed: the cap is never below the base."""
+    doublings = min(retry_index, _MAX_BACKOFF_DOUBLINGS)
     nominal = min(
         _CAPACITY_BACKOFF_CAP_S if cap_s is None else cap_s,
-        _CAPACITY_BACKOFF_BASE_S * (2.0**retry_index),
+        _CAPACITY_BACKOFF_BASE_S * (2.0**doublings),
     )
     return nominal * (0.5 + 0.5 * jitter())

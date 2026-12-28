@@ -98,12 +98,25 @@ def test_shard_map_without_section_digests_names_worker_override():
     assert mismatch is not None and "--max-workers" in mismatch
 
 
+def test_map_without_batch_accepts_only_submission_settings_on_attach():
+    request = {"netlist": "body.spice"}
+    document = {"request_sha256": sbs.legacy_request_sha256(request)}
+    cap_only = {**request, "batch": {"capacity_backoff_cap_s": 30}}
+    assert sbs.shard_map_mismatch(document, cap_only) is None
+    different = {
+        **request,
+        "batch": {"capacity_backoff_cap_s": 30, "image_profile": "simlong"},
+    }
+    assert sbs.shard_map_mismatch(document, different) is not None
+
+
 def test_attach_shard_map_accepts_a_legacy_full_request_digest(tmp_path, monkeypatch):
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     request, payload = _submit_shards(tmp_path)
     path = payload["manifest_path"]
     document = json.loads(open(path).read())
+    request["batch"]["capacity_wait_s"] = 60
     document["request_sha256"] = sbs.legacy_request_sha256(request)
     open(path, "w").write(json.dumps(document))
 
