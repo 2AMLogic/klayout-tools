@@ -28,7 +28,6 @@ from typing import NamedTuple
 
 from . import sdf_syntax
 from .functional_verification_sdf import (
-    _SDF_DELAY_NUMBER_RE,
     _SDF_IOPATH_HEAD_RE,
     _sdf_cell_celltype,
     _sdf_cell_delay_spans,
@@ -95,7 +94,7 @@ def _rvalue(text: str) -> str | None:
         value = value[1:-1]
     parts = [part.strip() for part in value.split(":")]
     if len(parts) not in (1, 3) or not all(
-        _SDF_DELAY_NUMBER_RE.fullmatch(part) for part in parts
+        sdf_syntax.SIGNED_NUMBER_RE.fullmatch(part) for part in parts
     ):
         return None
     return ":".join(format(Decimal(part), "f") for part in parts)

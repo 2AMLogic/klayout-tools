@@ -599,3 +599,21 @@ def test_integration_the_netlist_copy_keeps_its_scoped_defines(tmp_path):
     # The echo names the caller's file, not the build copy.
     original = (tmp_path / "top.v").read_bytes()
     assert echo["source"]["sha256"].endswith(hashlib.sha256(original).hexdigest())
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize("args", [["-gno-specify"], ["-Ipdk-g", "-gno-specify"]])
+def test_integration_cond_delays_are_refused_when_specify_is_compiled_out(
+    tmp_path, args
+):
+    """``-gno-specify`` would leave the wrapper's paths out of the compile: the
+    run is refused rather than reported as annotated at zero delay."""
+    request = _request(
+        tmp_path,
+        _sdf(_four()),
+        bench=_bench(_EDGES["typ"]),
+        build_args=args,
+    )
+
+    with pytest.raises(FunctionalVerificationError, match="-gno-specify"):
+        run_functional_verification(request)

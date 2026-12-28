@@ -53,7 +53,10 @@ import re
 from typing import Any, NamedTuple
 
 from ._artifact_envelope import RepoRoot, hashed_output_envelope
-from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_base import (
+    FunctionalVerificationError,
+    _specify_paths_disabled,
+)
 from .functional_verification_hdl_units import _non_system_verilog_generation
 from .functional_verification_sdf import (
     _SDF_CELLTYPE_RE,
@@ -145,11 +148,21 @@ def _carry_cond_paths(
 # -- applying ----------------------------------------------------------------
 
 
-def _wrapper_language_refusal(build_args: list[str]) -> str | None:
+def _wrapper_build_refusal(build_args: list[str]) -> str | None:
+    """Why a compile with ``build_args`` cannot carry a wrapper's delays, or
+    ``None`` when it can."""
     try:
         generation = _non_system_verilog_generation(build_args)
     except FunctionalVerificationError as exc:
         return str(exc)
+    if _specify_paths_disabled(build_args):
+        # The SDF entries leave the annotation copy, so nothing would fail:
+        # the run would report them carried and apply none of them.
+        return (
+            "options.build_args selects -gno-specify. The conditional-path "
+            "wrapper carries its delays in specify paths, which that switch "
+            "compiles out"
+        )
     if generation is None:
         return None
     return (
@@ -190,7 +203,7 @@ def _apply_sdf_cond_wrapper(
     # The DUT itself may be instantiated by a bench (once) or by nobody (it
     # is the root); a scoped submodule, by its parent once.
     allowed = {2 if nested or scope != top else 1}
-    ready = _wrapper_language_refusal(build_args) or _scope(
+    ready = _wrapper_build_refusal(build_args) or _scope(
         [raw for _, _, raw in pairs], scope, allowed, build_args
     )
     unit = _sdf_timescale(_sdf_syntax(text))
