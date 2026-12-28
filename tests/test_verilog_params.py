@@ -13,6 +13,7 @@ from klayout_tools import equiv
 from klayout_tools._verilog_params import (
     chparam_lines,
     read_verilog_line,
+    synthesize_source_lines,
     validate_parameters,
 )
 
@@ -144,6 +145,53 @@ def test_read_verilog_line_strips_whitebox_only_when_asked():
     assert (
         read_verilog_line("a.sv", {"A": None}, {"sub.W": 8}, no_whitebox=True)
         == "read_verilog -nowb -sv -defer -D A a.sv"
+    )
+
+
+def test_synthesize_source_lines_ends_with_the_whitebox_strip():
+    assert synthesize_source_lines(["a.v"]) == [
+        "read_verilog -nowb a.v",
+        "setattr -mod -unset whitebox =A:whitebox",
+    ]
+    assert synthesize_source_lines(
+        ["/a/x.v", "/a/y.sv"],
+        {"A": None},
+        {"sub.W": 8},
+        {"/a/x.v": ("/inc",)},
+        spell=lambda path: path.removeprefix("/a/"),
+    ) == [
+        "read_verilog -nowb -defer -D A -I/inc x.v",
+        "read_verilog -nowb -sv -defer -D A y.sv",
+        "setattr -mod -unset whitebox =A:whitebox",
+    ]
+
+
+@pytest.mark.skipif(shutil.which("yosys") is None, reason="needs yosys")
+def test_deferred_whitebox_placeholder_needs_the_strip_to_be_selected(tmp_path):
+    """Issue #10949: `-nowb` alone leaves `whitebox` on a `-defer` read's
+    `$abstract` placeholder, which hides the module from the `select` that
+    precedes a module-qualified `chparam`."""
+    (tmp_path / "t.v").write_text(
+        "(* whitebox *)\nmodule sub #(parameter W = 1)();\nendmodule\n"
+        "module top();\n  sub u();\nendmodule\n"
+    )
+    read = read_verilog_line("t.v", None, {"sub.W": 2}, no_whitebox=True)
+    check = ["select -assert-any $abstract\\sub"]
+
+    def run(script):
+        return subprocess.run(
+            ["yosys", "-q", "-p", "; ".join(script)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+
+    failed = run([read, *check])
+    assert failed.returncode != 0
+    assert "selection is empty" in failed.stderr
+    assert (
+        run([*synthesize_source_lines(["t.v"], None, {"sub.W": 2}), *check]).returncode
+        == 0
     )
 
 

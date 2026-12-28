@@ -187,7 +187,7 @@ def test_each_variant_is_a_staged_permutation_read_with_the_source_include_dir(
             reg_lines[::-1],
         )
         script = (trial / "synth_gcd.ys").read_text()
-        assert f"read_verilog -I{tmp_path} " in script
+        assert f"read_verilog -nowb -I{tmp_path} " in script
         assert str(trial / "gcd.v") in script
         assert variant["netlist_path"] == {
             "path": f"run/order_sensitivity/variant_{variant['index']}/gcd_synth.v",

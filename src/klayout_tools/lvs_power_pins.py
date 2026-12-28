@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from .extract_base import ExtractError
@@ -162,10 +162,9 @@ def _observed_substrate_pin_cells(
     return found
 
 
-def _respelled_net_pins(circuit: Any) -> dict[tuple[int, int], str]:
-    """``{(subcircuit id, pin id): net spelling}`` for the instance pins of
-    ``circuit`` on a net whose name an earlier net of it already holds (issue
-    #11196).
+def _respelled_nets(circuit: Any) -> Iterator[tuple[Any, str]]:
+    """``(net, spelling)`` for every net of ``circuit`` whose name an earlier
+    net of it already holds (issue #11196).
 
     Two ``kdb.Net`` objects are electrically disjoint whatever they are
     called -- inline extraction gives every island labelled ``VDD`` that one
@@ -174,11 +173,13 @@ def _respelled_net_pins(circuit: Any) -> dict[tuple[int, int], str]:
     ``NetlistSpiceWriter`` spells them, so an inline run reports the names a
     written ``layout.netlist`` reads back as. Names are compared upper-cased,
     as the findings compare them. Per circuit only: each circuit's own
-    ``VDD`` stays ``VDD``.
+    ``VDD`` stays ``VDD``. A ``kdb.Net`` carries no identity to key a lookup
+    by, so each reader indexes these pairs by what refers to the net on its
+    own side -- :func:`_respelled_net_pins` by subcircuit pin, the NMOS bulk
+    census by device terminal (issue #11233).
     """
     taken: set[str] = set()
     last_suffix: dict[str, int] = {}
-    respelled: dict[tuple[int, int], str] = {}
     for net in circuit.each_net():
         name = net.expanded_name()
         spelling = name
@@ -189,8 +190,16 @@ def _respelled_net_pins(circuit: Any) -> dict[tuple[int, int], str]:
         taken.add(spelling.upper())
         if spelling != name:
             last_suffix[name.upper()] = suffix
-            for ref in net.each_subcircuit_pin():
-                respelled[(ref.subcircuit().id(), ref.pin_id())] = spelling
+            yield net, spelling
+
+
+def _respelled_net_pins(circuit: Any) -> dict[tuple[int, int], str]:
+    """``{(subcircuit id, pin id): net spelling}`` for the instance pins of
+    ``circuit`` on a net :func:`_respelled_nets` respells."""
+    respelled: dict[tuple[int, int], str] = {}
+    for net, spelling in _respelled_nets(circuit):
+        for ref in net.each_subcircuit_pin():
+            respelled[(ref.subcircuit().id(), ref.pin_id())] = spelling
     return respelled
 
 

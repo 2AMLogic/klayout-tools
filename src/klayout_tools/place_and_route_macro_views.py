@@ -4,11 +4,10 @@
 views a parent design needs to place the block as a hard macro:
 ``<hdl_toplevel>.abstract.lef`` (``write_abstract_lef``) and
 ``<hdl_toplevel>.timing.lib`` (``write_timing_model``), both naming the block
-after ``hdl_toplevel``. The LEF is written by the ``route`` stage's own
-session. So is the timing model, from that session's global-routing parasitic
-estimate, unless ``post_route_spef`` is set: then only the ``read_spef``
-session writes it, so estimated parasitics are never presented as post-route
-ones. See "Macro views" in ``docs/cli/place-and-route.md``.
+after ``hdl_toplevel``. The route session writes the LEF and checkpoints
+its global-routing timing model. The final Liberty comes from that
+checkpoint or, with ``post_route_spef``, from the ``read_spef`` session.
+See "Macro views" in ``docs/cli/place-and-route.md``.
 
 Without the field nothing here adds a script line or a response key.
 """
@@ -17,7 +16,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from collections.abc import Mapping
+from contextlib import suppress
 from typing import Any, NamedTuple
 
 from ._provenance import content_hash
@@ -84,6 +85,22 @@ def _strip_run_dependent_text(path: str, key: str) -> None:
             handle.write(text)
 
 
+def _publish_estimate(source: str, path: str) -> None:
+    """Publish a normalized copy, preserving the committed route estimate."""
+    temporary = f"{path}.tmp"
+    try:
+        shutil.copyfile(source, temporary)
+        _strip_run_dependent_text(temporary, "lib")
+        os.replace(temporary, path)
+    except OSError as exc:
+        with suppress(OSError):
+            os.unlink(temporary)
+        raise PlaceAndRouteError(
+            f"request.macro_views: could not publish the estimated model at "
+            f"'{path}': {exc}"
+        ) from exc
+
+
 class MacroViews(NamedTuple):
     """One run's macro-view plan: what each OpenROAD session has to write."""
 
@@ -92,9 +109,11 @@ class MacroViews(NamedTuple):
     hdl_toplevel: str
     post_route_spef: bool
 
-    def _timing_model_line(self) -> str:
+    def _estimate_path(self) -> str:
+        return os.path.join(self.output_dir, f"{self.hdl_toplevel}.timing-estimate.lib")
+
+    def _timing_model_line(self, path: str) -> str:
         name = tcl_literal(self.hdl_toplevel)
-        path = view_paths(self.output_dir, self.hdl_toplevel)["lib"]
         return (
             f"write_timing_model -library_name {name} -cell_name {name} "
             f"{tcl_literal(path)}"
@@ -107,26 +126,29 @@ class MacroViews(NamedTuple):
         if not self.requested or stage != "route":
             return []
         path = view_paths(self.output_dir, self.hdl_toplevel)["lef"]
-        lines = [f"write_abstract_lef {tcl_literal(path)}"]
-        if not self.post_route_spef:
-            lines.append(self._timing_model_line())
-        return lines
+        return [
+            f"write_abstract_lef {tcl_literal(path)}",
+            self._timing_model_line(self._estimate_path()),
+        ]
 
     def spef_lines(self) -> list[str]:
         """Tcl appended to the ``read_spef`` session. Removes any earlier
         timing model first, so the one reported is the one that session wrote."""
         if not self.requested:
             return []
-        _discard(view_paths(self.output_dir, self.hdl_toplevel)["lib"])
-        return [self._timing_model_line()]
+        path = view_paths(self.output_dir, self.hdl_toplevel)["lib"]
+        _discard(path)
+        return [self._timing_model_line(path)]
 
     def stage_artifacts(self, stage: str) -> list[str]:
         """File names ``--resume`` needs on disk to reuse ``stage``."""
         if not self.requested or stage != "route":
             return []
-        keys = ["lef"] if self.post_route_spef else ["lef", "lib"]
         paths = view_paths(self.output_dir, self.hdl_toplevel)
-        return [os.path.basename(paths[key]) for key in keys]
+        return [
+            os.path.basename(paths["lef"]),
+            os.path.basename(self._estimate_path()),
+        ]
 
     def discard_stale(self, stage: str) -> None:
         """Before ``route`` runs, drop an earlier run's views, requested or
@@ -134,6 +156,7 @@ class MacroViews(NamedTuple):
         if stage == "route":
             for path in view_paths(self.output_dir, self.hdl_toplevel).values():
                 _discard(path)
+            _discard(self._estimate_path())
 
     def warnings(self, spef_sta: Mapping[str, Any] | None) -> list[str]:
         if not self.requested or not spef_sta or spef_sta["annotation_complete"]:
@@ -153,12 +176,17 @@ class MacroViews(NamedTuple):
             return {"macro_views": None}
         block: dict[str, Any] = {"cell_name": self.hdl_toplevel}
         for key, path in view_paths(self.output_dir, self.hdl_toplevel).items():
-            if not os.path.isfile(path):
+            use_estimate = key == "lib" and not self.post_route_spef
+            source = self._estimate_path() if use_estimate else path
+            if not os.path.isfile(source):
                 raise PlaceAndRouteError(
                     "request.macro_views: OpenROAD reported success but wrote no "
-                    f"file at '{path}'"
+                    f"file at '{source}'"
                 )
-            _strip_run_dependent_text(path, key)
+            if use_estimate:
+                _publish_estimate(source, path)
+            else:
+                _strip_run_dependent_text(path, key)
             block[key] = {"path": path, "content_hash": content_hash(path)}
         block["liberty_corner"] = liberty_corner
         block["parasitics_source"] = (

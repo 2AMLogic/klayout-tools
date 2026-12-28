@@ -1,13 +1,54 @@
-"""Top-level roll-ups of a sharded ``klt sim`` batch report (issue #5522).
+"""Reading the job records of a ``klt sim`` batch report: the one rule that
+finds them in either shape of ``environment.remote`` (issue #11403), and the
+top-level roll-ups of a sharded report (issue #5522).
 
 Split out of :mod:`klayout_tools.sim_batch_features` (size ratchet, #2766),
-which re-exports both functions and calls :func:`attach_fleet_rollups` from
+which re-exports the roll-ups and calls :func:`attach_fleet_rollups` from
 its ``finalize_batch_remote``.
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+# --- the job records of either shape (issue #11403) ---
+
+
+def job_records(remote: Any) -> list[dict[str, Any] | None]:
+    """The job records of a batch report's ``environment.remote``, whichever
+    shape it takes (issue #11403).
+
+    A corner-grid ``batch`` report writes that block two ways. Unsplit, it
+    *is* the job record: ``job_id``, ``state``, ``netlist_closure_verified_by``
+    and the rest sit on it directly. Split -- ``remote.hosts > 1``,
+    ``batch.max_units_per_job``, ``batch.job_ceiling_check: "split"`` -- it is
+    a run-level object with no ``job_id`` of its own, and the records are its
+    ``fleet[]`` entries. A reader written against ``fleet`` alone finds no job
+    in the first shape, so it verifies nothing -- and reads as verified,
+    because nothing failed.
+
+    The rule: ``fleet`` is a list, its entries are the records, in shard
+    order, a ``None`` slot kept as the shard that returned no record (a
+    member that is not an object is no record either, and is ``None`` too).
+    Otherwise a non-empty string ``job_id`` on the block makes it the one
+    record. Otherwise there are none: an all-covered ``--resume`` reports
+    ``run`` without ``fleet``, so does a collection in which no shard
+    returned a block (its jobs may still be running), a deck-list split keeps
+    its records under ``shards[i].remote``, and a ``local`` run has no remote
+    block. No record is "nothing to verify", never "verified".
+
+    The list is new; its entries are the report's own blocks, not copies, so
+    a per-job field read from one is the report's. Read them; do not write
+    them.
+    """
+    if not isinstance(remote, dict):
+        return []
+    fleet = remote.get("fleet")
+    if isinstance(fleet, list):
+        return [entry if isinstance(entry, dict) else None for entry in fleet]
+    job_id = remote.get("job_id")
+    return [remote] if isinstance(job_id, str) and job_id else []
+
 
 # --- sharded-report top-level roll-ups (issue #5522) ---
 

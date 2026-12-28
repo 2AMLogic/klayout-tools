@@ -19,9 +19,9 @@ import pytest
 from klayout_tools.netlist import NetlistError
 from klayout_tools.netlist_dropped_instances import (
     _incomplete_instance_records,
-    _schematic_texts,
     check_no_dropped_instance,
 )
+from klayout_tools.netlist_schematic_records import read_sources
 from test_netlist_dropped_instances import (
     _FOUR_FIELDS,
     _HEADER,
@@ -31,7 +31,8 @@ from test_netlist_dropped_instances import (
 )
 
 
-def test_schematic_texts_reads_each_file_once_and_skips_what_it_cannot_read(tmp_path):
+def test_sources_reads_each_file_once_and_skips_what_it_cannot_read(tmp_path):
+    """The shared collector, which this gate reads along with the others."""
     first = _schematic(tmp_path, "first")
     link = tmp_path / "link.sch"
     link.symlink_to(first)
@@ -46,7 +47,10 @@ def test_schematic_texts_reads_each_file_once_and_skips_what_it_cannot_read(tmp_
         str(latin),
     ]
 
-    assert list(_schematic_texts((path, False) for path in paths)) == [
+    assert [
+        (path, None if data is None else data.decode("utf-8", errors="replace"))
+        for path, data in read_sources((path, False) for path in paths)
+    ] == [
         (first, "first"),
         (str(latin), "caf\ufffd"),
     ]
@@ -79,7 +83,7 @@ def test_generator_sources_are_skipped_with_and_without_expansion_metadata(tmp_p
     # An explicit generator call can also run a shell script with no shebang.
     # Only the deck says that this one is a generator.
     command = _schematic(tmp_path, _SHELL_GENERATOR, "gen")
-    assert _incomplete_instance_records(_SHELL_GENERATOR) == [
+    assert _incomplete_instance_records(_SHELL_GENERATOR.encode()) == [
         (1, "CELL={devices/res.sym}")
     ]
     deck = _generator_deck(tmp_path, command)
