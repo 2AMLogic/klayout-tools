@@ -7,7 +7,7 @@ the pass itself are ``test_functional_verification_sdf_cond_uncovered.py``'s.
 
 from __future__ import annotations
 
-import re
+from unittest.mock import Mock
 
 import pytest
 
@@ -161,10 +161,8 @@ def test_the_index_holds_every_declaration_head_by_pair_in_file_order():
 
 def test_locating_every_cell_passes_over_the_scope_chunk_once(monkeypatch):
     class _Chunk(str):
-        """A chunk that counts every regex pass over it and every character
-        sliced out of it."""
+        """Count the characters copied by slicing the chunk."""
 
-        passes = 0
         copied = 0
 
         def __getitem__(self, key):
@@ -173,14 +171,12 @@ def test_locating_every_cell_passes_over_the_scope_chunk_once(monkeypatch):
                 type(self).copied += len(piece)
             return piece
 
-    finditer = re.finditer
-
-    def counting(pattern, text, *args):
-        if isinstance(text, _Chunk):
-            type(text).passes += 1
-        return finditer(pattern, text, *args)
-
-    monkeypatch.setattr(re, "finditer", counting)
+    # The index scans via its compiled pattern. The original per-cell lookup
+    # used re.finditer and had no declaration pattern.
+    regex_module = Mock(wraps=placement.re)
+    pattern = Mock(wraps=getattr(placement, "_DECLARATION_RE", None))
+    monkeypatch.setattr(placement, "re", regex_module)
+    monkeypatch.setattr(placement, "_DECLARATION_RE", pattern, raising=False)
     chunk = _Chunk(
         "module top (a, b, y);\n  input a;\n  input b;\n  output y;\n"
         + "".join(f"  cellx u{index} (.A(a), .B(b), .Y(y));\n" for index in range(60))
@@ -191,5 +187,5 @@ def test_locating_every_cell_passes_over_the_scope_chunk_once(monkeypatch):
         assert placement._locate(scope, "cellx", f"u{index}") == _at(
             chunk, f"cellx u{index} ("
         )
-    assert _Chunk.passes <= 1
+    assert pattern.finditer.call_count + regex_module.finditer.call_count == 1
     assert _Chunk.copied <= len(chunk)
