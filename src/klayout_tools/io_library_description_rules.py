@@ -89,15 +89,6 @@ def _require_string(value: Any, what: str) -> str:
     return value
 
 
-def _optional_string(value: Any, what: str) -> str | None:
-    """A non-empty string, or ``None`` when absent; anything else is refused."""
-    if value is None:
-        return None
-    if not isinstance(value, str) or not value.strip():
-        _fail(f"{what} must be a non-empty string or null")
-    return value
-
-
 def _require_strings(value: Any, what: str, *, min_items: int = 0) -> list[str]:
     ok = isinstance(value, list) and len(value) >= min_items
     if not ok or not all(isinstance(item, str) for item in value):
@@ -140,11 +131,10 @@ def _validate_current(value: Any, what: str) -> dict[str, Any]:
     out: dict[str, Any] = {"value": float(amount), "source": source}
     if source == "curated":
         out["citation"] = _require_string(value.get("citation"), f"'{what}.citation'")
-    elif value.get("citation") is not None:
+    elif "citation" in value:
         _fail(f"'{what}.citation' is only read for source 'curated'")
-    corner = _optional_string(value.get("corner"), f"'{what}.corner'")
-    if corner is not None:
-        out["corner"] = corner
+    if "corner" in value:
+        out["corner"] = _require_string(value["corner"], f"'{what}.corner'")
     elif source == "liberty":
         _fail(
             f"'{what}.corner' is required when source is 'liberty' "
@@ -156,7 +146,7 @@ def _validate_current(value: Any, what: str) -> dict[str, Any]:
 def _validate_mode(value: Any, what: str) -> dict[str, Any]:
     value = _require_object(value, what)
     _reject_unknown(value, ("data_terminal", "ties"), what)
-    ties = _require_object(value.get("ties") or {}, f"'{what}.ties'")
+    ties = _require_object(value.get("ties", {}), f"'{what}.ties'")
     for terminal, constant in ties.items():
         if constant not in ("0", "1"):
             _fail(f'\'{what}.ties.{terminal}\' must be "0" or "1"')
@@ -184,11 +174,13 @@ def _validate_rating(value: Any, what: str) -> dict[str, Any] | None:
 
 
 def _validate_esd(value: Any, what: str) -> dict[str, Any]:
-    esd = _require_object(value.get("esd") or {}, f"'{what}.esd'")
+    if "esd" not in value:
+        return {"structures": [], "rating": None}
+    esd = _require_object(value["esd"], f"'{what}.esd'")
     _reject_unknown(esd, ("structures", "rating"), f"'{what}.esd'")
     return {
         "structures": _require_strings(
-            esd.get("structures") or [], f"'{what}.esd.structures'"
+            esd.get("structures"), f"'{what}.esd.structures'"
         ),
         "rating": _validate_rating(esd.get("rating"), f"{what}.esd.rating"),
     }
@@ -200,18 +192,18 @@ def _validate_pad(
     pad_terminal = value.get("pad_terminal")
     if pad_bearing:
         _require_string(pad_terminal, f"'{what}.pad_terminal'")
-    elif pad_terminal is not None:
+    elif "pad_terminal" in value:
         _fail(f"'{what}' has a pad_terminal but role '{role}' bears no pad")
-    if value.get("bond_landing") is not None:
+    if "bond_landing" in value:
         validate_landing(value["bond_landing"], f"'{what}.bond_landing'")
-    if value.get("pad_current") is not None:
+    if "pad_current" in value:
         if not pad_bearing:
             _fail(f"'{what}' has pad_current but role '{role}' bears no pad")
         _validate_current(value["pad_current"], f"'{what}.pad_current'")
 
 
 def _validate_modes(value: dict[str, Any], what: str, role: str) -> None:
-    modes = _require_object(value.get("modes") or {}, f"'{what}.modes'")
+    modes = _require_object(value.get("modes", {}), f"'{what}.modes'")
     unknown = sorted(set(modes) - set(IO_TYPES))
     if unknown:
         _fail(f"'{what}.modes' has unknown io_type(s) {', '.join(unknown)}")
@@ -225,21 +217,19 @@ def _validate_modes(value: dict[str, Any], what: str, role: str) -> None:
 def _validate_rail_references(
     value: dict[str, Any], what: str, role: str, rail_roles: dict
 ) -> None:
-    core = _require_strings(
-        value.get("core_terminals") or [], f"'{what}.core_terminals'"
-    )
+    core = _require_strings(value.get("core_terminals", []), f"'{what}.core_terminals'")
     if len(set(core)) != len(core):
         _fail(f"'{what}.core_terminals' names a terminal twice")
     if core and role not in SIGNAL_ROLES:
         _fail(f"'{what}' has core_terminals but role '{role}' wires nothing to a block")
-    if value.get("feeds") is not None:
+    if "feeds" in value:
         if role not in SUPPLY_ROLES:
             _fail(f"'{what}' has feeds but role '{role}' is not a supply pad")
         _require_string(value["feeds"], f"'{what}.feeds'")
     for key, minimum in (("joins", 2), ("breaks", 0), ("keeps", 0)):
-        rails = value.get(key)
-        if rails is None:
+        if key not in value:
             continue
+        rails = value[key]
         if key != "joins" and role != "breaker":
             _fail(f"'{what}' has {key} but role '{role}' is not a breaker")
         _require_strings(rails, f"'{what}.{key}'", min_items=minimum)
@@ -255,7 +245,7 @@ def validate_cell(value: Any, index: int, rail_roles: dict[str, str]) -> dict[st
     name = _require_string(value.get("name"), f"'{what}.name'")
     what = f"cells[{index}] ({name})"
     role = value.get("role")
-    if role not in ROLES:
+    if not isinstance(role, str) or role not in ROLES:
         _fail(f"'{what}.role' must be one of {', '.join(sorted(ROLES))}")
     pad_bearing = role in PAD_ROLES
     _validate_pad(value, what, role, pad_bearing)
@@ -263,21 +253,21 @@ def validate_cell(value: Any, index: int, rail_roles: dict[str, str]) -> dict[st
     _validate_rail_references(value, what, role, rail_roles)
     _validate_esd(value, what)
     out: dict[str, Any] = {"name": name, "role": role}
-    if value.get("pad_terminal") is not None:
+    if "pad_terminal" in value:
         out["pad_terminal"] = value["pad_terminal"]
-    if value.get("bond_landing") is not None:
+    if "bond_landing" in value:
         out["bond_landing"] = validate_landing(
             value["bond_landing"], f"'{what}.bond_landing'"
         )
     out["modes"] = {
         io_type: _validate_mode(value["modes"][io_type], f"'{what}.modes.{io_type}'")
-        for io_type in value.get("modes") or {}
+        for io_type in value.get("modes", {})
     }
-    out["core_terminals"] = list(value.get("core_terminals") or [])
+    out["core_terminals"] = list(value.get("core_terminals", []))
     for key in ("feeds", "joins", "breaks", "keeps"):
-        if value.get(key) is not None:
+        if key in value:
             out[key] = list(value[key]) if isinstance(value[key], list) else value[key]
-    if value.get("pad_current") is not None:
+    if "pad_current" in value:
         out["pad_current"] = _validate_current(
             value["pad_current"], f"'{what}.pad_current'"
         )
@@ -286,20 +276,20 @@ def validate_cell(value: Any, index: int, rail_roles: dict[str, str]) -> dict[st
 
 
 def validate_pdk(value: Any) -> dict[str, Any]:
-    if value is None:
-        return {}
     value = _require_object(value, "'pdk'")
     _reject_unknown(value, ("variant", "root"), "'pdk'")
-    return {
-        "variant": _optional_string(value.get("variant"), "'pdk.variant'"),
-        "root": _optional_string(value.get("root"), "'pdk.root'"),
-    }
+    out: dict[str, Any] = {}
+    if "variant" in value:
+        out["variant"] = _require_string(value["variant"], "'pdk.variant'")
+    if value.get("root") is not None:  # the schema allows a null root
+        out["root"] = _require_string(value["root"], "'pdk.root'")
+    return out
 
 
 def validate_source(value: Any) -> dict[str, Any]:
     source = _require_object(value, "'source'")
     kind = source.get("kind")
-    if kind not in _SOURCE_KEYS:
+    if not isinstance(kind, str) or kind not in _SOURCE_KEYS:
         _fail(f"'source.kind' must be 'pdk_library' or 'stream', got {kind!r}")
     _reject_unknown(source, _SOURCE_KEYS[kind], "'source'")
     out: dict[str, Any] = {"kind": kind}
@@ -308,13 +298,12 @@ def validate_source(value: Any) -> dict[str, Any]:
         return out
     out["gds_path"] = _require_string(source.get("gds_path"), "'source.gds_path'")
     for key in ("lef_paths", "liberty_paths", "spice_paths"):
-        if source.get(key) is not None:
+        if key in source:
             out[key] = _require_strings(source[key], f"'source.{key}'")
-    digest = source.get("content_hash")
-    if digest is not None and not _is_sha256(digest):
-        _fail("'source.content_hash' must be a 'sha256:<64 hex>' string")
-    if digest is not None:
-        out["content_hash"] = digest
+    if "content_hash" in source:
+        if not _is_sha256(source["content_hash"]):
+            _fail("'source.content_hash' must be a 'sha256:<64 hex>' string")
+        out["content_hash"] = source["content_hash"]
     return out
 
 
@@ -327,11 +316,11 @@ def _is_sha256(value: Any) -> bool:
 
 def validate_fields(data: dict[str, Any], out: dict[str, Any]) -> None:
     for key in ("pad_label", "core_label"):
-        if data.get(key) is not None:
+        if key in data:
             out[key] = _validate_layer(data[key], f"'{key}'")
-    if data.get("unused_cell") is not None:
+    if "unused_cell" in data:
         out["unused_cell"] = _require_string(data["unused_cell"], "'unused_cell'")
-    if data.get("filler_policy") is not None:
+    if "filler_policy" in data:
         policy = _require_object(data["filler_policy"], "'filler_policy'")
         _reject_unknown(policy, ("order",), "'filler_policy'")
         out["filler_policy"] = {
@@ -373,7 +362,7 @@ def validate_io_library(data: Any) -> dict[str, Any]:
         _fail(f"'schema' must be {IO_LIBRARY_SCHEMA!r}, got {got!r}")
     rail_roles = _require_object(data.get("rail_roles"), "'rail_roles'")
     for rail, rail_role in rail_roles.items():
-        if rail_role not in SUPPLY_ROLES:
+        if not isinstance(rail_role, str) or rail_role not in SUPPLY_ROLES:
             _fail(f"'rail_roles.{rail}' must be 'power' or 'ground'")
     raw_cells = data.get("cells")
     if not isinstance(raw_cells, list) or not raw_cells:
@@ -383,7 +372,7 @@ def validate_io_library(data: Any) -> dict[str, Any]:
     duplicated = sorted({n for n in names if names.count(n) > 1})
     if duplicated:
         _fail(f"names cell(s) twice: {', '.join(duplicated)}")
-    pdk = validate_pdk(data.get("pdk"))
+    pdk = validate_pdk(data["pdk"]) if "pdk" in data else {}
     out: dict[str, Any] = {
         "schema": IO_LIBRARY_SCHEMA,
         "name": _require_string(data.get("name"), "'name'"),

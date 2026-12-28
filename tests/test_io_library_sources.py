@@ -143,8 +143,11 @@ def test_stream_source_without_a_pdk_cannot_verify_joins(tmp_path):
     desc["cells"][1].pop("feeds")
     with pytest.raises(IoLibraryError, match="conductor model"):
         io_library.load_io_library(desc)  # so would a joins claim
-    # No stream-verified claim on any cell: the conductor model is never needed.
     desc["cells"][1].pop("joins")
+    with pytest.raises(IoLibraryError, match="conductor model"):
+        io_library.load_io_library(desc)  # and a breaker's keeps
+    # No stream-verified claim on any cell: the conductor model is never needed.
+    del desc["cells"][3]
     desc["cells"][1]["esd"]["structures"] = []
     desc["cells"][1]["role"] = "filler"
     del desc["cells"][1]["pad_terminal"]

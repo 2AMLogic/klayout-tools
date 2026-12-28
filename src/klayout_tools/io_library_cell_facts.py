@@ -19,7 +19,6 @@ from typing import Any
 
 from .io_library_cells import (
     LoadContext,
-    Probe,
     check_breaker,
     check_core_terminals,
     check_feed_rail,
@@ -36,53 +35,44 @@ from .io_library_description import (
     finding,
 )
 from .io_library_stream import (
-    ACCESS_SENTINEL,
-    LANDING_SENTINEL,
+    Access,
     cell_nets,
     descendant_names,
+    label_names,
+    ties_accesses,
 )
 from .io_library_views import drive_current_ma
 
 
-def _feed_probes(
+def _check_feed_stream(
     ctx: LoadContext,
+    cell: dict[str, Any],
     report: dict[str, Any],
-    feed_access: tuple[str, list[float]] | None,
-) -> list[Probe]:
-    """Sentinel texts under the bond landing and under the fed rail's
-    core-edge access rectangle, so one net must carry both."""
-    if ctx.model is None or feed_access is None or "bond_center_um" not in report:
-        return []
-    by_name = ctx.model.by_name()
-    landing = by_name.get(report["bond_layer"])
-    access = by_name.get(feed_access[0])
-    if (
-        landing is None
-        or access is None
-        or landing.label is None
-        or access.label is None
-    ):
-        return []
-    ax0, ay0, ax1, ay1 = feed_access[1]
-    cx, cy = report["bond_center_um"]
-    return [
-        (LANDING_SENTINEL, landing.label, cx, cy),
-        (ACCESS_SENTINEL, access.label, (ax0 + ax1) / 2, (ay0 + ay1) / 2),
-    ]
-
-
-def _check_feed_stream(ctx: LoadContext, name: str, feeds: str, nets: dict) -> None:
-    landing = [n for n in nets.values() if LANDING_SENTINEL in n]
-    if not any(ACCESS_SENTINEL in n for n in landing):
-        ctx.findings.append(
-            finding(
-                "chip.feed_not_in_stream",
-                f"cell '{name}': no metal-and-via path ties its bond landing "
-                f"to the core-edge access of the '{feeds}' rail",
-                ("cell", name),
-                ("pin", feeds),
-            )
+    feed_access: Access,
+) -> None:
+    """One metal-and-via net under both the bond landing and the fed rail's
+    core-edge access; a layer the conductor model lacks is a finding, since
+    the claim cannot be shown."""
+    assert ctx.model is not None  # built for every description with a feeds
+    name, feeds = cell["name"], cell["feeds"]
+    landing = (report["bond_layer"], report["bond_landing_um"])
+    known = ctx.model.by_name()
+    unmapped = sorted({a[0] for a in (landing, feed_access) if a[0] not in known})
+    if unmapped:
+        why = f"cannot be verified, {', '.join(unmapped)} is not a PDK conductor"
+    elif ties_accesses(ctx.layout, name, ctx.model, [landing], [feed_access]):
+        return
+    else:
+        why = "is not shown, no metal-and-via path ties the two"
+    ctx.findings.append(
+        finding(
+            "chip.feed_not_in_stream",
+            f"cell '{name}': the path from its bond landing to the core-edge "
+            f"access of the '{feeds}' rail {why}",
+            ("cell", name),
+            ("pin", feeds),
         )
+    )
 
 
 def _check_joins_stream(
@@ -115,20 +105,47 @@ def _check_stream(
     cell: dict[str, Any],
     report: dict[str, Any],
     gds_cell: Any,
-    feed_access: tuple[str, list[float]] | None,
+    feed_access: Access | None,
 ) -> None:
     """``feeds`` and ``joins`` through metal and vias only."""
     joins = cell.get("joins")
     if joins:
         report["joins"] = joins
-    probes = _feed_probes(ctx, report, feed_access)
-    if gds_cell is None or ctx.model is None or not (joins or probes):
+    if gds_cell is None:  # already chip.cell_gds_missing
         return
-    nets = cell_nets(ctx.layout, cell["name"], ctx.model, probes=probes)
-    if probes:
-        _check_feed_stream(ctx, cell["name"], cell["feeds"], nets)
+    # No landing or no access is already a finding of its own.
+    if feed_access is not None and "bond_landing_um" in report:
+        _check_feed_stream(ctx, cell, report, feed_access)
     if joins:
+        assert ctx.model is not None  # built for every description with a joins
+        nets = cell_nets(ctx.layout, cell["name"], ctx.model)
         _check_joins_stream(ctx, cell["name"], joins, nets)
+
+
+def _check_labels(ctx: LoadContext, cell: dict[str, Any], gds_cell: Any) -> None:
+    """The declared ``pad_label``/``core_label`` layers carry the terminals."""
+    if gds_cell is None:
+        return
+    pad = cell.get("pad_terminal")
+    claims = (
+        ("pad_label", ctx.pad_label, [pad] if pad is not None else []),
+        ("core_label", ctx.core_label, list(cell.get("core_terminals", ()))),
+    )
+    for key, layer, terminals in claims:
+        if layer is None or not terminals:
+            continue
+        present = label_names(ctx.layout, cell["name"], layer)
+        for terminal in terminals:
+            if terminal not in present:
+                ctx.findings.append(
+                    finding(
+                        "chip.label_not_in_stream",
+                        f"cell '{cell['name']}' has no text '{terminal}' on the "
+                        f"{key} layer {layer[0]}/{layer[1]}",
+                        ("cell", cell["name"]),
+                        ("pin", terminal),
+                    )
+                )
 
 
 def _liberty_limit(
@@ -229,16 +246,18 @@ def load_cell(ctx: LoadContext, cell: dict[str, Any]) -> dict[str, Any]:
                 ("cell", cell["name"]),
             )
         )
-    height = macro["height_um"] if macro else None
-    width = macro["width_um"] if macro else None
+    size = report["size_um"]
+    width, height = size if size else (None, None)
+    lef_pins = pins if macro is not None else None
     check_rail_pin_uses(ctx, cell["name"], pins)
-    check_landing(ctx, cell, report, pins, ports)
+    check_landing(ctx, cell, report, lef_pins, ports)
     if cell.get("core_terminals"):
         report["core_terminals"] = check_core_terminals(ctx, cell, height, pins, ports)
     check_modes(ctx, cell, report)
-    feed_access = check_feed_rail(ctx, cell, report, pins, ports, height)
+    feed_access = check_feed_rail(ctx, cell, report, lef_pins, ports, height)
     check_breaker(ctx, cell, report, ports, width)
     _check_stream(ctx, cell, report, gds_cell, feed_access)
+    _check_labels(ctx, cell, gds_cell)
     _check_pad_current(ctx, cell, report, cell.get("pad_terminal"))
     _check_esd(ctx, cell, report, gds_cell)
     return report
@@ -315,9 +334,6 @@ def check_library_policy(ctx: LoadContext, description: dict[str, Any]) -> None:
         _check_unused_cell(ctx, cells, description["unused_cell"])
     if "filler_policy" in description:
         _check_filler_policy(ctx, cells, description["filler_policy"]["order"])
-
-
-__all__ = ["LoadContext", "check_library_policy", "load_cell"]
 
 
 __all__ = ["check_library_policy", "load_cell"]

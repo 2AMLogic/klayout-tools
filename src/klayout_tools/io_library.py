@@ -65,12 +65,10 @@ from .io_library_views import (
     current_unit_amps,
     drive_current_ma,
     liberty_corner_path,
+    liberty_rail_names,
     parse_liberty_file,
     resolve_views,
 )
-
-#: Roles whose cells need the PDK's conductor model for stream verification.
-_STREAM_VERIFIED_ROLES = SUPPLY_ROLES
 
 __all__ = [
     "CHECKS",
@@ -205,7 +203,10 @@ def _declared_corner(description: dict[str, Any]) -> str | None:
 
 
 def _read_liberty(
-    views: LibraryViews, description: dict[str, Any], inputs: list[dict[str, Any]]
+    views: LibraryViews,
+    description: dict[str, Any],
+    inputs: list[dict[str, Any]],
+    findings: list[dict[str, Any]],
 ) -> tuple[Any, float, str | None]:
     """The parsed Liberty corner the description's liberty currents name, its
     ``current_unit`` in ampere and the corner's name -- ``(None, 0, None)``
@@ -222,11 +223,35 @@ def _read_liberty(
     path = liberty_corner_path(views.liberty_paths, corner, views.library)
     library = parse_liberty_file(path)
     inputs.append(_input(path, "liberty"))
+    _check_liberty_rails(path, corner, description["rail_roles"], findings)
     return (
         library,
         current_unit_amps(library.attributes.get("current_unit"), path),
         corner,
     )
+
+
+def _check_liberty_rails(
+    path: str,
+    corner: str,
+    rail_roles: dict[str, str],
+    findings: list[dict[str, Any]],
+) -> None:
+    """A corner that declares supply rails must declare every described one;
+    a corner that declares none makes no claim to contradict."""
+    declared = liberty_rail_names(path)
+    if not declared:
+        return
+    for rail in rail_roles:
+        if rail not in declared:
+            findings.append(
+                finding(
+                    "chip.rail_unknown",
+                    f"rail_roles.{rail} is not a supply rail of Liberty corner "
+                    f"'{corner}' (it declares {', '.join(sorted(declared))})",
+                    ("pin", rail),
+                )
+            )
 
 
 def _check_declared_hash(views: LibraryViews, findings: list[dict[str, Any]]) -> None:
@@ -244,8 +269,9 @@ def _check_declared_hash(views: LibraryViews, findings: list[dict[str, Any]]) ->
 
 
 def _needs_model(description: dict[str, Any]) -> bool:
+    """Whether any cell claims connectivity the stream has to show."""
     return any(
-        cell["role"] in _STREAM_VERIFIED_ROLES and ("joins" in cell or "feeds" in cell)
+        "joins" in cell or "feeds" in cell or cell.get("keeps")
         for cell in description["cells"]
     )
 
@@ -257,7 +283,7 @@ def _conductor_model(
         return None
     if views.pdk is None:
         raise IoLibraryError(
-            "verifying 'feeds'/'joins' against the stream needs the PDK's "
+            "verifying 'feeds'/'joins'/'keeps' against the stream needs the PDK's "
             "conductor model; set pdk.variant in the description or pass --pdk"
         )
     return conductor_model(views.pdk)
@@ -274,7 +300,9 @@ def load_io_library(
     """Load a validated description and verify every claim it makes.
 
     Returns ``{"io_library": <report block>, "findings": [...], "checks":
-    [...], "inputs": [...], "pdk": <find_pdk payload or None>}``. The
+    [...], "inputs": [...], "input_paths": [...], "pdk": <find_pdk payload
+    or None>}``. ``input_paths`` are the local view files, for a caller that
+    must not overwrite one; they are not for publication. The
     report block's ``cells[]`` carry the LEF-derived size, site, symmetry and
     pins of every cell, its selected bond landing and core accesses, the
     Liberty-derived ``pad_current`` and the verified ``joins``/``esd``.
@@ -293,7 +321,7 @@ def load_io_library(
     _check_declared_hash(views, findings)
 
     macros, headers = _read_lef(views.lef_paths, inputs)
-    liberty, liberty_unit, corner = _read_liberty(views, desc, inputs)
+    liberty, liberty_unit, corner = _read_liberty(views, desc, inputs, findings)
     inputs.append(_input(views.gds_path, "gds"))
     ctx = LoadContext(
         macros=macros,
@@ -305,30 +333,89 @@ def load_io_library(
         liberty=liberty,
         liberty_unit_amps=liberty_unit,
         corner=corner,
+        pad_label=_layer_pair(desc, "pad_label"),
+        core_label=_layer_pair(desc, "core_label"),
         findings=findings,
     )
     report_cells = [load_cell(ctx, cell) for cell in desc["cells"]]
     check_library_policy(ctx, desc)
     return {
-        "io_library": _library_report(desc, report_cells),
+        "io_library": _library_report(desc, report_cells, views, base_dir),
         "findings": findings,
         "checks": checks_from_findings(findings),
         "inputs": inputs,
+        "input_paths": _input_paths(views, desc, base_dir, description_path),
         "pdk": views.pdk,
     }
 
 
+def _layer_pair(description: dict[str, Any], key: str) -> tuple[int, int] | None:
+    value = description.get(key)
+    return (value[0], value[1]) if value else None
+
+
+def _input_paths(
+    views: LibraryViews,
+    description: dict[str, Any],
+    base_dir: str,
+    description_path: str | None,
+) -> list[str]:
+    spice = description["source"].get("spice_paths", ())
+    paths = [views.gds_path, *views.lef_paths, *views.liberty_paths]
+    paths += [os.path.join(base_dir, p) for p in spice]
+    if description_path is not None:
+        paths.append(description_path)
+    return paths
+
+
+def _report_source(
+    description: dict[str, Any], views: LibraryViews, base_dir: str
+) -> dict[str, Any]:
+    """The ``source`` block without local paths: a relative path below the
+    description's directory is reported as written; an absolute or climbing
+    one as repo-relative inside the repo, else by its file name only."""
+    source = {k: v for k, v in description["source"].items() if k != "content_hash"}
+    if source["kind"] != "stream":
+        return source
+
+    from .env_provenance_repo import repo_relative_path
+
+    def public(path: str, resolved: str) -> str:
+        climbs = os.path.normpath(path).split(os.sep)[0] == os.pardir
+        if not (os.path.isabs(path) or climbs):
+            return path
+        return repo_relative_path(resolved)["path"] or os.path.basename(path)
+
+    declared = source["gds_path"]
+    source["gds_path"] = public(declared, views.gds_path)
+    resolved_lists = {
+        "lef_paths": views.lef_paths,
+        "liberty_paths": views.liberty_paths,
+    }
+    for key, resolved in resolved_lists.items():
+        if key in source:
+            source[key] = [
+                public(p, r) for p, r in zip(source[key], resolved, strict=True)
+            ]
+    if "spice_paths" in source:
+        source["spice_paths"] = [
+            public(p, os.path.join(base_dir, p)) for p in source["spice_paths"]
+        ]
+    return source
+
+
 def _library_report(
-    description: dict[str, Any], cells: list[dict[str, Any]]
+    description: dict[str, Any],
+    cells: list[dict[str, Any]],
+    views: LibraryViews,
+    base_dir: str,
 ) -> dict[str, Any]:
     report: dict[str, Any] = {
         "schema_version": IO_LIBRARY_REPORT_VERSION,
         "schema": IO_LIBRARY_SCHEMA,
         "name": description["name"],
-        "source": {
-            k: v for k, v in description["source"].items() if k != "content_hash"
-        },
-        "pdk": {"variant": (description.get("pdk") or {}).get("variant")},
+        "source": _report_source(description, views, base_dir),
+        "pdk": {"variant": (views.pdk or {}).get("variant")},
         "rail_roles": dict(description["rail_roles"]),
         "bond_landing": dict(description["bond_landing"]),
         "cells": cells,

@@ -18,6 +18,7 @@ nothing of the loader's other halves.
 from __future__ import annotations
 
 import glob
+import math
 import os
 import re
 from collections.abc import Iterable
@@ -29,6 +30,10 @@ from .io_library_description import IoLibraryError
 from .liberty_parse import LibertyParseError, parse_liberty
 
 _UNIT_RE = re.compile(r"^\s*([0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)\s*([A-Za-z]+)\s*$")
+_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_POWER_SUPPLY_RE = re.compile(r"\bpower_supply\s*\([^)]*\)\s*\{([^{}]*)\}")
+_POWER_RAIL_RE = re.compile(r'\bpower_rail\s*\(\s*"?([^",\s)]+)')
+_VOLTAGE_MAP_RE = re.compile(r'\bvoltage_map\s*\(\s*"?([^",\s)]+)')
 _SI_PREFIX = {
     "f": 1e-15,
     "p": 1e-12,
@@ -192,16 +197,34 @@ def current_unit_amps(text: str | None, path: str) -> float:
     rule). Raises :class:`IoLibraryError` naming the file otherwise.
     """
     match = _UNIT_RE.match(text) if text else None
-    if not match or not match.group(2).lower().endswith("a"):
+    if not match:
         raise IoLibraryError(
             f"Liberty '{path}' declares no parsable current_unit (got {text!r})"
         )
-    prefix = match.group(2).lower().rstrip("a")[:1]
-    if prefix not in _SI_PREFIX:
+    unit = match.group(2).lower()
+    if not unit.endswith("a") or unit[:-1] not in _SI_PREFIX:
         raise IoLibraryError(
             f"Liberty '{path}' declares an unknown current_unit {text!r}"
         )
-    return float(match.group(1)) * _SI_PREFIX[prefix]
+    amps = float(match.group(1)) * _SI_PREFIX[unit[:-1]]
+    if not (math.isfinite(amps) and amps > 0):
+        raise IoLibraryError(
+            f"Liberty '{path}' declares a current_unit that is not a positive "
+            f"finite current: {text!r}"
+        )
+    return amps
+
+
+def liberty_rail_names(path: str) -> set[str]:
+    """The supply rails a Liberty file declares: every ``power_rail`` of its
+    ``power_supply`` group and every ``voltage_map`` name. Read from the text,
+    since the parsed tree keeps only the last of a repeated attribute."""
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        text = _COMMENT_RE.sub(" ", handle.read())
+    names = set(_VOLTAGE_MAP_RE.findall(text))
+    for body in _POWER_SUPPLY_RE.findall(text):
+        names.update(_POWER_RAIL_RE.findall(body))
+    return names
 
 
 def _stem(path: str) -> str:
@@ -246,7 +269,7 @@ def drive_current_ma(
 ) -> float | None:
     """The positive ``drive_current`` on ``cell``'s ``pin`` in a parsed
     Liberty corner, in mA, or ``None`` when the attribute is absent or is
-    zero or negative -- no usable limit (design note section 5)."""
+    zero, negative or not finite -- no usable limit (design note section 5)."""
     for cell_group in library_group.children("cell"):
         if not cell_group.args or cell_group.args[0] != cell:
             continue
@@ -264,10 +287,10 @@ def drive_current_ma(
         if raw is None:
             return None
         try:
-            amps = float(raw) * current_unit_amps
+            milliamps = float(raw) * current_unit_amps * 1e3
         except ValueError:
             return None
-        return amps * 1e3 if amps > 0 else None
+        return milliamps if math.isfinite(milliamps) and milliamps > 0 else None
     return None
 
 
@@ -276,6 +299,7 @@ __all__ = [
     "current_unit_amps",
     "drive_current_ma",
     "liberty_corner_path",
+    "liberty_rail_names",
     "parse_liberty_file",
     "resolve_views",
 ]

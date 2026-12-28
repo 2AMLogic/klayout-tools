@@ -25,23 +25,25 @@ _COMMAND = "chip check"
 
 
 def run_check(args: argparse.Namespace) -> int:
+    target = None
+    if args.output is not None:
+        target = os.path.join(args.output, REPORT_FILE_NAME)
     try:
         report = check_io_library(
-            args.document, pdk_variant=args.pdk, pdk_root=args.pdk_root
+            args.document,
+            pdk_variant=args.pdk,
+            pdk_root=args.pdk_root,
+            report_path=target,
         )
     except IoLibraryError as exc:
         return emit_error(_COMMAND, str(exc), args.format)
 
-    if args.output is not None:
+    if target is not None:
         try:
             os.makedirs(args.output, exist_ok=True)
-            write_json_file(report, os.path.join(args.output, REPORT_FILE_NAME))
+            write_json_file(report, target)
         except OSError as exc:
-            return emit_error(
-                _COMMAND,
-                f"cannot write {os.path.join(args.output, REPORT_FILE_NAME)}: {exc}",
-                args.format,
-            )
+            return emit_error(_COMMAND, f"cannot write {target}: {exc}", args.format)
 
     emit_success(report, args.format, _print_text)
     return exit_code_for(report)
@@ -62,7 +64,7 @@ def _print_text(report: dict) -> None:
     print("cells:")
     for cell in library["cells"]:
         size = cell.get("size_um")
-        size_text = f"{size[0]:g} x {size[1]:g} um" if size else "no LEF"
+        size_text = f"{size[0]:g} x {size[1]:g} um" if size else "no LEF size"
         current = cell.get("pad_current")
         current_text = (
             f"{current['value_ma']:g} mA ({current['limit_kind']})" if current else "-"

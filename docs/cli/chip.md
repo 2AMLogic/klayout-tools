@@ -45,7 +45,8 @@ symmetry, pin `DIRECTION`/`USE`, pin geometry, Liberty `drive_current`.
   document; its `pdk` is consulted only for the conductor model below.
 - `-o/--output <dir>` -- optional. Also write the envelope to
   `<dir>/check.json`, byte-identical to `--format json` on stdout; the
-  directory is created if absent.
+  directory is created if absent. A target that is one of the files read (the
+  description or a view) is refused, exit `1`, and left untouched.
 - `--format` -- `text` (default, a human-readable summary) or `json`.
 
 Headless; nothing requires the KLayout GUI. Read-only: no file is written
@@ -57,29 +58,32 @@ without `-o`.
 | --------- | ------------ | ---------- |
 | `lef_macro` | `chip.cell_lef_missing` | every cell name is a LEF `MACRO` of the source |
 | | `chip.cell_gds_missing` | every cell name is a cell of the source stream |
+| | `chip.cell_size_missing` | every cell's LEF macro states a positive, finite `SIZE` |
 | | `chip.pad_terminal_unknown` | `pad_terminal` is a LEF pin of the cell |
-| `pad_access` | `chip.pad_access_ambiguous` | the **bond landing** rule (`pad_terminal` rectangles on `bond_landing.layer` with both sides at least `min_side_um`) matches exactly one rectangle; every core terminal has a rectangle on the core-facing edge (`y1` equals the LEF `SIZE` height); the fed rail of a supply pad has one on that edge |
+| `pad_access` | `chip.pad_access_ambiguous` | the **bond landing** rule (`pad_terminal` rectangles on `bond_landing.layer` with both sides at least `min_side_um`; a non-rectangular `POLYGON` is not a rectangle) matches exactly one rectangle; every core terminal has a rectangle on the core-facing edge (`y1` equals the LEF `SIZE` height); the fed rail of a supply pad has one on that edge |
 | | `chip.core_terminal_not_signal` | every `core_terminals` entry is a LEF pin with `USE SIGNAL` |
+| | `chip.label_not_in_stream` | where declared, the `pad_label` layer of the cell's GDS carries the `pad_terminal` text and the `core_label` layer every core terminal's |
 | `modes` | `chip.mode_terminal_unknown` | every `data_terminal` and `ties` key of a mode is one of the cell's `core_terminals` |
-| `rails` | `chip.rail_unknown` | every `rail_roles` key is a `POWER`/`GROUND` LEF pin of some described cell, and every `feeds`/`joins`/`breaks`/`keeps` entry is a `rail_roles` key |
-| | `chip.rail_role_mismatch` | each `rail_roles` value agrees with the LEF `USE` of that pin (`power` ↔ `POWER`, `ground` ↔ `GROUND`) |
+| `rails` | `chip.rail_unknown` | every `rail_roles` key is a `POWER`/`GROUND` LEF pin of some described cell, every `POWER`/`GROUND` LEF pin of a described cell is a `rail_roles` key, and, where the Liberty corner read declares supply rails (`power_supply`/`power_rail`, `voltage_map`), every `rail_roles` key is one of them |
+| | `chip.rail_role_mismatch` | each `rail_roles` value agrees with the LEF `USE` of every pin of that name (`power` ↔ `POWER`, `ground` ↔ `GROUND`) |
 | | `chip.feed_rail_invalid` | a supply pad names a `feeds` rail of its own role, and that rail is a LEF pin of the cell |
-| | `chip.feed_not_in_stream` | a metal-and-via path in the cell's GDS ties the bond landing to the `feeds` rail |
+| | `chip.feed_not_in_stream` | a metal-and-via path in the cell's GDS ties the metal under the bond landing to the metal under the `feeds` rail's core-edge access; a layer the PDK's stackup does not name as a conductor cannot show this and is reported |
 | | `chip.joins_not_in_stream` | one metal-and-via net of the cell's GDS carries every rail `joins` names |
-| | `chip.breaker_rail_mismatch` | a breaker's `keeps` are the rails whose LEF pin touches both side edges, its `breaks` the ones that do not, and the two partition `rail_roles` |
+| | `chip.breaker_rail_mismatch` | a breaker's `keeps` are the rails whose LEF pin touches both side edges *and* whose two edges are one metal-and-via net of the GDS, its `breaks` the ones that are not, and the two partition `rail_roles` |
 | `liberty_pad_current` | `chip.pad_current_liberty_mismatch` | a `source: "liberty"` current equals the positive `drive_current` on the pad terminal at that corner (converted through the Liberty `current_unit`) |
 | `esd_structures` | `chip.esd_structure_not_in_stream` | every `esd.structures` name is instantiated under the cell in its GDS, at any depth |
 | `library_policy` | `chip.unused_cell_invalid` | `unused_cell` is a signal or analog pad cell of the library |
 | | `chip.filler_policy_invalid` | every `filler_policy.order` entry is a filler cell, widest first |
 | | `chip.input_hash_mismatch` | a `stream` source's `content_hash` equals the stream's |
 
-Stream verification (`feeds`, `joins`) is a metal-and-vias-only
+Stream verification (`feeds`, `joins`, `keeps`) is a metal-and-vias-only
 `LayoutToNetlist` extraction of the cell: the PDK's curated stackup
-(`klt pdk stackup`) names the conductors and which two each via joins, the
-PDK's KLayout layer map names each conductor's label layer, and a rail is a
-label on it. No device is extracted and no deck is read. A description whose
-supply pads declare `feeds` or `joins` therefore needs a resolvable PDK with a
-curated stackup and a layer map; without one the load stops (exit `1`).
+(`klt pdk stackup`) names the conductors and which two each via joins.
+`feeds` and `keeps` compare the drawn metal under the LEF accesses, so they
+need no label; `joins` reads rail names off the label layers of the PDK's
+KLayout layer map. No device is extracted and no deck is read. A description
+with any of these claims therefore needs a resolvable PDK with a curated
+stackup; without one the load stops (exit `1`).
 
 **Pad current.** The Liberty file read is the one corner the description's
 `source: "liberty"` currents name (all of them must name the same corner);
@@ -147,8 +151,8 @@ writes it to stdout, indented, with a trailing newline.
 | `outputs` | array | `[]` today: the library check writes no artifact (the `-o` copy is the envelope itself). |
 | `findings` | array\<object\> | `code` (`chip.*`), `severity` (`error`), `message`, `location_um` (a box or `null`), `subjects[]` of `{kind: cell\|pin, name}` naming everything involved. |
 | `stage_result.checks` | array\<object\> | One `{name, status: pass\|fail, finding_count}` row per check row above, in table order. |
-| `stage_result.io_library` | object | The loaded library: `name`, `source`, `pdk.variant`, `rail_roles`, `bond_landing`, `pad_label`/`core_label`/`unused_cell`/`filler_policy` as declared, and `cells[]`. |
-| `stage_result.io_library.cells[]` | array\<object\> | Per cell, in description order: `name`, `role`; LEF-derived `size_um` `[width, height]`, `site`, `symmetry`, `pins[]` `{name, direction, use}` (or `size_um: null` and empty lists when no LEF macro was found); `bond_landing_um`/`bond_center_um`/`bond_layer` for the selected landing; `core_terminals[]` `{name, direction, layer, access_um}` with the first rectangle on the core-facing edge; `feed_access_um` (a supply pad) -- the fed rail's own rectangle on that edge, which `chip.feed_not_in_stream` requires on one metal-and-via net with the landing; `feeds`, `joins`, `breaks`, `keeps` and `modes` as declared; `pad_current` (`null`, or `{value_ma, source, limit_kind, corner\|citation}`); `esd` `{structures, rating}`. |
+| `stage_result.io_library` | object | The loaded library: `name`, `source` (a `stream` path that is absolute or climbs out of the description's directory is repo-relative, or its file name when outside the repo), `pdk.variant` (the resolved install's, after `--pdk`; `null` when none was resolved), `rail_roles`, `bond_landing`, `pad_label`/`core_label`/`unused_cell`/`filler_policy` as declared, and `cells[]`. |
+| `stage_result.io_library.cells[]` | array\<object\> | Per cell, in description order: `name`, `role`; `pad_terminal` (pad-bearing cells); LEF-derived `size_um` `[width, height]`, `site`, `symmetry`, `pins[]` `{name, direction, use}` (`size_um: null` when the macro states no usable `SIZE`; also empty lists when no LEF macro was found); `bond_landing_um`/`bond_center_um`/`bond_layer` for the selected landing; `core_terminals[]` `{name, direction, layer, access_um}` with the first rectangle on the core-facing edge; `feed_access_um` (a supply pad) -- the fed rail's own rectangle on that edge, which `chip.feed_not_in_stream` requires on one metal-and-via net with the landing; `feeds`, `joins`, `breaks`, `keeps` and `modes` as declared; `pad_current` (`null`, or `{value_ma, source, limit_kind, corner\|citation}`); `esd` `{structures, rating}`. |
 | `provenance` | object | The shared block ([`docs/json-contract.md`](../json-contract.md#shared-provenance-block)): `klt_version`, `klayout_version`, `pdk` (the resolved install, or `null`), `deck` (`null`: no deck is read), `input` (the description's hash). |
 
 The request-driven checks (assignments, unassigned slots, block pins,

@@ -77,7 +77,7 @@
     },
     "chip": {
       "kind": "verb",
-      "description": "`klt chip` implementation: the `check` stage's I/O library loader (issue #11567) -- `io_library` orchestrates; `io_library_description` owns the klt.io_library/1 vocabulary and chip.* finding codes, `io_library_description_rules` their hand validation; `io_library_views` resolves the source views and the Liberty corner; `io_library_stream` is the metal-and-vias-only extractor behind feeds/joins; `io_library_cells` runs the LEF-side checks per cell, `io_library_cell_facts` the stream-, Liberty- and library-level checks; `chip_check` wraps them in the stage envelope -- plus CLI adapter.",
+      "description": "`klt chip` implementation: the `check` stage's I/O library loader (issue #11567) -- `io_library` orchestrates; `io_library_description` owns the klt.io_library/1 vocabulary and chip.* finding codes, `io_library_description_rules` their hand validation; `io_library_views` resolves the source views and the Liberty corner; `io_library_stream` is the metal-and-vias-only extractor behind feeds/joins/keeps; `io_library_shapes` reads LEF pin geometry without losing polygon outlines; `io_library_cells` runs the LEF-side checks per cell, `io_library_cell_facts` the stream-, Liberty- and library-level checks; `chip_check` wraps them in the stage envelope -- plus CLI adapter.",
       "modules": [
         "klayout_tools.chip_check",
         "klayout_tools.cli.chip_cmd",
@@ -87,6 +87,7 @@
         "klayout_tools.io_library_cells",
         "klayout_tools.io_library_description",
         "klayout_tools.io_library_description_rules",
+        "klayout_tools.io_library_shapes",
         "klayout_tools.io_library_stream",
         "klayout_tools.io_library_views"
       ]

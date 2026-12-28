@@ -75,10 +75,12 @@ def check_io_library(
     *,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
+    report_path: str | None = None,
 ) -> dict[str, Any]:
     """Run the library checks on the ``klt.io_library/1`` description
     ``document`` (a path or a shipped library name) and return the stage
-    envelope.
+    envelope. ``report_path`` is where the caller means to write it: a path
+    that is one of the files read is refused, so no input is overwritten.
 
     Raises :class:`IoLibraryError` for an unreadable or invalid description,
     a PDK that does not resolve, or a view the install lacks -- everything
@@ -93,6 +95,8 @@ def check_io_library(
         pdk_root=pdk_root,
         description_path=path,
     )
+    if report_path is not None:
+        _refuse_input_collision(report_path, result["input_paths"])
     findings = result["findings"]
     failed = any(f["severity"] == "error" for f in findings)
     return {
@@ -111,6 +115,17 @@ def check_io_library(
             pdk=result["pdk"], input_path=path, input_role=INPUT_ROLE_SOURCE
         ),
     }
+
+
+def _refuse_input_collision(report_path: str, input_paths: list[str]) -> None:
+    if not os.path.exists(report_path):
+        return
+    for path in input_paths:
+        if os.path.exists(path) and os.path.samefile(report_path, path):
+            raise IoLibraryError(
+                f"refusing to write the report to {report_path}: it is an input "
+                "of this run; choose another --output directory"
+            )
 
 
 def exit_code_for(report: dict[str, Any]) -> int:

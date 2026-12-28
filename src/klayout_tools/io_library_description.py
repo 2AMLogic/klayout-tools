@@ -71,9 +71,21 @@ def finding(
 CHECKS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "lef_macro",
-        ("chip.cell_lef_missing", "chip.cell_gds_missing", "chip.pad_terminal_unknown"),
+        (
+            "chip.cell_lef_missing",
+            "chip.cell_gds_missing",
+            "chip.cell_size_missing",
+            "chip.pad_terminal_unknown",
+        ),
     ),
-    ("pad_access", ("chip.pad_access_ambiguous", "chip.core_terminal_not_signal")),
+    (
+        "pad_access",
+        (
+            "chip.pad_access_ambiguous",
+            "chip.core_terminal_not_signal",
+            "chip.label_not_in_stream",
+        ),
+    ),
     ("modes", ("chip.mode_terminal_unknown",)),
     (
         "rails",

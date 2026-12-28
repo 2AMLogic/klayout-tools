@@ -1,12 +1,14 @@
 """Metal-and-vias-only connectivity of an I/O cell's GDS (issue #11567).
 
-The loader verifies a description's ``feeds`` and ``joins`` claims against
-the stream with one :class:`klayout.db.LayoutToNetlist` extraction per
+The loader verifies a description's ``feeds``, ``joins`` and ``keeps`` claims
+against the stream with :class:`klayout.db.LayoutToNetlist` extractions of the
 claiming cell: every conductor registered and connected to its label-layer
-texts, every via connected to the two conductors it joins, and a rail *is*
-a label on a net. No device is extracted and no deck is read. The PDK's
-curated stackup (:mod:`klayout_tools.pdk_stackup`) names the conductors and
-each via's pair; the install's KLayout layer map names each conductor's
+texts, every via connected to the two conductors it joins. ``feeds`` and
+``keeps`` ask whether one net covers the metal under two LEF accesses
+(:func:`ties_accesses`); ``joins`` asks whether one net carries the rails'
+labels (:func:`cell_nets`). No device is extracted and no deck is read. The
+PDK's curated stackup (:mod:`klayout_tools.pdk_stackup`) names the conductors
+and each via's pair; the install's KLayout layer map names each conductor's
 label layer.
 
 A leaf of the ``klt chip`` verb group: it imports the PDK modules (the
@@ -24,10 +26,8 @@ from .io_library_description import IoLibraryError
 from .pdk_stackup import PdkStackupError
 from .pdk_stackup import stackup as _pdk_stackup
 
-#: Sentinels the loader places on the stream to name the net under the bond
-#: landing and under the fed rail's core-edge access rectangle.
-LANDING_SENTINEL = "klt:pad_landing"
-ACCESS_SENTINEL = "klt:core_access"
+#: One piece of LEF pin geometry: ``(LEF layer name, [x0, y0, x1, y1] um)``.
+Access = tuple[str, list[float]]
 
 
 @dataclass(frozen=True)
@@ -131,25 +131,15 @@ def _region(layout: Any, cell: Any, layer: tuple[int, int]) -> Any:
     return region
 
 
-def _label_texts(
-    layout: Any,
-    cell: Any,
-    label: tuple[int, int],
-    probes: Iterable[tuple[str, tuple[int, int], float, float]],
-) -> Any:
+def _label_texts(layout: Any, cell: Any, label: tuple[int, int]) -> Any:
     import klayout.db as kdb
 
     index = layout.find_layer(*label)
-    texts = kdb.Texts() if index is None else kdb.Texts(cell.begin_shapes_rec(index))
-    for sentinel, label_layer, x, y in probes:
-        if label_layer == label:
-            point = kdb.Vector(int(round(x / layout.dbu)), int(round(y / layout.dbu)))
-            texts.insert(kdb.Text(sentinel, kdb.Trans(point)))
-    return texts
+    return kdb.Texts() if index is None else kdb.Texts(cell.begin_shapes_rec(index))
 
 
 def _register_conductors(
-    l2n: Any, layout: Any, cell: Any, model: ConductorModel, probes: list
+    l2n: Any, layout: Any, cell: Any, model: ConductorModel
 ) -> dict:
     regions = {}
     for conductor in model.conductors:
@@ -159,7 +149,7 @@ def _register_conductors(
         l2n.connect(region)
         if conductor.label is None:
             continue
-        texts = _label_texts(layout, cell, conductor.label, probes)
+        texts = _label_texts(layout, cell, conductor.label)
         l2n.register(texts, f"{conductor.lef_layer}_label")
         l2n.connect(region, texts)
     return regions
@@ -176,25 +166,14 @@ def _register_vias(
         l2n.connect(region, regions[via.between[1]])
 
 
-def cell_nets(
-    layout: Any,
-    cell_name: str,
-    model: ConductorModel,
-    *,
-    probes: Iterable[tuple[str, tuple[int, int], float, float]] = (),
-) -> dict[int, set[str]]:
-    """Metal-and-vias-only net labels of ``cell_name``'s GDS cell.
-
-    Each ``probes`` entry -- ``(sentinel, (layer, datatype), x, y)`` -- is a
-    text placed on that label layer to name the net under a point. Returns
-    ``{cluster_id: {label, ...}}``.
-    """
+def _extract(layout: Any, cell_name: str, model: ConductorModel) -> tuple[Any, dict]:
+    """The extracted ``LayoutToNetlist`` of ``cell_name`` and its conductor
+    regions by LEF layer name."""
     import klayout.db as kdb
 
     cell = layout.cell(cell_name)
     l2n = kdb.LayoutToNetlist(cell_name, layout.dbu)
-    probe_list = list(probes)
-    regions = _register_conductors(l2n, layout, cell, model, probe_list)
+    regions = _register_conductors(l2n, layout, cell, model)
     _register_vias(l2n, layout, cell, model, regions)
     try:
         l2n.extract_netlist()
@@ -202,15 +181,61 @@ def cell_nets(
         raise IoLibraryError(
             f"connectivity extraction failed for cell '{cell_name}': {exc}"
         ) from exc
-    circuit = l2n.netlist().top_circuit()
+    return l2n, regions
+
+
+def cell_nets(
+    layout: Any, cell_name: str, model: ConductorModel
+) -> dict[int, set[str]]:
+    """Metal-and-vias-only net labels of ``cell_name``'s GDS cell, as
+    ``{cluster_id: {label, ...}}``."""
+    l2n, _ = _extract(layout, cell_name, model)
     nets: dict[int, set[str]] = {}
-    for net in circuit.each_net():
+    for net in l2n.netlist().top_circuit().each_net():
         names = {
             part.strip() for part in net.expanded_name().split(",") if part.strip()
         }
         if names:
             nets[net.cluster_id] = names
     return nets
+
+
+def _touches(
+    l2n: Any, net: Any, regions: dict, accesses: Iterable[Access], dbu: float
+) -> bool:
+    import klayout.db as kdb
+
+    for layer, box in accesses:
+        if layer not in regions:
+            continue
+        window = kdb.Region(kdb.DBox(*box).to_itype(dbu))
+        if not (l2n.shapes_of_net(net, regions[layer], True) & window).is_empty():
+            return True
+    return False
+
+
+def ties_accesses(
+    layout: Any,
+    cell_name: str,
+    model: ConductorModel,
+    first: list[Access],
+    second: list[Access],
+) -> bool:
+    """Whether one metal-and-via net of the cell's GDS covers drawn metal
+    under a ``first`` access and under a ``second`` one. Geometry only: no
+    label or label layer is involved."""
+    l2n, regions = _extract(layout, cell_name, model)
+    return any(
+        _touches(l2n, net, regions, first, layout.dbu)
+        and _touches(l2n, net, regions, second, layout.dbu)
+        for net in l2n.netlist().top_circuit().each_net()
+    )
+
+
+def label_names(layout: Any, cell_name: str, label: tuple[int, int]) -> set[str]:
+    """The text strings on ``label`` under ``cell_name``'s GDS cell."""
+    texts = _label_texts(layout, layout.cell(cell_name), label)
+    return {text.string for text in texts.each()}
 
 
 def descendant_names(layout: Any, cell_name: str) -> set[str]:
@@ -230,12 +255,13 @@ def descendant_names(layout: Any, cell_name: str) -> set[str]:
 
 
 __all__ = [
-    "ACCESS_SENTINEL",
-    "LANDING_SENTINEL",
+    "Access",
     "Conductor",
     "ConductorModel",
     "Via",
     "cell_nets",
     "conductor_model",
     "descendant_names",
+    "label_names",
+    "ties_accesses",
 ]
