@@ -1878,6 +1878,30 @@ were never launched, so with both present `unrun_units` is the larger. A lost sh
 identified by `corners[].diagnostics[].code`, not by `status` (it stays
 `error`). The client does not re-launch these itself; fleet `reconcile` owns
 that ([#5364](https://github.com/2AMLogic/klayout-tools/issues/5364)).
+Before [#10998](https://github.com/2AMLogic/klayout-tools/issues/10998)
+`unrun_units` counted only these six codes and a worker-skipped corner raised
+no signal at all.
+
+**Worker-skipped corners are resumable too**
+([#10998](https://github.com/2AMLogic/klayout-tools/issues/10998)). A corner
+the *worker* skipped -- `budget_exceeded`, `orphaned` or
+`timeout_budget_unreachable`, whichever of the three reported it -- counts
+the same way. When the run ends with only such corners outstanding and klt
+kept state to resume from, `environment.remote` carries `resumable: true`,
+`unrun_units` (here the count of the worker-skipped corners; a run with
+lost shards too reports one total, and `corners[].diagnostics[].code` says
+which is which) and `shard_map` naming the retained file: the shard map of
+a sharded run, else the `--resume` checkpoint of an unsharded one. The exit
+code stays `4`, no `batch-complete.json` is written, and stderr names the
+rerun once, with the limit to raise first: `options.wall_clock_budget_s`
+for a budget skip, `options.timeout_s` when the fail-fast probe aborted the
+grid, nothing for an orphaned corner. Rerunning `--resume` with the same
+outdir and that limit raised submits only the skipped corners, for one job
+or several. `environment.budget.corners_skipped` keeps its narrower scope:
+it counts budget and orphan skips only, never a fail-fast-probe abort. With
+neither a retained checkpoint nor a shard map -- an unsharded run without
+`--resume` -- the report carries none of these fields and no hint, exactly
+as for a lost shard.
 
 **What `--resume` does with a retained shard map**
 ([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). A deck with
@@ -4780,7 +4804,12 @@ batch backend reported as unrun (`lost_shard` for lost Spot capacity,
 before its wall-clock budget expires, the client keeps the partial checkpoint.
 Raise `options.wall_clock_budget_s` and rerun with `--resume` and the same
 output directory. For both single-job and sharded runs, the client submits only
-the outstanding corners and reports all results in request order. When the
+the outstanding corners and reports all results in request order. The first
+run's report says so itself -- `environment.remote.resumable: true`,
+`unrun_units` and `shard_map`, plus one stderr rerun hint
+([#10998](https://github.com/2AMLogic/klayout-tools/issues/10998); see
+"Worker-skipped corners are resumable too" above) -- and a fail-fast-probe
+abort is resumed the same way once `options.timeout_s` is raised. When the
 worker reads `models.lib` from its own PDK, the resumed report also says which
 library each corner ran under, and warns when a reused corner's differs from a
 dispatched one's ([rule](#resume-models-lib-reuse),
@@ -4980,6 +5009,13 @@ last job again. Changing an option such as `options.timeout_s`,
 `options.max_workers` or `options.mem_per_worker_mb` reruns that job’s subset. A
 corner stopped this way in an earlier partial checkpoint joins the next job,
 because the checkpoint does not record the limits it ran under.
+
+A corner the worker skipped (`budget_exceeded`, `orphaned`,
+`timeout_budget_unreachable`) keeps either sweep open, sharded or not: no
+record is written, the shard map stays, and `--resume` submits only the skipped
+corners
+([#10998](https://github.com/2AMLogic/klayout-tools/issues/10998); see
+"Worker-skipped corners are resumable too" above).
 
 A checkpoint from an earlier version that omits the request identity is
 reused, but leaves no completion record, so the next resume runs the sweep
@@ -8325,13 +8361,19 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   }
   ```
 
-  Present only when the request declares a budget. Omitting it is exactly
-  today's behaviour: unbounded, same as before this issue. A budget smaller
-  than a single corner's own runtime still attempts (and, if it completes in
-  time, passes) the first corner — the check happens once per dispatch slot,
-  not as a pre-flight gate that could report zero corners for a legitimately
-  tiny budget. That holds even when the sweep's own setup — expanding the
-  corners, hashing the netlist, opening a resume checkpoint — has used up
+  Present only when the request declares a budget. `corners_skipped` counts the
+  corners this run reported `budget_exceeded` or `orphaned`; a corner aborted
+  by the fail-fast probe stays out of it and is counted in
+  `environment.remote.unrun_units` instead
+  ([#10998](https://github.com/2AMLogic/klayout-tools/issues/10998); see
+  "Worker-skipped corners are resumable too" above). Omitting the budget is
+  exactly today's behaviour: unbounded, same as before this issue. A budget
+  smaller than a single corner's own runtime still attempts (and, if it
+  completes in time, passes) the first corner — the check happens once per
+  dispatch slot, not as a pre-flight gate that could report zero corners for a
+  legitimately tiny budget. That holds even when the sweep's own setup —
+  expanding the corners, hashing the netlist, opening a resume checkpoint —
+  has used up
   the whole budget before the first corner is due
   ([#10724](https://github.com/2AMLogic/klayout-tools/issues/10724)): the
   first corner still starts and every corner after it is reported
