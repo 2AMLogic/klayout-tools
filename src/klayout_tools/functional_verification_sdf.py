@@ -62,6 +62,7 @@ from .functional_verification_base import (
     SDF_WRAPPER_DUT_INSTANCE,
     SDF_WRAPPER_MODULE,
     FunctionalVerificationError,
+    _CarriedMessageError,
 )
 from .functional_verification_sdf_instance import (
     _describe_sdf_unresolvable_endpoints,
@@ -86,24 +87,23 @@ from .verilog_netlist import ParsedVerilogInstance
 def _reject_sdf_with_functional_models(
     sdf: dict[str, str] | None, defines: dict[str, str | None]
 ) -> None:
-    """``options.sdf`` together with a ``FUNCTIONAL`` define is
-    self-contradictory, and is rejected rather than run (issue #1004's second
-    finding, folded into #1002's own implementation).
+    """``options.sdf`` together with a ``FUNCTIONAL`` define is self-contradictory, and
+    is rejected rather than run (issue #1004's second finding, folded into #1002's own
+    implementation).
 
     A PDK's behavioural cell models put their zero-delay models and their
     SDF-annotatable *timing* models in the two branches of the same
-    `` `ifdef FUNCTIONAL `` guard, and only the non-``FUNCTIONAL`` branch
-    carries the ``specify`` blocks an SDF's ``IOPATH`` entries annotate. So a
-    request that asks for real post-route delays *and* selects the zero-delay
-    models is asking for two incompatible things: at best the annotation
-    matches nothing, at worst (Icarus 12.0, observed in #1004) the run
-    silently mis-simulates and every flop samples ``x`` with no error raised.
+    `` `ifdef FUNCTIONAL `` guard, and only the non-``FUNCTIONAL`` branch carries the
+    ``specify`` blocks an SDF's ``IOPATH`` entries annotate. So a request that asks for
+    real post-route delays *and* selects the zero-delay models is asking for two
+    incompatible things: at best the annotation matches nothing, at worst (Icarus 12.0,
+    observed in #1004) the run silently mis-simulates and every flop samples ``x`` with
+    no error raised.
 
-    Either failure lands as a *quietly wrong* verdict, which is the exact
-    class this feature's transcript gate exists to prevent -- so it is
-    checked at request-validation time, the same posture
-    ``options.coverage`` + ``engine: "icarus"`` already takes.
-    """
+    Either failure lands as a *quietly wrong* verdict, which is the exact class this
+    feature's transcript gate exists to prevent -- so it is checked at
+    request-validation time, the same posture ``options.coverage`` + ``engine:
+    "icarus"`` already takes."""
     if sdf is None or "FUNCTIONAL" not in defines:
         return
     raise FunctionalVerificationError(
@@ -177,15 +177,15 @@ def _resolve_sdf_file(file_value: Any, request_dir: str) -> str:
             "request.options.sdf.file must be a non-empty string"
         )
     path = resolve_request_path(
-        file_value, request_dir, FunctionalVerificationError, "request.options.sdf.file"
+        file_value, request_dir, _CarriedMessageError, "request.options.sdf.file"
     )
     if not os.path.isfile(path):
-        raise FunctionalVerificationError(f"SDF file not found: {file_value}")
+        raise _CarriedMessageError(f"SDF file not found: {file_value}")
     try:
         with open(path, "rb"):
             pass
     except OSError as exc:
-        raise FunctionalVerificationError(
+        raise _CarriedMessageError(
             f"could not read SDF file '{file_value}': {exc}"
         ) from exc
     return path

@@ -24,12 +24,11 @@ or a state the fleet reported.
 
 from __future__ import annotations
 
-import os
-import shlex
 from typing import TYPE_CHECKING, Any
 
 from ._broken_pipe import print_best_effort
 from .sim_batch_contract import BATCH_TERMINAL_STATES, BatchError
+from .sim_batch_refusal import shell_arg
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -45,15 +44,6 @@ def _escaped(value: object) -> str:
     return escaped(value)
 
 
-def _shell_arg(value: str) -> str:
-    """Quote a recovery command's argument on one physical terminal line."""
-    if _escaped(value) == value:
-        return shlex.quote(value)
-    # $'...' restores control bytes in the shell without printing them literally.
-    text = os.fsencode(value).decode("latin-1").encode("unicode_escape").decode()
-    return "$'" + text.replace("'", "\\'") + "'"
-
-
 def _ids(job_ids: list[str]) -> str:
     """Job ids as a notice lists them, each fitted as :func:`_escaped` does
     (issue #10770): they are the fleet's strings, not ``klt``'s own."""
@@ -62,8 +52,8 @@ def _ids(job_ids: list[str]) -> str:
 
 def staged_advice(request: str | None, job_id: str, *, queued: bool = True) -> str:
     """Inspect on the original request's fleet; suggest cancel for queued jobs."""
-    where = _shell_arg(request) if request is not None else "'<request>'"
-    job = _shell_arg(job_id)
+    where = shell_arg(request) if request is not None else "'<request>'"
+    job = shell_arg(job_id)
     advice = f"check it with klt sim {where} --job-status {job}"
     if queued:
         advice += f"; cancel it with klt sim {where} --cancel {job}"

@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from klayout_tools import sim, sim_set, sim_set_member
+from klayout_tools import sim, sim_batch_refusal, sim_set, sim_set_member
 from klayout_tools.cli import main, sim_cmd
 from klayout_tools.sim_batch_contract import BATCH_JOB_INTERRUPTED_CODE
 from klayout_tools.sim_batch_observer import current_job_observer
@@ -339,6 +339,28 @@ def test_the_withdrawal_notice_stays_one_line(
     )
 
 
+def test_final_refusal_quotes_the_member_and_job_in_both_commands(
+    tmp_path, monkeypatch, capsys
+):
+    (named,) = _members(tmp_path, f"{_PAYLOAD}.json")
+    _script(monkeypatch, run=_refused_once(f"job-{_PAYLOAD}"))
+
+    code, _, err = _klt_sim(
+        capsys, "--batch-set", named, "--capacity-retries", "0",
+        "--outdir", str(tmp_path / "out"),
+    )  # fmt: skip
+
+    assert code == 1
+    (notice,) = err.splitlines()
+    member = f"{tmp_path}/{_SHOWN}.json"
+    job = f"job-{_SHOWN}"
+    assert notice.startswith(f"klt sim: notice: {member}: batch job {job} ")
+    assert notice.endswith(
+        f"check it with klt sim $'{member}' --job-status $'{job}'; "
+        f"cancel it with klt sim $'{member}' --cancel $'{job}'"
+    )
+
+
 def test_the_preflight_refusal_keeps_each_member_on_its_line(tmp_path, capsys):
     """The refusal is the header and one line per failed member, the name
     fitted in both places the line holds it; the break after the header is
@@ -413,7 +435,7 @@ def test_json_keeps_the_preflight_refusal_as_composed(tmp_path, capsys):
 def test_the_recovery_argument_survives_a_shell():
     """Quotes, backslashes and control bytes reach ``klt`` unchanged (#11029)."""
     value = "a'\\'b\\x41\n\t\x1b[0m\u00e9\u202e\x7f"
-    quoted = sim_set_member._shell_arg(value)
+    quoted = sim_batch_refusal.shell_arg(value)
     assert quoted.startswith("$'") and quoted.isascii() and quoted.isprintable()
 
     run = subprocess.run(

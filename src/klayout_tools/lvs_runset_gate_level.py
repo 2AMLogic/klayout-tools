@@ -117,13 +117,17 @@ def reference_fields(ref_spec: dict[str, Any], request: dict[str, Any]) -> list[
 
     ``hints.short_nets.nets`` rewrites element cards of a SPICE reference;
     a Verilog reference has none, so the hint is refused with the form rather
-    than applied to text it cannot match.
+    than applied to text it cannot match. ``hints.layout_short_nets`` (issue
+    #11557) acts on the extracted *layout* netlist and is taken with the form.
     """
     ref_form = ref_spec.get("form", "plain-element")
     if ref_form == GATE_LEVEL_FORM:
-        if request.get("hints"):
+        others = [
+            key for key in (request.get("hints") or {}) if key != "layout_short_nets"
+        ]
+        if others:
             raise LvsError(
-                "request.hints is not supported with reference.form "
+                f"request.hints.{others[0]} is not supported with reference.form "
                 f"'{GATE_LEVEL_FORM}' (the reference is Verilog, not SPICE: "
                 "there is no element card whose nets could be tied)"
             )

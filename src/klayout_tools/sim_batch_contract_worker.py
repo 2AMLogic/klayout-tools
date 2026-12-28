@@ -146,16 +146,17 @@ def _bounded_init_lines(value: Any) -> list[str] | None:
     return list(value)
 
 
-def runner_ngspice_init(report: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Bounded init provenance from the worker's own on-host report (#6045).
+def bounded_ngspice_init(environment: Any) -> dict[str, Any] | None:
+    """Bounded init provenance from a launch record's ``ngspice_init`` block:
+    the ``environment`` of the worker's own on-host report (#6045), or of
+    the record a deck worker writes before its first unit (issue #11552).
 
     Preflight runs before klt writes its per-corner init files. Use the
-    collected report instead of guessing from the client request or HOME.
+    collected evidence instead of guessing from the client request or HOME.
     Source is a closed, path-free vocabulary; home contents and extra keys
     are never copied. Missing/legacy/Xyce/malformed observations stay null.
     """
-    env = report.get("environment") if isinstance(report, dict) else None
-    block = env.get("ngspice_init") if isinstance(env, dict) else None
+    block = environment.get("ngspice_init") if isinstance(environment, dict) else None
     if not isinstance(block, dict):
         return None
     source = block.get("source")
@@ -172,13 +173,29 @@ def runner_ngspice_init(report: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"source": source, "lines": lines, "sha256": digest}
 
 
-def runner_threads_per_worker(report: dict[str, Any] | None) -> int | None:
-    """The launch pin recorded by the worker's simulation report, when known."""
-    env = report.get("environment") if isinstance(report, dict) else None
-    pin = env.get("threads_per_worker") if isinstance(env, dict) else None
+def runner_ngspice_init(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Bounded init provenance from the worker's own on-host report (#6045)."""
+    return bounded_ngspice_init(
+        report.get("environment") if isinstance(report, dict) else None
+    )
+
+
+def bounded_threads_per_worker(environment: Any) -> int | None:
+    """The launch pin a launch record's ``environment`` carries, when it is a
+    positive integer; ``None`` for an unpinned launch or a malformed value."""
+    pin = (
+        environment.get("threads_per_worker") if isinstance(environment, dict) else None
+    )
     if is_int(pin) and pin > 0:
         return pin
     return None
+
+
+def runner_threads_per_worker(report: dict[str, Any] | None) -> int | None:
+    """The launch pin recorded by the worker's simulation report, when known."""
+    return bounded_threads_per_worker(
+        report.get("environment") if isinstance(report, dict) else None
+    )
 
 
 _DESCRIPTOR_READER = files("klayout_tools").joinpath("_pdk_descriptor_reader.py")

@@ -211,7 +211,7 @@ def _launch_attached_if_unlaunched(
     now: Callable[[], str],
     notify: Callable[[str], None],
     record: tuple[str, tuple[_ShardManifest, int] | None],
-    admit_dispatch: Callable[[], None] | None = None,
+    admit_dispatch: Callable[..., None] | None = None,
     confirm_queued: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
@@ -234,7 +234,7 @@ def _launch_attached_if_unlaunched(
     try:
         job.confirm_unstarted()
         if admit_dispatch is not None:
-            admit_dispatch()
+            admit_dispatch(job.confirm_unstarted)
         with sim_batch_observer.guard_attached_launch(job.check_allocation):
             observed = launch_single_job(
                 config,
@@ -269,9 +269,10 @@ def _try_reattach_job(
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
     past its grace. Client interrupts, a lookup that does not say what became
-    of the job (:mod:`~.sim_batch_job_lookup`) and an unconfirmed launch
-    reservation propagate, as does a failure beside a job last seen at work
-    (issue #10670).
+    of the job (:mod:`~.sim_batch_job_lookup`), an unknown launch outcome
+    (``batch_launch_unknown``, issue #10665) and an unconfirmed launch
+    reservation propagate, so the caller keeps the recorded job ID, as does a
+    failure beside a job last seen at work (issue #10670).
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice

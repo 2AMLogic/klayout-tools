@@ -32,6 +32,7 @@ from .place_and_route_completeness import (
 )
 from .place_and_route_detour import detour_congestion
 from .place_and_route_pin_access import PinAccessSettings
+from .place_and_route_progress import route_operation_lines
 
 # Supports both TritonRoute's inline ``on Layer Metal2`` and its multiline
 # ``Layer: met1`` spelling. Retain all four identity fields: two violations
@@ -63,7 +64,8 @@ def detailed_route_lines(
     API: OpenROAD src/utl/include/utl/Logger.h, log_metric / metrics_stages_.
     ``pin_access`` (issue #10349) appends ``request.route_pin_access``'s
     arguments after the seed, so the report and maze paths keep their
-    positions for the parsers that index them.
+    positions for the parsers that index them. The ``detailed_route`` call
+    itself sits between flushed boundaries (issue #11564).
     """
     suffix = "" if pass_index == final_pass else f"_pass_{pass_index}"
     drc_report = os.path.join(output_dir, f"{top}_route{suffix}_drc.rpt")
@@ -71,9 +73,12 @@ def detailed_route_lines(
     lines = [f"file delete -force {drc_report} {maze_log}"]
     if pass_index != final_pass:
         lines.append(f'utl::push_metrics_stage "route_pass:{pass_index}__{{}}"')
-    lines.append(
-        f"detailed_route -output_drc {drc_report} -output_maze {maze_log} "
-        f"-or_seed {seed}{pin_access.tcl_flags() if pin_access else ''}"
+    lines += route_operation_lines(
+        f"detailed_route:{pass_index}",
+        [
+            f"detailed_route -output_drc {drc_report} -output_maze {maze_log} "
+            f"-or_seed {seed}{pin_access.tcl_flags() if pin_access else ''}"
+        ],
     )
     if pass_index != final_pass:
         repair_pass = _ANTENNA_REPAIR_PASS_LINE.format(
