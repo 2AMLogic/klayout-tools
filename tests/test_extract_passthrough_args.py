@@ -71,6 +71,11 @@ DELIBERATELY_DIVERGENT = {
     "--top": ("action", argparse._StoreAction, argparse._AppendAction),
     "--timeout-s": ("default", 3000.0, None),
     "--backend": ("choices", ("local", "batch"), None),
+    "--no-progress": (
+        "action",
+        argparse.BooleanOptionalAction,
+        argparse._StoreTrueAction,
+    ),
 }
 
 # Same spelling on both verbs, declared per verb and outside this issue's scope.

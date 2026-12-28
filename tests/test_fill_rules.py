@@ -1,6 +1,6 @@
 """``klt fill --rules``: each layer's fill layer, spacing, keep-out layers,
-rectangle and alignment grid, and the report (issue #10983). Keep-out
-distances and neighbouring-layer spacings are in
+rectangle and alignment grid, and the report (issues #10983 and #11052).
+Keep-out distances and neighbouring-layer spacings are in
 ``test_fill_rules_spacing.py``. The process is invented
 (``tests/helpers/fill_rules_fixture.py``).
 """
@@ -23,6 +23,7 @@ from helpers.fill_rules_fixture import (
     corners,
     entry,
     fill_in,
+    gap_holds,
     gate_entry,
     region,
     rules,
@@ -34,19 +35,6 @@ from helpers.fill_rules_fixture import (
 from klayout_tools.cli import main
 from klayout_tools.fill import FillError
 from klayout_tools.fill_rules import run_fill_rules
-
-
-def _gapped(a, b, gap_x, gap_y):
-    """``a`` and ``b`` keep the gap on one axis, so they do not overlap."""
-    apart_x = a[0] - b[2] >= gap_x - 1e-9 or b[0] - a[2] >= gap_x - 1e-9
-    apart_y = a[1] - b[3] >= gap_y - 1e-9 or b[1] - a[3] >= gap_y - 1e-9
-    return apart_x or apart_y
-
-
-def _all_gapped(tiles, gap_x, gap_y):
-    return all(
-        _gapped(a, b, gap_x, gap_y) for i, a in enumerate(tiles) for b in tiles[i + 1 :]
-    )
 
 
 def test_each_layer_fills_its_own_fill_layer_at_its_own_spacing(tmp_path):
@@ -363,7 +351,7 @@ def test_new_shapes_keep_the_fill_gap_across_both_destinations(tmp_path, gap, co
     first, second = corners(out, FIN_FILL), corners(out, FIN_FILL2)
     gap_x, gap_y = gap if isinstance(gap, list) else (gap, gap)
     assert all(
-        _all_gapped(tiles, gap_x, gap_y) for tiles in (first, second, first + second)
+        gap_holds(tiles, gap_x, gap_y) for tiles in (first, second, first + second)
     )
     assert (fill_in(out, FIN_FILL)[0] & fill_in(out, FIN_FILL2)[0]).is_empty()
     assert e["fill_counts"] == counts
