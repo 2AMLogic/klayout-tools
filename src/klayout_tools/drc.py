@@ -2520,7 +2520,7 @@ def rerun_drc_report(
         _recorded_rule_selectors,
         _recorded_tile,
         _rerun_pdk_selection,
-        recorded_native_deck_vars,
+        recorded_native_kwargs,
         recorded_waivers_file,
         rerun_input_path,
         rerun_result,
@@ -2563,7 +2563,7 @@ def rerun_drc_report(
         native_kwargs = replay_prelude_kwargs(committed, deck)
         if native_kwargs and pdk_variant is None and pdk_root is None:
             eff_root = recorded_pdk_root(committed, deck, eff_variant)
-        native_kwargs["deck_vars"] = recorded_native_deck_vars(committed)
+        native_kwargs.update(recorded_native_kwargs(committed))
         fresh = run_drc_klayout_engine(
             file_path,
             deck,

@@ -222,6 +222,7 @@ _REQUEST_FIELD_DESTS = {
     "klayout_binary": "klayout_binary",
     "negative_control": "negative_control",
     "negative_control_categories": "negative_control_categories",
+    "negative_control_top_var": "negative_control_top_var",
     "pdk": "pdk",
     "pdk_root": "pdk_root",
     "rules": "rules",
@@ -303,6 +304,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             # directory, like every other path field.
             "negative_control": _path("negative_control"),
             "negative_control_categories": _str("negative_control_categories"),
+            "negative_control_top_var": _str("negative_control_top_var"),
             "pdk": _str("pdk"),
             "pdk_root": _path("pdk_root"),
             "rules": _request_rules(request),
@@ -360,6 +362,7 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
             "expected_rule_category_names": _expected_rule_category_names(args),
             "negative_control": args.negative_control,
             "negative_control_categories": _negative_control_categories(args),
+            "negative_control_top_var": _negative_control_top_var(args),
         },
     )
     return native_deck.attach_native_deck(result, native)
@@ -406,6 +409,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         expected_rule_category_names=_expected_rule_category_names(args),
         negative_control=args.negative_control,
         negative_control_categories=_negative_control_categories(args),
+        negative_control_top_var=_negative_control_top_var(args),
         max_violations=args.max_violations,
         repeat=args.repeat,
         keep_deck_artifacts=args.keep_deck_artifacts,
@@ -423,6 +427,8 @@ def _run(args: argparse.Namespace) -> dict:
     if args.engine == "klayout":
         return _run_klayout_engine(args)
 
+    if args.negative_control_top_var is not None:
+        raise DrcError("--negative-control-top-var requires --engine klayout or both")
     if not args.deck:
         raise DrcError("argument --deck is required for --engine curated")
     # Token syntax (empty tokens) is checked here, before any file is read;
@@ -460,6 +466,17 @@ def _negative_control_categories(args: argparse.Namespace) -> list[str] | None:
     if not names:
         raise DrcError("--negative-control-categories names no category")
     return names
+
+
+def _negative_control_top_var(args: argparse.Namespace) -> str | None:
+    """``--negative-control-top-var`` (issue #11765), refused without
+    ``--negative-control`` rather than silently ignored."""
+    name = args.negative_control_top_var
+    if name is not None and args.negative_control is None:
+        raise DrcError(
+            "--negative-control-top-var requires --negative-control <layout>"
+        )
+    return name
 
 
 def _expected_rule_category_names(args: argparse.Namespace) -> list[str] | None:

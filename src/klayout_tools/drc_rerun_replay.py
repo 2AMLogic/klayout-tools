@@ -44,6 +44,22 @@ def recorded_native_deck_vars(committed: dict[str, Any]) -> dict[str, str] | Non
     return options
 
 
+def recorded_native_kwargs(committed: dict[str, Any]) -> dict[str, Any]:
+    """The native engine's recorded ``deck_vars``, plus the control's top-cell
+    variable when the control ran with its own value of it (issue #11765):
+    ``negative_control.deck_vars`` holds that one variable."""
+    kwargs: dict[str, Any] = {"deck_vars": recorded_native_deck_vars(committed)}
+    changed = get_path(committed, ("negative_control", "deck_vars"))
+    if changed is None:
+        return kwargs
+    if not isinstance(changed, dict) or len(changed) != 1:
+        raise DrcError(
+            "committed report's 'negative_control.deck_vars' must hold exactly "
+            "the one top-cell variable to replay the recorded control"
+        )
+    return {**kwargs, "negative_control_top_var": next(iter(changed))}
+
+
 def _recorded_rule_selectors(committed: dict[str, Any]) -> list[str] | None:
     """The ``--rules`` selectors a committed curated report was run with
     (issue #2768), or ``None`` for a full-deck report (no ``rule_selection``

@@ -1006,6 +1006,16 @@ fixture run other than `negative_control_failed` keep their `error.code` and
 gain a `negative control '<path>': ` message prefix. `status` and the exit
 code are unchanged. See `docs/cli/drc.md`'s "Negative control".
 
+Issue #11765 likewise adds, with no `schema_version` bump, an optional
+`deck_vars` object (string values) to `klt drc`'s `negative_control` block
+(`--engine klayout` and `both` only). It is present only when
+`--negative-control-top-var NAME` (request field `negative_control_top_var`)
+made the fixture run with a value of the deck var `NAME` that differs from the
+real run's, and it holds that one entry, `{NAME: <fixture cell>}`. Every other
+deck var reached the fixture unchanged; the real run's values stay in
+`provenance.deck.options`. `status` and the exit code are unchanged. See
+`docs/cli/drc.md`'s "Negative control".
+
 Issue #9548 adds no field to `klt drc` and bumps no `schema_version`, but it
 changes the *value* of the existing `violations[].source_cell`/`source_path`
 pair on the curated engine, so identical inputs can report differently after

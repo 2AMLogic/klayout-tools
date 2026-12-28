@@ -146,6 +146,7 @@ def run_drc_klayout_engine(
     expected_rule_category_names: list[str] | None = None,
     negative_control: str | None = None,
     negative_control_categories: list[str] | None = None,
+    negative_control_top_var: str | None = None,
     deck_name: str | None = None,
     max_violations: int | None = None,
     klayout_binary: str | None = None,
@@ -170,12 +171,12 @@ def run_drc_klayout_engine(
     valid empty report. Self-contained decks such as sky130A need no extras.
 
     ``negative_control`` (issue #3076, CLI ``--negative-control``) names a
-    known-bad fixture layout that the same deck must flag: it is run first
-    with identical options, and zero violations (or a missing
-    ``negative_control_categories`` entry) raises :class:`DrcError` (code
-    ``negative_control_failed``). The outcome is recorded under
-    ``negative_control``; :mod:`klayout_tools.drc_negative_control` owns the
-    fixture's ``top`` substitution (issue #8218) and its error attribution.
+    known-bad fixture the same deck must flag: run first with identical
+    options, zero violations (or a missing ``negative_control_categories``
+    entry) raises :class:`DrcError` (code ``negative_control_failed``).
+    ``negative_control`` records the outcome;
+    :mod:`klayout_tools.drc_negative_control` owns the fixture's error
+    attribution and its ``top`` (#8218) and top-cell deck var (#11765).
 
     Like ``lvs.py``'s ``_run_netgen_lvs``, never trust the exit code alone;
     the details live on the owning helpers:
@@ -305,6 +306,8 @@ def run_drc_klayout_engine(
             negative_control,
             top,
             negative_control_categories,
+            top_var=negative_control_top_var,
+            layout_path=path,
             deck_file=deck_file,
             timeout_s=timeout_s,
             deck_vars=deck_vars,
