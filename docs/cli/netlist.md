@@ -946,11 +946,27 @@ which publishes no file. It is on by default; there is no flag.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `schematic` | string | The schematic file: the path given on the command line, or the path the export names for a subcircuit. |
+| `schematic` | string | The schematic file: the path given on the command line, or the path the export names for a subcircuit. Present for a record in a schematic; `symbol` is then absent. |
+| `symbol` | string | The absolute path of the symbol file xschem loaded. Present for a record in a symbol file. |
 | `line` | integer | The line the record starts on. |
 | `record` | string | The record up to its last number, with each run of white space as one space, cut to 200 characters. |
 | `discarded_line` | integer | The line xschem stopped on. |
 | `discarded` | string | What it discarded there, in the same form. |
+
+A symbol file (`.sym`) is read by the same loader as an embedded definition
+(#10619). A short drawing or text record on the line before a pin discards
+the pin with it, so the port is missing from the `.subckt` line and from every
+instance of the symbol together, and the deck is consistent with one
+connection missing. A probe in the exporting xschem process records the
+resolved symbol files loaded with each sheet, including primitives in
+subsheets and the symbol xschem loads for the top-level port list.
+This follows explicit paths, Tcl-evaluated references and legacy schematic
+references through xschem's resolver. The finding's `symbol` is that file,
+and `discarded` is the pin. Embedded definitions are checked as part of the
+sheet. External file checks require the xschem probe started by `--preinit`
+and readable symbol files. Generator output has no symbol file to check.
+
+Schematics come first in the list, then symbol files in path order.
 
 A symbol embedded in a sheet (`[` ... `]`) is followed as xschem reads it.
 The first time xschem meets the symbol it reads the definition record by
@@ -1021,6 +1037,20 @@ a short record in a generator's output is therefore not detected.
   `L 4 0 0 0x1.ap0` before an instance is still missing its fourth coordinate.
 - A wire or an instance with missing fields is read only so that klt stays
   where xschem is; it is not reported here.
+- In a symbol file, `L 4 0 0 10`, `B 4 0 0 10`, `A 4 0 0 5 0`,
+  `P 4 2 0 0 10` and `T {note} 0 0 0 0 0.4`, each on the line before a pin,
+  discard that pin. The error names the file and the pin. A box there
+  reports a LINE object and a text a Text object, as the symbol loader words
+  them. `L 4 0 0 10 10 {}`, `L 4 0 0 10 {}` and `T {note} 0 0 0 0 0.4 {}`
+  before the pin keep both pins, and the run passes.
+- A short record in a primitive's symbol (`type=resistor`) fails the run the
+  same way, although the deck has no `** sym_path:` comment for it. So does
+  one in a symbol that only a subcircuit's sheet places, which the deck does
+  not name either. An export of `foo.sch` itself also fails if the `foo.sym`
+  xschem uses for its top-level port list drops a pin. Unused symbol files
+  beside the sheet do not affect a valid export.
+- A layer the symbol loader rejects (`L 9999 0 0 10`) stops the record on its
+  own line, as in a schematic: the pin after it survives and the run passes.
 
 `--backend batch` runs `klt netlist` on the runner, so it returns this code
 when the runner's `klt` has this check. That was not measured.

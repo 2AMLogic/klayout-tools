@@ -66,7 +66,9 @@ def _bounded_str(value: Any, limit: int = WORKER_CAPTURE_STR_MAX) -> str | None:
 
 
 def _capture_engine_digest(request: dict[str, Any]) -> bool:
-    return "decks" not in request and request.get("engine", "ngspice") == "ngspice"
+    """Whether the worker capture digests the selected executable: every
+    ngspice request, deck lists included (issue #11629), never Xyce."""
+    return request.get("engine", "ngspice") == "ngspice"
 
 
 def _bounded_simulator(

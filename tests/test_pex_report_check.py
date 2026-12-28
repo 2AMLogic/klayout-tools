@@ -313,9 +313,9 @@ def test_directory_report_raises_pex_error(tmp_path):
 
 
 def test_signoff_and_check_share_one_enumeration():
-    from klayout_tools import signoff
+    from klayout_tools import signoff_pex_inputs
 
-    assert signoff._pex_schematic_inputs is pex_schematic_inputs
+    assert signoff_pex_inputs._pex_schematic_inputs is pex_schematic_inputs
 
 
 def test_schematic_inputs_skip_digests_a_report_does_not_carry():
