@@ -647,11 +647,15 @@
         "klayout_tools.fill_rules_exact",
         "klayout_tools.fill_rules_file",
         "klayout_tools.fill_rules_layer",
+        "klayout_tools.fill_rules_order",
         "klayout_tools.fill_rules_pattern",
+        "klayout_tools.fill_rules_pattern_fill",
+        "klayout_tools.fill_rules_report",
         "klayout_tools.fill_rules_sizes",
         "klayout_tools.fill_rules_spacing",
         "klayout_tools.fill_rules_union",
-        "klayout_tools.fill_rules_values"
+        "klayout_tools.fill_rules_values",
+        "klayout_tools.fill_windows"
       ]
     },
     "gen": {
