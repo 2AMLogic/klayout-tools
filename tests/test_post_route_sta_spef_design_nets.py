@@ -8,7 +8,7 @@ import pytest
 from klayout_tools import place_and_route_sta as pnr_sta
 from klayout_tools import post_route_sta as sta
 from klayout_tools._paths import count_spef_nets_annotated, tcl_net_list
-from klayout_tools._sta_request_diag import SPEF_SKIP_DRIVER_ONLY
+from klayout_tools._sta_request_diag import SPEF_SKIP_EXEMPT_NET
 from klayout_tools.place_and_route import (
     _SPEF_NET_CHECK_BEGIN,
     _SPEF_NET_CHECK_END,
@@ -21,6 +21,12 @@ from test_post_route_sta import (
     _listed_stdout,
 )
 
+# Connectivity stubs, measured against OpenROAD 26Q3 on the issue's fixture
+# (sky130_fd_sc_hd__dfrtp_1): a loadless input has no OpenSTA pin and only
+# its own port terminal; `getTermCount` counts that terminal (1) while
+# `getITermCount` does not (0); a supply net OpenSTA does not model yields a
+# literal NULL from `get_ports -of_objects`, which `sta::is_object` rejects;
+# a supply's signal type comes from OpenDB's `getSigType`.
 _TCL = """
 set klt_by_name_queries 0
 set klt_bulk_queries 0
@@ -36,22 +42,36 @@ proc get_nets {quiet pattern} {
 }
 proc get_full_name {net} {return $net}
 namespace eval sta {}
+proc sta::is_object {obj} {
+    if {$obj eq "NULL"} {return 0}
+    return 1
+}
 proc sta::sta_to_db_net {net} {
     if {$net eq "unknown_db"} {error "net lookup failed"}
     interp alias {} dbnet_$net {} term_count $net
     return dbnet_$net
 }
 proc term_count {net method} {
-    if {$method ne "getTermCount"} {error "unexpected method"}
-    return [expr {$net in {physical_only empty_port} ? 1 : 0}]
+    switch -exact -- $method {
+        getTermCount {return [expr {$net in {physical_only empty_port} ? 1 : 0}]}
+        getITermCount {return [expr {$net in {physical_load_port} ? 1 : 0}]}
+        getSigType {
+            if {$net in {vdd_supply}} {return POWER}
+            if {$net in {vss_ground vss_typed_port}} {return GROUND}
+            return SIGNAL
+        }
+        default {error "unexpected method"}
+    }
 }
 proc get_pins {quiet option net} {
     switch -exact -- $net {
-        loaded - missed {return {driver sink}}
+        loaded - missed - VDD {return {driver sink}}
         unknown_pins {error "pin lookup failed"}
-        sink_only {return sink}
+        sink_only - connected_port {return sink}
         empty - empty_port - empty_unknown_ports -
-        physical_only - unknown_db {return {}}
+        physical_only - unknown_db - unused_port - vdd_supply -
+        vss_ground - vss_typed_port - physical_load_port - null_port_signal -
+        solo_output_port {return {}}
         unknown_dir {return broken}
         default {return driver}
     }
@@ -59,37 +79,54 @@ proc get_pins {quiet option net} {
 proc get_property {pin prop} {
     if {$pin eq "broken"} {error "unknown direction"}
     if {$pin eq "driver"} {return output}
+    if {$pin in {out_port different_output_port_name}} {return output}
+    if {$pin eq "inout_port"} {return inout}
     return input
 }
 proc get_ports {quiet option net} {
     if {$net in {port_net empty_port}} {return different_output_port_name}
     if {$net in {unknown_ports empty_unknown_ports}} {error "port lookup failed"}
+    if {$net in {unused_port connected_port physical_load_port vss_typed_port}} {
+        return in_port
+    }
+    if {$net eq "solo_output_port"} {return out_port}
+    if {$net eq "feed_port"} {return {in_port out_port}}
+    if {$net eq "inout_port"} {return inout_port}
+    if {$net in {vdd_supply null_port_signal}} {return NULL}
     return {}
 }
 """
 
 
 @pytest.mark.parametrize(
-    ("nets", "spef", "counts", "missing"),
+    ("nets", "spef", "counts", "exempt", "missing"),
     [
-        (["loaded", "u/bus[0]"], ["loaded"], (1, 1), []),
-        (["loaded", "empty"], ["loaded"], (1, 1), []),
-        (["empty"], [], (0, 0), []),
-        (["physical_only", "unknown_db"], [], (0, 2), ["physical_only", "unknown_db"]),
+        (["loaded", "u/bus[0]"], ["loaded"], (1, 1), 1, []),
+        (["loaded", "empty"], ["loaded"], (1, 1), 1, []),
+        (["empty"], [], (0, 0), 1, []),
+        (
+            ["physical_only", "unknown_db"],
+            [],
+            (0, 2),
+            0,
+            ["physical_only", "unknown_db"],
+        ),
         (
             ["empty_port", "empty_unknown_ports"],
             [],
             (0, 2),
+            0,
             ["empty_port", "empty_unknown_ports"],
         ),
-        (["loaded", "u/bus[0]"], ["loaded", "u/bus[0]"], (1, 1), []),
+        (["loaded", "u/bus[0]"], ["loaded", "u/bus[0]"], (1, 1), 1, []),
         (
             ["loaded", "u/bus[0]", "missed", "port_net"],
             ["loaded"],
             (1, 3),
+            1,
             ["missed", "port_net"],
         ),
-        (["u/bus[0]"], ["u/bus[0]"], (0, 0), []),
+        (["u/bus[0]"], ["u/bus[0]"], (0, 0), 1, []),
         (
             [
                 "loaded",
@@ -101,11 +138,14 @@ proc get_ports {quiet option net} {
             ],
             ["loaded"],
             (1, 5),
+            1,
             ["unknown_pins", "unknown_dir", "unknown_ports", "sink_only"],
         ),
     ],
 )
-def test_design_counts_and_missing_sample(tmp_path, nets, spef, counts, missing):
+def test_design_counts_and_missing_sample(
+    tmp_path, nets, spef, counts, exempt, missing
+):
     tclsh = shutil.which("tclsh")
     if tclsh is None:
         pytest.skip("needs tclsh")
@@ -130,6 +170,7 @@ def test_design_counts_and_missing_sample(tmp_path, nets, spef, counts, missing)
     run = sta.OpenRoadResult(returncode=0, stdout=stdout, stderr="", engine_log=None)
     block = sta._spef_annotation_block(run, spef)
     assert (block["design_nets_annotated"], block["design_nets_total"]) == counts
+    assert block["design_nets_exempt"] == exempt
     assert block["design_nets_missing_sample"] == missing
     assert (block["nets_annotated"], block["nets_total"]) == (len(spef), len(spef))
     complete = counts[1] > 0 and counts[0] == counts[1]
@@ -287,10 +328,12 @@ def test_bulk_enumeration_resolves_names_like_per_name_lookup(tmp_path, names):
     assert _net_check(stdout) == (by_name, len(spef), by_name, len(spef))
 
 
-def test_in_flow_loop_splices_the_shared_driver_only_skip():
+def test_in_flow_loop_splices_the_shared_exemption():
     """Issue #7267: the in-flow design-side loop splices the same
-    ``SPEF_SKIP_DRIVER_ONLY`` fragment standalone ``klt sta`` uses, defined
-    once in ``_sta_request_diag`` -- not a second hand-maintained copy."""
+    ``SPEF_SKIP_EXEMPT_NET`` fragment standalone ``klt sta`` uses, defined
+    once in ``_sta_request_diag`` -- not a second hand-maintained copy. The
+    fragment initializes its own counter (issue #11618), so the in-flow script
+    carries no preamble for it."""
     lines = pnr_sta._spef_sta_script_lines(
         checkpoint_in="/tmp/x.odb",
         liberty_path="/tmp/x.lib",
@@ -300,25 +343,28 @@ def test_in_flow_loop_splices_the_shared_driver_only_skip():
         net_names=["_019_"],
     )
     at = lines.index("foreach klt_design_net [get_nets -quiet *] {")
-    end = at + 1 + len(SPEF_SKIP_DRIVER_ONLY)
-    assert lines[at + 1 : end] == list(SPEF_SKIP_DRIVER_ONLY)
+    assert "set klt_design_exempt" not in lines[:at]
+    assert "info exists klt_design_exempt" in SPEF_SKIP_EXEMPT_NET[-4]
+    end = at + 1 + len(SPEF_SKIP_EXEMPT_NET)
+    assert lines[at + 1 : end] == list(SPEF_SKIP_EXEMPT_NET)
     assert lines[end] == "    incr klt_design_total"
 
 
 def test_standalone_loop_caches_every_linked_net_before_the_shared_skip():
     """The standalone ``klt sta`` loop splices the same
-    ``SPEF_SKIP_DRIVER_ONLY`` fragment, but only after every linked net's
-    ``get_full_name`` has entered the cache the SPEF-side count reads, so a
-    driver-only net the SPEF names still counts there (issue #11351). No
+    ``SPEF_SKIP_EXEMPT_NET`` fragment, but only after every linked net's
+    ``get_full_name`` has entered the cache the SPEF-side count reads, so an
+    exempt net the SPEF names still counts there (issue #11351). No
     per-name ``get_nets`` search remains in the generated block."""
     lines = sta._spef_net_check_lines(["a"])
     at = lines.index("foreach klt_design_net [get_nets -quiet *] {")
+    assert "set klt_design_exempt 0" in lines[:at]
     assert lines[at + 1 : at + 3] == [
         "    set klt_design_name [get_full_name $klt_design_net]",
         "    set klt_design_have($klt_design_name) 1",
     ]
-    end = at + 3 + len(SPEF_SKIP_DRIVER_ONLY)
-    assert lines[at + 3 : end] == list(SPEF_SKIP_DRIVER_ONLY)
+    end = at + 3 + len(SPEF_SKIP_EXEMPT_NET)
+    assert lines[at + 3 : end] == list(SPEF_SKIP_EXEMPT_NET)
     assert lines[end] == "    incr klt_design_total"
     assert not any("get_nets -quiet $klt_spef_net" in line for line in lines)
     assert sum("get_nets -quiet *" in line for line in lines) == 1
@@ -345,6 +391,14 @@ def test_standalone_loop_caches_every_linked_net_before_the_shared_skip():
         (["loaded", "missed"], ["loaded"], (1, 2), False),
         (["loaded", "port_net"], ["loaded"], (1, 2), False),
         (["u/bus[0]"], ["u/bus[0]"], (0, 0), False),
+        # Issue #11618, in-flow: an omitted supply or loadless input no
+        # longer holds the in-flow verdict at false, and a supply-like name
+        # on a signal, or the input once it has a sink, still does.
+        (["loaded", "vdd_supply"], ["loaded"], (1, 1), True),
+        (["loaded", "vss_ground"], ["loaded"], (1, 1), True),
+        (["loaded", "unused_port"], ["loaded"], (1, 1), True),
+        (["loaded", "VDD"], ["loaded"], (1, 2), False),
+        (["loaded", "connected_port"], ["loaded"], (1, 2), False),
         (
             [
                 "loaded",
