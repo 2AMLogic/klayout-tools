@@ -75,6 +75,17 @@ def _combine_devices_max_attempts_replay_options(
     return {key: echoed[key]} if key in echoed else {}
 
 
+def _strict_top_level_pin_count_replay_options(
+    echoed: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Issue #2845: re-assert ``strict_top_level_pin_count`` only when it was
+    on (``false`` is the default). A helper keeps
+    :func:`_reconstruct_lvs_request` within its complexity baseline."""
+    # Issues #2845/#3650/#5125: each is re-asserted only when it was on.
+    keys = ("strict_top_level_pin_count", "compare_mos_flavour", "ignore_mos_bulk")
+    return {key: True for key in keys if echoed.get(key) is True}
+
+
 def _reference_conversion_echo(
     reference_form: str,
     reference_spec: dict[str, Any],

@@ -5,7 +5,10 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/lvs.md`` for the full table):
     0 - LVS clean, layout matches reference (``status: "match"``), or under
-        --check, the committed report still holds (``status: "match"``)
+        --check, the committed report still holds (``status: "match"``) --
+        the *check's* verdict, which a reproducing ``mismatch`` report also
+        gets; that report's own verdict is echoed beside it as
+        ``report_status``/``report_error_count`` (issue #11112)
     1 - failed to run (bad request, unresolvable layout/reference input,
         unknown deck, unsupported engine, engine error) -- returned by
         ``emit_error`` as ``output.ERROR_EXIT_CODE``

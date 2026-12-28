@@ -882,6 +882,7 @@
         "klayout_tools.lvs_combine_ids",
         "klayout_tools.lvs_combine_lineage",
         "klayout_tools.lvs_combine_origin",
+        "klayout_tools.lvs_committed_verdict",
         "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_comparer_setup",
         "klayout_tools.lvs_composite_reference",
