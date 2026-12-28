@@ -49,6 +49,27 @@ _SHEET = kdb.Box(-10_000, -10_000, 10_000, 10_000)
 _RESOLVED = {"single_pin_markers": 2, "unresolved_single_pin_nets": []}
 
 
+@pytest.mark.parametrize("coarsen_grid", [None, 5], ids=["native", "coarsened"])
+def test_prior_marker_lookup_matches_klayout_touching_query(coarsen_grid):
+    """Check overlapping boxes, shared edges and corners across both layers."""
+    side, step = coarsen_grid or 2, coarsen_grid or 1
+    accepted = single_pin_nets._AcceptedMarkers(coarsen_grid)
+    layers = [kdb.Shapes(), kdb.Shapes()]
+    origins = range(-2 * side, 2 * side + 1, step)
+    for i, x in enumerate(origins):
+        for j, y in enumerate(origins):
+            layer = (i + j) % 2
+            box = kdb.Box(x, y, x + side, y + side)
+            layers[layer].insert(box)
+            accepted.add(layer, box, f"n{i}_{j}")
+
+    for x in origins:
+        candidate = kdb.Box(x, -step, x + side, -step + side)
+        for layer, shapes in enumerate(layers):
+            expected = {shape.box for shape in shapes.each_touching(candidate)}
+            assert set(accepted.touching(layer, candidate)) == expected
+
+
 def _covered_marker_over(
     centre: tuple[int, int], conductor: kdb.Box
 ) -> tuple[bool, list[tuple[int, int, int, int]]]:
@@ -62,7 +83,13 @@ def _covered_marker_over(
     cx, cy = (value * layout.dbu for value in centre)
     port = {"layer": "li1", "bbox_um": [cx - 0.2, cy - 0.3, cx + 0.2, cy + 0.3]}
     marker = single_pin_nets._covered_marker(
-        kdb, layout, top_cell, kdb.Trans(), [port], {"li1": _LI1}
+        kdb,
+        layout,
+        top_cell,
+        kdb.Trans(),
+        [port],
+        {"li1": _LI1},
+        accepted=single_pin_nets._AcceptedMarkers(None),
     )
     if marker is None:
         return False, []

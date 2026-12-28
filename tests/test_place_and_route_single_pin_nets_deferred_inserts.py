@@ -1,18 +1,8 @@
-"""`single_pin_nets` judges every pin before it draws a marker (issue #11673).
+"""Compare batched single-pin net markers with sequential inserts (issue #11673).
 
-`_stamp_pin` used to insert each marker into the top cell as soon as the pin
-was judged, and the next pin was judged with a touching query on the same
-cell. On a large top cell the first layer query after an insert rebuilds the
-cell's shape index, so stamping ``m`` markers among ``n`` shapes cost
-``m x n``: about 3, 12 and 55 ms per marker at 100,000, 400,000 and 1,600,000
-shapes on one layer. The pass now judges every pin first and draws the markers
-together.
-
-A marker goes in only where conductor already covers it, so no later verdict
-can depend on one already drawn. These tests hold the pass to that: to the
-insert-as-you-go loop it replaced, on a stream-read block with many markers on
-both stream paths, and through the whole merge at the native dbu and on the
-coarsened-stream path; and to the order of its layer reads and inserts.
+KLayout's integer-region coverage test can depend on a touching marker at a
+diagonal conductor edge. The original loop supplies the expected reports
+and GDS bytes. A recording cell checks that top-cell writes are batched.
 """
 
 from __future__ import annotations
@@ -86,9 +76,10 @@ def _reference_stamp_pin(
             round((x0 + x1) / 2 / dbu), round((y0 + y1) / 2 / dbu)
         )
         for marker in single_pin_nets._marker_boxes(kdb, point, coarsen_grid):
-            if not single_pin_nets._box_is_inside_drawn_geometry(
-                kdb, top_cell, layer_index, marker
-            ):
+            covering = kdb.Region(
+                top_cell.begin_shapes_rec_touching(layer_index, marker)
+            )
+            if not (kdb.Region(marker) - covering).is_empty():
                 continue
             shape = top_cell.shapes(layer_index).insert(marker)
             shape.set_property(property_id, net_name)
@@ -178,12 +169,13 @@ def _write_def(path: Path, components, nets, *, units: int) -> None:
     )
 
 
-def _cell_lefs(directory: Path) -> list[str]:
+@pytest.fixture
+def cell_lefs(tmp_path: Path) -> list[str]:
     """The tie-cell LEF, then the same macro as ``barecell``: the cells that
     draw no ``li1`` at their pin."""
-    tie = directory / "tie.lef"
+    tie = tmp_path / "tie.lef"
     _write_tie_cell_lef(tie)
-    bare = directory / "bare.lef"
+    bare = tmp_path / "bare.lef"
     bare.write_text(
         tie.read_text(encoding="utf-8").replace("tiecell", "barecell"),
         encoding="utf-8",
@@ -191,40 +183,33 @@ def _cell_lefs(directory: Path) -> list[str]:
     return [str(tie), str(bare)]
 
 
-def _stream_read(path: Path, placements, routing, *, dbu: float):
-    """Write ``tiecell`` with its two ``li1`` pads, ``barecell`` without
-    any, and a ``top`` cell holding one instance per ``(name, macro, trans)``
-    -- named the way the DEF reader names a placement -- plus the ``routing``
-    ``(net, box)`` shapes, then read the file back: the reader-built block the
-    merge hands the pass."""
+def _write_block_gds(path: Path, placements, routing, *, dbu: float):
+    """Write the macro views and named placements, with routing in the top cell."""
     layout = kdb.Layout()
     layout.dbu = dbu
     scale = round(0.001 / dbu)
     li1 = layout.layer(*_LI1)
-    tie = layout.create_cell("tiecell")
-    for x0, y0, x1, y1 in _PADS:
-        tie.shapes(li1).insert(kdb.Box(x0 * scale, y0 * scale, x1 * scale, y1 * scale))
-    layout.create_cell("barecell")
+    for macro in sorted({macro for _, macro, _ in placements}):
+        cell = layout.create_cell(macro)
+        if macro == "tiecell":
+            for x0, y0, x1, y1 in _PADS:
+                cell.shapes(li1).insert(
+                    kdb.Box(x0 * scale, y0 * scale, x1 * scale, y1 * scale)
+                )
     top = layout.create_cell("top")
     for name, macro, trans in placements:
         top.insert(
             kdb.CellInstArray(layout.cell(macro).cell_index(), trans)
         ).set_property(_DEF_INSTANCE_NAME_PROPERTY_ID, name)
-    for net, box in routing:
-        top.shapes(li1).insert(box).set_property(DEF_NET_NAME_PROPERTY_ID, net)
+    for net, geometry in routing:
+        top.shapes(li1).insert(geometry).set_property(DEF_NET_NAME_PROPERTY_ID, net)
+    _write_gds(layout, path)
+
+
+def _write_gds(layout, path: Path) -> None:
     options = kdb.SaveLayoutOptions()
     options.gds2_write_timestamps = False
     layout.write(str(path), options)
-    layout = kdb.Layout()
-    layout.read(str(path))
-    return layout, layout.top_cell()
-
-
-def _gds_bytes(layout, path: Path) -> bytes:
-    options = kdb.SaveLayoutOptions()
-    options.gds2_write_timestamps = False
-    layout.write(str(path), options)
-    return path.read_bytes()
 
 
 def _block(rng: random.Random, *, dbu: float, count: int):
@@ -275,58 +260,82 @@ def _block(rng: random.Random, *, dbu: float, count: int):
     return components, nets, placements, routing, markers, unresolved
 
 
-def _run(run, layout, top, *, def_path, lef_paths, coarsen_grid, cell=None):
-    return run(
+def _run(run, directory, lef_paths, coarsen_grid, *, calls=None):
+    layout = kdb.Layout()
+    layout.read(str(directory / "block.gds"))
+    top = layout.top_cell()
+    report = run(
         kdb,
         layout=layout,
-        top_cell=top if cell is None else cell,
-        def_path=str(def_path),
+        top_cell=top if calls is None else _RecordingCell(top, calls),
+        def_path=str(directory / "block.def"),
         lef_paths=lef_paths,
         net_layers=lambda: {"li1": _LI1},
         coarsen_grid=coarsen_grid,
     )
+    return report, layout
+
+
+def _compare_with_reference(directory, lef_paths, coarsen_grid):
+    expected, original = _run(_reference_pass, directory, lef_paths, coarsen_grid)
+    report, batched = _run(
+        single_pin_nets.stamp_single_pin_def_net_names,
+        directory,
+        lef_paths,
+        coarsen_grid,
+    )
+    assert report == expected
+    reference_gds, pass_gds = directory / "reference.gds", directory / "pass.gds"
+    _write_gds(original, reference_gds)
+    _write_gds(batched, pass_gds)
+    assert pass_gds.read_bytes() == reference_gds.read_bytes()
+    return report
 
 
 @pytest.mark.parametrize(("dbu", "coarsen_grid"), _STREAMS, ids=_STREAM_IDS)
 @pytest.mark.parametrize("seed", range(6))
 def test_pass_draws_what_the_insert_as_you_go_loop_drew(
-    tmp_path, dbu: float, coarsen_grid, seed: int
+    tmp_path, cell_lefs, dbu: float, coarsen_grid, seed: int
 ):
     """Same report, same GDS bytes, on a stream-read block of many markers:
     whichever pins were judged after another's marker would have been in."""
     components, nets, placements, routing, markers, unresolved = _block(
         random.Random(seed), dbu=dbu, count=120
     )
-    directory = tmp_path / f"{seed}-{dbu}"
-    directory.mkdir()
-    def_path = directory / "block.def"
-    _write_def(def_path, components, nets, units=round(1 / dbu))
-    lef_paths = _cell_lefs(directory)
-    gds_path = directory / "block.gds"
-    _stream_read(gds_path, placements, routing, dbu=dbu)
-
-    runs = []
-    for run, name in (
-        (single_pin_nets.stamp_single_pin_def_net_names, "pass"),
-        (_reference_pass, "reference"),
-    ):
-        layout, top = _stream_read(gds_path, placements, routing, dbu=dbu)
-        report = _run(
-            run,
-            layout,
-            top,
-            def_path=def_path,
-            lef_paths=lef_paths,
-            coarsen_grid=coarsen_grid,
-        )
-        runs.append((report, _gds_bytes(layout, directory / f"{name}.gds")))
-
-    assert runs[0] == runs[1]
-    report = runs[0][0]
+    _write_def(tmp_path / "block.def", components, nets, units=round(1 / dbu))
+    _write_block_gds(tmp_path / "block.gds", placements, routing, dbu=dbu)
+    report = _compare_with_reference(tmp_path, cell_lefs, coarsen_grid)
     assert report["single_pin_markers"] == len(markers) >= 100
     assert report["unresolved_single_pin_nets"] == sorted(unresolved)
-    stamped = _stamped_def_net_names(directory / "pass.gds")
+    stamped = _stamped_def_net_names(tmp_path / "pass.gds")
     assert set(stamped) == markers | {net for net, _ in routing}
+
+
+@pytest.mark.parametrize(("dbu", "coarsen_grid"), _STREAMS, ids=_STREAM_IDS)
+def test_adjacent_pins_on_diagonal_conductor(tmp_path, cell_lefs, dbu, coarsen_grid):
+    """The first box changes the native grid's verdict for the second pin."""
+    # HI is 1.8 um right and 0.5 um above its instance origin.
+    components, placements, nets = [], [], []
+    for name, cx, cy in [("first", 19, 19), ("second", 17, 20)]:
+        x, y = cx - round(1.8 / dbu), cy - round(0.5 / dbu)
+        components.append((name, "barecell", x, y, "N"))
+        placements.append((name, "barecell", kdb.Trans(x, y)))
+        nets.append((name, [(name, "HI")]))
+    triangle = kdb.Polygon([kdb.Point(20, 16), kdb.Point(13, 23), kdb.Point(21, 19)])
+    _write_def(tmp_path / "block.def", components, nets, units=round(1 / dbu))
+    _write_block_gds(tmp_path / "block.gds", placements, [("wire", triangle)], dbu=dbu)
+
+    report = _compare_with_reference(tmp_path, cell_lefs, coarsen_grid)
+    stamped = _stamped_def_net_names(tmp_path / "pass.gds")
+    assert stamped["first"] == (18, 18, 20, 20)
+    if coarsen_grid is None:
+        assert report == {"single_pin_markers": 2, "unresolved_single_pin_nets": []}
+        assert stamped["second"] == (16, 19, 18, 21)
+    else:
+        assert report == {
+            "single_pin_markers": 1,
+            "unresolved_single_pin_nets": ["second"],
+        }
 
 
 @pytest.mark.parametrize(
@@ -335,7 +344,7 @@ def test_pass_draws_what_the_insert_as_you_go_loop_drew(
     ids=_STREAM_IDS,
 )
 def test_no_layer_query_follows_an_insert_before_the_markers_are_drawn(
-    tmp_path, dbu: float, coarsen_grid, bare_queries: int
+    tmp_path, cell_lefs, dbu: float, coarsen_grid, bare_queries: int
 ):
     """The cost was one index rebuild per marker: a query issued after an
     insert. Every pin is now judged before the first marker is inserted. An
@@ -361,21 +370,16 @@ def test_no_layer_query_follows_an_insert_before_the_markers_are_drawn(
     ]
     def_path = tmp_path / "block.def"
     _write_def(def_path, components, nets, units=round(1 / dbu))
-    lef_paths = _cell_lefs(tmp_path)
-    gds_path = tmp_path / "block.gds"
-    _stream_read(gds_path, placements, [], dbu=dbu)
+    _write_block_gds(tmp_path / "block.gds", placements, [], dbu=dbu)
     unresolved = ["n_ghost", "nb0"]
 
     calls: list[str] = []
-    layout, top = _stream_read(gds_path, placements, [], dbu=dbu)
-    report = _run(
+    report, _ = _run(
         single_pin_nets.stamp_single_pin_def_net_names,
-        layout,
-        top,
-        def_path=def_path,
-        lef_paths=lef_paths,
-        coarsen_grid=coarsen_grid,
-        cell=_RecordingCell(top, calls),
+        tmp_path,
+        cell_lefs,
+        coarsen_grid,
+        calls=calls,
     )
     assert (report["single_pin_markers"], report["unresolved_single_pin_nets"]) == (
         3,
@@ -385,16 +389,7 @@ def test_no_layer_query_follows_an_insert_before_the_markers_are_drawn(
 
     # The loop this replaced fails exactly that check.
     calls = []
-    layout, top = _stream_read(gds_path, placements, [], dbu=dbu)
-    report = _run(
-        _reference_pass,
-        layout,
-        top,
-        def_path=def_path,
-        lef_paths=lef_paths,
-        coarsen_grid=coarsen_grid,
-        cell=_RecordingCell(top, calls),
-    )
+    report, _ = _run(_reference_pass, tmp_path, cell_lefs, coarsen_grid, calls=calls)
     assert report["single_pin_markers"] == 3
     assert calls == ["query", "insert"] * 3 + ["query"] * bare_queries
 
