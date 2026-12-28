@@ -51,6 +51,8 @@
   A corner submit-only split launches no job whose `launching` state could not
   be written to the map, and a retry checks the fleet inventory and
   `status.json` before launching or re-uploading a job the map calls
-  unlaunched. It launches nothing when they cannot rule out an earlier launch. A corner submit from a saved
+  unlaunched. It launches nothing when they cannot rule out an earlier launch,
+  so repeating a submit needs a readable fleet inventory, even after a run that
+  stopped before starting its launcher. A corner submit from a saved
   one-job shard map refuses `--submit-token`. A one-job submit drops the
   finished run's `batch-complete.json` only after its submit record is written.

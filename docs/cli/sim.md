@@ -2544,6 +2544,9 @@ its first status. A job with neither is launched only if the inventory could be
 read and names the job of every instance. Otherwise, and for a status read that
 fails for any reason but a missing object, the retry stops with
 `error.code: "batch_job_status_unreadable"` (or the credential failure's own code).
+Repeating a submit therefore needs a readable inventory even when the earlier
+run stopped before starting its launcher: the map row reads the same as one
+whose later writes were lost.
 A recorded job that was uploaded but never launched keeps the
 `timeout_seconds` in its `job.json`; the retry's settings cannot change it. If
 it exceeds the retry's `job_ceiling.job_bound_s`, the retry is refused with

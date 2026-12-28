@@ -10,7 +10,7 @@ from helpers.subprocess_fakes import fake_completed
 _NO_STATUS = "An error occurred (NoSuchKey) when calling the GetObject operation"
 
 # Spelled out here: the modules that build inventories import this one.
-_NO_INSTANCES = json.dumps(
+NO_INSTANCES = json.dumps(
     {
         "observed_at": "2026-01-01T00:00:00Z",
         "instances": [],
@@ -38,7 +38,7 @@ def missing_until_launched(transport: Transport) -> Transport:
             launched.add(argv[3])
         result = transport(argv, timeout_s)
         if argv[1:3] == ["status", "--json"]:
-            return fake_completed(_NO_INSTANCES)
+            return fake_completed(NO_INSTANCES)
         if not " ".join(argv).endswith("/status.json -"):
             return result
         if argv[-2].split("/")[-2] in launched:
