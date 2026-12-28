@@ -3296,10 +3296,12 @@ that does not write it leaves the field absent (runner dependency tracked on
 one stderr line naming the job as never started. It only reports: polling
 continues to its normal timeout.
 
-`--submit-only` also writes the [submit receipt](#submit-receipt-and-client-termination-3065)
-(`batch-receipt.json`, `state: null`) into the artifacts directory, so the job
-id survives the caller; a sharded submit, corners or a split deck list alike,
-writes the shard map instead, which holds every shard's job id. A single-job
+`--submit-only` also keeps the [submit receipt](#submit-receipt-and-client-termination-3065)
+(`batch-receipt.json`) in the artifacts directory, so the job id survives the
+caller: a single-job submit names the job there before its launch, as a
+blocking run does, and completes the receipt once launched; a sharded submit,
+corners or a split deck list alike, writes the shard map instead, which holds
+every shard's job id. A single-job
 submit writes a [submit record](#submit-record) before upload. Collecting a
 finished `--submit-only` job's report is
 `--attach`, below: the full flow is `--submit-only` → `--job-status` (repeat) →
@@ -3789,9 +3791,34 @@ record a later `--resume` would launch a second job for the same corners. Any
 receipt already in the directory is left as it was. Once the job is launched,
 an update that cannot be written is a stderr warning, not a failed sweep: the
 client keeps polling and collects the job. So is a per-shard receipt that
-cannot be written, and the receipt of a corner request's `--submit-only`, which
-still writes it only after the launch. A deck list records each job before its
-launch, with or without `--submit-only`, see below.
+cannot be written. A `--submit-only` of a corner request keeps its receipt the
+same way, before the launch
+([#10591](https://github.com/2AMLogic/klayout-tools/issues/10591)): it used to
+write the receipt only after the launch, so a client that stopped during the
+launch, or a receipt write that failed, left the paid job named by nothing
+`--resume` reads, and the next `--resume` launched a second one. Now a
+`--submit-only` refused with `batch_receipt_unwritable` has launched nothing,
+and one that returns a job id has a receipt naming it, whatever its stderr or
+its disk did afterwards. A deck list records each job before its launch, with
+or without `--submit-only`, see below.
+
+**A launch that never happens does not cost the earlier receipt**
+([#10591](https://github.com/2AMLogic/klayout-tools/issues/10591)). The receipt
+already in the directory may be all that names an earlier paid job. For a corner
+request, blocking or `--submit-only`:
+
+- If it exists but cannot be read or parsed as a JSON object, the launch is
+  refused with `error.code: "batch_receipt_unreadable"` and the file is left
+  alone. Restore it, or move it away once its job is accounted for.
+- Otherwise it is copied to `batch-receipt.json.previous` before the new record
+  takes its place. When nothing is launched, the copy is renamed back, which
+  needs no free disk space.
+- If the rename fails too, the copy is kept and a warning names both files. The
+  new record stays as an unknown outcome, so `--resume` launches nothing. Move
+  the copy over `batch-receipt.json`, then `--resume`.
+
+The copy is removed once the new launch succeeds. After a launch that failed, or
+whose outcome is unknown, it stays beside the new record.
 
 Because the receipt is updated before the `launched` line, a stderr write
 that fails there (stderr redirected to a file on a full disk) still leaves
@@ -3803,16 +3830,16 @@ What the receipt says after a launch that did not succeed:
 
 | Outcome of `launch` | Receipt | Next `--resume` |
 | --- | --- | --- |
-| Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | As it was before: the earlier receipt, or none | As if this run had not been made |
+| Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | Corner request: as it was before, the earlier receipt or none. A deck list keeps its new receipt (see below) | Corner request: as if this run had not been made |
 | Failed any other way or the client caught an interrupt | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the job before attempting another launch |
 | Timed out with no launch confirmation, or the client stopped before recording an outcome | `state: "launching"` with `launch_outcome_unknown: true` | Checks for the original job without launching again |
 
 <a id="submit-record"></a>
 **Submit record for a single-job `--submit-only`**
 ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)). A corner
-submit writes its receipt after launch, which can take minutes under
-`--wait-for-capacity`. A deck submit writes its receipt after upload and before
-launch. Both write `batch-submit-<job-id>.json` into the artifacts directory
+submit and a deck submit alike write their receipt after upload and before
+launch (#10591, #10669), which leaves the upload uncovered. Both write
+`batch-submit-<job-id>.json` into the artifacts directory
 before the first upload. After a successful launch, `klt` removes that record
 once the receipt names the same job. The record holds
 `schema_version` (`1`), `job_id`, `jobs_prefix`, `region`, `profile`,
@@ -3821,11 +3848,14 @@ when one was given, `submit_token`.
 
 | What happened | What is in the directory |
 | ------------- | ------------------------ |
-| The launch succeeded and the receipt names this job | `batch-receipt.json` |
+| The launch succeeded and the receipt names this job | `batch-receipt.json`, `state: null` |
+| The launch succeeded but the receipt could not be completed | The receipt from before the launch. For corners it keeps `state: "launching"` and `launch_outcome_unknown: true`, so `--resume` checks that job and re-attaches once it finds evidence of the launch. The `--submit-only` output carries the job id and a warning is printed if stderr is writable |
 | The client stopped during upload, or the upload failed | The record |
-| The client stopped during launch or the capacity wait, or the launch failed with an error such as `batch_no_capacity` | The record, plus the pre-launch receipt for a deck list |
-| A deck receipt could not be written before launch | The record. The job was staged and the launch was refused with `batch_receipt_unwritable` |
-| The launch succeeded but no receipt names the job | The record. A receipt write failure prints a warning |
+| The client stopped during the paid command, or the launch timed out without confirmation | The record and the receipt naming the job. On a timeout, `--resume` checks the recorded job and keeps its id until it can confirm the launch |
+| A corner launch was refused, with `batch_no_capacity` for example, or the command could not be started | The record. The receipt from before the launch is taken back, leaving the earlier one, if any |
+| A deck list launch was refused, or the command could not be started | The record and the deck list's receipt, which names the staged job. Its `launch_state` is `"submitted"` after a refusal and `"launching"` when the command could not be started |
+| A corner submit found an earlier receipt it cannot read | The record and the earlier receipt, untouched. The launch was refused with `batch_receipt_unreadable` |
+| The receipt could not be written before the launch | The record. The job was staged and the launch was refused with `batch_receipt_unwritable`; a later `--resume` submits afresh, and the staged job does not strand the request |
 | The record cannot be written, or it or its directory entry cannot be synced to disk | Nothing. The submit is refused with `error.code: "batch_submit_record_unwritable"` before any upload. A file system that has no directory sync is accepted |
 
 A record says that a submission got as far as choosing this job id, not that the
