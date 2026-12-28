@@ -444,22 +444,22 @@ def test_a_pinned_git_source_line_is_required_and_verified(
 
 def test_an_uncommitted_records_file_cannot_be_verified(tmp_path, capsys, monkeypatch):
     """Issue #5857: the index, not the working tree, is the grading basis --
-    an uncommitted records file is as unverifiable as an uncommitted input."""
+    an uncommitted records file is as unverifiable as an uncommitted input,
+    and names that cause (issue #11578)."""
     repo = _attest_repo(tmp_path)
     init_repo(repo, monkeypatch)
     inventory = _write_inventory(repo, 1, _item1_inventory())
     _commit(repo, "base")
-    code, envelope = _attest(
-        repo, 1, inventory, capsys
-    )  # its records file: uncommitted
+    code, envelope = _attest(repo, 1, inventory, capsys)  # records: uncommitted
     assert code == 0
 
     graded = _graded(repo, envelope, 1)
 
     assert _verdict(graded) == ("unmet", "unverifiable_provenance")
     assert [m["reason"] for m in graded["detail"]["artifact_binding"]["members"]] == [
-        "records_unreadable"
+        "records_untracked"
     ]
+    assert "git add" in graded["detail"]["hint"]
 
 
 # --- the envelope states its coverage; the records file must match it ------- #

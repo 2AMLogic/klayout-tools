@@ -1631,6 +1631,7 @@
         "klayout_tools.signoff_records",
         "klayout_tools.signoff_records_drift",
         "klayout_tools.signoff_records_guard",
+        "klayout_tools.signoff_records_index",
         "klayout_tools.signoff_reference_drift",
         "klayout_tools.signoff_repin",
         "klayout_tools.signoff_corner_box",

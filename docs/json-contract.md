@@ -4279,7 +4279,12 @@ no `schema_version` bump, and the classic envelope is unchanged:
   `detail.artifact_binding.members[]`: `record_format_unsupported` (an unread
   `record_format`, no records reference, or records-format keys without a
   format), `records_coverage_unstated` (`covered` absent or malformed),
-  `records_unreadable`, `records_owner_mismatch` (the records file's owner
+  `records_untracked` (issue #11578: the graded checkout's git index does not
+  track the records file -- the state right after `--records` wrote it, since
+  that command stages nothing; `git add` the records file, which is all that
+  needs staging), `records_unreadable` (the file is missing, empty or
+  malformed -- a tracked one never reads `records_untracked`),
+  `records_owner_mismatch` (the records file's owner
   line names another inventory), `inventory_schema_mismatch`
   (`attestation.inventory_schema_version` is not the pinned inventory's
   `schema_version`), and `record_rule_mismatch` (a line's `attest`/`select`
@@ -4294,7 +4299,11 @@ no `schema_version` bump, and the classic envelope is unchanged:
   and ignore empty ones). The first is the owner line, `{"inventory": "<path>"}`,
   naming the inventory whose audit the pins belong to; `--records` refuses
   (exit `1`, nothing written) to replace a non-empty file owned by another
-  inventory or having no owner line. The member lines follow, sorted by UTF-8
+  inventory or whose first non-blank line is no owner line. That line is
+  how a records file is recognised, by itself: a file that keeps its owner
+  line is the audit's own even when a merge left conflict markers further
+  down, and `--records` regenerates it (exit `0`); markers above the owner
+  line hide it, and the run is refused. The member lines follow, sorted by UTF-8
   path bytes -- `{"path", "role", "sha256"}` (`role` is a
   sorted list when one member is attested under several), with
   `"attest": "yaml"` and an optional `"select"` (the line's `sha256` is then
@@ -4311,7 +4320,10 @@ no `schema_version` bump, and the classic envelope is unchanged:
   cites it, item 8 included. An unverifiable raw-byte local member carries the
   same `reason` as a member of a `provenance.input.paths` set. On
   `unverifiable_provenance`, the first such reason supplies `detail.hint`
-  unless a glob refusal already supplied one.
+  unless a glob refusal already supplied one; so does the records file's own
+  `records_untracked` (issue #11578), whose hint is the `git add` remedy.
+  `--format text` lists `member <records file>: unverifiable (<reason>)` and
+  a `hint:` line under it, as for any unmet item carrying a `detail.hint`.
 - A met citation discloses `record_format: 2` -- under
   `artifact_binding.attestation` for items 1, 9 and 10, under
   `citation.attestation` for item 8. Its `check_count` / `passed_count` there
@@ -4319,7 +4331,14 @@ no `schema_version` bump, and the classic envelope is unchanged:
 - `klt signoff --attest --check` of a record-format envelope adds `drift[]`
   entries whose `field` is `records.<path>.<field>` (or
   `records.<records file>` for a whole-file failure), each carrying the
-  additive `check` object that names the member.
+  additive `check` object that names the member. A records file the git
+  index does not track is one whole-file entry, first in the list (issue
+  #11578): `{"field": "records.<records file>", "committed": "untracked",
+  "fresh": "tracked by the git index"}`, with `status: "drifted"` and exit
+  `3` whatever its lines say -- the manifest grader refuses that file, so
+  `--check` requires it tracked too. The other whole-file entries keep their
+  `committed` word (`missing`, `empty`, `malformed`, `non-canonical bytes`).
+  A tree with no git index reports none of this.
 
 A `takes_candidate` command of a record-format attest is also handed
 `$KLT_ATTEST_CANDIDATE_RECORDS`, a scratch copy of the records about to be
