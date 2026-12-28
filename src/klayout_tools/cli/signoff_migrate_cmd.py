@@ -93,14 +93,16 @@ def run_manifest_writer(
     args: argparse.Namespace, manifest_source: str | None
 ) -> int | None:
     """Dispatch the two modes that rewrite what a block manifest cites --
-    ``--repin``, then ``--migrate-records`` -- or ``None`` when neither was
+    ``--migrate-records``, then ``--repin`` -- or ``None`` when neither was
     asked for. Both are answered before any mode would read the manifest:
     a flag that writes must never be quietly ignored (``--repin --attest 9``
-    refuses the combination, issue #5527)."""
-    if getattr(args, "repin", False):
-        return run_repin(args, manifest_source)
+    refuses the combination, issue #5527). Migration goes first so that
+    ``--migrate-records --repin`` reaches its refusal before anything is
+    written."""
     if getattr(args, "migrate_records", False):
         return run_migrate(args, manifest_source)
+    if getattr(args, "repin", False):
+        return run_repin(args, manifest_source)
     return None
 
 

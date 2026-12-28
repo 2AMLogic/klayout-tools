@@ -40,21 +40,29 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from ._report_verify import load_committed_report
 from .signoff import _normalize_evidence_entry
 from .signoff_attest import _ITEM_TITLES, PRODUCER
-from .signoff_attest_migrate_convert import (
+from .signoff_attest_migrate_conflicts import (
+    Reader,
+    current_bytes,
+    publication_problem,
+    reader,
+    write_conflicts,
+)
+from .signoff_attest_migrate_convert import _Plan, convert
+from .signoff_attest_migrate_verify import (
+    REFUSE_CONFLICT,
     REFUSE_STALE_PIN,
+    REFUSE_UNREADABLE,
     SKIP_ALREADY_RECORDS,
     SKIP_NOT_ATTESTATION,
     SKIP_STREAM,
-    SKIP_UNREADABLE,
     Refused,
-    _Plan,
     _Skip,
-    convert,
 )
 from .signoff_base import RECORDS_ENVELOPE_KIND, STREAM_ATTESTABLE_ITEM, SignoffError
 from .signoff_publish import publish_together
@@ -107,12 +115,12 @@ def _cited_file(raw: Any) -> str | None:
 
 def _classic(file: str) -> dict[str, Any]:
     """The classic inventory attestation envelope at ``file``. ``_Skip``
-    names one that is already in record format, that klt did not mint, or
-    that cannot be read."""
+    names one that is already in record format or that klt did not mint;
+    one that cannot be read is :class:`Refused`."""
     try:
         envelope = load_committed_report(file, SignoffError)
     except SignoffError as exc:
-        raise _Skip(SKIP_UNREADABLE) from exc
+        raise Refused(REFUSE_UNREADABLE, str(exc)) from exc
     attestation = envelope.get("attestation")
     attestation = attestation if isinstance(attestation, Mapping) else {}
     if envelope.get("kind") == RECORDS_ENVELOPE_KIND or "record_format" in attestation:
@@ -141,69 +149,169 @@ def _where(key: str, group_index: int | None, index: int | None) -> dict[str, An
     return where
 
 
-def plan_migration(
-    manifest: dict[str, Any], source: str, text: str, *, repo_root: str | None = None
-) -> tuple[
-    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, bytes]
-]:
-    """``(migrated, skipped, refused, writes)`` for ``manifest`` (read from
-    ``source`` as ``text``), writing nothing. ``writes`` maps each destination
-    path to the bytes it takes -- every records file, every envelope, and the
-    manifest itself when a pin moved -- and is empty when nothing was
-    converted."""
-    evidence = manifest.get("evidence")
-    if evidence is None:
-        return [], [], [], {}
-    if not isinstance(evidence, Mapping):
-        raise SignoffError(
-            f"manifest 'evidence' must be a JSON object, got {type(evidence).__name__}"
-        )
-    migrated: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-    refused: list[dict[str, Any]] = []
-    plans: dict[str, _Plan] = {}
-    used: dict[str, _Plan] = {}
-    repinned = False
+@dataclass
+class _Citation:
+    """One manifest citation of a file, and what reading that file decided."""
+
+    where: dict[str, Any]
+    file: str
+    raw: Any
+    old: str | None
+    key: str
+    outcome: _Plan | Refused | _Skip
+
+
+def _outcome(
+    file: str, repo_root: str | None, before: dict[str, bytes | None]
+) -> _Plan | Refused | _Skip:
+    """Convert the envelope at ``file``, remembering in ``before`` what its
+    two destinations held."""
+    before[file] = current_bytes(file)
+    try:
+        plan = convert(_classic(file), file, repo_root)
+    except (Refused, _Skip) as outcome:
+        return outcome
+    before[plan.records_file] = current_bytes(plan.records_file)
+    return plan
+
+
+def _read_citations(
+    evidence: Mapping[str, Any],
+    repo_root: str | None,
+    before: dict[str, bytes | None],
+) -> tuple[list[_Citation | dict[str, Any]], list[Reader]]:
+    """Every citation in manifest order (a ``dict`` is one that names no plain
+    file, already a skip record) and what each cited file reads."""
+    citations: list[_Citation | dict[str, Any]] = []
+    readers: list[Reader] = []
+    outcomes: dict[str, _Plan | Refused | _Skip] = {}
     for key, group_index, index, raw in _evidence_specs(evidence):
         where = _where(key, group_index, index)
         file = _cited_file(raw)
         if file is None:
-            skipped.append({**where, "reason": SKIP_NOT_ATTESTATION})
+            spec = _normalize_evidence_entry(raw) if isinstance(raw, Mapping) else None
+            if spec is not None and spec["kind"] == "file":
+                readers.append(reader(None, spec["file"], repo_root))
+            citations.append({**where, "reason": SKIP_NOT_ATTESTATION})
             continue
-        try:
-            envelope = _classic(file)
-            real = os.path.realpath(file)
-            plan = plans.get(real) or convert(envelope, file, repo_root)
-            old = raw.get("content_hash") if isinstance(raw, Mapping) else None
-            if old is not None and old != plan.classic_pin:
-                raise Refused(
-                    REFUSE_STALE_PIN,
-                    f"the manifest pins {old}, the envelope's input hash is "
-                    f"{plan.classic_pin} -- re-pin (--repin) or re-attest first",
-                )
-        except _Skip as skip:
-            skipped.append({**where, "file": file, "reason": skip.reason})
-            continue
-        except Refused as exc:
-            refused.append(
-                {**where, "file": file, "reason": exc.reason, "detail": str(exc)}
-            )
-            continue
-        plans[real] = used[real] = plan
-        if old is not None and old != plan.new_pin:
-            raw["content_hash"] = plan.new_pin
-            repinned = True
-        migrated.append(
-            {
-                **where,
-                "file": file,
-                "records": plan.records_rel,
-                "members": plan.members,
-                "judgments": plan.judgments,
-                "old_content_hash": old,
-                "new_content_hash": plan.new_pin if old is not None else None,
-            }
+        real = os.path.realpath(file)
+        if real not in outcomes:
+            outcomes[real] = _outcome(file, repo_root, before)
+            readers.append(reader(real, file, repo_root))
+        old = raw.get("content_hash") if isinstance(raw, Mapping) else None
+        citations.append(_Citation(where, file, raw, old, real, outcomes[real]))
+    return citations, readers
+
+
+def _decide(
+    citations: list[_Citation | dict[str, Any]],
+    readers: list[Reader],
+    source: str,
+) -> dict[str, tuple[str, str]]:
+    """``{key: (reason, detail)}`` for every planned envelope that must not be
+    written: one of its citations is refused (rewriting it would break that
+    citation), or its writes collide with another's."""
+    cited = [c for c in citations if isinstance(c, _Citation)]
+    plans = {c.key: c.outcome for c in cited if isinstance(c.outcome, _Plan)}
+    blocked = {
+        c.key: (
+            REFUSE_CONFLICT,
+            "another citation of this envelope pins a different hash, and "
+            "rewriting the envelope would break it",
         )
+        for c in cited
+        if c.key in plans and c.old not in (None, plans[c.key].classic_pin)
+    }
+    eligible = {key: plan for key, plan in plans.items() if key not in blocked}
+    movers = {
+        c.key
+        for c in cited
+        if c.key in eligible and c.old not in (None, eligible[c.key].new_pin)
+    }
+    conflicts = write_conflicts(eligible, movers, readers, source)
+    return {
+        **blocked,
+        **{key: (REFUSE_CONFLICT, why) for key, why in conflicts.items()},
+    }
+
+
+def _refusal(
+    plan: _Plan | Refused,
+    old: str | None,
+    blocked: tuple[str, str] | None,
+) -> tuple[str, str] | None:
+    """``(reason, detail)`` when this citation is refused, else ``None``."""
+    if isinstance(plan, Refused):
+        return plan.reason, str(plan)
+    if old is not None and old != plan.classic_pin:
+        return REFUSE_STALE_PIN, (
+            f"the manifest pins {old}, the envelope's input hash is "
+            f"{plan.classic_pin} -- re-pin (--repin) or re-attest first"
+        )
+    return blocked
+
+
+def plan_migration(
+    manifest: dict[str, Any],
+    source: str,
+    text: str,
+    *,
+    repo_root: str | None = None,
+    before: dict[str, bytes | None] | None = None,
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    dict[str, bytes],
+    list[_Plan],
+]:
+    """``(migrated, skipped, refused, writes, plans)`` for ``manifest`` (read
+    from ``source`` as ``text``), writing nothing. ``writes`` maps each
+    destination path to the bytes it takes -- every records file, every
+    envelope, and the manifest itself when a pin moved -- and is empty when
+    nothing was converted. ``before`` collects what the envelopes and records
+    destinations held when they were read."""
+    evidence = manifest.get("evidence")
+    if evidence is None:
+        return [], [], [], {}, []
+    if not isinstance(evidence, Mapping):
+        raise SignoffError(
+            f"manifest 'evidence' must be a JSON object, got {type(evidence).__name__}"
+        )
+    before = {} if before is None else before
+    citations, readers = _read_citations(evidence, repo_root, before)
+    blocked = _decide(citations, readers, source)
+    migrated: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+    used: dict[str, _Plan] = {}
+    repinned = False
+    for citation in citations:
+        if not isinstance(citation, _Citation):
+            skipped.append(citation)
+            continue
+        where = {**citation.where, "file": citation.file}
+        plan, old = citation.outcome, citation.old
+        if isinstance(plan, _Skip):
+            skipped.append({**where, "reason": plan.reason})
+        elif problem := _refusal(plan, old, blocked.get(citation.key)):
+            refused.append({**where, "reason": problem[0], "detail": problem[1]})
+        else:
+            assert isinstance(plan, _Plan)  # _refusal took every Refused
+            used[citation.key] = plan
+            if old is not None and old != plan.new_pin:
+                citation.raw["content_hash"] = plan.new_pin
+                repinned = True
+            migrated.append(
+                {
+                    **where,
+                    "records": plan.records_rel,
+                    "members": plan.members,
+                    "judgments": plan.judgments,
+                    "old_content_hash": old,
+                    "new_content_hash": plan.new_pin if old is not None else None,
+                }
+            )
     writes = {
         path: data
         for plan in used.values()
@@ -214,7 +322,7 @@ def plan_migration(
     }
     if repinned:
         writes[os.path.abspath(source)] = _render_manifest(manifest, text)
-    return migrated, skipped, refused, writes
+    return migrated, skipped, refused, writes, list(used.values())
 
 
 def _render_manifest(manifest: Mapping[str, Any], text: str) -> bytes:
@@ -233,17 +341,22 @@ def migrate_manifest(source: str, *, repo_root: str | None = None) -> dict[str, 
     file, every envelope and the manifest are published together -- records
     first, so a crash never leaves an envelope naming records that were not
     written -- and a failed write leaves all of them as they were. Raises
-    :class:`SignoffError` when the manifest cannot be read or written back."""
+    :class:`SignoffError` when the manifest cannot be read or written back, or
+    a destination changed between planning and publication."""
+    before = {os.path.abspath(source): current_bytes(source)}
     manifest, text = read_manifest(source)
-    migrated, skipped, refused, writes = plan_migration(
-        manifest, source, text, repo_root=repo_root
+    migrated, skipped, refused, writes, plans = plan_migration(
+        manifest, source, text, repo_root=repo_root, before=before
     )
     if writes:
         ordered = sorted(
             writes.items(), key=lambda item: not item[0].endswith(".records")
         )
         try:
-            problem = publish_together(ordered)
+            expected = {path: (before.get(path), data) for path, data in writes.items()}
+            problem = publish_together(
+                ordered, lambda: publication_problem(plans, expected)
+            )
         except OSError as exc:
             raise SignoffError(f"could not write the conversion: {exc}") from exc
         if problem is not None:

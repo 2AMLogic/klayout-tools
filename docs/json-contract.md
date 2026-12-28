@@ -4338,10 +4338,12 @@ every judgment is carried verbatim. Its `schema_version: 1` payload carries
 `status` (`"migrated"` / `"unchanged"`), `manifest`, `block`, the three
 counts, and `migrated[]` (`item`, `index`, `file`, `records`, `members`,
 `judgments`, `old_content_hash`, `new_content_hash`), `skipped[]` (`reason`:
-`already_records`, `not_an_attestation`, `stream_attestation`, `unreadable`)
+`already_records`, `not_an_attestation`, `stream_attestation`)
 and `refused[]` (`reason`, `detail` naming the artifact), through the shared
-envelope; exit `3` when any citation was refused, the others still
-converted. A refused citation's files and pin are byte-identical. Field
+envelope; exit `3` when any citation was refused (an unreadable cited file or
+a planned write that would change what another citation reads included), the
+others still converted. A refused citation's files and pin are
+byte-identical. Field
 table, reasons and prerequisites:
 [`cli/signoff.md`](cli/signoff.md#migrating-classic-evidence-to-the-record-format---migrate-records-issue-5947).
 

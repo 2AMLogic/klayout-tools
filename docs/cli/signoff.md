@@ -3446,9 +3446,14 @@ either format writes nothing.
   inventory still re-hashes to the envelope's pin and every covered member
   re-hashes through the grader's own verification (working-tree bytes, the
   pinned Git blob or the canonical YAML parse; the git index is the basis,
-  so `git add` a member the index does not track). Stale evidence is the
-  signal to re-attest first: `klt signoff --attest N --inventory ... -o
-  ...`, `--repin`, then migrate.
+  so `git add` a member the index does not track). The members are also
+  compared with what the inventory declares now: a file that joined or left
+  a glob, or a missing presence-only member, is `stale_evidence`. Item 1's
+  combined input-set digest must be the one its own `paths` members produce.
+  Stale evidence is the signal to re-attest first: `klt signoff --attest N
+  --inventory ... -o ...`, `--repin`, then migrate. An item-1 envelope from
+  `klt` before 0.9, which binds the inventory alone, is `unsupported`:
+  re-attest it first.
 - *A current producer where the item pins one.* Item 9's `tools.klt` pin
   is checked against the running build, so an envelope minted by an older
   `klt` drifts under `--check` on the records-capable build for reasons
@@ -3475,6 +3480,16 @@ existing file that is not this audit's records file sits there, when the
 path matches an inventory glob, or when it is an attested input
 (`destination_refused`). Every file of the migration is published together
 or not at all, so a failed write leaves all of them as they were.
+
+**The planned writes are also judged together** (`conflicting_artifact`). A
+conversion is refused when two envelopes would write one records file (for
+example `audit.json` and `audit.envelope`), when it would rewrite a file
+another citation reads (an envelope listed as another item's member, or a
+manifest pin move when an item attests the manifest), when its new records
+file would join another cited inventory's glob, or when another citation of
+the same envelope is refused. Independent citations still convert. If a
+destination changes between planning and publication -- a concurrent
+migration, say -- nothing is written and the command exits `1`; run it again.
 
 **What to review.** `git diff` should show each envelope shrinking to its
 judgments and `covered` list, one new `.records` per envelope, and — only
@@ -3529,9 +3544,9 @@ $ klt signoff --migrate-records --manifest signoff/manifest.json --format json
 | `status` | `"migrated"` if any citation was converted, `"unchanged"` otherwise (no file was then touched) |
 | `manifest`, `block` | The manifest path as given, and its `block` echoed (or `null`) |
 | `migrated[]` | One record per converted citation: `item` (the evidence key verbatim), `index` (position in a multi-citation list, else `null`; `group_index` for grouped item-11 citations), `file`, `records` (the records path, repository-relative), `members` (records lines written), `judgments` (checks carried), `old_content_hash` / `new_content_hash` (the manifest pin; both `null` for an entry that pinned nothing) |
-| `skipped[]` | Citations with nothing to convert, with `reason`: `already_records`, `not_an_attestation`, `stream_attestation`, or `unreadable` (the cited file could not be read) |
-| `refused[]` | Citations left byte-identical, with `reason` and a `detail` naming the artifact: `stale_evidence`, `stale_inventory`, `stale_manifest_pin`, `recorded_freshness`, `failing_attestation`, `unsupported`, `malformed_evidence`, `destination_refused` |
-| Exit code | `0` when nothing was refused; `3` when at least one citation was (the rest were still converted); `1` for an unreadable manifest; `2` for a flag conflict |
+| `skipped[]` | Citations with nothing to convert, with `reason`: `already_records`, `not_an_attestation`, or `stream_attestation` |
+| `refused[]` | Citations left byte-identical, with `reason` and a `detail` naming the artifact: `stale_evidence`, `stale_inventory`, `stale_manifest_pin`, `recorded_freshness`, `failing_attestation`, `unsupported`, `malformed_evidence`, `destination_refused`, `unreadable_evidence` (the cited file is missing or cannot be read), `conflicting_artifact` |
+| Exit code | `0` when nothing was refused; `3` when at least one citation was (the rest were still converted); `1` for an unreadable manifest or a destination that changed before publication (nothing written); `2` for a flag conflict |
 
 #### Item 1: bind a consumed value by its `derived` file, not by the helper that reads it (issue #10831)
 

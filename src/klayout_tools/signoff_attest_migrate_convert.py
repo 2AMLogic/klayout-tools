@@ -13,7 +13,6 @@ would give it; only shape moves (:func:`_live` assembles exactly what
 from __future__ import annotations
 
 import copy
-import json
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -32,9 +31,26 @@ from .signoff_attest import (
 from .signoff_attest_canonical_yaml import rehash_members
 from .signoff_attest_carry import destination_glob_problem
 from .signoff_attest_input import attestation_block
+from .signoff_attest_migrate_verify import (
+    REFUSE_DESTINATION,
+    REFUSE_FAILING,
+    REFUSE_MALFORMED,
+    REFUSE_RECORDED,
+    REFUSE_STALE_INVENTORY,
+    REFUSE_STALE_MEMBER,
+    REFUSE_UNSUPPORTED,
+    Refused,
+    classic_pin,
+    paths_agree,
+    verify_members,
+)
 from .signoff_base import SCHEMA_VERSION, AttestationError
 from .signoff_git_source import member_label
-from .signoff_input_set import _record_members, verify_generic_input_set
+from .signoff_input_set import (
+    _record_members,
+    member_identity,
+    verify_generic_input_set,
+)
 from .signoff_records import (
     RECORD_FORMAT,
     attach_lines,
@@ -49,63 +65,8 @@ from .signoff_records import (
 )
 from .signoff_records_guard import overlap_problem, ownership_problem
 
-# Skip reasons: nothing to convert, and not an error.
-SKIP_ALREADY_RECORDS = "already_records"
-SKIP_NOT_ATTESTATION = "not_an_attestation"
-SKIP_STREAM = "stream_attestation"
-SKIP_UNREADABLE = "unreadable"
-
-# Refusal reasons: a conversion that could not be faithful, exit ``3``.
-REFUSE_STALE_MEMBER = "stale_evidence"
-REFUSE_STALE_INVENTORY = "stale_inventory"
-REFUSE_STALE_PIN = "stale_manifest_pin"
-REFUSE_RECORDED = "recorded_freshness"
-REFUSE_FAILING = "failing_attestation"
-REFUSE_UNSUPPORTED = "unsupported"
-REFUSE_MALFORMED = "malformed_evidence"
-REFUSE_DESTINATION = "destination_refused"
-
 #: The attest modes a records line can carry.
 _RULES = (None, "presence", "yaml")
-
-
-SCHEMA_VERSION_MIGRATE = 1
-
-#: Skip reasons: nothing to convert, and not an error.
-SKIP_ALREADY_RECORDS = "already_records"
-SKIP_NOT_ATTESTATION = "not_an_attestation"
-SKIP_STREAM = "stream_attestation"
-SKIP_UNREADABLE = "unreadable"
-
-#: Refusal reasons: a conversion that could not be faithful, exit ``3``.
-REFUSE_STALE_MEMBER = "stale_evidence"
-REFUSE_STALE_INVENTORY = "stale_inventory"
-REFUSE_STALE_PIN = "stale_manifest_pin"
-REFUSE_RECORDED = "recorded_freshness"
-REFUSE_FAILING = "failing_attestation"
-REFUSE_UNSUPPORTED = "unsupported"
-REFUSE_MALFORMED = "malformed_evidence"
-REFUSE_DESTINATION = "destination_refused"
-
-#: The attest modes a records line can carry.
-_RULES = (None, "presence", "yaml")
-
-
-class Refused(Exception):
-    """One citation cannot be converted faithfully; ``reason`` is its token
-    and the message names the artifact."""
-
-    def __init__(self, reason: str, detail: str) -> None:
-        super().__init__(detail)
-        self.reason = reason
-
-
-class _Skip(Exception):
-    """One citation has nothing to convert; ``reason`` is its skip token."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
 
 
 @dataclass
@@ -116,8 +77,9 @@ class _Plan:
     file: str
     records_file: str
     records_rel: str
-    classic_pin: str
+    classic_pin: str | None
     new_pin: str
+    source: str
     envelope_bytes: bytes
     records_bytes: bytes
     members: int
@@ -171,26 +133,6 @@ def _checks(raw_checks: list[Any]) -> list[dict[str, Any]]:
     return checks
 
 
-def _local_path(value: Any) -> Any:
-    return value.get("path") if isinstance(value, Mapping) else value
-
-
-def _pinned_inventory_hash(envelope: Mapping[str, Any], source: str) -> str | None:
-    """The hash the classic envelope pinned its inventory under: its
-    ``content_hash``, or item 1's member line for it."""
-    block = envelope.get("provenance", {}).get("input")
-    block = block if isinstance(block, Mapping) else {}
-    paths = block.get("paths")
-    if paths is None:
-        return block.get("content_hash")
-    for member in paths if isinstance(paths, list) else []:
-        if isinstance(member, Mapping) and _local_path(member.get("path")) == source:
-            return member.get("content_hash")
-    raise Refused(
-        REFUSE_STALE_INVENTORY, "the classic paths set does not pin the inventory"
-    )
-
-
 def _refuse_recorded(inventory: Mapping[str, Any]) -> None:
     """Item 1's ``derived[].recorded`` freshness: name the artifact and the
     ``check`` it needs before the inventory can be attested with records."""
@@ -242,37 +184,6 @@ def _live(
     }
 
 
-def _member(check: Mapping[str, Any]) -> tuple[Any, str]:
-    path = check["path"]
-    return (
-        json.dumps(path, sort_keys=True) if isinstance(path, dict) else path
-    ), check["role"]
-
-
-def _paths_agree(
-    envelope: Mapping[str, Any], checks: Sequence[Mapping[str, Any]]
-) -> None:
-    """Item 1's classic ``provenance.input.paths`` set binds the same members
-    and digests its ``present`` checks do, so converting the checks to lines
-    drops no pin."""
-    paths = envelope["provenance"]["input"]["paths"]
-    bound = {
-        _local_path(member["path"]): member.get("content_hash")
-        for member in paths
-        if _local_path(member.get("path")) != envelope["source"]
-    }
-    present = {
-        check["path"]: check.get("content_hash")
-        for check in checks
-        if check["check"] == "present"
-    }
-    if bound != present:
-        raise Refused(
-            REFUSE_MALFORMED,
-            "provenance.input.paths and the present checks bind different members",
-        )
-
-
 def _nothing_dropped(
     checks: Sequence[Mapping[str, Any]],
     lines: Sequence[Mapping[str, Any]],
@@ -283,12 +194,20 @@ def _nothing_dropped(
     owner = envelope["source"]
     if parse_records(render_records(lines, owner)) != list(lines):
         raise Refused(REFUSE_MALFORMED, "the records lines do not re-read as written")
-    pinned = sorted(_member(c) for c in checks if c["check"] == "present")
-    listed = sorted((line["path"], role) for line in lines for role in line_roles(line))
+    pinned = sorted(
+        (member_identity(c["path"]), c["role"])
+        for c in checks
+        if c["check"] == "present"
+    )
+    listed = sorted(
+        (member_identity(line["path"]), role)
+        for line in lines
+        for role in line_roles(line)
+    )
     if pinned != listed:
         raise Refused(REFUSE_MALFORMED, "a present check has no records line")
     if envelope["t1_item"] == 1:
-        _paths_agree(envelope, checks)
+        paths_agree(envelope, checks)
 
 
 def _refuse_stale(
@@ -369,17 +288,11 @@ def convert(envelope: dict[str, Any], file: str, root: str | None) -> _Plan:
         inventory, inventory_hash = _read_inventory(inventory_path)
     except AttestationError as exc:
         raise Refused(REFUSE_STALE_INVENTORY, str(exc)) from exc
-    pinned = _pinned_inventory_hash(envelope, source)
-    if pinned != inventory_hash:
-        raise Refused(
-            REFUSE_STALE_INVENTORY,
-            f"the inventory re-hashes to {inventory_hash}, not its pin {pinned} "
-            "-- re-attest, then migrate",
-        )
+    pin = classic_pin(envelope, source, inventory_hash)
     if item == 1:
         _refuse_recorded(inventory)
     try:
-        _validated_inventory(inventory, item, root, source, True)
+        normalized = _validated_inventory(inventory, item, root, source, True)
         checks = _checks(attestation["checks"])
         key_judgment_checks(checks)
         records_file = records_file_for(file)
@@ -391,6 +304,7 @@ def convert(envelope: dict[str, Any], file: str, root: str | None) -> _Plan:
     lines = live["records"]["lines"]
     _nothing_dropped(checks, lines, envelope)
     _refuse_stale(lines, item, file, root)
+    verify_members(item, root, normalized, checks)
     problem = (
         overlap_problem(live, records_file, file)
         or destination_glob_problem(live, records_file, file)
@@ -402,7 +316,8 @@ def convert(envelope: dict[str, Any], file: str, root: str | None) -> _Plan:
         file=file,
         records_file=records_file,
         records_rel=records_rel,
-        classic_pin=envelope["provenance"]["input"]["content_hash"],
+        classic_pin=pin,
+        source=source,
         new_pin=inventory_hash,
         envelope_bytes=render_envelope(committed_view(live)).encode("utf-8"),
         records_bytes=render_records(lines, source).encode("utf-8"),

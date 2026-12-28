@@ -401,9 +401,9 @@ def test_text_rendering_names_each_outcome(tmp_path, capsys):
 
     out = capsys.readouterr().out
     assert "1 citation(s) are not klt signoff --attest envelopes" in out
-    assert f"skipped item 4 ({gone}):\n  unreadable" in out
+    assert "refused item 4: unreadable_evidence" in out
     assert "refused item 10: stale_evidence" in out
-    assert "0 converted, 2 skipped, 1 refused (not rewritten)" in out
+    assert "0 converted, 1 skipped, 2 refused (not rewritten)" in out
     assert "git add" not in out
 
 
@@ -423,15 +423,14 @@ def test_text_rendering_covers_every_outcome(tmp_path, capsys):
             "1": _cite(moved),
             "10": _cite(same),
             "9": str(bare),
-            "11": [[{"file": str(hand)}], [str(repo / "gone.json")]],
+            "11": [[{"file": str(hand)}], [{"command": ["true"]}]],
         },
     )
 
     assert main([*MIGRATE, "--manifest", manifest, "--repo-root", str(repo)]) == 0
 
     out = capsys.readouterr().out
-    assert "skipped item 11[1][0] (" in out and "\n  unreadable" in out
-    assert "1 citation(s) are not klt signoff --attest envelopes: left alone" in out
+    assert "2 citation(s) are not klt signoff --attest envelopes: left alone" in out
     assert (
         f"converted item 1 ({moved}): 3 pin(s) -> evidence/classic1.records, "
         "1 judgment(s) carried; manifest pin sha256:"

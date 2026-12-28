@@ -33,6 +33,9 @@ not `klt --version`, if you need to detect this kind of drift. See
   not the envelope's own input hash, whose item 1 declares `recorded`
   freshness (naming the artifact), or whose records destination is refused,
   is left byte-identical and reported while the rest convert (exit `3`).
+  So is one whose inventory membership changed, whose cited file cannot be
+  read, or whose write would change what another citation reads
+  (`conflicting_artifact`).
   Verified out of band on `sg13g2-lna` @ `cc8c93ea`, `sky130-temp-por` @
   `77cc6ec9` and `gf180-gate-driver` @ `ec8ae845`: 103 pins preserved,
   verdicts unchanged. See `docs/cli/signoff.md`, "Migrating classic evidence
