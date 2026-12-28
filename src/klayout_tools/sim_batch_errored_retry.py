@@ -11,6 +11,11 @@ a unit's identity from the request, so ``corner_id``, the sample index and the
 Monte Carlo seeds are unchanged. Units that passed, failed a check or were
 graded ``inconclusive`` are never re-run.
 
+Supersession is per *job*, never per unit (:func:`_supersede_jobs`): the jobs
+retained as having reported a re-opened unit are marked
+:data:`SUPERSEDED_FIELD` and never collected or re-attached again, while the
+retry's own job stays harvestable by a later ``--resume`` like any other.
+
 The bound is durable before anything is submitted and auditable afterwards:
 :data:`ATTEMPTS_KEY` (``{corner_id: attempts}``) is written to
 ``checkpoint.json`` while the sweep is outstanding and to
@@ -26,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from ._broken_pipe import print_diagnostic
@@ -48,6 +54,10 @@ ATTEMPTS_KEY = "retry_attempts"
 #: How many times ``--retry-errored`` re-runs one unit, counted across every
 #: resume of the sweep: the rerun-once protocol.
 MAX_ATTEMPTS = 1
+
+#: Stamped on a shard map entry, or a submit receipt, whose job's reports a
+#: retry replaces (:func:`_supersede_jobs`).
+SUPERSEDED_FIELD = "retry_superseded_at"
 
 
 def ran_and_errored(corner: dict[str, Any]) -> bool:
@@ -123,16 +133,6 @@ def record_lacks_units(path: str, units: set[str]) -> bool:
     return not recorded <= units or not units <= recorded
 
 
-def known_units(checkpoint: _Checkpoint, completed: dict[str, Any]) -> frozenset[str]:
-    """The units a ``--resume`` harvest must not collect again: those already
-    in hand plus the ones ``--retry-errored`` re-opened and not yet re-run.
-    Their old job's errored reports are superseded, so a shard whose only
-    uncollected units are those stays skipped (issue #11689)."""
-    return frozenset(completed) | (
-        frozenset(checkpoint.retried_units) - completed.keys()
-    )
-
-
 def reopen(
     requested: bool,
     dry_run: bool,
@@ -144,9 +144,10 @@ def reopen(
     holds everything the resume reused. Re-opens the units that ran and
     errored and are under :data:`MAX_ATTEMPTS`, in request order: each leaves
     ``pre_completed`` and the checkpoint, its ledger entry is bumped and the
-    ledger is made durable -- the completion record rewritten without the
-    unit when there is one, then ``checkpoint.json`` -- before the dispatch
-    can submit anything. Returns the re-opened ids; ``[]`` and no write when
+    ledger is made durable -- the retained jobs marked superseded, the
+    completion record rewritten without the unit when there is one, then
+    ``checkpoint.json`` -- before the dispatch can submit anything. Returns the
+    re-opened ids; ``[]`` and no write when
     nothing is requested, ``dry_run`` keeps every artifact as it is, or nothing
     is left to retry. The directory is the checkpoint's own; one that retains
     a single job's receipt and nothing else is refused by name
@@ -167,6 +168,7 @@ def reopen(
     ]
     selected = [unit for unit in errored if attempts.get(unit, 0) < MAX_ATTEMPTS]
     if selected:
+        _supersede_jobs(artifacts_dir, set(selected))
         for unit in selected:
             del pre_completed[unit]
             checkpoint.completed.pop(unit, None)
@@ -224,6 +226,55 @@ def _refuse_receipt_only(
         )
 
 
+def _supersede_jobs(artifacts_dir: str, reopened: set[str]) -> None:
+    """Mark, before the ledger is written, each retained job whose report of a
+    re-opened unit the retry replaces. Neither the harvest nor the dispatch
+    takes a marked job up again; the retry's job is recorded unmarked.
+
+    In the shard map these are the entries listing a re-opened unit. A submit
+    receipt keeps only a digest of its job's units, so it is marked whatever it
+    names: ``--resume`` takes its job only for exactly those units, and this
+    dispatch holds a re-opened unit the job either reported or never had. A
+    file that cannot be marked stops the run before anything is submitted."""
+    from . import sim_batch  # deferred: it imports this module
+    from .sim_batch_shard_map import _publish_batch_json, recorded_units
+
+    stamp = datetime.now(timezone.utc).isoformat()
+    for name, what in (
+        (sim_batch.BATCH_SHARDS_FILENAME, "shard map"),
+        (sim_batch.BATCH_RECEIPT_FILENAME, "submit receipt"),
+    ):
+        path = os.path.join(artifacts_dir, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as handle:
+                document = json.load(handle)
+            if what == "shard map":
+                for entry in document["shards"]:
+                    if not reopened.isdisjoint(recorded_units(entry) or ()):
+                        entry[SUPERSEDED_FIELD] = stamp
+            else:
+                document[SUPERSEDED_FIELD] = stamp
+            _publish_batch_json(path, document)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise _record_error(path, exc, what) from exc
+
+
+def map_defers_to_receipt(path: str, units: set[str]) -> bool:
+    """Whether the only jobs the shard map at ``path`` retains for ``units``
+    are ones a retry superseded. A retry sent as a single job is recorded in
+    the submit receipt alone, so a sharded ``--resume`` must consult that
+    receipt although a map is on disk. ``False`` for any other map."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            entries = json.load(handle)["shards"]
+        holding = [e for e in entries if not units.isdisjoint(e.get("units") or ())]
+        return bool(holding) and all(SUPERSEDED_FIELD in e for e in holding)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def _reopen_record(path: str, dropped: set[str], attempts: dict[str, int]) -> None:
     """Drop the re-opened units from the completion record at ``path`` and
     record the ledger, so a later ``--resume`` finds them outstanding and
@@ -251,12 +302,18 @@ def _reopen_record(path: str, dropped: set[str], attempts: dict[str, int]) -> No
         raise _record_error(path, None)
 
 
-def _record_error(path: str, exc: BaseException | None) -> SimError:
+def _record_error(
+    path: str, exc: BaseException | None, what: str = "completion record"
+) -> SimError:
     detail = f" ({exc})" if exc is not None else ""
+    remedy = (
+        "Make the record writable, or drop it to run the request again,"
+        if what == "completion record"
+        else f"Make the {what} and its directory writable"
+    )
     return SimError(
-        f"--retry-errored: completion record {path} cannot record the retry{detail}; "
-        "nothing was submitted. Make the record writable, or drop it to run "
-        "the request again, and rerun with --resume",
+        f"--retry-errored: {what} {path} cannot record the retry{detail}; "
+        f"nothing was submitted. {remedy} and rerun with --resume",
         code=RECORD_CODE,
         carried=(path,),
     )

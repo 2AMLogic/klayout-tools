@@ -384,9 +384,11 @@ def merge_resume_environment(
         for entry in dispatched_fleet
         if isinstance(entry, dict) and entry.get("job_id") is not None
     }
+    # A completion record written by a single job holds that job's block (#11689).
+    earlier = harvested["fleet"] if "fleet" in harvested else [harvested]
     result["fleet"] = [
         entry
-        for entry in harvested["fleet"]
+        for entry in earlier
         if not (isinstance(entry, dict) and entry.get("job_id") in dispatched_jobs)
     ] + dispatched_fleet
     set_shared_selection(result, result["fleet"])

@@ -46,6 +46,7 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BatchError
+from .sim_batch_errored_retry import map_defers_to_receipt
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -258,7 +259,8 @@ def follow_receipt_job(
     Both are ``None`` unless ``resume`` is set and ``attach_only`` is not (``--attach
     <map>`` re-attaches through its map and dispatches nothing), no
     ``batch-shards.json`` is on disk (a retained map is the record the shard
-    path already follows), and the receipt names a job covering exactly
+    path already follows, unless ``--retry-errored`` superseded every job it
+    holds for these units), and the receipt names a job covering exactly
     ``corner_points`` by the one-job path's own criteria. The dispatch set is
     all this sees of the grid, so the results of a receipt that records no
     ``units_sha256`` (written before #7208) are never reused: such a job only
@@ -272,7 +274,9 @@ def follow_receipt_job(
     """
     if not resume or attach_only:
         return None, None
-    if os.path.isfile(os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)):
+    map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    units = {point.corner_id for point in corner_points}
+    if os.path.isfile(map_path) and not map_defers_to_receipt(map_path, units):
         return None, None
     snapshot = sim_batch_netlist.job_netlist(request, netlist_path, batch_netlist, None)
     resume_job = recorded_job(

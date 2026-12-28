@@ -2,8 +2,8 @@
 
 Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
 (#3896). The harvest collects terminal jobs through the attach path, records
-their corners in the checkpoint (#5775), and leaves a unit ``--retry-errored``
-re-opened outstanding, its old job's report never harvested again (#11689).
+their corners in the checkpoint (#5775), and never takes up a job
+``--retry-errored`` superseded (#11689).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
-from .sim_batch_errored_retry import known_units
+from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
@@ -192,7 +192,7 @@ def _collect_resume_entry(
     """Probe outstanding shards and publish observed launches before collection.
     Harvest terminal jobs without waiting or launching. Record missing and reclaimed
     jobs for grouped replacement and hold units whose lookup failed."""
-    if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
+    if entry.get("state") in _UNLAUNCHED_SHARD_STATES or entry.get(SUPERSEDED_FIELD):
         # Never launched: nothing to read or harvest (a `pending` shard has not
         # even uploaded its job, #8441). Launching is the dispatch's decision
         # (`launch_if_unlaunched`): same partition, same submitted job id.
@@ -417,7 +417,7 @@ def harvest_resume_shard_map(
         measurements_spec=measurements_spec,
         request_dir=request_dir,
         fingerprint=checkpoint.fingerprint,
-        known=known_units(checkpoint, pre_completed),
+        known=frozenset(pre_completed),
         held=held,
         run=getattr(checkpoint, "keyed_by", None),
     )

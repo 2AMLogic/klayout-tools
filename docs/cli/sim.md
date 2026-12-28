@@ -2038,11 +2038,20 @@ check or were graded `inconclusive` are never re-run. A re-run unit keeps its
 because a dispatch takes each unit's identity from the request. It works from
 each retained state without editing a file: a live `batch-shards.json` (the
 harvest collects the finished shards, then the re-opened units leave the reused
-set, and their old job's report is never harvested again), a `checkpoint.json`
+set), a `checkpoint.json`
 of a sweep finished across jobs, and a finished run's `batch-complete.json`
 with the map already gone (the re-opened units are dropped from the record so
 the next resume finds them outstanding, and the record is rewritten whole when
 the retry finishes).
+
+What a retry supersedes is a **job**, not a unit. Before anything is submitted,
+each shard map entry that lists a re-opened unit, and any `batch-receipt.json`
+already there, is stamped `retry_superseded_at`: no later `--resume` collects
+or re-attaches to that job, so its old report is never taken for the retry's.
+The retry's own job is recorded unstamped. If the run ends before collecting it
+(a poll timeout, an interrupted client), the next `--resume` harvests or
+re-attaches to it like any other job, whether either run was sharded or not,
+and nothing is submitted a second time.
 
 The bound is one retry per unit, counted across every `--resume` of the sweep,
 and it is durable before anything is submitted: `checkpoint.json`, then

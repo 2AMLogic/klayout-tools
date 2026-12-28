@@ -15,6 +15,7 @@ from typing import Any
 
 from . import sim_batch, sim_batch_init_lines
 from ._batch_common import is_job_id
+from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
 from .sim_batch_shard_nonce import CLOSURE_KEY
@@ -55,10 +56,11 @@ _UNPROBED = object()
 def given_up(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
     """Whether a resume already waited out a ``launching`` shard and this
     one's harvest (``probed``) could not read it either (issue #10613): its
-    units take a new job. Never a ``launched``, timed-out or unread shard."""
+    units take a new job. Never a ``launched``, timed-out or unread shard --
+    unless ``--retry-errored`` superseded it (:data:`SUPERSEDED_FIELD`)."""
     waited = entry.get("state") == "launching" and entry.get(UNSTARTED_WAITED_FIELD)
-    if not waited or entry.get(OUTCOME_UNKNOWN):
-        return False
+    if entry.get(SUPERSEDED_FIELD) or not waited or entry.get(OUTCOME_UNKNOWN):
+        return SUPERSEDED_FIELD in entry
     return probed.get(str(entry["job_id"]), _UNPROBED) is None
 
 

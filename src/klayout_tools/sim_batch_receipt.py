@@ -15,6 +15,7 @@ from ._broken_pipe import print_diagnostic
 from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
+from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_netlist import check_recorded_closure, resume_blockers
 from .sim_errors import SimError
 from .sim_include_digest import lifted_target
@@ -441,7 +442,7 @@ def resumable_job(
         os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
         for_resume=batch_netlist is not None,
     )
-    if receipt is None:
+    if receipt is None or receipt.get(SUPERSEDED_FIELD):  # a retry replaced it
         return None
     job_id = receipt.get("job_id")
     if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):

@@ -296,17 +296,6 @@ def test_reopen_is_refused_on_a_single_jobs_receipt_alone(tmp_path):
     )
 
 
-def test_known_units_keeps_a_reopened_unit_from_being_harvested_again():
-    checkpoint = _Checkpoint("/nonexistent", "fp")
-    checkpoint.retried_units = {"b": 1, "d": 1}
-    # ``b`` is re-opened and not yet re-run: its old job must stay skipped.
-    # ``d`` was re-opened and re-collected; ``a`` was never retried.
-    assert retry.known_units(checkpoint, {"a": {}, "d": {}}) == frozenset("abd")
-    assert retry.known_units(_checkpoint(Path("/nonexistent")), {"a": {}}) == frozenset(
-        "a"
-    )
-
-
 def test_reopen_drops_the_units_from_the_completion_record(tmp_path):
     points = _points(3)
     ids = [point.corner_id for point in points]
