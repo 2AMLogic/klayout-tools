@@ -1283,8 +1283,9 @@ A check reports `status: "unavailable"` with `count: null`,
 - The rows are malformed. This covers a missing or duplicate total, a
   non-integer total, an empty pin name, or a sample size that disagrees with
   the total and the cap.
-- The input inventory (issue #11277) is unusable: `all_inputs` raised, or
-  the port rows do not number exactly the inventory's `CHECK` total. The
+- The input inventory (issue #11277) is unusable. The engine query failed,
+  a port name could not be decoded, a name occurred twice, or the number
+  of port rows differed from the inventory's `CHECK` total. The
   record needs both the engine's port list and the request's delays, so
   `unconstrained_inputs` is also `unavailable` in a stream that carries no
   inventory at all — a capture from before the record existed.

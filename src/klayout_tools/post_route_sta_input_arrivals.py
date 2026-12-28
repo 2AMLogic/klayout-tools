@@ -13,7 +13,7 @@ delay on either bound (verified on OpenROAD ``26Q3-1510-g6cb3f2b704``: a
 
 So the session does not ask the engine to decide. The completeness block
 inventories ``[all_inputs]`` -- bit-level ports, ``inout`` included -- as one
-``CHECK\\tinput_ports\\t<n>`` total and ``n`` uncapped ``ITEM`` rows
+``CHECK\\tinput_ports_hex\\t<n>`` total and ``n`` uncapped ``ITEM`` rows
 (:func:`inventory_lines`), and Python, which emitted every
 ``set_input_delay`` line of the session, says which of those ports lack an
 arrival on which bound (:class:`InputArrivals`). Nothing about the request
@@ -52,11 +52,9 @@ from ._sta_generated_clocks import session_clock_ports
 from ._sta_io_delay_clock import IoDelayMap, entry_after_port
 from .post_route_sta_clock_propagation import port_clocks
 
-#: The inventory's name in the completeness block's rows: one
-#: ``CHECK\tinput_ports\t<n>`` total, ``n`` ``ITEM\tinput_ports\t<port>``
-#: rows, or one ``ERROR\tinput_ports\t<message>`` row when the engine could
-#: not enumerate its inputs.
-INVENTORY_CHECK = "input_ports"
+#: Each ITEM contains a hex-encoded UTF-8 port name. Keep this check
+#: distinct from any capture containing the old, whitespace-flattened names.
+INVENTORY_CHECK = "input_ports_hex"
 
 #: ``(entry key, bound)`` of an ``input_delays`` entry, in report order.
 _BOUNDS = (("min_ns", "min"), ("max_ns", "max"))
@@ -70,21 +68,20 @@ def inventory_lines() -> list[str]:
     port's full name, one ``ITEM`` row each under a ``CHECK`` total of their
     number. ``catch``-wrapped like those checks, so an engine without
     ``all_inputs`` yields an ``ERROR`` row -- an ``unavailable`` record,
-    never a fabricated zero. Tabs and newlines in a name are flattened to
-    spaces so every row stays one tab-separated line."""
-    flatten = "[string map [list \\n { } \\t { }] "
+    never a fabricated zero. Encode the full name so even row delimiters
+    and block markers round-trip as part of the port's identity."""
     return [
         "if {[catch {",
-        "    set klt_cc_inputs {}",
-        "    foreach klt_cc_port [all_inputs] {",
-        "        lappend klt_cc_inputs [get_full_name $klt_cc_port]",
-        "    }",
+        "    set klt_cc_inputs [all_inputs]",
         f'    puts "CHECK\\t{INVENTORY_CHECK}\\t[llength $klt_cc_inputs]"',
-        "    foreach klt_cc_input $klt_cc_inputs {",
-        f'        puts "ITEM\\t{INVENTORY_CHECK}\\t{flatten}$klt_cc_input]"',
+        "    foreach klt_cc_port $klt_cc_inputs {",
+        "        set klt_cc_name [get_full_name $klt_cc_port]",
+        f'        puts "ITEM\\t{INVENTORY_CHECK}\\t'
+        '[binary encode hex [encoding convertto utf-8 $klt_cc_name]]"',
         "    }",
         "} klt_cc_error]} {",
-        f'    puts "ERROR\\t{INVENTORY_CHECK}\\t{flatten}$klt_cc_error]"',
+        f'    puts "ERROR\\t{INVENTORY_CHECK}\\t'
+        '[string map [list \\n { } \\t { }] $klt_cc_error]"',
         "}",
     ]
 

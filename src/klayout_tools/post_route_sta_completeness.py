@@ -17,6 +17,7 @@ neither a missing bound nor a cut port.
 from __future__ import annotations
 
 import re
+from binascii import unhexlify
 from collections.abc import Sequence
 from typing import Any
 
@@ -86,8 +87,7 @@ def _constraint_completeness_lines(clock_ports: Sequence[str] = ()) -> list[str]
 
     Ahead of those calls the block inventories ``[all_inputs]``
     (:func:`.post_route_sta_input_arrivals.inventory_lines`, issue #11277):
-    one ``CHECK\\tinput_ports\\t<n>`` total and ``n`` uncapped
-    ``ITEM\\tinput_ports\\t<port>`` rows, from which
+    one total and an uncapped list of hex-encoded UTF-8 port names, from which
     :func:`_parse_unconstrained_inputs` names the inputs that lack an
     arrival. It goes first because the engine checks can take the session
     down, and it takes nothing from the request, so the Tcl stays a
@@ -331,7 +331,7 @@ def _parse_unconstrained_inputs(
     :func:`_parse_constraint_completeness`.
 
     ``ok`` when the inventory of :data:`.post_route_sta_input_arrivals.INVENTORY_CHECK`
-    is whole (one total, exactly that many ports) and ``inputs`` was given:
+    is whole (one total, exactly that many distinct ports) and ``inputs`` was given:
     ``count`` is the number of inventoried ports ``inputs`` finds short of
     an arrival on at least one bound, ``sample`` the first
     :data:`_COMPLETENESS_SAMPLE_LIMIT` of them, each ``{port, bounds}`` with
@@ -343,14 +343,20 @@ def _parse_unconstrained_inputs(
         return _unavailable_completeness_check(
             "constraint-completeness records absent from engine output"
         )
-    count, ports, error = _completeness_count(block, _INPUT_PORTS_CHECK)
+    count, items, error = _completeness_count(block, _INPUT_PORTS_CHECK)
     if error is not None:
         return _unavailable_completeness_check(error)
-    if len(ports) != count:
+    if len(items) != count:
         return _unavailable_completeness_check(
-            f"{_INPUT_PORTS_CHECK} inventory has {len(ports)} port(s) for a "
+            f"{_INPUT_PORTS_CHECK} inventory has {len(items)} port(s) for a "
             f"total of {count}"
         )
+    try:
+        ports = [unhexlify(item).decode("utf-8") for item in items]
+    except ValueError:
+        return _unavailable_completeness_check("malformed input port name in inventory")
+    if len(set(ports)) != count:
+        return _unavailable_completeness_check("duplicate input port name in inventory")
     if inputs is None:
         return _unavailable_completeness_check(
             "no input-delay constraints were supplied to judge the inventory"
