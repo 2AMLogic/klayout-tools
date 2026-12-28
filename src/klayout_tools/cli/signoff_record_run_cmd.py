@@ -36,6 +36,7 @@ from ..signoff_attest import _command_spec
 from ..signoff_attest_command import (
     _run_command,
     command_duration,
+    command_warnings,
     failed_output_tail,
     recorded_run,
 )
@@ -47,6 +48,7 @@ from ..signoff_attest_ledger import (
     identify,
     ledger_directory,
 )
+from ..signoff_attest_text import warning_rows
 from ..signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S, AttestationError
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
@@ -201,8 +203,9 @@ def _payload(
     recorded: dict[str, Any],
 ) -> dict[str, Any]:
     """The ``--format json`` payload: what ran, how it ended, and what the
-    ledger did with it. ``duration_s`` and ``output_tail`` are the same
-    live-only fields an attestation reports for a launched command."""
+    ledger did with it. ``duration_s``, ``output_tail`` and ``warnings`` are
+    the same live-only fields an attestation reports for a launched
+    command."""
     exit_status, error = outcome
     passed = exit_status == 0
     payload: dict[str, Any] = {
@@ -226,6 +229,9 @@ def _payload(
     tail = failed_output_tail(spec)
     if tail:
         payload["output_tail"] = tail
+    warnings = command_warnings(spec)
+    if warnings:
+        payload["warnings"] = [dict(warning) for warning in warnings]
     return payload
 
 
@@ -234,6 +240,8 @@ def _print_record_run_text(result: dict[str, Any]) -> None:
     status = result.get("error") or f"exit {result['exit_status']}"
     ran = f" in {result['duration_s']:.1f}s" if "duration_s" in result else ""
     print(f"record-run: {' '.join(result['argv'])} ({status}){ran}")
+    for row in warning_rows(result.get("warnings") or ()):
+        print(row)
     for row in result.get("output_tail", "").splitlines():
         print(f"    | {row}")
     entry = result["ledger_entry"]

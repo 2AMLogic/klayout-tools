@@ -6,7 +6,8 @@ device-class cache is keyed on the model name alone, so a model-less card
 of a second element type lands in the first card's class (issues #9749,
 #9779). Every such card is settled before the launch by
 ``reference.ideal_passives``: a *binding* rewrites it as a native device --
-an ``R`` or ``C`` with ``w``/``l``, an ``L`` as ``inductor``/``inductor3``
+an ``R`` or ``C`` with ``w``/``l`` (plus, issue #11559, the drawn ``m`` and,
+for a ``C``, its ``top`` plate node), an ``L`` as ``inductor``/``inductor3``
 with ``w``/``s``/``d``/``nr_r`` (issue #11087) -- and a *drop* removes a card
 that has no layout counterpart (:mod:`klayout_tools.lvs_runset_dropped_cards`
 joins its two nets in its own circuit and discloses the removal).
@@ -24,6 +25,7 @@ import re
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
+from ._jsonnum import is_int
 from ._spice_number import NUMBER_RE, parse
 from ._spice_text import strip_spice_inline_comment
 from ._spice_tokens import split_spice_tokens
@@ -178,6 +180,33 @@ def _node(binding: dict, key: str) -> str:
     return node
 
 
+#: A positive decimal integer, capturing the digits after the optional plus
+#: and leading zeroes (ASCII only: ``\d`` would also take Unicode digits).
+_POSITIVE_INTEGER = re.compile(r"\+?0*([1-9][0-9]*)")
+
+
+def _multiplicity(value: Any) -> str:
+    """The drawn ``m`` a binding states (issue #11559): a positive integer,
+    as a JSON number or a decimal string, for a card that stands for N
+    parallel PDK units. A string is normalized as text: ``int`` raises a bare
+    ``ValueError`` past its digit limit, leading zeroes included."""
+    if is_int(value) and value > 0:
+        return str(value)
+    if isinstance(value, str) and (match := _POSITIVE_INTEGER.fullmatch(value)):
+        return match[1]
+    raise LvsError("m must be a positive integer")
+
+
+def _top_plate_first(nodes: list[str], top: Any) -> None:
+    """Reorder a capacitor's two ``nodes`` so ``top``, the node the layout
+    draws as the top plate (``mim_top``), is written first (issue #11559):
+    the runset's MIM terminals do not swap. A card already in drawn order
+    is left as is."""
+    if not isinstance(top, str) or top not in nodes:
+        raise LvsError(f"top must name one of the card's two nodes: {' '.join(nodes)}")
+    nodes.sort(key=lambda node: node != top)
+
+
 def _mapped_card(
     instance: str,
     nodes: list[str],
@@ -195,14 +224,20 @@ def _mapped_card(
     if element == "L":
         return _inductor_card(instance, nodes, params, binding, device_map, extracted)
     native_params = {key: _geometry(binding, key) for key in ("w", "l")}
-    allowed = {"model", "w", "l"}
+    allowed = {"model", "w", "l", "m"}
     if element == "R":
         allowed.update(("substrate", "b", "ps"))
         nodes.append(_node(binding, "substrate"))
         native_params.update(
             {key: _geometry(binding, key) for key in ("b", "ps") if key in binding}
         )
-    native_params["m"] = params.get("m", "1")
+    elif "top" in binding:
+        allowed.add("top")
+        _top_plate_first(nodes, binding["top"])
+    if "m" in binding:
+        native_params["m"] = _multiplicity(binding["m"])
+    else:
+        native_params["m"] = params.get("m", "1")
     card = passive_card(instance, nodes, model, native_params)
     if card is None:
         raise LvsError(f"incompatible PDK model {model!r}: {_NATIVE_INPUTS[element]}")

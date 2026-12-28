@@ -14,6 +14,7 @@ from . import lvs as _lvs
 from ._instance_parameters import recording
 from .lvs_composite_reference import appending, check_binding
 from .lvs_coverage import _implausible_dimensions
+from .lvs_finfet_power import ungraded_device_less_cells
 from .lvs_flatten import resolved_keep, root_selected_circuit
 from .lvs_gate_level_preparation import (
     _apply_gate_level_steps,
@@ -52,6 +53,10 @@ class _ReferenceStage(NamedTuple):
     #: ``"gate-level-verilog"`` for that form and for a composite reference
     #: (issue #11156), else :attr:`reference_form`.
     gate_level_form: str
+    #: Issue #11263: ``ungraded_device_less_cells`` over the reference's
+    #: library cells beneath the top, read before any flatten -- ``[]`` off
+    #: the FinFET gate-level route, where nothing grades them.
+    ungraded_cells: list[dict[str, Any]]
 
 
 def _flatten_reference(
@@ -347,11 +352,21 @@ def _read_reference_stage(
     # Scoped to the circuits reachable from the compared top, as the compare
     # is. Under `normalize_stacks` that flatten is `_stack_normalise`'s,
     # after this stage returns, so this one point precedes it in every mode.
+    reference_reachable = _lvs._reachable_circuits(
+        reference_netlist, reference_spec.get("top"), "reference"
+    )
     reference_declared_cell_pins = _declared_cell_pins(
-        _lvs._reachable_circuits(
-            reference_netlist, reference_spec.get("top"), "reference"
-        ),
-        layout_abstracted_cells or [],
+        reference_reachable, layout_abstracted_cells or []
+    )
+    # Issue #11263: the device-less cells whose pins the FinFET gate-level
+    # compare cannot grade (a hard macro whose `.SUBCKT` has pins and no
+    # devices), at the same pre-flatten point and beneath the same root --
+    # `reference_reachable` visits it first. `power_connectivity` is derived
+    # from that compare later, and only when this is empty.
+    ungraded_cells = (
+        ungraded_device_less_cells(reference_reachable[1:], opts.supply_nets)
+        if reference_form == "gate-level-verilog" and opts.finfet_layout
+        else []
     )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
     # layout has been normalised against this netlist
@@ -388,6 +403,7 @@ def _read_reference_stage(
         reference_source_card_findings=reference_source_card_findings,
         reference_parameter_coverage=parameters.coverage,
         gate_level_form=gate_level_form,
+        ungraded_cells=ungraded_cells,
     )
 
 

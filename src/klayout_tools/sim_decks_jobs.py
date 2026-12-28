@@ -1,19 +1,7 @@
-"""The records of the batch jobs a deck list has (issue #10669).
-
-A split run records its jobs in the shard map, a single job in the
-``batch-receipt.json`` that ``--submit-only`` already wrote
-(:class:`JobReceipt`). A later run replaces those files, so the jobs they
-named are first kept in ``batch-deck-jobs.json``: a deck edited and then
-restored is still found in the job that was submitted with it.
-
-Each record holds a digest of every deck the job runs
-(:func:`sim_decks_inputs.input_digests`), also of the decks the run no longer
-collects from it. :func:`recorded_jobs` reads all three files. One that exists
-and cannot be read refuses the resume, because its jobs may be running.
-
-A record also says where its job was submitted (:func:`location`), and its
-files are reserved (:func:`refuse_record_collisions`).
-"""
+"""Deck job records for resume (#10669). The shard map and single-job receipt
+record the job location and every submitted deck's digest. Before replacing
+them, keep their jobs in batch-deck-jobs.json so a restored deck can still
+find its job. An unreadable record refuses resume before any submission."""
 
 from __future__ import annotations
 
@@ -34,7 +22,12 @@ from . import (
     sim_decks_inputs,
 )
 from ._broken_pipe import print_diagnostic
-from .sim_batch_launch_record import RECEIPT_UNWRITABLE_CODE
+from .sim_batch_launch_record import (
+    OUTCOME_UNKNOWN,
+    RECEIPT_UNWRITABLE_CODE,
+    shard_launch_unconfirmed,
+)
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks_shard_map import (
     SLICES_KEY,
     DeckShardManifest,
@@ -49,6 +42,12 @@ DECK_INPUTS_KEY = "deck_inputs"
 EARLIER_JOBS_FILENAME = "batch-deck-jobs.json"
 #: Key of a map entry or receipt holding :func:`location`.
 LOCATION_KEY = "location"
+_LAUNCH_FIELDS = (
+    "launch_started_at",
+    "launched_at",
+    "allocation_confirmed",
+    OUTCOME_UNKNOWN,
+)
 _LOCATION_FIELDS = ("jobs_prefix", "region", "profile", "bucket_sha256")
 #: ``error.code`` of a report that would replace a file job ids are kept in.
 REPORT_OUT_COLLISION_CODE = "batch_shard_manifest_report_out"
@@ -84,11 +83,30 @@ class RecordedJob:
         entry = self.entry
         return entry.get("launched_at") or entry.get("launch_started_at") or ""
 
+    @property
+    def unconfirmed(self) -> bool:
+        """A paid timeout stays unresolved even after the ordinary startup grace."""
+        return (
+            not self.reported
+            and shard_launch_unconfirmed(self.entry)
+            and self.entry.get("allocation_confirmed") is not True
+        )
+
     def shared_with(self, left: dict[str, str]) -> dict[str, str]:
-        """The decks of ``left`` this job runs as they are now. A deck without
-        a recorded digest counts until :meth:`identified`."""
+        """Find matching decks. A timed-out job holds its decks even if edited."""
         ran = self.inputs
-        return {i: d for i, d in left.items() if i in ran and ran[i] in (None, d)}
+        matches = {i: d for i, d in left.items() if i in ran and ran[i] in (None, d)}
+        if self.unconfirmed and (
+            changed := (ran.keys() & left.keys()) - matches.keys()
+        ):
+            error = BatchLaunchUnknown(
+                self.job_id,
+                f"The inputs of deck(s) {', '.join(sorted(changed))} changed "
+                "since their paid launch, so no replacement was launched",
+            )
+            error.deck_ids = tuple(ran)
+            raise SimError(str(error), code=error.code) from error
+        return matches
 
     def identified(
         self, config: Any, left: dict[str, str], *, ended: bool
@@ -241,10 +259,9 @@ class JobReceipt:
         if updated is None:
             return
         self._entry = updated
-        fields = ("launch_started_at", "launched_at", "allocation_confirmed")
-        launch = {key: value for key, value in updated.items() if key in fields}
+        launch = {key: updated[key] for key in _LAUNCH_FIELDS if key in updated}
         document = {**self._document, **launch, "launch_state": updated["state"]}
-        if updated["state"] == "launching":
+        if phase == "launching":
             publish_before_launch(self.path, document)
         else:
             sim_batch._write_batch_receipt(self.path, document)
@@ -260,6 +277,8 @@ def settle_receipt(outdir: str, job_id: str, report: dict[str, Any]) -> None:
         return
     receipt = sim_batch_receipt._read_receipt(outdir)
     if receipt is not None and receipt.get("job_id") == job_id:
+        if receipt.get(OUTCOME_UNKNOWN):
+            receipt.update(launch_state="launched", launch_outcome_unknown=None)
         sim_batch._write_batch_receipt(
             os.path.join(outdir, sim_batch.BATCH_RECEIPT_FILENAME),
             {
@@ -347,11 +366,7 @@ def _receipt_job(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
             0, receipt["job_id"], units_digest(list(recorded))
         ),
         "state": receipt.get("launch_state", "launched"),
-        **{
-            key: receipt[key]
-            for key in ("launch_started_at", "launched_at", "allocation_confirmed")
-            if key in receipt
-        },
+        **{key: receipt[key] for key in _LAUNCH_FIELDS if key in receipt},
         LOCATION_KEY: _recorded_location(receipt, receipt),
     }
     reported = receipt.get("state") in sim_batch.BATCH_TERMINAL_STATES
