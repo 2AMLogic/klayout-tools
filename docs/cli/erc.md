@@ -4500,6 +4500,15 @@ the shared envelope (`schema_version`, error shape, exit codes).
       ]
     }
   ],
+  "antenna_rules_not_evaluated": [
+    {
+      "pdk": "sky130",
+      "layer": "poly",
+      "rule": ".poly.1",
+      "source": "https://github.com/google/skywater-pdk/blob/main/docs/rules/antenna/table-Ia-antenna-rules-s8d.csv",
+      "reason": "not_requested"
+    }
+  ],
   "nets": [],
   "same_net_groups": [],
   "erc_findings": [
