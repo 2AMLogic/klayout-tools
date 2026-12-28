@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, job_id_of, job_upload_of
 from test_sim_batch import _FakeRunner, _sim_report, _status
 from test_sim_batch_fleet_status import EARLY, instance, inventory
 
@@ -92,11 +92,7 @@ class PaidFleet(_FakeRunner):
 
     @property
     def submitted(self) -> set[str]:
-        """Every job id whose ``job.json`` was uploaded (its object metadata,
-        since #11675, follows the key on the command line)."""
-        uploaded = []
-        for argv in self.calls:
-            keys = [arg for arg in argv if arg.endswith("/job.json")]
-            if keys and "--only-show-errors" in argv:
-                uploaded.append(keys[-1].split("/")[-2])
-        return set(uploaded)
+        """Every job id whose job.json was uploaded."""
+        return {
+            job_id_of(pair[1]) for argv in self.calls if (pair := job_upload_of(argv))
+        }

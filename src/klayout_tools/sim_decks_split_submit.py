@@ -40,7 +40,7 @@ from .sim_errors import SimError
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
-CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
+CONCURRENCY_CAP_CODE = sim_batch_shards.SUBMIT_ONLY_CONCURRENCY_CAP_CODE
 #: ``error.code`` of an output directory that already holds a shard map.
 SHARD_MAP_EXISTS_CODE = "batch_shard_manifest_exists"
 #: ``error.code`` of a shard map that could not be written.
@@ -191,19 +191,10 @@ def _prepare(
 
 def _refuse_capped_concurrency(prepared: list[_Slice]) -> None:
     """A submit cannot honor ``batch.max_concurrent_jobs`` below the shard
-    count: the blocking run starts a queued slice as an earlier one is
-    *collected*, and a submit-only client collects nothing, so the queued
-    slices would never launch. The same preflight applies to a retry."""
-    cap = prepared[0].config.max_concurrent_jobs
-    if cap is not None and cap < len(prepared):
-        raise SimError(
-            f"--submit-only cannot submit a deck list split into {len(prepared)} "
-            f"batch jobs under batch.max_concurrent_jobs = {cap}: a submit-only "
-            "client launches every job before it exits, so it cannot start the "
-            f"other {len(prepared) - cap} later. Raise the cap to at least "
-            f"{len(prepared)}, unset it, or run without --submit-only",
-            code=CONCURRENCY_CAP_CODE,
-        )
+    count; the same preflight applies to a retry."""
+    sim_batch_shards.refuse_capped_submit(
+        len(prepared), prepared[0].config.max_concurrent_jobs, "a deck list"
+    )
 
 
 def _verify_location(

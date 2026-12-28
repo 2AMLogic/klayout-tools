@@ -11,8 +11,9 @@ and place-and-route halves of the item's two branches
 (:func:`_pdn_branch_reason`, :func:`_lvs_reference_carries_supplies`), and
 rendering the item's final report entry (:func:`_build_power_delivery_item`,
 via :func:`_grade_power_delivery`). The supply-pairing test itself lives in
-:mod:`.signoff_power_delivery_supply_pairing` (issue #9563), as the
-substrate and tie-coverage readers live in theirs.
+:mod:`.signoff_power_delivery_supply_pairing` (issue #9563), the LEF-port
+location test in :mod:`.signoff_power_delivery_port_location` (issue
+#10897), as the substrate and tie-coverage readers live in theirs.
 
 Every name here is private (`_`-prefixed) implementation detail -- none
 appears in ``signoff.py``'s ``__all__``. The single outward call site is
@@ -47,6 +48,7 @@ from ._provenance import content_hash
 from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
 from .signoff_base import SignoffError, _read_json_source
 from .signoff_disclosed_evidence import _lookup_evidence
+from .signoff_power_delivery_port_location import _ports_touching_lef_rects
 from .signoff_power_delivery_substrate import (
     REASON_SUBSTRATE_ISOLATION_UNDECIDABLE,
     add_substrate_continuity,
@@ -230,7 +232,7 @@ _REASON_POWER_DELIVERY_PARTS_MISSING = "power_delivery_parts_missing"
 #: - :data:`_REASON_LEF_POWER_PIN_MISMATCH` -- the LEF pin exists but does
 #:   not agree with the GDS port: ``USE`` is not ``POWER``/``GROUND`` or
 #:   differs from the port's, its ``PORT`` is not drawn geometry, its GDS
-#:   layer differs, its ``PORT`` rectangles do not touch the
+#:   layer differs, its ``PORT`` geometry does not touch the
 #:   edge-accessible port, or the macro ``SIZE`` differs from the outline.
 _REASON_POWER_PORT_UNPROVEN = "power_port_unproven"
 _REASON_NO_EDGE_POWER_PORT = "no_edge_power_port"
@@ -1199,18 +1201,6 @@ def _port_finding(
     return {"net": net, "reason": reason, "aspect": aspect, "message": message}
 
 
-def _rects_touch(a: list[float], b: dict[str, float]) -> bool:
-    """Whether LEF rectangle ``a`` (``[x0, y0, x1, y1]``) and box ``b``
-    (``{x0, y0, x1, y1}``) overlap or touch."""
-    tol = 1e-6
-    return not (
-        a[2] < b["x0"] - tol
-        or b["x1"] < a[0] - tol
-        or a[3] < b["y0"] - tol
-        or b["y1"] < a[1] - tol
-    )
-
-
 def _ports_on_allowed_layer(
     lef_layer: Any, ports: list[dict[str, Any]], allowed: list[str] | None
 ) -> list[dict[str, Any]]:
@@ -1238,32 +1228,6 @@ def _ports_on_lef_gds_layer(
         return ports
     label = f"{gds_layer[0]}/{gds_layer[1]}"
     return [port for port in ports if port.get("layer") == label]
-
-
-def _ports_touching_lef_rects(
-    lef_pin: dict[str, Any], ports: list[dict[str, Any]], outline: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """The ports some LEF ``PORT`` rectangle (macro-local, origin at the
-    outline's lower-left) overlaps or touches."""
-    rects = [
-        rect
-        for rect in lef_pin.get("rects_um") or []
-        if isinstance(rect, list) and len(rect) == 4
-    ]
-    origin_x = outline.get("x0", 0.0)
-    origin_y = outline.get("y0", 0.0)
-    touching = []
-    for port in ports:
-        bbox = port.get("bbox_um") or {}
-        local = {
-            "x0": bbox.get("x0", 0.0) - origin_x,
-            "y0": bbox.get("y0", 0.0) - origin_y,
-            "x1": bbox.get("x1", 0.0) - origin_x,
-            "y1": bbox.get("y1", 0.0) - origin_y,
-        }
-        if any(_rects_touch(rect, local) for rect in rects):
-            touching.append(port)
-    return touching
 
 
 def _lef_pin_findings(
@@ -1315,7 +1279,7 @@ def _lef_pin_findings(
         (
             "location",
             lambda candidates: _ports_touching_lef_rects(lef_pin, candidates, outline),
-            f"LEF PIN {name} PORT rectangles do not touch the edge-accessible GDS port",
+            f"LEF PIN {name} PORT geometry does not touch the edge-accessible GDS port",
         ),
     )
     candidates = on_allowed

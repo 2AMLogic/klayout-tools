@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_int
 from .sim_batch_contract import BatchClientInterrupted, BatchError
+from .sim_batch_request_identity import corner_request_sha256, request_sha256
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
@@ -71,10 +72,12 @@ def single_job(request_sha256: str, unit_count: int) -> JobIdentity:
 
 
 def request_digest(request: dict[str, Any]) -> str:
-    """``request_sha256`` as a shard map records it (issue #4878)."""
-    from .sim_batch_shards import request_sha256
-
-    return request_sha256(request)
+    """Use the digest recorded by the submit receipt for this request form."""
+    return (
+        request_sha256(request)
+        if "decks" in request
+        else corner_request_sha256(request)
+    )
 
 
 def manifest_shard(manifest: Any, index: int, unit_count: int) -> JobIdentity:
@@ -174,8 +177,8 @@ def status_fields(
     except BatchError as exc:
         detail = str(exc).replace(config.bucket, "<bucket>")
         _warn.warn(
-            "klt sim: warning: could not read the submit token or request "
-            f"identity of batch job {job_id}: {detail}"
+            f"klt sim: warning: could not read metadata for batch job {job_id}: "
+            f"{detail}"
         )
         return {}
     return fields_from_metadata(metadata)

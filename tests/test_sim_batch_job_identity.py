@@ -36,8 +36,14 @@ from test_sim_batch import (
 )
 from test_sim_batch_fleet_status import AT, instance, inventory
 from test_sim_decks import batch_deck_request, write_request
+from test_sim_job_status_requestless import _requestless_batch_env
 
 IDENTITY = {"request_sha256", "unit_count", "shard_index", "shard_count"}
+
+
+@pytest.fixture(autouse=True)
+def fleet_environment(tmp_path, monkeypatch):
+    _requestless_batch_env(tmp_path, monkeypatch)
 
 
 @pytest.fixture
@@ -241,6 +247,28 @@ def test_a_single_submit_only_job_is_its_whole_request(tmp_path, bucket, capsys,
     }
     _live_fleet(bucket, job_id)
     assert _own(_list(capsys, case(tmp_path))) == [job_id]
+
+
+@pytest.mark.parametrize("hosts", [1, 2])
+def test_corner_lookup_matches_the_receipt_with_only_submission_settings(
+    tmp_path, bucket, capsys, hosts
+):
+    path = corner_case(
+        tmp_path, batch={"max_concurrent_jobs": 2}, corners={"temperature_c": [0, 27]}
+    )
+    receipt = sim.run_sim(
+        str(path), submit_only=True, hosts=hosts, artifacts_dir=str(tmp_path / "out")
+    )
+    jobs = (
+        [row["job_id"] for row in receipt["shards"]]
+        if hosts > 1
+        else [receipt["job_id"]]
+    )
+    _live_fleet(bucket, *jobs)
+
+    listed = _list(capsys, path)
+    assert listed["request_sha256"] == receipt["request_sha256"]
+    assert _own(listed) == sorted(jobs)
 
 
 @pytest.mark.parametrize(

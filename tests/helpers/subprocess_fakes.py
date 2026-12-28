@@ -109,7 +109,9 @@ def read_job_contract(argv, specs):
         return fake_completed(content)
     assert uri.endswith("/job.json") and destination == "-"
     spec = specs.get(uri.split("/")[-2])
-    return fake_completed(json.dumps(spec.to_job_json() if spec else {"cmd": "true"}))
+    # A submitted job always states its bound; the smallest fits any assessment.
+    stored = spec.to_job_json() if spec else {"cmd": "true", "timeout_seconds": 1}
+    return fake_completed(json.dumps(stored))
 
 
 class FakePopen:
@@ -317,6 +319,16 @@ def replay_upload(
 #: #5539). Usable as a `_FakeRunner.queue` key / `argvs_matching` needle
 #: where the pre-#5539 tests matched a single object's key.
 INPUTS_UPLOAD_ARGV = "/inputs --recursive"
+
+
+def job_upload_of(argv: list[str]) -> tuple[str, str] | None:
+    """The local file and remote key for a job.json upload, regardless of metadata."""
+    if "cp" not in argv:
+        return None
+    source, key = argv[argv.index("cp") + 1 : argv.index("cp") + 3]
+    if key.startswith("s3://") and key.endswith("/job.json"):
+        return source, key
+    return None
 
 
 def inputs_upload_of(argv: list[str]) -> tuple[str, str] | None:

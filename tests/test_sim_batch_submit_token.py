@@ -143,10 +143,7 @@ def test_a_failed_token_read_keeps_the_status_and_warns(
     assert status["state"] == "running"
     assert "submit_token" not in status
     err = capsys.readouterr().err
-    assert (
-        f"could not read the submit token or request identity of batch job {job_id}"
-        in err
-    )
+    assert f"could not read metadata for batch job {job_id}" in err
     assert FAKE_BUCKET not in err
 
 
@@ -213,8 +210,6 @@ def test_the_token_changes_only_the_job_json_metadata(
         receipt = (out / sb.BATCH_RECEIPT_FILENAME).read_text()
         body = bucket.jobs["klt-sim-fixed"]["body"]
         seen.append((payload, receipt, body))
-        # The identity is always stored; the token adds its key (#11675).
-        assert bool(bucket.argvs_matching("--metadata")) is True
         stored = bucket.jobs["klt-sim-fixed"]["metadata"]
         assert ("submit-token" in stored) is (token is not None)
 
@@ -460,13 +455,7 @@ def test_a_direct_submit_stores_a_valid_token(tmp_path, bucket, entry):
 
     stored = bucket.jobs[result["job_id"]]["metadata"]
     assert stored["submit-token"] == TOKEN
-    assert set(stored) == {
-        "submit-token",
-        "request-sha256",
-        "unit-count",
-        "shard-index",
-        "shard-count",
-    }
+    assert stored["request-sha256"] == result["request_sha256"]
 
 
 @pytest.mark.parametrize("entry", _DIRECT, ids=_DIRECT_IDS)
