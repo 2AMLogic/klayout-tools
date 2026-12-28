@@ -14,10 +14,12 @@ Neighbour geometry does not contribute to the entry's density.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 from .fill import _layer_region
+from .fill_rules_enclosure import _drawn_polygons
+from .fill_rules_exact import clear_of
 from .fill_rules_file import FillRule
 
 
@@ -58,6 +60,53 @@ def free_area(
     free = area - blocked - keep_off
     free.merge()
     return free
+
+
+def slope_filter(
+    kdb: Any,
+    layout: Any,
+    top_cell: Any,
+    rule: FillRule,
+    area: Any,
+    file_rules: Sequence[FillRule],
+    dbu: float,
+) -> Callable[[list[Any]], list[Any]]:
+    """A filter for the sites :func:`free_area` yields: those that do keep
+    ``rule``'s distances from the sloped edges as drawn, and do not cross a
+    sloped edge of ``area``. The free area itself has those edges rounded to
+    the dbu. Fill placed in this run is rectangles, so needs no such test."""
+    groups = []
+    for lay, spacing in _keep_outs(rule, file_rules):
+        sloped = [
+            polygon
+            for polygon in _drawn_polygons(kdb, layout, top_cell, lay)
+            if not polygon.is_rectilinear()
+        ]
+        if sloped:
+            groups.append((sloped, round(spacing / dbu)))
+    limit = [p.dup() for p in area.each_merged() if not p.is_rectilinear()]
+
+    def clear(sites: list[Any]) -> list[Any]:
+        sites = clear_of(kdb, limit, 0, sites, solid=False)
+        for sloped, margin in groups:
+            sites = clear_of(kdb, sloped, margin, sites)
+        return sites
+
+    return clear
+
+
+def _keep_outs(
+    rule: FillRule, file_rules: Sequence[FillRule]
+) -> Iterator[tuple[tuple[int, int], float]]:
+    """``(layer, distance)`` of every layer of the input ``rule``'s fill keeps
+    off, as :func:`free_area` does."""
+    fill_layers = {other.layer: other.fill_layers for other in file_rules}
+    for lay in (rule.layer, *rule.fill_layers):
+        yield lay, rule.spacing_um
+    yield from zip(rule.exclude_layers, rule.exclude_spacing_um, strict=True)
+    for neighbour, spacing in _neighbours(rule, file_rules).items():
+        for lay in (neighbour, *fill_layers.get(neighbour, ())):
+            yield lay, spacing
 
 
 def spacing_report(rule: FillRule) -> dict[str, dict[str, float]]:

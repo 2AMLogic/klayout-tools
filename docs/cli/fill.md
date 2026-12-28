@@ -118,7 +118,12 @@ given. A small file:
   A later rectangle keeps `fill_gap_um` from the fill already chosen on each
   axis and never overlaps it, shares the lattice origin, and counts toward the
   same `min_density` / `max_density` totals. Every listed rectangle must fit
-  `grid_um` with its gap. One rectangle, however written, behaves as before.
+  `grid_um` with its gap. One rectangle, however written, behaves as a single
+  size does.
+- Beside a sloped edge, a rectangle's clearance is decided exactly from the
+  shapes as drawn: it does not cross the edge, and it keeps `spacing_um`, a
+  marker's distance and a `spacing_to` distance by Euclidean measure. This
+  holds for one size or several.
 - `grid_um` puts the rectangles on a lattice counted from the layout origin:
   each sits at `i*x, j*y`, so it lines up with a regular gate or fin pattern.
   Each pitch must fit every listed rectangle plus its gap on that axis. The
@@ -284,7 +289,10 @@ With `min_density` a window is filled until it reaches the minimum; with
 `max_density` never past the maximum; with neither, every free tile is used.
 A tile that crosses a window edge counts its clipped area in **every** window
 it overlaps, so a maximum is never exceeded by added fill, whatever the tile
-size. A window already above the maximum from its drawn shapes gets no fill
+size. Areas are not rounded to whole database units: half a square unit of a
+sloped shape counts, and a window side cuts it where it crosses (a sloped
+boundary's own cut is rounded to the unit). A window already above the maximum
+from its drawn shapes gets no fill
 and is reported. After filling, each window still below the minimum, or above
 the maximum, is listed in that layer's `misses`: by window, and with the
 limit missed.

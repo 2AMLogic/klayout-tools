@@ -55,7 +55,6 @@ from ._layout import bbox_um_dict
 from .fill import (
     DEFAULT_WINDOW_UM,
     FillError,
-    _area,
     _density_stats_of,
     _exclusion_region,
     _finite_positive,
@@ -66,9 +65,10 @@ from .fill import (
     _write_fill,
 )
 from .fill_rules_enclosure import enclosed_candidates
+from .fill_rules_exact import covered_areas, twice_area
 from .fill_rules_file import FillRule, fill_order, load_fill_rules
 from .fill_rules_sizes import select_sizes
-from .fill_rules_spacing import free_area, spacing_report
+from .fill_rules_spacing import free_area, slope_filter, spacing_report
 
 #: A window counts as at a density limit while it is within this of it, so a
 #: limit that is exactly met is neither refused nor reported as missed.
@@ -223,20 +223,18 @@ class _Tiling:
     regular lattice (``fill._windows``) they tile."""
 
     def __init__(self, kdb: Any, bounds: Any, window_dbu: int) -> None:
+        self.kdb = kdb
         self.window_dbu = window_dbu
         self.windows = _windows(kdb, bounds, window_dbu)
         self.regions = [kdb.Region(win) & bounds for win in self.windows]
-        self.areas: list[float] = [_area(region) for region in self.regions]
+        self.areas: list[float] = [twice_area(r) / 2 for r in self.regions]
         box = bounds.bbox()
         self.origin = (box.left, box.bottom)
         self.columns = -(-(box.right - box.left) // window_dbu)
 
     def covered(self, region: Any) -> list[float]:
         """``region``'s area inside each window, in dbu^2."""
-        return [
-            _area(region & window) if area else 0.0
-            for window, area in zip(self.regions, self.areas, strict=True)
-        ]
+        return covered_areas(self.kdb, region, self.regions)
 
     def overlapped(self, tile: Any) -> list[tuple[int, float]]:
         """(window index, the tile's area inside it) for every window the tile
@@ -290,7 +288,8 @@ def _fill_rule(
 
     before = tiling.covered(drawn)
     floors, caps = _limits(rule, tiling.areas)
-    split, used = select_sizes(
+    clear = slope_filter(kdb, layout, top_cell, rule, area, file_rules, dbu)
+    split, used, covered = select_sizes(
         kdb,
         rule,
         free,
@@ -300,21 +299,11 @@ def _fill_rule(
         caps,
         dbu,
         lambda sites: enclosed_candidates(
-            kdb, layout, top_cell, rule.enclosed_by, sites, placed, dbu
+            kdb, layout, top_cell, rule.enclosed_by, clear(sites), placed, dbu
         ),
     )
-    after = drawn + _region(kdb, [box for boxes in split for box in boxes])
-    after.merge()
-    covered = tiling.covered(after)
     entry = _entry(rule, split, used, before, covered, tiling, floors, caps, dbu)
     return entry, list(zip(rule.fill_layers, split, strict=True))
-
-
-def _region(kdb: Any, boxes: list[Any]) -> Any:
-    region = kdb.Region()
-    for box in boxes:
-        region.insert(box)
-    return region
 
 
 def _limits(

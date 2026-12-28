@@ -12,5 +12,8 @@
   first listed rectangle and adds `fill_sizes_used`, the rectangles that
   added fill with their shape counts. With `enclosed_by` (#11066), each size's
   sites are filtered in turn. A number or a flat `[width, length]`
-  behaves exactly as before; a size list of the wrong shape, or a pitch too
-  small for a listed rectangle, exits `1` with the error envelope.
+  is one size; a size list of the wrong shape, or a pitch too small for a
+  listed rectangle, exits `1` with the error envelope. Beside sloped edges,
+  clearances and window areas are now decided exactly from the shapes as
+  drawn, for one size too, so a rectangle that crossed a sloped edge or
+  passed a density cap by rounding is no longer placed.

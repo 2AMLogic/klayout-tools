@@ -1,0 +1,142 @@
+"""Exact clearances and areas of ``klt fill --rules`` beside sloped edges
+(issue #11049): what is written is checked by inequalities on the coordinates,
+not by KLayout's region operations."""
+
+from __future__ import annotations
+
+import klayout.db as kdb
+import pytest
+
+from helpers.fill_rules_fixture import (
+    FIN,
+    FIN_FILL,
+    GATE,
+    NO_FILL,
+    PRB,
+    entry,
+    fill_in,
+    rules,
+    run,
+)
+from klayout_tools.fill_rules_exact import covered_areas
+
+
+def _whole_um(tmp_path, shapes):
+    """A layout at a 1 um database unit, so that a sloped edge is crossed far
+    from a whole unit: ``shapes`` as ``(layer, vertices)``."""
+    layout = kdb.Layout()
+    layout.dbu = 1.0
+    top = layout.create_cell("TOP")
+    for lay, vertices in shapes:
+        polygon = kdb.Polygon([kdb.Point(*p) for p in vertices])
+        top.shapes(layout.layer(*lay)).insert(polygon)
+    src = tmp_path / "in.gds"
+    layout.write(str(src))
+    return src
+
+
+def _boxes(path, lay):
+    """The fill on ``lay`` as ``(x0, y0, x1, y1)``, not merged."""
+    fill, _ = fill_in(path, lay)
+    return [(b.left, b.bottom, b.right, b.top) for b in (p.bbox() for p in fill.each())]
+
+
+def test_a_fallback_tile_is_tested_against_the_outline_as_drawn(tmp_path):
+    src = _whole_um(tmp_path, [(FIN, [(0, 0), (16, 0), (0, 26)])])
+    path = rules(tmp_path, entry(fill_size_um=[[5, 5], [3, 4]], max_density=0.60))
+    out = tmp_path / "out.gds"
+
+    run(src, path, out, extent_um=(0, 0, 16, 26), window_um=26)
+
+    # The drawing is 13x + 8y < 208: a box is clear of it when its lower left
+    # corner is on the other side.
+    tiles = _boxes(out, FIN_FILL)
+    assert {(t[2] - t[0], t[3] - t[1]) for t in tiles} == {(5, 5), (3, 4)}
+    assert all(13 * x0 + 8 * y0 >= 208 for x0, y0, _x1, _y1 in tiles)
+
+
+def test_the_density_cap_counts_half_square_units(tmp_path):
+    """The drawing covers 0.5 of the 100: a 3 x 3 fallback after three 4 x 4
+    tiles would make 57.5, past the cap of 57."""
+    src = _whole_um(tmp_path, [(FIN, [(9, 9), (10, 9), (10, 10)])])
+    path = rules(tmp_path, entry(fill_size_um=[[4, 4], [3, 3]], max_density=0.57))
+    out = tmp_path / "out.gds"
+
+    report = run(src, path, out, extent_um=(0, 0, 10, 10), window_um=10)
+
+    e = report["layers"][0]
+    tiles = _boxes(out, FIN_FILL)
+    assert 0.5 + sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in tiles) == 48.5
+    assert e["density_before"]["max"] == 0.005
+    assert e["density_after"]["max"] == 0.485
+    assert e["target_reached"] is True
+
+
+def test_a_window_side_cuts_a_sloped_shape_exactly(tmp_path):
+    """The edge from (10, 0) to (0, 3) crosses the window side x = 5 at
+    y = 1.5, leaving 11.25 and 3.75 of the triangle."""
+    src = _whole_um(tmp_path, [(FIN, [(0, 0), (10, 0), (0, 3)])])
+    path = rules(tmp_path, entry(fill_size_um=[1, 1]))
+    out = tmp_path / "out.gds"
+
+    report = run(src, path, out, extent_um=(0, 0, 10, 5), window_um=5)
+
+    e = report["layers"][0]
+    tiles = _boxes(out, FIN_FILL)
+    assert all(3 * x0 + 10 * y0 >= 30 for x0, y0, _x1, _y1 in tiles)
+    assert (e["density_before"]["min"], e["density_before"]["max"]) == (0.15, 0.45)
+    left = sum(1 for x0, *_ in tiles if x0 < 5)
+    assert e["density_after"]["min"] == min(11.25 + left, 3.75 + len(tiles) - left) / 25
+
+
+def test_a_hole_in_a_sloped_shape_is_not_counted():
+    outer = kdb.Polygon([kdb.Point(*p) for p in [(0, 0), (10, 0), (10, 9), (0, 10)]])
+    outer.insert_hole([kdb.Point(*p) for p in [(2, 2), (6, 2), (6, 6), (2, 6)]])
+    windows = [kdb.Region(kdb.Box(0, 0, 5, 10)), kdb.Region(kdb.Box(5, 0, 10, 10))]
+
+    areas = covered_areas(kdb, kdb.Region(outer), windows)
+
+    # Under the edge y = 10 - x/10: 48.75 and 46.25, less the hole's 12 and 4.
+    assert areas == [36.75, 42.25]
+
+
+def test_a_sloped_boundary_holds_every_tile(tmp_path):
+    """The boundary is 13x + 8y <= 208, drawn on prBoundary."""
+    src = _whole_um(tmp_path, [(PRB, [(0, 0), (16, 0), (0, 26)])])
+    path = rules(tmp_path, entry(fill_size_um=[[5, 5], [3, 4]]))
+    out = tmp_path / "out.gds"
+
+    run(src, path, out, boundary="prBoundary", extent_um=None, window_um=26)
+
+    tiles = _boxes(out, FIN_FILL)
+    assert tiles
+    assert all(13 * x1 + 8 * y1 <= 208 for _x0, _y0, x1, y1 in tiles)
+
+
+@pytest.mark.parametrize(
+    "layer, overrides",
+    [
+        (FIN, {"spacing_um": 2}),
+        (GATE, {"spacing_to": {"20/0": 2}}),
+        (NO_FILL, {"exclude_layers": [{"layer": list(NO_FILL), "spacing_um": 2}]}),
+    ],
+)
+def test_each_distance_is_kept_from_a_sloped_edge_as_drawn(tmp_path, layer, overrides):
+    """A tile's lower left corner is its nearest point to the edge
+    13x + 8y = 208: it is 2 um or more away where 13x + 8y - 208 >= 2 * |(13, 8)|."""
+    src = _whole_um(tmp_path, [(layer, [(0, 0), (16, 0), (0, 26)])])
+    path = rules(tmp_path, entry(fill_size_um=[[5, 5], [3, 4]], **overrides))
+    out = tmp_path / "out.gds"
+
+    run(src, path, out, extent_um=(0, 0, 30, 30), window_um=30)
+
+    tiles = _boxes(out, FIN_FILL)
+    assert tiles
+    for x0, y0, _x1, _y1 in tiles:
+        # Clear of the triangle's three sides' half-planes by the distance.
+        past_slope = 13 * x0 + 8 * y0 - 208
+        assert (
+            (past_slope > 0 and past_slope**2 >= 4 * (13**2 + 8**2))
+            or x0 >= 18
+            or y0 >= 28
+        )

@@ -36,10 +36,10 @@ def select_sizes(
     caps: list[float] | None,
     dbu: float,
     enclose: Callable[[list[Any]], list[Any]],
-) -> tuple[list[list[Any]], list[tuple[tuple[float, float], int]]]:
-    """The fill of one rule inside ``free``: ``(split, used)``, the boxes of
-    each fill layer in file order and ``(size, shape count)`` of each listed
-    rectangle that added fill.
+) -> tuple[list[list[Any]], list[tuple[tuple[float, float], int]], list[float]]:
+    """The fill of one rule inside ``free``: ``(split, used, covered)``, the
+    boxes of each fill layer in file order, ``(size, shape count)`` of each
+    listed rectangle that added fill and each window's covered area with them.
 
     ``before`` is each window's covered area without the new fill; ``floors``
     and ``caps`` are the density limits in the same terms. ``enclose`` returns
@@ -78,7 +78,7 @@ def select_sizes(
             continue
         used.append((size, len(picked)))
         _split(split, picked, dims, anchor[0])
-    return split, used
+    return split, used, have
 
 
 def _dims(rule: FillRule, index: int, dbu: float, gap_x: int, gap_y: int) -> _Dims:
