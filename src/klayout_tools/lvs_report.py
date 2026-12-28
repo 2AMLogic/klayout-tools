@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from .lvs_composite_report import environment_block, report_conversion_echo
@@ -79,6 +80,7 @@ def assemble_lvs_report(
     reference_netlist_path: Any,
     prepared_reference: _GateLevelPreparation | None = None,
     extracted_netlist_path: Any,
+    layout_checkpoint: Mapping[str, Any] | None = None,
     equivalent_pins_applied: Any,
     constant_bindings: Any,
     same_nets_hints: Any = (),
@@ -409,6 +411,11 @@ def assemble_lvs_report(
         # Absent for every other reference form.
         **coverage_block(reference_parameter_coverage),
         "mismatches_omitted": omit_mismatches,
+        **(
+            {"layout_checkpoint": checkpoint_block(layout_checkpoint)}
+            if layout_checkpoint
+            else {}
+        ),
         "mismatch_count": len(mismatches),
         "error_count": sum(category_error_counts.values()),
         "category_counts": dict(sorted(category_counts.items())),
@@ -472,3 +479,25 @@ def assemble_lvs_report(
         request_dir=request_dir,
         pdk_root=pdk_root,
     )
+
+
+def checkpoint_block(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``layout_checkpoint`` block of a run that asked for
+    ``options.resume_extract`` (issue #11647): whether it read a retained
+    extraction instead of extracting, where that netlist is, what wrote it,
+    and -- when it extracted after all -- why the checkpoint was not used."""
+    record: Mapping[str, Any] = checkpoint.get("record") or {}
+    return {
+        "requested": True,
+        "resumed": bool(checkpoint.get("resumed")),
+        "path": checkpoint.get("path"),
+        "written_by": (
+            {
+                "klt_version": record.get("klt_version"),
+                "klayout_version": record.get("klayout_version"),
+            }
+            if checkpoint.get("resumed")
+            else None
+        ),
+        "reason": checkpoint.get("reason"),
+    }

@@ -1347,6 +1347,7 @@ def _run_loaded_lvs(
         layout_ignore_devices_warnings,
         layout_deck_missing_warnings,
         extraction_deck,
+        layout_checkpoint,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1548,6 +1549,7 @@ def _run_loaded_lvs(
         reference_netlist_path=ref_stage.reference_netlist_path,
         prepared_reference=reference_preparation,
         extracted_netlist_path=extracted_netlist_path,
+        layout_checkpoint=layout_checkpoint,
         equivalent_pins_applied=comparison.equivalent_pins_applied,
         constant_bindings=comparison.constant_bindings,
         same_nets_hints=comparison.same_nets_hints,
@@ -2122,6 +2124,9 @@ def rerun_lvs_report(
             "sg13g2_passive_pairing",
             "device_correspondence",  # Issue #10568
             "reference_parameter_coverage",  # Issue #10538
+            # Issue #11647: whether this run read a checkpoint is a property
+            # of the run, not of what was compared; a rerun never resumes.
+            "layout_checkpoint",
         )
         if field not in committed
     )
@@ -2307,6 +2312,8 @@ def _resolve_layout(
     apply_resistor_fixed_offset: bool = True,
     deck_missing_findings_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    resume_extract: bool = False,
+    checkpoint_out: dict[str, Any] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2438,6 +2445,60 @@ def _resolve_layout(
             raise LvsError("request.layout.deck is required when layout.file is given")
 
         pin_options = parse_layout_pin_options(layout_spec, engine=engine)
+        # Issue #11647: what a checkpoint must match to stand for the
+        # extraction -- built only when one is written or read.
+        from .lvs_checkpoint import extraction_identity
+
+        identity = (
+            extraction_identity(
+                deck=deck_name,
+                deck_options=deck_options,
+                label_layers=label_layers,
+                abstraction=abstraction,
+                def_net_names=def_net_names,
+                def_pins=def_pins,
+                join_same_named_nets=join_same_named_nets,
+                top=layout_spec.get("top"),
+                pin_options=pin_options,
+                ignore_devices_in_cells=ignore_devices_in_cells,
+                apply_resistor_fixed_offset=(
+                    not combine_devices and apply_resistor_fixed_offset
+                ),
+                engine=engine,
+            )
+            if (keep_extracted or resume_extract)
+            else {}
+        )
+        if resume_extract:
+            resumed, why = _resume_layout_checkpoint(
+                layout_file,
+                request_dir,
+                layout_spec.get("top"),
+                deck_name,
+                deck_options,
+                identity,
+            )
+            if resumed is not None:
+                netlist, checkpoint_path, state, record = resumed
+                if checkpoint_out is not None:
+                    checkpoint_out.update(
+                        resumed=True, path=checkpoint_path, record=record
+                    )
+                if coverage is not None:
+                    coverage.update(state.get("coverage") or {})
+                return (
+                    netlist,
+                    layout_spec["file"],
+                    layout_file,
+                    checkpoint_path,
+                    {},
+                    state.get("pin_renames"),
+                    state.get("abstracted_cells") or [],
+                    pin_options.echo,
+                    {},
+                )
+            if checkpoint_out is not None:
+                checkpoint_out.update(resumed=False, reason=why)
         # Issue #4347: stderr stage/heartbeat narration for the (possibly
         # minutes-long) inline extraction, on `klt extract`'s own timer.
         progress_scope = extract_layout_progress(progress)
@@ -2544,6 +2605,25 @@ def _resolve_layout(
                     f"could not write extracted netlist "
                     f"'{extracted_netlist_path}': {exc}"
                 ) from exc
+            # Issue #11647: what `options.resume_extract` reads back.
+            from ._digest import sha256_file_required
+            from .decks import deck_content_hash
+            from .lvs_checkpoint import write_checkpoint
+
+            write_checkpoint(
+                extracted_netlist_path,
+                top=top_cell_name,
+                layout_path=layout_file,
+                layout_sha256=sha256_file_required(layout_file),
+                deck=deck_name,
+                deck_hash=deck_content_hash(deck_name),
+                extraction=identity,
+                state={
+                    "abstracted_cells": list(_abstracted_cells),
+                    "pin_renames": _pin_renames,
+                    "coverage": dict(coverage or {}),
+                },
+            )
 
         return (
             netlist,
@@ -2622,6 +2702,55 @@ def _resolve_layout(
         {},
         layout_placeholder_classes,
     )
+
+
+def _resume_layout_checkpoint(
+    layout_file: str,
+    request_dir: str,
+    top: str | None,
+    deck_name: str,
+    deck_options: Mapping[str, str] | None,
+    identity: Mapping[str, Any],
+) -> tuple[
+    tuple[kdb.Netlist, str, Mapping[str, Any], dict[str, Any]] | None, str | None
+]:
+    """Issue #11647: the retained netlist of an earlier run of this request,
+    read back in place of the extraction: ``(resumed, None)``, or ``(None,
+    why)`` when there is none this run can use. Narrates either outcome."""
+    from ._digest import sha256_file_required
+    from ._provenance import klayout_version
+    from .decks import deck_content_hash
+    from .extract_progress import announce
+    from .lvs_checkpoint import find_checkpoint, read_checkpoint_netlist, refusal
+
+    layout_sha256 = sha256_file_required(layout_file)
+    found = find_checkpoint(request_dir, top=top, layout_sha256=layout_sha256)
+    if found is None:
+        reason: str | None = (
+            "no extraction checkpoint of this layout is retained under "
+            f"{lvs_artifacts_dir(request_dir)} (write one with "
+            "`options.keep_extracted: true`)"
+        )
+    else:
+        reason = refusal(
+            found.record,
+            deck=deck_name,
+            deck_hash=deck_content_hash(deck_name),
+            extraction=dict(identity),
+            klayout_version=klayout_version(),
+        )
+        if reason is None:
+            netlist, error = read_checkpoint_netlist(
+                found.path, deck_name, deck_options
+            )
+            reason = error
+            if error is None:
+                announce(f"extract_layout resumed from {found.path}")
+                state = found.record.get("state") or {}
+                return (netlist, found.path, state, found.record), None
+        reason = f"{found.path} was not used: {reason}"
+    announce(f"extract_layout runs again: {reason}")
+    return None, reason
 
 
 def read_reference_netlist(

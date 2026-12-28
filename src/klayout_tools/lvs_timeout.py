@@ -46,7 +46,7 @@ from typing import Any
 
 from ._broken_pipe import accepts_line, print_best_effort
 from ._jsonnum import is_finite_number
-from .extract_progress import heartbeat_paused
+from .extract_progress import current_timer, heartbeat_paused
 from .lvs_base import LvsError
 
 #: Seconds between stderr heartbeat lines.
@@ -171,6 +171,13 @@ def _beat(started: float, context: Mapping[str, Any]) -> None:
             f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
             f"({_describe(context)})"
         )
+    # Issue #11647: this line reports for the open `compare` stage, so the
+    # stage's forked heartbeat keeps quiet while it comes (see `_beat`'s
+    # caller: without a deadline this thread cannot run at all, and that
+    # heartbeat writes instead).
+    timer = current_timer()
+    if timer is not None:
+        timer.note_reported()
 
 
 class heartbeat:

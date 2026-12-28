@@ -8,6 +8,7 @@ imports this module only inside ``run_lvs`` so the import graph stays acyclic
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -122,6 +123,7 @@ _REQUEST_SECTION_FIELDS = {
         "strict_reference_parameters",
         "strict_top_level_pin_count",
         "supply_nets",
+        "resume_extract",  # Issue #11647: read the retained extraction.
         SERIALIZED_ROUTE_OPTION,  # Reconstructed by --check --rerun for old reports.
         # Lists what both engines share too: power_connectivity, keep_extracted.
         *_RUNSET_OPTIONS,
@@ -171,6 +173,7 @@ class _LvsRunOptions:
     finfet_bulk: Any
     normalize_stacks: bool
     keep_extracted: Any
+    resume_extract: bool
     combine_devices: Any
     combine_device_classes: Any
     combine_devices_enabled: Any
@@ -315,6 +318,10 @@ def _parse_lvs_run_options(
         layout_spec, reference_spec, options, engine
     )
     keep_extracted = bool(options.get("keep_extracted", False))
+    # Issue #11647: read the retained extraction of an earlier run of this
+    # request instead of extracting again -- the inline `layout.file` shape
+    # of the `klayout` engine alone, the one shape that extracts.
+    resume_extract = _parse_resume_extract(options, layout_spec, engine)
     # Issue #1370: `true`/`false` (the original shape) or a list of
     # device-class names restricting which classes are combined at all --
     # see `_parse_combine_devices`. `combine_devices` below is the resolved
@@ -452,6 +459,7 @@ def _parse_lvs_run_options(
         finfet_bulk=finfet_bulk,
         normalize_stacks=normalize_stacks,
         keep_extracted=keep_extracted,
+        resume_extract=resume_extract,
         combine_devices=combine_devices,
         combine_device_classes=combine_device_classes,
         combine_devices_enabled=combine_devices_enabled,
@@ -497,4 +505,23 @@ def _validate_portable_paths(value: Any) -> bool:
         return False
     if not isinstance(value, bool):
         raise LvsError("request.portable_paths must be a boolean")
+    return value
+
+
+def _parse_resume_extract(
+    options: Mapping[str, Any], layout_spec: Any, engine: str
+) -> bool:
+    """``options.resume_extract`` (issue #11647): ``true`` or ``false``, and
+    only for the inline ``layout.file`` shape under the ``klayout`` engine."""
+    value = options.get("resume_extract", False)
+    if not isinstance(value, bool):
+        raise LvsError("options.resume_extract must be true or false")
+    if value and engine != "klayout":
+        raise LvsError("options.resume_extract is only supported for engine 'klayout'")
+    if value and "netlist" in layout_spec:
+        raise LvsError(
+            "options.resume_extract applies to inline extraction "
+            "(request.layout.file + request.layout.deck): a pre-extracted "
+            "request.layout.netlist is already the saved extraction"
+        )
     return value

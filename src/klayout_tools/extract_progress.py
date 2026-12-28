@@ -16,6 +16,11 @@ narrated ``finished`` line carry (issue #10075). A second timer run inside a
 timer's run -- ``klt lvs``'s inline extraction -- hands its seconds back with
 :meth:`StageTimer.credit`, so the outer report names that stage too (issue
 #11432).
+
+The heartbeat thread needs the interpreter lock, which KLayout holds for the
+whole of some calls, so on a descriptor stream a forked child writes the
+same line once the thread has been silent for a stage too long (issue
+#11647; :mod:`klayout_tools._stall_heartbeat`).
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from contextvars import ContextVar
 from typing import Any, TextIO
 
 from ._broken_pipe import accepts_line, print_best_effort
+from ._stall_heartbeat import Stall, fork_stall
 
 # Seconds between "still running" lines while one stage is open.
 HEARTBEAT_INTERVAL_S = 30.0
@@ -85,6 +91,10 @@ class StageTimer:
         # the outermost one and restarted when it exits, unless closed since.
         self._pauses = 0
         self._closed = False
+        # Issue #11647: the forked heartbeat for a stage whose native call
+        # holds the interpreter lock, `None` without a descriptor stream.
+        self._stall: Stall | None = None
+        self._count_published = 0.0
 
     def _emit(self, message: str) -> None:
         # Progress must never change a run's outcome: a line that a full,
@@ -141,6 +151,7 @@ class StageTimer:
                 # cannot ask) stalls only this thread and never a stage
                 # transition in the extraction thread.
                 self._emit(line)
+            self._reported()
 
     @contextlib.contextmanager
     def heartbeat_paused(self) -> Iterator[None]:
@@ -153,6 +164,9 @@ class StageTimer:
         without it, and is started again when the block exits: the next line
         comes a full interval later, never right behind the caller's last.
         Blocks nest: the heartbeat resumes when the outermost one exits.
+
+        The block's own lines count through :meth:`note_reported`; the forked
+        heartbeat (issue #11647) writes for a block that goes silent too.
         """
         self._pauses += 1
         resume = self._pauses == 1 and self._halt()
@@ -165,6 +179,9 @@ class StageTimer:
 
     def start(self) -> None:
         self._closed = False
+        if self._progress and self._stall is None:
+            # Before the thread: forked with the one thread there is.
+            self._stall = fork_stall(self, self._heartbeat_s)
         if self._progress and self._thread is None:
             # A fresh event per thread, so one that `_halt` could not join in
             # time still ends on its own and never beats alongside this one.
@@ -192,12 +209,40 @@ class StageTimer:
         if self._cursor is not None:
             self._close(self._cursor)
             self._cursor = None
+        if self._stall is not None:
+            self._stall.stop()
+            self._stall = None
+
+    def _publish(self, message: dict[str, Any], *, ack: bool = False) -> bool:
+        """Send ``message`` to the forked heartbeat; whether it acknowledged
+        (always, without one)."""
+        if self._stall is None:
+            return True
+        seq = self._stall.send(message | {"ack": ack})
+        if not ack or self._stall.acknowledged(seq):
+            return True
+        # Silent past the deadline: gone, so no later close waits for it.
+        self._stall.stop()
+        self._stall = None
+        return False
+
+    def note_reported(self) -> None:
+        """A line was written for the open stage by someone other than the
+        heartbeat thread (:mod:`klayout_tools.lvs_timeout`'s compare
+        heartbeat): the forked one restarts its silence count."""
+        if self._stall is not None:
+            self._stall.send({"reported": True})
+
+    def _reported(self) -> None:
+        if self._stall is not None:
+            self._stall.send({"reported": True})
 
     def _open(self, name: str, note: str | None, count: _Count | None) -> _Saved:
         with self._lock:
             saved = (self._current, self._child_seconds)
             self._current = (name, time.monotonic(), count)
             self._child_seconds = 0.0
+            self._publish({"current": self._current})
             if self._narrate_stages:
                 suffix = f" -- {note}" if note else ""
                 self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
@@ -213,13 +258,16 @@ class StageTimer:
             # stage alone, so sum(stages) never exceeds the wall total.
             exclusive = max(took - self._child_seconds, 0.0)
             self._stages[name] = self._stages.get(name, 0.0) + exclusive
+            self._current = previous
+            self._child_seconds = previous_child + took
+            # The forked heartbeat is quiet for this stage once it has
+            # taken the close, so its last line precedes `finished`.
+            self._publish({"current": self._current}, ack=self._narrate_stages)
             if self._narrate_stages:
                 self._emit(
                     f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
                     f"{self._count_suffix(count)}"
                 )
-            self._current = previous
-            self._child_seconds = previous_child + took
 
     @contextlib.contextmanager
     def stage(
@@ -262,6 +310,12 @@ class StageTimer:
         if self._current is not None:
             name, started, _ = self._current
             self._current = (name, started, (done, total, unit))
+            # The forked heartbeat reads the count at its next line, so a
+            # loop's per-item calls reach it a few times a second at most.
+            now = time.monotonic()
+            if self._stall is not None and now - self._count_published >= 0.25:
+                self._count_published = now
+                self._publish({"count": self._current[2]})
 
     def credit(self, name: str, seconds: float, report: dict[str, Any]) -> None:
         """Count ``seconds`` another timer measured as stage ``name`` (#11432).
@@ -382,6 +436,19 @@ def stage_count(done: int, total: int, *, unit: str) -> None:
     timer = _active.get()
     if timer is not None:
         timer.stage_count(done, total, unit=unit)
+
+
+def announce(message: str) -> None:
+    """Write one narrated ``<label>: <message>`` line on the active timer,
+    in either progress mode; nothing without a timer or without progress.
+
+    For an event of a stage that is no stage of its own, like a run resuming
+    from a checkpoint (issue #11647): the heartbeat-only mode gets it too, as
+    such a run is never the short one that mode keeps silent.
+    """
+    timer = _active.get()
+    if timer is not None:
+        timer._emit(message)
 
 
 @contextlib.contextmanager
