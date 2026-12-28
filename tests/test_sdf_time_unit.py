@@ -136,6 +136,12 @@ def _cell(inner: str) -> str:
             "(DELAY (ABSOLUTE (IOPATH A Y (1::3) (::) ())))",
             "(IOPATH A Y (0.001::0.003) (::) ()))",
         ),
+        # OpenSTA rounds each member after computing typ from unrounded values.
+        # Rescaling preserves the typ written by OpenSTA.
+        (
+            "(TIMINGCHECK (SETUP (negedge D) (posedge CLK) (44.373:44.374:44.374)))",
+            "(SETUP (negedge D) (posedge CLK) (0.044373:0.044374:0.044374)))",
+        ),
         # A value list spelled like an edge keyword is still a value.
         ("(DELAY (ABSOLUTE (IOPATH A Y (10) (01))))", "(IOPATH A Y (0.010) (0.001)))"),
         # Edge port specs with bus indices and escaped identifiers.

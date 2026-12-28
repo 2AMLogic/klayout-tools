@@ -255,7 +255,11 @@ def test_the_merged_and_curated_statements_differ_where_the_models_do():
         curated["shared_supply_ground"]["scope"]
         != _PATHS["shared_supply_ground"]["scope"]
     )
-    assert "star" not in _PATHS["shared_supply_ground"]["scope"]
+    # Both write a star now (issue #11528); the merged statement is the one
+    # that names the terminal join and the lumped fallback.
+    merged = _PATHS["shared_supply_ground"]["scope"]
+    assert "terminal join" in merged and "no mappable terminal" in merged
+    assert "terminal join" not in curated["shared_supply_ground"]["scope"]
 
 
 # --- Text rendering -------------------------------------------------------- #

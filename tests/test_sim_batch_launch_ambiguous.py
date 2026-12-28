@@ -78,7 +78,7 @@ def test_an_ambiguous_reservation_diagnostic_is_never_launched_twice(
     assert len(runner.argvs_matching("--apply")) == 1
     assert runner.allocated == ["job-1"]
     # Not a refusal: no wait is spent and the shard map is not reset.
-    assert clock.sleeps == [] and phases == ["launching"]
+    assert clock.sleeps == [] and phases == ["launching", "launch_ended"]
     assert "requested no instance" not in str(error)
     for secret in (_FAKE_ACCESS_KEY, _FAKE_SESSION, "tagging failed"):
         assert secret not in str(error)
