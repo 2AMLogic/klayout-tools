@@ -427,7 +427,7 @@ def committed_view(result: Mapping[str, Any]) -> dict[str, Any]:
     view = {
         key: value
         for key, value in result.items()
-        if key not in ("skipped_checks", "records")
+        if key not in ("skipped_checks", "records", "resolve")
     }
     view["attestation"] = _judgment_block(result["attestation"])
     view["summary"] = _COUNTS.sub(": attestation checks", result["summary"])

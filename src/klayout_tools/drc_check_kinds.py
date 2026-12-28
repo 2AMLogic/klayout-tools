@@ -47,6 +47,13 @@ _TWO_LAYER_CHECKS = {
 # `_run_area_check` rather than `_run_check`. See `DrcRule.area_min_dbu2`/
 # `area_max_dbu2`.
 _AREA_CHECKS = {"area"}
+# Two-layer check kind (issue #11665) that is a plain boolean rather than a
+# distance: every whole `other_layer` polygon sharing *area* with the checked
+# region is one violation (`Region.overlapping`; a boundary touch alone is
+# not). Reports polygons, not edge pairs -- `drc_no_overlap.run_no_overlap_check`. The
+# user is gf180mcu's `MIMTM.10` (`mim.no_overlap.via3.1`): no `Via3` on the MiM
+# virtual bottom plate, a `DerivedLayer` region. No threshold is read.
+_NO_OVERLAP_CHECKS = {"no_overlap"}
 # Single-layer check kind (issue #812) with no native `Region` primitive at
 # all -- computed via windowed area accounting, `_run_density_check`. See
 # `DrcRule.density_window_um`/`density_min`/`density_max`.
@@ -97,6 +104,7 @@ _NON_DISTANCE_CHECKS = (
     | _BOUNDARY_CHECKS
     | _COMP_COVERAGE_CHECKS
     | _TAP_DISTANCE_CHECKS
+    | _NO_OVERLAP_CHECKS
     | {EDGE_STRADDLE}
 )
 

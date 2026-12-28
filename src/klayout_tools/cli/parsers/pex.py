@@ -487,6 +487,14 @@ def add_pex_parser(
     # The `klt extract` passthrough flags live in their own module (size
     # ratchet): they are forwarded verbatim and shape no measurement leg.
     add_pex_extraction_args(pex_parser)
+    pex_parser.add_argument(
+        "--no-progress",
+        action="store_true",
+        help=(
+            "suppress the heartbeat a long --resistance-graph run prints to stderr "
+            "when not a TTY (issue #11256); diagnostics and results are unchanged"
+        ),
+    )
     add_pex_check_args(pex_parser)
     _add_format_arg(pex_parser)
     pex_parser.set_defaults(func=pex_check_cmd.run)
