@@ -17032,16 +17032,18 @@ written or submitted.
   },
   "instance_count": 3,
   "diagnostics": [ { "severity": "warning", "code": "model_option_excluded", "...": "..." } ],
+  "unjudged": [],
   "provenance": { "pdk": { "name": "gf180mcuD", "source": "search root: ~/.ciel", "version": "open_pdks f6eeac7d..." } }
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted). `clean` — the variant's capability is known and nothing excluded is instantiated (exit `0`). `not_checked` — the capability is unknown, so nothing was judged (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read. |
+| `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted); it still holds when `unjudged[]` is non-empty. `clean` — the variant's capability is known, nothing excluded is instantiated and `unjudged[]` is empty, so every referenced model was judged (exit `0`). `not_checked` — the capability is unknown, so nothing was judged, or the capability is known but a referenced model is listed in `unjudged[]` and no warning was emitted, so that model has no verdict (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read or on a model that could not be judged. |
 | `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `runset_not_paired`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `option_value_rewritten`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing; `runner_cause` is non-null only with `runner_binding_unreadable`. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
+| `unjudged` | Referenced models no verdict covers, each with `model`, `option`, `reason` and `instances`; `[]` when every referenced model was judged. With no diagnostic, a non-empty list makes `status` `not_checked` — see "What `--check-models` could not judge" above. |
 | `provenance` | The shared block; `provenance.pdk` names the variant, its source and version, and `provenance.input` pins the netlist by hash. |
 
 `--fail-on-diagnostic model_option_excluded` applies here with the same
@@ -18664,7 +18666,9 @@ finding, `4` the operating point itself produced no trustworthy result. See
 Under `--check-models` (issue #10314): `0` is `clean` or `findings` — the
 `model_option_excluded` warning is not a failure unless
 `--fail-on-diagnostic model_option_excluded` promotes it to `1` — `4` is
-`not_checked` (the variant's runset cannot be read, so nothing was judged),
+`not_checked` (the variant's runset cannot be read, so nothing was judged, or
+the capability is known but a referenced model is in `unjudged[]` with no
+warning, so that model went unjudged),
 `1` an unresolvable `--pdk` variant, an unreadable netlist or a promoted
 warning, and `2` a usage error (including neither `--pdk` nor `$PDK`). See "Models the variant's options exclude"
 above.
