@@ -1206,9 +1206,10 @@ quadrature. `examples/em/substrate_eddy/results.json` records the solver
 revision, parameters, mesh sizes, residuals, iterations and impedances.
 
 **Fixture.** A square loop of four 2 x 2 um bars, 100 um outside. The
-bar bottoms are 5 um above the wafer surface, which is 2 um above the top
-of a 3 um epi (er 3.9). The 750 um 0.01 ohm cm (1e4 S/m, er 11.9) wafer
-has a perfect ground plane at its back, with er 3.9 above the loop, at
+3 um epi (er 3.9) sits on the wafer surface. The bar bottoms are 2 um
+above the epi, 5 um above the wafer surface. The 750 um 0.01 ohm cm
+(1e4 S/m, er 11.9) wafer has a perfect ground plane at its back, with
+er 3.9 above the loop, at
 1 GHz and 10 GHz. `klt mom` carries a box's current between the centres of
 its end faces, so each box here ends at the corner-square centres (1 and
 99 um) and the four 98 um centrelines close. The mesh-path checks above use
@@ -1216,8 +1217,10 @@ abutting boxes, whose centrelines stop sqrt(2) um apart at each corner;
 they are not this excitation. Adjacent closed-path boxes overlap, so
 `compare.py` solves each pair of opposite sides separately and adds the two
 signed sums (perpendicular currents do not couple in the correction), on a
-1 um axial mesh (the 5 um default moves it by at most 5e-4 relative). It
-refuses to run a path whose ends do not meet. The FEM prescribes the same
+0.25 um axial mesh. The correction converges there in the square of the
+segment size: the 5 um default and the 1 um mesh are within 5e-4 and 2e-5
+of it. `compare.py` refuses to run a path whose ends do not meet. The FEM
+prescribes the same
 1 A loop current as a divergence-free volumetric impressed current in the
 bars (lossless background, the reading the kernel gives its endpoints),
 turning at the same corner-square centres, and takes its reaction with the
@@ -1228,15 +1231,16 @@ scales as `1/w^2` and buried the inductive reaction by five orders of
 magnitude, so the corners now route the current exactly (the driver's module
 docs). Each side is compared as conductivity on minus off. The sigma-off
 value is not zero on either side: on `klt mom` it is the image of the loop
-in the ground plane 1500 um down, `-j3.34e-5` and `-j3.34e-4` ohm, and the
-subtraction removes it the same way from both.
+in the ground plane at the back of the wafer, `-j3.34e-5` and `-j3.34e-4` ohm.
+The subtraction removes it the same way from both.
 
-**Mesh and box.** The three coarse boxes use the same cells in their shared
-volume, with 2 µm initial lateral and depth steps. The fine run keeps the
-larger box fixed and starts at 1.5 µm in both directions. The growth ratios
-are 2 laterally and above the loop and 1.9 into the wafer. The nominal
-maximum steps are 64 µm and 80 µm, respectively. Every run uses the same
-750 µm wafer and constrains all tangential edges on the six PEC faces.
+**Mesh and box.** The four coarse boxes use the same cells in their shared
+volume, with 2 µm initial lateral and depth steps; each larger one lands
+its walls on grid planes of the smaller ones. The two fine runs keep the
+496 µm box and start at 1.5 µm and then 1 µm in both directions. The growth
+ratios are 2 laterally and above the loop and 1.9 into the wafer. The
+nominal maximum steps are 64 µm and 80 µm, respectively. Every run uses the
+same 750 µm wafer and constrains all tangential edges on the six PEC faces.
 
 | Run | Lateral half-width, µm | Ceiling, µm | Initial step, µm | Interior dofs |
 | --- | ---: | ---: | ---: | ---: |
@@ -1244,8 +1248,26 @@ maximum steps are 64 µm and 80 µm, respectively. Every run uses the same
 | `box_368_coarse` | 368 | 325 | 2 | 168,748 |
 | `box_496_coarse` | 496 | 389 | 2 | 225,381 |
 | `box_496_fine` | 496 | 389 | 1.5 | 311,936 |
+| `box_624_coarse` | 624 | 517 | 2 | 302,055 |
+| `box_496_finer` | 496 | 389 | 1 | 331,698 |
 
-All 16 solves reached a relative residual of 1e-10 or better. The driver
+`examples/em/substrate_eddy/mesh_axes.json` records every run's grid axes
+from the driver's `--mesh-only` report. The 624 µm box adds two 64 µm
+cells per side and two above the ceiling and changes no cell inside the
+496 µm box. The 1 µm mesh does not refine every cell of the 1.5 µm mesh:
+the initial step only starts the geometric sequences outside the loop, in
+the upper wafer and in the epi. It takes the first lateral cell outside the
+bars and the first cell above them from 1.5 to 1 µm (then 3 → 2, 6 → 4,
+12 → 8, 24 → 16 and 48 → 32 µm), the epi from two 1.5 µm cells to three
+1 µm cells and the wafer's first seven cells by 1.56× (1.43 → 0.92 µm
+at the surface). The loop interior keeps its six cells per half-axis (0.76
+to 24.4 µm), the bar its one 2 µm cell across and two 1 µm cells through
+its thickness, the gap above the epi its two 1 µm cells and the far field
+its 64 µm cells; the last cell before the side walls and the ceiling grows
+from 31.5 to 63 µm. A change between the two meshes measures the error of
+those refined cells only.
+
+All 24 solves reached a relative residual of 1e-10 or better. The driver
 also records the reaction from the Whitney moments as an independent
 check on the reaction extracted from the assembled system.
 
@@ -1257,38 +1279,120 @@ loop flux.
 | Run | GHz | FEM `dR`, Ω | MoM `dR`, Ω | FEM `d(ωL)`, Ω | MoM `d(ωL)`, Ω |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `box_304_coarse` | 1 | 0.019683 | 0.020661 | -0.003112 | -0.004926 |
-| `box_304_coarse` | 10 | 1.038770 | 1.038199 | -0.676736 | -0.702782 |
+| `box_304_coarse` | 10 | 1.038770 | 1.038180 | -0.676736 | -0.702775 |
 | `box_368_coarse` | 1 | 0.020297 | 0.020661 | -0.003748 | -0.004926 |
-| `box_368_coarse` | 10 | 1.039824 | 1.038199 | -0.687942 | -0.702782 |
+| `box_368_coarse` | 10 | 1.039824 | 1.038180 | -0.687942 | -0.702775 |
 | `box_496_coarse` | 1 | 0.020657 | 0.020661 | -0.004432 | -0.004926 |
-| `box_496_coarse` | 10 | 1.040244 | 1.038199 | -0.696035 | -0.702782 |
+| `box_496_coarse` | 10 | 1.040244 | 1.038180 | -0.696035 | -0.702775 |
 | `box_496_fine` | 1 | 0.020631 | 0.020661 | -0.004429 | -0.004926 |
-| `box_496_fine` | 10 | 1.039446 | 1.038199 | -0.695095 | -0.702782 |
+| `box_496_fine` | 10 | 1.039446 | 1.038180 | -0.695095 | -0.702775 |
+| `box_624_coarse` | 1 | 0.020739 | 0.020661 | -0.004719 | -0.004926 |
+| `box_624_coarse` | 10 | 1.040410 | 1.038180 | -0.699264 | -0.702775 |
+| `box_496_finer` | 1 | 0.020633 | 0.020661 | -0.004432 | -0.004926 |
+| `box_496_finer` | 10 | 1.038595 | 1.038180 | -0.695257 | -0.702775 |
+| `box_496_vacuum_wafer` | 1 | 0.020657 | 0.020661 | -0.004432 | -0.004926 |
+| `box_496_vacuum_wafer` | 10 | 1.039847 | 1.038180 | -0.694928 | -0.702775 |
 
-**Error and tolerance.** For each frequency and each impedance component,
-the error estimate is the sum of the absolute box change from 368 µm to
-496 µm at coarse resolution and the absolute mesh change at the larger box
-size. The last box step measures sensitivity closer to the reference size.
-Each tolerance is smaller than the corresponding conductivity correction.
+The MoM columns are the 0.25 µm segment size. `box_496_vacuum_wafer` is
+`box_496_coarse` with the wafer's relative permittivity at 1; it enters no
+estimate and is read below.
 
-| GHz | Component | Box change, Ω | Mesh change, Ω | FEM − MoM, Ω | Estimated error, Ω | Exceeds estimate |
-| ---: | --- | ---: | ---: | ---: | ---: | --- |
-| 1 | `dR` | +0.000360 | -0.000026 | -0.000030 | 0.000387 | No |
-| 1 | `d(ωL)` | -0.000684 | +0.000004 | +0.000498 | 0.000688 | No |
-| 10 | `dR` | +0.000419 | -0.000797 | +0.001247 | 0.001217 | Yes |
-| 10 | `d(ωL)` | -0.008093 | +0.000940 | +0.007687 | 0.009033 | No |
+**Error and tolerance.** Three refinement sweeps estimate the error of each
+frequency and impedance component: the PEC box (four coarse boxes), the
+mesh (three meshes in the 496 µm box) and the `klt mom` segment size (5, 1,
+0.5 and 0.25 µm). The `klt mom` reference is its 0.25 µm result. The FEM
+reference is the largest box plus the mesh change of the 496 µm box from its
+2 µm mesh to its 1 µm mesh, so that the box and the mesh are refined
+independently and their corrections add. Each term of the estimate is the
+last step of its sweep, in absolute value: for a sweep whose steps shrink by
+at least half, the remaining error is below its last step. Each tolerance is
+smaller than the corresponding conductivity correction.
 
-Three differences fall within their own estimates in this sweep. The
-10 GHz resistance does not: the difference is 1.247 mΩ against an estimate
-of 1.217 mΩ. A separate corrected PEC sweep using 350 µm and 524 µm boxes
-also found an excess for that component. The follow-up tracks its
-sensitivity to box size and mesh resolution. [#11565](https://github.com/2AMLogic/klayout-tools/issues/11565)
+The rule of #11547 took the 368 → 496 µm box step and the 2 → 1.5 µm mesh
+step against the 496 µm box at 1.5 µm, and had no `klt mom` term. This rule
+moves each sweep forward one step, adds that term and moves the reference to
+the largest box. It applies to all four components.
+
+| GHz | Component | Box change, Ω | Mesh change, Ω | `klt mom` change, Ω | FEM reference, Ω | FEM − MoM, Ω | FEM estimate, Ω | Estimate, Ω | Exceeds estimate |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | `dR` | +0.000082 | +0.000003 | -4.8e-8 | 0.020715 | +0.000054 | 0.000084 | 0.000084 | No |
+| 1 | `d(ωL)` | -0.000287 | -0.000003 | +3.0e-9 | -0.004719 | +0.000207 | 0.000290 | 0.000290 | No |
+| 10 | `dR` | +0.000167 | -0.000851 | -3.8e-6 | 1.038762 | +0.000582 | 0.001017 | 0.001021 | No |
+| 10 | `d(ωL)` | -0.003229 | -0.000162 | +1.3e-6 | -0.698486 | +0.004289 | 0.003391 | 0.003392 | Yes |
+
+The FEM estimate leaves out the `klt mom` term. Every signed step of the
+sweeps, in mΩ:
+
+| GHz | Component | Box 304 → 368 | 368 → 496 | 496 → 624 | Mesh 2 → 1.5 | 1.5 → 1 | `klt mom` 5 → 1 | 1 → 0.5 | 0.5 → 0.25 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | `dR` | +0.614 | +0.360 | +0.082 | -0.026 | +0.003 | -0.0059 | -0.0002 | -0.0000 |
+| 1 | `d(ωL)` | -0.636 | -0.684 | -0.287 | +0.004 | -0.003 | +0.0004 | +0.0000 | +0.0000 |
+| 10 | `dR` | +1.055 | +0.419 | +0.167 | -0.797 | -0.851 | -0.4702 | -0.0153 | -0.0038 |
+| 10 | `d(ωL)` | -11.206 | -8.093 | -3.229 | +0.940 | -0.162 | +0.1643 | +0.0054 | +0.0013 |
+
+At 1 GHz the last step of every sweep is its smallest, and both
+differences are within their estimates. At 10 GHz the resistance, the
+component #11565 opened on, is now within its estimate too: 0.58 mΩ
+against 1.02 mΩ (1.02 mΩ from the FEM terms alone). Two facts qualify
+that. The 10 GHz mesh sweep of
+`dR` has not settled: its two steps are -0.80 and -0.85 mΩ, so the estimate
+is one unsettled step, and in the 496 µm box the 1 µm mesh is 0.42 mΩ from
+`klt mom` where the 2 µm mesh was 2.06 mΩ from it. The FEM approaches
+`klt mom` with each mesh refinement; the sweep does not say where it stops.
+And the 10 GHz reactance now exceeds its estimate, 4.29 mΩ against 3.39 mΩ
+(0.6 % of the correction). Under the earlier rule it was within it, 7.69
+against 9.03 mΩ: the difference fell by less than the box step, which is
+now 496 → 624 µm instead of 368 → 496 µm. Its box steps shrink by 0.72 and
+then 0.40, above the one half the last-step rule supposes, so that sweep
+has not settled either. A 752 µm box and a 0.75 µm mesh in the 496 µm box
+are the next steps.
+
+**What was checked before attributing the rest to the kernel.**
+
+- *`klt mom` discretization.* The segment sweep converges in the square of
+  the segment size; at 10 GHz the `dR` steps are -0.470, -0.015 and
+  -0.004 mΩ, so the 0.25 µm reference is within about 0.002 mΩ of its limit
+  and the 1 µm value the earlier rule compared was 0.019 mΩ from it.
+- *Corner routing.* The FEM current crosses the inner triangle of each
+  corner square, from the middle of the face it enters to the middle of the
+  face it leaves, where the `klt mom` centrelines meet at the corner-square
+  centre. The loop it encloses is 2 µm² smaller out of 9604 µm². Scaling the
+  `klt mom` loop laterally by `sqrt(1 - 2 / 98²)` at the same height changes
+  its 10 GHz `dR` by −0.247 mΩ and `d(ωL)` by +0.224 mΩ (1 GHz `dR` by
+  −0.006 mΩ). Substituting the scaled MoM loop widens the 10 GHz FEM − MoM
+  resistance gap from +0.582 to +0.830 mΩ. The original +1.247 mΩ gap
+  was about five times the size of the shift. The current +0.582 mΩ gap
+  is 2.35 times its size.
+- *Bar cross-section.* The FEM carries current through a 2 × 2 µm
+  cross-section. The MoM correction integrates along the bar centreline at +6 µm. The
+  vertical round trip to the conducting wafer surface at 0 µm is 12 µm.
+  With conductivity off, the image path to the ground plane at −750 µm and
+  back is 1,512 µm. These lengths exceed the bar dimensions, but the
+  cross-section effect remains unmeasured. An FEM run with
+  `--bar-width-um 1 --bar-thickness-um 1` would probe it while also
+  changing the mesh next to the bars.
+- *Full wave against magneto-quasistatic.* The correction drops the
+  displacement current and retardation; at 10 GHz the wafer's displacement
+  current is `ωε / σ = 6.6e-4` of its conduction current and the retardation
+  phase across a skin depth (50 µm) is 0.04 rad, but the FEM also carries
+  the loop's TM (charge) field, which the correction leaves out as the part
+  that integrates to nothing around a closed loop.
+  `box_496_vacuum_wafer` puts the wafer's relative permittivity at 1 with
+  the same conductivity: at 10 GHz that lowers the FEM `dR` by 0.40 mΩ
+  (1.039847 against 1.040244 Ω) and raises `d(ωL)` by 1.11 mΩ; at 1 GHz
+  nothing moves to a micro-ohm. The correction has the wafer's permittivity
+  nowhere in it, so this is a full-wave effect the FEM carries and the
+  correction does not, of the sign of the remaining 10 GHz `dR` gap and of
+  its size. The run does not separate the polarization current from the TM
+  coupling; a driver option that drops the displacement current would.
 
 `tests/test_mom_layered_eddy.py` pins the recorded MoM values and checks
-which differences exceed the FEM estimates. Replay against the recorded
-FEM runs with `uv run --group mom python examples/em/substrate_eddy/compare.py`.
+which differences exceed the estimates. Replay against the recorded FEM
+runs with `uv run --group mom python examples/em/substrate_eddy/compare.py`.
 Use `--fem --geode-fem-dir <checkout> --out replay.json` to regenerate the
-FEM runs from the recorded solver revision.
+FEM runs from the recorded solver revision; concurrent replays write
+separate outputs, and `--adopt <output>` takes their FEM runs into the
+file being written.
 
 ## What is *not* validated here
 
