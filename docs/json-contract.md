@@ -1220,7 +1220,11 @@ so no `schema_version` bump. It varies run to run by nature, so `--check
 the same object (issue #11432: the run's stages, with the inline extraction
 credited as `extract_layout` and its own sub-stages under
 `timing.extract_layout`), under the same rule. Progress lines for the same
-run go to stderr only; stdout stays the envelope.
+run go to stderr only; stdout stays the envelope. `klt power` follows the
+same rule for its IR solve (issue #11561): the iteration/residual lines of a
+solve running longer than 5 s go to stderr and are not in the report; the
+report's shape is unchanged (`--max-ir-iterations` / `max_ir_iterations`,
+issue #11561, only decide whether an island solves), so no bump.
 
 **`klt pex --engine klayout-runset` adds fields, never changes one** (issue
 #6559). The `extraction` block gains `engine`, `parasitics_carried`,
