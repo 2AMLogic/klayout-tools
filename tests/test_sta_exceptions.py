@@ -312,7 +312,7 @@ def test_false_path_block_probes_then_cuts_the_same_selection():
         "            set klt_paths [find_timing_paths {*}$klt_args -path_delay "
         "$klt_side -group_path_count 1 -endpoint_path_count 1]" in lines
     )
-    assert '        error "no timed path connects the selection"' in lines
+    assert '            error "no timed path connects the selection"' in lines
     # the cut is applied only after every entry resolved and probed
     assert lines[-1] == "set_false_path -from $klt_fp_from(0) -to $klt_fp_to(0)"
     assert lines.index("    } klt_fp_msg]} {") < lines.index(

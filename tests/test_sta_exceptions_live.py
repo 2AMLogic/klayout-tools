@@ -89,7 +89,7 @@ def test_live_engine_path_delays_bound_the_selected_paths_absolutely(tmp_path):
     when the period does, and ``min`` moves the hold side the other way. The
     latency flag is accepted and changes nothing under ideal clocks."""
     plain = run_sta(_cdc_request(tmp_path / "plain"), pdk_variant="sky130A")
-    (pointer,) = plain["selected_paths"]
+    pointer = _selected(plain, 0)
     for side in ("setup", "hold"):
         assert pointer[side]["status"] == "ok"
         assert pointer[side]["endpoint"] in ("gray_b0/D", "gray_b1/D")
@@ -174,13 +174,13 @@ def test_live_engine_path_delays_exclude_clock_latency_only_when_asked(tmp_path)
     the launch clock's insertion delay and ``-ignore_clock_latency`` does
     not. Under ideal clocks the two agree."""
     fixture = _CLOCK_CAPTURES["defs"]["buffered"]
-    # ff1/Q drives ff2/D as well as the q1 port; d2 keeps its pin only.
+    # ff1/Q drives ff2/D as well as the q1 port (one net: a pin on a second
+    # net is dropped by the reader); d2 keeps its pin only.
     netlist = fixture.replace(
         "    - d2 ( PIN d2 ) ( ff2 D ) + USE SIGNAL ;\n",
-        "    - d2 ( PIN d2 ) + USE SIGNAL ;\n"
-        "    - n_q1 ( ff1 Q ) ( ff2 D ) + USE SIGNAL ;\n",
-    ).replace("NETS 10 ;", "NETS 11 ;")
-    assert netlist.count("USE SIGNAL") == fixture.count("USE SIGNAL") + 1
+        "    - d2 ( PIN d2 ) + USE SIGNAL ;\n",
+    ).replace("( PIN q1 ) ( ff1 Q )", "( PIN q1 ) ( ff1 Q ) ( ff2 D )")
+    assert "- d2 ( PIN d2 ) + USE" in netlist and "( ff1 Q ) ( ff2 D )" in netlist
 
     def case(name: str, *, propagated: bool, ignore: bool) -> dict:
         work = tmp_path / name
@@ -259,6 +259,18 @@ def test_live_engine_false_paths_cut_one_destination_of_a_shared_reset(tmp_path)
     )
     script = (cut_dir / ".klt" / "sta" / "sta_cdc.tcl").read_text()
     assert "set_false_path -from $klt_fp_from(0) -to $klt_fp_to(0)" in script
+    # the register selection covers its data pin as well as its reset pin
+    data_pin = [{"from_port": "rst_n", "to": "r1/D"}]
+    for folder, cuts, status in (
+        ("data_plain", [], "ok"),
+        ("data_cut", [{"from_port": "rst_n", "to": "r1"}], "no_paths"),
+    ):
+        probe = run_sta(
+            _cdc_request(tmp_path / folder, report_paths=data_pin, false_paths=cuts),
+            pdk_variant="sky130A",
+        )
+        for side in ("setup", "hold"):
+            assert _selected(probe, 0)[side]["status"] == status
     assert cut["false_paths"] == [
         {"index": 0, "from_port": "rst_n", "through": None, "to": "r1"}
     ]
@@ -270,19 +282,10 @@ def test_live_engine_false_paths_cut_one_destination_of_a_shared_reset(tmp_path)
         assert kept[side]["slack_ns"] == pytest.approx(
             at_r0[side]["slack_ns"], abs=1e-9
         )
-    # the completeness results are retained, and show the cut: r1's pins have
-    # no timed check left, as for a `false_path_from` input (see docs)
-    completeness = cut["constraint_completeness"]
-    assert completeness["status"] == "incomplete"
-    assert (
-        completeness["unconstrained_endpoints"]["count"]
-        > plain["constraint_completeness"]["unconstrained_endpoints"]["count"]
-    )
-    assert "r1/D" in completeness["unconstrained_endpoints"]["sample"]
-    assert (
-        completeness["unclocked_registers"]["count"]
-        == plain["constraint_completeness"]["unclocked_registers"]["count"]
-    )
+    # The completeness results are retained -- and do not show this cut:
+    # although r1's pins have no timed path left, the engine does not list
+    # them as unconstrained under a ``-from ... -to ...`` exception (see docs).
+    assert cut["constraint_completeness"] == plain["constraint_completeness"]
     assert "path_delays" not in cut
 
     with pytest.raises(PostRouteStaError, match="no timed path runs through it"):

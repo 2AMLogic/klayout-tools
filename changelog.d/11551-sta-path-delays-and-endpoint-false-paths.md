@@ -11,4 +11,6 @@
   register through its instance alone, reject a selector that matches
   nothing or a selection no timed path runs through with an error naming
   the entry, and are echoed only when given; a request using neither
-  generates the previous Tcl byte for byte.
+  generates the previous Tcl byte for byte. `klt place-and-route`'s
+  multicycle validation now words its "no timed path" rejection the same,
+  longer way.

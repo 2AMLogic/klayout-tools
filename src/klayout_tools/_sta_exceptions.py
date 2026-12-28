@@ -44,9 +44,8 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_finite_number
-from ._sta_multicycle import _MCP_GROUP_PATH_COUNT, MCP_BEGIN
+from ._sta_multicycle import _MCP_GROUP_PATH_COUNT, MCP_BEGIN, connected_check
 from ._sta_path_selectors import (
-    NO_TIMED_PATH,
     SelectionField,
     is_qualified,
     no_timed_path_error,
@@ -196,48 +195,24 @@ def path_delay_lines(entries: list[dict[str, Any]] | None) -> list[str]:
     return lines
 
 
-def _connected_check(qualified: bool) -> tuple[str, ...]:
-    """``resolution_lines``' ``connected_check`` for the ``false_paths`` field:
-    run per entry once its selectors resolved, it asks the engine for one
-    timed path end over the entry's own selection, either side, and rejects
-    the entry (:data:`NO_TIMED_PATH`) when there is none -- so an exception
-    never lands on objects no check runs through. The qualified loop names
-    each endpoint's own edge-qualified options, so the probe covers the same
-    paths the cut does."""
-    tcl = FALSE_PATHS_FIELD.tcl
-    from_flag, to_flag = ("$klt_fopt", "$klt_topt") if qualified else ("-from", "-to")
-    return (
-        f"        set klt_args [list {from_flag} ${tcl}_from($klt_i) "
-        f"{to_flag} ${tcl}_to($klt_i)]",
-        '        if {$klt_thr ne ""} { '
-        f"lappend klt_args -through ${tcl}_thr($klt_i) }}",
-        "        foreach klt_side {max min} {",
-        "            set klt_paths [find_timing_paths {*}$klt_args "
-        "-path_delay $klt_side "
-        "-group_path_count 1 -endpoint_path_count 1]",
-        "        if {[llength $klt_paths]} { break }",
-        "    }",
-        "    if {![llength $klt_paths]} {",
-        f'        error "{NO_TIMED_PATH}"',
-        "    }",
-    )
-
-
 def false_path_lines(entries: list[dict[str, Any]] | None) -> list[str]:
     """The complete ``false_paths`` block for one session: resolve every
     entry's selectors, probe each for a timed path **before** cutting it
-    (:func:`_connected_check` -- ``find_timing_paths`` returns nothing
-    for a cut path, and an exception must select a timed path), then apply
-    each as ``set_false_path`` over its resolved objects. A rejected selector
-    or an unconnected selection is an ``FPERR`` row that ends the session
-    with exit 3. ``None``/``[]`` emit nothing."""
+    (:func:`~klayout_tools._sta_multicycle.connected_check` --
+    ``find_timing_paths`` returns nothing for a cut path, and an exception
+    must select a timed path), then apply each as ``set_false_path`` over its
+    resolved objects. A rejected selector or an unconnected selection is an
+    ``FPERR`` row that ends the session with exit 3. ``None``/``[]`` emit
+    nothing."""
     if not entries:
         return []
     return [
         *resolution_lines(
             entries,
             FALSE_PATHS_FIELD,
-            connected_check=_connected_check(is_qualified(entries)),
+            connected_check=connected_check(
+                FALSE_PATHS_FIELD.tcl, is_qualified(entries)
+            ),
             register_pins=False,
         ),
         *(

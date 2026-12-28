@@ -1054,8 +1054,9 @@ is the one to fix:
 A request that passes validation but is silently ignored is the other failure to rule out: the
 `constraints` object has no unknown-key check, so a misspelt field name (`false_path_to`) is accepted
 and does nothing. Confirm each applied exception through its response echo (`false_paths`) or its
-records (`path_delays`, `multicycle_paths`), and read `constraint_completeness` for what a cut left
-behind.
+records (`path_delays`, `multicycle_paths`). To see what a cut removed, put its selection in
+`report_paths` and expect `no_paths`; `constraint_completeness` does not list what a `false_paths` cut
+removed (see [A cut restricted to endpoints](#a-cut-restricted-to-endpoints-false_paths-issue-11551)).
 
 The request accepts `constraints.false_path_from` for input-port exclusions. For example,
 `"false_path_from": ["cfg_mode", "cfg[3]"]` excludes paths starting at the
@@ -1226,10 +1227,15 @@ and before every report and the multicycle measurement.
   `report_paths` (then `no_paths`) and compare with a request without the
   cut. The shipped regression is a shared reset whose recovery and removal
   checks at two destinations are both timed; cutting the input to one of them
-  turns that destination's `report_paths` records into `no_paths`, leaves the
-  other destination's slack unchanged, and lists the cut register's data pin
-  under `unconstrained_endpoints` -- exactly as a `false_path_from` cut does
-  for a pin whose only fan-in is the cut input (see the table above).
+  turns that destination's `report_paths` records into `no_paths` and leaves
+  the other destination's slack unchanged.
+- **`constraint_completeness` does not show this cut.** In the pinned engine,
+  a `false_paths` entry leaves `unconstrained_endpoints` as it was even when
+  it removes every timed path to a pin, so `status` can read `complete` with
+  that pin untimed. A port-wide `false_path_from` differs: it lists the data
+  pin whose only fan-in is the cut input (see the table above). A gate on
+  completeness therefore does not review these cuts; check them through the
+  `false_paths` echo and `report_paths`.
 - **Omitted means unchanged.** Without `false_paths` the generated Tcl and
   the response are byte-identical; an older `klt` silently ignores the key,
   so confirm the cut through the top-level `false_paths` echo. `through`-only
