@@ -40,6 +40,7 @@ from .signoff_justified_gap import (
     _REASON_STRUCTURAL_ARTIFACT_STALE,
     _REASON_STRUCTURAL_ARTIFACT_UNREADABLE,
 )
+from .signoff_records_index import REASONS as _RECORDS_REASONS
 from .signoff_unmet_reasons import (
     _REASON_STALE_EVIDENCE,
     _REASON_UNREADABLE_EVIDENCE,
@@ -48,6 +49,10 @@ from .signoff_unmet_reasons import (
 
 _STALE = "stale"
 _UNVERIFIABLE = "unverifiable"
+
+#: ``detail.hint`` per unverifiable member ``reason``: the #9471 vocabulary
+#: and the records file's own (issue #11578).
+_HINTS = {**_REASONS, **_RECORDS_REASONS}
 
 #: When a finding is named beside its item's drift: whenever the item drifted
 #: (grading refused on the file), only when the item's verdict or disclosure
@@ -319,8 +324,8 @@ def add_input_members_detail(
     if refusal == _REASON_UNVERIFIABLE_PROVENANCE and "hint" not in detail:
         for member in members:
             reason = member.get("reason")
-            if member["status"] == _UNVERIFIABLE and reason in _REASONS:
-                detail["hint"] = _REASONS[reason]
+            if member["status"] == _UNVERIFIABLE and reason in _HINTS:
+                detail["hint"] = _HINTS[reason]
                 return
 
 
