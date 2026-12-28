@@ -17,12 +17,16 @@
   those layers and the entry's own, each layer counting its drawing and the
   fill the file maps it to, with per-layer areas added rather than their
   union. The extra fill goes to the stating entry's own fill destinations.
-  Entries with a sum run last, in file order. Reported misses account for
-  fill placed by every entry and are measured on the written geometry. A named layer left out by `--layers` counts
-  its drawing and the fill already in the input. Each layer's report adds
+  Entries with a sum run after the others, in file order, and patterns ahead
+  of the first of them, so a sum counts pattern fill too. Reported misses
+  account for fill placed by every entry and pattern and are measured on the
+  written geometry. A named layer left out by `--layers` counts its drawing
+  and the fill already in the input. The new keys are for `layers` entries;
+  pattern levels take `min_density` / `max_density` only. Each layer's report
+  adds
   `min_window_um`, `min_step_um`, `max_window_um`, `max_step_um` (the entry's
   own, else `--window` stepping by its own size), `exempt_layers` and
-  `sum_min_density`, and a miss may read `"missed": "sum_min"`. Each miss
+  `sum_min_density`, and a miss may read `"missed": "sum_min"`. Each such miss
   carries `applied_window_um` / `applied_step_um`, the window and step checked
   after rounding to the database unit. A window key
   without its limit, a step above its window, `exempt_layers` without a

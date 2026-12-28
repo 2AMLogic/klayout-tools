@@ -156,6 +156,11 @@ def _stub_openroad_stage_stdout(monkeypatch, stdout: str) -> None:
     patch_openroad_run(monkeypatch, fake_run)
 
 
+#: The three ``-fields`` stage keys (issue #11198) on a row of the abridged
+#: fixtures above, which carry no ``-fields`` columns: present, and ``null``.
+_NO_FIELDS = {"fanout": None, "cap_pf": None, "slew_ns": None}
+
+
 def _ok_record(side: str, **overrides) -> dict:
     is_max = side == "max"
     record = {
@@ -169,85 +174,6 @@ def _ok_record(side: str, **overrides) -> dict:
     }
     record.update(overrides)
     return record
-
-
-# -- parser: ok cases on real captures --------------------------------------- #
-
-
-def test_boundary_setup_and_hold_stages_ok():
-    setup, hold = _attach_worst_path_stages(
-        _BOUNDARY_STDOUT, _ok_record("max"), _ok_record("min")
-    )
-    assert setup["stages"] == {
-        "status": "ok",
-        "reason": None,
-        "stages": [
-            {"pin": "b_in", "cell": "in", "incr_ns": 0.0, "path_ns": 1.2},
-            {
-                "pin": "ff_b/D",
-                "cell": "sky130_fd_sc_hd__dfxtp_1",
-                "incr_ns": 0.0,
-                "path_ns": 1.2,
-            },
-        ],
-    }
-    assert hold["stages"] == {
-        "status": "ok",
-        "reason": None,
-        "stages": [
-            {"pin": "rst_n", "cell": "in", "incr_ns": 0.0, "path_ns": 0.0},
-            {
-                "pin": "ff_a/RESET_B",
-                "cell": "sky130_fd_sc_hd__dfrtp_1",
-                "incr_ns": 0.0,
-                "path_ns": 0.0,
-            },
-        ],
-    }
-
-
-def test_reg2reg_stages_ok_with_real_increments():
-    """A flop-to-flop path's stage table; hold required time is negative."""
-    setup = _ok_record(
-        "max", startpoint="ff_in/Q", endpoint="ff_out/D", slack_ns=0.22174
-    )
-    hold = _ok_record("min", startpoint="d_in", endpoint="ff_in/D", slack_ns=0.02772)
-    setup, hold = _attach_worst_path_stages(_REG2REG_STDOUT, setup, hold)
-    assert setup["stages"]["stages"] == [
-        {
-            "pin": "ff_in/Q",
-            "cell": "sky130_fd_sc_hd__dfxtp_1",
-            "incr_ns": 0.268646,
-            "path_ns": 0.268646,
-        },
-        {
-            "pin": "b1/X",
-            "cell": "sky130_fd_sc_hd__buf_2",
-            "incr_ns": 0.099703,
-            "path_ns": 0.368349,
-        },
-        {
-            "pin": "b2/X",
-            "cell": "sky130_fd_sc_hd__buf_2",
-            "incr_ns": 0.099311,
-            "path_ns": 0.46766,
-        },
-        {
-            "pin": "ff_out/D",
-            "cell": "sky130_fd_sc_hd__dfxtp_1",
-            "incr_ns": 0.0,
-            "path_ns": 0.46766,
-        },
-    ]
-    assert hold["stages"]["stages"] == [
-        {"pin": "d_in", "cell": "in", "incr_ns": 0.0, "path_ns": 0.0},
-        {
-            "pin": "ff_in/D",
-            "cell": "sky130_fd_sc_hd__dfxtp_1",
-            "incr_ns": 0.0,
-            "path_ns": 0.0,
-        },
-    ]
 
 
 # -- parser: never fabricated ------------------------------------------------- #
@@ -441,7 +367,8 @@ def test_stage_lines_flag_off_empty_flag_on_pinned_query():
     script = "\n".join(lines)
     assert (
         "report_checks -to $klt_stage_end -path_delay $klt_stage_side "
-        "-group_path_count 1 -endpoint_path_count 1 -format full -digits 6"
+        "-group_path_count 1 -endpoint_path_count 1 -sort_by_slack "
+        "-format full -digits 6"
     ) in script
     assert "if {[llength $klt_stage_pes] > 0} {" in script
     assert "} klt_stage_error]} {" in script

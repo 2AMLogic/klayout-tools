@@ -108,6 +108,7 @@ def plan_batch_job(
     hosts: int = 1,
     runner: CommandRunner | None = None,
     deck_list: bool = False,
+    recorded_shard_size: int | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Assess one job against the fleet's whole-job ceiling and plan its split
     (issues #2833, #3446): the single implementation the submit paths use and
@@ -118,16 +119,12 @@ def plan_batch_job(
     single-threaded, before any worker starts.
 
     ``hosts`` is the request's resolved ``remote.hosts`` (issue #8011). A
-    sharded request runs one job per shard, so the assessment sizes its bound
-    by the largest shard, ``ceil(unit_count / hosts)`` units, and warns or
-    refuses on *that* -- never on the whole request as one job, which the
-    submit path does not run. The returned job count is then at least
-    ``hosts``, and the assessment says so through its ``split`` /
-    ``effective_hosts`` annotation. When the split itself raises the job
-    count above ``hosts`` (a ``max_units_per_job`` cap, or
-    ``job_ceiling_check: "split"``), the assessment is sized by the largest
-    shard of *that* plan too (issue #9355), so the bound never describes a
-    job the split does not submit.
+    sharded request runs one job per shard, so the bound is sized by the
+    largest shard, ``ceil(unit_count / hosts)`` units, and warns or refuses
+    on *that*. The returned job count is at least ``hosts`` (``split`` /
+    ``effective_hosts``). If the split raises it (``max_units_per_job``, or
+    ``job_ceiling_check: "split"``), that plan's largest shard sizes the bound
+    (issue #9355). A retry sizes its map's jobs via ``recorded_shard_size``.
 
     ``request`` is the request ``config`` was resolved from. Every submit
     path passes it, and with ``options.mem_per_worker_mb`` set the
@@ -148,6 +145,7 @@ def plan_batch_job(
             per_unit_timeout_s=timeout_s,
             config=config,
             hosts=hosts,
+            shard_size=recorded_shard_size,
         )
         if (
             deck_list
@@ -177,7 +175,9 @@ def plan_batch_job(
         if instance_memory is not None:
             job_ceiling["instance_memory"] = instance_memory
             enforce_instance_memory(instance_memory, quiet=quiet)
-        assessment, effective_hosts = _apply_job_split(job_ceiling, config, hosts)
+        assessment, effective_hosts = _apply_job_split(
+            job_ceiling, config, hosts, recorded_shard_size=recorded_shard_size
+        )
         if effective_hosts > hosts and config.job_timeout_s is None:
             assessment = _reassess_raised_split(
                 assessment,

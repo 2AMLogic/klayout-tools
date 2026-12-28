@@ -1,14 +1,15 @@
-"""The values of a ``klt fill --rules`` file: numbers, layers and the objects
-made of them, each checked and refused with the entry and key that hold it
-(:mod:`fill_rules_file` puts the entries together).
+"""Validation of the values a ``klt fill --rules`` file holds, the window,
+exempt and summed-minimum keys included. Each helper refuses a wrong shape
+with a :class:`~klayout_tools.fill.FillError` naming the entry and key.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_finite_number, is_int, is_number
 from .fill import FillError, _finite_positive
 
 #: Largest layer number and datatype a GDSII or OASIS stream carries.
@@ -36,6 +37,17 @@ def _refuse_unknown(entry: dict[str, Any], label: str, allowed: set[str]) -> Non
         raise FillError(f"{label}: unknown key(s) {', '.join(unknown)}")
 
 
+def _limits_of(entry: dict[str, Any], where: str) -> tuple[float | None, float | None]:
+    """An entry's or a level's ``(min_density, max_density)``, or ``None``."""
+    low = _limit(entry.get("min_density"), where, "min_density")
+    high = _limit(entry.get("max_density"), where, "max_density")
+    if low is not None and high is not None and low > high:
+        raise FillError(
+            f"--rules {where}: min_density {low} is above max_density {high}"
+        )
+    return low, high
+
+
 def _number(value: Any, where: str, name: str, allow_zero: bool) -> float:
     return _finite_positive(value, f"--rules {where}: {name}", allow_zero=allow_zero)
 
@@ -53,6 +65,23 @@ def _pair(value: Any, where: str, name: str, allow_zero: bool) -> tuple[float, f
             _number(value[1], where, f"{name}[1]", allow_zero),
         )
     return (_number(value, where, name, allow_zero),) * 2
+
+
+def _offset(value: Any, where: str, name: str) -> tuple[float, float]:
+    """A number, which both axes take, or an ``[x, y]`` pair: any finite
+    number, so a member may sit before the tile origin."""
+    if isinstance(value, list) and len(value) == 2:
+        return (
+            _finite(value[0], f"--rules {where}: {name}[0]"),
+            _finite(value[1], f"--rules {where}: {name}[1]"),
+        )
+    return (_finite(value, f"--rules {where}: {name}"),) * 2
+
+
+def _finite(value: Any, name: str) -> float:
+    if not is_finite_number(value):
+        raise FillError(f"{name} must be a finite number, got {value!r}")
+    return float(value)
 
 
 def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
@@ -84,6 +113,18 @@ def _fill_layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
             )
         return fill_layers
     return (_layer(value, where, "fill_layer"),)
+
+
+def _layers(value: Any, where: str, name: str) -> tuple[tuple[int, int], ...]:
+    """Parse an array of ``[layer, datatype]`` pairs."""
+    if not isinstance(value, list):
+        raise FillError(
+            f"--rules {where}: {name} must be an array of "
+            f"[layer, datatype] pairs, got {value!r}"
+        )
+    return tuple(
+        _layer(marker, where, f"{name}[{index}]") for index, marker in enumerate(value)
+    )
 
 
 def _keep_outs(value: Any, where: str) -> tuple[tuple[tuple[int, int], float], ...]:
@@ -146,21 +187,95 @@ def _layer_key(value: Any, where: str) -> tuple[int, int]:
     )
 
 
-def _layers(value: Any, where: str, name: str) -> tuple[tuple[int, int], ...]:
-    """Parse an array of ``[layer, datatype]`` pairs."""
-    if not isinstance(value, list):
-        raise FillError(
-            f"--rules {where}: {name} must be an array of "
-            f"[layer, datatype] pairs, got {value!r}"
-        )
-    return tuple(
-        _layer(marker, where, f"{name}[{index}]") for index, marker in enumerate(value)
-    )
-
-
 def _limit(value: Any, where: str, name: str) -> float | None:
     if value is None:
         return None
     if not is_number(value) or not 0 < value <= 1:
         raise FillError(f"--rules {where}: {name} must be in (0, 1], got {value!r}")
     return float(value)
+
+
+@dataclass(frozen=True)
+class SummedMinimum:
+    """An entry's ``sum_min_density``: the layers whose density adds to the
+    entry's own, and the minimum the sum must reach in each minimum window."""
+
+    layers: tuple[tuple[int, int], ...]
+    min_density: float
+
+
+def _check_windows(
+    where: str,
+    windows: dict[str, tuple[float | None, float | None]],
+    exempt: tuple[tuple[int, int], ...],
+    has_min: bool,
+    has_max: bool,
+    sum_min: SummedMinimum | None,
+) -> None:
+    """Each window key needs the limit it qualifies, and a step is not above
+    its window."""
+    for kind, has_limit in (("min", has_min or sum_min is not None), ("max", has_max)):
+        window, step = windows[kind]
+        if not has_limit and (window is not None or step is not None):
+            named = [
+                f"{kind}_{part}_um"
+                for part, value in (("window", window), ("step", step))
+                if value is not None
+            ]
+            needs = f"{kind}_density" + (" or sum_min_density" if kind == "min" else "")
+            raise FillError(f"--rules {where}: {', '.join(named)} needs {needs}")
+        if window is not None and step is not None and step > window:
+            raise FillError(
+                f"--rules {where}: {kind}_step_um {step} is above "
+                f"{kind}_window_um {window}"
+            )
+    if exempt and not (has_min or has_max or sum_min is not None):
+        raise FillError(f"--rules {where}: exempt_layers needs a density limit")
+
+
+def _sum(value: Any, where: str) -> SummedMinimum | None:
+    """``sum_min_density``: ``{"layers": [[l, d], ...], "min": f}``."""
+    if value is None:
+        return None
+    label = f"--rules {where}: sum_min_density"
+    if not isinstance(value, dict):
+        raise FillError(
+            f"{label} must be an object with 'layers' and 'min', got {_kind(value)}"
+        )
+    _refuse_unknown(value, label, {"layers", "min"})
+    missing = [key for key in ("layers", "min") if key not in value]
+    if missing:
+        raise FillError(f"{label}: missing {', '.join(missing)}")
+    layers = _layers(value["layers"], where, "sum_min_density.layers")
+    if not layers:
+        raise FillError(f"{label}: layers needs at least one [layer, datatype] pair")
+    minimum = _limit(value["min"], where, "sum_min_density.min")
+    if minimum is None:
+        raise FillError(
+            f"--rules {where}: sum_min_density.min must be in (0, 1], got None"
+        )
+    return SummedMinimum(layers=layers, min_density=minimum)
+
+
+def _check_sum(
+    sum_min: SummedMinimum,
+    where: str,
+    layer: tuple[int, int],
+    fill_layers: tuple[tuple[int, int], ...],
+) -> None:
+    """A summed layer is named once and is not the entry's own: this entry's
+    drawing and fill are already in the sum."""
+    seen: set[tuple[int, int]] = set()
+    for index, named in enumerate(sum_min.layers):
+        if named == layer or named in fill_layers:
+            own = "layer" if named == layer else "fill_layer"
+            raise FillError(
+                f"--rules {where}: sum_min_density.layers[{index}] "
+                f"{named[0]}/{named[1]} is this entry's own {own}"
+            )
+        if named in seen:
+            raise FillError(
+                f"--rules {where}: sum_min_density.layers names "
+                f"{named[0]}/{named[1]} twice"
+            )
+        seen.add(named)

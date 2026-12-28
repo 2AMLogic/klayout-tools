@@ -17,7 +17,7 @@ of ``--pdk`` and the command-line fill settings::
       ]
     }
 
-Per entry (``docs/cli/fill.md`` is the reference):
+See ``docs/cli/fill.md`` for field types, defaults and placement rules.
 
 - ``layer`` / ``fill_layer`` are layer pairs. ``fill_layer`` may give two
   pairs to split fill by lattice column.
@@ -36,11 +36,6 @@ Per entry (``docs/cli/fill.md`` is the reference):
   the entry's own.
 - ``enclosed_by`` gives groups the entry's fill must lie inside by a margin.
 
-Across entries, a drawing layer is named once, and each of an entry's fill
-layers has one owner. Other entries can reference it through an ``enclosed_by``
-group's ``fill_layer`` or as a ``spacing_to`` neighbour when the owner draws
-on that same layer.
-
 Each ``enclosed_by`` group names one fill layer of another entry (its
 producer), drawn layers to add to that fill, and a ``margin_um``; of a
 producer with two fill layers the group takes only the one it names. A
@@ -58,8 +53,42 @@ name it, whatever the file order, and ``--layers`` must select it too::
       ]
     }
 
-The via entry is filled after the metal one it names. ``fill_rules.py``
-applies the rules.
+The via entry is filled after the metal one it names, although the file
+lists it first.
+
+A ``patterns`` array adds units of rectangles on several fill layers, each
+repeated on its own lattice and placed as a whole (``FillPattern``)::
+
+    {
+      "patterns": [
+        {
+          "pitch_um": [0.40, 4.20],
+          "levels": [
+            {"layer": [10, 0], "fill_layer": [10, 4], "spacing_um": 0.05},
+            {"layer": [11, 0], "fill_layer": [11, 4], "spacing_um": 0.05}
+          ],
+          "members": [
+            {"fill_layer": [10, 4], "offset_um": [0, 0], "size_um": [0.20, 4.00]},
+            {"fill_layer": [11, 4], "offset_um": [0.20, 0], "size_um": [0.20, 4.00]}
+          ]
+        }
+      ]
+    }
+
+A level's ``exclude_layers`` takes the same forms as an entry's. A level
+takes no window, step, exempt or summed-minimum key and no ``spacing_to`` or
+``enclosed_by``, though a ``layers`` entry's
+``spacing_to`` naming a level's drawing layer holds for that level too.
+
+A file needs a ``layers`` array, a ``patterns`` array or both. A drawing
+layer is named once among the ``layers`` entries. Each fill destination is
+owned by one ``layers`` entry or pattern level. Another may refer to it only
+through a ``layers`` entry's ``enclosed_by`` group (``fill_layer``), or its
+``spacing_to`` when the owner also draws on that layer.
+
+Every other key, a missing required one, or a value of the wrong shape is
+refused. ``fill_rules.py`` applies the rules; this module (with
+``fill_rules_pattern.py`` for the ``patterns`` entries) only reads them.
 """
 
 from __future__ import annotations
@@ -67,23 +96,28 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from .fill import FillError
 from .fill_rules_order import check_dependencies
 from .fill_rules_order import fill_order as fill_order
+from .fill_rules_pattern import FillPattern, PatternLevel, _parse_pattern
 from .fill_rules_values import (
+    SummedMinimum,
+    _check_sum,
+    _check_windows,
     _fill_layers,
     _keep_outs,
     _kind,
     _layer,
     _layers,
-    _limit,
+    _limits_of,
     _number,
     _optional_number,
     _pair,
     _refuse_unknown,
     _spacing_to,
+    _sum,
 )
 
 _REQUIRED = ("layer", "fill_layer", "spacing_um", "fill_size_um")
@@ -115,15 +149,6 @@ class EnclosureGroup:
     fill_layer: tuple[int, int]
     drawn_layers: tuple[tuple[int, int], ...]
     margin_um: float
-
-
-@dataclass(frozen=True)
-class SummedMinimum:
-    """An entry's ``sum_min_density``: the layers whose density adds to the
-    entry's own, and the minimum the sum must reach in each minimum window."""
-
-    layers: tuple[tuple[int, int], ...]
-    min_density: float
 
 
 @dataclass(frozen=True)
@@ -162,7 +187,15 @@ class FillRule:
         return [f"{layer}/{datatype}" for layer, datatype in self.fill_layers]
 
 
-def load_fill_rules(path: str) -> list[FillRule]:
+class FillRules(NamedTuple):
+    """A decoded rules file: its ``layers`` entries and its ``patterns``, each
+    in file order."""
+
+    layers: list[FillRule]
+    patterns: list[FillPattern]
+
+
+def load_fill_rules(path: str) -> FillRules:
     """Read and validate the ``--rules`` file at ``path``.
 
     Raises :class:`~klayout_tools.fill.FillError` when the file is missing,
@@ -182,40 +215,98 @@ def load_fill_rules(path: str) -> list[FillRule]:
     return parse_fill_rules(data)
 
 
-def parse_fill_rules(data: Any) -> list[FillRule]:
-    """Validate a decoded rules file into one :class:`FillRule` per entry,
-    in file order."""
+def parse_fill_rules(data: Any) -> FillRules:
+    """Validate a decoded rules file into one :class:`FillRule` per ``layers``
+    entry and one :class:`FillPattern` per ``patterns`` entry, in file order."""
     if not isinstance(data, dict):
         raise FillError(f"--rules must decode to a JSON object, got {_kind(data)}")
-    _refuse_unknown(data, "--rules", {"layers"})
-    entries = data.get("layers")
-    if not isinstance(entries, list) or not entries:
-        raise FillError("--rules needs a non-empty 'layers' array")
+    _refuse_unknown(data, "--rules", {"layers", "patterns"})
+    if "layers" not in data and "patterns" not in data:
+        raise FillError("--rules needs a non-empty 'layers' or 'patterns' array")
+    for key in ("layers", "patterns"):
+        if key in data and (not isinstance(data[key], list) or not data[key]):
+            raise FillError(f"--rules needs a non-empty '{key}' array")
     rules = [
-        _parse_rule(entry, f"layers[{index}]") for index, entry in enumerate(entries)
+        _parse_rule(entry, f"layers[{index}]")
+        for index, entry in enumerate(data.get("layers", []))
+    ]
+    tiles = [
+        _parse_pattern(entry, f"patterns[{index}]")
+        for index, entry in enumerate(data.get("patterns", []))
     ]
     seen: set[tuple[int, int]] = set()
     for rule in rules:
         if rule.layer in seen:
             raise FillError(f"--rules names drawing layer {rule.name} twice")
         seen.add(rule.layer)
-    _check_fill_layers(rules)
+    _check_fill_layers(rules, tiles)
     check_dependencies(rules)
-    return rules
+    return FillRules(rules, tiles)
 
 
-def _layers_read(rule: FillRule) -> list[tuple[str, tuple[int, int]]]:
-    """Each layer ``rule`` reads geometry from that may not be another entry's
-    fill layer, with the key naming it. ``spacing_to`` has its own rule."""
-    read = [("layer", rule.layer)]
-    read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(rule.exclude_layers)]
-    read += [(f"exempt_layers[{i}]", m) for i, m in enumerate(rule.exempt_layers)]
-    if rule.sum_min is not None:
+def _check_fill_layers(rules: list[FillRule], patterns: list[FillPattern]) -> None:
+    """Keep fill destinations exclusive: every fill layer is written by one
+    ``layers`` entry or pattern level alone. Each is filled from the input
+    layout, so it would not see the fill another one adds: it could pass a
+    maximum, or enter that fill. An ``enclosed_by`` group names its
+    producer's fill destination, since the producer runs first, and
+    ``spacing_to`` names a producer by its drawing layer even when it also
+    fills there."""
+    entries = [(f"layers[{index}]", rule) for index, rule in enumerate(rules)]
+    writers: list[tuple[str, FillRule | PatternLevel]] = [*entries]
+    writers.extend(
+        (f"patterns[{index}].levels[{sub}]", level)
+        for index, pattern in enumerate(patterns)
+        for sub, level in enumerate(pattern.levels)
+    )
+    owners = _owners(writers)
+    for label, entry in writers:
+        for key, (layer, datatype) in _read_layers(entry):
+            owner = owners.get((layer, datatype))
+            if owner is not None and owner[0] != label:
+                raise FillError(
+                    f"--rules {label}: {key} {layer}/{datatype} is the "
+                    f"fill_layer of {owner[0]}"
+                )
+    for label, rule in entries:
+        _check_neighbours(label, rule, owners)
+
+
+def _owners(
+    writers: list[tuple[str, FillRule | PatternLevel]],
+) -> dict[tuple[int, int], tuple[str, tuple[int, int]]]:
+    """Per fill layer, the ``(label, drawing layer)`` of the one entry or
+    level that writes it."""
+    owners: dict[tuple[int, int], tuple[str, tuple[int, int]]] = {}
+    for label, entry in writers:
+        for fill_layer in entry.fill_layers:
+            if fill_layer in owners:
+                layer, datatype = fill_layer
+                raise FillError(
+                    f"--rules names fill layer {layer}/{datatype} twice "
+                    f"({owners[fill_layer][0]} and {label})"
+                )
+            owners[fill_layer] = (label, entry.layer)
+    return owners
+
+
+def _read_layers(
+    entry: FillRule | PatternLevel,
+) -> list[tuple[str, tuple[int, int]]]:
+    """The layers an entry or level reads, by key, that may not be another's
+    fill layer. A group's ``fill_layer`` is not among them: naming another
+    entry's is what it is for. ``spacing_to`` has its own rule."""
+    read = [("layer", entry.layer)]
+    read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(entry.exclude_layers)]
+    if not isinstance(entry, FillRule):
+        return read
+    read += [(f"exempt_layers[{i}]", m) for i, m in enumerate(entry.exempt_layers)]
+    if entry.sum_min is not None:
         read += [
             (f"sum_min_density.layers[{i}]", m)
-            for i, m in enumerate(rule.sum_min.layers)
+            for i, m in enumerate(entry.sum_min.layers)
         ]
-    for gi, group in enumerate(rule.enclosed_by):
+    for gi, group in enumerate(entry.enclosed_by):
         read += [
             (f"enclosed_by[{gi}].drawn_layers[{i}]", m)
             for i, m in enumerate(group.drawn_layers)
@@ -223,38 +314,21 @@ def _layers_read(rule: FillRule) -> list[tuple[str, tuple[int, int]]]:
     return read
 
 
-def _check_fill_layers(rules: list[FillRule]) -> None:
-    """Keep fill destinations exclusive. Enclosure names a producer's fill
-    destination, and neighbour spacing names the producer by its drawing
-    layer even when it also fills there. A summed minimum names drawing
-    layers, whose rules identify their fill destinations.
-    """
-    writers: dict[tuple[int, int], int] = {}
-    for index, rule in enumerate(rules):
-        for fill_layer in rule.fill_layers:
-            first = writers.setdefault(fill_layer, index)
-            if first != index:
-                layer, datatype = fill_layer
-                raise FillError(
-                    f"--rules names fill layer {layer}/{datatype} twice "
-                    f"(layers[{first}] and layers[{index}])"
-                )
-    for index, rule in enumerate(rules):
-        for key, (layer, datatype) in _layers_read(rule):
-            writer = writers.get((layer, datatype), index)
-            if writer != index:
-                raise FillError(
-                    f"--rules layers[{index}]: {key} {layer}/{datatype} is the "
-                    f"fill_layer of layers[{writer}]"
-                )
-        for lay in rule.spacing_to:
-            writer = writers.get(lay, index)
-            if writer != index and rules[writer].layer != lay:
-                layer, datatype = lay
-                raise FillError(
-                    f"--rules layers[{index}]: spacing_to['{layer}/{datatype}'] "
-                    f"{layer}/{datatype} is the fill_layer of layers[{writer}]"
-                )
+def _check_neighbours(
+    label: str,
+    rule: FillRule,
+    owners: dict[tuple[int, int], tuple[str, tuple[int, int]]],
+) -> None:
+    """A ``spacing_to`` key may be another's fill layer only where its owner
+    also draws on that layer."""
+    for lay in rule.spacing_to:
+        owner = owners.get(lay)
+        if owner is not None and owner[0] != label and owner[1] != lay:
+            layer, datatype = lay
+            raise FillError(
+                f"--rules {label}: spacing_to['{layer}/{datatype}'] "
+                f"{layer}/{datatype} is the fill_layer of {owner[0]}"
+            )
 
 
 def _parse_rule(entry: Any, where: str) -> FillRule:
@@ -272,12 +346,7 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
     if grid is not None:
         grid = _pair(grid, where, "grid_um", False)
         _check_grid(grid, size, gap, where)
-    low = _limit(entry.get("min_density"), where, "min_density")
-    high = _limit(entry.get("max_density"), where, "max_density")
-    if low is not None and high is not None and low > high:
-        raise FillError(
-            f"--rules {where}: min_density {low} is above max_density {high}"
-        )
+    low, high = _limits_of(entry, where)
     windows = {
         kind: (
             _optional_number(
@@ -321,83 +390,6 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         sum_min=sum_min,
         enclosed_by=_enclosures(entry.get("enclosed_by", []), where),
     )
-
-
-def _check_windows(
-    where: str,
-    windows: dict[str, tuple[float | None, float | None]],
-    exempt: tuple[tuple[int, int], ...],
-    has_min: bool,
-    has_max: bool,
-    sum_min: SummedMinimum | None,
-) -> None:
-    """Each window key needs the limit it qualifies, and a step is not above
-    its window."""
-    for kind, has_limit in (("min", has_min or sum_min is not None), ("max", has_max)):
-        window, step = windows[kind]
-        if not has_limit and (window is not None or step is not None):
-            named = [
-                f"{kind}_{part}_um"
-                for part, value in (("window", window), ("step", step))
-                if value is not None
-            ]
-            needs = f"{kind}_density" + (" or sum_min_density" if kind == "min" else "")
-            raise FillError(f"--rules {where}: {', '.join(named)} needs {needs}")
-        if window is not None and step is not None and step > window:
-            raise FillError(
-                f"--rules {where}: {kind}_step_um {step} is above "
-                f"{kind}_window_um {window}"
-            )
-    if exempt and not (has_min or has_max or sum_min is not None):
-        raise FillError(f"--rules {where}: exempt_layers needs a density limit")
-
-
-def _sum(value: Any, where: str) -> SummedMinimum | None:
-    """``sum_min_density``: ``{"layers": [[l, d], ...], "min": f}``."""
-    if value is None:
-        return None
-    label = f"--rules {where}: sum_min_density"
-    if not isinstance(value, dict):
-        raise FillError(
-            f"{label} must be an object with 'layers' and 'min', got {_kind(value)}"
-        )
-    _refuse_unknown(value, label, {"layers", "min"})
-    missing = [key for key in ("layers", "min") if key not in value]
-    if missing:
-        raise FillError(f"{label}: missing {', '.join(missing)}")
-    layers = _layers(value["layers"], where, "sum_min_density.layers")
-    if not layers:
-        raise FillError(f"{label}: layers needs at least one [layer, datatype] pair")
-    minimum = _limit(value["min"], where, "sum_min_density.min")
-    if minimum is None:
-        raise FillError(
-            f"--rules {where}: sum_min_density.min must be in (0, 1], got None"
-        )
-    return SummedMinimum(layers=layers, min_density=minimum)
-
-
-def _check_sum(
-    sum_min: SummedMinimum,
-    where: str,
-    layer: tuple[int, int],
-    fill_layers: tuple[tuple[int, int], ...],
-) -> None:
-    """A summed layer is named once and is not the entry's own: this entry's
-    drawing and fill are already in the sum."""
-    seen: set[tuple[int, int]] = set()
-    for index, named in enumerate(sum_min.layers):
-        if named == layer or named in fill_layers:
-            own = "layer" if named == layer else "fill_layer"
-            raise FillError(
-                f"--rules {where}: sum_min_density.layers[{index}] "
-                f"{named[0]}/{named[1]} is this entry's own {own}"
-            )
-        if named in seen:
-            raise FillError(
-                f"--rules {where}: sum_min_density.layers names "
-                f"{named[0]}/{named[1]} twice"
-            )
-        seen.add(named)
 
 
 def _enclosures(value: Any, where: str) -> tuple[EnclosureGroup, ...]:

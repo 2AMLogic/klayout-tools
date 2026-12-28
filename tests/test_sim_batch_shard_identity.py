@@ -26,6 +26,7 @@ from test_sim_batch import (
 )
 from test_sim_batch_async import _attach_shards, _submit_shards
 from test_sim_batch_shard_attach import _identity
+from test_sim_batch_submit_preserves_state import _serve_uploaded_contracts
 
 _UNIT_IDS = [f"tt_1.800_{i}" for i in range(10)]
 
@@ -115,6 +116,8 @@ def test_a_resubmit_still_records_the_request_it_submitted(tmp_path, monkeypatch
     """Retention is for attaches and resumes: a ``--submit-only`` re-run keeps
     recording its own request, the one its caller attaches with next."""
     _split_runner(monkeypatch)
+    # The changed request is admitted only against the uploaded contracts.
+    _serve_uploaded_contracts(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     request, first = _submit_shards(tmp_path)
     other = {**request, "batch": {**request["batch"], "poll_timeout_s": 12345}}

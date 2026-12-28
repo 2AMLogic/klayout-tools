@@ -197,7 +197,7 @@ def test_no_entry_names_another_entries_fill_layer_in_the_new_roles(
 def test_an_entry_may_exempt_its_own_fill_layer(tmp_path):
     path = rules(tmp_path, entry(exempt_layers=[list(FIN_FILL)], max_density=0.3))
 
-    assert [r.exempt_layers for r in load_fill_rules(path)] == [(FIN_FILL,)]
+    assert [r.exempt_layers for r in load_fill_rules(path).layers] == [(FIN_FILL,)]
 
 
 def test_the_new_keys_are_read_and_echoed(tmp_path):
@@ -217,7 +217,7 @@ def test_the_new_keys_are_read_and_echoed(tmp_path):
     )
     out = tmp_path / "out.gds"
 
-    [rule] = load_fill_rules(path)
+    [rule] = load_fill_rules(path).layers
     assert (rule.min_window_um, rule.min_step_um) == (50.0, 10.0)
     assert (rule.max_window_um, rule.max_step_um) == (20.0, 5.0)
     assert rule.exempt_layers == (MARK,)
