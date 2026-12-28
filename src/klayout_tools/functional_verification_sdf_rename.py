@@ -43,6 +43,7 @@ from __future__ import annotations
 import os
 import re
 
+from . import sdf_syntax
 from ._text import read_text as _read_text
 
 #: One SDF hierarchical path token: escaped characters or anything that is
@@ -58,8 +59,8 @@ _SDF_INTERCONNECT_RE = re.compile(
     r"(\(INTERCONNECT\s+)" + _SDF_PATH_TOKEN + r"(\s+)" + _SDF_PATH_TOKEN
 )
 
-#: The ``(DIVIDER <char>)`` header.
-_SDF_DIVIDER_RE = re.compile(r"\(DIVIDER\s+(\S+?)\)")
+#: The ``(DIVIDER <char>)`` header, searched for in comment-masked text.
+_SDF_DIVIDER_RE = re.compile(r"\(\s*DIVIDER\s+([^\s()]+)\s*\)", re.IGNORECASE)
 
 #: A Verilog escaped identifier: a backslash, then everything up to the
 #: terminating whitespace.
@@ -70,8 +71,10 @@ _VERILOG_SIMPLE_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
 def _sdf_divider(text: str) -> str:
-    """The SDF's ``DIVIDER`` character (SDF's default, ``.``, when absent)."""
-    match = _SDF_DIVIDER_RE.search(text)
+    """The SDF's ``DIVIDER`` character (SDF's default, ``.``, when absent),
+    with any whitespace or comments inside the header, as Icarus reads it. A
+    commented-out or quoted header is not one."""
+    match = _SDF_DIVIDER_RE.search(sdf_syntax.mask_syntax(text))
     return match.group(1) if match else "."
 
 

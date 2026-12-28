@@ -20,12 +20,16 @@ from typing import NamedTuple
 
 from .functional_verification_sdf_cond_model import (
     is_flat_module,
+    mask_escaped_names,
     module_chunk,
     strip_comments,
     strip_verilog,
 )
 from .functional_verification_sdf_cond_plan import _Uncovered
-from .functional_verification_sdf_rename import _sdf_escaped_identifier
+from .functional_verification_sdf_rename import (
+    _VERILOG_SIMPLE_IDENT_RE,
+    _sdf_escaped_identifier,
+)
 from .functional_verification_sdf_unit_syntax import _sdf_matching_paren
 
 _INCLUDE_RE = re.compile(r"`include\b")
@@ -51,12 +55,14 @@ _CLOSER_RE = re.compile(r"(?<![\w$])(?:end|endgenerate|endcase)(?![\w$])")
 
 class _Scope(NamedTuple):
     """The annotation scope's module, ready to be rewritten: which stripped
-    source holds it, its chunk, that chunk's offset in the source, its name."""
+    source holds it, its chunk, that chunk's offset in the source, its name,
+    and the same chunk with escaped names opaque, for structural checks."""
 
     host: int
     chunk: str
     offset: int
     name: str
+    structure: str
 
 
 def _word(name: str) -> re.Pattern[str]:
@@ -149,8 +155,9 @@ def _scope(
     occur: once for its declaration plus the instances of it the sources may
     hold (none for a DUT that is the root, one for a bench's or a parent's
     instance)."""
-    stripped = [strip_verilog(raw) for raw in raws]
-    visible = [strip_comments(raw) for raw in raws]
+    # Both are structural views: an escaped name is one opaque token.
+    visible = [mask_escaped_names(strip_comments(raw)) for raw in raws]
+    stripped = [strip_verilog(text) for text in visible]
     chunks = [module_chunk(text, scope) for text in stripped]
     hosts = [index for index, chunk in enumerate(chunks) if chunk is not None]
     if len(hosts) != 1:
@@ -175,7 +182,9 @@ def _scope(
     ambiguity = _ambiguity(visible, stripped, scope, allowed)
     if ambiguity is not None:
         return ambiguity
-    return _Scope(hosts[0], chunk, stripped[hosts[0]].index(chunk), scope)
+    offset = stripped[hosts[0]].index(chunk)
+    spelled = strip_verilog(raws[hosts[0]])[offset : offset + len(chunk)]
+    return _Scope(hosts[0], spelled, offset, scope, chunk)
 
 
 def _declaration(celltype: str, instance: str, divider: str) -> re.Pattern[str]:
@@ -183,15 +192,17 @@ def _declaration(celltype: str, instance: str, divider: str) -> re.Pattern[str]:
     declaration of the instance the SDF spells ``instance``: the identifier
     itself, or -- for one escaped SDF component -- the Verilog name it
     spells, as the escaped identifier the netlist declares it by (``\\name``
-    ended by whitespace) or as the simple identifier it is (``u\\$1`` names
-    ``u$1``)."""
+    ended by whitespace) or, only when the name is a simple identifier, as
+    that (``u\\$1`` names ``u$1``). A bare ``q_reg[2]`` is not the name
+    ``\\q_reg[2]`` but an array of instances ``q_reg``."""
     head = rf"(?<![\w$.]){re.escape(celltype)}(?![\w$])\s+"
     name = _sdf_escaped_identifier(instance, divider)
     if name is None:
         return re.compile(head + rf"{re.escape(instance)}(?![\w$])\s*\(")
-    return re.compile(
-        head + rf"(?:\\{re.escape(name)}(?=\s)|{re.escape(name)}(?![\w$]))\s*\("
-    )
+    spelled = rf"\\{re.escape(name)}(?=\s)"
+    if _VERILOG_SIMPLE_IDENT_RE.fullmatch(name):
+        spelled = rf"(?:{spelled}|{re.escape(name)}(?![\w$]))"
+    return re.compile(head + spelled + r"\s*\(")
 
 
 def _locate(
@@ -207,10 +218,10 @@ def _locate(
             f"instance in module {scope.name!r}"
         )
     match = found[0]
-    close = _sdf_matching_paren(scope.chunk, match.end() - 1)
-    if not scope.chunk[: match.start()].rstrip().endswith(";") or not scope.chunk[
-        close + 1 :
-    ].lstrip().startswith(";"):
+    close = _sdf_matching_paren(scope.structure, match.end() - 1)
+    before = scope.structure[: match.start()].rstrip()
+    after = scope.structure[close + 1 :].lstrip()
+    if not before.endswith(";") or not after.startswith(";"):
         raise _Uncovered(
             f"instance {instance!r} of {celltype} is not a module item of its own "
             "in the annotation scope"
