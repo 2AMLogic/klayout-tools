@@ -33,7 +33,7 @@ from .signoff_attest_drift import SKIPPED_CHECK_KEYS
 from .signoff_attest_glob import _inventory_globs
 from .signoff_attest_stream import build_stream_attestation, check_stream_attestation
 from .signoff_attest_text import documented_suffix
-from .signoff_input_set import uses_record_format
+from .signoff_input_set import file_uses_record_format, uses_record_format
 from .signoff_publish import publish_together
 
 
@@ -175,6 +175,43 @@ def skip_lines(result: Mapping[str, Any], label: Callable[[Any], str]) -> list[s
     return lines
 
 
+def _classic_over_records_problem(args: Any) -> str | None:
+    """Why this ``--attest`` would write a classic envelope over the
+    record-format one ``--output`` names, else ``None``: a refresh without
+    ``--records`` orphans the records file, and no grade says so -- both kinds
+    read ``met`` (issue #11724). Judged before any inventory command runs.
+    ``--skip-local-only`` loads ``--output`` anyway, so a missing or unparseable
+    one is refused there as ever (issue #5945); on the plain path it is left to
+    the write, as it was. Item 2 takes no ``--records``, so it is not told to
+    pass one."""
+    output = getattr(args, "output", None)
+    if not output or getattr(args, "records", None) is not None:
+        return None
+    if getattr(args, "skip_local_only", False):
+        if uses_record_format(_load_committed_attestation(output)):
+            return (
+                f"--output '{output}' is in record format; refreshing it "
+                "without --records would orphan its records file -- pass "
+                "--records <file>. Nothing was written"
+            )
+        return None
+    if not file_uses_record_format(output):
+        return None
+    if args.attest == STREAM_ATTESTABLE_ITEM:
+        return (
+            f"--output '{output}' is in record format, and --attest 2 writes "
+            "a classic envelope that would orphan its records file -- name a "
+            "new --output, or remove the old envelope to write over it. "
+            "Nothing was written"
+        )
+    return (
+        f"--output '{output}' is in record format; re-attesting it without "
+        "--records would write a classic envelope over it and orphan its "
+        "records file -- pass --records <file> to renew the pair, or remove "
+        "the old envelope to write a classic one. Nothing was written"
+    )
+
+
 def compute_attestation(
     args: Any,
     inventory: str | None,
@@ -183,16 +220,14 @@ def compute_attestation(
 ) -> dict[str, Any]:
     """Build (or, with ``committed``, re-check) the attestation for ``klt
     signoff --attest``; with ``--skip-local-only`` carry ``local_only``
-    outcomes from ``--output``. The flag combination was validated by the CLI."""
+    outcomes from ``--output``. A write whose ``--output`` is in record format
+    is refused without ``--records``, before any command runs. The flag
+    combination was validated by the CLI."""
+    if committed is None:
+        problem = _classic_over_records_problem(args)
+        if problem is not None:
+            raise AttestationError(problem)
     if getattr(args, "skip_local_only", False):
-        if getattr(args, "records", None) is None and uses_record_format(
-            _load_committed_attestation(args.output)
-        ):
-            raise AttestationError(
-                f"--output '{args.output}' is in record format; refreshing it "
-                "without --records would orphan its records file -- pass "
-                "--records <file>. Nothing was written"
-            )
         return attest_carrying(
             args.output,
             lambda **kw: _compute(args, inventory, stream, None, **kw),

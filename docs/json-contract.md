@@ -4441,7 +4441,12 @@ no `schema_version` bump, and the classic envelope is unchanged:
 A `takes_candidate` command of a record-format attest is also handed
 `$KLT_ATTEST_CANDIDATE_RECORDS`, a scratch copy of the records about to be
 written. The two files are published together, and a destination that is an
-attested input is refused (exit `1`).
+attested input is refused (exit `1`). So is an `--attest` whose `-o` names an
+existing record-format envelope unless `--records` is given (issue #11724):
+refused before any command runs, nothing written, the envelope named and
+`--records <path>` named as what renews the pair -- an omitted flag never
+downgrades the pair to a classic envelope, which would grade the same `met`.
+Removing the envelope first mints a classic one.
 
 `--check` reads the format off the committed envelope, so a classic
 envelope is checked byte for byte as before. See

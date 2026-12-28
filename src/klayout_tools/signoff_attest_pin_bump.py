@@ -14,7 +14,7 @@ from . import signoff_attest
 from .output_lock import OutputLockError, hold_output_dir
 from .signoff_attest_carry import attest_carrying
 from .signoff_base import SignoffError
-from .signoff_input_set import uses_record_format
+from .signoff_input_set import file_uses_record_format
 
 
 class ToolPinUsageError(SignoffError):
@@ -120,14 +120,6 @@ def _publish(
             raise
 
 
-def _in_record_format(output: Path) -> bool:
-    try:
-        committed = json.loads(output.read_bytes())
-    except (OSError, ValueError, RecursionError):
-        return False
-    return isinstance(committed, dict) and uses_record_format(committed)
-
-
 def update_tool_pin(args: Any, inventory_path: str) -> dict[str, Any]:
     """Check staged inventory bytes, then publish only a passing result."""
     inventory = Path(inventory_path)
@@ -148,7 +140,7 @@ def update_tool_pin(args: Any, inventory_path: str) -> dict[str, Any]:
         with ExitStack() as locks:
             for target in sorted(targets):
                 locks.enter_context(hold_output_dir(target))
-            if output and _in_record_format(output):
+            if output and file_uses_record_format(output):
                 raise ToolPinUsageError(
                     f"--update-tool-pin writes a classic envelope, and --output "
                     f"'{args.output}' is in record format: its records file would "

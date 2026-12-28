@@ -232,6 +232,19 @@ def uses_record_format(envelope: Mapping[str, Any]) -> bool:
         return True
 
 
+def file_uses_record_format(path: str | os.PathLike[str]) -> bool:
+    """Whether ``path`` is an existing envelope that :func:`uses_record_format`
+    holds to record format. ``False`` when nothing is there or it is no JSON
+    object: a caller refusing to write a classic envelope over it never makes
+    that an error, which is the write's own to report."""
+    try:
+        with open(path, "rb") as handle:
+            envelope = json.loads(handle.read())
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(envelope, dict) and uses_record_format(envelope)
+
+
 def declares_member_binding(input_block: Any) -> bool:
     """Whether a ``provenance.input`` block declares a per-member binding: a
     ``paths`` set (issue #3044) or a records file (issue #5945). Either is

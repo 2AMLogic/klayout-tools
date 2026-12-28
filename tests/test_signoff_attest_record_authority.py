@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
+from pathlib import Path
 
 import pytest
 
-from helpers.signoff_item9 import make_repo
+from helpers.signoff_item9 import OK_ARGV, PINS, make_inventory, make_repo
 from helpers.signoff_record_git import commit_all as _commit
 from helpers.signoff_record_git import git as _git
 from helpers.signoff_record_git import init_repo
@@ -24,7 +26,8 @@ from klayout_tools.signoff_characterization import (
 )
 from klayout_tools.signoff_publish import publish_together
 from test_signoff import _attest_repo, _inventory, _write_inventory
-from test_signoff_attest_item9_klt_pin import _attest_args, _set_version
+from test_signoff_attest_item2 import _write_gds
+from test_signoff_attest_item9_klt_pin import _set_version
 from test_signoff_attest_record_format import (
     _attest,
     _check,
@@ -203,25 +206,145 @@ def test_an_audit_can_renew_its_own_damaged_records(tmp_path, damage):
 # --- a refresh keeps the format --------------------------------------------- #
 
 
-@pytest.mark.parametrize("flag", ["--update-tool-pin", "--skip-local-only"])
+def _records_pair(tmp_path, monkeypatch, *, cold_start=None):
+    """A minted item-9 record-format pair over ``make_repo``'s tree and the
+    argv that minted it: ``(repo, args, records, envelope, inventory)``.
+    ``cold_start`` replaces the inventory's passing cold-start command."""
+    _set_version(monkeypatch, "0.9.0")
+    repo = make_repo(tmp_path)
+    inventory = Path(
+        make_inventory(
+            repo,
+            pins={**PINS, "tools": {**PINS["tools"], "klt": "0.9.0"}},
+            testbenches=["tb/a.spice"],
+            cold_start=cold_start or {"argv": OK_ARGV},
+        )
+    )
+    args = ["signoff", "--attest", "9", "--inventory", str(inventory)]
+    records, envelope = repo / "attest" / "r", repo / "evidence" / "item9.json"
+    assert main([*args, "--records", str(records), "-o", str(envelope)]) == 0
+    return repo, args, records, envelope, inventory
+
+
+@pytest.mark.parametrize("flag", ["--update-tool-pin", "--skip-local-only", None])
 def test_a_refresh_never_turns_a_records_envelope_classic(
     tmp_path, capsys, monkeypatch, flag
 ):
-    _set_version(monkeypatch, "0.9.0")
-    repo = make_repo(tmp_path)
-    args = _attest_args(repo, "0.9.0")
-    records = repo / "attest" / "r"
-    envelope = repo / "evidence" / "item9.json"
-    assert main([*args, "--records", str(records), "-o", str(envelope)]) == 0
-    inventory = repo / "attest" / "item9.json"
+    """``None`` is the plain re-attest (issue #11724): the pre-#5945 refresh
+    command, which used to write a classic envelope over the pair."""
+    _repo, args, records, envelope, inventory = _records_pair(tmp_path, monkeypatch)
     files = (records, envelope, inventory)
     before = [path.read_bytes() for path in files]
     capsys.readouterr()
+    refresh = [flag] if flag else []
 
-    assert main([*args, flag, "-o", str(envelope)]) != 0
+    assert main([*args, *refresh, "-o", str(envelope)]) != 0
+
+    err = capsys.readouterr().err
+    assert "record format" in err and str(envelope) in err
+    assert [path.read_bytes() for path in files] == before
+
+
+def test_the_plain_refresh_refusal_names_the_records_remedy(
+    tmp_path, capsys, monkeypatch
+):
+    _repo, args, _records, envelope, _inventory = _records_pair(tmp_path, monkeypatch)
+    capsys.readouterr()
+
+    assert main([*args, "-o", str(envelope), "--format", "json"]) == 1
+
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert message == (
+        f"--output '{envelope}' is in record format; re-attesting it without "
+        "--records would write a classic envelope over it and orphan its "
+        "records file -- pass --records <file> to renew the pair, or remove "
+        "the old envelope to write a classic one. Nothing was written"
+    )
+
+
+def test_the_plain_refresh_refusal_comes_before_any_inventory_command_runs(
+    tmp_path, capsys, monkeypatch
+):
+    marker = tmp_path / "ran"
+    touching = [sys.executable, "-c", f"open('{marker}', 'w')"]
+    _repo, args, _records, envelope, _inventory = _records_pair(
+        tmp_path, monkeypatch, cold_start={"argv": touching}
+    )
+    assert marker.exists()
+    marker.unlink()
+    capsys.readouterr()
+
+    assert main([*args, "-o", str(envelope)]) == 1
+
+    assert not marker.exists()
+    assert _committed(envelope)["kind"] == "generic-records"
+
+
+def test_the_stream_item_is_refused_too_and_not_sent_to_records(
+    tmp_path, capsys, monkeypatch
+):
+    """Item 2 writes no record format, so over a records envelope it cannot
+    renew the pair; its refusal offers the way out, not ``--records``."""
+    repo, _args, records, envelope, _inventory = _records_pair(tmp_path, monkeypatch)
+    (repo / "layout").mkdir()
+    stream = _write_gds(repo / "layout" / "top.gds")
+    before = records.read_bytes(), envelope.read_bytes()
+    capsys.readouterr()
+
+    assert (
+        main(["signoff", "--attest", "2", "--input", stream, "-o", str(envelope)]) == 1
+    )
+
+    err = capsys.readouterr().err
+    assert "record format" in err and str(envelope) in err
+    assert "--records" not in err
+    assert (records.read_bytes(), envelope.read_bytes()) == before
+
+
+@pytest.mark.parametrize("damage", ["unsupported", "half-declared"])
+def test_a_records_envelope_this_build_cannot_read_is_not_downgraded_either(
+    tmp_path, capsys, monkeypatch, damage
+):
+    _repo, args, records, envelope, _inventory = _records_pair(tmp_path, monkeypatch)
+    body = _committed(envelope)
+    if damage == "unsupported":
+        body["attestation"]["record_format"] = 3
+    else:
+        del body["attestation"]["record_format"]
+    envelope.write_text(json.dumps(body))
+    before = records.read_bytes(), envelope.read_bytes()
+    capsys.readouterr()
+
+    assert main([*args, "-o", str(envelope)]) == 1
 
     assert "record format" in capsys.readouterr().err
-    assert [path.read_bytes() for path in files] == before
+    assert (records.read_bytes(), envelope.read_bytes()) == before
+
+
+@pytest.mark.parametrize("existing", ["absent", "classic", "unparseable"])
+def test_a_plain_reattest_still_writes_to_anything_but_a_records_envelope(
+    tmp_path, capsys, monkeypatch, existing
+):
+    repo, args, _records, _envelope, _inventory = _records_pair(tmp_path, monkeypatch)
+    output = repo / "evidence" / "other.json"
+    if existing == "classic":
+        assert main([*args, "-o", str(output)]) == 0
+    elif existing == "unparseable":
+        output.write_text("not an envelope\n")
+    capsys.readouterr()
+
+    assert main([*args, "-o", str(output)]) == 0
+
+    assert _committed(output)["kind"] == "generic"
+
+
+def test_records_renews_the_pair_and_check_still_reads_it(tmp_path, monkeypatch):
+    _repo, args, records, envelope, _inventory = _records_pair(tmp_path, monkeypatch)
+
+    assert main([*args, "--records", str(records), "-o", str(envelope)]) == 0
+    assert main([*args, "--check", str(envelope)]) == 0
+
+    assert _committed(envelope)["kind"] == "generic-records"
 
 
 # --- smaller boundaries ----------------------------------------------------- #
