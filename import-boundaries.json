@@ -616,8 +616,11 @@
         "klayout_tools.fill_rules",
         "klayout_tools.fill_rules_enclosure",
         "klayout_tools.fill_rules_file",
+        "klayout_tools.fill_rules_layer",
+        "klayout_tools.fill_rules_pattern",
         "klayout_tools.fill_rules_spacing",
-        "klayout_tools.fill_rules_union"
+        "klayout_tools.fill_rules_union",
+        "klayout_tools.fill_rules_values"
       ]
     },
     "gen": {
