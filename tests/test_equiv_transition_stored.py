@@ -7,11 +7,14 @@ merged design.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from klayout_tools import equiv
+from klayout_tools._provenance import combined_content_hash
+from klayout_tools.equiv_elaboration import ELABORATED_DESIGN, STORED_DESIGN
 from test_equiv_opaque_cut import _request
 from test_equiv_transition_duplicate import (
     _POISON_RTL,
@@ -64,6 +67,13 @@ _ONE_GROUP_NETLIST = (
 )
 
 
+@pytest.fixture(params=["plain", "run dir; #1"])
+def proof_dir(tmp_path, request):
+    directory = tmp_path / request.param
+    directory.mkdir()
+    return directory
+
+
 def _both_ways(tmp_path: Path, rtl_side: str, source: str, netlist: str) -> dict:
     rtl = _write(tmp_path, "rtl.v", source)
     other = _write(tmp_path, "netlist.v", netlist)
@@ -82,9 +92,9 @@ def _both_ways(tmp_path: Path, rtl_side: str, source: str, netlist: str) -> dict
     ids=["beside-a-join", "within-a-join"],
 )
 def test_registers_merged_by_preparation_still_have_to_start_alike(
-    tmp_path, rtl_side, source, netlist
+    proof_dir, rtl_side, source, netlist
 ):
-    report = _both_ways(tmp_path, rtl_side, source, netlist)
+    report = _both_ways(proof_dir, rtl_side, source, netlist)
 
     check = report["transition_check"]
     assert report["status"] != "equivalent"
@@ -95,16 +105,30 @@ def test_registers_merged_by_preparation_still_have_to_start_alike(
 
 @requires_yosys
 @pytest.mark.parametrize("rtl_side", ["gold", "gate"])
-def test_initialized_registers_merged_by_preparation_are_proven(tmp_path, rtl_side):
+def test_initialized_registers_merged_by_preparation_are_proven(proof_dir, rtl_side):
     source = _fallback_rtl(" = 0")
     netlist = _fallback_netlist(source, " = 0")
 
-    report = _both_ways(tmp_path, rtl_side, source, netlist)
+    report = _both_ways(proof_dir, rtl_side, source, netlist)
 
     check = report["transition_check"]
     assert report["status"] == "equivalent", check["reason"]
     assert check["status"] == "proven"
     assert check["registers"][rtl_side] == check["registers"]["mapped"] + 2
+    if proof_dir.name != "plain":
+        attempt = Path(report["artifacts"]["attempt_dir"])
+        assert report["provenance"]["input"][
+            "elaboration_hash"
+        ] == combined_content_hash(
+            [str(attempt / ELABORATED_DESIGN), str(attempt / STORED_DESIGN)]
+        )
+    report_path = proof_dir / "report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    request_path = str(proof_dir / "r.json")
+    assert equiv.check_equiv_report(str(report_path), request_path)["status"] == "match"
+    resumed = equiv.run_equiv(request_path, resume=True)
+    assert resumed["status"] == "equivalent"
+    assert resumed["resume"]["resumed_stage"] == 1
 
 
 def _cut_rtl(initial: str) -> str:
@@ -136,12 +160,12 @@ def _cut_netlist(initial: str) -> str:
 @requires_yosys
 @pytest.mark.parametrize("rtl_side", ["gold", "gate"])
 @pytest.mark.parametrize("initial", ["", " = 0"], ids=["uninitialized", "zero"])
-def test_a_cut_join_is_judged_on_the_stored_registers(tmp_path, rtl_side, initial):
+def test_a_cut_join_is_judged_on_the_stored_registers(proof_dir, rtl_side, initial):
     rtl, netlist = _cut_rtl(initial), _cut_netlist(initial)
     gold, gate = (rtl, netlist) if rtl_side == "gold" else (netlist, rtl)
 
     report = equiv.run_equiv(
-        _request(tmp_path, rtl=gold, gate_rtl=gate, opaque_cut="u_sram")
+        _request(proof_dir, rtl=gold, gate_rtl=gate, opaque_cut="u_sram")
     )
 
     check = report["transition_check"]

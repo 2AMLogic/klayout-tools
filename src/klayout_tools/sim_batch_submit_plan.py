@@ -47,6 +47,7 @@ from .sim_batch_verified_input import VerifiedBatchInput, share_identical_files
 from .sim_corner_point import CornerPoint
 from .sim_decks_shard_map import job_location
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 
 def seal_shard_inputs(spec: BatchJobSpec) -> tuple[BatchJobSpec, str]:
@@ -423,6 +424,7 @@ def submit_batch_shards(
                 code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
             )
         discard_record(os.path.dirname(manifest.path))
+        enable_error_report()  # also when every upload is already there
         return _dispatch_shards(
             config,
             manifest,

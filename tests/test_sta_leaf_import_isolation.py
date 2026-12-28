@@ -28,6 +28,7 @@ CASES = {
         "validate_clock_uncertainty",
         [{"clock_uncertainty_ns": -1}],
     ),
+    "_sta_driver_evidence": None,
     "_sta_exceptions": ("validate_path_delays", [{"path_delays": False}]),
     "_sta_false_paths": (
         "_validate_false_path_edges",

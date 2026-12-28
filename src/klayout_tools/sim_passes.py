@@ -198,7 +198,7 @@ def _require_complete_alter_sets(passes: list[dict[str, Any]]) -> None:
 
 
 def validate_alter_targets(
-    analysis: dict[str, Any], netlist_path: str, corner_points: list[Any]
+    analysis: dict[str, Any], netlist_path: str, corner_points: list[Any], *deck: Any
 ) -> None:
     """The same pre-dispatch target checks ``analysis_steps[].alter`` gets
     (``corners.supply_v`` collisions, waveform-declared sources, ``.param``
@@ -208,7 +208,7 @@ def validate_alter_targets(
     supply_targets = {
         key.strip().lower() for point in corner_points for key in point.supply_v
     }
-    scan = AlterNetlistScan(netlist_path)
+    scan = AlterNetlistScan(netlist_path, *deck)
     waveforms = scan.waveforms
     for passed in analysis["passes"]:
         for target, _value, field in passed["alter"]:

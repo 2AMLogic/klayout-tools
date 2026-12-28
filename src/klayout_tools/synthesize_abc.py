@@ -55,6 +55,11 @@ class AbcMapping:
     script_bytes: bytes | None
     timeout_s: float | None = None
     memory_nordff: bool = False
+    #: Issue #11667: map through a genlib generated from the Liberty
+    #: (``abc -genlib``) instead of ``abc -liberty``.
+    genlib: bool = False
+    #: The written genlib's disclosure once staged (``synthesize_genlib``).
+    genlib_report: dict[str, Any] | None = None
 
     def report(self) -> dict[str, Any]:
         script = None
@@ -74,6 +79,10 @@ class AbcMapping:
         # Issue #11130: present only when set, so other reports keep their shape.
         if self.memory_nordff:
             disclosure["memory_nordff"] = True
+        # Issue #11667: likewise -- a report that mapped through `-liberty`
+        # is byte-identical to before the option existed.
+        if self.genlib:
+            disclosure["abc_genlib"] = self.genlib_report or {}
         return disclosure
 
     def fast_mode(self, supports_option: Callable[[str], bool]) -> FastMode:
@@ -130,7 +139,7 @@ def resolve_mapping(
         raise error_cls("request.synthesis must be an object")
     reject_unknown_keys(
         spec,
-        ("abc_fast", "abc_script", "abc_timeout_s", "memory_nordff"),
+        ("abc_fast", "abc_script", "abc_timeout_s", "memory_nordff", "abc_genlib"),
         request_path,
         "synthesis",
         error_cls,
@@ -144,11 +153,17 @@ def resolve_mapping(
     )
     fast = _flag(spec, "abc_fast", error_cls)
     memory_nordff = _flag(spec, "memory_nordff", error_cls)
+    genlib = _flag(spec, "abc_genlib", error_cls)
     if "abc_script" not in spec:
-        return AbcMapping(fast, None, None, timeout_s, memory_nordff)
+        return AbcMapping(fast, None, None, timeout_s, memory_nordff, genlib)
     if "abc_fast" in spec:
         raise error_cls(
             "request.synthesis.abc_fast and request.synthesis.abc_script "
+            "are mutually exclusive"
+        )
+    if genlib:
+        raise error_cls(
+            "request.synthesis.abc_genlib and request.synthesis.abc_script "
             "are mutually exclusive"
         )
     raw = spec["abc_script"]
@@ -314,6 +329,21 @@ def liberty_command(
     return command
 
 
+def genlib_command(genlib: str, fast: FastMode) -> str:
+    """The ``abc`` line of the genlib path (issue #11667): the library flag
+    swapped for ``-genlib`` and nothing else -- no ``-constr``, ``-D``,
+    ``-dont_use`` or ``tee``, since a genlib carries no timing arcs and
+    Yosys ignores ``-dont_use`` outside Liberty (``synthesize_genlib``).
+    ``fast`` keeps the same two forms :func:`liberty_command` gives it,
+    minus the delay-target substitution there is no delay model to apply
+    it to."""
+    if fast == "native":
+        return f"abc -fast -genlib {genlib}"
+    if fast == "inline":
+        return f"abc -genlib {genlib} -script +strash;dretime;map"
+    return f"abc -genlib {genlib}"
+
+
 def _identity(report: Any) -> dict[str, Any] | None:
     match report:
         case {"abc_fast": bool() as fast, "abc_script": None, "reduced_passes": passes}:
@@ -337,6 +367,10 @@ def _identity(report: Any) -> dict[str, Any] | None:
     # Added only when set: a run without the option compares as it always has.
     if memory_nordff:
         identity["memory_nordff"] = True
+    # Issue #11667: the genlib path is part of the mapping's identity (its
+    # text is re-derived from the Liberty the deck hash already covers).
+    if isinstance(report.get("abc_genlib"), dict):
+        identity["abc_genlib"] = True
     return identity
 
 

@@ -121,5 +121,5 @@ def _extract_layout_timer(progress: bool | str) -> Iterator[None]:
     with active_timer(timer), stage(EXTRACT_LAYOUT):
         yield
     if run_timer is not None:
-        timing = timer.report()
+        timing = timer.report(stages_only=True)
         run_timer.credit(EXTRACT_LAYOUT, timing["total_seconds"], timing)

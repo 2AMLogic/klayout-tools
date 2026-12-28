@@ -63,7 +63,13 @@ def test_yosys_filename_is_literal(path, argument):
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize(
     ("named", "decoy"),
-    [("lane[0].v", "lane0.v"), ("lane?.v", "lane1.v"), ("my lanes/a*.v", "my")],
+    [
+        ("lane[0].v", "lane0.v"),
+        ("lane[[:digit:]].v", "lane1.v"),
+        ("lane?.v", "lane1.v"),
+        ("my lanes/a*.v", "my lanes/ab.v"),
+        (r"lane\0.v", "lane0.v"),
+    ],
 )
 def test_pattern_characters_in_a_source_name_are_read_literally(
     tmp_path, engine, named, decoy
@@ -185,7 +191,7 @@ def test_unnameable_source_is_refused_before_a_verdict(tmp_path):
     _write(tmp_path / 'say"cheese.v', BUFFER)
     request = _request(tmp_path, "yosys", "gold.v", 'say"cheese.v')
 
-    with pytest.raises(equiv.EquivError, match="literally"):
+    with pytest.raises(equiv.EquivError, match="literal file name"):
         run_equiv(request)
 
 

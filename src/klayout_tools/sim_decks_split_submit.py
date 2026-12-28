@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -32,11 +33,12 @@ from . import (
     sim_decks_split_outputs,
     sim_outdir,
 )
-from .output_lock import hold_output_dir
+from .output_lock import hold_output_dir, owns_run
 from .sim_batch_job_identity import manifest_shard
 from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
@@ -56,6 +58,7 @@ class _Slice:
     ceiling: dict[str, Any]
 
 
+@owns_run
 def submit(
     request: dict[str, Any],
     units: list[dict[str, Any]],
@@ -66,6 +69,7 @@ def submit(
     report_out: str | None = None,
     capacity_wait_flag: float | None = None,
     submit_token: str | None = None,
+    _ownership: ExitStack,
 ) -> dict[str, Any]:
     """``--submit-only`` for the deck list ``request``: the one job's
     receipt, or the recorded shards when the list is split or ``outdir`` holds
@@ -78,44 +82,44 @@ def submit(
     map_path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
     digest = sim_batch_shards.request_sha256(request)
     hint = sim_outdir.deck_submit_hint(artifacts_dir, map_path, digest)
-    with hold_output_dir(outdir, hint=hint):
-        document = None
-        if os.path.lexists(map_path):
-            document = _resume_document(request, map_path)
-            slice_ids = document[sim_decks_split.SLICES_KEY]
-        else:
-            slices = sim_decks_split.plan_slices(request, units)
-            if len(slices) == 1:
-                # No map of its own, but --resume reads that name as one.
-                sim_decks_jobs.refuse_record_collisions(outdir, units, report_out)
-                files, worker = sim_decks.stage_deck_job(
-                    request, request_dir=request_dir
-                )
-                return sim_decks_batch._submit_decks_batch_only(
-                    request, files, worker, outdir=outdir, submit_token=submit_token
-                )
-            slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
-        sim_batch_submit_record.refuse_sharded_token(
-            submit_token, len(slice_ids), saved_map=document is not None
-        )
-        sim_decks_split_outputs.refuse_report_out(report_out, map_path)
-        prepared = _prepare(
-            request,
-            slice_ids,
-            request_dir=request_dir,
-            capacity_wait_flag=capacity_wait_flag,
-        )
-        _refuse_capped_concurrency(prepared)
-        sim_decks_split_outputs.check_collection_dirs(
-            slice_ids, outdir, map_path, report_out, artifacts_dir
-        )
-        with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
-            manifest, uploads = _record(request, prepared, map_path, document, staging)
-            _launch(manifest, prepared, uploads)
-        return _receipt(request, prepared, manifest)
+    _ownership.enter_context(hold_output_dir(outdir, hint=hint))
+    sim_decks_split_outputs.refuse_report_out(report_out, map_path)
+    document = None
+    if os.path.lexists(map_path):
+        document = _resume_document(request, map_path, digest)
+        slice_ids = document[sim_decks_split.SLICES_KEY]
+    else:
+        slices = sim_decks_split.plan_slices(request, units)
+        if len(slices) == 1:
+            # No map of its own, but --resume reads that name as one.
+            sim_decks_jobs.refuse_record_collisions(outdir, units, report_out)
+            files, worker = sim_decks.stage_deck_job(request, request_dir=request_dir)
+            return sim_decks_batch._submit_decks_batch_only(
+                request, files, worker, outdir=outdir, submit_token=submit_token
+            )
+        slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
+    sim_batch_submit_record.refuse_sharded_token(
+        submit_token, len(slice_ids), saved_map=document is not None
+    )
+    prepared = _prepare(
+        request,
+        slice_ids,
+        request_dir=request_dir,
+        capacity_wait_flag=capacity_wait_flag,
+    )
+    _refuse_capped_concurrency(prepared)
+    sim_decks_split_outputs.check_collection_dirs(
+        slice_ids, outdir, map_path, report_out, artifacts_dir
+    )
+    sim_decks_jobs.refuse_record_collisions(outdir, units, report_out)
+    with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
+        manifest, uploads = _record(request, prepared, map_path, document, staging)
+        enable_error_report()
+        _launch(manifest, prepared, uploads)
+    return _receipt(request, prepared, manifest)
 
 
-def _resume_document(request: dict[str, Any], path: str) -> dict[str, Any]:
+def _resume_document(request: dict[str, Any], path: str, digest: str) -> dict[str, Any]:
     """Accept only a complete deck plan for this request, including its overrides."""
     if os.path.islink(path) or not os.path.isfile(path):
         raise SimError(
@@ -128,7 +132,6 @@ def _resume_document(request: dict[str, Any], path: str) -> dict[str, Any]:
         raise _mismatch(
             path, "the map records a blocking run. Recover it with --resume"
         )
-    digest = sim_batch_shards.request_sha256(request)
     if doc.get("mode") != sim_decks.DECK_MODE:
         raise _mismatch(path, "the map does not record a deck-list submission")
     if doc.get("request_sha256") != digest or doc["fingerprint"] != digest:

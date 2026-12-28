@@ -24,6 +24,7 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_job_identity import manifest_shard
 from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY, slice_request
 from .sim_errors import SimError
+from .sim_report_destination import protect_recovery_files
 from .sim_request_overrides import _with_capacity_retries_override
 
 
@@ -246,6 +247,7 @@ def prepare(
     from . import sim_decks
 
     path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
+    protect_recovery_files(path)  # rechecked at publication
     groups = [[u["id"] for u in chunk] for chunk in slices]
     # Collectors run first so they can release their slots before new launches.
     prepared = []

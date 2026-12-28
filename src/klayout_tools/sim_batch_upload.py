@@ -19,6 +19,7 @@ from .sim_batch_contract import (
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_job_identity import JobIdentity, job_metadata, metadata_args
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -63,6 +64,7 @@ def submit_job(
     from . import sim_batch
 
     sim_batch_observer.admit_dispatch()
+    enable_error_report()  # a no-op in fleet shard threads
     run = runner if runner is not None else sim_batch._run_subprocess
     prefix = sim_batch.job_uri(config, job_id)
     if progress:
