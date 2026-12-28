@@ -152,6 +152,7 @@ def run_list_rule_categories(
                 f"--list-rule-categories takes only {_ACCEPTED_OPTIONS}; "
                 f"also given: {', '.join(extra)}"
             )
+        defines = native_deck.deck_defines(args)
         deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(
             args
         )
@@ -162,7 +163,7 @@ def run_list_rule_categories(
                 deck_file,
                 timeout_s=native_deck.deck_timeout_s(args),
                 deck_vars=deck_vars,
-                deck_defines=native_deck.deck_defines(args),
+                deck_defines=defines,
                 native_deck=native,
                 pdk_variant=args.pdk,
                 pdk_root=args.pdk_root,

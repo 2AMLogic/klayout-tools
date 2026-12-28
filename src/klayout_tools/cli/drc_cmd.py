@@ -347,8 +347,8 @@ def _run_crosscheck(args: argparse.Namespace) -> dict:
             )
     if not args.deck:
         raise DrcError("argument --deck is required for --engine both")
-    deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
     defines = native_deck.deck_defines(args)
+    deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
     if deck_file is not None:
         validate_deck_defines(deck_file, defines)  # an input error, like --repeat
     result = run_drc_crosscheck(
@@ -399,6 +399,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
             "runset does not share the curated rule registry (see "
             "docs/cli/drc.md, 'Rule listing and selection')"
         )
+    defines = native_deck.deck_defines(args)
     deck_file, deck_vars, min_version, native = native_deck.resolve_native_deck(args)
     if deck_file is None:
         raise DrcError(native_deck.no_deck_message(args))
@@ -408,7 +409,7 @@ def _run_klayout_engine(args: argparse.Namespace) -> dict:
         top=args.top,
         timeout_s=native_deck.deck_timeout_s(args),
         deck_vars=deck_vars,
-        deck_defines=native_deck.deck_defines(args),
+        deck_defines=defines,
         native_deck=native,
         pdk_variant=args.pdk,
         pdk_root=args.pdk_root,

@@ -76,12 +76,14 @@ def _resolve(args: argparse.Namespace) -> dict:
             "cross-check runs two decks -- name one with --engine klayout or "
             "--engine curated"
         )
+    native_deck.check_define_engine(args)
     block: dict | None
     if args.engine == "curated":
         if not args.deck:
             raise DrcError("argument --deck is required for --engine curated")
         block = deck_identity(args.deck)
     else:
+        defines = native_deck.deck_defines(args)
         deck_file, _, _, _ = native_deck.resolve_native_deck(args)
         name = os.path.basename(deck_file) if deck_file is not None else None
         block = deck_block(name, deck_file)
@@ -89,7 +91,7 @@ def _resolve(args: argparse.Namespace) -> dict:
             raise DrcError(native_deck.no_deck_message(args))
         # The pin names the installed deck; a --deck-define the runner cannot
         # honour fails here, before the whole run (issue #11721).
-        validate_deck_defines(deck_file, native_deck.deck_defines(args))
+        validate_deck_defines(deck_file, defines)
     return {
         "schema_version": 1,
         "deck": block["name"],

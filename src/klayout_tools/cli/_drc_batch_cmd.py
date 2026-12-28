@@ -26,7 +26,7 @@ from typing import Any
 from .. import drc_batch
 from .._paths import looks_like_request_document
 from ..drc import REQUEST_SCHEMA, DrcError, load_request_arg
-from . import _drc_deck_output, _drc_portable
+from . import _drc_deck_output, _drc_native, _drc_portable
 from .output import emit_error
 
 #: Batch-only flags and their parser defaults; set under ``--backend local``
@@ -79,6 +79,7 @@ def maybe_run(args: argparse.Namespace) -> int | None:
                 argparse.Namespace(**{**vars(args), "file": json.dumps(request)})
             )
         _drc_deck_output.check_engine(args)  # before anything is submitted
+        _drc_native.check_define_engine(args)
         report = drc_batch.run_drc_batch(
             to_request(args, drc_cmd._REQUEST_FIELD_DESTS),
             os.getcwd(),

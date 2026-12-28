@@ -238,6 +238,7 @@
         "klayout_tools.drc_checkpoint",
         "klayout_tools.drc_coverage_fields",
         "klayout_tools.drc_crosscheck",
+        "klayout_tools.drc_deck_define",
         "klayout_tools.drc_deck_includes",
         "klayout_tools.drc_edge_band",
         "klayout_tools.drc_enclosing_reduction",
