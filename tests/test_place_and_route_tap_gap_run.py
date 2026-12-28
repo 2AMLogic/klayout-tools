@@ -28,6 +28,7 @@ from test_place_and_route_tap_gap import (
     _HEADLINE,
     _NINE_TRACK,
     _OVER_WIDE,
+    _OVER_WIDE_ORDERED,
     _PHYSICAL,
     _SEVEN_TRACK,
     _TAP,
@@ -188,15 +189,15 @@ def test_warning_reaches_stderr_before_a_failing_place_stage(
     assert f"klt place-and-route: warning: {_HEADLINE}" in captured.err
     for name in _OVER_WIDE:
         assert f"{_NINE_TRACK}__{name}" in captured.err
+    assert captured.err.index(_HEADLINE) < captured.err.index("DPL-0701")
 
 
-def test_cli_json_place_abort_keeps_stderr_a_single_envelope(
-    tmp_path, monkeypatch, capsys
-):
-    """Under ``--format json`` a failed run defers and drops its warning in
-    favour of the error envelope (issue #6935); this pins that contract."""
+def _json_place_abort(tmp_path, monkeypatch, capsys, **power) -> dict:
+    """``error`` of a ``--format json`` run under ``power`` whose ``place``
+    stage ends in ``DPL-0701``, with the single-envelope contract pinned:
+    exit 1, empty stdout and all of stderr one JSON document."""
     (tmp_path / ".git").mkdir()
-    request_path = _setup(tmp_path, monkeypatch, power={"preset": "gf180mcu_9t_6M"})
+    request_path = _setup(tmp_path, monkeypatch, power=power)
     _stub_failing(monkeypatch, "place")
 
     exit_code = main(["place-and-route", request_path, "--format", "json"])
@@ -204,5 +205,62 @@ def test_cli_json_place_abort_keeps_stderr_a_single_envelope(
     captured = capsys.readouterr()
     assert exit_code == 1
     assert captured.out == ""
-    assert "DPL-0701" in json.loads(captured.err)["error"]["message"]
-    assert _HEADLINE not in captured.err
+    return json.loads(captured.err)["error"]
+
+
+def test_cli_json_place_abort_carries_the_tap_gap_advisory_in_the_envelope(
+    tmp_path, monkeypatch, capsys
+):
+    """Issue #11402: stderr is the envelope alone, and its ``error`` carries
+    the pre-flight's finding as ``tap_gap_risk`` -- a risk detected for the
+    request, beside the stage, the count, the diagnosis and the log record.
+    The run stops before ``place`` commits or ``cts`` starts."""
+    error = _json_place_abort(tmp_path, monkeypatch, capsys, preset="gf180mcu_9t_6M")
+
+    assert error["stage"] == "place"
+    assert error["placement"]["remaining_violation_count"] == 2
+    diagnosis, _, raw_log = error["message"].partition(" -- openroad invocation: ")
+    assert _NONCONVERGENCE.strip() in diagnosis
+    assert json.loads(raw_log)["returncode"] == 0
+    named = [f"{_NINE_TRACK}__{name}" for name in _OVER_WIDE_ORDERED]
+    advisory = error["tap_gap_risk"]
+    message = advisory.pop("message")
+    assert advisory == {
+        "cell_library": _NINE_TRACK,
+        "tap_master": f"{_NINE_TRACK}__filltie",
+        "distance_um": 15,
+        "distance_source": "the built-in per-library pitch",
+        "pitch_um": 29.12,
+        "gap_um": 28.0,
+        "masters": [
+            {"name": name, "width_um": _OVER_WIDE[name.split("__", 1)[1]]}
+            for name in named
+        ],
+        "dont_use": named,
+    }
+    assert message.startswith(_HEADLINE)
+    assert "leaves a 28 um gap between tap cells" in message
+    assert all(name in message for name in named)
+    assert "request.library.dont_use" in message
+    artifacts = tmp_path / ".klt" / "place-and-route"
+    assert not (artifacts / "gcd_place.commit.json").exists()
+    assert not (artifacts / "pnr_gcd_cts.tcl").exists()
+
+
+def test_cli_json_place_abort_without_a_tap_gap_risk_carries_no_advisory(
+    tmp_path, monkeypatch, capsys
+):
+    """Negative control: a pitch that clears every master fails the same
+    way, and the envelope names no tap-gap risk."""
+    error = _json_place_abort(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        preset="gf180mcu_9t_6M",
+        tapcell={"distance_um": 20},
+    )
+
+    assert error["stage"] == "place"
+    assert "DPL-0701" in error["message"]
+    assert "tap_gap_risk" not in error
+    assert _HEADLINE not in json.dumps(error)

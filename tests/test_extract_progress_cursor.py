@@ -429,7 +429,9 @@ def test_stage_count_prints_no_line_per_item_and_nothing_without_progress():
     assert silent.getvalue() == ""
 
 
-def test_a_stage_count_does_not_leak_to_the_enclosing_stage():
+def test_a_stage_count_does_not_leak_to_the_enclosing_stage(monkeypatch):
+    # The last line states elapsed time, which a loaded runner would inflate.
+    _FakeClock(monkeypatch)
     stream = io.StringIO()
     with active_timer(StageTimer(progress=True, stream=stream)):
         with stage("device_extraction"):
