@@ -3973,10 +3973,36 @@ verification):
 | Install | Ships `libs.tech/klayout/python/`? (or `tech/pymacros/`, probed second) | Shape | Loadable with klt's own dependencies? |
 | --- | --- | --- | --- |
 | `sky130A` (volare) | yes — `cells`, `import_netlist` | **plain `pya`** (`class pfet(pya.PCellDeclarationHelper)`, registered by `class sky130(pya.Library)`) — *not* Cadence-DLO/`cni`-based | no — its `__init__` chain reaches `import gdsfactory` (and `kfactory`), a genuine third-party PyPI dependency klt has no relationship to. The PDK's own `pymacros/sky130_pcells.lym` checks for exactly that import and disables the PCells when it is absent. |
-| `ihp-sg13g2` | yes — `sg13g2_native_pcell_lib`, `sg13g2_pycell_lib`, … | `sg13g2_native_pcell_lib` is plain `pya`, but transitively imports `sg13g2_pycell_lib`, whose first statement is `from cni.tech import Tech` | **yes, on a fully-provisioned install** (issue #1630) — `cni` is not a third-party PyPI package but the `pycell4klayout-api` compat layer *the PDK itself vendors*, at `pycell4klayout-api/source/python/cni`, one level deeper than the `sys.path` entry klt adds for every other package. klt adds that extra, PDK-relative directory to `sys.path` for this specific package before importing it (see `_VENDOR_COMPAT_SHIMS` in `src/klayout_tools/pdk_pcell.py`), and works around an unrelated `tkinter`-presence crash inside that same shim's PCell-instantiation path. Still reported `unavailable` when `pycell4klayout-api` itself checked out empty (an uninitialized git submodule) — see the `reason` breakdown below. |
+| `ihp-sg13g2` | yes — `sg13g2_native_pcell_lib`, `sg13g2_pycell_lib`, … | `sg13g2_native_pcell_lib` is plain `pya`, but transitively imports `sg13g2_pycell_lib`, whose first statement is `from cni.tech import Tech` | **yes, on a fully-provisioned install** (issue #1630) — `cni` is not a third-party PyPI package but the `pycell4klayout-api` compat layer *the PDK itself vendors*, at `pycell4klayout-api/source/python/cni`, one level deeper than the `sys.path` entry klt adds for every other package. klt adds that extra, PDK-relative directory to `sys.path` for this specific package before importing it (see `_VENDOR_COMPAT_SHIMS` in `src/klayout_tools/_pdk_pcell_shims.py`), and works around an unrelated `tkinter`-presence crash inside that same shim's PCell-instantiation path. Still reported `unavailable` when `pycell4klayout-api` itself checked out empty (an uninitialized git submodule) — see the `reason` breakdown below. |
+| `ihp-sg13cmos5l` | yes — `sg13cmos5l_pycell_lib`, `import_netlist` | imports `cni.tech`; registers the libraries `SG13_dev` and `SG13_native_pcell_lib` | **yes** (issue #11790) — handled like `ihp-sg13g2`. Its `pycell4klayout-api` is a symlink into the sibling `ihp-sg13g2` tree, so an install without that sibling reports the shim missing. |
 | `gf180mcuC` (open_pdks) | no `python/`; packages `cells`, `klayout_api_cells`, `sealring_cells` under `libs.tech/klayout/tech/pymacros/` | PDK's `gf180mcu.lym` puts that dir on `sys.path` | per package; failures land in `unavailable` |
 | `gf180mcuD` (open_pdks) | yes — libraries `gf180mcu_klayoutapi` and `gf180mcu_sealring` loaded in a reported probe (open_pdks `f6eeac7dad08`; which directory they sit in was not recorded) | — | per package: that probe also reported another package `unavailable`, yet those two loaded (31 cells and 1 cell). Not the same as the volare build below |
 | `gf180mcuD` (volare) | **no** `python/` or `tech/pymacros/` | — | n/a (`--list-pdk-pcells` enumerates empty, exit `0`) |
+
+**IHP's library and technology names** (issue #11790). `--pdk-pcell` takes the
+*registered library* name, not the package name:
+
+```bash
+klt gen --pdk ihp-sg13cmos5l --pdk-pcell SG13_dev/cap_cmomi \
+  --params '{"w":"30u","l":"30u"}' -o cap.gds --format json
+```
+
+IHP binds these libraries to the KLayout *technology* (`sg13cmos5l`, `sg13g2`)
+rather than the install's variant name (`ihp-sg13cmos5l`, `ihp-sg13g2`). klt
+selects a library bound to either, and skips one bound to any other technology.
+No `PYTHONPATH` or layout technology needs to be set.
+
+Anything a vendor PCell package prints while loading or drawing (for example
+IHP's `Python package 'psutil' not found!` warning) goes to **stderr**, so
+`--format json` output on stdout stays parseable.
+
+Checked against IHP-Open-PDK `f7bca326` with its pinned submodules, both
+processes: the libraries list, and every cell draws with its default
+parameters. No drawn cell was run through DRC.
+
+IHP's PCell wrapper catches its own draw errors and only prints them. A value
+it rejects can therefore give an **empty cell with exit `0`** and the vendor
+traceback on stderr, so check `bbox_um` (an empty cell has `x1 < x0`).
 
 A package that cannot be imported here is reported, never guessed at:
 
@@ -3991,7 +4017,7 @@ For a genuine third-party PyPI dependency (sky130A's `gdsfactory`), the fix is
 always to install the named module into the environment (per the PDK's own
 setup docs), not for klt to ship a copy of it — klt does not vendor or
 reimplement arbitrary vendor dependencies as a matter of course. A PDK-bundled
-compat shim klt already knows how to reach (ihp-sg13g2's `cni`, above) is a
+compat shim klt already knows how to reach (IHP's `cni`, above) is a
 narrow, deliberate exception to that rule: it is a small, per-package-name
 `sys.path` hint table, not a vendored copy of the shim itself. See
 [`unavailable[].reason`](#--list-pdk-pcells-json) below for how the two cases

@@ -7,7 +7,7 @@ import importlib
 import os
 import sys
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from importlib.machinery import FileFinder, ModuleSpec, SourceFileLoader
 from importlib.util import find_spec
 from pathlib import Path
@@ -15,6 +15,9 @@ from pkgutil import get_importer
 from threading import local
 from types import ModuleType
 from typing import Any
+
+from ._c_stdout import native_stdout_to_stderr
+from .pdk_families import pdk_variant_family
 
 _COMPLETED_MODULES: set[ModuleType] = set()
 
@@ -33,6 +36,17 @@ class MissingLoginUser(LookupError):
             "looked up for this process to supply one; set USER to the local "
             "service account name and retry"
         )
+
+
+@contextmanager
+def vendor_stdout_to_stderr() -> Iterator[None]:
+    """Keep vendor PCell output off stdout, which carries klt's JSON report.
+
+    IHP's libraries warn through ``pya.Logger`` (native fd 1) and report draw
+    failures with ``print()`` (issue #11790). Also usable as a decorator.
+    """
+    with native_stdout_to_stderr(), redirect_stdout(sys.stderr):
+        yield
 
 
 @contextmanager
@@ -138,16 +152,24 @@ def preloaded_libraries(directory: str, kdb: Any) -> dict[str, list[Any]]:
 
 
 def libraries_for_technology(
-    loaded: list[tuple[str, Any]], technology: str, kdb: Any
+    loaded: list[tuple[str, Any]], variant: str, kdb: Any
 ) -> list[dict[str, Any]]:
-    """Select live libraries from this install for the requested technology."""
+    """Select live libraries from this install for the requested PDK variant.
+
+    A vendor binds a library to its KLayout *technology* name, which need not be
+    the install's variant name: ``ihp-sg13g2`` ships technology ``sg13g2``. So
+    a library bound to the variant or to its family name matches (issue #11790).
+    """
+    names = {variant, pdk_variant_family(variant)}
     selected: dict[str, dict[str, Any]] = {}
     for package, handle in loaded:
         if handle._destroyed() or kdb.Library.library_by_id(handle.id()) is not handle:
             continue
         name = handle.name()
         technologies = handle.technologies()
-        if technology in technologies or (not technologies and name not in selected):
+        if names.intersection(technologies) or (
+            not technologies and name not in selected
+        ):
             selected[name] = {"library": name, "package": package, "handle": handle}
     return [selected[name] for name in sorted(selected)]
 
