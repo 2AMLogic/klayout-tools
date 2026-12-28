@@ -11005,10 +11005,12 @@ flattened instance paths unknown until the run, and `expr` has no vector glob.
 Instead the corner's deck dumps ngspice's spectra plot to a rawfile beside its
 other artifacts and `klt` reduces it in Python inside the corner run. The
 report carries the scalar and its `noise` evidence with
-`options.keep_artifacts: false`. A three-temperature local run verified this
-for thermal and flicker measurements. The batch submission stopped before
-worker launch because the submit host lacked the AWS profile. See the
-[local values and batch diagnostic](https://github.com/2AMLogic/klayout-tools/issues/6470#issuecomment-7989684228).
+`options.keep_artifacts: false`, so nothing blocks it structurally on `batch`.
+A three-temperature run verified this for thermal and flicker measurements
+on `local` and on `batch`: job `klt-sim-18074d0545fc` (runner `klt` v0.10.0,
+ngspice 47) collected no rawfile, and every `value` and `noise` field was
+bitwise equal to the local run's. See the
+[batch values and the comparison](https://github.com/2AMLogic/klayout-tools/issues/6470#issuecomment-8133212674).
 A request with no `mechanism` (or `top_n`) entry emits a byte-identical deck
 and an unchanged report.
 
@@ -11026,9 +11028,10 @@ name:
 ]
 ```
 
-The [three-temperature local reports](https://github.com/2AMLogic/klayout-tools/issues/6470#issuecomment-7989684228)
-show the full ranking and the thermal- and flicker-only rankings with artifact
-retention disabled. Comparison with a collected batch report is still pending.
+The [three-temperature batch report](https://github.com/2AMLogic/klayout-tools/issues/6470#issuecomment-8133212674)
+shows the full ranking and the thermal- and flicker-only rankings with artifact
+retention disabled, and its contributor lists are identical to the
+[local run's](https://github.com/2AMLogic/klayout-tools/issues/6470#issuecomment-7989684228).
 
 `value`, `status`, `margin` and grading are **exactly** what the same entry
 returns without `top_n` (with or without `mechanism`): the list is an
