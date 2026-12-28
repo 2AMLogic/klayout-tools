@@ -1934,8 +1934,8 @@ earlier jobs, harvested or polled, the completion record leaves out its
 `request_sha256`
 ([#11034](https://github.com/2AMLogic/klayout-tools/issues/11034)). A resume
 that takes none (the map lists no shards, or its jobs are gone or failed
-without finishing a unit) runs every unit itself and records its own, and so
-does one that takes results only from a `--submit-only` map's jobs. The units
+without finishing a unit) keeps its own digest, and so does one that takes
+results only from a `--submit-only` map's jobs. The units
 of a terminally failed shard and of a never-launched one are
 re-dispatched as new jobs, split under the hosts the kept shards leave free
 (a `submitted` shard whose grouping is
