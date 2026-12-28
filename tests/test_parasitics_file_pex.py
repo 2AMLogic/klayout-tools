@@ -174,7 +174,8 @@ def test_default_engine_deckless_run(tmp_path):
     )
 
 
-def test_cli_deck_is_optional_with_the_file(tmp_path, capsys):
+@pytest.mark.parametrize("budget", [None, 2.5])
+def test_cli_deck_is_optional_with_the_file(tmp_path, capsys, budget):
     gds = _write_gds(make_nmos_layout(), tmp_path / "nmos.gds")
     file = write_file(tmp_path, devices_document())
     common = [
@@ -187,10 +188,20 @@ def test_cli_deck_is_optional_with_the_file(tmp_path, capsys):
         "json",
     ]
     capsys.readouterr()
-    code = main(["pex", gds, "--parasitics-file", str(file), *common])
+    graph = (
+        []
+        if budget is None
+        else ["--resistance-graph", "--resistance-graph-max-net-seconds", str(budget)]
+    )
+    code = main(["pex", gds, "--parasitics-file", str(file), *graph, *common])
     assert code == 4  # extract-only grades nothing
     report = json.loads(capsys.readouterr().out)
     assert report["extraction"]["deck"] is None
+    if budget is not None:
+        assert (
+            report["extraction"]["resistance_graph"]["caps"]["max_net_seconds"]
+            == budget
+        )
     assert (
         report["extraction"]["coefficient_file"]["sha256"]
         == hashlib.sha256(file.read_bytes()).hexdigest()

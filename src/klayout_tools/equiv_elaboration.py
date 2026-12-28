@@ -44,12 +44,17 @@ def paired_design_lines(
     gate: dict[str, Any],
     port_map: dict[str, str],
     elaborated_path: str | None = None,
+    *,
+    coalesce: bool = True,
 ) -> list[str]:
     """Load the named gold and gate modules for ``equiv_make``."""
     if elaborated_path is not None:
         return [f'read_rtlil "{elaborated_path}"']
-    lines = _side_prep_lines("gold", gold, port_map, extra_opt=True)
-    lines += _side_prep_lines("gate", gate, port_map, extra_opt=True)
+    lines = []
+    for label, side in (("gold", gold), ("gate", gate)):
+        lines += _side_prep_lines(
+            label, side, port_map, extra_opt=True, coalesce=coalesce
+        )
     lines += [
         f"design -copy-from gold_design -as gold {gold['top']}",
         f"design -copy-from gate_design -as gate {gate['top']}",

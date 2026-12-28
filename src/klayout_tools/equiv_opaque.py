@@ -66,6 +66,7 @@ _INSTANCE_NAME_RE = re.compile(
 _CUT_ENGINE = "yosys-sequential"
 _PLAN_NAME = "equiv_opaque_cut"
 _PROBE_NAME = "equiv_opaque_cut_probe"
+_STORED = "equiv_opaque_cut_stored"
 
 
 def stage1_failure_report(
@@ -107,13 +108,14 @@ def stage1_failure_report(
 
 class CutPlan(dict[str, Any]):
     """One side's ``opaque_cut`` report echo (the mapping itself), carrying
-    the validated design the proof consumes and its digest (attributes, so
-    that neither enters the report)."""
+    the validated design the proof consumes, its digest and the same design
+    before ``opt -noff`` (attributes, so that none enters the report)."""
 
-    def __init__(self, echo: dict[str, Any], design: str, sha256: str) -> None:
+    def __init__(
+        self, echo: dict[str, Any], design: str, sha256: str, stored: str | None = None
+    ) -> None:
         super().__init__(echo)
-        self.design = design
-        self.sha256 = sha256
+        self.design, self.sha256, self.stored = design, sha256, stored
 
 
 def opaque_cut_checks(
@@ -159,16 +161,10 @@ def plan_opaque_cut(
     timeout_s: float,
     yosys_binary: str,
 ) -> tuple[float, PlanningInputs | None]:
-    """Validate ``request.opaque_cut`` against both elaborated sides and arm
-    the cut, before any proof is constructed (issue #10869).
-
-    Read the selected cell from each flattened design before memory mapping or
-    cleanup. Derive a parameterized macro separately to check its effective
-    interface. Evert exactly that cell in each validated snapshot, then check
-    the exported proof ports after optimization. Every proof stage consumes
-    the resulting RTLIL, named by content and fingerprinted for resume.
-    Other planning files stay private to this call. Return the time charged
-    to the Yosys planning budget and the input revision it validated.
+    """Validate the flattened instance and its effective interface on both sides.
+    Publish the cut RTLIL before and after optimization so a duplicate proof
+    can inspect the stored registers. Return the planning time and validated
+    input revision. Other planning artifacts stay private to this call.
     """
     if "opaque_cut" not in request_doc:
         return 0.0, None
@@ -310,6 +306,7 @@ def _plan_in(
             "select -clear",
             "memory_map",
             "opt_clean",
+            f"write_rtlil {_dump_paths(work_dir, _STORED, label)[1]}",
             "opt -noff",
             *_dump_lines(_dump_paths(work_dir, OPAQUE_CUT_READY, label)),
             "design -reset",
@@ -317,11 +314,13 @@ def _plan_in(
     elapsed += _run_plan(
         lines, OPAQUE_CUT_READY, work_dir, timeout_s - elapsed, yosys_binary
     )
-    ready: dict[str, tuple[str, str]] = {}
+    ready: dict[str, tuple[str, str, str]] = {}
     for label, side in sides.items():
         ready_json, ready_il = _dump_paths(work_dir, OPAQUE_CUT_READY, label)
         verify_cut_ports(ready_json, side["top"], instance, label, interfaces[label])
-        ready[label] = _publish_design(ready_il, output_dir, label)
+        stored_il = _dump_paths(work_dir, _STORED, label)[1]
+        stored = _publish_design(stored_il, output_dir, f"{label}_stored")[0]
+        ready[label] = (*_publish_design(ready_il, output_dir, label), stored)
     plan = {
         "instance": instance,
         "module": interfaces["gold"].module,

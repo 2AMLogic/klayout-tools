@@ -75,6 +75,23 @@
         "klayout_tools.liberty_writer_model"
       ]
     },
+    "chip": {
+      "kind": "verb",
+      "description": "`klt chip` implementation: the `check` stage's I/O library loader (issue #11567) -- `io_library` orchestrates; `io_library_description` owns the klt.io_library/1 vocabulary and chip.* finding codes, `io_library_description_rules` their hand validation; `io_library_views` resolves the source views and the Liberty corner; `io_library_stream` is the metal-and-vias-only extractor behind feeds/joins/keeps; `io_library_shapes` reads LEF pin geometry without losing polygon outlines; `io_library_cells` runs the LEF-side checks per cell, `io_library_cell_facts` the stream-, Liberty- and library-level checks; `chip_check` wraps them in the stage envelope -- plus CLI adapter.",
+      "modules": [
+        "klayout_tools.chip_check",
+        "klayout_tools.cli.chip_cmd",
+        "klayout_tools.cli.parsers.chip",
+        "klayout_tools.io_library",
+        "klayout_tools.io_library_cell_facts",
+        "klayout_tools.io_library_cells",
+        "klayout_tools.io_library_description",
+        "klayout_tools.io_library_description_rules",
+        "klayout_tools.io_library_shapes",
+        "klayout_tools.io_library_stream",
+        "klayout_tools.io_library_views"
+      ]
+    },
     "cli-infra": {
       "kind": "infrastructure",
       "description": "CLI wiring: parser, shared argument/output helpers, entry points. May import every verb adapter.",
@@ -246,6 +263,7 @@
         "klayout_tools.drc_operand",
         "klayout_tools.drc_operand_spec",
         "klayout_tools.drc_plate_spacing",
+        "klayout_tools.drc_poly_res",
         "klayout_tools.drc_portable",
         "klayout_tools.drc_report_check",
         "klayout_tools.drc_rerun_replay",
@@ -256,7 +274,8 @@
         "klayout_tools.drc_unmodeled_families",
         "klayout_tools.drc_variant_rules",
         "klayout_tools.drc_via_side_overlap",
-        "klayout_tools.drc_violation_cap"
+        "klayout_tools.drc_violation_cap",
+        "klayout_tools.pdk_option_closure"
       ]
     },
     "economy": {
@@ -326,6 +345,7 @@
         "klayout_tools.equiv_fsm_design",
         "klayout_tools.equiv_fsm_encoding",
         "klayout_tools.equiv_fsm_reset",
+        "klayout_tools.equiv_fsm_sync",
         "klayout_tools.equiv_opaque",
         "klayout_tools.equiv_opaque_check",
         "klayout_tools.equiv_opaque_decode",
@@ -341,6 +361,7 @@
         "klayout_tools.equiv_replay_testbench",
         "klayout_tools.equiv_report",
         "klayout_tools.equiv_rerun",
+        "klayout_tools.equiv_reset_start",
         "klayout_tools.equiv_resume_inputs",
         "klayout_tools.equiv_seq_ports",
         "klayout_tools.equiv_snapshot",
@@ -350,8 +371,11 @@
         "klayout_tools.equiv_stage",
         "klayout_tools.equiv_transition",
         "klayout_tools.equiv_transition_budget",
+        "klayout_tools.equiv_transition_duplicate",
         "klayout_tools.equiv_transition_map",
         "klayout_tools.equiv_transition_miter",
+        "klayout_tools.equiv_transition_outcome",
+        "klayout_tools.equiv_transition_startup",
         "klayout_tools.equiv_verdict",
         "klayout_tools.equiv_yosys"
       ]
@@ -442,6 +466,7 @@
         "klayout_tools.extract_flavour",
         "klayout_tools.extract_fragment_resistance",
         "klayout_tools.extract_graph_admission",
+        "klayout_tools.extract_graph_budget",
         "klayout_tools.extract_graph_junctions",
         "klayout_tools.extract_graph_mesh",
         "klayout_tools.extract_graph_mos",
@@ -614,8 +639,11 @@
         "klayout_tools.fill_rules",
         "klayout_tools.fill_rules_enclosure",
         "klayout_tools.fill_rules_file",
+        "klayout_tools.fill_rules_layer",
+        "klayout_tools.fill_rules_pattern",
         "klayout_tools.fill_rules_spacing",
-        "klayout_tools.fill_rules_union"
+        "klayout_tools.fill_rules_union",
+        "klayout_tools.fill_rules_values"
       ]
     },
     "gen": {
@@ -868,6 +896,7 @@
         "klayout_tools.lef_abstract_antenna_trace",
         "klayout_tools.lef_abstract_no_layout",
         "klayout_tools.lef_abstract_obs_access",
+        "klayout_tools.lef_abstract_overlap",
         "klayout_tools.lef_abstract_pins",
         "klayout_tools.lef_abstract_resource",
         "klayout_tools.lef_abstract_write"
@@ -905,6 +934,7 @@
         "klayout_tools.lvs_composite_reference",
         "klayout_tools.lvs_composite_report",
         "klayout_tools.lvs_coverage",
+        "klayout_tools.lvs_crash_diagnostics",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_deck_drift",
         "klayout_tools.lvs_deck_module",
@@ -1084,6 +1114,7 @@
         "klayout_tools.netlist_schematic_records",
         "klayout_tools.netlist_search_path",
         "klayout_tools.netlist_short_records",
+        "klayout_tools.netlist_sources",
         "klayout_tools.netlist_subckt",
         "klayout_tools.netlist_symbol_content",
         "klayout_tools.netlist_unopened_include",
@@ -1120,6 +1151,7 @@
         "klayout_tools.decks.gf180mcu_metal",
         "klayout_tools.decks.gf180mcu_metaltop",
         "klayout_tools.decks.gf180mcu_parasitics",
+        "klayout_tools.decks.gf180mcu_poly_res",
         "klayout_tools.decks.gf180mcu_provenance",
         "klayout_tools.decks.gf180mcu_sab",
         "klayout_tools.decks.gf180mcu_unmodeled",
@@ -1180,6 +1212,13 @@
         "klayout_tools.pdk_model_aliases",
         "klayout_tools.pdk_models",
         "klayout_tools.pdk_native_drc",
+        "klayout_tools.pdk_option_deck",
+        "klayout_tools.pdk_option_devices",
+        "klayout_tools.pdk_option_flow",
+        "klayout_tools.pdk_option_launch",
+        "klayout_tools.pdk_option_ruby",
+        "klayout_tools.pdk_option_runner",
+        "klayout_tools.pdk_option_trace",
         "klayout_tools.pdk_output_dbu",
         "klayout_tools.pdk_pcell",
         "klayout_tools._pdk_pcell_registration",
@@ -1209,6 +1248,7 @@
         "klayout_tools.cli.pex_measure_options",
         "klayout_tools.pex",
         "klayout_tools.pex_async",
+        "klayout_tools.pex_attach_replay",
         "klayout_tools.pex_binding",
         "klayout_tools.pex_boundary_paths",
         "klayout_tools.pex_errors",
@@ -1530,6 +1570,7 @@
         "klayout_tools._stream_dbu",
         "klayout_tools._tcl",
         "klayout_tools._text",
+        "klayout_tools._time_budget",
         "klayout_tools._unionfind",
         "klayout_tools._vendor",
         "klayout_tools._vendor.mutation_variants",
@@ -1586,6 +1627,7 @@
         "klayout_tools.cli.signoff_cmd",
         "klayout_tools.cli.signoff_diff_cmd",
         "klayout_tools.cli.signoff_flags",
+        "klayout_tools.cli.signoff_migrate_cmd",
         "klayout_tools.cli.signoff_repin_cmd",
         "klayout_tools.cli.signoff_record_run_cmd",
         "klayout_tools.cli.signoff_scorer_text",
@@ -1610,6 +1652,10 @@
         "klayout_tools.signoff_attest_item9_depends_on",
         "klayout_tools.signoff_attest_ledger",
         "klayout_tools.signoff_attest_live",
+        "klayout_tools.signoff_attest_migrate",
+        "klayout_tools.signoff_attest_migrate_conflicts",
+        "klayout_tools.signoff_attest_migrate_convert",
+        "klayout_tools.signoff_attest_migrate_verify",
         "klayout_tools.signoff_attest_pin_bump",
         "klayout_tools.signoff_attest_pin_remedy",
         "klayout_tools.signoff_attest_pins",
@@ -1664,8 +1710,10 @@
         "klayout_tools.signoff_output",
         "klayout_tools.signoff_pex_boundary_paths",
         "klayout_tools.signoff_pex_disclosure",
+        "klayout_tools.signoff_pex_inputs",
         "klayout_tools.signoff_post_layout_rows",
         "klayout_tools.signoff_power_delivery",
+        "klayout_tools.signoff_power_delivery_port_location",
         "klayout_tools.signoff_power_delivery_substrate",
         "klayout_tools.signoff_power_delivery_supply_pairing",
         "klayout_tools.signoff_power_delivery_tie_coverage",
@@ -1705,7 +1753,9 @@
         "klayout_tools.cli.parsers.sim_check",
         "klayout_tools.cli.parsers.sim_shards",
         "klayout_tools.cli.sim_check_cmd",
+        "klayout_tools.cli.sim_check_models_cmd",
         "klayout_tools.cli.sim_cmd",
+        "klayout_tools.cli.sim_dry_run_text",
         "klayout_tools.cli.sim_error",
         "klayout_tools.cli.sim_job_cancel",
         "klayout_tools.cli.sim_job_list",
@@ -1773,8 +1823,11 @@
         "klayout_tools.sim_batch_resume_receipt",
         "klayout_tools.sim_batch_reuse",
         "klayout_tools.sim_batch_resume_status",
+        "klayout_tools.sim_batch_request_identity",
         "klayout_tools.sim_batch_shard_fingerprint",
         "klayout_tools.sim_batch_shards",
+        "klayout_tools.sim_batch_submit_plan",
+        "klayout_tools.sim_batch_submit_contract",
         "klayout_tools.sim_batch_shard_map",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_unrun_signal",
@@ -1923,6 +1976,9 @@
         "klayout_tools.sim_osdi_pin",
         "klayout_tools.sim_osdi_settle",
         "klayout_tools.sim_pdk_ambiguity",
+        "klayout_tools.sim_pdk_option_check",
+        "klayout_tools.sim_pdk_option_netlist",
+        "klayout_tools.sim_pdk_option_params",
         "klayout_tools.sim_pin_settle",
         "klayout_tools.sim_memory_cap",
         "klayout_tools.sim_memory_kill",
@@ -1975,6 +2031,7 @@
         "klayout_tools.sim_stepping_narration",
         "klayout_tools.sim_steps",
         "klayout_tools.sim_stimulus",
+        "klayout_tools.sim_timeout_report",
         "klayout_tools.sim_stress",
         "klayout_tools.sim_subckt_override",
         "klayout_tools.sim_subckt_precedence",
@@ -2055,6 +2112,8 @@
         "klayout_tools._sta_macro_inputs",
         "klayout_tools._sta_multicycle",
         "klayout_tools._sta_path_selectors",
+        "klayout_tools._sta_register_ends",
+        "klayout_tools._sta_selection_errors",
         "klayout_tools.post_route_sta_multicycle",
         "klayout_tools._sta_period_maps",
         "klayout_tools._sta_power_report",
@@ -2075,6 +2134,7 @@
         "klayout_tools.post_route_sta_electrical",
         "klayout_tools.post_route_sta_errors",
         "klayout_tools.post_route_sta_instance_paths",
+        "klayout_tools.post_route_sta_input_arrivals",
         "klayout_tools.post_route_sta_io_constraints",
         "klayout_tools.post_route_sta_limit_census",
         "klayout_tools.post_route_sta_path_groups",
@@ -2082,6 +2142,8 @@
         "klayout_tools.post_route_sta_reg_to_reg",
         "klayout_tools.post_route_sta_register_nets",
         "klayout_tools.post_route_sta_selected_paths",
+        "klayout_tools.post_route_sta_stage_fields",
+        "klayout_tools.post_route_sta_worst_paths",
         "klayout_tools.post_route_sta_stages",
         "klayout_tools.post_route_sta_verify",
         "klayout_tools.post_route_sta_violating_endpoints",
@@ -2144,6 +2206,7 @@
       "kind": "verb",
       "description": "`klt techmap` implementation: core modules plus CLI adapter.",
       "modules": [
+        "klayout_tools.cli.parsers.techmap",
         "klayout_tools.cli.techmap_cmd",
         "klayout_tools.techmap"
       ]
@@ -2321,6 +2384,16 @@
       "consumer": "characterize",
       "exporter": "sim",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "chip",
+      "exporter": "cli-infra",
+      "reason": "Verb CLI adapter uses the shared output envelope helpers, as every other verb does (issue #11567)."
+    },
+    {
+      "consumer": "chip",
+      "exporter": "env_provenance",
+      "reason": "`klt chip check` echoes every file it read as env_provenance's committable {path, scope} shape, so a PDK under a home directory never leaks into the envelope (issue #11567)."
     },
     {
       "consumer": "characterize",

@@ -9,7 +9,9 @@ at its ``file-size-baseline.json`` ceiling, so this feature's additions land
 here and ``post_route_sta`` keeps only call-site changes (with
 :func:`_worst_path_lines` moved here unchanged and re-imported under the same
 name, so ``post_route_sta._worst_path_lines`` references keep working).
-``post_route_sta`` re-imports every name it uses.
+``post_route_sta`` re-imports every name it uses. The ``-fields`` columns of
+issue #11198 (``fanout`` / ``cap_pf`` / ``slew_ns``) and the session's unit
+scales are read in :mod:`klayout_tools.post_route_sta_stage_fields`.
 
 The engine mechanism, verified live (OpenROAD 26Q3-1510, 2026-11-16): the
 worst-path block (:func:`_worst_path_lines`) and the stage query below both
@@ -38,11 +40,20 @@ from .post_route_sta_path_groups import (
     _WORST_PATHS_END,
 )
 from .post_route_sta_register_nets import note_path_pins
+from .post_route_sta_stage_fields import (
+    STAGE_FIELDS,
+    _column_ends,
+    _row_fields,
+    _stage_fields,
+    parse_stage_units,
+    units_lines,
+)
 
 #: Issue #5783: brackets the per-side worst-path stage reports
 #: (:func:`_worst_path_stage_lines`), emitted only when the request set
 #: ``constraints.report_path_stages`` -- so an unrequested session prints
-#: nothing between these markers and its stdout is unchanged.
+#: nothing between these markers and its stdout is unchanged. Issue #11198:
+#: the block also carries the session's unit scales (``UNITS`` row).
 _PATH_STAGES_BEGIN = "===KLT_STA_PATH_STAGES_BEGIN==="
 _PATH_STAGES_END = "===KLT_STA_PATH_STAGES_END==="
 
@@ -126,11 +137,16 @@ def _worst_path_stage_lines(report_path_stages: bool) -> list[str]:
     -path record is where that fact is reported. The whole block is
     ``catch``-wrapped: a failed query yields a single ``ERROR`` row
     (reported as ``status: "unavailable"`` on both records), never a
-    fabricated table."""
+    fabricated table.
+
+    Issue #11198: the query also asks for :data:`STAGE_FIELDS`, and the
+    block opens with the session's unit scales (:func:`units_lines`) that
+    ``cap_pf`` is derived from."""
     if not report_path_stages:
         return []
     return [
         f'puts "{_PATH_STAGES_BEGIN}"',
+        *units_lines(),
         "if {[catch {",
         "    foreach klt_stage_side {max min} {",
         "        set klt_stage_pes [find_timing_paths -path_delay "
@@ -149,9 +165,7 @@ def _worst_path_stage_lines(report_path_stages: bool) -> list[str]:
         "            set klt_stage_end [get_full_name "
         "[get_property $klt_stage_worst endpoint]]",
         '            puts "' + _PATH_STAGES_ROW + '\\t$klt_stage_side\\tBEGIN"',
-        "            report_checks -to $klt_stage_end "
-        "-path_delay $klt_stage_side -group_path_count 1 "
-        "-endpoint_path_count 1 -format full -digits 6",
+        "            report_checks -to $klt_stage_end " + STAGE_REPORT_CHECKS,
         '            puts "' + _PATH_STAGES_ROW + '\\t$klt_stage_side\\tEND"',
         "        }",
         "    }",
@@ -162,22 +176,42 @@ def _worst_path_stage_lines(report_path_stages: bool) -> list[str]:
     ]
 
 
+#: The ``report_checks`` options every stage table is printed with (issue
+#: #5783's query, and issue #11198's per-path one): the side and bound the
+#: caller prefixes, the full format at the resolution the consistency gates
+#: need, and the ``-fields`` columns. ``-sort_by_slack`` because the engine
+#: prints one table per path group (two capture clocks on one pin are two
+#: groups) in group order, and the parser reads the first: it must be the
+#: worst one, which is the path the record reports.
+STAGE_REPORT_CHECKS = (
+    "-path_delay $klt_stage_side -group_path_count 1 -endpoint_path_count 1 "
+    "-sort_by_slack -format full -digits 6 "
+    f"-fields {{{STAGE_FIELDS}}}"
+)
+
+
 # -- parsing ---------------------------------------------------------------- #
 
 #: One ``report_checks -format full`` stage row:
-#: ``<incr> <path> <edge chars> <pin> (<cell>)`` -- both numbers mandatory,
-#: which is what separates data rows from the table's one-number description
-#: rows (``data arrival time``) and its one-number capture rows
-#: (``^ ff_b/CLK (...)`` has no ``Delay`` column value). The edge field is
-#: optional for compatibility (all rows observed live carry ``^``/``v``),
-#: but must be a separate whitespace-delimited token so a pin beginning
-#: with ``v`` or ``^`` is preserved when the edge field is absent.
-#: ``_stage_rows`` bounds the stage window by exact startpoint/endpoint
-#: matches. Description rows that share this shape (``clock clk (rise
-#: edge)``, ``clock network delay (ideal)``) sit outside that window;
-#: matching the endpoints alone does not validate intermediate pin names.
+#: ``[<fanout> <cap> <slew>] <incr> <path> [<edges>] <pin> (<cell>)`` -- the
+#: two numbers are mandatory, which is what separates data rows from the
+#: table's one-number description rows (``data arrival time``) and its
+#: one-number capture rows (``^ ff_b/CLK (...)`` has no ``Delay`` column
+#: value). The edge field is optional for compatibility (all rows observed
+#: live carry ``^``/``v``), but must be a separate whitespace-delimited token
+#: so a pin beginning with ``v`` or ``^`` is preserved when the edge field is
+#: absent. Issue #11198: ``head`` is the leading ``-fields`` columns, whose
+#: token count varies by row because a blank column prints nothing -- it is
+#: read by column position (:func:`_row_fields`), never by count, and the
+#: engine's shortest-match parse of the tail is unambiguous because the
+#: ``Delay``/``Time`` pair is always printed. ``_stage_rows`` bounds the stage
+#: window by exact startpoint/endpoint matches. Description rows that share
+#: this shape (``clock clk (rise edge)``, ``clock network delay (ideal)``)
+#: sit outside that window; matching the endpoints alone does not validate
+#: intermediate pin names.
 _STAGE_ROW_RE = re.compile(
-    r"^(?P<incr>-?\d+\.\d+)\s+(?P<path>-?\d+\.\d+)\s+(?:(?P<edges>[\^v]{1,2})\s+)?"
+    r"^(?:(?P<head>.*?)\s+)?(?P<incr>-?\d+\.\d+)\s+(?P<path>-?\d+\.\d+)\s+"
+    r"(?:(?P<edges>[\^v]{1,2})\s+)?"
     r"(?P<pin>\S+)\s+\((?P<cell>[^)]+)\)$"
 )
 
@@ -233,7 +267,10 @@ def _parse_path_stage_block(
 
 
 def _stage_rows(
-    region: list[str], startpoint: str, endpoint: str
+    region: list[str],
+    startpoint: str,
+    endpoint: str,
+    units: tuple[float | None, float | None] = (None, None),
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
     """``([stage rows], None)`` from one side's ``report_checks`` output, or
     ``(None, reason)`` when the report names no path, does not contain the
@@ -248,7 +285,10 @@ def _stage_rows(
     everything after the endpoint row is the capture-side check summary.
     ``cell`` is the engine's parenthesised description: the liberty cell
     name, or ``in``/``out`` for a top-level port pin (verified live,
-    OpenROAD 26Q3-1510)."""
+    OpenROAD 26Q3-1510). ``fanout``/``cap_pf``/``slew_ns`` come from the
+    row's ``-fields`` columns by position (:func:`_row_fields`), scaled by
+    ``units`` (issue #11198)."""
+    ends = _column_ends(region)
     rows: list[dict[str, Any]] = []
     started = False
     for line in region:
@@ -266,6 +306,7 @@ def _stage_rows(
                 "cell": match.group("cell"),
                 "incr_ns": float(match.group("incr")),
                 "path_ns": float(match.group("path")),
+                **_stage_fields(_row_fields(line, ends), units),
             }
         )
         if pin == endpoint:
@@ -278,12 +319,17 @@ def _stage_rows(
 
 
 def _parse_path_stage_region(
-    region: list[str], record: dict[str, Any], side: str
+    region: list[str],
+    record: dict[str, Any],
+    side: str,
+    units: tuple[float | None, float | None] = (None, None),
 ) -> dict[str, Any]:
     """The ``stages`` block for one side's record (issue #5783):
     ``{status, reason, stages}`` where ``stages`` is the
-    ``{pin, cell, incr_ns, path_ns}`` list in launch-to-capture order, or
-    ``None`` with a stated ``reason``.
+    ``{pin, cell, incr_ns, path_ns, fanout, cap_pf, slew_ns}`` list in
+    launch-to-capture order, or ``None`` with a stated ``reason``. ``units``
+    is :func:`parse_stage_units`' pair for the ``-fields`` columns (issue
+    #11198).
 
     Two consistency gates, both against the record the stages are attached
     to, decide ``ok`` vs ``unavailable`` (never a silent mismatch):
@@ -314,7 +360,9 @@ def _parse_path_stage_region(
         if record["reason"]:
             reason += f": {record['reason']}"
         return _unavailable_stage_block(reason)
-    rows, stage_reason = _stage_rows(region, record["startpoint"], record["endpoint"])
+    rows, stage_reason = _stage_rows(
+        region, record["startpoint"], record["endpoint"], units
+    )
     if rows is None:
         return _unavailable_stage_block(stage_reason or "stage report unparseable")
     arrival = _first_number(region, _ARRIVAL_RE)
@@ -370,6 +418,7 @@ def _attach_worst_path_stages(
     the records gain the field, never lose it."""
     if not enabled:
         return setup_record, hold_record
+    units = parse_stage_units(stdout)
     regions, reason = _parse_path_stage_block(stdout)
     if regions is None:
         setup_record["stages"] = _unavailable_stage_block(
@@ -385,5 +434,5 @@ def _attach_worst_path_stages(
                 f"no path-stage report for the {side} side"
             )
             continue
-        record["stages"] = _parse_path_stage_region(regions[side], record, side)
+        record["stages"] = _parse_path_stage_region(regions[side], record, side, units)
     return setup_record, hold_record

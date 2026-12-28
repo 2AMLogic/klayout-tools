@@ -1,0 +1,192 @@
+"""The outcome record of the ``"yosys-sequential"`` engine's
+register-transition correspondence proof (issue #8185).
+
+:class:`TransitionOutcome` is what the check hands back on every path:
+the report's ``transition_check`` object (:func:`_block`, carrying
+``elapsed_s`` as well, #8204), the one ``diagnostics`` entry the check
+contributes, and the artifact paths it wrote. :func:`_details` fills the
+block once a map is established: each side's flip-flop count and the pairs
+they form, and per pair the stable names identifying it and the flip-flops
+of each side -- more than one where a duplicate proof joined them (issue
+#11227). :func:`_outcome` and :func:`_fallback` build a proven outcome and
+every other kind.
+
+Split out of ``equiv_transition`` so that module stays under the 500-line
+governed-source limit; ``equiv_transition`` re-exports
+:class:`TransitionOutcome` for its callers.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from .equiv_transition_miter import Comparison, StateBit
+from .equiv_yosys import _classify_sat_result, _parse_signal_table
+
+
+@dataclass(frozen=True)
+class TransitionOutcome:
+    """What the transition stage established. ``status`` is ``proven``,
+    ``not_proven``, ``unsupported`` or ``inconclusive``; ``block`` is the
+    report's ``transition_check`` object, carrying ``elapsed_s`` as well
+    (#8204); ``diagnostic`` is the one ``diagnostics`` entry the stage
+    contributes; a path is ``None`` for whatever the stage never wrote."""
+
+    status: str
+    elapsed_s: float
+    block: dict[str, Any]
+    diagnostic: dict[str, str]
+    miter_path: str | None = None
+    script_path: str | None = None
+    log_path: str | None = None
+
+    def terminal_diagnostic(self) -> dict[str, str]:
+        """Explain a fallback when the stage-1 timeout rules out stage 2; a
+        proven outcome has nothing to explain and keeps its own diagnostic."""
+        if self.status == "proven":
+            return dict(self.diagnostic)
+        summary = _fallback_summary(self.status, self.block["reason"])
+        return {
+            **self.diagnostic,
+            "message": f"{summary}. Stage 2 was skipped after the stage 1 timeout.",
+        }
+
+
+def _diagnostic(severity: str, code: str, message: str) -> dict[str, str]:
+    return {"severity": severity, "code": code, "message": message}
+
+
+def _named(keys: Iterable[tuple[str, int]]) -> list[str]:
+    return [f"{name}[{index}]" for name, index in sorted(keys)]
+
+
+def _details(
+    pairs: list[tuple[StateBit, StateBit, str]], compared: dict[str, int]
+) -> dict[str, Any]:
+    """The ``transition_check`` fields that describe an established map:
+    each side's flip-flop count and the pairs they form, flip-flop types,
+    compared bit counts, and per pair the stable names identifying it and
+    the flip-flops of each side -- more than one where a duplicate proof
+    joined them (issue #11227)."""
+
+    types = Counter(left.type for left, _, _ in pairs)
+    return {
+        "registers": {
+            "gold": sum(len(left.members) for left, _, _ in pairs),
+            "gate": sum(len(right.members) for _, right, _ in pairs),
+            "mapped": len(pairs),
+        },
+        "register_types": dict(sorted(types.items())),
+        "compared": compared,
+        "mapping": [
+            {
+                "names": _named(left.keys & right.keys),
+                "type": left.type,
+                "gold": [_named(member.keys) for member in left.members],
+                "gate": [_named(member.keys) for member in right.members],
+            }
+            for left, right, _ in pairs
+        ],
+    }
+
+
+def _block(
+    status: str,
+    details: dict[str, Any],
+    reason: str | None,
+    violations: list[str] | None,
+) -> dict[str, Any]:
+    block: dict[str, Any] = {
+        "status": status,
+        "registers": None,
+        "register_types": None,
+        "compared": None,
+        "mapping": None,
+        "violations": violations,
+        "reason": reason,
+        "hierarchy_separator_normalised": False,
+    }
+    block.update(details)
+    return block
+
+
+def _outcome(
+    status: str,
+    elapsed_s: float,
+    block: dict[str, Any],
+    diagnostic: dict[str, str],
+    paths: dict[str, str | None],
+) -> TransitionOutcome:
+    # The stage's own elapsed time rides on every block (#8204), so a report
+    # can be split between its stages: the envelope's `elapsed_s` is the sum.
+    elapsed_s = round(elapsed_s, 3)
+    block["elapsed_s"] = elapsed_s
+    return TransitionOutcome(
+        status,
+        elapsed_s,
+        block,
+        diagnostic,
+        paths["miter_path"],
+        paths["script_path"],
+        paths["log_path"],
+    )
+
+
+def _fallback_summary(status: str, reason: str) -> str:
+    return (
+        f"register-transition check {status.replace('_', ' ')}: {reason} -- "
+        "not a mismatch verdict by itself"
+    )
+
+
+def _fallback(
+    status: str,
+    reason: str,
+    elapsed_s: float,
+    paths: dict[str, str | None],
+    details: dict[str, Any] | None = None,
+    violations: list[str] | None = None,
+) -> TransitionOutcome:
+    severity, code = {
+        "not_proven": ("info", "equiv_transition_not_proven"),
+        "unsupported": ("info", "equiv_transition_unsupported"),
+    }.get(status, ("warning", "equiv_transition_inconclusive"))
+    summary = _fallback_summary(status, reason)
+    message = f"{summary}; the bounded counterexample search (stage 2) decides"
+    return _outcome(
+        status,
+        elapsed_s,
+        _block(status, details or {}, reason, violations),
+        _diagnostic(severity, code, message),
+        paths,
+    )
+
+
+def classify(
+    stdout: str, comparisons: list[Comparison]
+) -> tuple[str, list[str] | None, str | None]:
+    """Map the solver's verdict on ``comparisons`` to ``(status,
+    violations, reason)``: ``equivalent``, ``not_proven`` -- a found model,
+    naming the differing bits, never a mismatch -- or ``inconclusive``."""
+
+    status, diagnostics = _classify_sat_result(stdout)
+    if status == "equivalent":
+        return status, None, None
+    if status == "counterexample":
+        signals = _parse_signal_table(stdout)
+        failed = [c.label for c in comparisons if signals.get(c.wire) == "0"]
+        return (
+            "not_proven",
+            failed,
+            "found a state and input where compared bits differ: "
+            + (", ".join(failed) or "the solver did not report which"),
+        )
+    return (
+        "inconclusive",
+        None,
+        "; ".join(d["message"] for d in diagnostics)
+        or "the solver reported no verdict",
+    )
