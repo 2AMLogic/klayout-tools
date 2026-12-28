@@ -55,21 +55,47 @@ def _read_contract(
 
 def reconcile_launched(
     entries: sim_batch._ShardEntries,
-    uploaded: dict[str, str],
     config: sim_batch.BatchConfig,
     runner: remote_transport.CommandRunner | None = None,
 ) -> None:
-    """Drop from ``uploaded`` every job the bucket shows was launched, and move
-    its row to ``launched``. A map whose later writes failed can still call such
-    a job ``pending`` or ``submitted``; launching it again or replacing its
-    ``job.json`` would act on a running job. Only a confirmed missing
-    ``status.json`` leaves a job unlaunched: any other failed read raises."""
+    """Move to ``launched`` every ``pending`` or ``submitted`` row whose job has
+    evidence of a launch: an instance in the fleet's inventory, which it holds
+    before its first status, or a ``status.json``. A map whose later writes were
+    lost can still record such a state; uploading or launching from it would act
+    on a running job or pay for it twice. A job is unlaunched only when its
+    ``status.json`` is confirmed missing and the inventory accounts for every
+    instance without listing it. Anything else raises."""
+    unsettled = {
+        key: str(entry["job_id"])
+        for key, entry in entries.items()
+        if entry.get("state") in ("pending", "submitted")
+    }
+    if not unsettled:
+        return
     run = runner if runner is not None else sim_batch._run_subprocess
-    for key, job_id in list(uploaded.items()):
-        if sim_batch_launch_record.status_published(config, job_id, run):
-            del uploaded[key]
-            updated = sim_batch_shard_map.advance_entry(entries[key], "launched")
-            entries[key] = updated or entries[key]
+    # Read before any status: an instance that leaves the inventory between the
+    # two reads has published its status.
+    listed = sim_batch_launch_record.listed_jobs(config, run)
+    for key, job_id in unsettled.items():
+        if listed is not None and job_id in listed:
+            phase = "allocated"
+        elif sim_batch_launch_record.status_published(config, job_id, run):
+            phase = "launched"
+        elif listed is None or None in listed:
+            raise sim_batch.BatchError(
+                f"cannot tell whether batch job {job_id} was launched, so it was "
+                "not launched again: it has no status.json, and the fleet "
+                "inventory cannot rule out an instance for it",
+                code=sim_batch_launch_record.STATUS_UNREADABLE_CODE,
+                recovery_hint=(
+                    "Retry once `klt sim <request> --backend batch --list-jobs` "
+                    "reads the inventory and names the job of every instance"
+                ),
+            )
+        else:
+            continue
+        updated = sim_batch_shard_map.advance_entry(entries[key], phase)
+        entries[key] = updated or entries[key]
 
 
 def _settings(document: dict[str, Any]) -> dict[str, Any]:

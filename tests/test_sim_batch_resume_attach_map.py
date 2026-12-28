@@ -167,6 +167,12 @@ def test_submit_receipt_identifies_the_original_units_of_each_resumed_job(
     for row in receipt["shards"]:
         start = row["unit_start"]
         assert UNIT_IDS[start : start + row["unit_count"]] == before[row["job_id"]]
+    # Each returned job ID also attaches alone, to the units its row records.
+    world.failed_jobs.clear()  # the fleet finishes every job
+    for job_id, units in before.items():
+        report = world.run(attach_job_id=job_id, hosts=1)
+        assert [c["corner_id"] for c in report["corners"]] == units
+        assert not _unfinished(report)
     assert len(_launches(world.runner)) == launches
 
 

@@ -130,9 +130,13 @@ def shard_map_mismatch(
 def shard_points_for_job(
     artifacts_dir: str, job_id: str, corner_points: list[Any]
 ) -> list[Any] | None:
-    """The slice of ``corner_points`` one shard job of a sharded submit ran,
+    """The points of ``corner_points`` one shard job of a sharded submit ran,
     read from the shard map in ``artifacts_dir`` (issue #4878); ``None`` when
-    no map there lists ``job_id`` (a plain single-job attach)."""
+    no map there lists ``job_id`` (a plain single-job attach).
+
+    The row's digest-checked ``units`` name them, in the job's order; a resumed
+    map's jobs need not be slices of the request. A row of an older map records
+    only their digest, which is matched against the ``hosts`` balanced slices."""
     try:
         path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
         with open(path, encoding="utf-8") as handle:
@@ -140,8 +144,12 @@ def shard_points_for_job(
         hosts = int(document["hosts"])
         entry = next(e for e in document["shards"] if e.get("job_id") == job_id)
         wanted = entry["units_sha256"]
+        units = sim_batch_shard_map.recorded_units(entry)
     except (OSError, ValueError, KeyError, TypeError, StopIteration):
         return None
+    by_id = {point.corner_id: point for point in corner_points}
+    if units and all(unit in by_id for unit in units):
+        return [by_id[unit] for unit in units]
     for points in sim_batch._shard_corner_points(corner_points, hosts):
         if points and sim_batch._units_digest(points) == wanted:
             return points

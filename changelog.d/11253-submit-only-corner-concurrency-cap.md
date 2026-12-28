@@ -49,7 +49,8 @@
   shard index or job ID, is refused as unreadable, before anything is collected
   or launched or the map rewritten.
   A corner submit-only split launches no job whose `launching` state could not
-  be written to the map, and a retry reads `status.json` before launching or
-  re-uploading a job the map calls unlaunched. A corner submit from a saved
+  be written to the map, and a retry checks the fleet inventory and
+  `status.json` before launching or re-uploading a job the map calls
+  unlaunched. It launches nothing when they cannot rule out an earlier launch. A corner submit from a saved
   one-job shard map refuses `--submit-token`. A one-job submit drops the
   finished run's `batch-complete.json` only after its submit record is written.

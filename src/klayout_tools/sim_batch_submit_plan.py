@@ -389,8 +389,9 @@ def submit_batch_shards(
         reusable: sim_batch._ShardEntries,
         pending: sim_batch._ShardEntries,
     ) -> None:
+        # First, so that a row whose job.json cannot be found is checked too.
+        reconcile_launched(reusable, config, runner=runner)
         uploaded.update(uploaded_unlaunched(reusable, config, runner=runner))
-        reconcile_launched(reusable, uploaded, config, runner=runner)
         verify_uploaded_contracts(
             manifest.path,
             reusable,

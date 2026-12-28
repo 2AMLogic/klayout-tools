@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_status_fakes import missing_until_launched
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_batch_transport
 from klayout_tools import sim_batch as sb
@@ -34,6 +35,10 @@ def test_split_size_retry_recovers_the_results_of_each_uploaded_job(
 ):
     fleet, request = setup_job(
         tmp_path, monkeypatch, temps=(27, 30, 35, 40), keep=False
+    )
+    # The mixed plan has a job that was never launched, so has no status.
+    monkeypatch.setattr(
+        sb, "_run_subprocess", missing_until_launched(sb._run_subprocess)
     )
     local = str(tmp_path / "client")
     manifest = Path(local, sb.BATCH_SHARDS_FILENAME)

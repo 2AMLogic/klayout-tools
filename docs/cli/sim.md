@@ -2536,9 +2536,13 @@ A corner submit-only split writes `launching` to the map before each launch
 command. If that write fails, the job is not launched and the run exits `1` with
 `error.code: "batch_receipt_unwritable"`; jobs launched before it keep
 running. A map can also lag behind the fleet, so before a retry launches or
-uploads again a job the map calls `pending` or `submitted`, it reads the job's
-`status.json`. A job that has one is recorded as `launched` and left alone. A
-read that fails for any reason but a missing object stops the retry with
+uploads again a job the map calls `pending` or `submitted`, it reads the fleet's
+inventory once and then, for each job with no listed instance, its
+`status.json`. A job with a listed instance or a status is recorded as
+`launched` and left alone; the instance covers the time before the job publishes
+its first status. A job with neither is launched only if the inventory could be
+read and names the job of every instance. Otherwise, and for a status read that
+fails for any reason but a missing object, the retry stops with
 `error.code: "batch_job_status_unreadable"` (or the credential failure's own code).
 A recorded job that was uploaded but never launched keeps the
 `timeout_seconds` in its `job.json`; the retry's settings cannot change it. If

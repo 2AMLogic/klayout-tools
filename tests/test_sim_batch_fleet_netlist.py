@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_status_fakes import missing_until_launched
 from helpers.subprocess_fakes import (
     fake_completed,
     uploaded_input_bytes,
@@ -106,7 +107,9 @@ def _shard_transport(monkeypatch) -> tuple[_FakeRunner, dict[str, tuple[dict, di
         return runner(argv, timeout_s)
 
     _install_fake_batch_transport(monkeypatch, runner=runner)
-    monkeypatch.setattr(sb, "_run_subprocess", _answer_own_shard)
+    monkeypatch.setattr(
+        sb, "_run_subprocess", missing_until_launched(_answer_own_shard)
+    )
     return runner, uploads
 
 
