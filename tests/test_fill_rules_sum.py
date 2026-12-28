@@ -212,3 +212,24 @@ def test_later_split_fill_counts_in_an_earlier_summed_minimum_report(
     assert gate["fill_shape_count"] == 0
     assert gate["target_reached"] == (not expected_misses)
     assert gate["misses"] == expected_misses
+
+
+@pytest.mark.parametrize("sum_first", [True, False])
+def test_a_summed_minimum_keeps_its_spacing_to_fill_it_counts(tmp_path, sum_first):
+    """FIN's sum counts GATE's fill, which FIN's own tiles keep 1 um from:
+    GATE is filled first in either file order, its cap giving two rows."""
+    src = write(tmp_path / "in.gds")
+    fin_rule = entry(spacing_to={"20/0": 1.0}, **_sum([GATE], 0.5))
+    gate_rule = gate_entry(max_density=0.2)
+    entries = [fin_rule, gate_rule] if sum_first else [gate_rule, fin_rule]
+    out = tmp_path / "out.gds"
+
+    report = run(
+        src, rules(tmp_path, *entries), out, extent_um=(0, 0, 10, 10), window_um=10
+    )
+
+    counts = {e["layer"]: e["fill_shape_count"] for e in report["layers"]}
+    assert counts == {"10/0": 30, "20/0": 20}
+    assert [e["misses"] for e in report["layers"]] == [[], []]
+    assert density(fill_in(out, GATE_FILL)[0], 0, 0, 10, 2) == 1.0
+    assert density(fill_in(out, FIN_FILL)[0], 0, 3, 10, 6) == 1.0

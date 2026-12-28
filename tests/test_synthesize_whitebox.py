@@ -137,7 +137,7 @@ def _assert_strip_precedes_stubs_and_chparam(lines: list[str]) -> None:
     if "select -assert-any $abstract\\slice" in lines:
         check = lines.index("select -assert-any $abstract\\slice")
         assert strip < check < lines.index("chparam -set W 2 slice")
-    assert strip < lines.index("hierarchy -check -top top")
+    assert any(line.startswith("hierarchy -check -top top") for line in lines[strip:])
 
 
 # --- script text (no Yosys) --------------------------------------------------
@@ -202,20 +202,21 @@ def test_evidence_script_strips_whitebox_before_macro_stubs():
 
 
 def test_elaborated_script_strips_whitebox_before_macro_stubs():
-    lines = elaborated_script_lines(
+    for lines in elaborated_script_lines(
         sources=["/repo/rtl/top.v"],
         hdl_toplevel="top",
         liberty_path="/pdk/cells.lib",
+        cells_path="/repo/.klt/run/top_elaborated_cells.il",
         elaborated_path="/repo/.klt/run/top_elaborated.json",
         parameters={"slice.W": 2},
         macro_inputs=({"cell": "mac", "source": "lef", "path": "/repo/m.v"},),
         repo_root="/repo",
         pdk_root="/pdk",
         cwd="/repo",
-    )
-    _assert_strip_precedes_stubs_and_chparam(lines)
-    assert _reads(lines) == ["read_verilog -nowb -defer rtl/top.v"]
-    assert "read_verilog -lib m.v" in lines
+    )[:2]:  # the discovery and design scripts
+        _assert_strip_precedes_stubs_and_chparam(lines)
+        assert _reads(lines) == ["read_verilog -nowb -defer rtl/top.v"]
+        assert "read_verilog -lib m.v" in lines
 
 
 def test_arithmetic_probe_script_reads_nowb_and_strips_whitebox(tmp_path, monkeypatch):
