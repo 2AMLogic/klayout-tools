@@ -41,6 +41,7 @@ CASES = {
     "_sta_macro_inputs": None,
     "_sta_multicycle": ("validate_multicycle_paths", [{"multicycle_paths": False}]),
     "_sta_path_selectors": None,
+    "_sta_register_ends": None,
     "_sta_period_maps": ("validate_period", [0, "clock"]),
     "_sta_power_report": None,
     "_sta_request_diag": (
@@ -54,6 +55,7 @@ CASES = {
     "_sta_sdc_multicycle": None,
     "_sta_spef_net_names": ("_spef_net_names", ["/dev/null/x.spef"]),
     "_sta_sdc_reader": None,
+    "_sta_selection_errors": None,
     "_sta_sdf_request": None,
     "_sta_sdc_check": ("resolve_sdc_check", [False, "."]),
     "_sta_sdc_compare": None,
@@ -74,6 +76,7 @@ CASES = {
     ),
     "post_route_sta_electrical": None,
     "post_route_sta_errors": None,
+    "post_route_sta_input_arrivals": None,
     "post_route_sta_instance_paths": (
         "_validate_report_instances",
         [{"report_instances": False}],
@@ -92,7 +95,9 @@ CASES = {
         "validate_report_paths",
         [{"report_paths": False}],
     ),
+    "post_route_sta_stage_fields": None,
     "post_route_sta_stages": None,
+    "post_route_sta_worst_paths": None,
     "post_route_sta_violating_endpoints": (
         "_validate_max_violating_endpoints",
         [{"max_violating_endpoints": 0}],

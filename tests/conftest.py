@@ -9,6 +9,8 @@ Files that were already untracked before the session do not count.
 Environment:
     KLT_TESTS_ALLOW_DIRTY_TREE=1  disable the tripwire.
     KLT_TEST_SHARD=k/N            run one shard of the suite (``_sharding.py``).
+    KLT_TEST_RUNNING_DIR=DIR      record the running tests into DIR
+                                  (``_running_tests.py``; CI's deadline reads them).
 
 The check is skipped outside a git checkout and, under pytest-xdist, runs on
 the controller only.
@@ -281,6 +283,10 @@ def pytest_configure(config):
         import _sharding
 
         _sharding.activate(config)
+    if os.environ.get("KLT_TEST_RUNNING_DIR"):
+        import _running_tests
+
+        _running_tests.activate(config)
     if config.getoption("cov_source", default=None):
         _save_coverage_from_lvs_worker()
 

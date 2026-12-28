@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ._time_budget import checked
 from .extract_base import ExtractError
 from .extract_resistance_graph import GraphDiagnostic, PortInput
 
@@ -112,7 +113,7 @@ def declared_electrodes(
     by_metal: dict[tuple[str, frozenset[tuple[int, ...]]], str] = {}
     declared: list[dict[str, Any]] = []
     missed: list[GraphDiagnostic] = []
-    for port in ports:
+    for port in checked(ports):
         assert port.layer is not None  # a terminal selection is placed elsewhere
         region = regions.get(port.layer, kdb.Region())
         patches, selector = _port_patches(port, region, cell_box, dbu)

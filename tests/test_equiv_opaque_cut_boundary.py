@@ -216,14 +216,14 @@ def test_the_proof_design_digest_does_not_depend_on_the_directory(tmp_path):
         script = (attempt / "equiv_seq_stage1.ys").read_text()
         designs = sorted(attempt.glob("*.il"))
         for design in designs:
-            assert f"read_rtlil {design}" in script
+            assert ("_stored_" in design.name) != (f"read_rtlil {design}" in script)
             assert (
                 root / ".klt" / "equiv" / design.name
             ).read_bytes() == design.read_bytes()
         names.append([p.name for p in designs])
 
     assert names[0] == names[1]
-    assert len(names[0]) == 2
+    assert len(names[0]) == 4
 
 
 @needs_yosys

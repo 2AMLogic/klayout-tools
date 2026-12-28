@@ -36,9 +36,9 @@ from .extract_declared_port_terminals import (
     declared_ties,
     device_terminal_owners,
     parse_terminals,
-    require_reported_terminals,
     tied_device_ports,
 )
+from .extract_graph_budget import bounded_net_graph, note_graph_size
 from .extract_graph_ports import ResistanceGraphCollector, _graph_landings_and_ports
 from .extract_resistance_graph import (
     MAX_GRAPH_TERMINALS,
@@ -50,6 +50,7 @@ from .extract_resistance_graph import (
     build_resistance_graph,
     terminal_resistance_matrix,
 )
+from .extract_resistance_graph_caps import ResistanceGraphCaps, size_caps
 from .extract_resistance_split import split_report
 
 if TYPE_CHECKING:
@@ -243,7 +244,8 @@ def require_measured_nets(
     ports: Sequence[ResistancePort],
     parasitic_nets: tuple[list[dict[str, Any]], Any, Any] | None,
 ) -> None:
-    """Require a measured net for each port and an attachment for each selection."""
+    """Refuse a port on a net the parasitics pass did not report: there is no
+    ``parasitics.nets[]`` entry that could carry the port's diagnostic."""
     ground = parasitic_nets[0] if parasitic_nets is not None else []
     measured = {spice_safe_net_name(entry["net"]) for entry in ground}
     for port in ports:
@@ -258,11 +260,10 @@ def require_measured_nets(
                 "substrate net and nets left out by --parasitics-net are not "
                 "measured"
             )
-    require_reported_terminals(ports, ground)
 
 
 def _over_terminal_cap(
-    declared: int, caps: Mapping[str, int] | None
+    declared: int, caps: ResistanceGraphCaps | None
 ) -> ResistanceGraph | None:
     """The refusal for a net with more declared ports than the terminal cap.
     Every declaration is a row of the report's matrix, so ports that miss or
@@ -298,7 +299,7 @@ def declared_port_report(
     cell_box: kdb.Box,
     dbu: float,
     legacy_resistance_ohm: float,
-    caps: Mapping[str, int] | None = None,
+    caps: ResistanceGraphCaps | None = None,
     device_ports: Mapping[str, tuple[PortInput, Sequence[DeviceTerminal]]] = {},
 ) -> dict[str, Any]:
     """One net's ``resistance_graph`` report with ``ports`` as its terminals.
@@ -325,8 +326,9 @@ def declared_port_report(
         attached,
         list(landings),
         dbu,
-        **(caps or {}),
+        **size_caps(caps),
     )
+    note_graph_size(len(ports), len(graph.nodes))
     matrix = terminal_resistance_matrix(graph, dbu=dbu)
     status = matrix.status
     matrix_notes = [_by_declared_name(d, electrode_of) for d in matrix.diagnostics]
@@ -410,7 +412,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         deck: ParasiticsDeck,
         *,
         extraction_deck: ExtractionDeck,
-        caps: Mapping[str, int] | None = None,
+        caps: ResistanceGraphCaps | None = None,
         ports: Sequence[ResistancePort] = (),
         resistor_bodies: Mapping[str, kdb.Region] | None = None,
         drawn: Mapping[str, kdb.Region] | None = None,
@@ -431,28 +433,35 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         self._ports: dict[str, list[ResistancePort]] = {}
         for port in ports:
             self._ports.setdefault(port.net, []).append(port)
-        self._terminal_owners: dict[DeviceTerminal, int] | None = None
+        self._terminal_owners: dict[DeviceTerminal, int] = {}
         self._cell_box = kdb.Box()
         priced = set(_modelled_roles(deck))
         for role, region in (drawn or {}).items():
             if role.startswith("metal") and role in priced:
                 self._cell_box += region.bbox()
 
+    def resolve_terminals(self, measured_nets: Sequence[kdb.Net]) -> None:
+        """Check each member's owner before any per-island graph build or timeout."""
+        self._terminal_owners = device_terminal_owners(
+            [port for named in self._ports.values() for port in named],
+            measured_nets,
+            self._deck,
+        )
+
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         ports = self._ports.get(spice_safe_net_name(entry["net"]))
         if ports is None:
             super().attach(entry, net, dbu)
-            return
+        else:
+            self._attach_declared(entry, net, dbu)
+
+    @bounded_net_graph
+    def _attach_declared(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
+        """:meth:`attach` for a net with declared ports, held to the same
+        per-net budget (issue #11175)."""
+        ports = self._ports[spice_safe_net_name(entry["net"])]
+        note_graph_size(len(ports))
         contacts, vias = self._landings[net]
-        if self._terminal_owners is None:
-            # Every selection of the request is resolved against the circuit
-            # once, before any net is tied: one nothing can attach is an
-            # error, never a silent omission from a tie.
-            self._terminal_owners = device_terminal_owners(
-                [port for named in self._ports.values() for port in named],
-                net.circuit(),
-                self._deck,
-            )
         # Only the selected terminals keep a source/drain role: its zero sheet
         # resistance stands for the way to a device face, and under any other
         # contact it would short the rail between its own diffusion contacts.

@@ -133,7 +133,7 @@ a tech LEF outside the root is reported as given.
 Each declared pin name becomes one `PIN <name>` block. A name declared more
 than once — a net tied at two edges of the macro, one socket entry per pad
 position — becomes a single `PIN` holding one `PORT` per entry (each with its
-own `LAYER` and `RECT`s), in socket order; an entry with no PORT geometry
+own `LAYER` and geometry), in socket order; an entry with no PORT geometry
 (`geometry_source: "none"`) adds no `PORT` (issue #8336). Same-named entries
 must agree on `DIRECTION` and `USE`; if they do not, the run fails with an
 application error (exit 1) and writes no file.
@@ -153,8 +153,14 @@ application error (exit 1) and writes no file.
 - **`PORT` geometry** — real drawn shapes that contain the declared
   `(x, y)` position (the polygon itself, edges inclusive — not merely its
   bounding box, so a notched polygon whose bbox covers the pin is not
-  absorbed into the PORT, issue #4283; every such shape becomes its own `RECT`,
-  mirroring how a real standard-cell LEF's multi-`RECT` pins look). The
+  absorbed into the PORT, issue #4283). Each matched shape is emitted as the
+  metal that is drawn, never as its bounding box (issue #10897): a rectangle
+  becomes one `RECT`; an L-shaped, notched or holed polygon (a guard ring)
+  becomes the `RECT`s of its exact rectangular decomposition, mirroring how a
+  real standard-cell LEF's multi-`RECT` pins look; a polygon with no exact
+  rectangular decomposition (45-degree metal) becomes one `POLYGON` (one
+  that also has a hole is written as a single self-touching "keyhole"
+  outline, which LEF readers do not all treat alike). The
   search covers **every** GDS `(layer, datatype)` pair that the resolved
   layer map maps to the same LEF layer *name* as the pin's declared
   `layer` — not just that single declared datatype (the declared datatype
@@ -174,9 +180,9 @@ application error (exit 1) and writes no file.
   (no other unmapped datatype of that GDS layer number is searched), and
   `pins[].metal_layer` is not read. That is not the set `klt socket-check`
   searches for a `conductor_only` entry (see `conductor_only` below). When
-  the pin declares `width_um`/`height_um` and a matched drawn rect exceeds
-  them, a warning names the pin and rect (geometry is kept). Otherwise a
-  **synthesized** placeholder
+  the pin declares `width_um`/`height_um` and the extent of a matched shape
+  exceeds them, a warning names the pin and that extent (geometry is kept).
+  Otherwise a **synthesized** placeholder
   box, centered at `(x, y)`, sized from the descriptor's own
   `width_um`/`height_um` when given, else the resolved tech-LEF routing
   layer's own `WIDTH`. Each pin's response entry reports which
@@ -187,13 +193,14 @@ application error (exit 1) and writes no file.
   to a known routing LEF layer gets `"none"` (no `PORT` at all) and a
   `warnings[]` entry.
 
-  A `PORT` carries each distinct `RECT` statement once (issue #10113). The
-  sibling search above can match one box once per datatype it is drawn on,
-  and two shapes whose coordinates differ in the database can still agree
-  at the writer's four-decimal precision; the first occurrence is written,
-  in first-occurrence order, and the repeats are not. An equal rectangle in
-  another `PORT` or on another layer is that port's or layer's own and is
-  kept. The entry's `rects_um` lists the retained rectangles; the report's
+  A `PORT` carries each distinct `RECT` or `POLYGON` statement once (issue
+  #10113). The sibling search above can match one shape once per datatype it
+  is drawn on, and two shapes whose coordinates differ in the database can
+  still agree at the writer's four-decimal precision; the first occurrence is
+  written, in first-occurrence order, and the repeats are not. An equal
+  statement in another `PORT` or on another layer is that port's or layer's
+  own and is kept. The entry's `rects_um` lists the retained rectangles and
+  `polygons_um` the retained polygons (issue #10897, additive); the report's
   `duplicate_shapes_dropped` counts the repeats that were not written.
 
   A `geometry_source: "none"` pin is not itself an error here — this
@@ -251,7 +258,10 @@ application error (exit 1) and writes no file.
 
 Every shape drawn on a routing-type LEF layer, unioned per layer, clipped
 to the outline, with the declared pin ports subtracted back out (so a
-router is never told a declared connection point is also blocked). Emitted
+router is never told a declared connection point is also blocked). The
+subtraction uses exactly the `RECT`/`POLYGON` geometry the `PORT` carries
+(issue #10897), so metal inside a matched shape's bounding box but outside
+the shape itself stays obstructed. Emitted
 as one `RECT` per resulting axis-aligned box, or `POLYGON` for anything
 else (e.g. an L-shaped region left after subtracting a pin's port —
 KLayout's own hole-resolution via `to_simple_polygon()` keeps this a single,
@@ -274,7 +284,7 @@ clean. Two things now cover it: openings in the geometry (`coarse` mode
 only) and a per-pin report (both modes).
 
 - **Openings.** On every routing layer above a pin's, the `PORT`
-  rectangles are grown on all sides by *that layer's* tech-LEF
+  shapes are grown on all sides by *that layer's* tech-LEF
   `WIDTH + SPACING`, rounded up to a whole layout database unit. On a
   layout grid that is not a multiple of the LEF's 0.0001 um output step,
   each side grows by a further 0.0001 um plus one database unit, so that
@@ -288,6 +298,14 @@ only) and a per-pin report (both modes).
   along the layer's `DIRECTION`: a window enclosed on the top layer could
   not be entered, there being no layer above it. Windows of nearby pins
   that overlap become one opening.
+- **Non-rectangular pins** (issue #10897). A window is grown from the drawn
+  outline, never from its bounding box: a rectilinear pin grows each of its
+  `RECT`s, and a `POLYGON` pin grows that polygon (its slot is the grown
+  outline swept to the edge). So an L, a notched pad or 45-degree metal does
+  not open the higher layers over the parts of its bounding box it does not
+  occupy, beyond the `WIDTH + SPACING` growth. On the pin's own layer only
+  the `PORT` geometry itself is subtracted, so the rest of its bounding
+  rectangle stays obstructed.
 - **Nothing real is opened.** A layer's own drawn geometry, minus its own
   ports, is always part of its `OBS`, including where it falls inside an
   opening or a slot. Per layer the `coarse` result is
@@ -297,7 +315,7 @@ only) and a per-pin report (both modes).
   (within the bounding rectangle, which may reach that much further where
   the outline cuts such an edge). On a layout grid that is not a multiple
   of the LEF's 0.0001 um output step, a shape that does not lie wholly
-  inside one of the layer's own `PORT` rectangles is also grown by that
+  inside the layer's own `PORT` geometry is also grown by that
   step, rounded up to whole database units, and the bounding rectangle is
   taken over the grown shapes. On any other grid, a layer with no pin below
   it is exactly what it was. `detailed` geometry is unchanged.
@@ -328,7 +346,7 @@ Two limits of the window rule are reported rather than guessed around:
 
 **The report.** Every `pins[]` entry carries `obs_covering_layers`: the
 routing layers above the pin's, bottom to top, whose final `OBS` geometry
-overlaps its `PORT` rectangle — `[]` when none. It is computed in either
+overlaps its `PORT` geometry — `[]` when none. It is computed in either
 `--obs-mode`, from the four-decimal coordinates the LEF states (not snapped
 back to the layout grid), so drawn metal over a pin shows up in `detailed`
 mode too. An overlap under a sloped edge counts even when it is thinner
@@ -340,7 +358,7 @@ pin 'VOUT': PORT on li1 is covered by OBS on higher layer(s): met1, met2
 ```
 
 In `coarse` mode a pin also gets one entry when its `PORT` is open on the
-topmost routing layer and all its rectangles lie in free areas cut off from
+topmost routing layer and all its `PORT` geometry lies in free areas cut off from
 the outline edge. A strip of drawn metal even one database unit wide can
 block a slot, and areas that only touch at a point, each other or the
 outline edge, are not connected. A gap too narrow to survive the LEF's
@@ -422,8 +440,8 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
   "cell_library": "sky130_fd_sc_hd",
   "tech_lef": "$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef",
   "pins": [
-    { "name": "VDD", "direction": "INOUT", "use": "POWER", "layer": "met1", "gds_layer": [68, 20], "geometry_source": "drawn", "rects_um": [[0.0, 2.0, 0.2, 3.0]], "antenna": {"status": "not_computed", "reason": "opt_in_off"}, "obs_covering_layers": [] },
-    { "name": "VOUT", "direction": "INOUT", "use": "ANALOG", "layer": "li1", "gds_layer": [67, 20], "geometry_source": "drawn", "rects_um": [[2.0, 0.0, 3.0, 0.2]], "antenna": {"status": "not_computed", "reason": "opt_in_off"}, "obs_covering_layers": [] }
+    { "name": "VDD", "direction": "INOUT", "use": "POWER", "layer": "met1", "gds_layer": [68, 20], "geometry_source": "drawn", "rects_um": [[0.0, 2.0, 0.2, 3.0]], "polygons_um": [], "antenna": {"status": "not_computed", "reason": "opt_in_off"}, "obs_covering_layers": [] },
+    { "name": "VOUT", "direction": "INOUT", "use": "ANALOG", "layer": "li1", "gds_layer": [67, 20], "geometry_source": "drawn", "rects_um": [[2.0, 0.0, 3.0, 0.2]], "polygons_um": [], "antenna": {"status": "not_computed", "reason": "opt_in_off"}, "obs_covering_layers": [] }
   ],
   "pin_count": 2,
   "unroutable_pins": [],
@@ -465,7 +483,7 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `frame_shift_um` | object | Issue #9153 (additive): `{x, y}` — the outline's lower-left corner snapped to the database unit. It is the shift every emitted `PIN`/`OBS` coordinate received (`(-x, -y)` into the macro-local frame) and the point written to the LEF's `FOREIGN` statement — rounded like `size_um`. `{x: 0.0, y: 0.0}` for an outline at the origin. See "GDS frame alignment" below. |
 | `cell_library` | string | Echo of `--cell-library`. |
 | `tech_lef` | string | The tech LEF this run's routing-layer/`SITE` header came from. Since issue #9155 a file inside the resolved PDK root is the `"$PDK_ROOT/<relative>"` token — e.g. `"$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef"` — the convention `klt drc` and `klt lvs` use for a deck inside the install (#8493), so the report does not move with the PDK's mount point. Expand `$PDK_ROOT` on the reading host against `$PDK_ROOT` when set, else the root [`klt pdk find`](pdk.md) resolves for `provenance.pdk.name`; the expanded path is the file this run read. A tech LEF outside the root is reported as given. `provenance.deck.content_hash` identifies the bytes either way. |
-| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um, antenna, obs_covering_layers}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`; otherwise it lists the rectangles retained for that entry -- one per distinct `RECT` statement in its `PORT` (issue #10113, see `duplicate_shapes_dropped`), in first-occurrence order. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). `antenna` is the per-`PIN` antenna block below (issue #11330, additive): the same block on every entry of one name. `obs_covering_layers` (issue #10902, additive) lists the routing layers above the pin's, bottom to top in tech-LEF declaration order, whose final `OBS` geometry overlaps its `PORT` — `[]` when none, `[]` for `geometry_source: "none"`; see "Pin access through the obstruction" above for the openings `coarse` mode cuts and for what the field does not say. |
+| `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um, polygons_um, antenna, obs_covering_layers}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`; otherwise it lists the rectangles retained for that entry -- one per distinct `RECT` statement in its `PORT` (issue #10113, see `duplicate_shapes_dropped`), in first-occurrence order. `polygons_um` (issue #10897, additive) lists likewise the `[[x, y], ...]` outlines retained for that entry -- one per distinct `POLYGON` statement in its `PORT`, for a matched drawn shape with no exact rectangular decomposition (45-degree metal); `[]` when the entry matched none. Both are macro-local micrometres, like the LEF's own coordinates. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). `antenna` is the per-`PIN` antenna block below (issue #11330, additive): the same block on every entry of one name. `obs_covering_layers` (issue #10902, additive) lists the routing layers above the pin's, bottom to top in tech-LEF declaration order, whose final `OBS` geometry overlaps its `PORT` — `[]` when none, `[]` for `geometry_source: "none"`; see "Pin access through the obstruction" above for the openings `coarse` mode cuts and for what the field does not say. |
 | `pins[].antenna` | object | Issue #11330 (additive). Either `{status: "computed", gate_area_um2, diff_area_um2, gate_area_by_layer, diff_area_by_layer, partial_metal_area_um2, lef_statements}` -- the areas traced for the `PIN` name and the `ANTENNA*` statements read back from the written file -- or `{status: "not_computed", reason}` with one of `opt_in_off`, `no_layout`, `unsupported_pdk`, `port_missing`, `port_synthesized`, `no_net`. See "Antenna areas" below. |
 | `pin_count` | integer | `len(pins)` — one per socket entry, so it can exceed the number of `PIN` blocks in the LEF when a name is repeated. |
 | `unroutable_pins` | array\<object\> | `{name, layer: [gds_layer, gds_datatype]}` for every pin with `geometry_source: "none"` — a programmatically-checkable echo of the same condition (issue #464), so a caller composing this command's output into `klt place-and-route`'s `request.macros` can check it directly instead of grepping `warnings[]`. `[]` on a run with no such pins. |
@@ -595,7 +613,7 @@ sky130 and gf180mcu LEFs carry theirs:
 | --- | --- |
 | `ANTENNAGATEAREA <um^2>` | Gate oxide on the pin's net: the area of **poly over diffusion or drawn tap** (`poly ∩ (diff ∪ tap)`, so a varactor counts), summed over every gate the net reaches. Not the whole poly: a poly run over field adds nothing. |
 | `ANTENNADIFFAREA <um^2>` | Source/drain and diode diffusion on the net, **the transistor channel excluded** and **well/substrate pickups excluded** (see "Wells and substrate"). Diffusion that no contact ties to the net is not on it, so the far side of a transistor whose gate the net drives stays out. |
-| `ANTENNAPARTIALMETALAREA <um^2> LAYER <name>` | Per routing LEF layer, the net's merged metal area inside the macro **outside the pin's own `PORT` rectangles** on that layer. A reader already counts the `PORT` geometry, so declaring it again would count it twice; a bare pad writes no statement. |
+| `ANTENNAPARTIALMETALAREA <um^2> LAYER <name>` | Per routing LEF layer, the net's merged metal area inside the macro **outside the pin's own `PORT` geometry** on that layer. A reader already counts the `PORT` geometry, so declaring it again would count it twice; a bare pad writes no statement. |
 
 A zero area writes no statement (a reader treats an absent statement as
 zero), and areas are written to six decimals, as the shipped LEFs do.

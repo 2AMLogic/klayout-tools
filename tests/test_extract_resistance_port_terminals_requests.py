@@ -5,6 +5,7 @@ flag and request-document forms (issue #10676). What a tie reads is in
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 
@@ -22,6 +23,7 @@ from _extract_resistance_port_terminals_support import (
     _tie,
     _write,
 )
+from klayout_tools import _time_budget
 from klayout_tools.cli import main
 from klayout_tools.extract import ExtractError
 from klayout_tools.extract_declared_port_terminals import (
@@ -168,7 +170,21 @@ def test_terminal_on_unmeasured_same_named_island_fails_the_cli(tmp_path, capsys
     assert result == 1
     captured = capsys.readouterr()
     message = json.loads(captured.out or captured.err)["error"]["message"]
-    assert "'both': device '$1' terminal 'S' has no contacted" in message
+    assert (
+        "'both': device '$1' terminal 'S' cannot attach because its own island"
+        in message
+    )
+
+
+def test_measured_terminal_port_keeps_the_per_net_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(_time_budget, "clock", itertools.count().__next__)
+    graph = _group(
+        _row(tmp_path), ["$1.S", "$2.S"], resistance_graph_caps={"max_net_seconds": 0.5}
+    )
+    assert graph["status"] == "unsupported"
+    assert [note["code"] for note in graph["diagnostics"]] == [
+        "graph_time_budget_exceeded"
+    ]
 
 
 def test_a_refused_selection_fails_the_cli_with_its_name(tmp_path, capsys):

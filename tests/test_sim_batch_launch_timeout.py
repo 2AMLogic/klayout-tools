@@ -369,7 +369,17 @@ def test_corner_shard_recovery_command_collects_from_the_map(
     assert "--cancel klt-sim-second" in error["message"]
     command = shlex.split(re.search(r"collect with `([^`]+)`", error["message"])[1])
     assert command[:2] == ["klt", "sim"]
-    assert command[command.index("--attach") + 1] == str(outdir / "batch-shards.json")
+    manifest = outdir / "batch-shards.json"
+    assert command[command.index("--attach") + 1] == str(manifest)
+    saved = manifest.read_bytes()
+    second = json.loads(saved)["shards"][1]
+    assert second["state"] == "launching" and second["launch_outcome_unknown"] is True
+
+    capped = [*args, "--max-concurrent-jobs", "1", "--format", "json"]
+    assert main(capped) == 1
+    assert _stderr_json(capsys)["error"]["code"] == "submit_only_concurrency_cap"
+    assert manifest.read_bytes() == saved
+    assert len(runner.argvs_matching("--apply")) == 2
 
     assert main([*command[1:], "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["passed"] == 2

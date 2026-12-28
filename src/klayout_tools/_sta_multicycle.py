@@ -35,13 +35,13 @@ from typing import Any, Literal
 
 from ._jsonnum import is_int
 from ._sta_path_selectors import (
-    NO_TIMED_PATH,
     SelectionField,
     is_qualified,
     resolution_lines,
     selection_words,
     validate_selections,
 )
+from ._sta_selection_errors import NO_TIMED_PATH
 from .post_route_sta_errors import PostRouteStaError
 
 #: The keys an entry takes beyond the shared path selectors, both required.
@@ -132,7 +132,7 @@ def connected_check(tcl: str, qualified: bool) -> tuple[str, ...]:
     (``tcl`` is its ``SelectionField.tcl`` prefix): run per entry once its
     selectors resolved, it asks the engine for one timed path end over the
     entry's own selection, either side, and rejects the entry
-    (:data:`~klayout_tools._sta_path_selectors.NO_TIMED_PATH`) when there is
+    (:data:`~klayout_tools._sta_selection_errors.NO_TIMED_PATH`) when there is
     none -- before any physical floorplan work in P&R, before the cut for
     ``false_paths``. The qualified loop names each entry's own edge-qualified
     options, so the probe covers the same paths the applied exception does."""

@@ -17,14 +17,15 @@ import pytest
 
 from klayout_tools import equiv
 from klayout_tools.equiv import run_equiv
-from klayout_tools.equiv_transition import PROOF_SCRIPT
-from klayout_tools.equiv_transition_map import plan
+from klayout_tools.equiv_transition import PROOF_SCRIPT, run_transition_check
+from klayout_tools.equiv_transition_map import Sharing, duplicate_groups, plan
 from test_equiv_transition import (
     _FAIL_TABLE,
     HAVE_YOSYS,
     _FakeYosys,
     _request,
     _run,
+    _side,
 )
 from test_equiv_transition_map import _document, _dut, _two_registers
 
@@ -246,7 +247,10 @@ def test_driver_records_separator_normalisation(tmp_path):
 
     assert block["status"] == "proven"
     assert block["hierarchy_separator_normalised"] is True
-    assert block["mapping"] == [{"names": ["u.q[0]"], "type": "$_DFF_P_"}]
+    names = [["u.q[0]"]]
+    assert block["mapping"] == [
+        {"names": names[0], "type": "$_DFF_P_", "gold": names, "gate": names}
+    ]
     assert "with '/' read as '.'" in outcome.diagnostic["message"]
 
 
@@ -282,3 +286,75 @@ def test_driver_records_separator_normalisation_on_a_fallen_back_proof(
     assert outcome.block["status"] == status
     assert outcome.block["hierarchy_separator_normalised"] is True
     assert fragment in outcome.block["reason"]
+
+
+def test_duplicate_groups_reads_the_names_as_the_plan_does():
+    """One flip-flop a netlist names ``u_c/a`` and ``u_c/b``, against gold's
+    ``u_c.a`` and ``u_c.b`` (issues #11218 and #11227): no exact name pairs
+    anything, so the candidate comes from the normalised reading, and the
+    proven group then maps through it."""
+
+    gold = _two_registers({"u_c.a": [10], "u_c.b": [12]}, 10)
+    gate = _dut({"u_c/a": [70], "u_c/b": [70]}, 70, 71, 62)
+    document, sharing = _document(gold, gate), Sharing()
+
+    (groups,) = duplicate_groups(document, sharing)
+
+    assert [group.label for group in groups["gold"]] == ["u_c.a[0]"]
+    sharing.merge("gold", [10, 12])
+    mapped = plan(document, sharing)
+    assert not isinstance(mapped, str), mapped
+    assert mapped.separator_normalised is True
+    assert [len(pair[0].members) for pair in mapped.pairs] == [2]
+
+
+_SLASH_PAIR_GOLD = """\
+module pair(input clk, input x, input y, output p, output q);
+  reg a = 0, b = 0;
+  always @(posedge clk) begin
+    a <= x & y;
+    b <= ~(~x | ~y);
+  end
+  assign p = a ^ x;
+  assign q = b ^ y;
+endmodule
+module top(input clk, input x, input y, output p, output q);
+  pair u_c(.clk(clk), .x(x), .y(y), .p(p), .q(q));
+endmodule
+"""
+
+_SLASH_PAIR_GATE = r"""\
+module top(input clk, input x, input y, output p, output q);
+  reg \u_c/a = 0;
+  wire \u_c/b ;
+  always @(posedge clk) \u_c/a <= x & y;
+  assign \u_c/b = \u_c/a ;
+  assign p = \u_c/a ^ x;
+  assign q = \u_c/b ^ y;
+endmodule
+"""
+
+
+@pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")
+def test_a_slash_spelled_merged_register_proves_as_a_duplicate(tmp_path):
+    """Both readings together against real Yosys: the netlist's one
+    flip-flop carries two ``/`` names for gold's two ``.`` registers. The
+    check is run directly, since stage 1 alone decides a pair this small."""
+
+    (tmp_path / "gold.v").write_text(_SLASH_PAIR_GOLD, encoding="utf-8")
+    (tmp_path / "gate.v").write_text(_SLASH_PAIR_GATE, encoding="utf-8")
+
+    outcome = run_transition_check(
+        gold=_side(str(tmp_path / "gold.v")),
+        gate=_side(str(tmp_path / "gate.v")),
+        port_map={},
+        output_dir=str(tmp_path),
+        timeout_s=60.0,
+        yosys_binary="yosys",
+    )
+
+    check = outcome.block
+    assert check["status"] == "proven", check["reason"]
+    assert check["registers"] == {"gold": 2, "gate": 1, "mapped": 1}
+    assert check["hierarchy_separator_normalised"] is True
+    assert check["mapping"][0]["gold"] == [["u_c.a[0]"], ["u_c.b[0]"]]

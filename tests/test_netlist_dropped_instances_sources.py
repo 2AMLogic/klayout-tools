@@ -21,7 +21,7 @@ from klayout_tools.netlist_dropped_instances import (
     _incomplete_instance_records,
     check_no_dropped_instance,
 )
-from klayout_tools.netlist_schematic_records import read_sources
+from klayout_tools.netlist_sources import read_sources
 from test_netlist_dropped_instances import (
     _FOUR_FIELDS,
     _HEADER,

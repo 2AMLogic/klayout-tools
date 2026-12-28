@@ -10,6 +10,9 @@ shapes, the fill on its fill layers when the file has an entry for it, and
 the fill an earlier entry of the same run added. That distance holds both
 ways between two entries, taking the larger when both name each other.
 Neighbour geometry does not contribute to the entry's density.
+
+A pattern level keeps the same distances; it names no neighbours of its own,
+but an entry's ``spacing_to`` naming its drawing layer holds both ways.
 """
 
 from __future__ import annotations
@@ -19,16 +22,17 @@ from typing import Any
 
 from .fill import _layer_region
 from .fill_rules_file import FillRule
+from .fill_rules_pattern import PatternLevel
 
 
 def free_area(
     kdb: Any,
     layout: Any,
     top_cell: Any,
-    rule: FillRule,
+    rule: FillRule | PatternLevel,
     drawn: Any,
     area: Any,
-    file_rules: Sequence[FillRule],
+    file_rules: Sequence[FillRule | PatternLevel],
     placed: dict[tuple[int, int], list[Any]],
     dbu: float,
 ) -> Any:
@@ -39,8 +43,8 @@ def free_area(
     fill already on its fill layers), each ``exclude_layers`` distance from
     that marker, and each neighbour distance (:func:`_neighbours`) from the
     neighbour's shapes (:func:`_neighbour_shapes`). ``file_rules`` is every
-    entry of the file and ``placed`` the new fill of the entries filled
-    before this one, by fill layer."""
+    entry and pattern level of the file and ``placed`` the new fill of the
+    entries filled before this one, by fill layer."""
     blocked = kdb.Region()
     for marker, spacing in zip(
         rule.exclude_layers, rule.exclude_spacing_um, strict=True
@@ -49,7 +53,9 @@ def free_area(
             _layer_region(kdb, layout, top_cell, marker), spacing, dbu
         )
     keep_off = _sized(drawn, rule.spacing_um, dbu)
-    fill_layers = {other.layer: other.fill_layers for other in file_rules}
+    fill_layers: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for other in file_rules:
+        fill_layers.setdefault(other.layer, []).extend(other.fill_layers)
     for neighbour, spacing in _neighbours(rule, file_rules).items():
         shapes = _neighbour_shapes(
             kdb, layout, top_cell, neighbour, fill_layers, placed
@@ -60,20 +66,23 @@ def free_area(
     return free
 
 
-def spacing_report(rule: FillRule) -> dict[str, dict[str, float]]:
-    """The rule's marker and neighbour distances keyed by layer name."""
-    return {
+def spacing_report(rule: FillRule | PatternLevel) -> dict[str, dict[str, float]]:
+    """The marker distances keyed by layer name and, for a ``layers`` entry,
+    the neighbour distances."""
+    report = {
         "exclude_spacing_um": {
             f"{layer}/{datatype}": spacing
             for (layer, datatype), spacing in zip(
                 rule.exclude_layers, rule.exclude_spacing_um, strict=True
             )
         },
-        "spacing_to": {
+    }
+    if isinstance(rule, FillRule):
+        report["spacing_to"] = {
             f"{layer}/{datatype}": spacing
             for (layer, datatype), spacing in rule.spacing_to.items()
-        },
-    }
+        }
+    return report
 
 
 def _sized(region: Any, spacing_um: float, dbu: float) -> Any:
@@ -85,7 +94,7 @@ def _sized(region: Any, spacing_um: float, dbu: float) -> Any:
 
 
 def _neighbours(
-    rule: FillRule, rules: Sequence[FillRule]
+    rule: FillRule | PatternLevel, rules: Sequence[FillRule | PatternLevel]
 ) -> dict[tuple[int, int], float]:
     """Per neighbouring drawing layer, how far ``rule``'s fill keeps from
     its shapes: the rule's own ``spacing_to``, and what another entry that
@@ -104,7 +113,7 @@ def _neighbour_shapes(
     layout: Any,
     top_cell: Any,
     lay: tuple[int, int],
-    fill_layers: dict[tuple[int, int], tuple[tuple[int, int], ...]],
+    fill_layers: dict[tuple[int, int], list[tuple[int, int]]],
     placed: dict[tuple[int, int], list[Any]],
 ) -> Any:
     """A neighbour's shapes: its drawn shapes, the fill on each of its

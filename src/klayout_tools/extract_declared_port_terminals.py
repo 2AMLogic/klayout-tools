@@ -158,21 +158,22 @@ def _require_on_net(
 
 def device_terminal_owners(
     ports: Sequence[ResistancePort],
-    circuit: kdb.Circuit,
+    measured_nets: Sequence[kdb.Net],
     deck: ParasiticsDeck | None,
 ) -> dict[DeviceTerminal, int]:
-    """Resolve every selected device terminal against the extracted ``circuit``.
+    """Resolve each selection to the measured cluster that must supply its face.
 
     Returns the cluster id of the net each selection is on. A selection the
     netlist does not have, one on a net other than its port's, one that is not
     a MOS source or drain, or any at all on a deck without curated diffusion
     contacts, is refused by name: nothing later could attach it."""
     selected = {m for port in ports if port.terminals for m in port.terminals}
-    if not selected:
+    if not selected or not measured_nets:
         return {}
     found: dict[DeviceTerminal, tuple[kdb.Net, kdb.NetTerminalRef]] = {}
     terminals_of: dict[str, set[str]] = {}
-    for net in circuit.each_net():
+    measured_ids = {net.cluster_id for net in measured_nets}
+    for net in measured_nets[0].circuit().each_net():
         for ref in net.each_terminal():
             member = _selection(ref)
             terminals_of.setdefault(member.device, set()).add(member.terminal)
@@ -180,12 +181,17 @@ def device_terminal_owners(
                 found[member] = (net, ref)
     owners: dict[DeviceTerminal, int] = {}
     for port in ports:
-        if port.terminals is not None:
-            for member in port.terminals:
-                # Per port, not per member: a second port may name a sound
-                # selection on a net of its own.
-                owners[member] = _require_on_net(
-                    port, member, found.get(member), terminals_of, deck
+        for member in port.terminals or ():
+            # Per port, not per member: a second port may name a sound
+            # selection on a net of its own.
+            owners[member] = _require_on_net(
+                port, member, found.get(member), terminals_of, deck
+            )
+            if owners[member] not in measured_ids:
+                raise ExtractError(
+                    f"{FLAG} {port.name!r}: device {member.device!r} terminal "
+                    f"{member.terminal!r} cannot attach because its own island "
+                    f"of net {port.net!r} has no entry in parasitics.nets[]"
                 )
     return owners
 
@@ -294,29 +300,3 @@ def declared_ties(
         attached.append(tied[0])
         electrode_of[port.name] = port.name
     return attached, electrode_of, declared, missed
-
-
-def require_reported_terminals(
-    ports: Sequence[ResistancePort], ground: Sequence[dict[str, Any]]
-) -> None:
-    """Each selected member must appear on at least one island for its port."""
-    requested = [
-        (port.name, member) for port in ports for member in port.terminals or ()
-    ]
-    if not requested:
-        return
-    # A cluster with no measured geometry never reaches tied_device_ports.
-    # Union the attachments by port (names are unique across the request).
-    attached = {
-        (declaration["name"], DeviceTerminal(**member))
-        for entry in ground
-        for declaration in entry["resistance_graph"].get("declared_ports", ())
-        for member in declaration.get("terminals", ())
-    }
-    for name, member in requested:
-        if (name, member) not in attached:
-            raise ExtractError(
-                f"{FLAG} {name!r}: device {member.device!r} terminal "
-                f"{member.terminal!r} has no contacted source or drain diffusion "
-                "on any measured island of the net for the port to attach to"
-            )
