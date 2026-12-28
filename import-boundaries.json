@@ -1044,6 +1044,8 @@
         "klayout_tools.cmos_row_grid",
         "klayout_tools.cmos_row_plan",
         "klayout_tools.cmos_row_rules",
+        "klayout_tools.cmos_row_schedule",
+        "klayout_tools.cmos_row_strip_rules",
         "klayout_tools.netlist",
         "klayout_tools.netlist_block",
         "klayout_tools.netlist_block_wrapper",
@@ -2664,6 +2666,11 @@
     },
     {
       "consumer": "netlist",
+      "exporter": "gen",
+      "reason": "Issue #11296: the CMOS row schedule sizes diffusion with the generator family's MOS unit constants and per-family gate rules (gen_base, gen_layer_tables, gen_layer_params), so a row and `klt gen mos_array` draw a contact region, a pad-to-gate clearance and a gate endcap from one source."
+    },
+    {
+      "consumer": "netlist",
       "exporter": "lvs",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
     },
@@ -3116,6 +3123,24 @@
       "exporter": "klayout_tools.verilog_netlist",
       "symbol": "_RAIL_PIN_NAMES",
       "reason": "Issue #11263: the FinFET gate-level power derivation files a device-less cell's pin as a rail by the same set `convert_gate_level_verilog_expanded` ties to the module-level net of that name, so a filler-shaped cell never withholds the derived verdict in one place and counts as a supply in the other. Retire this entry if the set is promoted to a public or shared name."
+    },
+    {
+      "consumer": "klayout_tools.cmos_row_strip_rules",
+      "exporter": "klayout_tools.gen_layer_params",
+      "symbol": "_contact_gate_extra_offset_um",
+      "reason": "Issue #11296: the row's pad-to-gate clearance is gen._sd_pad_gate_offset_um's rule, whose per-family floor is this resolver; a second copy of the gf180mcu CO.7 value would drift from `klt gen`."
+    },
+    {
+      "consumer": "klayout_tools.cmos_row_strip_rules",
+      "exporter": "klayout_tools.gen_layer_params",
+      "symbol": "_gate_bottom_endcap_um",
+      "reason": "Issue #11296: the provisional gap between the n and p strips reserves each family's gate endcap so #11297 can draw continuous poly there; retire if promoted to a public name."
+    },
+    {
+      "consumer": "klayout_tools.cmos_row_strip_rules",
+      "exporter": "klayout_tools.gen_layer_params",
+      "symbol": "_gate_pad_clearance_um",
+      "reason": "Issue #11296: the same strip gap reserves the gate landing pad clearance; retire if promoted to a public name."
     }
   ]
 }
