@@ -23,6 +23,29 @@ from .._broken_pipe import ignore_closed_stderr
 from ._stdout_encoding import escaped_within
 
 
+def error_envelope(
+    command: str,
+    message: str,
+    code: str | None,
+    details: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The documented error envelope under ``--format json``:
+    ``{"schema_version": 1, "error": {"command": ..., "message": ...}}``,
+    with ``error.code`` and the ``details`` fields merged in when set.
+
+    This is the one composition of the document (:func:`write_error` renders
+    it to stderr), so a verb that also saves the envelope to a file -- ``klt
+    sim`` saves a refused launch's error envelope to ``--report-out``, issue
+    #11288 -- emits and saves byte-identical JSON rather than a second
+    composition."""
+    error: dict[str, Any] = {"command": command, "message": message}
+    if code is not None:
+        error["code"] = code
+    for key, value in (details or {}).items():
+        error.setdefault(key, value)
+    return {"schema_version": 1, "error": error}
+
+
 def write_error(
     command: str,
     message: str,
@@ -59,13 +82,9 @@ def write_error(
             # Issue #6935: stderr belongs to this one document -- warnings
             # deferred for the invocation are dropped, never prefixed to it.
             _warn.discard()
-            error: dict[str, Any] = {"command": command, "message": message}
-            if code is not None:
-                error["code"] = code
-            for key, value in (details or {}).items():
-                error.setdefault(key, value)
-            error_payload = {"schema_version": 1, "error": error}
-            json.dump(error_payload, sys.stderr, indent=2)
+            json.dump(
+                error_envelope(command, message, code, details), sys.stderr, indent=2
+            )
             print(file=sys.stderr)
         else:
             # Text is not the contract, but the advisory stays visible ahead of

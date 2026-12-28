@@ -1,4 +1,5 @@
-"""The union of a group's polygons for ``enclosed_by``, evaluated exactly.
+"""The union of polygons as drawn, evaluated exactly: its outline, what it
+holds and its area inside a box.
 
 KLayout's booleans snap the point where two edges cross to a whole database
 unit, which moves the union's outline wherever a sloped edge is crossed
@@ -17,10 +18,57 @@ from itertools import pairwise
 from math import ceil, floor
 from typing import Any
 
+#: The highest layout coordinate.
+_TOP = 2**31 - 1
+
 #: A directed straight piece, ``(x1, y1, x2, y2)``, in database units.
 Segment = tuple[int | Fraction, int | Fraction, int | Fraction, int | Fraction]
 #: A polygon's edge, which has whole coordinates.
 _Edge = tuple[int, int, int, int]
+
+
+def local_origin(box: Any) -> tuple[int, int]:
+    """Centre a box with an offset representable in both directions."""
+    return (box.left + box.right + 1) // 2, (box.bottom + box.top + 1) // 2
+
+
+def areas_in(kdb: Any, polygons: Sequence[Any], boxes: Sequence[Any]) -> list[Fraction]:
+    """The area of ``polygons``' union inside each of ``boxes``, in dbu^2."""
+    rectilinear, sloped = kdb.Region(), kdb.Shapes()
+    mixed = []
+    for polygon in polygons:
+        if polygon.is_rectilinear():
+            rectilinear.insert(polygon)
+        else:
+            mixed.append(polygon)
+            sloped.insert(polygon)
+    rectilinear.merge()
+    # A merged rectilinear polygon that no sloped one reaches is exact in
+    # KLayout. The rest is integrated along its own outline.
+    plain = kdb.Region()
+    for polygon in rectilinear.each():
+        if any(sloped.each_touching(kdb.Shapes.SAll, polygon.bbox())):
+            mixed.append(polygon.dup())
+        else:
+            plain.insert(polygon)
+    pieces = ExactUnion(kdb, mixed).outline() if mixed else {}
+    index = kdb.Shapes()
+    for frame in pieces:
+        index.insert(frame)
+    out = []
+    for box in boxes:
+        twice: int | Fraction = sum(
+            part.area2() for part in (plain & kdb.Region(box)).each_merged()
+        )
+        # What is above the box counts too: each piece is measured down to
+        # the box's bottom.
+        column = kdb.Box(box.left, box.bottom, box.right, _TOP)
+        for shape in index.each_touching(kdb.Shapes.SEdges, column):
+            # Two polygons sharing a side of the union give it twice.
+            for piece in set(pieces[shape.edge]):
+                twice += _twice_under(piece, box)
+        out.append(Fraction(twice) / 2)
+    return out
 
 
 class ExactUnion:
@@ -173,7 +221,8 @@ def _bounding(
     others: Sequence[_Edge],
     covered: Callable[[Fraction, Fraction, int, int], bool],
 ) -> Iterator[Segment]:
-    """The pieces of ``edge`` with the union on at most one side."""
+    """The pieces of ``edge`` with the union on at most one side, each run so
+    that the union is on its right, as on a ``kdb.Polygon``'s own edges."""
     ax, ay, bx, by = edge
     dx, dy = bx - ax, by - ay
     for start, end in pairwise(_cuts(edge, others)):
@@ -181,8 +230,34 @@ def _bounding(
         # for all of it.
         middle = (start + end) / 2
         x, y = ax + middle * dx, ay + middle * dy
-        if not (covered(x, y, -dy, dx) and covered(x, y, dy, -dx)):
-            yield ax + start * dx, ay + start * dy, ax + end * dx, ay + end * dy
+        left, right = covered(x, y, -dy, dx), covered(x, y, dy, -dx)
+        if not (left and right):
+            head = ax + start * dx, ay + start * dy
+            tail = ax + end * dx, ay + end * dy
+            yield (*tail, *head) if left else (*head, *tail)
+
+
+def _twice_under(piece: Segment, box: Any) -> int | Fraction:
+    """Twice the area within ``box`` under an outline ``piece``, signed by the
+    way it runs. Summed over an outline that has its area on the right, this is
+    twice the area inside the box."""
+    x1, y1, x2, y2 = piece
+    low, high = max(min(x1, x2), box.left), min(max(x1, x2), box.right)
+    if low >= high:
+        return 0
+    slope = Fraction(y2 - y1, x2 - x1)
+
+    def height(x: int | Fraction) -> int | Fraction:
+        return min(max(y1 + (x - x1) * slope, box.bottom), box.top) - box.bottom
+
+    stops = {low, high}
+    if slope:
+        for level in (box.bottom, box.top):
+            x = x1 + (level - y1) / slope
+            if low < x < high:
+                stops.add(x)
+    twice = sum((height(a) + height(b)) * (b - a) for a, b in pairwise(sorted(stops)))
+    return twice if x2 > x1 else -twice
 
 
 def _cuts(edge: _Edge, others: Sequence[_Edge]) -> list[Fraction]:

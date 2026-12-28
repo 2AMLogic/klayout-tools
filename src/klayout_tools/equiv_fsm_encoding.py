@@ -30,6 +30,7 @@ from typing import Any
 
 from ._digest import content_hash_bytes
 from .equiv_errors import EquivError
+from .equiv_paths import option_file_name
 from .request_paths import RequestPaths
 
 #: The request field, and the key the report echoes the resolved path under.
@@ -175,13 +176,17 @@ def _equiv_make_options(
     writers share: ``-blacklist`` (stage 1's cut-point refinement, issue
     #1353) and ``-encfile`` (the FSM encoding map, issue #10176). Empty for
     the request that has neither, so that script is unchanged. ``encfile``
-    is the staged snapshot, ready for the Yosys script."""
+    is the staged snapshot, ready for the Yosys script.
+
+    Each file is spelled by :func:`~klayout_tools.equiv_paths.option_file_name`
+    for a run started by ``engine_run_kwargs``: ``equiv_make`` opens its
+    option files as written, quotes included (issue #10258)."""
 
     options = ""
     if blacklist_path:
-        options += f" -blacklist {blacklist_path}"
+        options += f" -blacklist {option_file_name(blacklist_path)}"
     if encfile:
-        options += f" -encfile {encfile}"
+        options += f" -encfile {option_file_name(encfile)}"
     return options
 
 

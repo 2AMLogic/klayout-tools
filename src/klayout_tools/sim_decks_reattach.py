@@ -8,8 +8,7 @@ matches, so an edited deck never picks up the result of the old one.
 :func:`plan` splits the decks left to run into those a recorded job may still
 answer for and those to submit. :func:`collect_job` and
 :func:`sim_decks_split.run_split` then collect the recorded jobs through
-:func:`attach_shard`, the function behind ``--attach <shard map>``. It
-launches nothing.
+:func:`attach_shard`, behind ``--attach <shard map>``; it launches nothing.
 
 Imports :mod:`sim_decks` at load time; :mod:`sim_decks` imports this module
 lazily, inside the functions that use it.
@@ -54,6 +53,7 @@ from .sim_decks_split_failure import (
     unfinished_report,
 )
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 #: Per-unit diagnostic code of a shard whose job is gone / never submitted.
 SHARD_LOST_CODE = "lost_shard"
@@ -390,6 +390,7 @@ def collect_job(
     """The report of the one job that has every deck left to run."""
     try:
         config, worker = prepare_job(request, job, request_dir)
+        sim_decks_jobs.keep_reported_job(request, outdir)
         report, state = follow_job(config, None, job, worker, outdir, request)
     except sim_batch.BatchError as exc:
         if isinstance(exc, BatchLaunchUnknown) and len(job.inputs) < len(
@@ -469,6 +470,7 @@ def attach_shard(
                 timestamps.add_to(lost)
             return lost, "failed"
         submitted = sim_batch._submitted_job_config(config, job_id)
+        enable_error_report()
         report = sim_decks_collect.collect(
             submitted,
             job_id,
