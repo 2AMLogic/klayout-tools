@@ -10,7 +10,8 @@
   (the default `.klt/sim` beside the request, or `-o`), and every kept
   artifact path — `corners[].artifacts.*`, `corners[].passes[].raw`,
   `corners[].artifacts.plots[].path`, top-level `plots[].path`,
-  `measurements[].plot` — is written relative to it as a POSIX path; an
+  `measurements[].plot` — is written relative to it as a POSIX path. With a
+  repo-scoped `outdir`, a file outside the checkout has a `null` path. An
   artifacts directory outside the checkout is
   `{"path": null, "scope": "external"}` and the caller supplies it. A
   `batch` report and each `--batch-set` member report follow the same rule.

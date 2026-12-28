@@ -59,6 +59,7 @@ def test_batch_pass_rawfiles_name_the_installed_copy(
     corner = document["corners"][0]
     corner["artifacts"] = {"log": f"{remote_root}/tt.log"}
     corner["passes"] = [
+        None,  # A malformed entry does not stop collection of valid passes.
         {"name": "a", "raw": f"{remote_root}/tt.pass.raw"},
         {"name": "b", "raw": None},
     ]
@@ -79,8 +80,9 @@ def test_batch_pass_rawfiles_name_the_installed_copy(
     main(["sim", str(request), "--format", "json", *flags])
 
     raws = [
-        p["raw"] for p in json.loads(capsys.readouterr().out)["corners"][0]["passes"]
+        None if p is None else p["raw"]
+        for p in json.loads(capsys.readouterr().out)["corners"][0]["passes"]
     ]
     installed = tmp_path / ".klt/sim/tt.pass.raw"
-    assert raws == ["tt.pass.raw" if portable else str(installed), None]
+    assert raws == [None, "tt.pass.raw" if portable else str(installed), None]
     assert installed.read_text() == "pass"

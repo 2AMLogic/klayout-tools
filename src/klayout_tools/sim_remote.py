@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import remote_fleet, remote_transport, sim_derive, sim_staging, sim_steps
 from .remote_launcher import RemoteLaunchError
+from .sim_artifact_paths import report_entries
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
 from .sim_mismatch_gate import worker_request
@@ -1054,7 +1055,8 @@ def _rewrite_remote_artifact_paths(
     for corner in corners:
         artifacts = corner.get("artifacts") or {}
         slots = [(artifacts, key) for key in artifacts]
-        for entry, key in slots + [(p, "raw") for p in corner.get("passes") or ()]:
+        slots.extend((entry, "raw") for entry in report_entries(corner.get("passes")))
+        for entry, key in slots:
             if isinstance(value := entry.get(key), str) and value:
                 relative = os.path.relpath(value, remote_root)
                 entry[key] = os.path.join(local_root, relative)

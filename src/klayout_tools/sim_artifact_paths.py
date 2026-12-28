@@ -7,37 +7,40 @@ import posixpath
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
-from . import env_provenance
+from . import env_provenance, env_provenance_repo
 from .sim_list_report import scoped_outdir
 
 
-def _entries(values: Any) -> Iterator[dict[str, Any]]:
+def report_entries(values: Any) -> Iterator[dict[str, Any]]:
+    """Yield the object entries of a JSON array."""
     if isinstance(values, list):
         yield from (value for value in values if isinstance(value, dict))
 
 
 def _rewrite_keys(
-    entry: dict[str, Any], keys: Iterable[str], rewrite: Callable[[str], str]
+    entry: dict[str, Any], keys: Iterable[str], rewrite: Callable[[str], str | None]
 ) -> None:
     for key in list(keys):
         if isinstance(entry.get(key), str):
             entry[key] = rewrite(entry[key])
 
 
-def _rewrite_paths(report: dict[str, Any], rewrite: Callable[[str], str]) -> None:
+def _rewrite_paths(
+    report: dict[str, Any], rewrite: Callable[[str], str | None]
+) -> None:
     """Apply the same base change to every occurrence of an artifact path."""
-    plots = list(_entries(report.get("plots")))
-    for corner in _entries(report["corners"]):
-        for passed in _entries(corner.get("passes")):
+    plots = list(report_entries(report.get("plots")))
+    for corner in report_entries(report["corners"]):
+        for passed in report_entries(corner.get("passes")):
             _rewrite_keys(passed, ("raw",), rewrite)
         artifacts = corner.get("artifacts")
         if not isinstance(artifacts, dict):
             continue
         _rewrite_keys(artifacts, artifacts, rewrite)
-        plots.extend(_entries(artifacts.get("plots")))
+        plots.extend(report_entries(artifacts.get("plots")))
     for plot in plots:
         _rewrite_keys(plot, ("path",), rewrite)
-    for entry in _entries(report.get("measurements")):
+    for entry in report_entries(report.get("measurements")):
         _rewrite_keys(entry, ("plot",), rewrite)
 
 
@@ -51,14 +54,26 @@ def artifacts_base(request_dir: str, outdir: str | None) -> str:
 
 
 def portable_artifact_paths(
-    report: dict[str, Any], *, request_dir: str, outdir: str | None
+    report: dict[str, Any],
+    *,
+    request_dir: str,
+    outdir: str | None,
+    checkout: env_provenance_repo.CheckoutRoot | None,
 ) -> None:
-    """Name the run's output directory and write paths relative to its resolved
-    location. A relative plot directory was opened relative to the run's cwd."""
-    base = artifacts_base(request_dir, outdir)
-    report["outdir"] = scoped_outdir(base, request_dir)
+    """Write artifact paths relative to the resolved output directory.
 
-    def relative(path: str) -> str:
+    With a checkout-relative base, an artifact outside the checkout has no
+    portable path. A relative plot directory was opened from the run's cwd.
+    """
+    base = artifacts_base(request_dir, outdir)
+    scope = report["outdir"] = scoped_outdir(base, checkout)
+
+    def relative(path: str) -> str | None:
+        if scope["scope"] == "repo":
+            target = env_provenance.repo_relative_path(path, repo_root=str(checkout))
+            if target["path"] is None:
+                return None
+            return posixpath.relpath(target["path"], scope["path"])
         try:
             return os.path.relpath(os.path.realpath(path), base).replace(os.sep, "/")
         except ValueError:  # another drive on Windows
@@ -106,7 +121,7 @@ def align_shard_outdirs(reports: list[dict[str, Any]]) -> None:
     for report in reports:
         outdir = report.pop("outdir", None)
         if isinstance(outdir, dict):
-            for entry in [*report["corners"], *_entries(report.get("plots"))]:
+            for entry in [*report["corners"], *report_entries(report.get("plots"))]:
                 entry.setdefault("outdir", outdir)
 
 

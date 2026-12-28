@@ -340,7 +340,8 @@ def portable_report(
       (:func:`klayout_tools.sim_list_report.scoped_outdir`), and every kept
       artifact path -- ``corners[].artifacts.*``, the plot paths
       (``corners[].artifacts.plots[].path``, top-level ``plots[].path`` and
-      ``measurements[].plot``) -- is written relative to it as a POSIX path
+      ``measurements[].plot``) -- is written relative to it as a POSIX path.
+      A named base only exposes paths inside its checkout
       (:func:`portable_artifact_paths`).
 
     ``outdir`` is the artifacts directory the run resolved (``--outdir``,
@@ -360,7 +361,9 @@ def portable_report(
     if report.get("dry_run"):
         _portable_dry_run(report, checkout)
     elif isinstance(report.get("corners"), list):
-        portable_artifact_paths(report, request_dir=request_dir, outdir=outdir)
+        portable_artifact_paths(
+            report, request_dir=request_dir, outdir=outdir, checkout=checkout
+        )
     return report
 
 

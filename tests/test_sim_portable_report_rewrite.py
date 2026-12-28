@@ -12,11 +12,21 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
 from klayout_tools import env_provenance, sim_artifact_paths, sim_portable
-from test_sim_portable_report import _HOME_CHECKOUT
+from klayout_tools.cli import main
+from test_sim import _stub_subprocess_run_with_waveform
+from test_sim_portable_paths import _PASSING_LOG, _REPORT, _checkout, _run
+from test_sim_portable_report import (
+    _HOME_CHECKOUT,
+    _PLOT,
+    _POINTS,
+    _keep_artifacts,
+    _lint,
+)
 from test_sim_report_out import _report
 
 
@@ -91,6 +101,49 @@ def test_report_from_a_home_checkout_names_no_home_path():
     assert portable["environment"]["remote"] == remote
     assert env_provenance.find_leaks(json.dumps(portable)) == []
     assert env_provenance.find_absolute_path_fields(portable) == []
+
+
+@pytest.mark.parametrize("symlink", [False, True], ids=["direct", "symlink"])
+def test_repo_outdir_withholds_external_plot_paths(
+    tmp_path, monkeypatch, capsys, symlink
+):
+    checkout = tmp_path / "chip"
+    checkout.mkdir()
+    request = _keep_artifacts(
+        _checkout(checkout, monkeypatch, "options.ngspice_binary"), keep_artifacts=True
+    )
+    _stub_subprocess_run_with_waveform(
+        monkeypatch, points=_POINTS, log_text=_PASSING_LOG
+    )
+    plots = tmp_path / "home" / "private-plot-user" / "plots"
+    plots.mkdir(parents=True)
+    plot_arg = plots
+    if symlink:
+        plot_arg = checkout / "plot-link"
+        plot_arg.symlink_to(plots, target_is_directory=True)
+    flags = ["--portable-paths", "--plot", str(plot_arg)]
+
+    report = _run(capsys, request, *flags)
+
+    assert report["outdir"] == {"path": ".klt/sim", "scope": "repo"}
+    assert [p["path"] for p in report["plots"]] == [None]
+    corner = report["corners"][0]
+    assert [p["path"] for p in corner["artifacts"]["plots"]] == [None]
+    assert report["measurements"][0]["plot"] is None
+    assert (checkout / ".klt/sim" / corner["artifacts"]["deck"]).is_file()
+    saved = (checkout / _REPORT).read_text()
+    assert "private-plot-user" not in saved
+    assert env_provenance.find_leaks(saved) == []
+    assert env_provenance.find_absolute_path_fields(report) == []
+    assert _lint(capsys, checkout / _REPORT) == []
+
+    assert main(["sim", str(request), "--backend", "local", *flags]) == 0
+    links = [
+        line.split("plot: ", 1)[1]
+        for line in capsys.readouterr().out.splitlines()
+        if line.strip().startswith("plot: ")
+    ]
+    assert links and all(Path(link).samefile(plots / _PLOT) for link in links)
 
 
 def test_flagged_dry_run_rewrites_its_whole_value_paths(tmp_path):
@@ -197,12 +250,13 @@ def test_two_quoted_paths_in_other_prose_stay_two_fields(tmp_path):
     assert portable["diagnostics"][0]["message"] == "'a.lib' then 'b.lib' line 1"
 
 
-def test_pass_rawfiles_are_rebased_with_the_other_artifacts():
+def test_rebasing_shards_preserves_their_artifact_references():
     """``corners[].passes[].raw`` is a kept artifact path too, in a merge of
     shards with their own outdirs as much as in the report that wrote it."""
     reports = [
         {
             "outdir": {"path": f"runs/{name}", "scope": "repo"},
+            "plots": [{"path": None}],
             "corners": [
                 {"passes": [{"raw": f"{name}/ac_pass_0.raw"}, {"raw": None}]},
             ],
@@ -216,6 +270,7 @@ def test_pass_rawfiles_are_rebased_with_the_other_artifacts():
         [{"raw": "runs/tt/tt/ac_pass_0.raw"}, {"raw": None}],
         [{"raw": "runs/ss/ss/ac_pass_0.raw"}, {"raw": None}],
     ]
+    assert [report["plots"] for report in reports] == [[{"path": None}]] * 2
 
 
 @pytest.mark.parametrize("inside", [True, False], ids=["inside-checkout", "outside"])

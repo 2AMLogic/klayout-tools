@@ -11,11 +11,12 @@ from typing import Any
 from . import env_provenance, env_provenance_repo
 
 
-def scoped_outdir(outdir: str, request_dir: str) -> dict[str, Any]:
+def scoped_outdir(
+    outdir: str, checkout: env_provenance_repo.CheckoutRoot | None
+) -> dict[str, Any]:
     """The artifacts directory ``outdir`` as the committable ``{path, scope}``
-    object, normalised against the checkout containing the request
-    (``request_dir``) -- the one form every ``klt sim`` report names its
-    artifacts directory by (issues #9226, #10968).
+    object, normalised against the ``checkout`` containing the request
+    (issues #9226, #10968).
 
     It is the *client's* directory, resolved the way the run itself resolved
     it -- never the string a collected worker report carries, which names a
@@ -27,7 +28,6 @@ def scoped_outdir(outdir: str, request_dir: str) -> dict[str, Any]:
     ``None`` root would adopt whatever repository holds the *output*, and a
     reader, which resolves from the request, would open some other file.
     """
-    checkout = env_provenance.find_checkout_root(request_dir)
     return env_provenance.repo_relative_path(
         outdir,
         repo_root=env_provenance_repo.NO_REPO_ROOT
@@ -52,6 +52,8 @@ def scope_list_outdir(
 
     if "outdir" not in report:
         return report
-    report["outdir"] = scoped_outdir(outdir, request_dir)
+    report["outdir"] = scoped_outdir(
+        outdir, env_provenance.find_checkout_root(request_dir)
+    )
     report["schema_version"] = SCHEMA_VERSION
     return report

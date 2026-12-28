@@ -269,18 +269,20 @@ this document (and the code) win.
     engine and is unchanged.
   - A corner report gains the top-level `outdir` the deck- and command-list
     reports carry -- the artifacts directory as `{path, scope}`, the default
-    `.klt/sim` beside the request or the `-o` directory -- and every kept
-    artifact path is written **relative to it**: `corners[].artifacts.*`
+    `.klt/sim` beside the request or the `-o` directory. Kept-artifact paths
+    are written **relative to it** in `corners[].artifacts.*`
     (log, deck, rawfile, waveform, values, the spectrum, the two-port file,
     ...), `corners[].passes[].raw`, `corners[].artifacts.plots[].path`,
-    top-level `plots[].path` and `measurements[].plot`, each a POSIX path. Plots written outside the
-    artifacts directory (`--plot` elsewhere) read `../<plot dir>/...`. An
+    top-level `plots[].path` and `measurements[].plot`, each as a POSIX path.
+    With a repo-scoped `outdir`, these fields are `null` for files that
+    resolve outside the checkout, including plots sent there by `--plot`.
+    Plots elsewhere inside the checkout may use `../<plot dir>/...`. An
     artifacts directory given as an absolute path is reported the same way
     (by where it is, never by how it was spelled): inside the checkout it is
     `{"path": "<repo-relative>", "scope": "repo"}`, and outside it
     `{"path": null, "scope": "external"}` -- the artifact paths are still
-    relative to it, and the caller -- who chose it -- supplies the
-    directory. A `batch` report follows the same rule, since its kept
+    relative to it, and the caller supplies the directory. A `batch` report
+    follows the same rule, since its kept
     artifacts are installed under that directory before the report returns,
     and so does each `--batch-set` member report, relative to its own member
     directory (see "Submitting a set of requests" below).
@@ -4068,8 +4070,8 @@ additive block, `merge` (`schema_version: 1`, `shard_count`, `shards[]` with
 
 When portable shards name different output directories inside the checkout,
 the merged report uses the checkout root (`outdir.path` is `"."`). Its deck,
-log and plot paths still point to each shard's own files. Shards that name
-the same directory keep that base.
+log and plot paths still point to each shard's own files, and withheld paths
+stay `null`. Shards that name the same directory keep that base.
 
 A shard with an external output directory withholds its location. When a
 multi-shard merge includes such a shard, or mixes portable and unflagged
@@ -16609,7 +16611,9 @@ non-alphanumeric characters collapsed to `_` (e.g. `v(out)` → `v_out`).
 
 Every written file is listed in the response's top-level `plots` field and
 in each corner's own `artifacts.plots` (each path as `--plot` spelled the
-directory; under `--portable-paths`, relative to the report's `outdir`):
+directory; under `--portable-paths`, relative to the report's `outdir`, or
+`null` if the report names a checkout-relative `outdir` and the plot is
+outside the checkout):
 
 ```json
 {
@@ -16629,7 +16633,8 @@ missed.
 
 **On a measurement miss, the miss report names the plot.** Every entry in
 the top-level `measurements[]` rollup gets a `plot` field (a path, or
-`null` when no rendered plot matches that measurement's own signal) —
+`null` when no rendered plot matches that measurement's own signal or its
+location is withheld under `--portable-paths`) —
 present only when `--plot` was used, pointing at the SVG for that
 measurement's own `worst_case` corner:
 
