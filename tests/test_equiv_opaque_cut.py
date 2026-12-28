@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv, equiv_opaque
-from klayout_tools.equiv_opaque_interface import read_side
+from klayout_tools.equiv_opaque_interface import DesignDump, read_side
 from klayout_tools.equiv_stage import stage_fingerprint
 from klayout_tools.equiv_yosys import _side_prep_lines, _YosysRunResult
 from test_synthesize_equiv_gate import _write, _write_request
@@ -217,7 +217,7 @@ def test_check_compares_the_echoed_selection(recorded, selected, expected):
 def test_unusable_plan_json_is_a_request_error(tmp_path, document):
     path = _write(tmp_path / "plan.json", json.dumps(document))
     with pytest.raises(equiv.EquivError, match="request.opaque_cut 'u_sram'"):
-        read_side(path, str(tmp_path / "plan.il"), "seq", "u_sram", "gold")
+        read_side(DesignDump((path, "unused.il"), "gold"), "seq", "u_sram")
 
 
 # --- request validation --------------------------------------------------------
@@ -486,7 +486,7 @@ def test_a_different_module_on_one_side_is_rejected(tmp_path):
 def test_plan_pass_failures_are_request_errors(tmp_path, monkeypatch):
     request = _request(tmp_path, opaque_cut="u_sram")
     outcomes = [
-        (_YosysRunResult(True, None, "", "", 1.5), "did not complete within 60"),
+        (_YosysRunResult(True, None, "", "", 1.5), "planning.*process killed"),
         (_YosysRunResult(False, 1, "", "ERROR: boom", 0.1), "boom"),
         (
             _YosysRunResult(False, 0, "", "", 0.1),

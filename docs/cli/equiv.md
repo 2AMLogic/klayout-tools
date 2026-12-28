@@ -1673,7 +1673,9 @@ is checked as each of those phases ends — a running `json.load` cannot be
 interrupted, so one phase can overshoot it by its own length — and once it
 is spent the check stops `"inconclusive"`, naming the phase that spent it,
 without starting the proof run. An `opaque_cut` planning pass (issue
-#10869) takes the same budget before stage 1; if it times out no proof was
+#10869) takes the same budget before stage 1, including its Yosys runs and
+Python validation. The planner checks the remaining time between instances,
+before each subprocess, and before stage 1. If it times out no proof was
 built to judge, so the run is an application error (exit `1`), not an
 inconclusive verdict. Which proof stage timed out decides what happens
 next:
@@ -1925,7 +1927,11 @@ macro output, through logic and registers, and refuses the cut if it reaches:
   input bit connects to the same macro output bit on both sides, including
   through wire aliases -- from the macro to itself, or from one cut macro to
   another; a macro-to-macro wire that joins another output bit on one side is
-  refused.
+  refused. Yosys lowers a Verilog `buf` primitive to a wire in the planning
+  snapshot, even though the primitive can turn `z` into `x`. The planner
+  refuses to certify direct macro-to-macro wiring on a side whose frontend
+  sees a `buf` primitive because it cannot tell whether the connection
+  preserves all four states.
 
 On paths to the design outputs, logic and arithmetic operators, `==`, `!=`,
 `?:`, and variable reads are accepted. The proof compares defined binary

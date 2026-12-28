@@ -374,13 +374,42 @@ def test_a_macro_output_reaching_another_cut_macro_through_logic_is_refused(
 
 
 @needs_yosys
+@pytest.mark.parametrize("alias", ["", "assign b = qa;", "wire [3:0] b = qa;"])
 def test_a_direct_macro_to_macro_wire_is_cut_when_both_sides_draw_the_same_bit(
-    tmp_path,
+    tmp_path, alias
 ):
-    report = equiv.run_equiv(_two(tmp_path, _CHAIN, opaque_cut=_BOTH))
+    gate = _CHAIN
+    if alias:
+        declaration = alias if alias.startswith("wire") else "wire [3:0] b; " + alias
+        gate = gate.replace("wire [3:0] qa, qb;", f"wire [3:0] qa, qb; {declaration}")
+        gate = gate.replace(".A(qa)", ".A(b)")
+    report = equiv.run_equiv(_two(tmp_path, _CHAIN, gate=gate, opaque_cut=_BOTH))
 
     assert report["status"] == "equivalent"
     assert report["diagnostics"] == []
+
+
+@needs_yosys
+@pytest.mark.parametrize(
+    "primitive", ["buf", "`KLT_BUF"], ids=["literal-buf", "preprocessed-buf"]
+)
+def test_a_verilog_buffer_between_cut_macros_is_refused(tmp_path, primitive):
+    # With qa released to Z, a Verilog buf drives X. The sink macro can
+    # distinguish these states even though the cut's binary proof cannot.
+    gate = _CHAIN.replace("wire [3:0] qa, qb;", "wire [3:0] qa, qb, b;").replace(
+        ".A(qa)",
+        ".A(b)",
+    )
+    gate = gate.replace(
+        "  sram_256x32 u_mem_b",
+        f"  {primitive} g(b[0], qa[0]);\n"
+        "  assign b[3:1] = qa[3:1];\n  sram_256x32 u_mem_b",
+    )
+    if primitive.startswith("`"):
+        gate = "`define KLT_BUF buf\n" + gate
+    with pytest.raises(equiv.EquivError, match="gate contains a Verilog buf"):
+        equiv.run_equiv(_two(tmp_path, _CHAIN, gate=gate, opaque_cut=_BOTH))
+    assert not _stage1_script(tmp_path).exists()
 
 
 @needs_yosys

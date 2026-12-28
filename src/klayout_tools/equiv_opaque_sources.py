@@ -42,6 +42,7 @@ _MEMBER = re.compile(
     r"^      AST_(\w+) <[^\n]*> str='\\([^'\n]+)'([^\n]*)\n((?:        [^\n]*\n)*)",
     re.M,
 )
+_BUFFER_PRIMITIVE = re.compile(r"^\s+AST_PRIMITIVE <(.+)> str='buf'(?:\s|$)")
 
 
 def capture_declarations(
@@ -102,6 +103,27 @@ def preprocessed_source(log: Path) -> str:
     except (OSError, UnicodeError) as exc:
         raise EquivError(f"{CUT_FIELD}: cannot read frontend evidence: {exc}") from exc
     return unit.getvalue()
+
+
+def refuse_ambiguous_feedback(logs: list[Path], label: str) -> None:
+    """Require four-state wire evidence before accepting macro-to-macro paths.
+
+    The frontend lowers Verilog buf primitives to ordinary connections.
+    When a side contains a buf, the flattened design cannot establish
+    whether a path that looks like a wire actually preserves Z.
+    """
+    for log in logs:
+        with log.open(encoding="utf-8") as handle:
+            _capture_unit(handle, None)
+            for line in handle:
+                if match := _BUFFER_PRIMITIVE.match(line):
+                    raise EquivError(
+                        f"{CUT_FIELD}: {label} contains a Verilog buf at {match[1]}. "
+                        "Yosys lowers buffers and wire aliases identically. "
+                        "A buffer can turn a released ('z') value into 'x', "
+                        "so the cut cannot verify direct wiring between macro "
+                        "outputs and inputs on this side"
+                    )
 
 
 def isolated_cwd(work_dir: str) -> str:

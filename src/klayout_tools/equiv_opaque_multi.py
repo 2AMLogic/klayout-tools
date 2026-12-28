@@ -12,10 +12,11 @@ from the same source bit -- the rule a macro's own feedback follows.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from .equiv_errors import EquivError
-from .equiv_opaque_interface import Interface, _blackbox_ports, _load_modules
+from .equiv_opaque_interface import DesignDump, Interface
 from .equiv_opaque_parameters import CUT_FIELD
 from .equiv_opaque_pins import _downstream, _resolved, _transparent, _wire_sources
 
@@ -67,7 +68,7 @@ def normalize_selection(value: Any) -> tuple[str, list[str]]:
             f"{CUT_FIELD} must name at least one instance: an empty list cuts "
             "nothing, so the proof would stop at every macro"
         )
-    repeated = sorted({name for name in value if value.count(name) > 1})
+    repeated = sorted(name for name, count in Counter(value).items() if count > 1)
     if repeated:
         raise EquivError(
             f"{CUT_FIELD} names '{repeated[0]}' more than once; name each instance once"
@@ -139,18 +140,16 @@ def request_key(value: Any) -> Any:
 
 
 def check_selection(
-    json_path: str, top: str, interfaces: dict[str, Interface], label: str
+    dump: DesignDump, top: str, interfaces: dict[str, Interface]
 ) -> Wires:
     """The cross-instance wires of one elaborated side
     (:func:`check_cross_wires`), over the ``interfaces`` each selected
     instance read to -- so the top and its cells are known to be there."""
-    modules = _load_modules(json_path, label)
-    opaque = frozenset(n for n in modules if _blackbox_ports(modules, n) is not None)
     return check_cross_wires(
-        modules[top],
+        dump.modules[top],
         {name: iface.ports for name, iface in interfaces.items()},
-        opaque,
-        label,
+        dump.opaque,
+        dump.label,
     )
 
 

@@ -353,6 +353,7 @@
         "klayout_tools.equiv_opaque_parameters",
         "klayout_tools.equiv_opaque_pins",
         "klayout_tools.equiv_opaque_ports",
+        "klayout_tools.equiv_opaque_scripts",
         "klayout_tools.equiv_opaque_sources",
         "klayout_tools.equiv_opaque_types",
         "klayout_tools.equiv_pdk",
