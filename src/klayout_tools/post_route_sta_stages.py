@@ -179,10 +179,13 @@ def _worst_path_stage_lines(report_path_stages: bool) -> list[str]:
 #: The ``report_checks`` options every stage table is printed with (issue
 #: #5783's query, and issue #11198's per-path one): the side and bound the
 #: caller prefixes, the full format at the resolution the consistency gates
-#: need, and the ``-fields`` columns.
+#: need, and the ``-fields`` columns. ``-sort_by_slack`` because the engine
+#: prints one table per path group (two capture clocks on one pin are two
+#: groups) in group order, and the parser reads the first: it must be the
+#: worst one, which is the path the record reports.
 STAGE_REPORT_CHECKS = (
     "-path_delay $klt_stage_side -group_path_count 1 -endpoint_path_count 1 "
-    "-format full -digits 6 "
+    "-sort_by_slack -format full -digits 6 "
     f"-fields {{{STAGE_FIELDS}}}"
 )
 

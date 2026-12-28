@@ -10,4 +10,7 @@
   register selection's paths. Every stage row, in the new tables and in
   `report_path_stages`, gains `fanout`, `cap_pf` (pF whatever the Liberty
   capacitance unit) and `slew_ns`; a blank engine column is `null`, never 0.
-  Requests without the new keys generate the same Tcl and response as before.
+  Requests without the new keys generate the same Tcl and response as before,
+  with one exception under `report_path_stages`: the stage query now passes
+  `-sort_by_slack`, so an endpoint that two capture clocks reach gets the
+  worst path's table instead of an `unavailable` stage block.

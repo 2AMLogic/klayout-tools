@@ -367,7 +367,8 @@ def test_stage_lines_flag_off_empty_flag_on_pinned_query():
     script = "\n".join(lines)
     assert (
         "report_checks -to $klt_stage_end -path_delay $klt_stage_side "
-        "-group_path_count 1 -endpoint_path_count 1 -format full -digits 6"
+        "-group_path_count 1 -endpoint_path_count 1 -sort_by_slack "
+        "-format full -digits 6"
     ) in script
     assert "if {[llength $klt_stage_pes] > 0} {" in script
     assert "} klt_stage_error]} {" in script

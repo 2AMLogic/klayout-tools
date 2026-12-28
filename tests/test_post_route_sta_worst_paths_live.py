@@ -198,3 +198,56 @@ def test_live_engine_register_ends_leave_hard_macros_out(tmp_path):
         ("setup", "ff0/Q", "u_mac/D")
     ]
     assert explicit["setup"]["endpoint"] == "u_mac/D"
+
+
+#: One flop whose clock pin a mux feeds from two ports, so both capture clocks
+#: reach ``ff/D`` and ``report_checks`` prints one table per path group.
+_TWO_CLOCK_NETLIST = """module top (input a_slow, input z_fast, input sel,
+            input din, output q);
+  wire ck;
+  sky130_fd_sc_hd__mux2_1 u_mux (.A0(a_slow), .A1(z_fast), .S(sel), .X(ck));
+  sky130_fd_sc_hd__dfxtp_1 ff (.CLK(ck), .D(din), .Q(q));
+endmodule
+"""
+
+
+@_LIVE_ONLY
+def test_live_engine_stage_table_is_the_ranked_path_when_two_clocks_capture(tmp_path):
+    """Two capture clocks on one endpoint: the ranked row comes from the
+    faster clock's group (``z_fast``, not the group printed first), and its
+    stage table is that path's, not the other group's."""
+    _write(tmp_path / "top.v", _TWO_CLOCK_NETLIST)
+    request = _write_request(
+        tmp_path / "request.json",
+        {
+            "verilog": "top.v",
+            "hdl_toplevel": "top",
+            "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
+            "constraints": {
+                "clocks": [
+                    {"port": "a_slow", "period_ns": 10.0},
+                    {"port": "z_fast", "period_ns": 2.0},
+                ],
+                "input_delays": {"din": {"min_ns": 0.5, "max_ns": 0.5}},
+                "report_paths": [
+                    {"from_port": "din", "to_registers": True, "max_paths": 1}
+                ],
+                "report_path_stages": True,
+            },
+        },
+    )
+    report = run_sta(request, pdk_variant="sky130A")
+
+    (record,) = report["selected_paths"]
+    block = record["worst_paths"]
+    assert block["status"] == "ok", block["reason"]
+    # against z_fast (2 ns), not a_slow (10 ns)
+    assert 0 < record["setup"]["slack_ns"] < 2.0
+    for side in ("setup", "hold"):
+        (row,) = block[side]
+        assert (row["startpoint"], row["endpoint"]) == ("din", "ff/D")
+        assert row["stages"]["status"] == "ok", row["stages"]["reason"]
+    # the design-wide worst paths are captured by two groups too
+    for key in ("worst_setup_path", "worst_hold_path"):
+        stages = report[key]["stages"]
+        assert stages["status"] == "ok", stages["reason"]

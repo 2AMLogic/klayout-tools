@@ -56,6 +56,7 @@ from .post_route_sta_worst_paths import (
     MAX_PATHS_KEY,
     REPORT_PATHS_FIELD,
     _validate_entry_extras,
+    is_worst_path_entry,
     worst_path_entries,
     worst_path_records,
 )
@@ -91,9 +92,7 @@ def _single_entries(entries: list[dict[str, Any]] | None) -> list[dict[str, Any]
     """The entries the one-record query handles: every entry
     :func:`worst_path_entries` leaves, i.e. pattern selectors without a
     bound."""
-    return [
-        entry for entry in entries or () if entry not in worst_path_entries(entries)
-    ]
+    return [entry for entry in entries or () if not is_worst_path_entry(entry)]
 
 
 def selected_path_resolution_lines(

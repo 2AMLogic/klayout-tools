@@ -11,6 +11,7 @@ import re
 
 import pytest
 
+from klayout_tools import post_route_sta_worst_paths
 from klayout_tools._sta_multicycle import validate_multicycle_paths
 from klayout_tools.post_route_sta_errors import PostRouteStaError
 from klayout_tools.post_route_sta_register_nets import REGISTER_NET_FIELDS
@@ -205,6 +206,23 @@ def test_handled_entries_leave_the_one_record_query():
     assert "SPATH\\t0" not in text and "SPATH\\t1" not in text
 
 
+def test_entries_are_classified_once_each(monkeypatch):
+    """One predicate call per entry wherever the two query forms are told
+    apart, never a rebuild of the worst-path list per entry."""
+    entries = _entries(*[_LOOP] * 20)
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        post_route_sta_worst_paths,
+        "has_register_endpoint",
+        lambda entry: calls.append(entry) or False,
+    )
+    selected_path_lines(entries)
+    assert len(calls) == 20
+    calls.clear()
+    selected_paths_corner_field("", entries)
+    assert len(calls) == 40  # once per form: one-record, then worst-N
+
+
 def test_without_the_opt_in_nothing_new_is_emitted():
     """Byte identity: a request without the new keys emits no worst-N block,
     and its resolution block is the #6921/#10036 one, macro cells or not."""
@@ -254,8 +272,12 @@ def test_bounded_query_shape():
     assert (
         "report_checks -from $klt_wn_start -through $klt_spath_thr(0) -to $klt_wn_end "
         "-path_delay $klt_stage_side -group_path_count 1 -endpoint_path_count 1 "
-        "-format full -digits 6 -fields {fanout capacitance slew} } klt_wn_msg" in text
+        "-sort_by_slack -format full -digits 6 "
+        "-fields {fanout capacitance slew} } klt_wn_msg" in text
     )
+    # the async pins are indexed, not list-scanned once per register pin
+    assert "dict set klt_async [get_full_name $klt_p] 1" in text
+    assert "dict exists $klt_async [get_full_name $klt_p]" in text
     assert "WSTAGE\\t0\\t$klt_wn_k\\t$klt_stage_side\\tERROR" in text
     assert not re.search(
         r"\b(set_\w*path|set_max|set_min|group_path)\b",
@@ -372,6 +394,7 @@ def test_a_gate_failure_marks_only_that_rows_stages():
         ("WPATH\t0\t0\tmax\tsetup\tx\tA\tB", "malformed worst path slack"),
         ("WPATH\t0\t0\tmid\tsetup\t1e-9\tA\tB", "malformed worst path record"),
         ("WPATH\t0\t0", "malformed worst path record"),
+        ("WPATH\t0\tWarn0\tmax\tsetup\t1e-9\tA\tB", "malformed worst path rank"),
     ],
 )
 def test_a_failed_entry_is_unavailable_with_no_rows(bad, reason):

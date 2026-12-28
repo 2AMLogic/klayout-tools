@@ -106,15 +106,17 @@ def _validate_entry_extras(entry: dict[str, Any], field: str) -> dict[str, Any]:
     return {MAX_PATHS_KEY: value}
 
 
+def is_worst_path_entry(entry: dict[str, Any]) -> bool:
+    """Whether :func:`worst_path_lines` queries this entry (issue #11198):
+    it has a bound or a ``*_registers`` end."""
+    return MAX_PATHS_KEY in entry or has_register_endpoint(entry)
+
+
 def worst_path_entries(entries: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """The entries :func:`worst_path_lines` resolves and queries (issue
     #11198): those with a bound or a ``*_registers`` end. Their records come
     from that block alone, so the one-record query never reports them."""
-    return [
-        entry
-        for entry in entries or ()
-        if MAX_PATHS_KEY in entry or has_register_endpoint(entry)
-    ]
+    return [entry for entry in entries or () if is_worst_path_entry(entry)]
 
 
 # --------------------------------------------------------------------------- #
@@ -257,16 +259,15 @@ def worst_path_lines(entries: list[dict[str, Any]] | None) -> list[str]:
 #: has no ``-stable``).
 _WORST_PATH_PROCS = [
     "proc klt_wn_data_pins {klt_cells} {",
-    "    set klt_async {}",
+    "    set klt_async [dict create]",
     "    foreach klt_p [all_registers -async_pins] { "
-    "lappend klt_async [get_full_name $klt_p] }",
+    "dict set klt_async [get_full_name $klt_p] 1 }",
     "    set klt_pins {}",
     "    foreach klt_c $klt_cells {",
     "        foreach klt_p [get_pins -of_objects $klt_c] {",
     '            if {[get_property $klt_p direction] ne "input"} { continue }',
     "            if {[get_property $klt_p is_clock]} { continue }",
-    "            if {[lsearch -exact $klt_async [get_full_name $klt_p]] >= 0} "
-    "{ continue }",
+    "            if {[dict exists $klt_async [get_full_name $klt_p]]} { continue }",
     "            lappend klt_pins $klt_p",
     "        }",
     "    }",
@@ -337,6 +338,8 @@ def _worst_row(parsed: dict[str, _WorstEntry], parts: list[str], line: str) -> N
         parsed[parts[1]] = (rows, {}, f"engine path query failed: {message}")
         return
     side, row, reason = parse_path_fields(parts[3:], line, label="worst path")
+    if side is not None and not parts[2].isdigit():
+        side, reason = None, f"malformed worst path rank: {line!r}"
     if side is None or row is None:
         parsed[parts[1]] = ({"max": [], "min": []}, {}, reason)
     elif parsed[parts[1]][2] is None:

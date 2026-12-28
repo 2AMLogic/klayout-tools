@@ -2784,7 +2784,11 @@ resolving that record's own path into per-stage increments:
 one minimum-slack path end — the row `worst_setup_path` / `worst_hold_path`
 reports — and pins `report_checks -to <that endpoint>` to it, so the table
 cannot drift to a different path; the slack gate above re-checks the bind
-rather than assuming it.
+rather than assuming it. An endpoint that two capture clocks reach is in two
+path groups, and the engine prints one table per group, so the query passes
+`-sort_by_slack` to put the reported path's table first (the
+[`max_paths`](#worst-n-paths-of-a-selection-constraintsreport_pathsmax_paths-issue-11198)
+rows' tables are queried the same way).
 
 **Opt-in, and only what was asked.** Without the field the generated Tcl
 emits no stage query at all and the response is byte-identical. The full
