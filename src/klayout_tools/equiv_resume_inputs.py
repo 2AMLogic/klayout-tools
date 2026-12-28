@@ -75,8 +75,13 @@ def stage_resume_refusal(sides: dict[str, dict[str, Any]]) -> str | None:
     Scan the text that Yosys reads, including gzip streams. Admit simple
     object-like macros across sources in read order. Reject preprocessing
     whose expansion could introduce a file dependency.
+
+    A side with an ``opaque_cut`` needs no scan (issue #10869): its proof
+    reads only the prepared design, whose digest is in the fingerprint.
     """
     for label, side in sides.items():
+        if side.get("opaque_cut"):
+            continue
         literals = {
             name: not value or _LITERAL.fullmatch(value) is not None
             for name, value in (side.get("defines") or {}).items()
