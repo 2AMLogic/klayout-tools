@@ -32,6 +32,7 @@ set ::klt_paths [list \
     [list max setup    -5e-10 ff_a/Q ff_b/D] \
     [list max setup    -3e-10 ff_a/Q ff_r/D] \
     [list min removal   1e-10 ff_a/Q ff_b/RESET_B] \
+    [list min removal   2e-10 ff_a/Q ff_r/reset_b] \
     [list min hold      2e-09 ff_a/Q ff_b/D] \
     [list min hold    1.5e-09 ff_a/Q ff_r/D]]
 proc get_cells {args} {
@@ -43,7 +44,7 @@ proc get_cells {args} {
 }
 proc all_registers {args} {
     if {[lindex $args 0] eq "-cells"} { return {ff_a ff_b ff_r} }
-    if {[lindex $args 0] eq "-async_pins"} { return {ff_b/RESET_B ff_r/RESET_B} }
+    if {[lindex $args 0] eq "-async_pins"} { return {ff_b/RESET_B ff_r/reset_b} }
     error "unexpected $args"
 }
 proc get_pins {args} {
@@ -51,17 +52,22 @@ proc get_pins {args} {
         switch [lindex $args 1] {
             ff_a { return {ff_a/CLK ff_a/D ff_a/Q} }
             ff_b { return {ff_b/CLK ff_b/D ff_b/RESET_B ff_b/Q} }
-            ff_r { return {ff_r/CLK ff_r/D ff_r/RESET_B ff_r/Q} }
+            ff_r { return {ff_r/CLK ff_r/D ff_r/reset_b ff_r/Q} }
             default { return {} }
         }
     }
     set hits {}
-    foreach pin {ff_b/RESET_B ff_r/RESET_B ff_a/Q ff_b/D ff_r/D u_mux/X boom/Q} {
+    foreach pin {ff_b/RESET_B ff_r/reset_b ff_a/Q ff_b/D ff_r/D u_mux/X boom/Q} {
         if {[string match [lindex $args end] $pin]} { lappend hits $pin }
     }
     return $hits
 }
 proc get_full_name {o} { return $o }
+namespace eval sta {
+    proc object_type {o} {
+        return [expr {$o in {ff_a ff_b ff_r u_inv} ? "Instance" : "Pin"}]
+    }
+}
 proc get_property {o p} {
     switch $p {
         direction { return [expr {[string match */Q $o] ? "output" : "input"}] }
@@ -150,7 +156,7 @@ def test_generated_tcl_ranks_merges_and_cuts_before_reporting(tmp_path):
     entries = _entries(
         {"from": "ff_a", "to": "ff_b", "max_paths": 1},
         {"from_registers": True, "to_registers": True, "max_paths": 1},
-        {"from": "ff_a", "to": "ff_b*", "max_paths": 3},
+        {"from": "ff_a", "to": "ff_*", "max_paths": 3},
     )
     done = _run_worst_tcl(tmp_path, entries)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -161,23 +167,23 @@ def test_generated_tcl_ranks_merges_and_cuts_before_reporting(tmp_path):
         # every non-hard-macro register: the worst data path per side
         "WPATH\t1\t0\tmax\tsetup\t-5e-10\tff_a/Q\tff_b/D",
         "WPATH\t1\t0\tmin\thold\t1.5e-09\tff_a/Q\tff_r/D",
-        # a pattern matching the register and its async pin: both groups
-        # merged, worst first, the recovery / removal row on top
-        "WPATH\t2\t0\tmax\trecovery\t-6e-10\tff_a/Q\tff_b/RESET_B",
-        "WPATH\t2\t1\tmax\tsetup\t-5e-10\tff_a/Q\tff_b/D",
-        "WPATH\t2\t0\tmin\tremoval\t1e-10\tff_a/Q\tff_b/RESET_B",
+        # The glob matches both the instances and their pins. Only their
+        # data paths enter the ranking, even when a reset has worse slack.
+        "WPATH\t2\t0\tmax\tsetup\t-5e-10\tff_a/Q\tff_b/D",
+        "WPATH\t2\t1\tmax\tsetup\t-3e-10\tff_a/Q\tff_r/D",
+        "WPATH\t2\t0\tmin\thold\t1.5e-09\tff_a/Q\tff_r/D",
         "WPATH\t2\t1\tmin\thold\t2e-09\tff_a/Q\tff_b/D",
     ]
     assert done.stdout.count("\tBEGIN") == done.stdout.count("\tEND") == 8
-    assert "PINS ff_a/Q ff_b/D ff_b/RESET_B ff_r/D" in done.stdout
+    assert "PINS ff_a/Q ff_b/D ff_r/D" in done.stdout
     records = worst_path_records(done.stdout, entries)
     assert [
         (r["check_type"], r["endpoint"]) for r in records[2]["worst_paths"]["setup"]
     ] == [
-        ("recovery", "ff_b/RESET_B"),
         ("setup", "ff_b/D"),
+        ("setup", "ff_r/D"),
     ]
-    assert records[2]["setup"]["endpoint"] == "ff_b/RESET_B"
+    assert records[2]["setup"]["endpoint"] == "ff_b/D"
     assert records[2]["worst_paths"]["setup"][0]["stages"]["status"] == "ok"
     # the pattern entry's single records still come from the one-record query
     (record,) = selected_paths_corner_field(done.stdout, _entries(_LOOP))[
@@ -190,6 +196,7 @@ def test_generated_tcl_register_ends_and_explicit_async_pins(tmp_path):
     entries = _entries(
         {"from_registers": True, "to": "ff_b/RESET_B", "max_paths": 1},
         {"from": "ff_a", "to": "ff_r", "max_paths": 1},
+        {"from": "ff_a", "to": "*b*", "max_paths": 2},
     )
     done = _run_worst_tcl(tmp_path, entries)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -199,4 +206,8 @@ def test_generated_tcl_register_ends_and_explicit_async_pins(tmp_path):
         "WPATH\t0\t0\tmin\tremoval\t1e-10\tff_a/Q\tff_b/RESET_B",
         "WPATH\t1\t0\tmax\tsetup\t-3e-10\tff_a/Q\tff_r/D",
         "WPATH\t1\t0\tmin\thold\t1.5e-09\tff_a/Q\tff_r/D",
+        # *b* selects ff_b, its pins, and the reset pin of a different register.
+        "WPATH\t2\t0\tmax\tsetup\t-5e-10\tff_a/Q\tff_b/D",
+        "WPATH\t2\t0\tmin\tremoval\t2e-10\tff_a/Q\tff_r/reset_b",
+        "WPATH\t2\t1\tmin\thold\t2e-09\tff_a/Q\tff_b/D",
     ]

@@ -13,9 +13,9 @@ of one, each with its own stage table, and ``from_registers`` /
 end (resolved by the shared resolution block's register form,
 :mod:`klayout_tools._sta_register_ends`). Such an entry
 (:func:`worst_path_entries`) is queried by :func:`worst_path_lines` instead
-of the one-record query, over **data pins**: a register end is its
-instance's input pins that are neither clock pins nor asynchronous set/reset
-pins, so no ``recovery`` / ``removal`` row is among its paths. Rows from
+of the one-record query. A matched register contributes only its data input
+pins. A pin matched independently of its register keeps its own timing checks,
+including ``recovery`` and ``removal`` on an asynchronous reset. Rows from
 every path group are merged, sorted worst first (engine order on ties), cut
 to one per endpoint and to *N*, and only then printed -- every value is
 copied out of the path ends before the first ``report_checks``, which on the
@@ -43,7 +43,6 @@ from ._jsonnum import is_int
 from ._sta_path_selectors import SelectionField, selection_words
 from ._sta_register_ends import has_register_endpoint
 from ._sta_request_diag import extract_block as _extract_block
-from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_errors import PostRouteStaError
 from .post_route_sta_path_groups import (
     _empty_path_record,
@@ -124,31 +123,6 @@ def worst_path_entries(entries: list[dict[str, Any]] | None) -> list[dict[str, A
 # --------------------------------------------------------------------------- #
 
 
-def _end_kind(entry: dict[str, Any], side: str) -> str:
-    if f"{side}_registers" in entry:
-        return "regs"
-    return "port" if f"{side}_port" in entry else "cells"
-
-
-def _to_lines(entry: dict[str, Any], tcl: str) -> list[str]:
-    """The Tcl lines setting ``klt_wn_to``, the entry's ``-to`` objects:
-    register cells resolved to their data pins (a ``*_registers`` end, or
-    the register cells a ``to`` pattern matched), explicit pins and ports as
-    the resolution block stored them."""
-    index, kind = entry["index"], _end_kind(entry, "to")
-    if kind == "port":
-        return [f"    set klt_wn_to ${tcl}_to({index})"]
-    if kind == "regs":
-        cells = f"${tcl}_to({index})"
-        return [f"    set klt_wn_to [klt_wn_data_pins {cells}]"]
-    resolved = f"[klt_spath_end_objs {_tcl_literal(entry['to'])}]"
-    return [
-        f"    set klt_wn_regs [lindex {resolved} 0]",
-        f"    set klt_wn_pins [lindex {resolved} 2]",
-        "    set klt_wn_to [concat [klt_wn_data_pins $klt_wn_regs] $klt_wn_pins]",
-    ]
-
-
 def worst_path_lines(entries: list[dict[str, Any]] | None) -> list[str]:
     """The worst-*N* records of every :func:`worst_path_entries` entry (issue
     #11198), marker-delimited; **no lines at all** without one, so a request
@@ -158,13 +132,14 @@ def worst_path_lines(entries: list[dict[str, Any]] | None) -> list[str]:
     [-through ...] -to <the resolved objects> -path_delay <side>
     -group_path_count N -endpoint_path_count 1`` -- the objects the
     resolution block stored, except that register cells at the ``to`` end
-    (a ``to`` pattern's, or a ``*_registers`` end's) become their data pins
-    (:func:`_to_lines`). Output is bounded by (entries x path groups x N x
-    2), never by design size. The rows are merged over the path groups,
-    sorted worst first with the engine's order kept on ties, cut to one per
-    endpoint and to N, and
-    only then printed and resolved into stage tables -- every value is copied
-    into the row first. A register list that resolved to nothing asks nothing
+    (a ``to`` pattern's, or a ``*_registers`` end's) contribute only their
+    data pins, including when the pattern also matches their other pins.
+    Each entry returns at most N rows per side. The query merges all path
+    groups, sorts by slack in engine order on ties, and keeps one path per
+    endpoint up to N. It copies all path-end values before the first stage
+    report invalidates the engine's path ends.
+
+    A register list that resolved to nothing asks nothing
     (the engine refuses an empty ``-from``/``-to``): that is ``no_paths``, not
     a failed query. Each entry is ``catch``-wrapped; a stage table that fails
     is that row's ``unavailable`` block."""
@@ -182,7 +157,7 @@ def worst_path_lines(entries: list[dict[str, Any]] | None) -> list[str]:
         stage_selection = selection_words(entry, tcl, to_objects="$klt_wn_end")
         lines += [
             "if {[catch {",
-            *_to_lines(entry, tcl),
+            f"    set klt_wn_to [klt_wn_capture_pins ${tcl}_to({index})]",
             "    foreach klt_stage_side {max min} {",
             "        set klt_wn_rows($klt_stage_side) {}",
             "        set klt_wn_candidates {}",
@@ -246,27 +221,40 @@ def worst_path_lines(entries: list[dict[str, Any]] | None) -> list[str]:
     return lines
 
 
-#: The procs the block defines once. ``klt_wn_data_pins`` is a register
-#: list's input pins that are neither clock nor asynchronous set/reset pins
+#: A matched instance contributes its data pins even if the same glob also
+#: matches its clock or reset. Pins on other instances and ports pass through.
+#: Data pins are inputs that are neither clock nor asynchronous set/reset pins
 #: (``all_registers -async_pins`` names the latter; ``-data_pins`` also
 #: returns them, measured on OpenROAD 26Q3-1510); ``klt_wn_compare`` orders
 #: rows by slack with the engine's order kept on ties (the engine's ``lsort``
 #: has no ``-stable``).
 _WORST_PATH_PROCS = [
-    "proc klt_wn_data_pins {klt_cells} {",
+    "proc klt_wn_capture_pins {klt_objects} {",
+    "    set klt_cells {}",
+    "    set klt_other_pins {}",
+    "    foreach klt_obj $klt_objects {",
+    '        if {[sta::object_type $klt_obj] eq "Instance"} {',
+    "            lappend klt_cells $klt_obj",
+    "        } else {",
+    "            dict set klt_other_pins [get_full_name $klt_obj] $klt_obj",
+    "        }",
+    "    }",
+    "    if {![llength $klt_cells]} { return $klt_objects }",
     "    set klt_async [dict create]",
     "    foreach klt_p [all_registers -async_pins] { "
     "dict set klt_async [get_full_name $klt_p] 1 }",
     "    set klt_pins {}",
     "    foreach klt_c $klt_cells {",
     "        foreach klt_p [get_pins -of_objects $klt_c] {",
+    "            set klt_name [get_full_name $klt_p]",
+    "            dict unset klt_other_pins $klt_name",
     '            if {[get_property $klt_p direction] ne "input"} { continue }',
     "            if {[get_property $klt_p is_clock]} { continue }",
-    "            if {[dict exists $klt_async [get_full_name $klt_p]]} { continue }",
+    "            if {[dict exists $klt_async $klt_name]} { continue }",
     "            lappend klt_pins $klt_p",
     "        }",
     "    }",
-    "    return $klt_pins",
+    "    return [concat $klt_pins [dict values $klt_other_pins]]",
     "}",
     "proc klt_wn_compare {a b} {",
     "    set klt_d [expr {[lindex $a 0] - [lindex $b 0]}]",

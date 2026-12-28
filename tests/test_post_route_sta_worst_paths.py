@@ -255,15 +255,10 @@ def test_bounded_query_shape():
     assert f"find_timing_paths {qualified} $klt_wn_to " in text
     assert f"report_checks {qualified} $klt_wn_end " in text
     assert "-group_path_count 2 -endpoint_path_count 1" in text
-    # a pattern's register cells are re-resolved to data pins; a *_registers
-    # end is the resolution block's own list; ports stay as stored
-    assert (
-        "set klt_wn_regs [lindex [klt_spath_end_objs ff_fb] 0]" in text
-        and "set klt_wn_to [concat [klt_wn_data_pins $klt_wn_regs] $klt_wn_pins]"
-        in text
-    )
-    assert "set klt_wn_to [klt_wn_data_pins $klt_spath_to(1)]" in text
-    assert "set klt_wn_to [klt_wn_data_pins $klt_spath_to(2)]" in text
+    # Patterns and register selectors both reuse the original capture objects.
+    assert "klt_spath_end_objs" not in text
+    for index in range(len(entries)):
+        assert f"set klt_wn_to [klt_wn_capture_pins $klt_spath_to({index})]" in text
     # per entry every row is printed before its first report_checks, and the
     # stage query keeps the launch and through selectors for the row's endpoint
     per_entry = re.split(r"\nif \{\[catch \{\n", text)[1:]
@@ -281,7 +276,7 @@ def test_bounded_query_shape():
     )
     # the async pins are indexed, not list-scanned once per register pin
     assert "dict set klt_async [get_full_name $klt_p] 1" in text
-    assert "dict exists $klt_async [get_full_name $klt_p]" in text
+    assert "dict exists $klt_async $klt_name" in text
     assert "WSTAGE\\t0\\t$klt_wn_k\\t$klt_stage_side\\tERROR" in text
     assert not re.search(
         r"\b(set_\w*path|set_max|set_min|group_path)\b",

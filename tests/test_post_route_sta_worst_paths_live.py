@@ -176,6 +176,28 @@ def _identity(record: dict) -> tuple:
 
 
 @_LIVE_ONLY
+def test_live_engine_bounded_wildcard_and_explicit_reset_pin(tmp_path):
+    report = _wn_report(
+        tmp_path,
+        "wildcard",
+        report_paths=[
+            {"from_registers": True, "to": pattern, "max_paths": 1}
+            for pattern in ("*", "ff_r/RESET_B")
+        ],
+    )
+    wildcard, reset = report["selected_paths"]
+    (data_row,) = wildcard["worst_paths"]["hold"]
+    assert _identity(data_row) == _identity(wildcard["hold"])
+    # The three directly connected D pins tie for worst data hold slack.
+    assert data_row["check_type"] == "hold" and data_row["startpoint"] == "ff0/Q"
+    assert data_row["endpoint"] in {"ff1/D", "ff2/D", "ff_r/D"}
+    assert _identities(reset["worst_paths"], "hold") == [
+        ("removal", "ff0/Q", "ff_r/RESET_B")
+    ]
+    assert reset["hold"]["slack_ns"] < data_row["slack_ns"]
+
+
+@_LIVE_ONLY
 @pytest.mark.parametrize(
     "launch",
     [

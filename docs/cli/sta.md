@@ -3371,15 +3371,15 @@ unbuffered net shows as `fanout: 5` on the launch stage.
   selection, not each group. The row at rank 0 is what `setup` / `hold`
   report. A side with fewer than N endpoints lists what it has; one with no
   timed path is an empty list under `status: "ok"`.
-- **Register ends are data pins.** A register named at the `to` end -- by
-  `to_registers` or by a `to` pattern matching register instances -- is asked
-  for through its data pins: the instance's input pins that are neither clock
-  pins nor asynchronous set/reset pins. So a bounded selection never lists a
-  `recovery` or `removal` row among its paths, and `setup` / `hold` of a
-  bounded entry are its worst *data* paths. The same entry without the bound
-  keeps its one-record meaning and still reports an asynchronous reset's
-  check when that is the worst path. A pattern that names the async pin
-  itself (`"to": "ff_r/RESET_B"`) asks for it explicitly and keeps it.
+- **Register ends are data pins.** A register selected by `to_registers` or
+  by a `to` pattern contributes only its data inputs. Clock and asynchronous
+  set/reset pins on that instance stay out of the ranking, even when the same
+  wildcard matches those pins. A pin matched independently of its owning
+  register retains its own timing checks. For example, `"to": "*"` ranks data
+  paths into the matched registers, while `"to": "ff_r/RESET_B"` includes
+  recovery and removal checks on that pin. An entry with neither `max_paths`
+  nor a `*_registers` end keeps its one-record behavior and can report the
+  worst asynchronous check on a matched register.
 - **`from_registers` / `to_registers`.** Every clocked register of the linked
   design that is not a **hard macro**: an instance of a cell supplied through
   `request.macros` (its `cell`). A register is what the engine's own
