@@ -2,6 +2,7 @@
 
 import json
 import math
+import runpy
 from pathlib import Path
 
 import klayout.db as kdb
@@ -18,7 +19,9 @@ pytest.importorskip(
     ),
 )
 
-#: Four 100 um bars in a square, 2 x 2 um, 5 um above the wafer surface.
+#: Four 2 x 2 um bars tiling a 100 um square outline, 5 um above the wafer
+#: surface. Their centrelines stop 1 um short of each other at the corners; the
+#: recorded FEM comparison uses the example's closed path instead.
 LOOP = [
     {"layer": f"{layer}/0", "conductor": name, "z0_um": 5.0, "z1_um": 7.0}
     for layer, name in enumerate(("south", "east", "north", "west"), start=1)
@@ -29,22 +32,6 @@ WAFER = [
     {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "resistivity_ohm_cm": 0.01},
 ]
 PEC = [{"z0_um": 0.0, "z1_um": 3.0, "permittivity": 3.9, "ground_plane": True}]
-#: The cross-check fixture of `examples/em/substrate_eddy`: the 0.01 ohm cm
-#: wafer with a ground plane at its back, on and off.
-GROUNDED_WAFER = [
-    {"z0_um": 0.0, "z1_um": 3.0, "permittivity": 3.9},
-    {
-        "z0_um": -750.0,
-        "z1_um": 0.0,
-        "permittivity": 11.9,
-        "resistivity_ohm_cm": 0.01,
-        "ground_plane": True,
-    },
-]
-GROUNDED_DIELECTRIC = [
-    {**GROUNDED_WAFER[0]},
-    {k: v for k, v in GROUNDED_WAFER[1].items() if k != "resistivity_ohm_cm"},
-]
 _RESULTS = (
     Path(__file__).resolve().parents[1] / "examples/em/substrate_eddy/results.json"
 )
@@ -55,7 +42,7 @@ def _um(v):
 
 
 def _write_loop(path):
-    """One 2 um wide bar per conductor on its own layer: a closed square."""
+    """One 2 um wide bar per conductor on its own layer: a square outline."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     cell = layout.create_cell("LOOP")
@@ -207,33 +194,25 @@ def test_vertical_bars_and_buried_conductors_are_refused(tmp_path, layers, messa
         mom.run_mom(str(tmp_path / "bar.gds"), str(path))
 
 
-def test_the_loop_correction_reproduces_the_recorded_fem_comparison(loop, tmp_path):
+def test_the_loop_correction_reproduces_the_recorded_fem_comparison(tmp_path):
     """Pin the MoM values and the measured agreement with the FEM oracle.
 
-    Each error estimate sums the magnitude of the box change at coarse
-    resolution and the mesh change at fixed box size. Pinning the separately
-    recorded MoM values also detects regressions on observables under study.
+    The example's own MoM path runs here: the closed-centreline boxes, one
+    pair of opposite sides at a time. Pinning the separately recorded MoM
+    values also detects regressions on observables under study.
     """
+    side = runpy.run_path(str(_RESULTS.with_name("_mom_loop.py")))
     check = json.loads(_RESULTS.read_text())["cross_check"]
-    frequencies = [point["frequency_hz"] for point in check["points"]]
-    with_wafer = _spec(
-        tmp_path / "on.json", GROUNDED_WAFER, frequencies, segment_size_um=1.0
+    on, off = (
+        side["run_mom"](tmp_path, sigma, True, 1.0)
+        for sigma in (side["SIGMA_S_PER_M"], 0.0)
     )
-    without = _spec(
-        tmp_path / "off.json", GROUNDED_DIELECTRIC, frequencies, segment_size_um=1.0
-    )
-    on = [
-        _loop_impedance(_correction(p))
-        for p in mom.run_mom(str(loop), with_wafer)["full_wave_sweep"]
-    ]
-    off = [
-        _loop_impedance(_correction(p))
-        for p in mom.run_mom(str(loop), without)["full_wave_sweep"]
-    ]
     for point, z_on, z_off in zip(check["points"], on, off, strict=True):
-        delta = z_on - z_off
-        assert delta.real > 0 and delta.imag < 0
-        components = [delta.real, delta.imag]
+        assert z_on["frequency_hz"] == point["frequency_hz"]
+        components = [
+            a - b for a, b in zip(z_on["z_loop_ohm"], z_off["z_loop_ohm"], strict=True)
+        ]
+        assert components[0] > 0 and components[1] < 0
         assert components == pytest.approx(point["klt_mom_delta_ohm"], rel=1e-6)
         for value, fem, limit, exceeds in zip(
             components,
@@ -243,3 +222,8 @@ def test_the_loop_correction_reproduces_the_recorded_fem_comparison(loop, tmp_pa
             strict=True,
         ):
             assert (abs(fem - value) > limit) == exceeds
+    # Only the 10 GHz resistance is outside its estimate (issue #11565).
+    assert [p["exceeds_tolerance"] for p in check["points"]] == [
+        [False, False],
+        [True, False],
+    ]

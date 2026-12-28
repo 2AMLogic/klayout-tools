@@ -4,4 +4,6 @@
   independent solver comparison: an edge-element FEM oracle
   (`examples/em/substrate_eddy`, a geode-fem driver plus `compare.py`)
   measures separate box and mesh effects at each frequency. The validation
-  guide compares the observed differences with those estimates (#10060).
+  guide compares the observed differences with those estimates: the 10 GHz
+  resistance difference exceeds its estimate and is tracked in #11565
+  (#10060).

@@ -11,7 +11,11 @@ recorded in the [MoM validation guide](../../../docs/design/mom-validation.md#th
   the FEM gives the reaction of a unit loop current with its own field. Both
   are compared as conductivity-on minus conductivity-off, so the
   ground-plane image (the `klt mom` sigma-off value) drops out the same way
-  on each side.
+  on each side. The `klt mom` boxes end at the corner-square centres so
+  their centrelines close like the FEM current; they overlap there, so each
+  pair of opposite sides is solved separately and the two sums added. The
+  10 GHz resistance difference exceeds its estimate
+  ([#11565](https://github.com/2AMLogic/klayout-tools/issues/11565)).
 - `geode_driver/` is a Rust crate for a [geode-fem](https://github.com/rjwalters/geode-fem)
   checkout: edge-element FEM on a structured, geometrically graded mesh,
   solved with COCG and the AMS preconditioner. The replay stages the driver
@@ -21,6 +25,10 @@ recorded in the [MoM validation guide](../../../docs/design/mom-validation.md#th
   residuals, iteration counts and solver revision. Three nested coarse boxes
   measure the wall sensitivity. The larger box is rerun with a finer mesh
   to estimate discretization error for each frequency and impedance part.
+  The recorded solves ran before `driver_sha256` existed. It was added from
+  the driver sources committed with them, after one solve (`box_304_coarse`,
+  10 GHz, conductivity on) was re-run with those sources and reproduced the
+  recorded impedance to the last digit.
 
 ```bash
 uv sync --extra dev --group mom      # klt_mom_native
@@ -37,8 +45,11 @@ uv run python examples/em/substrate_eddy/compare.py --fem \
 ```
 
 Pass `--only` with a preset listed by `--help` to replay it individually.
-A partial replay retains runs from the same solver revision and preset
-definitions. Replays that write the same output wait their turn, so each
+A partial replay retains runs from the same solver revision, preset
+definitions and local driver (`driver_sha256` hashes its `Cargo.toml` and
+Rust sources). No comparison is made between runs whose shared physical
+parameters differ from the MoM fixture. After editing the driver, run
+without `--only`. Replays that write the same output wait their turn, so each
 reads the runs saved by the previous writer. Leave the hidden sibling lock
 file (for example, `.replay.json.lock`) in place while replays are running.
 Different outputs can run concurrently. The error estimate uses the two largest coarse boxes and

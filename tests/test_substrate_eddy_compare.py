@@ -136,6 +136,7 @@ def test_replay_clones_committed_sources_and_leaves_user_files_alone(
     monkeypatch.setitem(compare, "run_fem", capture)
     runs = compare["replay_fem"](source, tmp_path, [name], commit)
     assert runs[name]["geode_fem"] == {"commit": commit, "version": "0.10.0"}
+    assert runs[name]["driver_sha256"] == compare["driver_sha256"]()
     assert user_file.read_text() == "user data"
     assert manifest.read_text() == "local edits"
 
@@ -200,6 +201,8 @@ def test_partial_replay_retains_other_runs_at_the_same_revision(
     selected, untouched, *_ = compare["FEM_RUNS"]
     retained = results["fem"][untouched]
     commit = retained["geode_fem"]["commit"]
+    # Stands in for the recorded driver, so a later driver edit is not a failure.
+    monkeypatch.setitem(compare, "driver_sha256", lambda: retained["driver_sha256"])
     (tmp_path / "Cargo.toml").touch()
     path = tmp_path / "results.json"
     path.write_text(json.dumps({"fem": {untouched: retained}}))
@@ -260,6 +263,7 @@ def _partial_replay_worker(directory, preset, first_solving, second_writing):
         lock_writer(fd)
 
     compare.update(
+        driver_sha256=lambda: run["driver_sha256"],
         lock_writer=signal_and_lock,
         replay_fem=replay,
         mom_results=lambda work: fixture["mom"],
@@ -310,3 +314,74 @@ def test_concurrent_partial_replays_preserve_both_solves_and_cross_check(tmp_pat
                 worker.terminate()
                 worker.join()
     assert json.loads(output.read_text()) == fixture
+
+
+def test_mom_current_path_closes_through_the_fem_corner_centres(compare):
+    side = runpy.run_path(str(_EXAMPLE / "_mom_loop.py"))
+    half, width = (compare["FEM_PHYSICS"][k] for k in ("half_um", "bar_width_um"))
+    corners = {width / 2, 2 * half - width / 2}
+    path = side["current_path"]()
+    assert len(path) == 4
+    assert {point for segment in path for point in segment} == {
+        (x, y) for x in corners for y in corners
+    }
+    # Boxes that only abut leave the centrelines sqrt(2) um apart at corners.
+    side["BOXES"].update(
+        south=(0, 0, 100, 2),
+        east=(98, 2, 100, 98),
+        north=(0, 98, 100, 100),
+        west=(0, 2, 2, 98),
+    )
+    with pytest.raises(ValueError, match="current path is open"):
+        side["current_path"]()
+
+
+def test_driver_digest_follows_sources_and_manifest(compare, tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "Cargo.toml").write_text("[package]\n")
+    source = tmp_path / "src/main.rs"
+    source.write_text("const WAFER_UM: f64 = 750.0;\n")
+    first = compare["driver_sha256"](tmp_path)
+    (tmp_path / "notes.txt").write_text("not compiled")
+    assert compare["driver_sha256"](tmp_path) == first
+    source.write_text("const WAFER_UM: f64 = 200.0;\n")
+    assert compare["driver_sha256"](tmp_path) != first
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"retained_driver": "other"}, "incompatible with this replay"),
+        ({"retained_driver": None}, "incompatible with this replay"),
+        ({"new_driver": "other"}, "mixed or unrecorded"),
+        ({"new_wafer_um": 200.0}, "differs from the MoM fixture in wafer_um"),
+    ],
+)
+def test_incompatible_partial_replay_preserves_the_previous_output(
+    compare, tmp_path, monkeypatch, capsys, change, message
+):
+    results = json.loads((_EXAMPLE / "results.json").read_text())
+    selected = compare["MESH_FINE"]
+    new = results["fem"].pop(selected)
+    recorded = new["driver_sha256"]
+    for run in results["fem"].values():
+        if "retained_driver" in change:
+            run["driver_sha256"] = change["retained_driver"]
+    new["driver_sha256"] = change.get("new_driver", recorded)
+    new["params"]["wafer_um"] = change.get("new_wafer_um", compare["WAFER_UM"])
+    path = tmp_path / "results.json"
+    contents = json.dumps(results)
+    path.write_text(contents)
+    (tmp_path / "Cargo.toml").touch()
+    argv = ["compare.py", "--fem", "--only", selected, "--out", str(path)]
+    argv += ["--geode-fem-dir", str(tmp_path), "--work", str(tmp_path / "work")]
+    monkeypatch.setattr(sys, "argv", argv)
+    commit = new["geode_fem"]["commit"]
+    monkeypatch.setitem(compare, "geode_fem_commit", lambda checkout: commit)
+    monkeypatch.setitem(compare, "driver_sha256", lambda: recorded)
+    monkeypatch.setitem(compare, "replay_fem", lambda *args: {selected: new})
+    monkeypatch.setitem(compare, "mom_results", lambda work: results["mom"])
+    with pytest.raises(SystemExit, match="2"):
+        compare["main"]()
+    assert message in capsys.readouterr().err
+    assert path.read_text() == contents

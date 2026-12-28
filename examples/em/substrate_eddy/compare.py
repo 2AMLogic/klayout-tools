@@ -20,6 +20,7 @@ side and prints the comparison with the FEM runs in `results.json`.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -31,37 +32,38 @@ from typing import Any
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(_REPO_ROOT / "src"))
 sys.path.insert(0, str(_REPO_ROOT / "examples" / "em"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import klayout.db as kdb  # noqa: E402
 from _geode_fem import geode_fem_commit, geode_fem_version  # noqa: E402
+from _mom_loop import (  # noqa: E402
+    EPI,
+    FREQUENCIES_HZ,
+    MOM_SEGMENT_UM,
+    SIGMA_S_PER_M,
+    WAFER_UM,
+    mom_delta,
+    mom_results,
+)
 
-from klayout_tools import mom  # noqa: E402
 from klayout_tools._file_lock import lock_writer  # noqa: E402
 
 _DIR = Path(__file__).resolve().parent
 _DRIVER_SRC = _DIR / "geode_driver"
 _RESULTS = _DIR / "results.json"
 
-FREQUENCIES_HZ = [1e9, 1e10]
-SIGMA_S_PER_M = 1.0e4
-#: Axial cell size of the `klt mom` eddy term, um: 5 is the default, 1 the
-#: refinement the recorded numbers come from (the two agree to 4e-4).
-MOM_SEGMENT_UM = [5.0, 1.0]
-
-#: Four 2 x 2 um bars, 5 um above the wafer surface, forming a 100 um square.
-LOOP = [
-    {"layer": f"{layer}/0", "conductor": name, "z0_um": 5.0, "z1_um": 7.0}
-    for layer, name in enumerate(("south", "east", "north", "west"), start=1)
-]
-SIGNS = [1.0, 1.0, -1.0, -1.0]
-BOXES = {
-    "south": (0, 0, 100, 2),
-    "east": (98, 2, 100, 98),
-    "north": (0, 98, 100, 100),
-    "west": (0, 2, 2, 98),
+#: Physical parameters every FEM run must share with the MoM fixture before a
+#: box change, a mesh change or a difference from MoM means anything.
+FEM_PHYSICS = {
+    "half_um": 50.0,
+    "bar_width_um": 2.0,
+    "bar_thickness_um": 2.0,
+    "bar_height_um": 5.0,
+    "epi_um": EPI["z1_um"],
+    "epi_eps": EPI["permittivity"],
+    "background_eps": 3.9,
+    "wafer_eps": 11.9,
+    "wafer_um": WAFER_UM,
 }
-EPI = {"z0_um": 0.0, "z1_um": 3.0, "permittivity": 3.9}
-WAFER_UM = 750.0
 
 # The coarse boxes have identical cells in their shared volume. The fine
 # run keeps the larger box fixed and reduces the first lateral and depth
@@ -79,112 +81,6 @@ FEM_RUNS: dict[str, str] = {
 }
 
 
-def _um(value: float) -> int:
-    return int(round(value / 0.001))
-
-
-def write_loop(path: Path) -> None:
-    """The loop's GDS: one bar per layer, so each is its own conductor."""
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    cell = layout.create_cell("LOOP")
-    for layer, entry in enumerate(LOOP, start=1):
-        x0, y0, x1, y1 = BOXES[entry["conductor"]]
-        cell.shapes(layout.layer(layer, 0)).insert(
-            kdb.Box.new(_um(x0), _um(y0), _um(x1), _um(y1))
-        )
-    layout.write(str(path))
-
-
-def mom_spec(path: Path, sigma: float, ground_plane: bool, segment_um: float) -> str:
-    wafer: dict[str, Any] = {"z0_um": -WAFER_UM, "z1_um": 0.0, "permittivity": 11.9}
-    if sigma:
-        wafer["conductivity_S_per_m"] = sigma
-    if ground_plane:
-        wafer["ground_plane"] = True
-    path.write_text(
-        json.dumps(
-            {
-                "background_permittivity": 3.9,
-                "panel_size_um": 4.0,
-                "segment_size_um": segment_um,
-                "frequencies_hz": FREQUENCIES_HZ,
-                "stackup": [EPI, wafer, *LOOP],
-            }
-        )
-    )
-    return str(path)
-
-
-def loop_sum(matrix: list[list[complex]]) -> complex:
-    """Signed sum over the four bars: the loop impedance for a unit current."""
-    return sum(
-        s_p * s_q * matrix[p][q]
-        for p, s_p in enumerate(SIGNS)
-        for q, s_q in enumerate(SIGNS)
-    )
-
-
-def run_mom(
-    work: Path, sigma: float, ground_plane: bool, segment_um: float
-) -> list[dict[str, Any]]:
-    gds = work / "loop.gds"
-    if not gds.exists():
-        write_loop(gds)
-    spec = work / f"mom_{sigma:g}_{ground_plane}_{segment_um:g}.json"
-    report = mom.run_mom(str(gds), mom_spec(spec, sigma, ground_plane, segment_um))
-    points = []
-    for point in report["full_wave_sweep"]:
-        correction = [
-            [complex(re, im) for re, im in zip(row_re, row_im, strict=True)]
-            for row_re, row_im in zip(
-                point["substrate_impedance_real_ohm"],
-                point["substrate_impedance_imag_ohm"],
-                strict=True,
-            )
-        ]
-        z = loop_sum(correction)
-        points.append(
-            {
-                "frequency_hz": point["frequency_hz"],
-                "z_loop_ohm": [z.real, z.imag],
-            }
-        )
-    return points
-
-
-def mom_results(work: Path) -> dict[str, Any]:
-    runs = {}
-    for segment_um in MOM_SEGMENT_UM:
-        for sigma, ground_plane in (
-            (SIGMA_S_PER_M, True),
-            (0.0, True),
-            (SIGMA_S_PER_M, False),
-        ):
-            key = f"sigma_{sigma:g}_gp_{int(ground_plane)}_seg_{segment_um:g}"
-            print(f"[klt mom] {key}")
-            runs[key] = {
-                "sigma_s_per_m": sigma,
-                "ground_plane": ground_plane,
-                "segment_size_um": segment_um,
-                "points": run_mom(work, sigma, ground_plane, segment_um),
-            }
-    return {"runs": runs, "frequencies_hz": FREQUENCIES_HZ}
-
-
-def mom_delta(mom_data: dict[str, Any], segment_um: float) -> dict[float, list[float]]:
-    """Conductivity-on minus conductivity-off loop sums, with the ground plane."""
-    on = mom_data["runs"][f"sigma_{SIGMA_S_PER_M:g}_gp_1_seg_{segment_um:g}"]["points"]
-    off = mom_data["runs"][f"sigma_0_gp_1_seg_{segment_um:g}"]["points"]
-    return {
-        a["frequency_hz"]: [
-            a["z_loop_ohm"][0] - b["z_loop_ohm"][0],
-            a["z_loop_ohm"][1] - b["z_loop_ohm"][1],
-        ]
-        for a, b in zip(on, off, strict=True)
-    }
-
-
 def run_fem(geode_fem_dir: Path, args: str, result_path: Path) -> dict[str, Any]:
     command = [
         "cargo",
@@ -200,6 +96,37 @@ def run_fem(geode_fem_dir: Path, args: str, result_path: Path) -> dict[str, Any]
     print(f"[geode-fem] {geode_fem_dir}: {' '.join(command)}")
     subprocess.run(command, cwd=geode_fem_dir, check=True)
     return json.loads(result_path.read_text())
+
+
+def driver_sha256(root: Path = _DRIVER_SRC) -> str:
+    """Digest of the local FEM driver's manifest and Rust sources."""
+    digest = hashlib.sha256()
+    for path in [root / "Cargo.toml", *sorted(root.rglob("*.rs"))]:
+        name = path.relative_to(root).as_posix().encode()
+        data = path.read_bytes()
+        digest.update(b"%d:%s%d:" % (len(name), name, len(data)) + data)
+    return digest.hexdigest()
+
+
+def check_comparable(fem: dict[str, Any]) -> None:
+    """Refuse FEM runs of another problem, solver revision or driver."""
+    for name, run in fem.items():
+        params = run.get("params", {})
+        differing = [k for k, v in FEM_PHYSICS.items() if params.get(k) != v]
+        if differing:
+            raise ValueError(
+                f"FEM run {name!r} differs from the MoM fixture in "
+                f"{', '.join(differing)}"
+            )
+    sources = {
+        (run.get("geode_fem", {}).get("commit"), run.get("driver_sha256"))
+        for run in fem.values()
+    }
+    if len(sources) != 1 or None in next(iter(sources)):
+        raise ValueError(
+            "FEM runs have mixed or unrecorded solver and driver sources. "
+            "Run with --fem and without --only."
+        )
 
 
 def replay_fem(
@@ -223,12 +150,15 @@ def replay_fem(
         subprocess.run(
             ["git", "checkout", "--quiet", "--detach", commit], cwd=checkout, check=True
         )
-        shutil.copytree(_DRIVER_SRC, checkout / "examples" / "substrate_eddy")
+        staged = checkout / "examples" / "substrate_eddy"
+        shutil.copytree(_DRIVER_SRC, staged)
+        driver = driver_sha256(staged)
         provenance = {"commit": commit, "version": geode_fem_version(checkout)}
         return {
             name: {
                 "args": FEM_RUNS[name],
                 "geode_fem": provenance,
+                "driver_sha256": driver,
                 **run_fem(checkout, FEM_RUNS[name], Path(scratch) / f"{name}.json"),
             }
             for name in selected
@@ -361,11 +291,13 @@ def collect_results(args: argparse.Namespace, out: Path) -> dict[str, Any]:
             if args.only
             else {}
         )
+        driver = driver_sha256()
         for name, run in fem.items():
             if (
                 name not in FEM_RUNS
                 or run.get("args") != FEM_RUNS[name]
                 or run.get("geode_fem", {}).get("commit") != commit
+                or run.get("driver_sha256") != driver
             ):
                 raise ValueError(
                     f"retained FEM run {name!r} is incompatible with this replay. "
@@ -377,6 +309,7 @@ def collect_results(args: argparse.Namespace, out: Path) -> dict[str, Any]:
         raise ValueError(
             "no compatible FEM results. Run with --fem --geode-fem-dir first."
         )
+    check_comparable(fem)
 
     # Use a private work directory for MoM's GDS and specs on each invocation.
     work.mkdir(parents=True, exist_ok=True)

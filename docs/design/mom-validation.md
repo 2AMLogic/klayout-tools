@@ -1205,23 +1205,30 @@ independent of the MoM cells, spectral Green's function and Sommerfeld
 quadrature. `examples/em/substrate_eddy/results.json` records the solver
 revision, parameters, mesh sizes, residuals, iterations and impedances.
 
-**Fixture.** The square loop of the mesh-path checks above: four 2 x 2 um
-bars, 100 um outside, 5 um above a 3 um epi (er 3.9), over a 750 um
-0.01 ohm cm (1e4 S/m, er 11.9) wafer with a perfect ground plane at its
-back, er 3.9 above, at 1 GHz and 10 GHz. `klt mom` runs the bars as four
-conductors and takes the signed loop sum of `substrate_impedance_*` on a
-1 um axial mesh (the 5 um default moves it by at most 4e-4 relative). The
-FEM prescribes the same 1 A loop current as a divergence-free volumetric
-impressed current in the bars (lossless background, the reading the kernel
-gives its endpoints) and takes its reaction with the field it produces,
-`Z = Int J . E dV / I^2`, in a PEC box whose floor is the ground plane at
-the wafer's back. The first cut of the driver fed the corners a current
-with `div J != 0`; the deposited charge's curl-free field scales as
-`1/w^2` and buried the inductive reaction by five orders of magnitude, so
-the corners now route the current exactly (the driver's module docs).
-Each side is compared as conductivity on minus off. The sigma-off value
-is not zero on either side: on `klt mom` it is the image of the loop in
-the ground plane 1500 um down, `-j3.34e-5` and `-j3.34e-4` ohm, and the
+**Fixture.** A square loop of four 2 x 2 um bars, 100 um outside. The
+bar bottoms are 5 um above the wafer surface, which is 2 um above the top
+of a 3 um epi (er 3.9). The 750 um 0.01 ohm cm (1e4 S/m, er 11.9) wafer
+has a perfect ground plane at its back, with er 3.9 above the loop, at
+1 GHz and 10 GHz. `klt mom` carries a box's current between the centres of
+its end faces, so each box here ends at the corner-square centres (1 and
+99 um) and the four 98 um centrelines close. The mesh-path checks above use
+abutting boxes, whose centrelines stop sqrt(2) um apart at each corner;
+they are not this excitation. Adjacent closed-path boxes overlap, so
+`compare.py` solves each pair of opposite sides separately and adds the two
+signed sums (perpendicular currents do not couple in the correction), on a
+1 um axial mesh (the 5 um default moves it by at most 5e-4 relative). It
+refuses to run a path whose ends do not meet. The FEM prescribes the same
+1 A loop current as a divergence-free volumetric impressed current in the
+bars (lossless background, the reading the kernel gives its endpoints),
+turning at the same corner-square centres, and takes its reaction with the
+field it produces, `Z = Int J . E dV / I^2`, in a PEC box whose floor is the
+ground plane at the wafer's back. The first cut of the driver fed the
+corners a current with `div J != 0`; the deposited charge's curl-free field
+scales as `1/w^2` and buried the inductive reaction by five orders of
+magnitude, so the corners now route the current exactly (the driver's module
+docs). Each side is compared as conductivity on minus off. The sigma-off
+value is not zero on either side: on `klt mom` it is the image of the loop
+in the ground plane 1500 um down, `-j3.34e-5` and `-j3.34e-4` ohm, and the
 subtraction removes it the same way from both.
 
 **Mesh and box.** The three coarse boxes use the same cells in their shared
@@ -1249,14 +1256,14 @@ loop flux.
 
 | Run | GHz | FEM `dR`, Ω | MoM `dR`, Ω | FEM `d(ωL)`, Ω | MoM `d(ωL)`, Ω |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `box_304_coarse` | 1 | 0.019683 | 0.020665 | -0.003112 | -0.004928 |
-| `box_304_coarse` | 10 | 1.038770 | 1.038316 | -0.676736 | -0.702945 |
-| `box_368_coarse` | 1 | 0.020297 | 0.020665 | -0.003748 | -0.004928 |
-| `box_368_coarse` | 10 | 1.039824 | 1.038316 | -0.687942 | -0.702945 |
-| `box_496_coarse` | 1 | 0.020657 | 0.020665 | -0.004432 | -0.004928 |
-| `box_496_coarse` | 10 | 1.040244 | 1.038316 | -0.696035 | -0.702945 |
-| `box_496_fine` | 1 | 0.020631 | 0.020665 | -0.004429 | -0.004928 |
-| `box_496_fine` | 10 | 1.039446 | 1.038316 | -0.695095 | -0.702945 |
+| `box_304_coarse` | 1 | 0.019683 | 0.020661 | -0.003112 | -0.004926 |
+| `box_304_coarse` | 10 | 1.038770 | 1.038199 | -0.676736 | -0.702782 |
+| `box_368_coarse` | 1 | 0.020297 | 0.020661 | -0.003748 | -0.004926 |
+| `box_368_coarse` | 10 | 1.039824 | 1.038199 | -0.687942 | -0.702782 |
+| `box_496_coarse` | 1 | 0.020657 | 0.020661 | -0.004432 | -0.004926 |
+| `box_496_coarse` | 10 | 1.040244 | 1.038199 | -0.696035 | -0.702782 |
+| `box_496_fine` | 1 | 0.020631 | 0.020661 | -0.004429 | -0.004926 |
+| `box_496_fine` | 10 | 1.039446 | 1.038199 | -0.695095 | -0.702782 |
 
 **Error and tolerance.** For each frequency and each impedance component,
 the error estimate is the sum of the absolute box change from 368 µm to
@@ -1266,16 +1273,16 @@ Each tolerance is smaller than the corresponding conductivity correction.
 
 | GHz | Component | Box change, Ω | Mesh change, Ω | FEM − MoM, Ω | Estimated error, Ω | Exceeds estimate |
 | ---: | --- | ---: | ---: | ---: | ---: | --- |
-| 1 | `dR` | +0.000360 | -0.000026 | -0.000035 | 0.000387 | No |
-| 1 | `d(ωL)` | -0.000684 | +0.000004 | +0.000499 | 0.000688 | No |
-| 10 | `dR` | +0.000419 | -0.000797 | +0.001130 | 0.001217 | No |
-| 10 | `d(ωL)` | -0.008093 | +0.000940 | +0.007850 | 0.009033 | No |
+| 1 | `dR` | +0.000360 | -0.000026 | -0.000030 | 0.000387 | No |
+| 1 | `d(ωL)` | -0.000684 | +0.000004 | +0.000498 | 0.000688 | No |
+| 10 | `dR` | +0.000419 | -0.000797 | +0.001247 | 0.001217 | Yes |
+| 10 | `d(ωL)` | -0.008093 | +0.000940 | +0.007687 | 0.009033 | No |
 
-All four differences fall within their own estimates in this sweep. The
-10 GHz resistance is closest to its estimate, with a difference of
-1.130 mΩ against 1.217 mΩ. A separate corrected PEC sweep using 350 µm
-and 524 µm boxes found an excess for that component. The follow-up tracks
-its sensitivity to box size and mesh resolution. [#11565](https://github.com/2AMLogic/klayout-tools/issues/11565)
+Three differences fall within their own estimates in this sweep. The
+10 GHz resistance does not: the difference is 1.247 mΩ against an estimate
+of 1.217 mΩ. A separate corrected PEC sweep using 350 µm and 524 µm boxes
+also found an excess for that component. The follow-up tracks its
+sensitivity to box size and mesh resolution. [#11565](https://github.com/2AMLogic/klayout-tools/issues/11565)
 
 `tests/test_mom_layered_eddy.py` pins the recorded MoM values and checks
 which differences exceed the FEM estimates. Replay against the recorded
