@@ -125,9 +125,34 @@ def unmerged_paths(root: str) -> list[str]:
 
 
 def blob(root: str, rev: str | None, rel: str) -> bytes | None:
-    """The committed bytes of ``rel`` at ``rev``, or ``None`` when it does
-    not exist there (nor, with ``rev`` ``None``, at a merge base at all)."""
-    if rev is None:
+    """The committed bytes of ``rel`` at ``rev``, or ``None`` when no file is
+    there (nor, with ``rev`` ``None``, at a merge base at all).
+
+    Absent is what ``ls-tree`` answers by listing no file -- or ``rel`` lying
+    outside the repository, where nothing is committed. A tree or blob git
+    cannot read is an :class:`AttestationError`: taken for an absent side it
+    would change what the three-way reconciliation concludes."""
+    if rev is None or rel == ".." or rel.startswith("../"):
         return None
-    shown = git(root, "cat-file", "blob", f"{rev}:{rel}")
-    return shown.stdout if shown.returncode == 0 else None
+    listed = _read(
+        root, rev, rel, "--literal-pathspecs", "ls-tree", "-z", rev, "--", rel
+    )
+    if not listed:
+        return None
+    _mode, kind, oid = listed.split(b"\t", 1)[0].decode("ascii").split()
+    if kind != "blob":
+        return None
+    return _read(root, rev, rel, "cat-file", "blob", oid)
+
+
+def _read(root: str, rev: str, rel: str, *args: str) -> bytes:
+    """Stdout of one object-database query for ``rel`` at ``rev``, which git
+    must be able to answer."""
+    done = git(root, *args)
+    if done.returncode != 0:
+        detail = done.stderr.decode("utf-8", "replace").strip()
+        raise AttestationError(
+            f"--resolve could not read '{rel}' at {rev}"
+            f"{': ' + detail if detail else ''}. {_NOTHING}"
+        )
+    return done.stdout

@@ -329,3 +329,22 @@ def test_no_merge_base_and_no_blob_are_absent_not_errors(tmp_path, monkeypatch):
     assert git_facts.blob(root, None, "anywhere") is None
     assert git_facts.blob(root, sides.base, "no/such/path") is None
     assert git_facts.unmerged_paths(root) == [RECORDS.format(item=10)]
+    assert git_facts.blob(root, sides.ours, "attest") is None  # A directory.
+    assert git_facts.blob(root, sides.ours, "../outside") is None
+
+
+@pytest.mark.parametrize("lost", ["HEAD:{}", "HEAD:attest"], ids=["blob", "tree"])
+def test_an_unreadable_git_object_refuses_rather_than_reads_as_absent(
+    tmp_path, capsys, monkeypatch, lost
+):
+    repo, inventory, _ = _same_member(tmp_path, monkeypatch)
+    rel = RECORDS.format(item=10)
+    oid = _git(repo, "rev-parse", lost.format(rel)).stdout.strip()
+    (repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+    before = _bytes(repo)
+
+    code, out, err = _resolve(repo, inventory, capsys)
+
+    assert (code, out) == (1, "")
+    assert f"could not read '{rel}'" in err["error"]["message"]
+    assert _bytes(repo) == before
