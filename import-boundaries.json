@@ -337,6 +337,7 @@
         "klayout_tools.equiv_pdk",
         "klayout_tools.equiv_replay",
         "klayout_tools.equiv_replay_backends",
+        "klayout_tools.equiv_replay_testbench",
         "klayout_tools.equiv_report",
         "klayout_tools.equiv_rerun",
         "klayout_tools.equiv_resume_inputs",
