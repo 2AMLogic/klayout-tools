@@ -24,6 +24,9 @@ of the layout.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Iterator
+from itertools import chain
 from typing import Any
 
 
@@ -46,32 +49,36 @@ class DbuReconcileError(Exception):
 #: and near-equals such as ``0.0009999999998`` vs ``0.001`` (``2e-10``).
 _STREAM_DBU_REL_TOL = 1e-14
 
-# Region.grid_check takes signed 32-bit grid spacings in database units.
-_MAX_GRID_SPACING = 2**31 - 1
+# Coarsening passes the factor to Region.grid_check as a signed 32-bit spacing.
+# For refinement, cap the factor at the positive limit of a stored coordinate.
+MAX_DBU_FACTOR = 2**31 - 1
 
 
 def dbu_matches(a: float, b: float) -> bool:
     """Whether two positive DBUs agree up to stream-encoding / float noise."""
-    if a <= 0 or b <= 0:
+    if not (0 < a < math.inf and 0 < b < math.inf):
         return False
     return abs(a - b) <= _STREAM_DBU_REL_TOL * max(a, b)
 
 
-def _integer_ratio(coarse_dbu: float, fine_dbu: float) -> int | None:
-    """Whether ``coarse_dbu`` is an exact whole-number multiple of
-    ``fine_dbu`` up to stream-encoding / floating-point noise -- returning
-    that integer multiplier, or ``None`` when it is not (issues #1514/#5721)."""
-    if fine_dbu <= 0 or coarse_dbu <= 0:
+def exact_dbu_factor(source_dbu: float, target_dbu: float) -> int | None:
+    """Return the whole-number multiplier, up to stream precision.
+
+    Return ``None`` for a fractional ratio or invalid dbu. Raise
+    :class:`DbuReconcileError` when the quotient overflows. The callers
+    check KLayout's limits before applying the factor.
+    """
+    fine_dbu, coarse_dbu = sorted((source_dbu, target_dbu))
+    if not 0 < fine_dbu <= coarse_dbu < math.inf:
         return None
     ratio = coarse_dbu / fine_dbu
-    nearest = round(ratio)
-    if nearest < 1:
-        return None
-    if abs(coarse_dbu - nearest * fine_dbu) > _STREAM_DBU_REL_TOL * max(
-        coarse_dbu, nearest * fine_dbu
-    ):
-        return None
-    return int(nearest)
+    if not math.isfinite(ratio):
+        raise DbuReconcileError(
+            f"cannot use dbu ratio {coarse_dbu} / {fine_dbu}: "
+            "the ratio exceeds KLayout's database-unit range"
+        )
+    factor = round(ratio)
+    return factor if dbu_matches(coarse_dbu, factor * fine_dbu) else None
 
 
 def _reachable_cells(layout: Any, top_cell: Any) -> list[Any]:
@@ -121,11 +128,11 @@ def _shape_vertex_offender(
             region.merged_semantics = False
             if region.is_empty():
                 continue
-            if ratio > _MAX_GRID_SPACING:
+            if ratio > MAX_DBU_FACTOR:
                 raise DbuReconcileError(
                     f"cannot check vertices on {layer_name} in cell '{cell.name}': "
                     f"factor {ratio} exceeds the maximum grid spacing of "
-                    f"{_MAX_GRID_SPACING} dbu"
+                    f"{MAX_DBU_FACTOR} dbu"
                 )
             offenders = region.grid_check(ratio, ratio)
             if not offenders.is_empty():
@@ -197,31 +204,70 @@ def _stored_shape_offender(
     return None
 
 
-def _instance_vector_offender(
-    layout: Any, cells: list[Any], ratio: int
-) -> tuple[str, str] | None:
-    """Describe the first instance displacement or regular-
-    array ``a``/``b`` step vector across ``cells`` that is off the
-    ratio-``ratio`` grid, or ``None``. The counts (``na``/``nb``) are
-    dimensionless; the vectors are coordinates like any other, and
-    ``Layout.transform`` would round them exactly as it rounds a shape."""
+def _instance_vectors(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
+    """Each instance displacement and regular-array ``a``/``b`` step vector
+    across ``cells``, with a description of it. The counts (``na``/``nb``) are
+    dimensionless; the vectors are coordinates like any other."""
     for cell in cells:
         for inst in cell.each_inst():
             inst_name = (
                 f"instance of cell '{layout.cell(inst.cell_index).name}' "
                 f"in cell '{cell.name}'"
             )
-            vectors: list[tuple[str, Any]] = [("displacement", inst.trans.disp)]
+            yield f"{inst_name}'s displacement", inst.trans.disp
             if inst.is_regular_array():
-                vectors.append(("array a-vector", inst.a))
-                vectors.append(("array b-vector", inst.b))
-            for tag, vector in vectors:
-                if vector.x % ratio or vector.y % ratio:
-                    return (
-                        f"{inst_name}'s {tag}",
-                        f"coordinate ({vector.x}, {vector.y})",
-                    )
+                yield f"{inst_name}'s array a-vector", inst.a
+                yield f"{inst_name}'s array b-vector", inst.b
+
+
+def _instance_vector_offender(
+    layout: Any, cells: list[Any], ratio: int
+) -> tuple[str, str] | None:
+    """Describe the first instance vector across ``cells`` that is off the
+    ratio-``ratio`` grid, or ``None``. ``Layout.transform`` would round it
+    exactly as it rounds a shape."""
+    for what, vector in _instance_vectors(layout, cells):
+        if vector.x % ratio or vector.y % ratio:
+            return (what, f"coordinate ({vector.x}, {vector.y})")
     return None
+
+
+def _extent_corners(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
+    """The corners of each cell's per-layer bounding box, in that cell's own
+    coordinates, with a description of the geometry they bound."""
+    for cell in cells:
+        for layer_index in layout.layer_indexes():
+            box = cell.bbox_per_layer(layer_index)
+            if box.empty():
+                continue
+            info = layout.get_info(layer_index)
+            what = (
+                f"geometry on layer {info.layer}/{info.datatype} in cell '{cell.name}'"
+            )
+            yield what, box.p1
+            yield what, box.p2
+
+
+def assert_scale_fits(layout: Any, top_cell: Any, factor: int) -> None:
+    """Raise :class:`DbuReconcileError` if multiplying the stored values under
+    ``top_cell`` by ``factor`` would leave the signed 32-bit coordinate range,
+    where KLayout wraps them without an error.
+
+    Each cell is measured in its own coordinates: a far-off child can sit
+    under an opposite displacement, so the top cell's bounding box alone does
+    not bound what is stored. Text sizes are not measured because
+    ``Layout.scale_and_snap`` does not scale them."""
+    limit = MAX_DBU_FACTOR // factor
+    cells = _reachable_cells(layout, top_cell)
+    for what, point in chain(
+        _instance_vectors(layout, cells), _extent_corners(layout, cells)
+    ):
+        if max(abs(point.x), abs(point.y)) > limit:
+            raise DbuReconcileError(
+                f"cannot be refined by a factor of {factor}: {what} carries "
+                f"coordinate ({point.x}, {point.y}) dbu, which scales past the "
+                f"signed 32-bit limit of {MAX_DBU_FACTOR}"
+            )
 
 
 def _assert_grid_exact(
@@ -276,8 +322,8 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
     if dbu_matches(original_dbu, target_dbu):
         src_layout.dbu = target_dbu
         return 1
+    ratio = exact_dbu_factor(original_dbu, target_dbu)
     if original_dbu > target_dbu:
-        ratio = _integer_ratio(original_dbu, target_dbu)
         if ratio is None:
             raise DbuReconcileError(
                 f"has dbu={original_dbu}, which does not evenly divide the "
@@ -285,11 +331,15 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
                 "be an exact integer multiple of the finest block's own dbu "
                 "to be losslessly reconciled"
             )
+        if ratio > MAX_DBU_FACTOR:
+            raise DbuReconcileError(
+                f"cannot be refined: factor {ratio} exceeds the signed 32-bit "
+                f"limit of {MAX_DBU_FACTOR}"
+            )
         import klayout.db as kdb
 
         src_layout.transform(kdb.ICplxTrans(float(ratio)))
     else:
-        ratio = _integer_ratio(target_dbu, original_dbu)
         if ratio is None:
             raise DbuReconcileError(
                 f"has dbu={original_dbu}, which the composed cell's "
@@ -348,7 +398,7 @@ def rescale_stream(layout: Any, target_dbu: float) -> int:
             "multiple of its own dbu, so the request is refused and no output "
             "is written"
         )
-    factor = _integer_ratio(target_dbu, source_dbu)
+    factor = exact_dbu_factor(source_dbu, target_dbu)
     if factor is None:
         raise DbuReconcileError(
             f"has dbu={source_dbu}, which the target dbu={target_dbu} is not "

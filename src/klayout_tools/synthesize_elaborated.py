@@ -53,7 +53,7 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._digest import sha256_file_required
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, synthesize_source_lines
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_script import (
     _publish_script,
@@ -151,14 +151,15 @@ def elaborated_script_lines(
 
     The reads are the production ones -- the liberty ``-lib`` (so RTL that
     instantiates a library cell elaborates, issue #4205), each source through
-    the same :func:`klayout_tools._verilog_params.read_verilog_line` with
-    the same ``include_dirs`` (so ``-sv``, ``-defer``, ``-D`` and ``-I``
-    agree), then every
-    declared macro's blackbox declaration between the RTL and ``hierarchy``,
-    because ``hierarchy -check -top`` rejects a module instantiated but never
-    read (issue #2635) -- and ``chparam`` before ``hierarchy`` so the override
-    is what elaboration sees (issue #3466). ``proc`` turns always blocks into
-    cells, which is where a structural rule finds ``$add``.
+    the same :func:`klayout_tools._verilog_params.synthesize_source_lines`
+    with the same ``include_dirs`` (so ``-nowb``, ``-sv``, ``-defer``, ``-D``
+    and ``-I`` agree, and a ``(* whitebox *)`` module is written as logic,
+    issue #10949), then every declared macro's blackbox declaration between
+    the RTL and ``hierarchy``, because ``hierarchy -check -top`` rejects a
+    module instantiated but never read (issue #2635) -- and ``chparam``
+    before ``hierarchy`` so the override is what elaboration sees (issue
+    #3466). ``proc`` turns always blocks into cells, which is where a
+    structural rule finds ``$add``.
 
     Paths are spelled by :func:`_speller` for ``cwd``, the directory the
     caller must then run the script from; the liberty follows
@@ -176,12 +177,9 @@ def elaborated_script_lines(
     lines = [
         f"read_liberty -lib {_script_liberty_text(liberty_path, pdk_root=pdk_root)}"
     ]
-    lines += [
-        read_verilog_line(
-            spell(path), defines, parameters, (include_dirs or {}).get(path, ())
-        )
-        for path in sources
-    ]
+    lines += synthesize_source_lines(
+        sources, defines, parameters, include_dirs, spell=spell
+    )
     for macro_input in macro_inputs:
         reader = (
             "read_liberty -lib"

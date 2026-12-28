@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from ._artifact_envelope import RepoRoot, hashed_path_envelope, path_envelope
+from ._artifact_envelope import RepoRoot, hashed_output_envelope, path_envelope
 from ._digest import sha256_file_required
 from ._engine_proc import run_in_group
 from ._jsonnum import is_finite_number, is_int
@@ -162,7 +162,6 @@ def run_command(
     top: str,
     output_dir: str,
     repo_root: RepoRoot,
-    out_root: RepoRoot,
 ) -> dict[str, Any]:
     from .functional_verification import SCHEMA_VERSION, _Report
 
@@ -220,7 +219,9 @@ def run_command(
                     "exit_code": result.returncode,
                     "inputs": inputs,
                 },
-                "test_log": hashed_path_envelope(log_path, repo_root=out_root),
+                # An output: it follows the request's checkout (#9460), and is
+                # located relative to the request's directory when withheld.
+                "test_log": hashed_output_envelope(log_path, checkout=repo_root),
             },
         }
     )

@@ -272,6 +272,12 @@ def write_tarball(
             archive.addfile(info, io.BytesIO(body))
 
 
+def request_member_bytes(runner_request: Mapping[str, Any]) -> bytes:
+    """``runner_request`` as the bytes a job carries it in: sorted, indented
+    JSON."""
+    return json.dumps(runner_request, indent=2, sort_keys=True).encode("utf-8")
+
+
 def write_request_tarball(
     tree: TrackedTree,
     runner_request: Mapping[str, Any],
@@ -281,6 +287,7 @@ def write_request_tarball(
 ) -> None:
     """:func:`write_tarball` for a ``request.json``-backed job (``klt drc``
     and ``klt extract``): the tree's files plus ``runner_request`` as one
-    generated member, ``filename``, serialized as sorted, indented JSON."""
-    body = json.dumps(runner_request, indent=2, sort_keys=True).encode("utf-8")
+    generated member, ``filename``, serialized by
+    :func:`request_member_bytes`."""
+    body = request_member_bytes(runner_request)
     write_tarball(tree.root, tree.files, path, extra_members={filename: body})

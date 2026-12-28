@@ -140,6 +140,12 @@ stream is written at `--dbu 0.001`. GDS2 output is not held to the limit,
 since it carries every coordinate KLayout read, so the same stream is
 copied exactly to `-o copy.gds`.
 
+The shared writer behind every other `klt` verb that writes a stream applies
+the same rule to every cell, with the verb's own error: [`klt cut`](cut.md#a-cell-oasis-cannot-carry)
+and [`klt clip`](clip.md#a-cell-oasis-cannot-carry) exit `1` with
+`could not write output '<path>': cell '<name>' ...` and leave the output
+path untouched, where they used to write the broken copy (issue #10539).
+
 ### Magic output
 
 An `-o` name that selects KLayout's Magic writer — `out.mag`, `out.MAG` or
