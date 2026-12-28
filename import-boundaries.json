@@ -1262,6 +1262,7 @@
         "klayout_tools.def_backannotation_pins",
         "klayout_tools.def_backannotation_vias",
         "klayout_tools.place_and_route_gds_merge",
+        "klayout_tools.place_and_route_gds_cells",
         "klayout_tools.place_and_route_fences",
         "klayout_tools.place_and_route_fence_audit",
         "klayout_tools.place_and_route_fence_audit_tcl",
@@ -1305,7 +1306,9 @@
         "klayout_tools.place_and_route_verilog",
         "klayout_tools.place_and_route_rerun",
         "klayout_tools.place_and_route_check",
+        "klayout_tools.place_and_route_macro_models",
         "klayout_tools.place_and_route_macro_views",
+        "klayout_tools.place_and_route_macro_files",
         "klayout_tools.place_and_route_power_audit",
         "klayout_tools.place_and_route_power_echo",
         "klayout_tools.place_and_route_power_pins",
@@ -2713,6 +2716,11 @@
       "consumer": "place_and_route",
       "exporter": "gen_compose",
       "reason": "Issue #11211: the DEF->GDS merge rescales its finished gf180mcu stream onto the family's required stream dbu with the same exact refuse-don't-round measurement `klt gen-compose` applies per block and `klt rescale` to a whole stream (`gen_compose_dbu.rescale_stream`), rather than a second check that could round where those refuse."
+    },
+    {
+      "consumer": "place_and_route",
+      "exporter": "liberty",
+      "reason": "Issue #11290: each per-corner Liberty timing model `klt place-and-route` emits with `request.macro_views` is checked against its abstract LEF through the standalone `klt liberty check` (check_liberty), rather than a second LEF-vs-Liberty pin and table checker; imported lazily, only for that check."
     },
     {
       "consumer": "place_and_route",
