@@ -403,11 +403,6 @@ def harvest_resume_shard_map(
     Without ``--resume`` a sharded run persists no checkpoint, so this -- not
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:
     true`` satisfiable by ``--resume`` alone.
-
-    A retained map that names no request leaves ``checkpoint.request_sha256``
-    unset whether or not anything was harvested (issue #11034): a shard still
-    running is collected by the dispatch, which re-attaches to its recorded
-    job (#10613), and nothing ties those corners to the resuming request.
     """
     held: dict[str, dict[str, Any]] = {}
     corners, engine_version, environment = harvest_resume_shards(
@@ -425,7 +420,7 @@ def harvest_resume_shard_map(
         held=held,
     )
     pre_completed.update(held)
-    if retained_map_names_no_request(artifacts_dir):
+    if retained_map_names_no_request(artifacts_dir):  # even with no harvest (#11034)
         checkpoint.request_sha256 = None
     if not corners:
         return None, environment
