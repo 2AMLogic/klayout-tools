@@ -26,10 +26,9 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
-from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
+from .sim_batch_failure import UNUSABLE_OUTPUT_CODES
 from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
 from .sim_batch_runner_version import newly_launched_version_refusal
-from .sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE
 from .sim_errors import SimError
 from .sim_netlist_scope import UNVERIFIED_CLOSURE
 
@@ -289,8 +288,7 @@ def _try_reattach_job(
     except BatchError as exc:
         if isinstance(exc, JobStillAtWork) or exc.code not in (
             BATCH_UNKNOWN_JOB_CODE,
-            BATCH_OUTPUTS_MISSING_CODE,
-            BATCH_REPORT_INVALID_CODE,
+            *UNUSABLE_OUTPUT_CODES,
         ):
             raise
         message = f"cannot re-attach batch job {job_id} ({exc.detail})"

@@ -20,7 +20,7 @@ from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
-from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
+from .sim_batch_failure import UNUSABLE_OUTPUT_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
     _AT_WORK_STATES,
@@ -37,6 +37,7 @@ from .sim_batch_resume_map import (
     merge_resume_environment as merge_resume_environment,
 )
 from .sim_batch_resume_status import (
+    _reattach_notice,
     _skip_notice,
     expired_interruption,
     terminal_resume_status,
@@ -169,7 +170,9 @@ def _collect_resume_entry(
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None, int] | None:
     """Probe outstanding shards and publish observed launches before collection.
     Harvest terminal jobs without waiting or launching. Record missing and reclaimed
-    jobs for grouped replacement and hold units whose lookup failed."""
+    jobs for grouped replacement and hold the units of a shard that could not be
+    probed or collected, unless its outputs are confirmed unusable or it came
+    back with no remote block: those are left for the dispatch to replace."""
     if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
         # Never launched: nothing to read or harvest (a `pending` shard has not
         # even uploaded its job, #8441). Launching is the dispatch's decision
@@ -205,14 +208,8 @@ def _collect_resume_entry(
             attach=True,
             runner=sim_batch_resume_status.reusing_status(status, job_id),
         )
-        corners, engine_version, environment = sim_batch._require_shard_environment(
-            result
-        )
     except sim_batch.BatchError as exc:
-        print_diagnostic(
-            f"klt sim: notice: --resume could not re-attach to shard "
-            f"job {job_id} ({exc}); its units stay outstanding"
-        )
+        _reattach_notice(job_id, exc)
         state = probed.get(job_id)
         if not state:
             # Check what the job is doing now, including after a failed lookup.
@@ -223,12 +220,16 @@ def _collect_resume_entry(
             or (state == "interrupted" and expired_interruption(config, entry))
         ):
             replacement_jobs.add(job_id)
-        elif (
-            exc.code in JOB_UNKNOWN_CODES
-            or exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE
-        ):
+        elif exc.code not in UNUSABLE_OUTPUT_CODES:
             lost = [point for point in points if point.corner_id not in known]
             held.update(held_corners(lost, measurements_spec, exc))
+        return None
+    try:
+        corners, engine_version, environment = sim_batch._require_shard_environment(
+            result
+        )
+    except sim_batch.BatchError as exc:
+        _reattach_notice(job_id, exc)
         return None
     return corners, engine_version, environment, _entry_index(entry)
 
@@ -270,8 +271,8 @@ def harvest_resume_shards(
     Probe each launched job, retrying unreadable status (#7115). Leave pending
     and submitted jobs for dispatch. Record probe results to keep running groups
     intact (#10613) and persist observed launches before collection (#10670).
-    Attach to terminal jobs without waiting or launching. A failed lookup adds
-    loss reports to ``held`` for this invocation only.
+    Attach to terminal jobs without waiting or launching. A failed lookup or
+    collection adds loss reports to ``held`` for this invocation only.
 
     Return corners, engine version and fleet provenance in map order. Only
     shards with executed corners contribute provenance, possibly ``None``; a
@@ -376,7 +377,8 @@ def harvest_resume_shard_map(
     (so ``dispatch_points`` shrinks and the ``resume: reused N`` summary
     counts them). Returns the harvested engine version and remote
     environment, ``(None, None)`` when there is neither. Only a shard whose
-    lookup failed has its outstanding units held for a later resume.
+    lookup or collection failed has its outstanding units held for a later
+    resume.
 
     Without ``--resume`` a sharded run persists no checkpoint, so this -- not
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:

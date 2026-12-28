@@ -1889,9 +1889,17 @@ its units are recorded into the run's checkpoint — counted in the
 `resume: reused N checkpointed corner(s)` summary and never re-billed.
 The reused unit count appears in `environment.resume.resumed_corners`. The
 invocation's `environment.remote.fleet[]` lists the harvest's shards first, in
-map order, with a `null` for each one a failed `job.json` lookup holds back
-([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)), followed
-by dispatch observations. A job seen in both appears once. Shards the map records
+map order, with a `null` for each one a failed `job.json` lookup or output
+download holds back
+([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605),
+[#11010](https://github.com/2AMLogic/klayout-tools/issues/11010)), followed
+by dispatch observations. A job seen in both appears once. A finished shard
+whose outputs cannot be downloaded — throttled, denied, timed out or
+unspawnable — is held the same way rather than replaced: its units read
+`lost_shard` with a message naming the job and its `--attach` command, the
+map keeps the job ID, and a later `--resume` collects it without a new launch.
+Only a shard whose outputs are confirmed absent (`batch_outputs_missing`) or
+whose report is unreadable (`batch_report_invalid`) is replaced. Shards the map records
 `pending` or `submitted` (never launched) are skipped without probing —
 their `status.json` is not read and no notice is printed for them — and,
 like shards still `running`/`interrupted`, shards whose `status.json` cannot
