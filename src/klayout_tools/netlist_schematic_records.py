@@ -315,11 +315,10 @@ def _bracket(
     embedded: bool,
     instance: bytes | None,
     loaded: set[bytes | None],
-    defined: set[bytes | None] | None,
 ) -> tuple[int, bool] | None:
     """For a ``[``, or the ``]`` that closes a definition being read: where
     xschem resumes, and whether it is then reading a definition. ``None`` for
-    any other tag. A definition read here gains its symbol in ``defined``.
+    any other tag.
     """
     if tag.group() == b"]" and embedded:
         return line_end(data, tag.end()), False
@@ -331,8 +330,6 @@ def _bracket(
         end = _skip_embedded(data, line_end(data, tag.end()))
         return line_end(data, end), embedded
     loaded.add(instance)
-    if defined is not None:
-        defined.add(instance)
     return line_end(data, tag.end()), True
 
 
@@ -341,7 +338,6 @@ def records(
     layer_count: int | None = None,
     *,
     loaded: set[bytes | None] | None = None,
-    defined: set[bytes | None] | None = None,
     embedded: bool = False,
     resume: Callable[[Record], int] | None = None,
 ) -> Iterator[Record]:
@@ -353,8 +349,7 @@ def records(
     ``embedded`` set; a ``]`` inside a string does not close it. A definition
     of a symbol already loaded is skipped a line at a time to the first line
     that starts with ``]``, and yields nothing. ``loaded`` holds the symbol
-    references loaded before this sheet, and gains this sheet's; ``defined``
-    gains each reference whose embedded definition is read here. A symbol file
+    references loaded before this sheet, and gains this sheet's. A symbol file
     starts inside its definition: read it with ``embedded=True``, as xschem's
     ``load_sym_def()`` does.
 
@@ -367,7 +362,7 @@ def records(
     instance: bytes | None = None
     pos = 0
     while (tag := TAG_RE.search(data, pos)) is not None:
-        bracket = _bracket(data, tag, embedded, instance, loaded, defined)
+        bracket = _bracket(data, tag, embedded, instance, loaded)
         if bracket is not None:
             pos, embedded = bracket
             continue

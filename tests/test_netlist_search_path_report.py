@@ -11,11 +11,7 @@ import pytest
 from klayout_tools import netlist_xschem
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
-from klayout_tools.netlist_search_path import (
-    REPORT_ENV,
-    symbol_file,
-    symbol_search_path,
-)
+from klayout_tools.netlist_search_path import REPORT_ENV, symbol_search_path
 from klayout_tools.netlist_xschem import (
     FORCED_XSCHEM_TCL,
     STOCK_LIBRARY_TCL,
@@ -202,54 +198,3 @@ def test_real_xschem_lists_the_symbol_path_an_rc_file_left_out(
         "klt_working_directory",
         "klt_stock_library",
     ]
-
-
-# --------------------------------------------------------------------------- #
-# Where xschem opens a symbol reference (issue #10619)
-# --------------------------------------------------------------------------- #
-
-
-def test_symbol_file_takes_the_first_directory_holding_the_reference(tmp_path):
-    """xschem's search path is searched in order; a directory without the
-    file is passed over."""
-    first, second = tmp_path / "first", tmp_path / "second"
-    for directory in (first, second):
-        (directory / "devices").mkdir(parents=True)
-        (directory / "devices" / "res.sym").write_text("v {}\n", encoding="utf-8")
-    reference = "devices/res.sym"
-
-    assert symbol_file(reference, [str(first), str(second)]) == str(
-        first / "devices" / "res.sym"
-    )
-    assert symbol_file(reference, [str(second), str(first)]) == str(
-        second / "devices" / "res.sym"
-    )
-    assert symbol_file(reference, [str(tmp_path / "nowhere"), str(second)]) == str(
-        second / "devices" / "res.sym"
-    )
-
-
-def test_symbol_file_falls_back_to_the_working_directory(tmp_path, monkeypatch):
-    """The working directory is xschem's last resort, and a ``.`` entry is
-    the same directory. Either way the path reported is absolute."""
-    (tmp_path / "foo.sym").write_text("v {}\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-
-    assert symbol_file("foo.sym", []) == str(tmp_path / "foo.sym")
-    assert symbol_file("foo.sym", ["."]) == str(tmp_path / "foo.sym")
-
-
-def test_symbol_file_of_an_absolute_reference(tmp_path):
-    (tmp_path / "abs.sym").write_text("v {}\n", encoding="utf-8")
-
-    assert symbol_file(str(tmp_path / "abs.sym"), []) == str(tmp_path / "abs.sym")
-    assert symbol_file(str(tmp_path / "missing.sym"), []) is None
-
-
-@pytest.mark.parametrize("reference", ["tcleval(foo.sym)", "foo", "dir.sym"])
-def test_symbol_file_of_a_reference_no_file_answers(tmp_path, reference):
-    """A ``tcleval`` reference, a name without ``.sym`` (xschem adds nothing),
-    and a directory are not files xschem read."""
-    (tmp_path / "dir.sym").mkdir()
-
-    assert symbol_file(reference, [str(tmp_path)]) is None

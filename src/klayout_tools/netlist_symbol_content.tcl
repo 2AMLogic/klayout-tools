@@ -1,3 +1,87 @@
+# Observe file resolution during each sheet load. The same resolver is also
+# called for display paths and deck comments, so require a matching new entry
+# in xschem's symbol table before recording a file. Embedded definitions
+# enter that table without a file resolution.
+namespace eval klt_symbol_sources {
+    variable active 0
+    variable next_slot 0
+    variable pending {}
+    variable paths {}
+}
+
+proc klt_symbol_sources::start_sheet {args} {
+    variable active
+    variable next_slot
+    variable pending
+    variable paths
+    catch {
+        if {[dict exists [info frame -1] proc]} {return}
+        if {!$active} {
+            trace add execution ::abs_sym_path leave ::klt_symbol_sources::resolved
+            set active 1
+        }
+        set next_slot [xschem get symbols]
+        set pending {}
+        set paths {}
+    }
+}
+
+proc klt_symbol_sources::confirm_loads {count} {
+    variable next_slot
+    variable pending
+    variable paths
+    for {set slot $next_slot} {$slot < $count} {incr slot} {
+        set name [lindex [xschem symbols $slot] 1]
+        if {[dict exists $pending $slot $name]} {
+            dict set paths [dict get $pending $slot $name] 1
+        }
+        dict unset pending $slot
+    }
+    set next_slot $count
+}
+
+proc klt_symbol_sources::resolved {command code path op} {
+    variable pending
+    catch {
+        if {[dict exists [info frame -1] proc]} {return}
+        set slot [xschem get symbols]
+        confirm_loads $slot
+        if {$code == 0 && [file isfile $path]} {
+            # xschem has already evaluated the name and selected the path.
+            dict set pending $slot [lindex $command 1] [file join [pwd] $path]
+        }
+    }
+}
+
+proc klt_symbol_sources::before_spice {report args} {
+    variable active
+    variable paths
+    catch {
+        # xschem reads lvs_netlist at startup after defining its Tcl commands,
+        # then at the beginning of the top and each nested SPICE export.
+        # A Tcl expression on the sheet can also read it via uplevel #0.
+        if {[dict exists [info frame -1] proc] || [info commands ::is_xschem_file] eq {}} {return}
+        set start ::klt_symbol_sources::start_sheet
+        if {[list enter $start] ni [trace info execution ::is_xschem_file]} {
+            trace add execution ::is_xschem_file enter $start
+        }
+        if {!$active} {return}
+        trace remove execution ::abs_sym_path leave ::klt_symbol_sources::resolved
+        set active 0
+        confirm_loads [xschem get symbols]
+        if {[dict size $paths] == 0} {return}
+        file mkdir [file dirname $report]
+        set channel [open $report ab]
+        try {
+            foreach path [dict keys $paths] {
+                chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]
+            }
+        } finally {
+            close $channel
+        }
+    }
+}
+
 # xschem -n calls set_netlist_dir 0 after loading the top sheet, just before
 # exporting it. After export it restores the sheet and reloads its generators.
 # Inspect the first load: a generator need not emit the same symbol twice.

@@ -8,10 +8,8 @@
   `.sym`). The run now exits `1` with `error.code: "short_drawing_record"`
   and writes nothing, and `error.short_drawing_records` names the file, the
   record and the pin. A finding in a symbol file carries `symbol` in place of
-  `schematic`. The symbol files are found from the instances' references on
-  xschem's symbol search path, so a primitive's symbol is covered although
-  the deck never names it; a symbol no instance names, one a sheet embeds,
-  and a generator program are not read. `L 4 0 0 10 {}` and
+  `schematic`. xschem reports the resolved files it loaded, including symbols
+  used by primitives in subsheets. `L 4 0 0 10 {}` and
   `T {note} 0 0 0 0 0.4 {}` before the pin still generate both. The `symbol`
   field is additive. See `docs/cli/netlist.md`, "A drawing or text record
   short of its numbers takes the next line with it".

@@ -1,4 +1,4 @@
-"""Validate extra symbol directories, capture xschem's path, and resolve symbols."""
+"""Validate extra symbol directories and capture xschem's search path."""
 
 from __future__ import annotations
 
@@ -113,27 +113,6 @@ def symbol_search_path(
             source = SEARCH_SOURCE_RC_OR_DEFAULT
         entries.append({"path": path, "source": source})
     return entries
-
-
-def symbol_file(reference: str, directories: Sequence[str]) -> str | None:
-    """Where xschem opens a symbol ``reference``, or ``None`` when no file
-    of that name is on the path (issue #10619).
-
-    An absolute reference is the path itself. Otherwise xschem looks into
-    each directory of its search path in order, then into its working
-    directory, and stops at the first file it finds. An instance's reference
-    is used as written: xschem does not add ``.sym`` to a bare name.
-    """
-    if os.path.isabs(reference):
-        return reference if os.path.isfile(reference) else None
-    # _launch_xschem inherits klt's working directory.
-    for directory in (*directories, os.getcwd()):
-        candidate = os.path.abspath(
-            os.path.join(os.path.expanduser(directory), reference)
-        )
-        if os.path.isfile(candidate):
-            return candidate
-    return None
 
 
 def search_path_note(entries: list[dict[str, str]] | None) -> str:

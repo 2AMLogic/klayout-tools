@@ -24,10 +24,9 @@ from a sheet's, which is this gate's own concern.
 A symbol file (``.sym``) on disk is read by the same ``load_sym_def()``, so a
 short record before a pin discards the pin with it (issue #10619): the
 subcircuit and each instance of it then lack that port, and the exit status
-says nothing. The decks name a subcircuit's symbol in a ``** sym_path:``
-comment but never a primitive's, so the files are found from the instances'
-references instead, on the symbol search path xschem reported. A symbol a
-sheet embeds is that definition, whatever its file says, and is not read.
+says nothing. The in-process probe records the resolved files as xschem
+loads symbols, including primitives the deck does not name. Embedded
+definitions are read as part of the sheet.
 
 Kept out of :mod:`klayout_tools.netlist_diagnostics`, whose gates read the
 export or xschem's output alone.
@@ -35,7 +34,7 @@ export or xschem's output alone.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator
 from functools import partial
 from typing import Any
 
@@ -189,7 +188,6 @@ def _short_records(
     layer_reports: set[str] | None = None,
     loaded: set[bytes | None] | None = None,
     *,
-    defined: set[bytes | None] | None = None,
     embedded: bool = False,
 ) -> list[tuple[int, int, int, int, str]]:
     """Each drawing or text record in schematic ``data`` whose numbers ran out
@@ -204,8 +202,7 @@ def _short_records(
     not report its layer count; it decides where a record with a rejected
     layer ends, and when it is empty the reader's own position stands.
     ``loaded`` holds the symbol references xschem has loaded before this
-    sheet, and gains this sheet's; ``defined`` gains each reference whose
-    embedded definition is read here. A symbol file starts inside its
+    sheet, and gains this sheet's. A symbol file starts inside its
     definition: read it with ``embedded=True``, as xschem's ``load_sym_def()``
     does, for its reports and its polygon rule.
     """
@@ -215,7 +212,6 @@ def _short_records(
         data,
         layer_count,
         loaded=loaded,
-        defined=defined,
         embedded=embedded,
         resume=resume,
     ):
@@ -250,7 +246,6 @@ def check_no_short_record(
     work_dir: str,
     decks: Iterable[str],
     layer_count: int | None = None,
-    search_path: Sequence[dict[str, str]] | None = None,
 ) -> None:
     """Fail when a drawing or text record that is short of its numbers made
     xschem discard the rest of a later line (issues #10586, #10619).
@@ -266,13 +261,9 @@ def check_no_short_record(
     instance written after it, in the top sheet and in a subcircuit's
     schematic.
 
-    The same reading covers the symbol files the instances load
-    (see :func:`symbols`), found using the reported ``search_path`` entries
-    in order. There the discarded line is a pin, and the port is missing
-    from the subcircuit and from every instance of it. With
-    ``search_path=None``, when klt could not read the search path, no symbol
-    file is read. A symbol that no instance names is not loaded and not read,
-    however short its records.
+    The same reading covers symbol files confirmed by the xschem probe
+    (see :func:`symbols`). A pin discarded there is missing from the
+    subcircuit and from every instance of it.
 
     A record that is short but stops on its own line, such as
     ``T {note} 0 0 0 0 0.4 {}``, costs only that record, and the run passes
@@ -290,7 +281,6 @@ def check_no_short_record(
     count = 0
     listed: list[dict[str, Any]] = []
     loaded: set[bytes | None] = set()
-    defined: set[bytes | None] = set()
 
     def keep(
         where: str,
@@ -321,18 +311,11 @@ def check_no_short_record(
             data,
             [
                 item
-                for item in _short_records(
-                    data, layer_count, layer_reports, loaded, defined=defined
-                )
+                for item in _short_records(data, layer_count, layer_reports, loaded)
                 if item[4] in reported
             ],
         )
-    # A symbol whose definition a sheet embeds is that definition; its file
-    # is not what the run used.
-    directories = (
-        None if search_path is None else [entry["path"] for entry in search_path]
-    )
-    for path, data in symbols(loaded - defined, directories):
+    for path, data in symbols(work_dir):
         keep(
             "symbol",
             path,

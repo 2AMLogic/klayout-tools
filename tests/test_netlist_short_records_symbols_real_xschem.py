@@ -142,30 +142,153 @@ def test_the_symbol_controls_still_generate_both_pins(
     assert json.loads(capsys.readouterr().out)["status"] == "match"
 
 
+@pytest.mark.parametrize(
+    ("reference", "version"),
+    [
+        ("foo.sym", "1.2"),
+        ("./foo.sym", "1.2"),
+        ("tcleval([format foo].sym)", "1.2"),
+        ("foo", "1.0"),
+        ("{directory}/foo.sym", "1.2"),
+    ],
+    ids=["library", "explicit-relative", "evaluated", "legacy", "absolute"],
+)
 def test_a_primitive_symbol_is_rejected_with_no_sym_path_in_the_deck(
-    tmp_path, rcfile, capsys, monkeypatch
+    tmp_path, rcfile, capsys, monkeypatch, reference, version
 ):
-    """A primitive's symbol leaves no ``** sym_path:`` comment, so only the
-    instance's reference names the file."""
+    """The selected symbol can differ from the reference or the library copy."""
     schematic = _symbol_fixture(tmp_path, "L 4 0 0 10", kind="resistor")
+    reference = reference.format(directory=tmp_path)
+    Path(schematic).write_text(
+        _SHEET.replace("file_version=1.2", f"file_version={version}")
+        + f"C {{{reference}}} 0 0 0 0 {{name=x1}}\n",
+        encoding="utf-8",
+    )
+    if reference == "./foo.sym":
+        _shadow_symbol(tmp_path, rcfile, monkeypatch, "L 4 0 0 10 10 {}")
     output = tmp_path / "block.spice"
 
     with monkeypatch.context() as patch:
         _without_the_gate(patch)
         assert main(_argv(schematic, output, rcfile)) == 0
-    assert "sym_path" not in output.read_text(encoding="utf-8")
+    before = output.read_bytes()
+    assert b"sym_path" not in before
     assert _cards_starting(output, "x1") == ["x1 net1 foo"]
     capsys.readouterr()
 
-    assert main(_argv(schematic, output, rcfile)) == 1
+    assert main(_argv(schematic, output, rcfile, "--check")) == 1
+    _assert_missing_pin(capsys, tmp_path / "foo.sym")
+    assert output.read_bytes() == before
 
+    fresh = tmp_path / "fresh.spice"
+    assert main(_argv(schematic, fresh, rcfile)) == 1
+    _assert_missing_pin(capsys, tmp_path / "foo.sym")
+    assert not fresh.exists()
+
+
+def _assert_missing_pin(capsys, symbol):
     error = json.loads(capsys.readouterr().err)["error"]
     assert error["code"] == "short_drawing_record"
     (found,) = error["short_drawing_records"]
-    assert (found["symbol"], found["record"]) == (
-        str(tmp_path / "foo.sym"),
+    assert (found["symbol"], found["record"], found["discarded"]) == (
+        str(symbol),
         "L 4 0 0 10",
+        PIN_Z,
     )
+
+
+def _shadow_symbol(tmp_path, rcfile, monkeypatch, record):
+    library = tmp_path / "library"
+    library.mkdir()
+    _symbol_fixture(library, record, kind="resistor")
+    rc = Path(rcfile)
+    rc.write_text(
+        rc.read_text(encoding="utf-8")
+        + f'set XSCHEM_LIBRARY_PATH "{library}$tcl_platform(pathSeparator)'
+        '$XSCHEM_LIBRARY_PATH"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+
+def test_a_malformed_library_copy_cannot_shadow_an_explicit_relative_symbol(
+    tmp_path, rcfile, capsys, monkeypatch
+):
+    # Both copies would emit the same warning, but only the library copy loses Z.
+    schematic = _symbol_fixture(tmp_path, "L 4 0 0 10 {}", kind="resistor")
+    Path(schematic).write_text(
+        _SHEET + "C {./foo.sym} 0 0 0 0 {name=x1}\n", encoding="utf-8"
+    )
+    _shadow_symbol(tmp_path, rcfile, monkeypatch, "L 4 0 0 10")
+    output = tmp_path / "block.spice"
+
+    assert main(_argv(schematic, output, rcfile)) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "missing fields for LINE" in payload["diagnostics"]["stderr"]
+    assert _cards_starting(output, "x1") == ["x1 net1 net2 foo"]
+    assert main(_argv(schematic, output, rcfile, "--check")) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "match"
+
+
+def test_a_bare_symbol_uses_the_first_library_copy(
+    tmp_path, rcfile, capsys, monkeypatch
+):
+    schematic = _symbol_fixture(tmp_path, "L 4 0 0 10 {}", kind="resistor")
+    _shadow_symbol(tmp_path, rcfile, monkeypatch, "L 4 0 0 10")
+    output = tmp_path / "block.spice"
+
+    assert main(_argv(schematic, output, rcfile)) == 1
+    _assert_missing_pin(capsys, tmp_path / "library" / "foo.sym")
+    assert not output.exists()
+
+
+def test_tcl_can_select_a_symbol_outside_the_startup_search_path(
+    tmp_path, rcfile, capsys
+):
+    schematic = _symbol_fixture(tmp_path, "L 4 0 0 10 {}", kind="resistor")
+    library = tmp_path / "runtime-library"
+    library.mkdir()
+    _symbol_fixture(library, "L 4 0 0 10", kind="resistor")
+    rc = Path(rcfile)
+    with rc.open("a", encoding="utf-8") as handle:
+        handle.write(
+            "proc select_test_symbol {} {\n"
+            "    global XSCHEM_LIBRARY_PATH tcl_platform\n"
+            f'    set XSCHEM_LIBRARY_PATH "{library}$tcl_platform(pathSeparator)'
+            '$XSCHEM_LIBRARY_PATH"\n'
+            "    return foo.sym\n"
+            "}\n"
+        )
+    Path(schematic).write_text(
+        _SHEET
+        + "C {tcleval([lindex [list [select_test_symbol] other.sym] $lvs_netlist])}"
+        " 0 0 0 0 {name=x1}\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "block.spice"
+
+    assert main(_argv(schematic, output, rcfile)) == 1
+    _assert_missing_pin(capsys, library / "foo.sym")
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("embed", ["", " embed=true"])
+def test_the_embedded_definition_wins_over_a_malformed_disk_copy(
+    tmp_path, rcfile, capsys, embed
+):
+    schematic = _symbol_fixture(tmp_path, "L 4 0 0 10", kind="resistor")
+    definition = _CHILD_SYMBOL.replace("type=subcircuit", "type=resistor")
+    Path(schematic).write_text(
+        _SHEET
+        + f"C {{foo.sym}} 0 0 0 0 {{name=x1{embed}}}\n"
+        + f"[\n{definition}{PIN_Z}\n]\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "block.spice"
+
+    assert main(_argv(schematic, output, rcfile)) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "generated"
+    assert _cards_starting(output, "x1") == ["x1 net1 net2 foo"]
 
 
 def test_an_unused_malformed_symbol_beside_the_sheet_leaves_the_export(
@@ -190,9 +313,8 @@ def test_an_unused_malformed_symbol_beside_the_sheet_leaves_the_export(
 def test_a_symbol_only_a_subcircuit_sheet_loads_is_read(
     tmp_path, rcfile, capsys, monkeypatch
 ):
-    """``foo.sch`` places a resistor whose symbol lost a pin. The deck names
-    only ``foo.sym``; the resistor's file is found from the sub-sheet's
-    instance."""
+    """``foo.sch`` places a resistor whose evaluated symbol lost a pin.
+    The deck names only ``foo.sym``."""
     resistor = (
         _CHILD_SYMBOL.replace("type=subcircuit", "type=resistor").replace(
             'format="@name @pinlist @symname"\ntemplate="name=x1"',
@@ -204,7 +326,7 @@ def test_a_symbol_only_a_subcircuit_sheet_loads_is_read(
     schematic = _symbol_fixture(
         tmp_path,
         "B 5 0 0 10 10 {name=outline}",
-        foo_sch_extra="C {bar.sym} 200 0 0 0 {name=R1 value=1k}\n",
+        foo_sch_extra="C {tcleval([format bar].sym)} 200 0 0 0 {name=R1 value=1k}\n",
     )
     output = tmp_path / "block.spice"
 
@@ -219,7 +341,8 @@ def test_a_symbol_only_a_subcircuit_sheet_loads_is_read(
     ] == [f"** sym_path: {tmp_path / 'foo.sym'}"]
     capsys.readouterr()
 
-    assert main(_argv(schematic, output, rcfile)) == 1
+    before = output.read_bytes()
+    assert main(_argv(schematic, output, rcfile, "--check")) == 1
 
     error = json.loads(capsys.readouterr().err)["error"]
     assert error["code"] == "short_drawing_record"
@@ -229,6 +352,12 @@ def test_a_symbol_only_a_subcircuit_sheet_loads_is_read(
         "L 4 0 0 10",
     )
     assert found["discarded"] == "B 5 7.5 -2.5 12.5 2.5 {name=M dir=inout}"
+    assert output.read_bytes() == before
+
+    fresh = tmp_path / "fresh.spice"
+    assert main(_argv(schematic, fresh, rcfile)) == 1
+    assert json.loads(capsys.readouterr().err)["error"] == error
+    assert not fresh.exists()
 
 
 @pytest.mark.parametrize(

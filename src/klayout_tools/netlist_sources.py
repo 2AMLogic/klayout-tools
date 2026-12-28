@@ -1,7 +1,7 @@
 """Which files xschem read for a ``klt netlist`` run.
 
 The schematics are the sheet klt was given and each one the exported decks
-name; the symbol files are those the instances' references load. The gates of
+name; the symbol paths come from the in-process xschem probe. The gates of
 ``klt netlist`` that read them walk each with
 :func:`klayout_tools.netlist_schematic_records.records`.
 """
@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from binascii import unhexlify
+from collections.abc import Iterable, Iterator
 from itertools import chain
+from pathlib import Path
 
-from .netlist_search_path import symbol_file
+#: The probe records paths under the private work directory, one hex-encoded
+#: UTF-8 path per line so filenames can contain line breaks.
+SYMBOL_SOURCES_REPORT = Path(".klt") / "symbol-sources"
 
 #: Each ``** sch_path:`` of an exported deck, with the two lines xschem
 #: writes above it for a subcircuit: ``* expanding   symbol:  gen.py(1) # of
@@ -113,36 +117,23 @@ def schematics(
             yield path, data
 
 
-def symbols(
-    references: Iterable[bytes | None], directories: Sequence[str] | None
-) -> Iterator[tuple[str, bytes]]:
-    """``(path, content)`` of each distinct symbol file xschem loaded from
-    disk for the instances' ``{...}`` ``references`` (issue #10619).
-
-    Each reference is looked up on ``directories``, xschem's symbol search
-    path in order (:func:`klayout_tools.netlist_search_path.symbol_file`).
-    ``None`` means klt could not read that path, and nothing is yielded: a
-    file of the same name elsewhere is not the one xschem read. Callers leave
-    out a symbol whose definition a sheet embeds, since that definition is
-    the symbol whatever its file says. A reference that names no file, such
-    as ``tcleval(...)``, a file that cannot be read here, and a generator
-    program, whose output is what xschem read, are skipped. Yielded in path
-    order, so a report is stable.
-    """
-    if directories is None:
+def symbols(work_dir: str) -> Iterator[tuple[str, bytes]]:
+    """Read each distinct symbol file recorded by xschem, in path order."""
+    try:
+        entries = (Path(work_dir) / SYMBOL_SOURCES_REPORT).read_bytes().splitlines()
+    except OSError:
         return
     located: dict[str, str] = {}
-    for reference in references:
-        if reference is None:
-            continue
-        path = symbol_file(os.fsdecode(reference[1:-1]), directories)
-        if path is None:
-            continue
-        located.setdefault(os.path.realpath(path), path)
-    for real, path in sorted(located.items()):
+    for entry in entries:
         try:
-            with open(real, "rb") as handle:
-                data = handle.read()
+            path = unhexlify(entry).decode("utf-8")
+        except ValueError:
+            continue
+        if os.path.isabs(path) and "\0" not in path:
+            located.setdefault(os.path.realpath(path), path)
+    for path in sorted(located.values()):
+        try:
+            data = Path(path).read_bytes()
         except OSError:
             continue
         if not data.startswith(b"#!"):
