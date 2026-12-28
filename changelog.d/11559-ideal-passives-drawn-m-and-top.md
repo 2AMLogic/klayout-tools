@@ -18,8 +18,9 @@
   Both keys are echoed in `reference_conversion.ideal_passives` and replayed
   by `--check --rerun`. Live-verified with klayout 0.30.12 on the pinned
   `sg13g2.lvs`, on a labelled block holding a 16-unit `cap_cmim` bank and a
-  reversed single unit: without the keys the bank's card reads
-  `device.property` and the reversed card `device.connectivity`; with both
-  the block matches and replays without drift. `sg13cmos5l.lvs` shares the
-  reader but refuses the MIM, Vmim and Metal5 layers before the compare, so
-  the live check is `sg13g2` only.
+  reversed single unit: with neither key the block reads `device.unmatched`
+  and `net.unmatched`; with only `m`, the reversed card reads
+  `device.connectivity`; with only `top`, the bank's card reads
+  `device.property`; with both, the block matches and replays without drift.
+  `sg13cmos5l.lvs` shares the reader but refuses the MIM, Vmim and Metal5
+  layers before the compare, so the live check is `sg13g2` only.

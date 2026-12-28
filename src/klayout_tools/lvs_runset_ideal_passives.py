@@ -25,6 +25,7 @@ import re
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
+from ._jsonnum import is_int
 from ._spice_number import NUMBER_RE, parse
 from ._spice_text import strip_spice_inline_comment
 from ._spice_tokens import split_spice_tokens
@@ -179,21 +180,21 @@ def _node(binding: dict, key: str) -> str:
     return node
 
 
-#: A decimal integer, as the card's ``m=`` is written (ASCII only: ``\d``
-#: would also take Unicode digits).
-_INTEGER = re.compile(r"\+?[0-9]+")
+#: A positive decimal integer, capturing the digits after the optional plus
+#: and leading zeroes (ASCII only: ``\d`` would also take Unicode digits).
+_POSITIVE_INTEGER = re.compile(r"\+?0*([1-9][0-9]*)")
 
 
 def _multiplicity(value: Any) -> str:
     """The drawn ``m`` a binding states (issue #11559): a positive integer,
     as a JSON number or a decimal string, for a card that stands for N
-    parallel PDK units."""
-    integral = isinstance(value, int) and not isinstance(value, bool)
-    if not (integral or isinstance(value, str) and _INTEGER.fullmatch(value)):
-        raise LvsError("m must be a positive integer")
-    if int(value) < 1:
-        raise LvsError("m must be a positive integer")
-    return str(int(value))
+    parallel PDK units. A string is normalized as text: ``int`` raises a bare
+    ``ValueError`` past its digit limit, leading zeroes included."""
+    if is_int(value) and value > 0:
+        return str(value)
+    if isinstance(value, str) and (match := _POSITIVE_INTEGER.fullmatch(value)):
+        return match[1]
+    raise LvsError("m must be a positive integer")
 
 
 def _top_plate_first(nodes: list[str], top: Any) -> None:

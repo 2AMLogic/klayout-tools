@@ -1,8 +1,9 @@
 """Issue #11559, live: on the pinned IHP ``sg13g2.lvs`` reader a MIM
 capacitor's drawn multiplicity is a compared property and its ``mim_top`` /
-``mim_btm`` terminals do not swap, so a schematic card with ``m=1`` and the
-schematic's node order misreads a bank of parallel units (``device.property``)
-and a reversed plate (``device.connectivity``). The layouts are purpose-built:
+``mim_btm`` terminals do not swap. In a block holding both a bank of parallel
+units and a reversed plate, stating only ``top`` leaves ``device.property`` on
+the bank and stating only ``m`` leaves ``device.connectivity`` on the reversed
+card. The layouts are purpose-built:
 the PDK's own ``cap_devices/cap_cmim`` control carries no pin labels, so its
 isolated units are interchangeable and a reversed card pairs with another one.
 ``sg13g2.lvs`` only: ``sg13cmos5l.lvs`` reads the same class but its
@@ -132,9 +133,9 @@ def test_reversed_card_needs_the_plate_order(tmp_path, runset):
 
 def test_block_reads_property_and_connectivity_until_both_keys(tmp_path, runset):
     """The report's block in miniature: a bank of 16 units (``C1``) and one
-    unit whose card is reversed (``C2``). Each missing key leaves the
-    reported finding; both match, and ``--check --rerun`` replays them
-    without drift."""
+    unit whose card is reversed (``C2``). With neither key nothing pairs; each
+    single missing key leaves its reported finding; both match, and
+    ``--check --rerun`` replays them without drift."""
     gds = _layout(tmp_path, [(16, "A"), (1, "C")])
     findings = {}
     for name, bank, unit in (
@@ -151,7 +152,7 @@ def test_block_reads_property_and_connectivity_until_both_keys(tmp_path, runset)
         )
         assert report["status"] == "mismatch"
         findings[name] = _categories(report)
-    assert "device.unmatched" in findings["none"]
+    assert findings["none"] == {"device.unmatched", "net.unmatched"}
     assert "device.connectivity" in findings["m_only"]
     assert "device.property" not in findings["m_only"]
     assert "device.property" in findings["top_only"]

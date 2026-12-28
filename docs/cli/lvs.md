@@ -883,10 +883,12 @@ plate order, so `top` is refused for `R`; `m` is supported for both. Both
 keys are echoed in `reference_conversion.ideal_passives` and replayed by
 `--check REPORT --rerun`. Live-verified with klayout 0.30.12 on the pinned
 `sg13g2.lvs`, on a labelled block holding a 16-unit bank and a reversed
-single unit: without the keys the bank's card reads `device.property` and the
-reversed card `device.connectivity`; with them the block matches and replays
-without drift (`tests/test_lvs_runset_ideal_passives_pinned.py`; hermetic
-coverage in `tests/test_lvs_runset_ideal_passives_drawn.py`).
+single unit. With neither key the block reads `device.unmatched` and
+`net.unmatched`; with only `m`, the reversed card reads
+`device.connectivity`; with only `top`, the bank's card reads
+`device.property`; with both, the block matches and replays without drift
+(`tests/test_lvs_runset_ideal_passives_pinned.py`; hermetic coverage in
+`tests/test_lvs_runset_ideal_passives_drawn.py`).
 
 **Binding an ideal L** (issue #11087). An ideal `L` card binds the same way,
 to `inductor` or `inductor3`, with the geometry the runset's reader takes for

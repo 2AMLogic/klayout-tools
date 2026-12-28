@@ -81,6 +81,27 @@ def test_drawn_facts_reach_the_runset_and_replay(tmp_path, fake_klayout, form, r
     assert replay["fresh"]["reference_conversion"] == conversion
 
 
+@pytest.mark.parametrize(
+    ("literal", "written"),
+    [("+016", "16"), ("0" * 4300 + "1", "1")],
+    ids=["plus-and-zeroes", "past-int-digit-limit"],
+)
+def test_decimal_string_m_is_written_normalized(
+    tmp_path, fake_klayout, literal, written
+):
+    """A decimal string loses its plus and leading zeroes, however many:
+    ``int`` refuses a string past its digit limit even when it spells one."""
+    fake_klayout["netlist_options"]["reference_reader"] = tolerant_spice_reader()
+    request = ideal._request(
+        tmp_path,
+        ".subckt TOP A B\nC1 A B 100p m=1\n.ends\n",
+        ideal_passives={"top": {"C1": {**CAPACITOR, "m": literal}}},
+    )
+    _, seen = ref._capture_reference(request)
+    card = f"C1 A B cap_cmim w=64.5u l=64.5u m={written}"
+    assert card in seen["text"].splitlines()
+
+
 _NOT_INTEGER = "m must be a positive integer"
 _NOT_A_NODE = "top must name one of the card's two nodes: B A"
 
@@ -96,6 +117,8 @@ _NOT_A_NODE = "top must name one of the card's two nodes: B A"
         ("C1 A B 100p m=1", {**CAPACITOR, "m": None}, _NOT_INTEGER),
         ("C1 A B 100p m=1", {**CAPACITOR, "m": "16.0"}, _NOT_INTEGER),
         ("C1 A B 100p m=1", {**CAPACITOR, "m": "1k"}, _NOT_INTEGER),
+        ("C1 A B 100p m=1", {**CAPACITOR, "m": "+000"}, _NOT_INTEGER),
+        ("C1 A B 100p m=1", {**CAPACITOR, "m": "0" * 4301}, _NOT_INTEGER),
         ("R1 A B 1k m=1", {**RESISTOR, "m": 0}, _NOT_INTEGER),
         ("C2 B A 1p m=1", {**CAPACITOR, "top": "Z"}, _NOT_A_NODE),
         ("C2 B A 1p m=1", {**CAPACITOR, "top": True}, _NOT_A_NODE),
