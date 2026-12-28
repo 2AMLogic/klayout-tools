@@ -15,6 +15,7 @@ from ._spice_text import (
 from ._spice_tokens import split_card_assignments, split_spice_tokens
 from ._tcl import tcl_literal
 from .netlist_export import NetlistError
+from .netlist_sources import SYMBOL_SOURCES_REPORT
 
 EMPTY_SYMBOL_CODE = "empty_symbol"
 MISSING_SCHEMATIC_CODE = "missing_schematic"
@@ -30,9 +31,12 @@ def symbol_probe(work_dir: str) -> str:
     """Tcl startup command. Only fixed code and klt's private paths enter Tcl."""
     script = Path(__file__).with_suffix(".tcl")
     report = Path(work_dir) / _REPORT
+    sources = Path(work_dir) / SYMBOL_SOURCES_REPORT
     return (
         f"source {tcl_literal(str(script))}; trace add variable ::netlist_dir read "
-        f"[list klt_check_loaded_symbols {tcl_literal(str(report))}]"
+        f"[list klt_check_loaded_symbols {tcl_literal(str(report))}]; "
+        "trace add variable ::lvs_netlist read "
+        f"[list klt_symbol_sources::before_spice {tcl_literal(str(sources))}]"
     )
 
 
