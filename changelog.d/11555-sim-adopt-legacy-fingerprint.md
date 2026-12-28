@@ -13,8 +13,10 @@
   is refused by name), and the deck must include nothing, since that scheme
   keyed no `.include` closure. Each collected corner must carry the seeds the
   request draws for its unit; one that does not is set aside to run again.
-  The map and checkpoint are rewritten under the current fingerprint, so the
-  next `--resume` needs no flag. `--attach <batch-shards.json>
+  Checkpointed units are taken only from a `checkpoint.json` that records the
+  request's digest (a pre-#8390 client wrote none); otherwise they are
+  collected again from their shard jobs. The map and checkpoint are rewritten
+  under the current fingerprint, so the next `--resume` needs no flag. `--attach <batch-shards.json>
   --collect-partial --adopt-legacy-fingerprint` reports the finished shards
   and writes nothing. Both record what they verified under
   `environment.remote.legacy_fingerprint` (`stored_fingerprint`,

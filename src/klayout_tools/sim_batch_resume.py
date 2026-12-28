@@ -361,12 +361,11 @@ def harvest_resume_shards(
         document[sim_batch_shard_map.REPLACEMENT_JOBS_KEY] = sorted(replacement_jobs)
         _mark_map_collected(path, document, collected_indexes)
     _report_harvest(corners_out, harvested_indexes, path)
+    # An adoption is reported however many shards this harvest collected.
+    block = sim_batch_legacy_fingerprint.harvested_block(adoption)
     if not fleet:
-        return corners_out, engine_version, None
-    harvested = {
-        "fleet": fleet,
-        **sim_batch_legacy_fingerprint.harvested_block(adoption),
-    }
+        return corners_out, engine_version, block or None
+    harvested = {"fleet": fleet, **block}
     set_shared_selection(harvested, fleet)
     return corners_out, engine_version, harvested
 

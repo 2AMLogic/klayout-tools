@@ -15,7 +15,7 @@ import json
 from types import SimpleNamespace
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
-from klayout_tools import sim, sim_checkpoint
+from klayout_tools import sim, sim_batch_shards, sim_checkpoint
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_checkpoint_file import FINGERPRINT_SCHEME_KEY
 from test_sim_batch import (
@@ -121,13 +121,22 @@ def units(campaign, shards) -> list[str]:
 
 
 def legacy_campaign(
-    tmp_path, monkeypatch, *, artifacts=None, mutate=None, prepare=None
+    tmp_path,
+    monkeypatch,
+    *,
+    artifacts=None,
+    mutate=None,
+    prepare=None,
+    checkpointed=CHECKPOINTED,
+    attributed=False,
 ):
     """The campaign an older client left under ``artifacts`` (30 Monte Carlo
     samples in six five-unit shards). Its map carries the pre-#8390
     fingerprint and names its request; its checkpoint holds three shards'
     units; two finished shards were never collected; one shard failed.
-    ``prepare`` may rewrite the deck before the old client submits it."""
+    ``prepare`` may rewrite the deck before the old client submits it.
+    ``attributed`` records the request's digest in the checkpoint; a client of
+    that age wrote none."""
     fleet = Fleet(monkeypatch, mutate=mutate)
     path = _mc_request(tmp_path)
     if prepare is not None:
@@ -148,12 +157,18 @@ def legacy_campaign(
                 "engine_version": "46",
                 "completed": {
                     corner["corner_id"]: corner
-                    for shard in CHECKPOINTED
+                    for shard in checkpointed
                     for corner in fleet.reports[jobs[shard]]["corners"]
                 },
             }
         )
     )
+    if attributed:
+        saved = json.loads(checkpoint_path.read_text())
+        with open(path, encoding="utf-8") as handle:
+            request = json.load(handle)
+        saved["request_sha256"] = sim_batch_shards.resume_request_sha256(request)
+        checkpoint_path.write_text(json.dumps(saved))
     for shard in FAILED:
         fleet.fail(jobs[shard])
     fleet.uploads.clear()

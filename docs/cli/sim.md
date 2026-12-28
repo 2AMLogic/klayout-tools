@@ -8425,11 +8425,12 @@ request did not change. `--adopt-legacy-fingerprint` is the explicit way back
 for exactly that format, on sharded `batch` work only:
 
 - `klt sim <request> --resume --adopt-legacy-fingerprint` (also a
-  `--batch-set` member) verifies the retained state, rewrites the map and
+  `--batch-set` member) validates the whole map, rewrites it and the
   checkpoint under the current fingerprint and scheme, records the adoption
   in the map (`adopted_legacy_fingerprint`: the stored hash and its scheme)
   and resumes: finished units are reused once, only the outstanding ones are
-  submitted. The next `--resume` needs no flag.
+  submitted. A refused map leaves both files as they were. The next
+  `--resume` needs no flag.
 - `klt sim <request> --attach <batch-shards.json> --collect-partial
   --adopt-legacy-fingerprint` reports the finished shards without writing
   anything: the map and checkpoint are left byte for byte. It is refused
@@ -8441,7 +8442,8 @@ pre-#8390 only when its stored fingerprint is *this* request's hash
 recomputed as a client before #8390 computed it (netlist, model library,
 analysis, measurements and corner ids, with no seeds, `.include` closure or
 init lines keyed), so an edited netlist, model library or measurement
-specification is refused as before. On top of that hash the adoption needs
+specification is refused as before. A map that records any
+`fingerprint_scheme` is never adopted. On top of that hash the adoption needs
 evidence for what it cannot hold:
 
 - **The drawn seeds**: the map's `request_sha256` must name this request (a
@@ -8454,12 +8456,18 @@ evidence for what it cannot hold:
 - **The init lines**: the same digest satisfies
   [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)'s rule for a
   map written without its marker.
+- **The checkpoint**: `checkpoint.json` is a separate file, and that hash does
+  not tell apart requests that differ only in what it left unkeyed. Its units
+  are taken only when it records this request's digest. A client older than
+  #8390 wrote none, so its units are collected again from their shard jobs,
+  and run again if those outputs are gone.
 
 Under an adopted map every collected corner must also carry the seeds this
-request draws for its unit. A unit whose worker report names other seeds, or
+request draws for its unit, in that invocation and every later one that
+collects from the map. A unit whose worker report names other seeds, or
 none, is set aside to run again; a client-synthesized report of a unit that
-never ran carries the expected seeds too, so it is no evidence. Both
-`--resume` and the partial attach record what they found under
+never ran carries the expected seeds too, so it is no evidence. Every run that
+reads an adopted map records what it found under
 `environment.remote.legacy_fingerprint`:
 
 ```json
@@ -8477,9 +8485,9 @@ never ran carries the expected seeds too, so it is no evidence. Both
 }
 ```
 
-`verified_units` are the units collected from the fleet in this invocation
-whose evidence matched; a resumed run says on stderr how many checkpointed
-units it kept. `unverified_units` lists each unit set aside with its `reason`
+`verified_units` are the units whose evidence matched: those collected from
+the fleet in this invocation and those kept from the checkpoint at adoption.
+`unverified_units` lists each unit set aside with its `reason`
 (`no worker evidence of the drawn seeds` or `worker evidence names other
 seeds than this request draws`); on `--resume` they run again, and the
 partial attach reports each as `lost_shard` with that reason.

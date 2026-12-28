@@ -98,7 +98,7 @@ from . import (
     sim_batch_complete,
     sim_batch_history,
     sim_batch_launch_fields,
-    sim_batch_legacy_fingerprint,
+    sim_batch_legacy_resume,
     sim_batch_pdk,
     sim_batch_resume,
     sim_batch_reuse,
@@ -2650,7 +2650,8 @@ def _run_sim_corners(
     request = resolved.request
     request_dir = resolved.request_dir
     requested_backend = resolved.requested_backend
-    resume = resolved.resume
+    # A legacy attach writes nothing, its checkpoint included (#11555).
+    resume = resolved.resume and not (adopt_legacy_fingerprint and collect_partial)
     save_mode = resolved.save_mode
     save_vectors = resolved.save_vectors
     complex_vectors = resolved.complex_vectors
@@ -2719,7 +2720,7 @@ def _run_sim_corners(
         pdk_root=(pdk_pin := sim_provenance.deck_pdk_root(provenance_pdk, engine)),
     )
     harvesting = resume and backend == "batch" and attach_job_id is None
-    sim_batch_legacy_fingerprint.adopt_for_resume(
+    sim_batch_legacy_resume.adopt_for_resume(
         artifacts_dir,
         request,
         shard_fingerprint,

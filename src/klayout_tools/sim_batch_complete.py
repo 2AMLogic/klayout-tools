@@ -343,7 +343,10 @@ def reuse_or_harvest(
                 and row.get("job_id")
                 and not sim_batch_observer.is_retired_job(row["job_id"])
             ]
-            harvested = {"fleet": fleet} if fleet else None
+            from .sim_batch_legacy_fingerprint import merged_block
+
+            harvested = {"fleet": fleet} if fleet else {}
+            harvested = {**harvested, **merged_block(remote)} or None  # #11555
             checkpoint.completed.clear()
             checkpoint.engine_version = version
             sim_batch_resume._record_batch_checkpoint(

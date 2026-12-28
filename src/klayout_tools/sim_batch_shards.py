@@ -345,7 +345,7 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
             status = None
         seen = observed_state(status)
         state = seen or "unknown"
-        if seen and not (fleet.manifest is not None and fleet.manifest.read_only):
+        if seen:
             record_observed_launch(fleet.manifest, index, job_id, seen)
     if state in sim_batch.BATCH_TERMINAL_STATES:
         return
@@ -491,6 +491,7 @@ def attach_batch_shards(
             attach_only=True,
             collect_partial=collect_partial,
             legacy_adoption=legacy,
+            read_only=adopt_legacy_fingerprint and collect_partial,
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

@@ -2772,7 +2772,9 @@ def _run_batch(
             adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         )
     if attach_job_id is not None:
-        return attach_recorded_job(
+        from . import sim_batch_legacy_fingerprint
+
+        attached = attach_recorded_job(
             config=config,
             job_id=attach_job_id,
             corner_points=corner_points,
@@ -2787,6 +2789,9 @@ def _run_batch(
             request=request,
             measurements_spec=measurements_spec,
             request_dir=request_dir,
+        )
+        return sim_batch_legacy_fingerprint.verified_attach(
+            attached, artifacts_dir, corner_points, measurements_spec
         )
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).
@@ -3281,6 +3286,7 @@ def _run_batch_fleet(
     job_ceiling: dict[str, Any] | None = None,
     host_budget: int | None = None,
     legacy_adoption: Any = None,
+    read_only: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend's ``hosts > 1`` dispatch: one **job** per shard.
 
@@ -3324,12 +3330,18 @@ def _run_batch_fleet(
     (:mod:`sim_batch_resume_receipt`).
 
     ``legacy_adoption`` (issue #11555) is the ``--attach <shard map>
-    --collect-partial --adopt-legacy-fingerprint`` read of a pre-#8390 map:
-    each collected corner is verified against the request's drawn seeds, the
-    map is never written, and ``environment.remote`` carries
-    ``legacy_fingerprint``.
+    --collect-partial --adopt-legacy-fingerprint`` read of a pre-#8390 map;
+    a map that records an earlier adoption supplies its own. Either way each
+    collected corner is verified against the request's drawn seeds and
+    ``environment.remote`` carries ``legacy_fingerprint``. ``read_only``
+    (that attach form) never writes the map.
     """
-    from . import sim_batch_resume_receipt, sim_batch_shard_map, sim_batch_shards
+    from . import (
+        sim_batch_legacy_fingerprint,
+        sim_batch_resume_receipt,
+        sim_batch_shard_map,
+        sim_batch_shards,
+    )
     from .sim_batch_capacity_retry import retry_capacity_refused
 
     refuse_hosts_over_units(hosts, len(corner_points))
@@ -3368,8 +3380,11 @@ def _run_batch_fleet(
         attach=attach_only,
         host_budget=host_budget,
     )
-    if legacy_adoption is not None and manifest is not None:
-        manifest.read_only = True
+    if manifest is not None:
+        manifest.read_only = read_only
+    legacy_adoption = legacy_adoption or sim_batch_legacy_fingerprint.manifest_adoption(
+        manifest
+    )
     shards = sim_batch_shard_map.fleet_shards(
         manifest, corner_points, hosts, attach_only, config, timeout_s, job_ceiling
     )

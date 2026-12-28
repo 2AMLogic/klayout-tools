@@ -217,3 +217,24 @@ def test_a_mismatch_names_the_scheme_case(tmp_path, recorded, expected):
     assert err.value.code == MISMATCH
     assert "fingerprint: map fp-old, request fp-new" in str(err.value)
     assert expected in str(err.value)
+
+
+def test_partial_attach_leaves_an_unstarted_looking_shard_and_checkpoint_alone(
+    tmp_path, monkeypatch
+):
+    campaign = legacy_campaign(tmp_path, monkeypatch)
+    document = campaign.read_map()
+    document["shards"][0]["state"] = "launching"  # though its job is done
+    campaign.map_path.write_text(json.dumps(document))
+    before = bytes_of(campaign)
+
+    report = campaign.run(
+        resume=True,  # as `options.resume` would: a checkpoint lifecycle
+        attach_job_id=str(campaign.map_path),
+        collect_partial=True,
+        adopt_legacy_fingerprint=True,
+    )
+
+    assert set(campaign.units[0]) <= set(passed(report))
+    assert bytes_of(campaign) == before
+    assert campaign.fleet.uploads == [] and campaign.fleet.launches() == 0

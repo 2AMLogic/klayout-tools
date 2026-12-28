@@ -141,8 +141,8 @@ def test_resume_adopts_map_and_checkpoint_and_runs_only_what_must_run(
     assert block["current_fingerprint"] == campaign.current_fingerprint()
     assert block["fingerprint_scheme"] == FINGERPRINT_SCHEME
     assert block["stored_fingerprint_scheme"] == LEGACY_FINGERPRINT_SCHEME
-    # The fleet's own finished shards are what this invocation verified.
-    assert sorted(block["verified_units"]) == sorted(units(campaign, RETAINED))
+    # Nothing ties this checkpoint to the map's jobs, so they are read again.
+    assert sorted(block["verified_units"]) == sorted(reused)
     assert block["unverified_units"] == []
     assert "so it is adopted under the current one" in capsys.readouterr().err
 
@@ -192,7 +192,9 @@ def test_a_repeat_resume_needs_no_flag_and_loses_no_completed_unit(
         units(campaign, FAILED)
     )
     assert not campaign.map_path.exists()  # a finished sweep drops its map
-    assert "legacy_fingerprint" not in report["environment"]["remote"]
+    # The adoption outlives the invocation that made it.
+    block = report["environment"]["remote"]["legacy_fingerprint"]
+    assert block["stored_fingerprint"] == campaign.stored
 
 
 def test_without_the_flag_a_legacy_map_is_refused_before_any_change(
@@ -224,7 +226,7 @@ def test_resume_runs_units_without_matching_worker_evidence_again(
             else:
                 corner["monte_carlo"]["seed"] += 1
 
-    campaign = legacy_campaign(tmp_path, monkeypatch, mutate=mutate)
+    campaign = legacy_campaign(tmp_path, monkeypatch, mutate=mutate, attributed=missing)
     # Sample 17 sits in the checkpoint; sample 4 on a shard this resume harvests.
     unverified = {campaign.units[shard][at]}
     campaign.fleet.fail_uploads = {1}  # the first replacement job fails

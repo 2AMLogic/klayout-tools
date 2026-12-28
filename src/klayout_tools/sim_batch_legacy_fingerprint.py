@@ -27,13 +27,14 @@ This module is the explicit way back, ``--adopt-legacy-fingerprint``:
   placeholder carries the expected seeds too, so it is no evidence of a run;
   a unit without matching evidence runs again (:func:`verified_result`).
 - **Durable.** ``--resume`` rewrites the map and checkpoint under the current
-  fingerprint and scheme, recording the adoption
-  (:data:`ADOPTED_KEY`), so the next ``--resume`` needs no flag.
+  fingerprint and scheme (:mod:`sim_batch_legacy_resume`), recording the
+  adoption (:data:`ADOPTED_KEY`), so the next ``--resume`` needs no flag. Every
+  later collection from that map verifies worker evidence too, and reports it.
   ``--attach <map> --collect-partial`` never writes: it reports the verified
   units and lists the rest under ``environment.remote.legacy_fingerprint``.
 
-Scope: sharded ``batch`` work in that one legacy format. A map of any other
-scheme is refused with the scheme named.
+Scope: sharded ``batch`` work in that one legacy format, which records no
+scheme. A map that records any scheme is never adopted.
 """
 
 from __future__ import annotations
@@ -48,8 +49,6 @@ from .sim_checkpoint_file import (
     FINGERPRINT_SCHEME,
     FINGERPRINT_SCHEME_KEY,
     LEGACY_FINGERPRINT_SCHEME,
-    _Checkpoint,
-    _load_checkpoint,
 )
 from .sim_errors import SimError
 
@@ -65,6 +64,8 @@ ADOPTED_KEY = "adopted_legacy_fingerprint"
 #: Inside it: ``{corner_id: reason}`` for the legacy checkpoint's corners that
 #: were set aside to run again, so a later report can list them too.
 CHECKPOINT_EXCLUDED_KEY = "checkpoint_unverified"
+#: Inside it: the legacy checkpoint's corners that were kept, likewise.
+CHECKPOINT_VERIFIED_KEY = "checkpoint_verified"
 #: How a refusal names the scheme, with the bound it marks.
 LEGACY_SCHEME = (
     "the pre-#8390 fingerprint scheme (written before #8390 keyed the "
@@ -108,7 +109,7 @@ class LegacyAdoption:
                 "current_fingerprint": self.current,
                 "fingerprint_scheme": FINGERPRINT_SCHEME,
                 "stored_fingerprint_scheme": LEGACY_FINGERPRINT_SCHEME,
-                "verified_units": sorted(self.verified),
+                "verified_units": sorted(set(self.verified) - set(self.unverified)),
                 "unverified_units": [
                     {"corner_id": corner_id, "reason": reason}
                     for corner_id, reason in sorted(self.unverified.items())
@@ -149,23 +150,22 @@ def _resolve(current: ShardFingerprint | None) -> str:
     return str(current() if callable(current) else current)
 
 
-def legacy_of(current: ShardFingerprint | None) -> str | None:
-    """This request's fingerprint as a client before #8390 computed it, or
-    ``None`` when the run cannot recompute it."""
-    from .sim_batch_shard_fingerprint import RunFingerprint
-
-    return current.legacy() if isinstance(current, RunFingerprint) else None
-
-
 def is_legacy(document: dict[str, Any], current: ShardFingerprint | None) -> bool:
     """Whether ``document`` (a shard map) was written for this very request
     under the pre-#8390 scheme and so mismatches the current one. A request
     that scheme hashed the same (no Monte Carlo samples, includes or init
-    lines) is never legacy: its map already matches."""
-    legacy = legacy_of(current)
-    if legacy is None or document.get("fingerprint") != legacy:
+    lines) is never legacy: its map already matches.
+
+    Only a map that records no scheme and mismatches the current hash is a
+    candidate; the legacy hash is not computed for any other."""
+    from .sim_batch_shard_fingerprint import RunFingerprint
+
+    if FINGERPRINT_SCHEME_KEY in document or not isinstance(current, RunFingerprint):
         return False
-    return legacy != _resolve(current)
+    if document.get("fingerprint") == current():
+        return False
+    legacy = current.legacy()
+    return legacy is not None and document.get("fingerprint") == legacy
 
 
 def require_provenance(
@@ -314,7 +314,43 @@ def recorded_adoption(
         isinstance(k, str) and isinstance(v, str) for k, v in excluded.items()
     ):
         adoption.unverified.update(excluded)
+    verified = adopted.get(CHECKPOINT_VERIFIED_KEY)
+    if isinstance(verified, list):
+        adoption.verified.extend(unit for unit in verified if isinstance(unit, str))
     return adoption
+
+
+def manifest_adoption(manifest: Any) -> LegacyAdoption | None:
+    """The adoption recorded in the map ``manifest`` retains, if any: what a
+    dispatch or attach that reads an adopted map verifies its jobs through."""
+    if manifest is None:
+        return None
+    return recorded_adoption(
+        manifest._location, manifest.path, str(manifest._fingerprint)
+    )
+
+
+def merged_block(*environments: dict[str, Any] | None) -> dict[str, Any]:
+    """``{"legacy_fingerprint": ...}`` joining what each phase of one run
+    verified and set aside, or ``{}`` when none of them reports an adoption."""
+    blocks = [
+        block
+        for environment in environments
+        if isinstance(block := (environment or {}).get("legacy_fingerprint"), dict)
+    ]
+    if not blocks:
+        return {}
+    unverified = {
+        row["corner_id"]: row for block in blocks for row in block["unverified_units"]
+    }
+    verified = {unit for block in blocks for unit in block["verified_units"]}
+    return {
+        "legacy_fingerprint": {
+            **blocks[0],
+            "verified_units": sorted(verified - set(unverified)),
+            "unverified_units": [unverified[unit] for unit in sorted(unverified)],
+        }
+    }
 
 
 def verified_entry(
@@ -387,104 +423,24 @@ def notice_unverified(adoption: LegacyAdoption, action: str) -> None:
         )
 
 
-def adopt_for_resume(
+def verified_attach(
+    result: _ShardResult,
     artifacts_dir: str,
-    request: dict[str, Any],
-    current: ShardFingerprint | None,
-    corner_points: list[CornerPoint],
-    *,
-    requested: bool,
-    active: bool,
-) -> LegacyAdoption | None:
-    """``--resume``'s hook, run before the checkpoint is opened.
-
-    ``active`` is the harvest's own gate (``--resume`` on ``batch``, neither
-    dry run, submit-only nor attach). Returns ``None`` when there is nothing
-    to adopt: no map, one already under the current fingerprint, or one of
-    any other scheme -- the harvest's own refusal then follows. A legacy map
-    is refused unless ``requested`` and its provenance verifies; then the map
-    and checkpoint are rewritten under the current fingerprint, so the rest
-    of the run needs no flag, and the adoption is returned."""
+    points: list[CornerPoint],
+    measurements_spec: list[dict[str, Any]],
+) -> _ShardResult:
+    """``--attach <job id>`` beside an adopted map: that job may be one the
+    adoption retained, so its corners get the same check as a harvest's."""
     from . import sim_batch
-    from .sim_batch_launch_seen import publish_shard_map
-    from .sim_checkpoint import _checkpoint_path
 
-    if not active:
-        return None
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     document = read_map(path)
-    if document is None or not is_legacy(document, current):
-        return None
-    require_provenance("--resume", path, document, request)
-    require_resolvable_circuit("--resume", path, current)
-    stored, now = str(document["fingerprint"]), _resolve(current)
-    if not requested:
-        raise SimError(
-            f"--resume: shard map {path} was written under {LEGACY_SCHEME} "
-            f"(fingerprint: map {stored[:12]}, request {now[:12]}); its "
-            "finished units can be verified and kept: re-run with --resume "
-            f"{FLAG}, or delete it or drop --resume",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
-    adoption = LegacyAdoption(path, stored, now)
-    kept = _adopt_checkpoint(
-        _checkpoint_path(artifacts_dir), request, now, corner_points, adoption
+    if document is None:
+        return result
+    adoption = recorded_adoption(document, path, str(document["fingerprint"]))
+    if adoption is None:
+        return result
+    corners, engine_version, environment = verified_result(
+        result, points, measurements_spec, adoption
     )
-    document["fingerprint"] = now
-    document[FINGERPRINT_SCHEME_KEY] = FINGERPRINT_SCHEME
-    document[ADOPTED_KEY] = {
-        "fingerprint": stored,
-        "fingerprint_scheme": LEGACY_FINGERPRINT_SCHEME,
-        **(
-            {CHECKPOINT_EXCLUDED_KEY: adoption.unverified}
-            if adoption.unverified
-            else {}
-        ),
-    }
-    publish_shard_map(path, document)
-    print_diagnostic(
-        f"klt sim: --resume: shard map {path} was written under {LEGACY_SCHEME}; "
-        f"its fingerprint ({stored[:12]}) is this request's under that scheme, "
-        f"so it is adopted under the current one ({now[:12]}); {kept} "
-        "checkpointed unit(s) kept"
-    )
-    notice_unverified(adoption, "--resume")
-    return adoption
-
-
-def _adopt_checkpoint(
-    path: str,
-    request: dict[str, Any],
-    now: str,
-    corner_points: list[CornerPoint],
-    adoption: LegacyAdoption,
-) -> int:
-    """Rewrite a legacy ``checkpoint.json`` under ``now``, keeping the corners
-    whose worker evidence matches this request. The digest the map verified
-    lets the file name this request (so #11270's rule reuses it), and the
-    fingerprint it now carries keys the init lines. Returns how many were
-    kept; nothing is written when none were."""
-    from . import sim_batch_shards
-
-    completed, engine_version, _, _, libraries, _ = _load_checkpoint(
-        path, adoption.stored
-    )
-    by_id = {point.corner_id: point for point in corner_points}
-    verified: dict[str, dict[str, Any]] = {}
-    unverified: dict[str, str] = {}
-    for corner_id, corner in completed.items():
-        point = by_id.get(corner_id)
-        reason = (
-            NO_EVIDENCE
-            if point is None or never_ran(corner)
-            else seed_evidence(corner, point)
-        )
-        if reason is None:
-            verified[corner_id] = corner
-        else:
-            unverified[corner_id] = reason
-    adoption.record(list(verified), unverified)
-    checkpoint = _Checkpoint(path, now)
-    checkpoint.request_sha256 = sim_batch_shards.resume_request_sha256(request)
-    checkpoint.record_many(verified.items(), engine_version, libraries)
-    return len(verified)
+    return corners, engine_version, adoption.attach(environment)
