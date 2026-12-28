@@ -1283,6 +1283,7 @@
         "klayout_tools.place_and_route_macro_pg_pins",
         "klayout_tools.place_and_route_macro_pin_tracks",
         "klayout_tools.place_and_route_m4_grid",
+        "klayout_tools.place_and_route_m4_grid_rules",
         "klayout_tools.place_and_route_min_area",
         "klayout_tools.place_and_route_min_area_limits",
         "klayout_tools.place_and_route_min_area_patches",
