@@ -3968,7 +3968,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   with klt sim <request> --job-status <id>; cancel it with klt sim <request>
   --cancel <id>`
   ([#11334](https://github.com/2AMLogic/klayout-tools/issues/11334)). A job
-  left earlier without a withdrawal was named when it was left. Each job with
+  left earlier without a withdrawal was named when it was left. The notice
+  uses each job's own launch result. If a paid launch timed out and the fleet
+  could not confirm its outcome, the notice names `batch_launch_unknown` and
+  warns that the job may still start. Check it with `--job-status`. Only a
+  shard with a confirmed capacity refusal and no evidence of a launch gets
+  queued-job cancellation advice. Each job with
   a confirmed allocation, an acknowledged launch, or an observed non-pending
   state is reported separately as possibly running uncollected, with status
   advice. Its notice omits the cancel command because the fleet's manual cancel

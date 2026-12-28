@@ -241,16 +241,17 @@ def test_the_text_qualifies_the_disposition_and_names_how_to_inspect():
 
 
 @pytest.mark.parametrize(
-    "state, evidence, detail",
+    "state, evidence, code, detail",
     [
-        ("pending", {"allocation_confirmed": True}, "fleet confirmed an allocation"),
-        ("pending", {"launch_acknowledged": True}, "allocation is unconfirmed"),
-        ("running", {}, "last observed state was running"),
+        ("pending", {"allocation_confirmed": True}, _CODE, "confirmed an allocation"),
+        ("pending", {"launch_acknowledged": True}, _CODE, "allocation is unconfirmed"),
+        ("running", {}, _CODE, "last observed state was running"),
+        ("pending", {}, None, "the launch outcome is unconfirmed"),
     ],
 )
-def test_a_possible_live_job_is_not_described_as_queued(state, evidence, detail):
+def test_possible_live_job_is_not_described_as_queued(state, evidence, code, detail):
     message = staged_member_message(
-        "r.json", "j1", {"last_state": state, **evidence}, code=_CODE
+        "r.json", "j1", {"last_state": state, **evidence}, code=code
     )
     assert detail in message and "may be running uncollected" in message
     assert "--job-status j1" in message
@@ -264,18 +265,16 @@ def test_unfinished_snapshot_preserves_allocation_and_omits_retired_jobs():
     tracker.on_state("finished", "done")
     tracker.on_job("queued")
     tracker.on_launched("allocated", True)
+    tracker.on_job("acknowledged")
+    tracker.on_launch_error("acknowledged", _CODE)
     tracker.on_launched("acknowledged", False, defer_unconfirmed=False)
     _, jobs = tracker.unfinished_snapshot()
     assert set(jobs) == {"queued", "allocated", "acknowledged"}
     assert jobs["allocated"]["allocation_confirmed"] is True
     assert jobs["acknowledged"]["launch_acknowledged"] is True
+    assert "launch_error" not in jobs["acknowledged"]
     assert tracker.pending_job() == "queued"
     assert all("launch_acknowledged" not in row for row in tracker.summary(None))
-
-
-# --------------------------------------------------------------------------- #
-# A set member: final exhaustion after a retry
-# --------------------------------------------------------------------------- #
 
 
 def _cli_set(
@@ -408,16 +407,18 @@ def test_set_notice_distinguishes_allocated_and_refused_shards(
             line
             for line in lines
             if line.startswith("klt sim: notice:")
-            and f"batch job {row['job_id']} (batch_no_capacity)" in line
+            and f"batch job {row['job_id']} " in line
         ]
         assert f"klt sim {shlex.quote(str(path))} --job-status {row['job_id']}" in line
         if row is allocated:
+            assert "batch_no_capacity" not in line
             assert (
                 "fleet confirmed an allocation" in line
                 and "may be running uncollected" in line
             )
             assert "--cancel" not in line and "not launched" not in line
         else:
+            assert "(batch_no_capacity)" in line
             assert _STILL_QUEUED in line and f"--cancel {row['job_id']}" in line
     assert fleet.argvs_matching("cancel") == []
 

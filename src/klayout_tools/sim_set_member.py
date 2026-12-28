@@ -300,7 +300,7 @@ def run_with_capacity_retries(
                 path, tracker, limit, "launch_refusal", cancel, budget_s
             )
             if number is None:
-                _announce_staged_jobs(path, tracker, exc.code)
+                _announce_staged_jobs(path, tracker, exc.code, raised=True)
                 raise
             code = exc.code
         else:
@@ -328,12 +328,13 @@ def run_with_capacity_retries(
         capacity_retry = True
 
 
-def _announce_staged_jobs(path: str, tracker: _ShardTracker, code: str | None) -> None:
-    """Name the jobs a member ending on a capacity ``code`` leaves on the fleet."""
+def _announce_staged_jobs(
+    path: str, tracker: _ShardTracker, code: str | None, *, raised: bool = False
+) -> None:
     if code in CAPACITY_CODES:
         tracker.refresh_allocations()
         _, jobs = tracker.unfinished_snapshot()
-        announce_staged_jobs(path, jobs, code=code)
+        announce_staged_jobs(path, jobs, refusal=code if raised else None)
 
 
 def _raise_exhausted_stall(

@@ -17,6 +17,7 @@ from .sim_batch_observer import (
     FleetAllocations,
     JobObserver,
 )
+from .sim_batch_refusal import LAUNCH_UNKNOWN
 from .sim_errors import ShardDispatchClosed, SimError
 
 if TYPE_CHECKING:
@@ -32,12 +33,15 @@ class _Stall(NamedTuple):
 
 
 def _unallocated_pending(job: dict[str, Any]) -> bool:
-    return job["last_state"] == "pending" and not job.get("allocation_confirmed")
+    """A timed-out paid launch can still start despite a missing status."""
+    return (
+        job["last_state"] == "pending"
+        and not job.get("allocation_confirmed")
+        and job.get("launch_error") != LAUNCH_UNKNOWN
+    )
 
 
 class _ShardTracker:
-    """Per-member shard state and retry bookkeeping shared by worker and scheduler."""
-
     def __init__(
         self,
         clock: Callable[[], float] = time.monotonic,
@@ -65,13 +69,13 @@ class _ShardTracker:
         capacity_retries: int,
         launch_budget_s: float | None,
     ) -> JobObserver:
-        """Callbacks shared by the worker's submit, attach and inventory paths."""
         return JobObserver(
             path,
             record_job,
             self.on_state,
             self.on_failure,
             self.on_awaiting_retry,
+            on_launch_error=self.on_launch_error,
             on_launched=partial(
                 self.on_launched, defer_unconfirmed=bool(capacity_retries)
             ),
@@ -106,18 +110,20 @@ class _ShardTracker:
     def on_launched(
         self, job_id: str, allocated: bool, *, defer_unconfirmed: bool = True
     ) -> None:
-        """A successful launch can still be booting without status.json.
-
-        With set retries enabled the worker verifies unconfirmed allocation.
-        Otherwise an unconfirmed launch remains subject to the stall budget.
-        """
+        """Clear a prior refusal even if the retry is still booting (#9725)."""
         with self._lock:
             self._register_pending(job_id)
             self._historical_jobs.discard(job_id)
             job = self._jobs[job_id]
+            job.pop("launch_error", None)
             job.update(launch_acknowledged=True, defer_unconfirmed=defer_unconfirmed)
             if allocated:
                 job["allocation_confirmed"] = True
+
+    def on_launch_error(self, job_id: str, code: str | None) -> None:
+        with self._lock:
+            if job_id in self._jobs:
+                self._jobs[job_id]["launch_error"] = code
 
     def bind_allocation_record(
         self, config: BatchConfig, job_id: str, record: AllocationRecord
@@ -127,7 +133,6 @@ class _ShardTracker:
             self._allocation_records[job_id] = record
 
     def finish_allocation_records(self) -> None:
-        """Hand off unfinished records after the worker releases its output lock."""
         with self._lock:
             fleet = self._fleet
             records = [
@@ -151,7 +156,6 @@ class _ShardTracker:
         return job_id in seen
 
     def refresh_allocations(self) -> bool:
-        """Replay sibling observations on the owning worker before withdrawal."""
         with self._lock:
             fleet = self._fleet
         return fleet is not None and self.on_inventory(fleet, set())
@@ -159,7 +163,6 @@ class _ShardTracker:
     def _confirm_listed(
         self, seen: set[str] | frozenset[str], listed: set[str]
     ) -> bool:
-        """Remember instances for this member without reviving completed jobs."""
         writers = []
         with self._lock:
             active = False
@@ -224,7 +227,6 @@ class _ShardTracker:
                 job["since"] = self._clock()
 
     def _failed_job(self) -> tuple[str, dict[str, Any]] | None:
-        """An observed failed shard, preferring one with a runner error (lock held)."""
         first_failed = None
         for job_id, job in self._active_jobs():
             if job["last_state"] != "failed":
@@ -464,7 +466,7 @@ class _ShardTracker:
     def unfinished_snapshot(
         self,
     ) -> tuple[BatchConfig | None, dict[str, dict[str, Any]]]:
-        """Active nonterminal jobs, with their allocation evidence and fleet."""
+        """Active nonterminal jobs with their launch evidence and fleet."""
         with self._lock:
             return self._fleet, {
                 job_id: dict(job)

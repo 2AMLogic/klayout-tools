@@ -369,6 +369,9 @@ class _AdmissionFleet(_FakeRunner):
                 assert current_job_observer() is None
                 self.held_reads.append((job_id, timeout_s))
                 reads = sum(job == job_id for job, _ in self.held_reads)
+                if member == "req1" and reads == 1:
+                    # Text-mode subprocess decoding fails before JSON parsing.
+                    b"\xff".decode("utf-8")
                 # A missing/malformed status, timeout and even running state
                 # must leave this slot charged until a terminal read succeeds.
                 if reads == 3:

@@ -13,7 +13,7 @@ or a set member whose capacity wait and retries are spent
 :func:`klayout_tools.sim_set_member.run_with_capacity_retries`): its id, its
 disposition as this client knows it, and how to inspect or clear it. The
 submit and launch refusal alone establish only a qualified queued disposition;
-positive evidence of an allocation or an acknowledged launch needs a different
+an unknown launch outcome or evidence of an allocation needs a different
 notice. A batch set also reads the terminal status of a retained job while
 waiting to re-fill that member's slot.
 
@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._broken_pipe import print_best_effort
 from .sim_batch_contract import BATCH_TERMINAL_STATES, BatchError
-from .sim_batch_refusal import shell_arg
+from .sim_batch_refusal import LAUNCH_UNKNOWN, RETRYABLE_LAUNCH_CODES, shell_arg
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -80,35 +80,42 @@ def staged_job_message(job_id: str, code: str, reason: str) -> str:
 
 
 def staged_member_message(
-    request: str, job_id: str, job: dict[str, Any], *, code: str
+    request: str, job_id: str, job: dict[str, Any], *, code: str | None
 ) -> str:
-    """Describe one uncollected job using the member's allocation evidence."""
+    """Describe one uncollected job using only its own launch and fleet evidence."""
     if job.get("allocation_confirmed"):
         evidence = "the fleet confirmed an allocation"
     elif job["last_state"] != "pending":
         evidence = f"the last observed state was {_escaped(job['last_state'])}"
     elif job.get("launch_acknowledged"):
         evidence = "the launch was acknowledged but allocation is unconfirmed"
+    elif code == LAUNCH_UNKNOWN:
+        evidence = "the paid launch timed out and the job may still start"
+    elif code not in RETRYABLE_LAUNCH_CODES:
+        evidence = "the launch outcome is unconfirmed"
     else:
         evidence = None
     disposition = (
-        f"left submitted and not collected by this client -- {evidence}, "
-        "so it may be running uncollected"
+        f"left submitted and not collected by this client -- {evidence}. "
+        "The job may be running uncollected"
         if evidence
         else _QUEUED
     )
+    label = f" ({_escaped(code)})" if code else ""
     return (
-        f"klt sim: notice: {_escaped(request)}: batch job {_escaped(job_id)} ({code}) "
+        f"klt sim: notice: {_escaped(request)}: batch job {_escaped(job_id)}{label} "
         f"{disposition}; {staged_advice(request, job_id, queued=evidence is None)}"
     )
 
 
 def announce_staged_jobs(
-    request: str, jobs: dict[str, dict[str, Any]], *, code: str
+    request: str, jobs: dict[str, dict[str, Any]], *, refusal: str | None = None
 ) -> None:
-    """Name each active uncollected job separately as its member ends."""
+    """Only a lone job can inherit a refusal raised by the member itself."""
+    fallback = refusal if len(jobs) == 1 else None
     for job_id, job in jobs.items():
-        print_best_effort(staged_member_message(request, job_id, job, code=code))
+        outcome = job.get("launch_error", fallback)
+        print_best_effort(staged_member_message(request, job_id, job, code=outcome))
 
 
 def read_terminal_state(config: BatchConfig, job_id: str) -> str | None:
@@ -121,7 +128,7 @@ def read_terminal_state(config: BatchConfig, job_id: str) -> str | None:
             job_id,
             lambda argv, timeout: sim_batch._run_subprocess(argv, min(timeout, 30.0)),
         )
-    except BatchError:
+    except (BatchError, UnicodeDecodeError):
         return None
     state = (status or {}).get("state")
     return state if isinstance(state, str) and state in BATCH_TERMINAL_STATES else None
