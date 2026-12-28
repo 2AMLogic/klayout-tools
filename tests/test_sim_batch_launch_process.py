@@ -9,6 +9,7 @@ means neither is still running.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -33,6 +34,8 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups")
 WAIT_S = 30.0
 #: The grace the tests' clients give a launcher between SIGTERM and SIGKILL.
 GRACE_S = 2.0
+#: Characters at the end of each captured client stream a stall report shows.
+_TAIL_CHARS = 2000
 
 _LAUNCHER = """#!/usr/bin/env bash
 if [ "$1" = status ]; then cat "$FAKE_DIR/inventory.json"; exit; fi
@@ -110,6 +113,25 @@ class _Fleet:
             for path in self.root.glob("pids.*")
         }
 
+    def recorded(self) -> tuple[dict[str, list[int]], str | None]:
+        """:meth:`running`, or no launchers and why their records cannot be
+        read."""
+        try:
+            return self.running(), None
+        except (OSError, ValueError) as exc:
+            return {}, f"launcher state unavailable: {exc}"
+
+    def progress(self) -> list[str]:
+        """One line per recorded launcher: the state of each pid it recorded,
+        or why that cannot be read."""
+        recorded, problem = self.recorded()
+        if problem is not None:
+            return [problem]
+        return [
+            f"{job_id}: " + ", ".join(f"pid {pid} {_proc_state(pid)}" for pid in pids)
+            for job_id, pids in recorded.items()
+        ]
+
     def exit_traps(self) -> list[str]:
         log = self.root / "exit-traps"
         return sorted(log.read_text().split()) if log.exists() else []
@@ -143,7 +165,8 @@ class _Fleet:
 def fleet(tmp_path):
     fake = _Fleet(tmp_path)
     yield fake
-    for pids in fake.running().values():  # a failed test must not leak sleepers
+    recorded, _ = fake.recorded()
+    for pids in recorded.values():  # a failed test must not leak sleepers
         for pid in pids:
             if not _is_gone(pid):
                 os.kill(pid, signal.SIGKILL)
@@ -156,16 +179,24 @@ def _wait_for(condition, what: str) -> None:
         time.sleep(0.05)
 
 
-def _is_gone(pid: int) -> bool:
+def _proc_state(pid: int) -> str:
+    """``gone``, ``zombie``, ``running (<kernel state>)`` or ``unknown``."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
-        return True
+        return "gone"
+    except OSError:
+        return "unknown"
     try:  # a zombie still answers signal 0, but is not running
         stat = Path(f"/proc/{pid}/stat").read_text()
     except OSError:
-        return False
-    return stat.rsplit(")", 1)[1].split()[0] == "Z"
+        return "unknown"
+    state = stat.rsplit(")", 1)[1].split()[0]
+    return "zombie" if state == "Z" else f"running ({state})"
+
+
+def _is_gone(pid: int) -> bool:
+    return _proc_state(pid) in ("gone", "zombie")
 
 
 def _assert_launchers_end(fleet: _Fleet) -> None:
@@ -176,12 +207,27 @@ def _assert_launchers_end(fleet: _Fleet) -> None:
             _wait_for(lambda p=pid: _is_gone(p), f"process {pid} of {job_id}")
 
 
+class _ClientStalled(subprocess.TimeoutExpired):
+    """The timeout :meth:`_Client.finish` ran into, then what the client had
+    printed, what its launchers were doing at the deadline and what the
+    forced exit left behind."""
+
+    def __init__(self, timeout: subprocess.TimeoutExpired, report: str) -> None:
+        super().__init__(timeout.cmd, timeout.timeout, timeout.output, timeout.stderr)
+        self.original = timeout
+        self.report = report
+
+    def __str__(self) -> str:
+        return f"{self.original}\n{self.report}"
+
+
 class _Client:
     """A real ``klt sim`` process in a process group of its own."""
 
     def __init__(
         self, fleet: _Fleet, args: list[str], *, mode: str = "hang", grace=GRACE_S
     ) -> None:
+        self.fleet = fleet
         self.stdout = fleet.root / "client.out"
         self.stderr = fleet.root / "client.err"
         with self.stdout.open("w") as out, self.stderr.open("w") as err:
@@ -201,13 +247,72 @@ class _Client:
 
         _wait_for(ready, what)
 
-    def finish(self) -> tuple[int, str, str]:
+    def finish(self, timeout_s: float = WAIT_S) -> tuple[int, str, str]:
+        """The client's exit code and captured output. A client still running
+        after ``timeout_s`` is killed with its launchers and reaped, and the
+        timeout is raised with what it had printed and what they were doing
+        at the deadline; with none of that readable, as it was."""
         try:
-            code = self.process.wait(timeout=WAIT_S)
+            code = self.process.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            at_deadline = None
+            with contextlib.suppress(OSError):
+                at_deadline = self._at_deadline()
+            left = self._force_exit(timeout_s)
+            if at_deadline is None:
+                raise
+            raise _ClientStalled(exc, f"{at_deadline}\n{left}") from exc
         finally:
             if self.process.poll() is None:
-                self.process.kill()
+                _kill_group(self.process)
         return code, self.stdout.read_text(), self.stderr.read_text()
+
+    def _at_deadline(self) -> str:
+        """The client, its launchers and its output as they were when the
+        wait ran out, read before anything is killed."""
+        pid = self.process.pid
+        return "\n".join(
+            [
+                f"client pid {pid} {_proc_state(pid)}; launchers at the deadline:",
+                *(self.fleet.progress() or ["no launcher recorded its pids"]),
+                f"client stdout (last {_TAIL_CHARS} characters):\n{_tail(self.stdout)}",
+                f"client stderr (last {_TAIL_CHARS} characters):\n{_tail(self.stderr)}",
+            ]
+        )
+
+    def _force_exit(self, timeout_s: float) -> str:
+        """SIGKILL the client's group and reap it, then every recorded
+        launcher; what is left once that is done."""
+        _kill_group(self.process)
+        code = self.process.wait()
+        recorded, _ = self.fleet.recorded()
+        pids = [pid for group in recorded.values() for pid in group]
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        deadline = time.monotonic() + timeout_s
+        while any(not _is_gone(pid) for pid in pids) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        left = [f"pid {pid} {_proc_state(pid)}" for pid in pids if not _is_gone(pid)]
+        return "\n".join(
+            [
+                f"after SIGKILL: client reaped with code {code};",
+                *(left or ["every recorded launcher is gone"]),
+            ]
+        )
+
+
+def _kill_group(process: subprocess.Popen) -> None:
+    """SIGKILL a session-leading process with its whole group."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def _tail(path: Path) -> str:
+    """The last ``_TAIL_CHARS`` of a captured stream, saying how much was cut."""
+    text = path.read_text(errors="replace")
+    cut = len(text) - _TAIL_CHARS
+    return f"[... {cut} more characters]\n{text[-_TAIL_CHARS:]}" if cut > 0 else text
 
 
 def _launchers_up(client: _Client, fleet: _Fleet, count: int) -> None:
@@ -336,6 +441,68 @@ def test_interrupted_submit_only_names_the_job(fleet):
     assert code == 1, err
     assert fleet.launches()[0] in err and "Traceback" not in err
     _assert_launchers_end(fleet)
+
+
+@pytest.mark.parametrize("launched", [True, False])
+def test_a_frozen_client_outlives_its_wait_is_ended_and_reported(fleet, launched):
+    client = _Client(fleet, [fleet.request(), "--backend", "batch", "--format", "json"])
+    if launched:
+        _launchers_up(client, fleet, 1)
+    client.process.send_signal(signal.SIGSTOP)  # frozen: it never ends a launcher
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        client.finish(timeout_s=0.5)
+
+    report = str(caught.value)
+    assert "timed out after 0.5 seconds" in report
+    assert f"client pid {client.process.pid} running (T)" in report
+    assert "client reaped with code -9" in report
+    assert client.process.returncode == -signal.SIGKILL
+    if not launched:
+        assert "no launcher recorded its pids" in report
+        return
+    [job_id] = fleet.launches()
+    [launcher, sleeper] = fleet.running()[job_id]
+    assert f"{job_id}: pid {launcher} running" in report
+    assert f"pid {sleeper} running" in report
+    assert f"submitting to s3://<bucket>/jobs/{job_id}" in report
+    assert "every recorded launcher is gone" in report
+    assert all(_is_gone(pid) for pid in (launcher, sleeper))
+
+
+def test_an_unreadable_client_stream_leaves_the_timeout_as_it_was(fleet):
+    client = _Client(fleet, [fleet.request(), "--backend", "batch", "--format", "json"])
+    _launchers_up(client, fleet, 1)
+    client.process.send_signal(signal.SIGSTOP)
+    client.stderr = fleet.root  # a directory: the capture cannot be read
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        client.finish(timeout_s=0.5)
+
+    assert (
+        type(caught.value) is subprocess.TimeoutExpired
+        and caught.value.__cause__ is None
+    )
+    assert "timed out after 0.5 seconds" in str(caught.value)
+    assert "launchers at the deadline" not in str(caught.value)
+    assert client.process.returncode == -signal.SIGKILL
+    _assert_launchers_end(fleet)
+
+
+def test_launcher_progress_names_each_pid_or_why_it_cannot(fleet):
+    live = subprocess.Popen(["sleep", "300"])
+    dead = subprocess.Popen(["true"])
+    _wait_for(lambda: _proc_state(dead.pid) == "zombie", "the exited process")
+    (fleet.root / "pids.job-1").write_text(f"{live.pid} {dead.pid}")
+    [line] = fleet.progress()
+    assert line.startswith(f"job-1: pid {live.pid} running (")
+    assert line.endswith(f", pid {dead.pid} zombie")
+    live.kill()
+    live.wait()
+    dead.wait()
+    assert fleet.progress() == [f"job-1: pid {live.pid} gone, pid {dead.pid} gone"]
+    (fleet.root / "pids.job-1").write_text("half wr")
+    assert fleet.progress() == [
+        "launcher state unavailable: invalid literal for int() with base 10: 'half'"
+    ]
 
 
 def _run(fleet: _Fleet, mode: str, timeout_s: float = 30.0):
