@@ -1206,9 +1206,10 @@ quadrature. `examples/em/substrate_eddy/results.json` records the solver
 revision, parameters, mesh sizes, residuals, iterations and impedances.
 
 **Fixture.** A square loop of four 2 x 2 um bars, 100 um outside. The
-bar bottoms are 5 um above the wafer surface, which is 2 um above the top
-of a 3 um epi (er 3.9). The 750 um 0.01 ohm cm (1e4 S/m, er 11.9) wafer
-has a perfect ground plane at its back, with er 3.9 above the loop, at
+3 um epi (er 3.9) sits on the wafer surface. The bar bottoms are 2 um
+above the epi, 5 um above the wafer surface. The 750 um 0.01 ohm cm
+(1e4 S/m, er 11.9) wafer has a perfect ground plane at its back, with
+er 3.9 above the loop, at
 1 GHz and 10 GHz. `klt mom` carries a box's current between the centres of
 its end faces, so each box here ends at the corner-square centres (1 and
 99 um) and the four 98 um centrelines close. The mesh-path checks above use
@@ -1230,8 +1231,8 @@ scales as `1/w^2` and buried the inductive reaction by five orders of
 magnitude, so the corners now route the current exactly (the driver's module
 docs). Each side is compared as conductivity on minus off. The sigma-off
 value is not zero on either side: on `klt mom` it is the image of the loop
-in the ground plane 1500 um down, `-j3.34e-5` and `-j3.34e-4` ohm, and the
-subtraction removes it the same way from both.
+in the ground plane at the back of the wafer, `-j3.34e-5` and `-j3.34e-4` ohm.
+The subtraction removes it the same way from both.
 
 **Mesh and box.** The four coarse boxes use the same cells in their shared
 volume, with 2 µm initial lateral and depth steps; each larger one lands
@@ -1356,16 +1357,20 @@ are the next steps.
   corner square, from the middle of the face it enters to the middle of the
   face it leaves, where the `klt mom` centrelines meet at the corner-square
   centre. The loop it encloses is 2 µm² smaller out of 9604 µm². Scaling the
-  `klt mom` loop laterally by `sqrt(1 - 2 / 98²)` at the same height lowers
-  its 10 GHz `dR` by 0.25 mΩ and `d(ωL)` by 0.11 mΩ (1 GHz `dR` by
-  0.006 mΩ). The corner routing lowers the FEM value, so correcting for it
-  widens the gap, and it is five times too small for it.
-- *Bar cross-section.* The FEM carries the current in a 2 × 2 µm volume;
-  the correction is the double line integral on the bar's centreline. The
-  kernel is smooth on the bar's scale (its shortest decay length is the
-  18 µm to the ground-plane image), but this was not measured: an FEM run
-  with `--bar-width-um 1 --bar-thickness-um 1` would measure it, at the
-  price of changing the mesh next to the bars with it.
+  `klt mom` loop laterally by `sqrt(1 - 2 / 98²)` at the same height changes
+  its 10 GHz `dR` by −0.247 mΩ and `d(ωL)` by +0.224 mΩ (1 GHz `dR` by
+  −0.006 mΩ). Substituting the scaled MoM loop widens the 10 GHz FEM − MoM
+  resistance gap from +0.582 to +0.830 mΩ. The original +1.247 mΩ gap
+  was about five times the size of the shift. The current +0.582 mΩ gap
+  is 2.35 times its size.
+- *Bar cross-section.* The FEM carries current through a 2 × 2 µm
+  cross-section. The MoM correction integrates along the bar centreline at +6 µm. The
+  vertical round trip to the conducting wafer surface at 0 µm is 12 µm.
+  With conductivity off, the image path to the ground plane at −750 µm and
+  back is 1,512 µm. These lengths exceed the bar dimensions, but the
+  cross-section effect remains unmeasured. An FEM run with
+  `--bar-width-um 1 --bar-thickness-um 1` would probe it while also
+  changing the mesh next to the bars.
 - *Full wave against magneto-quasistatic.* The correction drops the
   displacement current and retardation; at 10 GHz the wafer's displacement
   current is `ωε / σ = 6.6e-4` of its conduction current and the retardation

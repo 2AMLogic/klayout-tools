@@ -356,7 +356,14 @@ def adopt_runs(paths: list[Path], fem: dict[str, Any]) -> None:
     A run already in hand under the same name must be the same run.
     """
     for path in paths:
-        for name, run in json.loads(path.read_text()).get("fem", {}).items():
+        try:
+            replay = json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"cannot read adopted replay {path}: {exc}") from exc
+        runs = replay.get("fem") if isinstance(replay, dict) else None
+        if not isinstance(runs, dict) or not runs:
+            raise ValueError(f"adopted replay {path} needs a nonempty 'fem' map")
+        for name, run in runs.items():
             if name not in FEM_RUNS:
                 raise ValueError(
                     f"adopted FEM run {name!r} from {path} is not a preset"
@@ -369,7 +376,7 @@ def adopt_runs(paths: list[Path], fem: dict[str, Any]) -> None:
 
 
 def collect_results(args: argparse.Namespace, out: Path) -> dict[str, Any]:
-    recorded = out if args.fem or out.exists() else _RESULTS
+    recorded = out if args.fem or args.adopt or out.exists() else _RESULTS
     results = json.loads(recorded.read_text()) if recorded.exists() else {}
     fem = results.get("fem", {})
     adopt_runs(args.adopt or [], fem)

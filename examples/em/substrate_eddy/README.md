@@ -64,9 +64,12 @@ not match the preset it is stored under. After editing the driver, run
 without `--only`. Replays that write the same output wait their turn, so each
 reads the runs saved by the previous writer. Leave the hidden sibling lock
 file (for example, `.replay.json.lock`) in place while replays are running.
-Different outputs can run concurrently; `--adopt <output>` then takes the
-FEM runs such replays recorded into the output being written (with `--fem` it
-needs `--only`, since a full replay solves every run). The error
+Replays with different outputs can run concurrently. Collect their results with
+`--adopt a.json --adopt b.json --out combined.json`. A new destination starts
+with only the supplied FEM runs. An existing destination retains its runs, and
+records under the same preset name must match exactly. Each input must contain
+a nonempty `fem` map. With `--fem`, adoption also needs `--only`, since a full
+replay solves every run. The error
 estimate uses the last step of the box sweep, of the mesh sweep at the
 larger box and of the `klt mom` segment sweep.
 
