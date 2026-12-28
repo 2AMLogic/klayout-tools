@@ -365,7 +365,15 @@
                 "l": {"type": "string", "minLength": 1},
                 "substrate": {"type": "string", "minLength": 1, "description": "Third terminal of a native SG13G2 poly resistor."},
                 "b": {"type": "string", "minLength": 1},
-                "ps": {"type": "string", "minLength": 1}
+                "ps": {"type": "string", "minLength": 1},
+                "m": {
+                  "description": "Issue #11559. The drawn multiplicity, replacing the card's own m (which otherwise carries through): the number of parallel PDK units the card stands for. A positive integer, as a JSON number or a decimal string. Refused for an L binding, whose reader ignores m.",
+                  "oneOf": [
+                    {"type": "integer", "minimum": 1},
+                    {"type": "string", "pattern": "^\\+?[0-9]*[1-9][0-9]*$"}
+                  ]
+                },
+                "top": {"type": "string", "minLength": 1, "description": "Issue #11559. A cap_cmim binding only: the card's node that the layout draws as the top plate (the reader's mim_top terminal, which does not swap with mim_btm), written first on the native card. Must name one of the card's two nodes. Refused for an R or L binding."}
               },
               "additionalProperties": false
             },
