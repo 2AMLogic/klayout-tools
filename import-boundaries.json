@@ -980,6 +980,7 @@
         "klayout_tools.lvs_runset_gate_level",
         "klayout_tools.lvs_runset_label_layers",
         "klayout_tools.lvs_runset_label_scope",
+        "klayout_tools.lvs_runset_layout_ties",
         "klayout_tools.lvs_runset_net_tie_tokens",
         "klayout_tools.lvs_runset_net_ties",
         "klayout_tools.lvs_runset_netlist",
