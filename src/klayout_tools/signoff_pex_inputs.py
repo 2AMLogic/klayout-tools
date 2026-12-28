@@ -115,32 +115,65 @@ def fold_pex_schematic_inputs(
 def drop_unrecorded_pex_layout_verified(
     committed: Mapping[str, Any], fresh: dict[str, Any]
 ) -> dict[str, Any]:
-    """``fresh`` without each ``pex_layout_verified`` whose matching
+    """``fresh`` without each citation's ``pex_layout_verified`` whose matching
     ``committed`` citation carries none, so a tier report rendered before the
     key existed still reads ``match`` under ``--check`` (issue #11577, as
     :func:`~.signoff_sta_geometry.drop_unrecorded_sta_timing_failed` does for
     ``sta_timing_failed``, issue #10448). A committed key is compared like any
     other field.
 
-    Walked as the diff walks -- mappings key by key, lists index by index --
-    since a citation sits under ``citation``, a ``citations_graded[]`` entry,
-    an unmet item's ``detail.cited_evidence``, or a fleet roll-up's blocks.
+    Only the direct key of a generated citation is dropped: ``items[].citation``,
+    ``items[].citations[]`` and ``items[].detail.cited_evidence``, matched by
+    position as the diff matches them. The name is not reserved anywhere else
+    -- a DRC rule id in ``waived.waived_rule_counts`` may spell it -- so no
+    other mapping is touched. A fleet report has no ``items`` (its block rows
+    carry no citation) and is returned unchanged.
     """
-    return _dropped(committed, fresh)
+    rows, old_rows = fresh.get("items"), committed.get("items")
+    if not isinstance(rows, list) or not isinstance(old_rows, list):
+        return fresh
+    kept = list(rows)
+    for index, (row, old) in enumerate(zip(rows, old_rows, strict=False)):
+        if isinstance(row, Mapping) and isinstance(old, Mapping):
+            kept[index] = _row_without_unrecorded(old, row)
+    return {**fresh, "items": kept}
 
 
-def _dropped(committed: Any, fresh: Any) -> Any:
-    if isinstance(fresh, Mapping):
-        old = committed if isinstance(committed, Mapping) else {}
-        return {
-            key: _dropped(old.get(key), value)
-            for key, value in fresh.items()
-            if key != PEX_LAYOUT_VERIFIED or key in old
-        }
-    if isinstance(fresh, list):
-        prior = committed if isinstance(committed, list) else []
-        return [
-            _dropped(prior[index] if index < len(prior) else None, item)
-            for index, item in enumerate(fresh)
+def _row_without_unrecorded(
+    old: Mapping[str, Any], row: Mapping[str, Any]
+) -> dict[str, Any]:
+    """One ``items[]`` row with the rule applied to each citation it holds."""
+    result = dict(row)
+    if "citation" in row:
+        result["citation"] = _without_unrecorded(old.get("citation"), row["citation"])
+    citations, prior = row.get("citations"), old.get("citations")
+    if isinstance(citations, list) and isinstance(prior, list):
+        result["citations"] = [
+            *map(_without_unrecorded, prior, citations),
+            *citations[len(prior) :],
         ]
-    return fresh
+    detail, old_detail = row.get("detail"), old.get("detail")
+    if (
+        isinstance(detail, Mapping)
+        and isinstance(old_detail, Mapping)
+        and "cited_evidence" in detail
+    ):
+        result["detail"] = {
+            **detail,
+            "cited_evidence": _without_unrecorded(
+                old_detail.get("cited_evidence"), detail["cited_evidence"]
+            ),
+        }
+    return result
+
+
+def _without_unrecorded(old: Any, citation: Any) -> Any:
+    """``citation`` without its own ``pex_layout_verified`` when the committed
+    citation ``old`` carries none."""
+    if (
+        isinstance(old, Mapping)
+        and isinstance(citation, Mapping)
+        and PEX_LAYOUT_VERIFIED not in old
+    ):
+        return {k: v for k, v in citation.items() if k != PEX_LAYOUT_VERIFIED}
+    return citation

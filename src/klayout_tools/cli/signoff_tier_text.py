@@ -29,7 +29,12 @@ from .color import Palette
 def input_verified_statement(citation: dict) -> str | None:
     """Describe the hash source and whether the grader read its bytes."""
     verified = citation.get("input_verified")
-    if verified is None and citation.get("content_hash") is None:
+    # A `pex` citation with no layout digest still owes its schematic results.
+    if (
+        verified is None
+        and citation.get("content_hash") is None
+        and PEX_LAYOUT_VERIFIED not in citation
+    ):
         return None
     closure = citation.get("sim_closure") or {}
     if closure.get("status") == "stale":
@@ -74,6 +79,8 @@ def _pex_input_statement(citation: dict) -> str:
             "CHANGED -- the artifact this envelope names no longer matches "
             "the content_hash it recorded"
         )
+    elif not citation.get("content_hash"):
+        statement = "not re-hashed (this envelope recorded no layout content_hash)"
     else:
         statement = (
             "not re-hashed (content_hash compared against this envelope's own "

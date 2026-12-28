@@ -1531,11 +1531,15 @@ unverifiable` or `; pex schematic inputs: CHANGED -- a testbench or reference
 netlist no longer matches its recorded sha256`. A staged `klt pex` run whose
 layout re-hashes and matches therefore no longer reads `not re-hashed (...
 the artifact itself was not read)`, and a changed testbench no longer reads
-as a changed layout; the three layout outcomes stay distinguishable. Legacy
-envelopes with no schematic-side digests, and every other kind, render as
-before. Under `--check`, a report committed before the key existed is not
-drift (issue #10448's rule); a committed key is compared like any other
-field.
+as a changed layout; the three layout outcomes stay distinguishable. When the
+envelope records no layout `content_hash` at all, the line says `not re-hashed
+(this envelope recorded no layout content_hash)`, with the same schematic-side
+clause and `pex input` lines. Legacy envelopes with no schematic-side digests,
+and every other kind, render as before. Under `--check`, a report committed
+before the key existed is not drift (issue #10448's rule); a committed key is
+compared like any other field. Only the citation's own key is exempted this
+way, so a same-named entry elsewhere (a DRC rule id under
+`waived.waived_rule_counts`, say) is still compared.
 
 **`klt sim` include closure (issue #7860).** A `sim` report's
 `provenance.input.content_hash` digests the top deck only (it is pinned equal

@@ -8,23 +8,28 @@ itself was not read``, and one whose schematic input went stale rendered
 layout untouched. ``input_verified`` still folds exactly as before (issue
 #2875); the text now reads the layout's verdict off the new additive field.
 
-Kept out of ``test_signoff.py`` (file-size ratchet); reuses its fixtures.
+Kept out of ``test_signoff.py`` (file-size ratchet); reuses its fixtures. The
+``--check`` cases are in ``test_signoff_pex_layout_verified_check.py``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.cli.signoff_cmd import _print_input_verified
 from klayout_tools.cli.signoff_tier_text import input_verified_statement
-from klayout_tools.signoff import build_tier_report, check_tier_report
-from klayout_tools.signoff_pex_inputs import drop_unrecorded_pex_layout_verified
+from klayout_tools.signoff import build_tier_report
 from klayout_tools.signoff_repin import SKIP_INPUT_NOT_VERIFIED
-from test_signoff import PEX_PASS_ENVELOPE, _manifest, _write
+from test_signoff import (
+    PEX_PASS_ENVELOPE,
+    _manifest,
+    _write,
+)
 
 MATCHES = "re-hashed the artifact this envelope names -- matches"
 CHANGED = (
@@ -35,6 +40,7 @@ NOT_REHASHED = (
     "not re-hashed (content_hash compared against this envelope's own "
     "claim only -- the artifact itself was not read)"
 )
+NO_LAYOUT_DIGEST = "not re-hashed (this envelope recorded no layout content_hash)"
 SCHEMATIC_UNVERIFIABLE = "pex schematic inputs: unverifiable"
 SCHEMATIC_CHANGED = (
     "pex schematic inputs: CHANGED -- a testbench or reference netlist "
@@ -268,108 +274,44 @@ def test_text_report_states_both_sides(tmp_path, capsys):
     assert line.strip() == f"input: {MATCHES}; {SCHEMATIC_UNVERIFIABLE}"
 
 
-# --------------------------------------------------------------------------- #
-# `--check`: a report committed before the field existed still matches.
-# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("kwargs", "suffix", "statuses"),
+    [
+        ({}, "", ["verified"] * 4),
+        (
+            {"external": True},
+            f"; {SCHEMATIC_UNVERIFIABLE}",
+            ["unverifiable"] * 4,
+        ),
+        (
+            {"stale": "req.json"},
+            f"; {SCHEMATIC_CHANGED}",
+            ["stale", "verified", "verified", "verified"],
+        ),
+    ],
+)
+def test_text_report_states_a_missing_layout_digest_and_the_schematic_results(
+    tmp_path, capsys, kwargs, suffix, statuses
+):
+    """With no layout ``content_hash`` recorded there was nothing to compare:
+    the line says that, and the schematic-side results still render."""
+    pex, _ = _pex(tmp_path, **kwargs)
+    envelope = json.loads(Path(pex).read_text())
+    del envelope["provenance"]["input"]["content_hash"]
+    Path(pex).write_text(json.dumps(envelope))
+    citation = _citation(pex)
+    assert (citation["content_hash"], citation["pex_layout_verified"]) == (None, None)
+    manifest_path = _write(tmp_path, "manifest.json", _manifest(evidence={"7": pex}))
 
+    main(["signoff", "--manifest", manifest_path, "--format", "text"])
 
-def _committed(tmp_path, pex, edit=lambda citation: None):
-    manifest = _manifest(evidence={"7": pex})
-    report = build_tier_report(manifest)
-    edit(report["items"][_ROW]["citation"])
-    return manifest, _write(tmp_path, "committed.json", report)
-
-
-def test_check_matches_a_report_committed_before_the_field(tmp_path):
-    def pop(citation):
-        assert citation.pop("pex_layout_verified") is True
-
-    manifest, committed = _committed(tmp_path, _pex(tmp_path, external=True)[0], pop)
-
-    result = check_tier_report(committed, manifest)
-
-    assert (result["status"], result["drift"]) == ("match", [])
-    fresh = result["fresh"]["items"][_ROW]["citation"]
-    assert fresh["pex_layout_verified"] is True
-
-
-def test_check_compares_a_committed_field(tmp_path):
-    def unread(citation):
-        citation["pex_layout_verified"] = None
-
-    manifest, committed = _committed(tmp_path, _pex(tmp_path, external=True)[0], unread)
-
-    result = check_tier_report(committed, manifest)
-
-    assert result["status"] == "drifted"
-    assert [entry["field"] for entry in result["drift"]] == [
-        f"items.{_ROW}.citation.pex_layout_verified"
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
+    assert [line for line in lines if line.startswith("input:")] == [
+        f"input: {NO_LAYOUT_DIGEST}{suffix}"
     ]
-
-
-def test_check_names_a_layout_that_stopped_verifying(tmp_path):
-    """Only the new field moves -- ``input_verified`` stays ``null`` beside a
-    ``scope: "external"`` testbench -- and the removed layout is still named
-    behind the drift."""
-    pex, files = _pex(tmp_path, external=True)
-    manifest, committed = _committed(tmp_path, pex)
-    files["layout.oas"].unlink()
-
-    result = check_tier_report(committed, manifest)
-
-    assert result["status"] == "drifted"
-    assert [entry["field"] for entry in result["drift"]] == [
-        f"items.{_ROW}.citation.pex_layout_verified"
-    ]
-    assert result["drift_files"] == [
-        {
-            "field": f"items.{_ROW}",
-            "item": 7,
-            "partition": None,
-            "path": str(files["layout.oas"]),
-            "status": "unverifiable",
-        }
-    ]
-
-
-def test_drop_walks_every_placement_of_a_citation():
-    """A list member's citation, an unmet item's echo and a fleet roll-up's
-    block rows are walked the way the diff walks them."""
-    citation = {"pex_layout_verified": True}
-    fresh = {
-        "blocks": [
-            {
-                "items": [
-                    {"id": 7, "citation": citation},
-                    {"id": 7, "citations_graded": [{"citation": dict(citation)}]},
-                    {"id": 7, "detail": {"cited_evidence": dict(citation)}},
-                ]
-            }
-        ]
-    }
-    committed = {
-        "blocks": [
-            {
-                "items": [
-                    {"id": 7, "citation": {}},
-                    {"id": 7, "citations_graded": [{"citation": {}}]},
-                    {"id": 7, "detail": {"cited_evidence": {}}},
-                ]
-            }
-        ]
-    }
-
-    dropped = drop_unrecorded_pex_layout_verified(committed, fresh)
-
-    assert dropped == committed
-    assert citation == {"pex_layout_verified": True}
-
-
-def test_drop_keeps_a_field_the_committed_report_carries():
-    fresh = {"items": [{"citation": {"pex_layout_verified": None}}]}
-    committed = {"items": [{"citation": {"pex_layout_verified": True}}]}
-
-    assert drop_unrecorded_pex_layout_verified(committed, fresh) == fresh
+    assert [
+        line.rsplit(": ", 1)[1] for line in lines if line.startswith("pex input ")
+    ] == statuses
 
 
 # --------------------------------------------------------------------------- #
