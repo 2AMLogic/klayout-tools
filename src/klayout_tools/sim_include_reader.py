@@ -90,9 +90,10 @@ class ClosureReader:
 
     A card is resolved from the directory of the file that carries it, as
     ngspice spells that: an include's as written, a library's real path. With
-    ``expand_variables`` a ``$VAR`` is expanded as the stager expands a model
-    closure's, on this host; otherwise such a target is the engine's to
-    resolve, and is ``None`` here.
+    ``expand_variables`` a ``$VAR`` is expanded from :func:`deck_env` by the
+    carrying file's rule: anywhere in a card of the netlist body, which ``klt
+    sim`` expands itself, and only at the start elsewhere, as ngspice does.
+    Otherwise such a target is the engine's to resolve, and is ``None`` here.
     """
 
     def __init__(
