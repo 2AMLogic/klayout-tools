@@ -14,6 +14,7 @@ from . import lvs as _lvs
 from ._instance_parameters import recording
 from .lvs_composite_reference import appending, check_binding
 from .lvs_coverage import _implausible_dimensions
+from .lvs_crash_diagnostics import crash_stage
 from .lvs_finfet_power import ungraded_device_less_cells
 from .lvs_flatten import resolved_keep, root_selected_circuit
 from .lvs_gate_level_preparation import (
@@ -79,6 +80,7 @@ def _flatten_reference(
     )
 
 
+@crash_stage("reference read")
 @staged(REFERENCE_PREPARATION)
 def _read_reference_stage(
     reference_spec: dict[str, Any],
