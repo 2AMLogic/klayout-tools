@@ -10,7 +10,10 @@
   rail names, parameters, solver options, variants and Monte Carlo samples,
   must agree even when the ID matches. A worker's own spelling can still
   collect by coordinates, or throughout a complete report when a receipt
-  or shard map ties the job to those units. Missing, duplicate or surplus
-  rows raise `error.code: "batch_report_invalid"`. When the shard map narrows
-  the request, `environment.remote.shard` gives `unit_start`, `unit_count`
+  or shard map ties the job to those units by request fingerprint. When a
+  reduced request has a different fingerprint, the reported coordinates
+  must match, including any applied sample injections. Named processes are
+  checked against the submitted model sections when no local record proves
+  the selection. Missing, duplicate or surplus rows raise
+  `error.code: "batch_report_invalid"`. When the shard map narrows the request, `environment.remote.shard` gives `unit_start`, `unit_count`
   and `request_unit_count`, and stderr names the map.

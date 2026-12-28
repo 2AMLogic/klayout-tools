@@ -447,18 +447,10 @@ def attach_recorded_job(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """``--attach <job_id>`` on an unsharded request (issue #2978): verify the
-    request against the local submit receipt -- its request digest, top-deck
-    digest and, since issue #8400, include-closure key, each before any poll,
-    collection or launch -- then collect the job without submitting it.
-    A closure that only the nonces of worker-read includes keep from the
-    receipt's is collected too, and the report names those entries as
-    unverified (issue #11346). With neither the receipt nor a shard map tying
-    the job to these units, the report must cover them by identity (#11633).
-    ``BatchError`` becomes the ``SimError`` every backend entry point raises.
-    """
+    """Collect the job after checking its receipt, unit scope and process selections."""
     from . import sim_batch_attach_scope
     from .sim_batch import _run_batch_job
+    from .sim_batch_attach_process import verify_process_selections
 
     checked = sim_batch_receipt.check_attach_receipt(
         artifacts_dir,
@@ -468,10 +460,19 @@ def attach_recorded_job(
         batch_netlist.closure_key(),
     )
     tied = checked.receipt_matched or sim_batch_attach_scope.map_ties_units(
-        artifacts_dir, job_id, corner_points
+        artifacts_dir, job_id, corner_points, request
+    )
+    verify_processes = partial(
+        verify_process_selections,
+        config,
+        job_id,
+        request,
+        netlist_path,
+        request_dir,
+        batch_netlist,
     )
     try:
-        with sim_batch_attach_scope.direct_attach_scope(tied):
+        with sim_batch_attach_scope.direct_attach_scope(tied, verify_processes):
             corners, engine_version, environment = _run_batch_job(
                 config=config,
                 job_id=job_id,

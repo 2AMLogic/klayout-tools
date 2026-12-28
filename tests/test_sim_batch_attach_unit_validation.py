@@ -1,12 +1,13 @@
 """A direct job-ID attach must account for every returned corner row (#11633)."""
 
+import hashlib
 import json
 import shutil
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from helpers.subprocess_fakes import fake_completed, uploaded_input_bytes
+from klayout_tools import sim, sim_batch
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
@@ -16,7 +17,17 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
-from test_sim_batch_shard_job_attach import _jobs, _request, _submit
+from test_sim_batch_shard_job_attach import (
+    _fleet,
+    _jobs,
+    _request,
+    _spell_units,
+    _submit,
+)
+
+_BIAS_LIBRARY = (
+    ".lib high\n.param bias=1.8\n.endl high\n.lib low\n.param bias=0.8\n.endl low\n"
+)
 
 
 @pytest.mark.skipif(shutil.which("ngspice") is None, reason="ngspice required")
@@ -36,16 +47,30 @@ from test_sim_batch_shard_job_attach import _jobs, _request, _submit
             {"supply_v": {"vdd": [1.8]}},
             {"supply_v": {"vref": [1.8]}},
         ),
+        (
+            "Vbias out 0 {bias}\nRload out 0 1k\n",
+            {"name": "output", "expr": "v(out)", "limits": {"max": 1}},
+            {"process": [{"name": "nominal", "sections": ["high"]}]},
+            {"process": [{"name": "nominal", "sections": ["low"]}]},
+        ),
     ],
-    ids=["different-parameter", "same-id-different-rail"],
+    ids=[
+        "different-parameter",
+        "same-id-different-rail",
+        "same-name-different-sections",
+    ],
 )
 def test_attach_cannot_grade_a_passing_report_for_a_different_circuit(
     tmp_path, monkeypatch, netlist, measurement, requested, other
 ):
     (tmp_path / "body.spice").write_text(netlist)
+    models = {}
+    if "process" in requested:
+        models["lib"] = "device.lib"
+        (tmp_path / "device.lib").write_text(_BIAS_LIBRARY)
     request = _batch_request(
         tmp_path,
-        models={},
+        models=models,
         analysis={"kind": "op", "args": ""},
         measurements=[measurement],
     )
@@ -60,6 +85,11 @@ def test_attach_cannot_grade_a_passing_report_for_a_different_circuit(
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {"report.json": json.dumps(passing)}
+    for corners in (other, requested):
+        runner.queue(
+            "job-1/inputs/request.json -",
+            fake_completed(json.dumps({**request, "corners": corners})),
+        )
     _install_fake_batch_transport(monkeypatch, runner=runner)
 
     with pytest.raises(sim.SimError) as error:
@@ -153,3 +183,216 @@ def test_attach_requires_exactly_one_row_per_scoped_unit(tmp_path, monkeypatch, 
 
     assert error.value.code == "batch_report_invalid"
     assert len(runner.argvs_matching("launch")) == 2
+
+
+@pytest.mark.parametrize(
+    "temperatures", [[0, 1], [0, 1, 2, 3]], ids=["reduced", "full"]
+)
+def test_map_display_ids_do_not_prove_the_supply_rail(
+    tmp_path, monkeypatch, temperatures
+):
+    runner = _fleet(monkeypatch, echo=True)
+    out = str(tmp_path / "submit")
+    (tmp_path / "body.spice").write_text(
+        "Vdd dd 0 0.8\nVref ref 0 0.8\nRload dd ref 1k\n"
+    )
+
+    def rail_request(rail, temps):
+        return str(
+            _write_request(
+                tmp_path,
+                _batch_request(
+                    tmp_path,
+                    corners={"supply_v": {rail: [1.8]}, "temperature_c": temps},
+                ),
+            )
+        )
+
+    original = rail_request("vref", [0, 1, 2, 3])
+    submitted = sim.run_sim(original, submit_only=True, hosts=2, artifacts_dir=out)
+    job = _jobs(submitted["manifest_path"])[0]
+    _spell_units(runner, job, ["worker-0", "worker-1"])
+
+    wrong = rail_request("vdd", temperatures)
+    with pytest.raises(sim.SimError) as error:
+        sim.run_sim(wrong, attach_job_id=job, artifacts_dir=out)
+    assert error.value.code == "batch_report_invalid"
+
+    matching = rail_request("vref", temperatures)
+    collected = sim.run_sim(matching, attach_job_id=job, artifacts_dir=out)
+    assert [corner["temperature_c"] for corner in collected["corners"]] == [0, 1]
+    assert len(runner.argvs_matching("launch")) == 2
+
+
+@pytest.mark.skipif(shutil.which("ngspice") is None, reason="ngspice required")
+def test_attach_compares_applied_monte_carlo_injections(tmp_path, monkeypatch):
+    (tmp_path / "body.spice").write_text(
+        "Vbias in 0 1\nRtop in out 1k\nRload out 0 {1000*mc_inj_rload_m}\n"
+    )
+    mc = {
+        "n": 1,
+        "seed": 11,
+        "vary": "mismatch",
+        "injected": [{"instance": "rload", "parameter": "m", "relative_sigma": 0.2}],
+    }
+    request = _batch_request(
+        tmp_path,
+        models={},
+        analysis={"kind": "op", "args": ""},
+        measurements=[{"name": "bias", "expr": "v(out)", "limits": {"min": 0.49}}],
+    )
+
+    def local(scale):
+        path = _write_request(
+            tmp_path, {**request, "monte_carlo": {**mc, "injected_scale": scale}}
+        )
+        return str(path), sim.run_sim(str(path), backend="local")
+
+    _, other = local(0)
+    path, expected = local(1)
+    assert (other["status"], expected["status"]) == ("pass", "fail")
+    row = other["corners"][0]
+    assert row["corner_id"] == expected["corners"][0]["corner_id"]
+    assert (
+        row["monte_carlo"]["injected"]
+        != expected["corners"][0]["monte_carlo"]["injected"]
+    )
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    runner.outputs = {"report.json": json.dumps(other)}
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    attach = {"attach_job_id": "job", "artifacts_dir": str(tmp_path / "fresh")}
+    with pytest.raises(sim.SimError) as error:
+        sim.run_sim(path, **attach)
+    assert error.value.code == "batch_report_invalid"
+    runner.outputs["report.json"] = json.dumps(expected)
+    collected = sim.run_sim(path, **attach)
+    assert (
+        collected["corners"][0]["monte_carlo"] == expected["corners"][0]["monte_carlo"]
+    )
+    assert not runner.argvs_matching("launch")
+
+
+@pytest.mark.parametrize("wire_format", ["axis", "units", "explicit"])
+def test_attach_verifies_named_model_sections_in_the_submitted_job(
+    tmp_path, monkeypatch, wire_format
+):
+    _write_body(tmp_path)
+    (tmp_path / "corner.lib").write_text(_BIAS_LIBRARY)
+
+    def corners(section):
+        entry = {"name": "nominal", "sections": [section]}
+        return (
+            {"units": [{"process": entry}]}
+            if wire_format == "units"
+            else {"process": [entry]}
+        )
+
+    request = _batch_request(
+        tmp_path, models={"lib": "corner.lib"}, corners=corners("high")
+    )
+    path = str(_write_request(tmp_path, request))
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    point = sim.expand_corners(corners("high"), [])[0]
+    runner.outputs = {"report.json": _sim_report(points=[point])}
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+
+    def attach(section):
+        submitted = {**request, "corners": corners(section)}
+        if wire_format == "explicit":
+            submitted["_explicit_points"] = sim._corner_points_to_wire(
+                sim.expand_corners(submitted.pop("corners"), [])
+            )
+        runner.queue("job/inputs/request.json -", fake_completed(json.dumps(submitted)))
+        return sim.run_sim(
+            path, attach_job_id="job", artifacts_dir=str(tmp_path / "fresh")
+        )
+
+    with pytest.raises(sim.SimError) as error:
+        attach("low")
+    assert error.value.code == "batch_report_invalid"
+    assert attach("high")["corners"][0]["corner_id"] == point.corner_id
+    assert not runner.argvs_matching("launch")
+
+
+def test_staged_bundle_checks_the_library_behind_the_job_relative_name(
+    tmp_path, monkeypatch
+):
+    _write_body(tmp_path)
+    unused = tmp_path / "excluded.lib"
+    unused.write_text(".lib tt\n.param bias=2.0\n.endl tt\n")
+    excluded = {"name": "unused", "sections": [{"lib": str(unused), "section": "tt"}]}
+
+    def request(directory, bias):
+        lib = tmp_path / directory / "device.lib"
+        lib.parent.mkdir()
+        lib.write_text(f".lib tt\n.param bias={bias}\n.endl tt\n")
+        bundle = {"name": "nominal", "sections": [{"lib": str(lib), "section": "tt"}]}
+        return str(
+            _write_request(
+                tmp_path,
+                _batch_request(
+                    tmp_path,
+                    models={},
+                    options={"stage_model_inputs": True},
+                    corners={"process": [bundle, excluded]},
+                    exclude=[{"process": "unused"}],
+                ),
+            )
+        )
+
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    inputs = {}
+
+    def capture(argv, timeout_s):
+        inputs.update(uploaded_input_bytes(argv) or {})
+        return runner(argv, timeout_s)
+
+    monkeypatch.setattr(sim_batch, "_run_subprocess", capture)
+    path = request("original", 1.8)
+    submitted = sim.run_sim(
+        path, submit_only=True, artifacts_dir=str(tmp_path / "submit")
+    )
+    job = submitted["job_id"]
+    saved = (tmp_path / "request.json").read_bytes()
+    expected = sim.CornerPoint("nominal", {}, 27)
+    runner.outputs = {"report.json": _sim_report(points=[expected])}
+    worker_request = inputs["request.json"].decode()
+    assert (
+        json.loads(worker_request)["corners"]["process"][0]["sections"][0]["lib"]
+        == "device.lib"
+    )
+    libraries = {
+        name: hashlib.sha256(inputs[name]).hexdigest()
+        for name in ("device.lib", "excluded.lib")
+    }
+    capture_doc = {
+        "model_inputs": [
+            {"name": name, "sha256": digest} for name, digest in libraries.items()
+        ],
+        "model_inputs_closure": {
+            "count": len(libraries),
+            "sha256": sim_batch.model_inputs_closure_digest(libraries.items()),
+        },
+    }
+
+    def attach():
+        runner.queue(f"{job}/inputs/request.json -", fake_completed(worker_request))
+        runner.queue(
+            f"{job}/outputs/worker_environment.json -",
+            fake_completed(json.dumps(capture_doc)),
+        )
+        return sim.run_sim(
+            path, attach_job_id=job, artifacts_dir=str(tmp_path / "fresh")
+        )
+
+    request("unrelated", 0.8)
+    with pytest.raises(sim.SimError) as error:
+        attach()
+    assert error.value.code == "batch_report_invalid"
+    (tmp_path / "request.json").write_bytes(saved)
+    assert attach()["corners"][0]["corner_id"] == expected.corner_id
+    assert len(runner.argvs_matching("launch", "--apply")) == 1

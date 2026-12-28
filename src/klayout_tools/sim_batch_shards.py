@@ -17,7 +17,7 @@ from . import (
     sim_batch_shard_map,
 )
 from ._broken_pipe import print_diagnostic
-from .sim_batch_attach_scope import map_entry_for, note_shard_scope
+from .sim_batch_attach_scope import entry_matches_units, map_entry_for, note_shard_scope
 from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_batch_shard_fingerprint import mismatch_error
 from .sim_errors import SimError
@@ -228,22 +228,21 @@ def shard_map_mismatch(document: dict[str, Any], request: dict[str, Any]) -> str
 
 
 def shard_points_for_job(
-    artifacts_dir: str, job_id: str, corner_points: list[Any]
+    artifacts_dir: str, job_id: str, corner_points: list[Any], request: dict[str, Any]
 ) -> list[Any] | None:
     """The slice of ``corner_points`` one shard job of a sharded submit ran,
     read from the shard map in ``artifacts_dir`` (issue #4878); ``None`` when
     no map there lists ``job_id`` (a plain single-job attach)."""
     try:
-        found = map_entry_for(artifacts_dir, job_id)
+        found = map_entry_for(artifacts_dir, job_id, request)
         if found is None:
             return None
         document, entry = found
         shards = sim_batch._shard_corner_points(corner_points, int(document["hosts"]))
     except (KeyError, ValueError, TypeError):
         return None
-    wanted = entry.get("units_sha256")
     for points in shards:
-        if points and sim_batch._units_digest(points) == wanted:
+        if points and entry_matches_units(entry, points):
             return points
     return None
 
@@ -261,7 +260,9 @@ def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
         or attach_job_id is None
         or attach_job_id.endswith(".json")
         or resolved.artifacts_dir is None
-        else shard_points_for_job(resolved.artifacts_dir, attach_job_id, points)
+        else shard_points_for_job(
+            resolved.artifacts_dir, attach_job_id, points, resolved.request
+        )
     )
     note_shard_scope(
         attach_job_id,

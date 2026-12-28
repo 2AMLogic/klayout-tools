@@ -120,18 +120,20 @@ def _identity(path):
 def test_shard_points_for_job_scopes_to_that_shards_points(tmp_path, monkeypatch):
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
-    _, payload = _submit_shards(tmp_path)
+    request, payload = _submit_shards(tmp_path)
     points = _corner_points(10)
     artifacts = str(tmp_path / "artifacts")
 
     second = payload["shards"][1]
-    scoped = sbs.shard_points_for_job(artifacts, second["job_id"], points)
+    scoped = sbs.shard_points_for_job(artifacts, second["job_id"], points, request)
 
     expected = points[
         second["unit_start"] : second["unit_start"] + second["unit_count"]
     ]
     assert [p.corner_id for p in scoped] == [p.corner_id for p in expected]
-    assert sbs.shard_points_for_job(artifacts, "klt-sim-unknown", points) is None
+    assert (
+        sbs.shard_points_for_job(artifacts, "klt-sim-unknown", points, request) is None
+    )
 
 
 def test_submit_only_into_a_dir_holding_another_requests_map_is_refused(

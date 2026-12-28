@@ -1594,8 +1594,11 @@ the request's unit order, how many the job returned, and how many the request
 declares. `corner_ids` names them. The key is absent when the job is held to
 the whole request. Direct job-ID attach requires exactly one row with a
 distinct ID per scoped unit. Rows with exact IDs must agree with the
-requested coordinates. Without a receipt or shard map tying the job to
-those units, rows with worker-specific IDs must also match by coordinates.
+requested coordinates, including any applied Monte Carlo injections.
+A shard map's request fingerprint must match before its unit IDs can
+narrow the request. Without a matching receipt or map, worker-specific
+IDs require matching coordinates and the job's submitted selections
+must confirm any named processes.
 Violations raise `error.code: "batch_report_invalid"`. Additive field; no
 `schema_version` bump. Field-level record: [`docs/cli/sim.md`](cli/sim.md)
 "Waiting, job id, and re-attaching".

@@ -2645,9 +2645,9 @@ as `batch.poll_timeout_s` can reuse the map and records the updated request
 digest ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
 
 *Attaching one shard.* `--attach <shard job_id>` with the same request and
-`-o` dir collects only that shard (found via the `batch-shards.json` there)
-and reports just its corners. It leaves that map in place and writes no
-completion record, so the other shards stay collectible
+`-o` dir collects the shard whose job ID and unit IDs are recorded in
+`batch-shards.json` when the map's request fingerprint matches. It leaves
+the map in place and writes no completion record, so the other shards stay collectible
 ([#10913](https://github.com/2AMLogic/klayout-tools/issues/10913)); use the
 shard-map attach for the merged report. The report says that the map, not
 the request, chose the units: `environment.remote.shard` is
@@ -3117,13 +3117,17 @@ nonempty `corner_id` on every row
 ([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)). A row with
 an exact ID must also match the unit's process, named supply rails and
 voltages, temperature, parameters, solver options, variant and Monte Carlo
-sample. A submit receipt in `-o` with the job ID and matching `request_sha256`,
-or a `batch-shards.json` entry listing the job with exactly those units,
-allows a complete report that uses worker-specific IDs throughout. With
-neither record, a worker-specific ID is accepted only if its row can be
-matched to a requested unit by those same coordinates. In that case the
-report may mix exact and worker-specific IDs, and rows retain the worker's
-order. Runner echo checks for features such as `corners.params` and
+sample, including its applied injections. A submit receipt in `-o` with
+the job ID and matching `request_sha256`, or a shard map with a matching
+original request fingerprint and an entry for the job's units, allows a
+complete report that uses worker-specific IDs throughout. When a reduced
+request has a different fingerprint, each row must match a requested unit
+by its coordinates. The same check applies in a fresh directory. Such
+reports may mix exact and worker-specific IDs and retain the worker's row
+order. If a named process lacks a matching local record, the client reads
+the job's `inputs/request.json` to verify the ordered model sections and
+their libraries. For staged libraries it also checks the worker's file
+digests. Runner echo checks for features such as `corners.params` and
 `corners.options` still require the dispatched IDs and order.
 
 Missing units, duplicate IDs and surplus rows raise

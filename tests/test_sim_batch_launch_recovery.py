@@ -8,6 +8,7 @@ import pytest
 
 from helpers.batch_launch_fakes import PaidFleet
 from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from test_sim_batch import (
@@ -34,9 +35,11 @@ def _collect_command(error):
 
 def _corner_request(tmp_path, monkeypatch, *, two_hosts=False):
     _write_body(tmp_path)
-    corner_ids = ("tt_1.800_27", "tt_1.800_125")
-    fleet = _install_fake_batch_transport(monkeypatch, runner=PaidFleet(corner_ids[0]))
-    report = _graded_report_document(json.loads(_sim_report(corner_ids=corner_ids)))
+    points = [sim.CornerPoint(None, {"vdd": 1.8}, temp) for temp in (27, 125)]
+    fleet = _install_fake_batch_transport(
+        monkeypatch, runner=PaidFleet(points[0].corner_id)
+    )
+    report = _graded_report_document(json.loads(_sim_report(points=points)))
     fleet.outputs = {"report.json": json.dumps(report)}
     request = _batch_request(
         tmp_path,

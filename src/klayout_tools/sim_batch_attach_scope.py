@@ -23,7 +23,7 @@ import contextlib
 import contextvars
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from ._broken_pipe import print_diagnostic
@@ -33,9 +33,9 @@ from .sim_corner_point import CornerPoint
 #: Whether a direct attach is tied to the requested units. ``None`` selects
 #: the fresh-submit/resume rules. Any thread-pool handoff must propagate this
 #: context, or it would skip direct attach validation.
-_ATTACH_TIE: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
-    "klt_batch_attach_tie", default=None
-)
+_ATTACH_SCOPE: contextvars.ContextVar[
+    tuple[bool, Callable[[list[CornerPoint]], None]] | None
+] = contextvars.ContextVar("klt_batch_attach_scope", default=None)
 
 #: ``(job id, environment.remote.shard block)`` of the attach being collected.
 _SHARD_SCOPE: contextvars.ContextVar[tuple[str, dict[str, Any]] | None] = (
@@ -44,13 +44,15 @@ _SHARD_SCOPE: contextvars.ContextVar[tuple[str, dict[str, Any]] | None] = (
 
 
 @contextlib.contextmanager
-def direct_attach_scope(tied: bool) -> Iterator[None]:
+def direct_attach_scope(
+    tied: bool, verify_processes: Callable[[list[CornerPoint]], None]
+) -> Iterator[None]:
     """Validate a direct attach, with or without proof of its submitted units."""
-    token = _ATTACH_TIE.set(tied)
+    token = _ATTACH_SCOPE.set((tied, verify_processes))
     try:
         yield
     finally:
-        _ATTACH_TIE.reset(token)
+        _ATTACH_SCOPE.reset(token)
 
 
 def matches_sample(corner: dict[str, Any], point: CornerPoint) -> bool:
@@ -67,6 +69,26 @@ def matches_sample(corner: dict[str, Any], point: CornerPoint) -> bool:
     )
 
 
+def _sample_values_match(corner: dict[str, Any], point: CornerPoint) -> bool:
+    if not matches_sample(corner, point):
+        return False
+    if point.mc_seed is None:
+        return True
+    sample = corner["monte_carlo"]
+    injections = [
+        {key: value for key, value in draw.items() if key not in ("param", "scale")}
+        for draw in point.mc_injected or ()
+    ]
+    return (
+        sample.get("injected", []) == injections
+        and sample.get("mismatch_scale") == point.mc_seed.get("mismatch_scale")
+        and sample.get("seed_mode", "derived")
+        == point.mc_seed.get("seed_mode", "derived")
+        and sample.get("seed_scope", "per_corner")
+        == point.mc_seed.get("seed_scope", "per_corner")
+    )
+
+
 def same_unit(corner: dict[str, Any], point: CornerPoint) -> bool:
     """Check the reported unit coordinates independently of its ID spelling."""
     try:
@@ -77,7 +99,7 @@ def same_unit(corner: dict[str, Any], point: CornerPoint) -> bool:
             and corner.get("params", {}) == point.params
             and corner.get("options", {}) == point.options
             and corner.get("variant") == point.variant
-            and matches_sample(corner, point)
+            and _sample_values_match(corner, point)
         )
     except (KeyError, TypeError):
         return False
@@ -146,9 +168,13 @@ def report_scope_problem(
         for row in corners
         if isinstance(cid := row.get("corner_id"), str) and cid
     }
-    tied = _ATTACH_TIE.get()
-    if tied is not None:
-        return _direct_attach_problem(rows, len(corners), points, tied=tied)
+    scope = _ATTACH_SCOPE.get()
+    if scope is not None:
+        tied, verify_processes = scope
+        problem = _direct_attach_problem(rows, len(corners), points, tied=tied)
+        if not tied and problem is None:
+            verify_processes(points)
+        return problem
 
     missing = [point.corner_id for point in points if point.corner_id not in rows]
     if not missing:
@@ -162,38 +188,48 @@ def report_scope_problem(
 
 
 def map_entry_for(
-    artifacts_dir: str, job_id: str
+    artifacts_dir: str, job_id: str, request: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """The shard map in ``artifacts_dir`` and its entry for ``job_id``, or
-    ``None`` when there is no readable map there or none lists the job."""
-    from . import sim_batch
+    """Find a shard entry for this job in a map fingerprinting this request."""
+    from . import sim_batch, sim_batch_shards
 
     try:
         path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
+        if not isinstance(document, dict) or document.get("request_sha256") not in (
+            sim_batch_shards.request_sha256(request),
+            sim_batch_shards.legacy_request_sha256(request),
+        ):
+            return None
         return document, next(
-            e for e in document["shards"] if e.get("job_id") == job_id
+            e
+            for e in document["shards"]
+            if isinstance(e, dict) and e.get("job_id") == job_id
         )
     except (OSError, ValueError, KeyError, TypeError, StopIteration):
         return None
 
 
 def map_ties_units(
-    artifacts_dir: str, job_id: str, corner_points: list[CornerPoint]
+    artifacts_dir: str,
+    job_id: str,
+    corner_points: list[CornerPoint],
+    request: dict[str, Any],
 ) -> bool:
-    """Whether the shard map in ``artifacts_dir`` lists ``job_id`` as having
-    been sent exactly ``corner_points``, by their digest and their ids."""
+    """Match the original request fingerprint as well as the shard's unit IDs."""
+    found = map_entry_for(artifacts_dir, job_id, request)
+    return found is not None and entry_matches_units(found[1], corner_points)
+
+
+def entry_matches_units(entry: dict[str, Any], points: list[CornerPoint]) -> bool:
+    """Match the ordered ID digest and the explicit IDs when the map has both."""
     from . import sim_batch
 
-    found = map_entry_for(artifacts_dir, job_id)
-    if found is None:
-        return False
-    units = [point.corner_id for point in corner_points]
-    entry = found[1]
+    ids = [point.corner_id for point in points]
     return (
-        entry.get("units_sha256") == sim_batch._units_digest(corner_points)
-        and entry.get("units", units) == units
+        entry.get("units_sha256") == sim_batch._ids_digest(ids)
+        and entry.get("units", ids) == ids
     )
 
 
