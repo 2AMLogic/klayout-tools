@@ -147,18 +147,30 @@ fn pi_abcd(zs: Complex64, y: Complex64) -> [[Complex64; 2]; 2] {
     [[a, zs], [y * (1.0 + zs * y / 4.0), a]]
 }
 
-/// The driving-point impedance with port 2 grounded: `B / D`.
-fn grounded_port_impedance(zs: Complex64, y: Complex64) -> Complex64 {
-    zs / (1.0 + zs * y / 2.0)
+/// The driving-point impedance with port 2 grounded, `B / D`, and its port Q.
+/// Refused when anything is non-finite, so no JSON number turns into `null`.
+fn grounded_port(zs: Complex64, y: Complex64) -> Result<(Complex64, f64), String> {
+    let z = zs / (1.0 + zs * y / 2.0);
+    let port_q = z.im / z.re;
+    if !(zs.is_finite() && y.is_finite() && z.is_finite() && port_q.is_finite()) {
+        return Err(
+            "the two-port winding model produced a non-finite series impedance, shunt \
+             admittance, driving-point impedance or port Q -- check for degenerate \
+             conductor geometry"
+                .to_string(),
+        );
+    }
+    Ok((z, port_q))
 }
 
-fn reference_impedance(port: &PortRequest, index: usize) -> Result<f64, String> {
+/// The port's reference impedance, ohms; `number` is its 1-based port number.
+fn reference_impedance(port: &PortRequest, number: usize) -> Result<f64, String> {
     let z0 = port
         .reference_impedance_ohm
         .unwrap_or(crate::contract::DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM);
     if !z0.is_finite() || z0 <= 0.0 {
         return Err(format!(
-            "port {index}'s reference_impedance_ohm must be positive and finite, got {z0}"
+            "port {number}'s reference_impedance_ohm must be positive and finite, got {z0}"
         ));
     }
     Ok(z0)
@@ -190,22 +202,24 @@ pub(crate) fn attach(
         return Ok(None);
     }
     let conductor = &conductors[0];
-    let [port1, port2] = ports else {
+    if ports.len() != 2 {
         return Err(format!(
             "the two-port winding model needs exactly two ports (got {}): port 1 is the \
              winding's start terminal and port 2 its end terminal",
             ports.len()
         ));
-    };
+    }
+    let mut z0_ohm = [0.0; 2];
     for (index, port) in ports.iter().enumerate() {
+        let number = index + 1;
         if port.position_um.is_some() {
             return Err(format!(
-                "port {index} sets position_um, but a winding's ports are its two terminals \
+                "port {number} sets position_um, but a winding's ports are its two terminals \
                  (port 1 the start of its traversal, port 2 its end) and take no position -- \
                  omit position_um"
             ));
         }
-        reference_impedance(port, index)?;
+        z0_ohm[index] = reference_impedance(port, number)?;
     }
     if !conductor.polygons.is_empty() {
         return Err(format!(
@@ -245,10 +259,7 @@ pub(crate) fn attach(
         .winding()
         .expect("checked above: a lone winding");
     let r_dc_ohm = dc_resistance_ohm(path, sigma);
-    let (z01, z02) = (
-        reference_impedance(port1, 0)?,
-        reference_impedance(port2, 1)?,
-    );
+    let [z01, z02] = z0_ohm;
 
     const SHUNT_MISMATCH: &str =
         "the two-port winding model needs the layered shunt at every swept frequency";
@@ -276,15 +287,7 @@ pub(crate) fn attach(
             shunt.admittance_matrix_real_s[0][0],
             shunt.admittance_matrix_imag_s[0][0],
         );
-        let z = grounded_port_impedance(zs, y);
-        if !(zs.is_finite() && y.is_finite() && z.is_finite()) {
-            return Err(
-                "the two-port winding model produced a non-finite series impedance, shunt \
-                 admittance or driving-point impedance -- check for degenerate conductor \
-                 geometry"
-                    .to_string(),
-            );
-        }
+        let (z, port_q) = grounded_port(zs, y)?;
         point.s_parameters = Some(crate::fullwave::abcd_to_s(&pi_abcd(zs, y), z01, z02));
         point.winding_two_port = Some(WindingTwoPort {
             series_impedance_real_ohm: zs.re,
@@ -293,11 +296,11 @@ pub(crate) fn attach(
             shunt_admittance_imag_s: y.im,
             driving_point_impedance_real_ohm: z.re,
             driving_point_impedance_imag_ohm: z.im,
-            port_q: z.im / z.re,
+            port_q,
         });
         frequencies_hz.push(point.frequency_hz);
         grounded.push(z);
-        qualities.push(z.im / z.re);
+        qualities.push(port_q);
     }
     Ok(Some(summarize(&frequencies_hz, &grounded, &qualities)))
 }

@@ -14,7 +14,7 @@ The comparison with an independent solver (geode-fem) that #10061's
 acceptance asks for is the follow-up PR; `compare.py` of
 `examples/em/substrate_eddy` is its pattern. Until it lands, the recorded
 values are the model's own output, cross-checked against the closed-form
-limits of `native/mom/src/two_port/tests.rs`.
+limits of `native/mom/src/two_port/tests/`.
 
 ```bash
 uv sync --extra dev --group mom      # klt_mom_native

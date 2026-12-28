@@ -46,4 +46,4 @@ an underpass and a copper surface-impedance loss model), so a fixture both
 solvers can represent, a driver and its recorded FEM runs, following
 `examples/em/substrate_eddy/`, are still to come. Until then the recorded
 values are the model's own output, cross-checked against the closed-form
-limits of `native/mom/src/two_port/tests.rs`.
+limits of `native/mom/src/two_port/tests/`.

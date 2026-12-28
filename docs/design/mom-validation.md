@@ -1311,7 +1311,7 @@ admittance `Y` at each terminal, the pi network's ABCD matrix gives
 first crossing of `Im Z` from positive to non-positive between consecutive
 samples; the Q peak is the largest interior sample of `port_q`.
 
-### Closed-form limits (`native/mom/src/two_port/tests.rs`)
+### Closed-form limits (`native/mom/src/two_port/tests/`)
 
 - **Low-frequency series element.** On the validation U at 1 kHz over a
   lossless half-space, the series branch is the PEEC leg-by-leg `R_dc` (to

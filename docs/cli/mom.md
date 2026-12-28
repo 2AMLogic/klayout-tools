@@ -1096,7 +1096,7 @@ model is `native/mom/src/two_port.rs`.
   kernels are integrated per cell or panel pair and per frequency, so a
   fine mesh over a conductive substrate is expensive.
 
-Validation: `native/mom/src/two_port/tests.rs` (closed-form limits: the
+Validation: `native/mom/src/two_port/tests/` (closed-form limits: the
 low-frequency series element is `R_dc + jωL`; reciprocity and passivity
 through the eigenvalues of `I − SᴴS`; a lossless substrate adds no loss;
 the summary never extrapolates) and
