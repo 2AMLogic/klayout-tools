@@ -286,8 +286,8 @@ class ParsedNetlist:
         self.nodes: set[str] = set()
         #: node name -> number of element terminals attached to it
         self.node_degree: dict[str, int] = {}
-        #: independent voltage sources: name (lower-cased, no `V` prefix) ->
-        #: ``(plus_node, minus_node, value_or_None)``
+        #: independent voltage sources: full element name (lower-cased, type
+        #: letter included) -> ``(plus_node, minus_node, value_or_None)``
         self.sources: dict[str, tuple[str, str, float | None]] = {}
         self.params: dict[str, float] = {}
         #: instance names that look like MOS devices but whose channel type
@@ -627,7 +627,7 @@ def _walk_passive(
     nodes = mapped(tokens[1 : 1 + count])
     if element == "V" and len(nodes) == 2 and not prefix:
         rest = " ".join(tokens[3:])
-        parsed.sources[leaf[1:].lower()] = (
+        parsed.sources[leaf.lower()] = (
             nodes[0],
             nodes[1],
             _source_value(rest, parsed.params),
@@ -704,7 +704,7 @@ def _source_value(rest: str, params: dict[str, float]) -> float | None:
 
 def _classify_rails(
     parsed: ParsedNetlist,
-    supply_keys: list[str],
+    supply_v: dict[str, float],
     overrides: dict[str, Any],
 ) -> tuple[set[str], set[str]]:
     """Ground and positive-supply node sets for this netlist.
@@ -716,6 +716,11 @@ def _classify_rails(
     construction a declared supply rail -- and an explicit
     ``op_lint.rails`` override.
 
+    ``supply_v`` maps each such key (the source's full element name) to its
+    value at the linted corner. That value, not the netlist literal, is what
+    the source drives, so a ``DC 0`` placeholder is not a 0 V tie. A 0 V
+    corner (a powered-down rail) leaves the literal in charge.
+
     Deliberately narrow: a node is *not* promoted to "supply" merely because
     some voltage source drives it. A testbench's own stimulus source (``Vin
     in 0 DC 0.9``) drives a node to a nonzero DC voltage without that node
@@ -726,17 +731,20 @@ def _classify_rails(
     ground.add("0")
     supply = {node for node in _DEFAULT_SUPPLY_NODES if node in parsed.nodes}
 
-    for key in supply_keys:
-        entry = parsed.sources.get(key.lower())
-        if entry is None:
+    sources = dict(parsed.sources)
+    for key, volts in supply_v.items():
+        name = key.lower()
+        if name not in sources:
             continue
-        plus, minus, value = entry
+        plus, minus, literal = sources[name]
+        value = volts or literal
+        sources[name] = (plus, minus, value)
         if value is not None and value < 0:
             plus, minus = minus, plus
         if minus in ground or minus == "0":
             supply.add(plus)
 
-    _propagate_zero_volt_ground(parsed.sources, ground)
+    _propagate_zero_volt_ground(sources, ground)
 
     declared_ground = overrides.get("ground")
     if isinstance(declared_ground, list):
@@ -1053,6 +1061,20 @@ def _select_points(points: list[Any], corner: str | None) -> tuple[Any, list[Any
     return point, biased_points
 
 
+def _rail_supply_v(corners_spec: dict[str, Any], point: Any) -> dict[str, float]:
+    """``point.supply_v`` minus the sources only ``corners.variants`` added:
+    those are bias arrangements, not declared rails. A variant that overrides
+    a ``corners.supply_v`` key keeps that key, at the variant's value."""
+    declared = corners_spec.get("supply_v") or {}
+    bias = {
+        name
+        for variant in corners_spec.get("variants") or []
+        for name in variant["sources"]
+        if name not in declared
+    }
+    return {key: volts for key, volts in point.supply_v.items() if key not in bias}
+
+
 def run_op_sanity(
     request_path: str,
     *,
@@ -1146,7 +1168,7 @@ def run_op_sanity(
         raise OpSanityError(str(exc)) from exc
 
     ground, supply = _classify_rails(
-        parsed, sorted(point.supply_v), op_lint.get("rails") or {}
+        parsed, _rail_supply_v(corners_spec, point), op_lint.get("rails") or {}
     )
 
     probe_nodes = sorted(node for node in parsed.nodes if node != "0")
