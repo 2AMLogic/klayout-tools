@@ -17,7 +17,7 @@ from typing import Any, TextIO
 
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
-from .equiv_aux import ProofInputs
+from .equiv_aux import ProofInputs, read_dependencies
 from .equiv_errors import EquivError
 from .equiv_opaque_check import OpaqueStop
 from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
@@ -258,22 +258,7 @@ class PlanningInputs:
         }
 
     def _external_inputs(self, name: str) -> set[Path]:
-        try:
-            dependency_file = self.work_dir / f"{name}.ys.d"
-            rule = dependency_file.read_text(encoding="utf-8").rstrip("\n")
-        except (OSError, UnicodeError) as exc:
-            raise EquivError(
-                f"{CUT_FIELD}: cannot read Yosys input dependencies: {exc}"
-            ) from exc
-        _, sep, prerequisites = rule.partition(": ")
-        if not sep or not prerequisites or "\n" in rule:
-            raise EquivError(f"{CUT_FIELD}: malformed Yosys input dependencies")
-        # Yosys escapes spaces with a backslash. Quotes, dollars and colons
-        # are literal filename characters in its dependency output.
-        deps = {
-            Path(token.replace(r"\ ", " ")).absolute()
-            for token in re.findall(r"(?:\\ |[^ ])+", prerequisites)
-        }
+        deps = read_dependencies(self.work_dir / f"{name}.ys.d", CUT_FIELD)
         return {p for p in deps if p.parent != self.work_dir}
 
     def discover(self, name: str) -> bool:

@@ -126,8 +126,10 @@ class InputSnapshot:
     def runner(self, run_yosys: Callable[..., Any]) -> Callable[..., Any]:
         """``run_yosys`` with its output and artifacts restored."""
 
-        def run(script_path: str, timeout_s: float, yosys_binary: str) -> Any:
-            result = run_yosys(script_path, timeout_s, yosys_binary)
+        def run(
+            script_path: str, timeout_s: float, yosys_binary: str, *deps: str
+        ) -> Any:
+            result = run_yosys(script_path, timeout_s, yosys_binary, *deps)
             self._restore_files(os.path.dirname(script_path))
             return replace(
                 result,

@@ -1625,10 +1625,16 @@ instance on either side outside a validated `opaque_cut` ends the run
   the selected instance, even when a second copy of the same submodule
   contains another instance.
   `blackbox_verilog` and `blackbox_liberty` declarations are both covered.
-  A module counts as opaque when it carries a `blackbox`, `whitebox` or
-  `lib_whitebox` attribute, whatever the value: `flatten` leaves a `whitebox`
-  instance in place too, and a `(* blackbox=0 *)` stub in a declared file is
-  still read empty.
+  Every module of a declared file counts as opaque, whatever its attributes:
+  `-lib` reads a `(* blackbox=0 *)` stub empty too. Any other module counts
+  only when Yosys reads its `blackbox` or `whitebox` attribute as set, so a
+  zero-valued attribute on real RTL leaves that logic in the proof.
+- **Included files.** The check and the proof each read the sources, so a
+  file a source reads without the request declaring it (an `` `include `` or
+  `$readmem` file) is identified from Yosys's dependency output. The check
+  is repeated once such a file is found, and a file that changes before the
+  proof ends is exit `1` (`equivalence input '<path>' changed during the
+  proof`).
 - **What is named.** One diagnostic per side with an unselected instance,
   gold first, naming the shallowest such instance in sorted name order
   and its module. A one-sided diagnostic says when the other side has no

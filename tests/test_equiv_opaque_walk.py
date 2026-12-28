@@ -32,6 +32,7 @@ def _module(**cells: str) -> dict:
 
 
 _BLACKBOX_MODULE = {"attributes": {"blackbox": "0" * 31 + "1"}}
+_TOP = {"attributes": {"top": "0" * 31 + "1"}}
 
 
 def test_walk_names_a_nested_instance_and_ignores_an_uninstantiated_module():
@@ -82,20 +83,39 @@ def test_walk_reports_a_parameterised_module_by_its_declared_name():
     assert _opaque_instance(design, "t") == ("u_m", "mac")
 
 
+def test_walk_visits_every_prefix_of_the_selected_path():
+    """``a.`` and ``a.b.`` both prefix the selection ``a.b.c`` here: the
+    escaped instance ``a.b`` holds a second ``b.c`` beside the cut one."""
+    design = _design(
+        t=_module(**{"a": "sub", "a.b": "sub"}),
+        sub=_module(**{"b.c": "mac"}),
+        mac=_BLACKBOX_MODULE,
+    )
+
+    assert _opaque_instance(design, "t", "a.b.c") == ("a.b.b.c", "mac")
+
+
 @pytest.mark.parametrize(
     "attributes",
     [
-        {"blackbox": "0" * 32},
+        {"blackbox": "0" * 31 + "1"},
         {"blackbox": "true"},
         {"whitebox": "0" * 31 + "1"},
-        {"lib_whitebox": "0" * 31 + "1"},
+        {"klt_declared_blackbox": "0" * 31 + "1", "blackbox": "0" * 32},
     ],
-    ids=["blackbox-zero", "blackbox-string", "whitebox", "lib-whitebox"],
+    ids=["blackbox", "blackbox-string", "whitebox", "declared-blackbox-zero"],
 )
-def test_walk_reads_the_presence_of_a_blackbox_attribute_not_its_value(attributes):
+def test_walk_stops_at_a_boxed_or_declared_module(attributes):
     design = _design(t=_module(u="mac"), mac={"attributes": attributes})
 
     assert _opaque_instance(design, "t") == ("u", "mac")
+
+
+def test_walk_enters_an_undeclared_module_with_a_zero_attribute():
+    sub = {**_module(u_m="mac"), "attributes": {"blackbox": "0" * 32}}
+    design = _design(t=_module(u="sub"), sub=sub, mac=_BLACKBOX_MODULE)
+
+    assert _opaque_instance(design, "t") == ("u.u_m", "mac")
 
 
 @pytest.mark.parametrize(
@@ -144,12 +164,13 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
     reads: that is the removal this issue reports."""
     scripts: list[list[str]] = []
 
-    def fake_run(script_path, timeout_s, yosys_binary):
+    def fake_run(script_path, timeout_s, yosys_binary, deps):
+        Path(deps).write_text(f"out: {script_path}\n", encoding="utf-8")
         lines = Path(script_path).read_text(encoding="utf-8").splitlines()
         scripts.append(lines)
         for label, design in (
-            ("gold", _design(t=_module(u_m="mac"))),
-            ("gate", _design(t=_module())),
+            ("gold", _design(t={**_module(u_m="mac"), **_TOP})),
+            ("gate", _design(t=_TOP)),
         ):
             Path(f"{tmp_path}/equiv_opaque_{label}.json").write_text(
                 json.dumps(design), encoding="utf-8"
@@ -169,7 +190,7 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
     assert script[:7] == [
         "read_verilog -nowb /gold.v",
         UNSET_WHITEBOX_LINE,
-        "read_verilog -lib -nowb /bb.v",
+        "read_verilog -lib -setattr klt_declared_blackbox -nowb /bb.v",
         "hierarchy -check -top t",
         "proc",
         f"write_json {tmp_path}/equiv_opaque_gold.json",
@@ -178,7 +199,7 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
     assert script[7:12] == [
         "read_verilog -nowb /gate.v",
         UNSET_WHITEBOX_LINE,
-        "read_verilog -lib -nowb /bb.v",
+        "read_verilog -lib -setattr klt_declared_blackbox -nowb /bb.v",
         "hierarchy -check -top t",
         "proc",
     ]
@@ -190,7 +211,8 @@ def test_check_elaborates_each_side_and_dumps_before_any_opt(tmp_path):
 
 @pytest.mark.parametrize("dump", [None, "{}", "not JSON"])
 def test_check_refuses_to_prove_without_a_usable_design_dump(tmp_path, dump):
-    def run(*args):
+    def run(script_path, timeout_s, yosys_binary, deps):
+        Path(deps).write_text(f"out: {script_path}\n", encoding="utf-8")
         if dump is not None:
             (tmp_path / "equiv_opaque_gold.json").write_text(dump)
         return _YosysRunResult(False, 0, "", "", 0.1)
@@ -256,3 +278,20 @@ def test_read_lines_are_what_precedes_hierarchy_in_the_side_preparation():
     prep = _side_prep_lines("gold", side, {}, extra_opt=True)
     assert prep[: len(read)] == read
     assert prep[len(read)] == "hierarchy -check -top t"
+
+
+@pytest.mark.parametrize("marked", [0, 2])
+def test_check_refuses_to_prove_without_one_identifiable_top(tmp_path, marked):
+    modules = {f"m{i}": _TOP for i in range(marked)}
+
+    def run(script_path, timeout_s, yosys_binary, deps):
+        Path(deps).write_text(f"out: {script_path}\n", encoding="utf-8")
+        for label in ("gold", "gate"):
+            (tmp_path / f"equiv_opaque_{label}.json").write_text(
+                json.dumps(_design(t=_module(), **modules)), encoding="utf-8"
+            )
+        return _YosysRunResult(False, 0, "", "", 0.1)
+
+    side = _declared("t", "/a.v")
+    with pytest.raises(EquivError, match="could not identify the top module of gold"):
+        opaque_check(side, side, str(tmp_path), 5.0, "yosys", run_yosys=run)

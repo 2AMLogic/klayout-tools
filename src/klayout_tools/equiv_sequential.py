@@ -244,6 +244,7 @@ def _run_sequential(
             run_yosys=run_yosys,
         )
         started += time.monotonic() - check_started
+        inputs = inputs.pinning(stop.read_states)
     else:
         inputs = planning_inputs.inputs
         hashes = {**inputs.hashes, **planning_inputs.provenance(request_dir)}

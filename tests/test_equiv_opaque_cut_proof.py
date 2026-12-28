@@ -187,6 +187,34 @@ endmodule
 
 
 @needs_yosys
+@pytest.mark.parametrize("separator", [".", "/"])
+def test_cut_is_not_hidden_by_an_escaped_sibling_name(tmp_path, separator):
+    sep = separator
+    rtl = f"""\
+module sub(input clk, input [3:0] d, output [3:0] q);
+  sram_256x32 \\b{sep}c (.A(d), .clk(clk), .Q(q));
+endmodule
+module seq(input clk, input [3:0] d, output [3:0] y);
+  wire [3:0] unused;
+  sub a(.clk(clk), .d(d), .q(y));
+  sub \\a{sep}b (.clk(clk), .d(d), .q(unused));
+endmodule
+"""
+    gate = "\n".join(x for x in rtl.split("\n") if ".q(unused)" not in x)
+    request = _request(tmp_path, rtl=rtl, gate_rtl=gate, opaque_cut=f"a{sep}b{sep}c")
+    doc = json.loads(Path(request).read_text())
+    for label in ("gold", "gate"):
+        doc[label]["flatten_separator"] = sep
+    _write_request(Path(request), doc)
+
+    report = equiv.run_equiv(request)
+
+    assert report["status"] == "inconclusive"
+    [diagnostic] = report["diagnostics"]
+    assert f"cell 'gold.a{sep}b{sep}b{sep}c' instantiates" in diagnostic["message"]
+
+
+@needs_yosys
 def test_cut_cannot_hide_a_zero_attribute_stub_flatten_would_remove(tmp_path):
     rtl = """\
 module seq(input clk, input [3:0] d, output [3:0] y);

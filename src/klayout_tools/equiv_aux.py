@@ -17,8 +17,9 @@ the ``--check`` body import it.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -152,6 +153,25 @@ def _file_state(path: str) -> tuple[int, ...]:
         raise EquivError(f"could not verify equivalence input '{path}': {exc}") from exc
 
 
+def read_dependencies(path: Path, context: str) -> set[Path]:
+    """The files a Yosys run opened, from its ``-E`` make dependency rule."""
+    try:
+        rule = path.read_text(encoding="utf-8").rstrip("\n")
+    except (OSError, UnicodeError) as exc:
+        raise EquivError(
+            f"{context}: cannot read Yosys input dependencies: {exc}"
+        ) from exc
+    _, sep, prerequisites = rule.partition(": ")
+    if not sep or not prerequisites or "\n" in rule:
+        raise EquivError(f"{context}: malformed Yosys input dependencies")
+    # Yosys escapes spaces with a backslash. Quotes, dollars and colons are
+    # literal filename characters in its dependency output.
+    return {
+        Path(token.replace(r"\ ", " ")).absolute()
+        for token in re.findall(r"(?:\\ |[^ ])+", prerequisites)
+    }
+
+
 def _engine_files(key: str, value: Any) -> list[str]:
     """The files a side's ``key`` has Yosys open."""
     files = value if isinstance(value, list) else [value]
@@ -215,10 +235,15 @@ class ProofInputs:
             entry["path"] = path
         return cls(hashes, states, *copies, snapshot)
 
+    def pinning(self, states: dict[str, tuple[int, ...]]) -> ProofInputs:
+        """Also watch files a read found beyond the request's own."""
+        return replace(self, file_states={**states, **self.file_states})
+
     def verified_hashes(self) -> dict[str, Any]:
         for path, before in self.file_states.items():
             if _file_state(path) != before:
-                raise EquivError(f"equivalence input '{path}' changed during the proof")
+                name = self.snapshot.restore(path)
+                raise EquivError(f"equivalence input '{name}' changed during the proof")
         return self.hashes
 
     def restore_diagnostics(

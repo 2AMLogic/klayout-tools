@@ -46,6 +46,8 @@ from .equiv_flatten import flatten_command
 _YOSYS_BINARY_ENV_VAR = "KLT_YOSYS_BINARY"
 
 OPAQUE_CUT_READY = "equiv_opaque_cut_ready"
+#: Set on each module of a declared library by the opaque-instance check's reads.
+DECLARED_BLACKBOX_ATTR = "klt_declared_blackbox"
 
 #: Unlike ``netgen``/``netgen-lvs`` (issue #2373), there is no known
 #: distro-name collision for any of these three -- a single bare name each.
@@ -192,8 +194,12 @@ def _engine_liberty_path(path: str) -> str:
     return yosys_filename(engine_liberty_target(path))
 
 
-def _side_read_lines(side: dict[str, Any]) -> list[str]:
-    """Read this side's sources, declarations and parameters in proof order."""
+def _side_read_lines(side: dict[str, Any], *, mark_declared: bool = False) -> list[str]:
+    """Read this side's sources, declarations and parameters in proof order.
+
+    ``mark_declared`` tags declared modules for the opaque-instance check.
+    """
+    mark = f" -setattr {DECLARED_BLACKBOX_ATTR}" if mark_declared else ""
     lines: list[str] = []
     if side.get("liberty"):
         # No `-lib`: turns each cell's liberty `function` string into
@@ -216,9 +222,11 @@ def _side_read_lines(side: dict[str, Any]) -> list[str]:
     if side.get("liberty_fallback"):
         fallback = _engine_liberty_path(side["liberty_fallback"])
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += equiv_stub_lines(side)
     lines += [
-        f"read_liberty -lib {_engine_liberty_path(path)}"
+        line.replace(" -lib", f" -lib{mark}", 1) for line in equiv_stub_lines(side)
+    ]
+    lines += [
+        f"read_liberty -lib{mark} {_engine_liberty_path(path)}"
         for path in side.get("blackbox_liberty", ())
     ]
     # Issue #3466: optional top-level parameter overrides.

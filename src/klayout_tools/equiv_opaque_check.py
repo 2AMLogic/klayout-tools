@@ -6,16 +6,23 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from ._verilog_params import yosys_filename
 from ._yosys_error_messages import yosys_error_message
+from .equiv_aux import _AUX_FILE_KEYS, _engine_files, _file_state, read_dependencies
 from .equiv_errors import EquivError
-from .equiv_yosys import _run_yosys_subprocess, _side_read_lines, _write_yosys_log
+from .equiv_yosys import (
+    DECLARED_BLACKBOX_ATTR,
+    _run_yosys_subprocess,
+    _side_read_lines,
+    _write_yosys_log,
+)
 
 #: Yosys's refusal to model a cell: ``<name>`` is the (miter-prefixed)
 #: instance, ``<type>`` the module it instantiates.
@@ -68,12 +75,14 @@ def opaque_cell_diagnostic(
 @dataclass(frozen=True)
 class OpaqueStop:
     """Check evidence and time outside cut planning. An empty diagnostic list
-    lets the proof proceed."""
+    lets the proof proceed. ``read_states`` identifies the files the check read
+    beyond the request's, which must not change before the proof ends."""
 
     elapsed_s: float
     script_path: str
     log_path: str
     diagnostics: list[dict[str, str]]
+    read_states: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
 
 def opaque_check(
@@ -103,35 +112,92 @@ def opaque_check(
     designs = {label: f"{stem}_{label}.json" for label in ("gold", "gate")}
     lines: list[str] = []
     for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_read_lines(side)
+        lines += _side_read_lines(side, mark_declared=True)
         lines += [
             f"hierarchy -check -top {side['top']}",
             "proc",
             f"write_json {yosys_filename(designs[label])}",
             "design -reset",
         ]
-    _write_script(script_path, lines)
-    run = run_yosys(script_path, timeout_s, yosys_binary)
-    _write_yosys_log(log_path, run)
-    stop = OpaqueStop(run.elapsed_s, script_path, log_path, [])
-    if run.timed_out:
-        return replace(
-            stop,
-            diagnostics=[
-                {
-                    "severity": "error",
-                    "code": "process_timeout",
-                    "message": (
-                        f"yosys (opaque-instance check) did not complete "
-                        f"within {timeout_s}s (process killed) -- proof is "
-                        "inconclusive, not 'equivalent'"
-                    ),
-                }
-            ],
-        )
-    if run.returncode != 0:
-        raise EquivError(yosys_error_message(run.stdout, run.stderr, run.returncode))
+    stop = _pinned_run(
+        lines,
+        OpaqueStop(0.0, script_path, log_path, []),
+        _declared_states(gold, gate),
+        timeout_s,
+        yosys_binary,
+        run_yosys,
+    )
+    if stop.diagnostics:
+        return stop
     return replace(stop, diagnostics=_instance_diagnostics(gold, gate, designs))
+
+
+def _declared_states(
+    gold: dict[str, Any], gate: dict[str, Any]
+) -> dict[str, tuple[int, ...]]:
+    """The identity of each file the two sides name, before any read."""
+    return {
+        os.path.abspath(path): _file_state(path)
+        for side in (gold, gate)
+        for key in ("sources", *_AUX_FILE_KEYS)
+        if side.get(key)
+        for path in _engine_files(key, side[key])
+        if os.path.exists(path)
+    }
+
+
+def _pinned_run(
+    lines: list[str],
+    stop: OpaqueStop,
+    declared: dict[str, tuple[int, ...]],
+    timeout_s: float,
+    yosys_binary: str,
+    run_yosys: Callable[..., Any],
+) -> OpaqueStop:
+    """Run the check until every file it opens was identified beforehand.
+
+    A source can read a file the request does not declare (an `` `include `` or
+    ``$readmem``), which the proof opens again. Yosys's dependency file names
+    those; a run that finds a new one is discovery only and is repeated, and
+    the caller verifies the recorded identities after the proof.
+    """
+    pinned = dict(declared)
+    elapsed_s = 0.0
+    script = os.path.abspath(stop.script_path)
+    # A subdirectory: the input snapshot rewrites the paths in files that sit
+    # beside the script.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(script)) as scratch:
+        deps = os.path.join(scratch, "check.d")
+        while elapsed_s < timeout_s:
+            # Written each time: the previous run's script was rewritten too.
+            _write_script(script, lines)
+            _write_script(deps, [])
+            run = run_yosys(script, timeout_s - elapsed_s, yosys_binary, deps)
+            elapsed_s = round(elapsed_s + run.elapsed_s, 3)
+            _write_yosys_log(stop.log_path, run)
+            if run.timed_out:
+                break
+            if run.returncode != 0:
+                raise EquivError(
+                    yosys_error_message(run.stdout, run.stderr, run.returncode)
+                )
+            opened = {str(path) for path in read_dependencies(Path(deps), "equiv")}
+            new = opened - pinned.keys() - {script}
+            if not new:
+                found = {p: s for p, s in pinned.items() if p not in declared}
+                return replace(stop, elapsed_s=elapsed_s, read_states=found)
+            pinned.update((path, _file_state(path)) for path in sorted(new))
+    message = (
+        f"yosys (opaque-instance check) did not complete within {timeout_s}s "
+        "(process killed) -- proof is inconclusive, not 'equivalent'"
+    )
+    return replace(
+        stop,
+        elapsed_s=elapsed_s,
+        diagnostics=[
+            {"severity": "error", "code": "process_timeout", "message": message}
+        ],
+    )
 
 
 def check_planned_instances(
@@ -196,9 +262,10 @@ def _instance_diagnostics(
     found = {}
     for label, side in (("gold", gold), ("gate", gate)):
         selected = (side.get("opaque_cut") or {}).get("instance", "")
+        design = _load_design(designs[label], label)
         found[label] = _opaque_instance(
-            _load_design(designs[label], label),
-            side["top"],
+            design,
+            _root_module(design, label),
             selected,
             side.get("flatten_separator", "."),
         )
@@ -220,6 +287,26 @@ def _instance_diagnostics(
     return diagnostics
 
 
+def _root_module(design: dict[str, Any], label: str) -> str:
+    """The module Yosys elaborated as ``label``'s top.
+
+    Read from the design, not the request: Yosys accepts other spellings of a
+    name (``\\t``, ``t ``) than the dump keys it by, and a root that is not
+    found would look like a design without instances.
+    """
+    roots = [
+        name
+        for name, module in design["modules"].items()
+        if _is_set(_attributes(module).get("top"))
+    ]
+    if len(roots) != 1:
+        raise EquivError(
+            f"the opaque-instance check could not identify the top module of "
+            f"{label} ({len(roots)} modules are marked as top)"
+        )
+    return roots[0]
+
+
 def _opaque_instance(
     design: Any, top: str, selected: str = "", separator: str = "."
 ) -> tuple[str, str] | None:
@@ -227,16 +314,17 @@ def _opaque_instance(
 
     The walk follows module instantiations out from the top, breadth first
     and in sorted name order, so an instance in a submodule is reported by its
-    path and uninstantiated modules are ignored. A module can be reached
-    both along the selected path and outside it. Visit each case once so a
-    cut in one copy cannot mask a macro in another, even in a shared DAG.
+    path and uninstantiated modules are ignored. Outside the selected path
+    every copy of a module holds the same instances, so it is visited once.
+    Each instance along that path is visited, as escaped names (``a.b``) can
+    make several of them prefixes of the selected one.
     Report the declared module name without Yosys's ``$paramod`` suffix.
     """
     modules = design.get("modules") if isinstance(design, dict) else None
     if not isinstance(modules, dict):
         return None
     queue: deque[tuple[str, str]] = deque([(top, "")])
-    entered = {(top, bool(selected))}
+    entered = set() if selected else {top}  # visited off the selected path
     while queue:
         module, prefix = queue.popleft()
         for name, cell_type in _cells(modules.get(module)):
@@ -249,9 +337,11 @@ def _opaque_instance(
                     continue
                 return path, cell_type.split("$paramod", 1)[0]
             child_prefix = f"{path}{separator}"
-            key = (cell_type, selected.startswith(child_prefix))
-            if isinstance(target, dict) and key not in entered:
-                entered.add(key)
+            if not selected.startswith(child_prefix):
+                if cell_type in entered:
+                    continue
+                entered.add(cell_type)
+            if isinstance(target, dict):
                 queue.append((cell_type, child_prefix))
     return None
 
@@ -268,13 +358,27 @@ def _cells(definition: Any) -> list[tuple[str, str]]:
     ]
 
 
-def _is_blackbox(module: Any) -> bool:
-    """Whether a design-JSON module carries any blackbox-like attribute:
-    ``blackbox``, ``whitebox`` or ``lib_whitebox``. ``flatten`` keeps an
-    instance of a ``whitebox`` module in place just as it does a
-    ``blackbox`` one, and ``read_verilog -lib`` leaves such a stub without
-    ``blackbox``. The attribute's value is not read -- ``(* blackbox=0 *)``
-    in a declared file is still read empty -- so presence fails safe."""
+def _attributes(module: Any) -> dict[str, Any]:
     attributes = module.get("attributes") if isinstance(module, dict) else None
-    names = ("blackbox", "whitebox", "lib_whitebox")
-    return isinstance(attributes, dict) and any(name in attributes for name in names)
+    return attributes if isinstance(attributes, dict) else {}
+
+
+def _is_set(value: Any) -> bool:
+    """Whether Yosys reads a design-JSON attribute value as true."""
+    if isinstance(value, str) and value and set(value) <= set("01xz"):
+        return "1" in value
+    return bool(value)
+
+
+def _is_blackbox(module: Any) -> bool:
+    """Whether a design-JSON module has no logic a proof can use.
+
+    Every module of a declared library carries :data:`DECLARED_BLACKBOX_ATTR`:
+    ``-lib`` discards its body whatever its attributes say, ``(* blackbox=0 *)``
+    included. Any other module is boxed only if Yosys reads ``blackbox`` or
+    ``whitebox`` as set -- a zero-valued one on real RTL leaves it comparable.
+    """
+    attributes = _attributes(module)
+    return DECLARED_BLACKBOX_ATTR in attributes or any(
+        _is_set(attributes.get(name)) for name in ("blackbox", "whitebox")
+    )

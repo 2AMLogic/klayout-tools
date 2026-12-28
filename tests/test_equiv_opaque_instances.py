@@ -20,7 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv, equiv_sequential
+from klayout_tools import equiv, equiv_sequential, equiv_yosys
+from klayout_tools.equiv_errors import EquivError
 from test_synthesize_equiv_gate import _write, _write_request
 
 needs_yosys = pytest.mark.skipif(
@@ -293,7 +294,100 @@ def test_a_check_that_times_out_is_inconclusive(tmp_path, engine):
     assert report["diagnostics"][0]["code"] == "process_timeout"
 
 
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("top", ["\\t", "t "], ids=["escaped", "trailing-space"])
+def test_another_spelling_of_the_top_does_not_bypass_the_check(tmp_path, engine, top):
+    _run(tmp_path, _unused(""), _MISSING, engine)
+    request = tmp_path / "eq.json"
+    doc = json.loads(request.read_text())
+    doc["gold"]["top"] = doc["gate"]["top"] = top
+
+    report = equiv.run_equiv(_write_request(request, doc))
+
+    assert report["status"] == "inconclusive"
+    assert "cell 'gold.u_m' instantiates 'mac'" in report["diagnostics"][0]["message"]
+
+
+def _edit_header_after_check(monkeypatch, header: Path, runs: int) -> None:
+    """Rewrite ``header`` as soon as the check's ``runs``-th Yosys run returns."""
+    launch = equiv_yosys.run_in_group
+    seen: list[list[str]] = []
+
+    def run(cmd, **kwargs):
+        completed = launch(cmd, **kwargs)
+        if "-E" in cmd:
+            seen.append(cmd)
+            if len(seen) == runs:
+                header.write_text("`define BODY mac u(.clk(d[0]), .A(d), .Q());\n")
+        return completed
+
+    monkeypatch.setattr(equiv_yosys, "run_in_group", run)
+
+
+_INCLUDING = (
+    '`include "body.vh"\n'
+    "module t(input [3:0] d, output [3:0] o);\n"
+    "  `BODY\n"
+    "  assign o = d;\n"
+    "endmodule\n"
+)
+
+
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+def test_an_include_edited_after_the_first_read_is_read_again(
+    tmp_path, engine, monkeypatch
+):
+    _write(tmp_path / "body.vh", "`define BODY\n")
+    _edit_header_after_check(monkeypatch, tmp_path / "body.vh", runs=1)
+
+    report = _run(tmp_path, _INCLUDING, _MISSING, engine)
+
+    assert report["status"] == "inconclusive"
+    assert "cell 'gold.u' instantiates 'mac'" in report["diagnostics"][0]["message"]
+
+
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+def test_an_include_edited_between_the_check_and_the_proof_is_refused(
+    tmp_path, engine, monkeypatch
+):
+    _write(tmp_path / "body.vh", "`define BODY\n")
+    _edit_header_after_check(monkeypatch, tmp_path / "body.vh", runs=2)
+
+    with pytest.raises(EquivError, match="body.vh' changed during the proof"):
+        _run(tmp_path, _INCLUDING, _MISSING, engine)
+
+
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+def test_an_unchanged_include_still_proves(tmp_path, engine):
+    _write(tmp_path / "body.vh", "`define BODY\n")
+
+    report = _run(tmp_path, _INCLUDING, _MISSING, engine)
+
+    assert report["status"] == "equivalent"
+    assert report["diagnostics"] == []
+
+
 # --- a request with no opaque instance is unchanged --------------------------
+
+
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_zero_attribute_on_real_logic_keeps_the_counterexample(tmp_path, engine):
+    rtl = (
+        "(* blackbox=0 *) module sub(input d, output y); assign y = d; endmodule\n"
+        "module t(input d, output o); sub u(.d(d), .y(o)); endmodule\n"
+    )
+
+    report = _run(tmp_path, rtl, rtl.replace("y = d", "y = ~d"), engine)
+
+    assert report["status"] == "counterexample"
+    assert not [
+        d for d in report["diagnostics"] if d["code"] == "opaque_cell_unprovable"
+    ]
 
 
 @needs_yosys

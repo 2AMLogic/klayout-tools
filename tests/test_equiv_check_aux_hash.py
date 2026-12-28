@@ -83,15 +83,18 @@ def _bare_name_yosys_resolution(monkeypatch):
 def stubbed_yosys(monkeypatch):
     """A ``subprocess.run`` stand-in that proves every script and leaves the
     netlist behind, so ``run_equiv`` reaches ``_build_report``. A script that
-    dumps a design (the pre-proof opaque-instance check, issue #10887) gets an
-    empty one: no instance of a declared blackbox."""
+    dumps a design (the pre-proof opaque-instance check, issue #10887) gets a
+    top with no instances, and its dependency file."""
 
     def run(cmd, **kwargs):
         if cmd[1:] == ["-V"]:
             return fake_completed(stdout="Yosys 0.67 (git sha1 deadbeef)\n")
         script = Path(cmd[2]).read_text(encoding="utf-8")
+        design = '{"modules": {"top": {"attributes": {"top": 1}}}}'
         for dump in re.findall(r"^write_json (\S+)$", script, re.MULTILINE):
-            Path(dump).write_text('{"modules": {}}', encoding="utf-8")
+            Path(dump).write_text(design, encoding="utf-8")
+        if "-E" in cmd:
+            Path(cmd[cmd.index("-E") + 1]).write_text(f"out: {cmd[2]}\n")
         Path(cmd[2]).with_name("equiv_netlist.v").write_text(_NETLIST, encoding="utf-8")
         return fake_completed(stdout=_SAT_SUCCESS_TEXT)
 

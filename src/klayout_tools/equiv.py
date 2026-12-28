@@ -356,7 +356,7 @@ def _run_combinational(
         yosys_binary,
         run_yosys=run_yosys,
     )
-    elapsed_s = stop.elapsed_s
+    inputs, elapsed_s = inputs.pinning(stop.read_states), stop.elapsed_s
     run: _YosysRunResult | None = None
     if not stop.diagnostics:
         _write_script(

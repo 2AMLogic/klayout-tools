@@ -229,7 +229,7 @@ def _plan_in(
     lines: list[str] = []
     for label, side in captured.items():
         reads, logs[label] = capture_declarations(
-            _side_read_lines(side), work_dir, label
+            _side_read_lines(side, mark_declared=True), work_dir, label
         )
         lines += reads
         lines += [
