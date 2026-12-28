@@ -46,6 +46,8 @@ _GUARDED = {
     ("_c_stdout.py", "native_stdout_to_stderr"): "copies inside ignore_closed_stderr",
     # Stdlib-only so a chip repo can vendor the file: it inlines the remedy.
     ("artifact_verify.py", "_stderr_line"): "silences stderr on EPIPE",
+    # Stdlib-only because the job command embeds the program's source.
+    ("_deck_thread_pin_program.py", "_stderr_line"): "silences stderr on EPIPE",
     ("cli/_error_envelope.py", "write_error"): "writes inside ignore_closed_stderr",
     ("cli/parser.py", "_no_subcommand_handler._handler"): (
         "DocArgumentParser._print_message prints inside ignore_closed_stderr"

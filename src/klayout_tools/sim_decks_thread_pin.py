@@ -85,9 +85,9 @@ def in_scope(options: dict[str, Any], unit_count: int) -> bool:
 def job_step(worker_request: dict[str, Any], version_check: str) -> str:
     """Shell for the job command, after the runner preflight (which sets
     ``$rfull``); empty when the job is out of scope. It runs on a runner
-    predating the implicit pin -- under ``enforce`` only one that applies the
-    forwarded line. Under ``warn`` a step that fails leaves the job running,
-    recorded as unpinned."""
+    with a known release predating the implicit pin. Under ``enforce`` the
+    runner must also support the forwarded line. Under ``warn`` a step that
+    fails leaves the job running, recorded as unpinned."""
     options = worker_request.get("options") or {}
     units = len(worker_request.get("decks") or ())
     if worker_request.get("engine", "ngspice") != "ngspice" or not in_scope(
@@ -96,11 +96,11 @@ def job_step(worker_request: dict[str, Any], version_check: str) -> str:
         return ""
     source = files("klayout_tools").joinpath("_deck_thread_pin_program.py")
     marker = f'"$EDA_OUTPUT_DIR/{MARKER_FILENAME}"'
-    apply_min = sim_batch.REQUEST_FEATURE_MIN_RUNNER_VERSION[APPLY_FEATURE]
+    apply_key = _feature_release_key(APPLY_FEATURE)
     args = [
         shlex.quote(version_check),
         '"$rfull"',
-        shlex.quote(str(apply_min)),
+        f'"$((pk >= {apply_key}))"',
         f'"$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}"',
         marker,
         f'"$EDA_OUTPUT_DIR/{sim_batch.BATCH_REPORT_FILENAME}"',
@@ -108,19 +108,19 @@ def job_step(worker_request: dict[str, Any], version_check: str) -> str:
         str(sim_batch._BATCH_PREFLIGHT_REJECT_EXIT),
     ]
     enforce = version_check == "enforce"
-    lowest = _feature_release_key(APPLY_FEATURE) if enforce else 0
+    lowest = apply_key if enforce else 0
     failed = (
         "exit $?"
         if enforce
         else 'printf \'{"status": "unpinned", "reason": "pin_step_failed"}\' >' + marker
     )
     return (
-        'IFS=. read -r f1 f2 f3 _ <<<"${rfull:-0}"; '
+        'if [ -n "$rfull" ]; then IFS=. read -r f1 f2 f3 _ <<<"$rfull"; '
         "pk=$(( (10#${f1:-0} * 1000000 + 10#${f2:-0}) * 1000000 + 10#${f3:-0} )); "
         f'if [ "$pk" -ge {lowest} ] && '
         f'[ "$pk" -lt {_feature_release_key(PIN_FEATURE)} ]; then '
         f"python3 -I -c {shlex.quote(source.read_text('utf-8'))} {' '.join(args)} "
-        f"|| {failed}; fi; "
+        f"|| {failed}; fi; fi; "
     )
 
 

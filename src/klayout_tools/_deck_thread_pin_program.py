@@ -14,6 +14,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from typing import Any
 
 PIN_LINE = "set num_threads=1"
@@ -60,11 +61,15 @@ def forward_gap(
     return None if applies_init else NO_INIT_SUPPORT
 
 
-def _release(text: str) -> tuple[int, ...] | None:
-    """``N.N[.N]`` as three integers; ``None`` for an unreadable version."""
-    if not re.fullmatch(r"\d+(\.\d+)+", text):
-        return None
-    return tuple(int(part) for part in (text + ".0").split(".")[:3])
+def _stderr_line(line: str) -> None:
+    """Preserve the job outcome if the diagnostic cannot reach stderr."""
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        # Drain any buffered remainder to the null device at interpreter exit.
+        with suppress(AttributeError, OSError, ValueError):
+            with open(os.devnull, "wb") as devnull:
+                os.dup2(devnull.fileno(), sys.stderr.fileno())
 
 
 def _write(path: str, document: Any) -> None:
@@ -79,7 +84,7 @@ def main(argv: Sequence[str]) -> int:
     Under ``enforce`` a job that would run unpinned writes a klt error
     envelope and returns ``reject_exit``; the outcome goes to ``marker`` for
     the submitting client either way."""
-    mode, release, apply_min, request_path, marker, report, code, reject_exit = argv
+    mode, release, supports_init, request_path, marker, report, code, reject_exit = argv
     with open(request_path, encoding="utf-8") as handle:
         request = json.load(handle)
 
@@ -88,9 +93,7 @@ def main(argv: Sequence[str]) -> int:
         with open(path, encoding="utf-8", errors="replace") as handle:
             return handle.read()
 
-    runner, floor = _release(release), _release(apply_min)
-    applies_init = runner is None or floor is None or runner >= floor
-    gap = forward_gap(request["decks"], read, applies_init)
+    gap = forward_gap(request["decks"], read, supports_init == "1")
     if gap == SELF_PINNED:
         return 0
     status = "forwarded"
@@ -113,7 +116,7 @@ def main(argv: Sequence[str]) -> int:
                     "error": {"command": "sim", "code": code, "message": message},
                 },
             )
-        print(message, file=sys.stderr)
+        _stderr_line(message)
     _write(marker, {"status": status, "reason": gap})
     return int(reject_exit) if status == "refused" else 0
 

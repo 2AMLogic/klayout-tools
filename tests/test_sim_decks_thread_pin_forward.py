@@ -10,6 +10,7 @@ touches AWS, SSH or S3.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -171,10 +172,18 @@ def test_another_engine_gets_no_step():
 
 
 class TestProgram:
-    """The on-instance program called in process: its arguments, the request
-    it rewrites and the files it leaves."""
+    """The on-instance program's arguments, rewritten request and output files."""
 
-    def _run(self, tmp_path, *, mode="enforce", release=OLD, own=None):
+    def _run(
+        self,
+        tmp_path,
+        *,
+        mode="enforce",
+        release=OLD,
+        supports_init="1",
+        own=None,
+        closed_stderr=False,
+    ):
         unit = {"deck": {"staged": "d", "name": "a.sp"}, "inputs": [], "includes": []}
         if own is not None:
             (tmp_path / "init").write_text(own, encoding="utf-8")
@@ -182,8 +191,20 @@ class TestProgram:
         request = tmp_path / "request.json"
         request.write_text(json.dumps({"decks": [unit, unit]}), encoding="utf-8")
         marker, report = tmp_path / "marker.json", tmp_path / "report.json"
-        args = [mode, release, "0.10.0", request, marker, report, "some_code", "87"]
-        code = program.main([str(arg) for arg in args])
+        paths = [str(path) for path in (request, marker, report)]
+        args = [mode, release, supports_init, *paths, "some_code", "87"]
+        if closed_stderr:
+            reader, writer = os.pipe()
+            os.close(reader)
+            with os.fdopen(writer, "wb") as stderr:
+                code = subprocess.run(
+                    [sys.executable, "-I", str(program.__file__), *args],
+                    stderr=stderr,
+                    check=False,
+                    timeout=10,
+                ).returncode
+        else:
+            code = program.main(args)
 
         def read(path):
             return json.loads(path.read_text("utf-8")) if path.exists() else None
@@ -191,21 +212,25 @@ class TestProgram:
         options = read(request).get("options", {})
         return code, options.get("ngspice_init"), read(marker), read(report)
 
-    @pytest.mark.parametrize("release", [OLD, "0.10.7", "", "0"])
-    def test_forwards(self, tmp_path, release):
-        code, init, marker, report = self._run(tmp_path, release=release)
+    def test_forwards(self, tmp_path):
+        code, init, marker, report = self._run(tmp_path)
         assert (code, init, report) == (0, [PIN], None)
         assert marker == {"status": "forwarded", "reason": None}
 
-    def test_refuses_under_enforce(self, tmp_path):
-        code, init, marker, report = self._run(tmp_path, own="set numdgt=12\n")
+    @pytest.mark.parametrize("closed_stderr", [False, True], ids=["open", "closed"])
+    def test_refuses_under_enforce(self, tmp_path, closed_stderr):
+        code, init, marker, report = self._run(
+            tmp_path, own="set numdgt=12\n", closed_stderr=closed_stderr
+        )
         assert (code, init) == (87, None)
         assert marker == {"status": "refused", "reason": "staged_spiceinit"}
         assert report["error"]["code"] == "some_code"
         assert "was not run" in report["error"]["message"]
 
     def test_records_under_warn(self, tmp_path):
-        code, init, marker, report = self._run(tmp_path, mode="warn", release="0.9")
+        code, init, marker, report = self._run(
+            tmp_path, mode="warn", release="0.9", supports_init="0"
+        )
         assert (code, init, report) == (0, None, None)
         assert marker == {
             "status": "unpinned",
@@ -236,7 +261,7 @@ def test_the_marker_file_is_read_as_untrusted(tmp_path, content, expected):
 class TestInstance:
     """The runner's version is learned on the instance."""
 
-    @pytest.mark.parametrize("runner", [OLD, "0.10.7.dev300+gabc"])
+    @pytest.mark.parametrize("runner", [OLD, "0.10", "0.10.7.dev300+gabc"])
     def test_a_runner_predating_the_pin_is_handed_it(
         self, tmp_path, monkeypatch, runner
     ):
@@ -272,6 +297,21 @@ class TestInstance:
         assert not (fleet.outputs / pin.MARKER_FILENAME).exists()
         assert "deck_thread_pin" not in report["environment"]["remote"]
         assert "diagnostics" not in report
+
+    def test_an_unreadable_release_under_warn_is_left_alone(
+        self, tmp_path, monkeypatch
+    ):
+        # The deck capability gate can read 0.10, but the version preflight
+        # discards the malformed release, leaving rfull empty.
+        request = _warn(batch_deck_request(tmp_path))
+        report, fleet = _run_job(tmp_path, monkeypatch, request, "0.10..")
+        assert fleet.ran.returncode == 0, fleet.ran.stderr
+        assert report["status"] == "pass", report["units"]
+        assert "ngspice_init" not in fleet.executed_request()["options"]
+        assert not (fleet.outputs / pin.MARKER_FILENAME).exists()
+        remote = report["environment"]["remote"]
+        assert "deck_thread_pin" not in remote
+        assert remote["runner_request_features"]["status"] == "unknown"
 
     def test_enforce_refuses_units_that_cannot_be_pinned(self, tmp_path, monkeypatch):
         report, fleet = _run_job(tmp_path, monkeypatch, _staged(tmp_path, "x"), OLD)
