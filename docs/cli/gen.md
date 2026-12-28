@@ -217,14 +217,16 @@ extend beyond gate" / source-drain overhang, 0.24 µm minimum), `PL.4_LV`
 `PL.5b_LV` (field Poly2 to unrelated/related COMP spacing, 0.10 µm minimum
 each), `CO.7` (COMP contact to Poly2-on-COMP spacing, 0.15 µm minimum), and
 `DF.12` (COMP not covered by Nplus/Pplus is forbidden — a coverage rule, not
-a distance). All six rule ids are DRM rules this repo's curated `gf180mcu`
-deck (`klayout_tools/decks/gf180mcu.py`) does not transcribe at all — see
-[`klt drc`](drc.md)'s "Coverage" section, which lists exactly which
-`PL.*`/`DF.*`/`CO.*` rule ids from the DRM's "7.5 Comp", "7.7 Poly2", and
-"7.12 Contact" chapters *are* modeled (`PL.1`, `PL.3a`; `DF.1a`, `DF.3a`,
-`DF.4d`; `CO.1`-`CO.4`, `CO.6`) — so `klt drc --deck gf180mcu` reporting
-`status: "clean"` never exercised any of the six, and `mos_array`'s gf180mcu
-geometry was never actually margined against them.
+a distance). All six rule ids were, at the time, DRM rules this repo's
+curated `gf180mcu` deck (`klayout_tools/decks/gf180mcu.py`) did not
+transcribe — see [`klt drc`](drc.md)'s "Coverage" section, which lists
+exactly which `PL.*`/`DF.*`/`CO.*` rule ids from the DRM's "7.5 Comp", "7.7
+Poly2", and "7.12 Contact" chapters *are* modeled (`PL.1`, `PL.3a`; `DF.1a`,
+`DF.3a`, `DF.4d`; `CO.1`-`CO.4`, `CO.6`, `CO.7`) — so `klt drc --deck
+gf180mcu` reporting `status: "clean"` never exercised any of the six, and
+`mos_array`'s gf180mcu geometry was never actually margined against them.
+`DF.12` (`comp.coverage.1`, #3587) and `CO.7` (`contact.separation.poly2.1`,
+#11308) are checked by the curated deck now.
 
 **What #1577 changed.** `mos_array`'s (and, since they compose the same
 unit-device drawing, `diff_pair`'s/`esd_device`'s) gf180mcu geometry now
@@ -232,7 +234,8 @@ draws: a gate-pad clearance off the diffusion edge sized past
 `PL.5a_LV`/`PL.5b_LV` (mirroring `sg13g2`'s own #1450 fix); a symmetric
 bottom-edge gate endcap sized past `PL.4_LV`/`DF.6_LV` (the top edge already
 cleared both via the #461 landing pad — only the bottom edge sat flush);
-an extra S/D-contact-to-gate clearance floor sized past `CO.7`; a
+an extra S/D-contact-to-gate clearance floor sized past `CO.7` (now itself
+checked by the curated deck's `contact.separation.poly2.1`, #11308); a
 source/drain implant (`Nplus`/`Pplus`, selected by `flavor`) fully covering
 every drawn unit device's `Comp` body, closing `DF.12`'s unconditional
 coverage requirement; and (for `voltage_flavor: "medium_voltage"`) a wider
@@ -244,7 +247,8 @@ reproduction cited above), not re-derived from a live signoff-deck run —
 place). `klt drc --deck gf180mcu` — this repo's own curated, partial-subset
 deck — stays clean, which was already true before this fix; that check
 alone cannot confirm or deny signoff-deck cleanliness either way, since it
-never transcribed any of the six rules to begin with.
+transcribed none of the six rules at the time (it checks `DF.12` and `CO.7`
+now, and the generated devices clear both).
 
 **What #1580 changed (guard/tap/collector-ring `Comp` coverage).** #1577's
 source/drain implant only covers each unit device's own drawn `active` body
@@ -1015,16 +1019,24 @@ same-block self-net — no `gen-compose`-level change was needed for this
 ring around a *separately*-generated block is an explicit non-goal, tracked
 as a future follow-up if still needed).
 
-**Tap pads on gf180mcu (issue #3648).** gf180mcu's default deck enforces
-`DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate tap), so
-on that family a `mos_array` or `diff_pair` with `add_guard_ring: false` still
-draws tap pads: 0.42 µm square tap/metal pads with one contact and the tap
-implant each (Nplus inside the pfet well, Pplus for nfet), in the band a ring
-would occupy (`ring_padding_um` outside the footprint). They sit at the
-footprint's top and bottom corners, plus evenly spaced interior pads on any
-side longer than 20 µm, so the band stays open where routes leave the block.
-The pads add no ports; `bbox_um` grows to enclose them (the pad band,
-`ring_padding_um` + 0.42 µm, at the top and bottom). A footprint
+**Tap pads on gf180mcu (issues #3648, #10166).** gf180mcu's default deck
+enforces `DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate
+tap), so on that family a `mos_array` or `diff_pair` with `add_guard_ring:
+false` still draws tap pads: 0.45 µm square tap/metal pads with one contact
+and the tap implant each (Nplus inside the pfet well, Pplus for nfet), in the
+band a ring would occupy (`ring_padding_um` outside the footprint). The pad
+has its own size, not the 0.42 µm width of the ring band it stands in for:
+0.45 µm is the smallest 0.005 µm-grid square that clears the PDK runset's
+`DF.9` minimum COMP area of 0.2025 µm²
+(`comp.not(otp_mk).with_area(nil, 0.2025.um)`); a 0.42 µm pad is
+0.1764 µm² and draws one `DF.9` marker per pad. The curated deck does not
+transcribe `DF.9`, so `klt drc --deck gf180mcu` stays `clean` on an
+undersized pad — only the PDK's own deck (`--engine klayout`) reports it.
+The pads sit at the footprint's top and bottom corners, plus evenly spaced
+interior pads on any side longer than 20 µm, so the band stays open where
+routes leave the block. Each is reported as a `TAP_PAD<k>` port (see
+`add_guard_ring` above); `bbox_um` grows to enclose them (the pad band,
+`ring_padding_um` + 0.45 µm, at the top and bottom). A footprint
 deeper than about 17 µm from every side is out of reach of perimeter pads, as
 it is of the ring, and still reports `comp.tap_distance.*`. With
 `add_guard_ring: true` the ring is the tap and no pads are drawn. sky130 and
@@ -2516,6 +2528,8 @@ taller to host the gate tracks, and the report carries exactly one
 `Q1_S`/`Q1_D`/`Q1_G`, `Q2_S`/`Q2_D`/`Q2_G` triple (`M1_*`/`M2_*` with
 `mirror`), emitted device 1 first, each port sitting on its strap rail and
 reporting the strap metal (`metal2`, met1 on sky130) as its layer.
+Each rail extends 0.06 µm beyond its outermost `mcon` along the track to
+satisfy `m1.5`. The left trunk margin includes this extension.
 `device_count` stays `2 * splits`; the guard ring's `TAP_*` ports are
 unaffected. The cell grows to fit the strap (the core widens by the trunk
 margins, the rows grow by the gate-pad growth, and the automatically-sized
@@ -2532,8 +2546,7 @@ device-level names, so a caller's port list shape does not change with the
 split count.
 
 *Narrow devices (issue #8610).* At `w_um >= 2.35` µm the four S/D strap
-tracks sit centred inside the S/D pads' height — the placement every
-previously-supported width keeps unchanged. Below `2.35` µm the four tracks
+tracks sit centred inside the S/D pads' height. Below `2.35` µm the four tracks
 move into a 2.12 µm *channel* under each row's pads (row 0's at the bottom of
 the core, row 1's in the inter-row band, clear of row 0's gate rails), and
 every S/D pad grows an li1 stub down to its own rail, which carries that net's
@@ -2956,7 +2969,9 @@ layer stack (see below).
 **sky130** draws the `areaid.diode` (81/23) recognition mark over the
 junction. **`areaid.ed` (81/19) is never drawn**: the extraction deck treats
 it as an exclusion, so an ESD-flagged diode would not extract as `diode_*`.
-Ports are `ANODE`/`CATHODE` on `li1`.
+Ports are `ANODE`/`CATHODE` on `li1`. If a tap contact is closer than
+0.12 µm to the strip end, the generator widens the tap to 0.41 µm around
+the contact column to meet `licon.7` on its left and right.
 
 **gf180mcu** draws the `diode_mk` (115/5) mark over the junction and one
 `Dualgate` (55/0) box over the whole cell, which is what makes it the 6V
@@ -3054,18 +3069,26 @@ last leg, centred half a width from its end. Every landing requires at least
 `2 × (2 × 2 array half-side + enclosure)`; a narrower request is rejected
 before anything is written, naming the binding rule. The landing's four
 margins are equal, so a two-adjacent-edges rule binds like a plain one: on
-sky130 `met1`/`met2.enclosing_adjacent.via.1`, `met2.enclosing_adjacent.via2.1`
-and `met3.enclosing_adjacent.via3.1` (0.085–0.09 µm) set the minimum width
-at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm; sg13g2 and sg13cmos5l
-declare no such rule on these vias. gf180mcu's curated deck declares none
-either, but the native runset's `Vn.3d`/`Vn.4c` demand 0.06 µm beside any cut
-side the metal overlaps by under 0.04 µm, so on gf180mcu every side of every
-landing -- the underpass's and the leads' far ends included -- gets at least
-0.04 µm: the minimum width is 0.86 µm and a 3 × 3 array starts at 1.38 µm
-(#10298). The winding is
-**one closed outline** with every vertex on the manufacturing grid and every
-edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
-width differs from an axis leg's by at most one grid step. That is the
+sky130 `met1.enclosing_adjacent.mcon.1`, `met1`/`met2.enclosing_adjacent.via.1`,
+`met2.enclosing_adjacent.via2.1` and `met3.enclosing_adjacent.via3.1`
+(0.06–0.09 µm) set the minimum width at winding levels 2, 3, 4 and 5 to
+0.66, 0.65, 0.78 and 0.79 µm. Regenerating a sky130 level-2 (`met1`)
+spiral changes its GDS even above the new 0.66 µm minimum. The `li1`
+underpass landing uses the larger enclosure, and at 1.0 µm winding width
+its `mcon` array changes from 3 × 3 to 2 × 2. Previously generated spirals
+can fail `m1.5` when rechecked with the updated deck. sg13g2 and sg13cmos5l
+declare no adjacent-edge enclosure rule on these vias.
+
+On gf180mcu, `Vn.3d`/`Vn.4c` require 0.06 µm on the adjacent sides of a
+via cut whenever the metal overlaps one side by less than 0.04 µm. The
+generator leaves at least 0.04 µm on every side, including at the underpass
+and the leads' far ends. The minimum width is 0.86 µm, and a 3 × 3 array
+starts at 1.38 µm (#10298).
+
+The winding is **one closed outline** with every vertex on the manufacturing
+grid and every edge on a multiple of 45°. A 45° leg's sides are lines
+`x ± y = c`, so its width differs from an axis leg's by at most one grid
+step. That is the
 single constant-width trace [`klt mom`](mom.md#windings-with-45-degree-segments-polygon-outlines)
 reads as drawn (see the worked example below). Off-grid dimensions are
 rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
@@ -3090,6 +3113,31 @@ traces.
 `width_um` wide, facing `270°`. To connect one in a schematic-driven flow,
 label the terminal metal (`met5` for `PLUS`, `met4` for `MINUS` on sky130)
 and run `klt extract`.
+
+**Patterned ground shield.** Set `"shield": true` on either topology or shape
+to add an isolated shield on metal level 1 (sky130 `li1`, Metal1 elsewhere).
+The underpass must resolve to level 2 or higher. The last entry in `ports`
+is `SHIELD`, on the centre finger at the bottom edge, facing 270°. Route
+that port to ground externally. The generator draws no shield vias or labels.
+
+Slots open toward all four sides to interrupt circulating eddy currents.
+The fingers run perpendicular to the nearest side of the bounding square.
+Four stepped diagonal spines join them at the centre, leaving one connected
+conductor with no enclosed loops. The winding estimates and `klt mom`
+describe only the signal metal. Shield capacitance, substrate loss and Q
+are outside the model. The pattern follows the principle described by
+C. P. Yue and S. S. Wong, *IEEE JSSC*, 1998. [Paper](https://doi.org/10.1109/4.668989)
+
+Finger width is the greater of the bottom-metal minimum width and
+`outer_diameter_um / 128`, rounded up to an even number of grid steps.
+Slot width is the greater of the finger width and the bottom-metal minimum
+spacing, rounded up to the grid. The shield fits inside the winding box.
+Its side and centre round down to grid, and each finger extends at least
+one width beyond its last joint. A diameter too small for this pattern
+is rejected. The layer grid comes from the deck, including the 5 nm Metal1
+grid in the pinned IHP runsets.
+[sg13g2 grid rule](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/5cccb161f7492697cfa52eb14dc03beb00bdca9e/ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc),
+[sg13cmos5l grid rule](https://github.com/IHP-GmbH/ihp-sg13cmos5l/blob/607e18d4bd9214a52575c194b4181ef449f9252f/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc)
 
 **Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
 `recognition_marker=true` draws the `inductor2` device shapes of the
@@ -3163,6 +3211,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the top metal of the resolved variant's own stack (gf180mcuA 3 metals, gf180mcuB 4, gf180mcuC/D 5). A level the stack lacks is rejected naming the variant and stack, as is a winding on gf180mcuA's thick 30K Metal3. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
 | `recognition_marker` | bool | `false` | Draw the family's `inductor2` recognition shapes and `MINUS` landing (sky130, gf180mcu, sg13g2, sg13cmos5l). Requires the top-metal pair of the recognition table above. |
+| `shield` | bool | `false` | Draw a slotted ground shield on the bottom metal and append its `SHIELD` port. Requires an underpass above level 1. |
 
 The `inductor` object (present only for this generator):
 
@@ -3241,10 +3290,11 @@ DRC-clean and a valid layout) but carries a warning naming what to change:
   widens it by up to `√2 × grid`; the solver allows 1 %. Octagonal windings
   at least `√2 × grid / 0.01` wide always pass (0.71 µm on the 5 nm sky130
   and gf180mcu grids, 0.15 µm on IHP's 1 nm grid); below that it depends on
-  the width (on a sky130 `met1` winding, `width_um` 0.63 µm draws 0.6364 µm
-  diagonals and fails, 0.64 µm passes),
-  and the warning names the next width that passes. Square windings have no
-  45° legs.
+  the width (on the 5 nm grid, 0.63 µm draws 0.6364 µm diagonals and fails,
+  0.64 µm passes), and the warning names the next width that passes. The via
+  landing requires at least 0.65 µm on sky130 and 0.86 µm on gf180mcu.
+  Every width on their 5 nm grid from 0.65 µm up is inside the tolerance.
+  Square windings have no 45° legs.
 - **One polygon.** `recognition_marker: true` draws the `MINUS` pad on the
   winding metal as a second shape, which the solver refuses; solve the same
   request without the marker.
@@ -3863,15 +3913,35 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
-### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: minimum `l` and `w`
 
-`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
-hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
-lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
-`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
-no file and prints nothing (issue #10532). klt sets no time limit on a vendor
-draw, so the call does not return. On that revision the library's other 29
-cells return a layout or an error with their defaults.
+`klt gen --pdk-pcell` refuses `gf180mcu_klayoutapi/diode_dw2ps` and
+`gf180mcu_klayoutapi/diode_pw2dw` below a minimum size, with an application
+error (exit `1`) and no file written. The vendor's draw never returns there:
+it sizes a contact array as `l` or `w` minus fixed enclosures and truncates
+the count toward zero, so below the minimum the count is negative, which
+KLayout reads as a very large one. On open_pdks `gf180mcuD` revision
+`f6eeac7`, a request at the defaults `--list-pdk-pcells` lists (`l=0.36` µm,
+`w=0.22` µm) used to stay inside the vendor's draw routine at full CPU,
+writing no file and printing nothing (issue #10532). klt sets no time limit
+on a vendor draw, so it refuses the request before the draw starts:
+
+| Cell | `volt` | Refused when |
+| --- | --- | --- |
+| `diode_dw2ps` | unset or `3.3V` | `l` ≤ 0.66 µm or `w` ≤ 1.60 µm |
+| `diode_dw2ps` | `5/6V` | `l` ≤ 0.74 µm or `w` ≤ 1.68 µm |
+| `diode_pw2dw` | unset or `3.3V` | `w` ≤ 0.60 µm (`l` has no limit) |
+| `diode_pw2dw` | `5/6V` | `w` ≤ 0.68 µm (`l` has no limit) |
+
+A parameter the request omits counts at the vendor's declared default. A
+request with no `--params` is therefore refused for both cells, `{"l":5}` is
+refused for both, `{"w":5}` is refused for `diode_dw2ps`, and `{"w":5}` still
+draws `diode_pw2dw`. The error names `l` and `w`, the value used for each and
+the limit that was missed:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/diode_dw2ps': the vendor's draw does not return for this size: l=0.36 um (vendor default), w=0.22 um (vendor default). It needs l > 0.66 um and w > 1.6 um with volt unset. At or below a limit the vendor's contact count goes negative and KLayout never comes back (issue #10532). Pass a larger size, e.g. --params '{\"l\":5,\"w\":5}'. A size above the limits is drawn, but is not necessarily a usable or DRC-clean diode" } }
+```
 
 Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
 
@@ -3882,8 +3952,13 @@ $ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
     --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
 ```
 
-Each exits `0` in about a second. The smallest `l` and `w` that work are not
-known for either cell, so run any smaller size under a time limit of your own.
+Each exits `0` in about a second. A size above the limits is drawn, but is
+not necessarily a usable or a DRC-clean diode: just above a limit the
+vendor's own contact columns overlap, and klt does not check the result. The
+limits are klt's knowledge about this vendor code as shipped in open_pdks
+`f6eeac7`, not a rule of the PDK. Of the library's other 29 cells, only
+`nfet` and `pfet` have a [length
+check](#non-positive-gate-length-on-gf180mcu-nfet-and-pfet-with-a-guard-ring).
 
 ### Phase 1 scope: packages that import with no extra compat layer
 
@@ -4069,7 +4144,14 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default. The names are the vendor's as well, and one pair is easy to
+  vendor default. klt refuses three kinds of request on the vendor's behalf,
+  all for gf180mcu draws that may never return: a [diode size below the
+  measured limits](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w), a
+  [negative array or finger count](#negative-counts-on-gf180mcu-cells), and a
+  [non-positive gate length on a guard-ring
+  FET](#non-positive-gate-length-on-gf180mcu-nfet-and-pfet-with-a-guard-ring).
+  The diode and gate-length checks read an omitted parameter at that default.
+  The names are the vendor's as well, and one pair is easy to
   misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
   `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
   The descriptions are the ones to follow: `ppolyf_u_high_Rs_resistor` with
@@ -4229,8 +4311,9 @@ This length check lets these requests through:
 | any `l` with `volt` set (`"3.3V"`, `"5V"` or `"6V"`) | the vendor raises `l` to the cell's minimum before drawing |
 | any `l` with `bulk` `"Bulk Tie"` or `"None"`, or `bulk` omitted | the vendor draws no guard ring |
 
-klt does not check a length on any other gf180mcu cell or in any other PCell
-library, and does not check `w`.
+Apart from the [minimum diode
+sizes](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w), klt checks no
+length or width on any other gf180mcu cell or in any other PCell library.
 
 ```bash
 # Refused: exit 1, no file.

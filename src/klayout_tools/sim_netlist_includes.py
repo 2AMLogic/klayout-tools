@@ -2,21 +2,28 @@
 rewritten netlist copy (issue #10229).
 
 :class:`IncludeSearchPath` is ngspice's rule for a relative ``.include``,
-shared by the off-host stager (:mod:`klayout_tools.sim_staging`) and by
-:func:`absolutize_closure`, so a local, a gated and a staged run of one
-request load the same files. The rest of the module is the executing
-corner's own netlist-body work: ``$VAR``/``~`` expansion (issue #2926) and
-the re-pointing a deck copy written elsewhere needs.
+shared by the off-host stager (:mod:`klayout_tools.sim_staging`),
+:func:`absolutize_closure` and the deck-list closure scan
+(:mod:`klayout_tools.sim_decks_closure`), so every run of one request
+loads the same files. The rest is the corner's own netlist-body work, the
+``$VAR``/``~`` expansion (issue #2926) and the re-pointing a relocated deck copy needs.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 
 from ._spice_text import SPICE_WS, spice_lib_section, spice_lib_tokens
+from .sim_errors import SimError
+from .sim_include_env import (
+    engine_env,
+    expand_leading_variable,
+    unset_include_diagnostic,
+)
+from .sim_include_search import IncludeSearchPath, UnsearchedLibrary
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
@@ -34,68 +41,6 @@ def _split_include_target(match: re.Match[str]) -> tuple[str, str]:
     raw = match.group("target")
     quote = raw[0] if raw[0] in "\"'" else ""
     return quote, (raw[1:-1] if quote else raw)
-
-
-class IncludeSearchPath:
-    """ngspice's include search, as klt reproduces it (issue #10229).
-
-    Measured on ngspice-46 and ngspice-47 (``inp_read`` and
-    ``inp_pathresolve_at``): the engine keeps a ``sourcepath`` list -- the
-    directory of every file it has read so far, in first-appearance order,
-    the top-level deck's first -- and resolves a relative ``.include``/
-    ``.inc``/``.lib`` target by trying the working directory, then each
-    list entry in order, loading the first file that exists. A file's
-    directory joins the list when the file is read: an included file as its
-    directive is met (so the order is the deck's textual, depth-first read
-    order, and a directory met through an earlier sibling include is
-    searched too), a ``.lib`` file when its section is expanded after the
-    deck. The carrying file's own directory is one entry of that list, not
-    a priority: the directory read first wins.
-
-    ``klt sim`` starts the engine with its working directory and its
-    top-level deck (the generated ``corner.cir``) in a klt-owned directory
-    that holds no netlist file, so for a request netlist the list starts at
-    the netlist's own directory.
-    """
-
-    def __init__(self) -> None:
-        self.dirs: list[str] = []
-        #: The file each relative target found, by its spelling.
-        self.hits: dict[str, str] = {}
-
-    def visit(self, path: str) -> None:
-        """The file ``path`` is being read: its directory joins the list."""
-        directory = os.path.dirname(os.path.abspath(path))
-        if directory not in self.dirs:
-            self.dirs.append(directory)
-
-    def resolve(self, target: str, origin: str) -> str:
-        """Find the first existing target, defaulting to the carrier for diagnostics."""
-        expanded = os.path.expanduser(target)
-        if os.path.isabs(expanded):
-            return os.path.abspath(expanded)
-        for directory in (*self.dirs, os.path.dirname(os.path.abspath(origin))):
-            candidate = os.path.abspath(os.path.join(directory, expanded))
-            if os.path.isfile(candidate):
-                self.hits[expanded] = candidate
-                break
-        return candidate
-
-
-def _unset_include_diagnostic(
-    netlist_path: str, number: int, target: str, expanded: str
-) -> dict[str, str]:
-    unset = sorted(set(re.findall(r"\$\{?(\w+)\}?", expanded)))
-    return {
-        "severity": "error",
-        "code": "missing_include",
-        "message": (
-            f"{netlist_path} line {number}: .include target "
-            f"{target!r} names environment variable(s) "
-            f"{', '.join(unset) or '?'} that are not set on this "
-            "host, so ngspice cannot load it"
-        ),
-    }
 
 
 def _expand_include_line(
@@ -118,7 +63,7 @@ def _expand_include_line(
     expanded_parts = [os.path.expandvars(part) for part in parts]
     unresolved = "".join(expanded_parts)
     if "$" in unresolved:
-        return None, _unset_include_diagnostic(netlist_path, number, target, unresolved)
+        return None, unset_include_diagnostic(netlist_path, number, target, unresolved)
     expanded = os.path.expanduser((pdk_root or "").join(expanded_parts))
     if not quote and any(ch.isspace() for ch in expanded):
         quote = '"'
@@ -128,16 +73,16 @@ def _expand_include_line(
     )
 
 
-class IncludeRelocationError(ValueError):
-    """A relative ``.include``/``.inc`` in a netlist's closure resolves to no
-    file in any directory ngspice searches, so a rewritten copy of the
-    netlist cannot keep the original's meaning from another directory."""
+class IncludeRelocationError(SimError):
+    """A rewritten netlist copy cannot keep the original's meaning: a relative
+    include resolves to no file in any directory ngspice searches, or a file
+    read twice names different files."""
 
 
 def _quote(path: str, quote: str) -> str:
     """``path`` in ``quote``'s own quoting; an unquoted path is quoted only
     once it needs it."""
-    if not quote and any(char.isspace() for char in path):
+    if not quote and any(char.isspace() or char == ";" for char in path):
         quote = '"'
     return f"{quote}{path}{quote}"
 
@@ -158,6 +103,7 @@ class _Reference:
     quote: str
     target: str
     hit: str
+    written: str  # ``hit`` as ngspice opens it, which decides its search words
 
     def relocated(self, destinations: dict[str, str]) -> str:
         moved = destinations.get(os.path.realpath(self.hit))
@@ -165,7 +111,9 @@ class _Reference:
             return self.line
         start, end = self.span
         return (
-            self.line[:start] + _quote(moved or self.hit, self.quote) + self.line[end:]
+            self.line[:start]
+            + _quote(moved or self.written, self.quote)
+            + self.line[end:]
         )
 
     @property
@@ -184,6 +132,10 @@ class _Source:
     path: str
     lines: list[str]
     refs: list[_Reference]
+    origin: str  # the path ngspice searches from
+    strict: bool  # refuse a card whose file is in doubt
+    missed: set[int] = field(default_factory=set)  # `.lib` cards not found once
+    edited: bool = False
 
     def render(self, destinations: dict[str, str]) -> bytes:
         lines = list(self.lines)
@@ -200,10 +152,15 @@ class _LibraryReference:
     span: tuple[int, int]
     selected: str
     section: str | None
+    library: str | None = None  # the library this card is expanded from
 
 
 class _ClosureWalk:
-    """Read includes inline, then expand the referenced library sections."""
+    """Read includes inline, then expand the referenced library sections.
+
+    ``env`` holds the variables the engine expands in a file below the netlist
+    (:func:`~klayout_tools.sim_include_env.engine_env`). Without it a target
+    there that starts with ``$`` is left unread."""
 
     def __init__(
         self,
@@ -211,11 +168,12 @@ class _ClosureWalk:
         *,
         skip: Callable[[str], bool] | None = None,
         read_file: Callable[[str], str] | None = None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
-        self.skip = skip
         self.read_file = read_file or _read
+        self.env = env or {}
         self.netlist_path = netlist_path
-        self.search = IncludeSearchPath()
+        self.search = IncludeSearchPath(IncludeRelocationError, skip, netlist_path)
         self.sources: dict[str, _Source] = {}
         self.inline_libraries: dict[str, list[_LibraryReference]] = {}
 
@@ -224,27 +182,37 @@ class _ClosureWalk:
     ) -> list[_LibraryReference]:
         """Scan a file and its inline includes with an explicit stack."""
         libs: list[_LibraryReference] = []
-        stack = [self._scan(path, text, strict, libs, None, library)]
+        # ngspice opens a library by its real path, an include as written.
+        origin = os.path.realpath(path) if library else path
+        self.search.library = origin if library else None
+        stack = [self._scan(path, origin, text, strict, libs, None, library)]
         while stack:
             child = next(stack[-1], None)
             if child is None:
                 stack.pop()
             else:
-                hit, content, child_strict, section = child
-                stack.append(self._scan(hit, content, child_strict, libs, section))
-        return libs
+                ref, content, child_strict, section = child
+                stack.append(
+                    self._scan(
+                        ref.hit, ref.written, content, child_strict, libs, section
+                    )
+                )
+        if not library:
+            self.search.finish_include(path)
+        return [replace(entry, library=self.search.library) for entry in libs]
 
     def _scan(
         self,
         path: str,
+        origin: str,
         text: str,
         strict: bool,
         libs: list[_LibraryReference],
         section: str | None,
         library: bool = False,
-    ) -> Iterator[tuple[str, str, bool, str | None]]:
-        self.search.visit(path)
-        source = _Source(path, text.split("\n"), [])
+    ) -> Iterator[tuple[_Reference, str, bool, str | None]]:
+        self.search.visit(origin, shipped=path not in self.search.left)
+        source = _Source(path, text.split("\n"), [], origin, strict)
         key = os.path.realpath(path)
         self.sources[key] = source
         first = len(libs)
@@ -253,10 +221,13 @@ class _ClosureWalk:
             if include is not None:
                 child = self._follow(source, index, include, strict=strict)
                 if child is not None:
-                    hit, content, child_strict = child
-                    yield hit, content, child_strict, section
+                    ref, content, child_strict = child
+                    yield ref, content, child_strict, section
+                    self.search.finish_include(ref.written)
                 elif source.refs and source.refs[-1].index == index:
-                    included = os.path.realpath(source.refs[-1].hit)
+                    ref = source.refs[-1]
+                    self.search.finish_include(ref.written)
+                    included = os.path.realpath(ref.hit)
                     libs.extend(
                         replace(entry, section=section)
                         for entry in self.inline_libraries.get(included, ())
@@ -290,13 +261,17 @@ class _ClosureWalk:
         expanded: set[tuple[str, str]] = set()
         while pending:
             entry = pending.pop()
+            self.search.library = entry.library
             ref = self._reference(
                 entry.source, entry.index, entry.card_index, entry.span
             )
             if ref is None or not os.path.isfile(ref.hit):
-                continue
+                entry.source.missed.add(entry.card_index)
+            if ref is None or entry.card_index in entry.source.missed:
+                continue  # ngspice stops at the first miss, so never pin it later
+            self.search.record(entry.source.path, entry.card_index + 1)
             entry.source.refs.append(ref)
-            if self.skip and self.skip(ref.hit):
+            if self._leaves(entry.source, ref):
                 continue
             key = os.path.realpath(ref.hit)
             section = entry.selected
@@ -320,7 +295,7 @@ class _ClosureWalk:
     def write_dependencies(self, dest_dir: str, top_name: str) -> dict[str, str]:
         """Write the dependencies whose meaning changes on relocation."""
         top_key = os.path.realpath(self.netlist_path)
-        copied = _files_to_copy(self.sources, self.search.dirs) - {top_key}
+        copied = _files_to_copy(self.sources, self.search) - {top_key}
         stem = os.path.splitext(top_name)[0]
         destinations = {top_key: os.path.join(dest_dir, top_name)}
         for number, key in enumerate((k for k in self.sources if k in copied), 1):
@@ -343,6 +318,17 @@ class _ClosureWalk:
         target = self._expand_target(source, target)
         if not target or "$" in target:
             return None
+        include = _NETLIST_INCLUDE_RE.match(source.lines[card_index]) is not None
+        try:
+            with self.search.card(
+                source.path,
+                card_index + 1,
+                include=include,
+                strict=source.strict,
+            ):
+                hit = self.search.resolve(target, source.origin)
+        except UnsearchedLibrary:
+            return None  # left as written, so the engine reports it
         return _Reference(
             index,
             card_index,
@@ -350,17 +336,21 @@ class _ClosureWalk:
             span,
             quote,
             target,
-            self.search.resolve(target, source.path),
+            hit,
+            self.search.written if include else hit,
         )
 
+    def _leaves(self, source: _Source, ref: _Reference) -> bool:
+        return self.search.leaves(source.path, source.origin, ref.hit)
+
     def _expand_target(self, source: _Source, target: str) -> str:
-        if source.path == self.netlist_path and not _PDK_ROOT_VAR.search(target):
-            return os.path.expandvars(target)
-        return target
+        if source.path != self.netlist_path:
+            return expand_leading_variable(target, self.env)
+        return target if _PDK_ROOT_VAR.search(target) else os.path.expandvars(target)
 
     def _follow(
         self, source: _Source, index: int, match: re.Match[str], *, strict: bool
-    ) -> tuple[str, str, bool] | None:
+    ) -> tuple[_Reference, str, bool] | None:
         ref = self._reference(source, index, index, match.span("target"))
         if ref is None:
             return None
@@ -375,9 +365,13 @@ class _ClosureWalk:
                 )
             return None
         source.refs.append(ref)
-        if os.path.realpath(ref.hit) in self.sources or (
-            self.skip and self.skip(ref.hit)
-        ):
+        key = os.path.realpath(ref.hit)
+        self.search.record(source.path, index + 1, child=key)
+        if key in self.sources:
+            self.search.reread(key, ref.written, source.path, index + 1, source.strict)
+            return None
+        self.search.visit(ref.written)
+        if self._leaves(source, ref):
             return None
         try:
             text = self.read_file(ref.hit)
@@ -385,17 +379,17 @@ class _ClosureWalk:
             if strict:
                 raise
             return None
-        return ref.hit, text, strict
+        return ref, text, strict
 
 
-def _moves(source: _Source, ref: _Reference, dirs: list[str]) -> bool:
+def _moves(source: _Source, ref: _Reference, dirs: list[str] | None) -> bool:
     """Whether ``ref`` could name another file once the netlist has moved: only
     a target found beside its carrier, and in no other searched directory,
     resolves the same from any deck."""
     if not ref.relative:
         return False
-    own = os.path.abspath(os.path.join(os.path.dirname(source.path), ref.target))
-    if ref.hit != own:
+    own = os.path.abspath(os.path.join(os.path.dirname(source.origin), ref.target))
+    if dirs is None or ref.hit != own:
         return True
     others = (os.path.join(directory, ref.target) for directory in dirs)
     return any(
@@ -403,13 +397,17 @@ def _moves(source: _Source, ref: _Reference, dirs: list[str]) -> bool:
     )
 
 
-def _files_to_copy(sources: dict[str, _Source], dirs: list[str]) -> set[str]:
-    """Keys of the files that cannot be read where they lie: one with a
-    reference that :func:`_moves`, or one that includes such a file."""
+def _files_to_copy(sources: dict[str, _Source], search: IncludeSearchPath) -> set[str]:
+    """Keys of the files that cannot be read where they lie: an edited one, one
+    with a reference that :func:`_moves` or a later read displaced, or one that
+    includes such a file."""
+    dirs = search.relocation_dirs()
     copied = {
         key
         for key, source in sources.items()
-        if any(_moves(source, ref, dirs) for ref in source.refs)
+        if source.edited
+        or key in search.displaced
+        or any(_moves(source, ref, dirs) for ref in source.refs)
     }
     while True:
         parents = {
@@ -430,16 +428,16 @@ def absolutize_closure(
     *,
     top_name: str,
     strict: bool = True,
+    env: Mapping[str, str] | None = None,
 ) -> str:
     """Relocate the rewritten top deck and any dependencies whose meaning would
     change in the new directory. Walk includes inline and libraries in section
     expansion order. In strict mode, refuse a missing relative include before
     dispatch. Otherwise, let the engine report it.
     """
-    netlist_path = os.path.abspath(netlist_path)
     top_key = os.path.realpath(netlist_path)
     top_path = os.path.join(dest_dir, top_name)
-    walk = _ClosureWalk(netlist_path)
+    walk = _ClosureWalk(netlist_path, env=env)
     libs = walk.read(netlist_path, top_text, strict=strict)
     walk.resolve_libs(libs, strict=strict)
     destinations = walk.write_dependencies(dest_dir, top_name)
@@ -454,9 +452,9 @@ def expand_netlist_includes(
     """Expand ``$VAR``/``~`` in the netlist body's own ``.include``/``.inc``
     targets on the *executing* host (issue #2926).
 
-    ngspice does not expand environment variables in include paths, so a
-    ``$PDK_ROOT/...`` include (which off-host backends deliberately leave
-    verbatim for the executing host) would otherwise fail to load. Uses the
+    ngspice expands only a ``$NAME`` that starts the path, not ``${NAME}`` or
+    one further in, so such an include (off-host backends deliberately leave
+    ``$PDK_ROOT`` for the executing host) would otherwise fail to load. Uses the
     same ``os.path.expandvars``/``expanduser`` semantics as
     ``sim_staging`` (an unset variable stays as ``$``). Returns
     ``(netlist_path_to_include, diagnostics)``: the original path unchanged
@@ -495,5 +493,6 @@ def expand_netlist_includes(
         corner_dir,
         top_name="netlist.expanded.cir",
         strict=False,
+        env=engine_env(pdk_root),
     )
     return rewritten, diagnostics

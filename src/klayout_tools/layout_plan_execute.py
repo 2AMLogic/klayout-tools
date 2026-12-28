@@ -124,8 +124,14 @@ description alone):
    number, mirroring ``width_um``'s own check); :func:`gen_compose.compose`
    re-validates it against the cross-block layer's own deck minimum, and
    defaults it to that layer's own minimum when omitted. These four plus
-   ``nets`` (#5094, :mod:`layout_plan_routing`) are the only keys
-   :data:`_ALLOWED_ROUTING_KEYS` recognises; an unrecognised
+   ``nets`` (#5094) and ``enabled`` (issue #11244: ``false`` is a
+   placement-only request -- the groups are generated and placed and
+   ``connectivity[]`` derived, but ``compose()`` runs declare-only, so no
+   route, via or landing pad is drawn) are the only keys
+   :data:`~klayout_tools.layout_plan_routing.ALLOWED_ROUTING_KEYS`
+   recognises;
+   :func:`~klayout_tools.layout_plan_routing.resolve_routing_spec` validates
+   them all; an unrecognised
    ``request.routing`` key is a usage error, mirroring
    ``layout_plan_fields._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``. Every other
    request field is untouched -- Phase B's validator already ignores
@@ -169,7 +175,9 @@ for execution failures. The handler reports either exception as exit 1.
 When the library returns a response, the handler prints a text summary by default or the
 full response with ``--format json``, then returns :func:`exit_code_for`.
 This is 3 when ``unrouted_nets`` or ``unmapped_netlist_nets`` is non-empty
-(:func:`partial_success`), and 0 otherwise.
+(:func:`partial_success`), and 0 otherwise -- except for a placement-only
+response (``routing_enabled: false``, issue #11244), whose ``unrouted_nets``
+lists every derived net by request and does not count.
 """
 
 from __future__ import annotations
@@ -186,6 +194,7 @@ from ._paths import resolve_relative
 from .gen import GenError, generate, pdk_family, resolve_expected_device_class
 from .gen_compose import translate_bbox
 from .layout_plan_clearance import group_clearance_um
+from .layout_plan_composed_frame import device_groups_response
 from .layout_plan_diff_pair import apply_diff_pair_unit_w_um, apply_strap_splits
 from .layout_plan_fields import ingest_netlist, parse_netlist
 from .layout_plan_flavors import _resolve_family
@@ -204,26 +213,6 @@ from .pdk import PdkNotFoundError
 #: Bumped only on a non-additive (breaking) change to this module's own
 #: response JSON shape -- see docs/json-contract.md.
 SCHEMA_VERSION = 1
-
-#: Default routing spec applied when ``request.routing`` is omitted and
-#: derived connectivity is non-empty (see the module docstring's scope
-#: decision 7). ``0.17`` is the same "narrowest legal metal" default value
-#: used throughout this project's own gen-compose examples/docs
-#: (``docs/cli/gen-compose.md``).
-_DEFAULT_ROUTING = {"layer_role": "metal", "width_um": 0.17}
-
-#: Allowed keys in ``request.routing`` -- mirrors
-#: ``klayout_tools.layout_plan_fields._ALLOWED_PDK_KEYS``/``_ALLOWED_NETLIST_KEYS``:
-#: an unrecognised key is a usage error rather than a silent drop. Kept in
-#: sync with ``gen_compose.compose()``'s own ``routing`` field handling --
-#: see the module docstring's scope decision 7.
-_ALLOWED_ROUTING_KEYS = {
-    "layer_role",
-    "width_um",
-    "cross_block_layer_role",
-    "cross_block_width_um",
-    "nets",
-}
 
 #: Which digest terminal names map onto which generated-port suffix, per
 #: generator -- see the module docstring's scope decision 3. A generator
@@ -275,8 +264,12 @@ class LayoutPlanExecuteError(Exception):
 def partial_success(response: dict[str, Any]) -> bool:
     """``True`` when ``response`` placed everything but left at least one
     net unrouted or unmapped -- the exit-3 condition (see the module
-    docstring).
+    docstring). A placement-only response (``routing_enabled: false``, issue
+    #11244) lists every derived net in ``unrouted_nets`` by request, so only
+    an unmapped net makes it partial.
     """
+    if response.get("routing_enabled") is False:
+        return bool(response.get("unmapped_netlist_nets"))
     return bool(response.get("unrouted_nets")) or bool(
         response.get("unmapped_netlist_nets")
     )
@@ -289,64 +282,6 @@ def exit_code_for(response: dict[str, Any]) -> int:
     execution raises a plan error, the CLI returns 1 before calling this helper.
     """
     return 3 if partial_success(response) else 0
-
-
-def _resolve_routing_spec(raw: Any) -> dict[str, Any]:
-    if raw is None:
-        return dict(_DEFAULT_ROUTING)
-    if not isinstance(raw, dict):
-        raise LayoutPlanExecuteError("request.routing must be a JSON object when given")
-
-    unknown = set(raw) - _ALLOWED_ROUTING_KEYS
-    if unknown:
-        allowed = ", ".join(sorted(_ALLOWED_ROUTING_KEYS))
-        raise LayoutPlanExecuteError(
-            "request.routing has unknown field(s): "
-            f"{', '.join(sorted(unknown))} -- allowed: {allowed}"
-        )
-
-    layer_role = raw.get("layer_role", _DEFAULT_ROUTING["layer_role"])
-    if not isinstance(layer_role, str) or not layer_role:
-        raise LayoutPlanExecuteError(
-            "request.routing.layer_role must be a non-empty string when given"
-        )
-    width_um = nr.require_positive_number(
-        raw.get("width_um", _DEFAULT_ROUTING["width_um"]),
-        "request.routing.width_um",
-        LayoutPlanExecuteError,
-    )
-    resolved = {"layer_role": layer_role, "width_um": width_um}
-
-    # cross_block_layer_role (#1502): forwarded through unchanged --
-    # gen_compose.compose() re-validates its type/non-emptiness itself
-    # (see the module docstring's scope decision 7), so this module only
-    # checks presence, not meaning.
-    if "cross_block_layer_role" in raw:
-        cross_block_layer_role = raw["cross_block_layer_role"]
-        if not isinstance(cross_block_layer_role, str) or not cross_block_layer_role:
-            raise LayoutPlanExecuteError(
-                "request.routing.cross_block_layer_role must be a non-empty "
-                "string when given"
-            )
-        resolved["cross_block_layer_role"] = cross_block_layer_role
-
-    # cross_block_width_um (#1620): a second, optional width knob scoped to
-    # legs that actually fall back to cross_block_layer_role -- forwarded
-    # through unchanged (shape-only validation, mirroring width_um above);
-    # gen_compose.compose() re-validates it against the cross-block layer's
-    # own deck minimum and defaults it to that layer's own minimum when
-    # omitted, so it need not be given at all to get correct behavior.
-    if "cross_block_width_um" in raw:
-        resolved["cross_block_width_um"] = nr.require_positive_number(
-            raw["cross_block_width_um"],
-            "request.routing.cross_block_width_um",
-            LayoutPlanExecuteError,
-        )
-
-    if "nets" in raw:
-        resolved["nets"] = nr.resolve_net_routing(raw["nets"], LayoutPlanExecuteError)
-
-    return resolved
 
 
 def _resolve_group_params(
@@ -941,7 +876,11 @@ def execute_layout_plan(
     compiles ``rows[]``/``abutment[]`` into one ``placement.strategy:
     "explicit"`` offset map; derives ``connectivity[]`` from the digest's
     device-to-net map; and calls :func:`klayout_tools.gen_compose.compose`
-    for the actual generation/placement/routing pass.
+    for the actual generation/placement/routing pass -- declare-only (no
+    routing) when ``request.routing.enabled`` is ``false``, a placement-only
+    request (issue #11244) whose response reports ``routing_enabled: false``
+    and leaves the derived nets in ``unrouted_nets`` without that counting
+    towards :func:`partial_success`.
 
     ``work_dir`` receives each per-group ``klt gen`` GDS before ``compose()``
     reads them back; it defaults to a fresh, auto-cleaned temporary directory
@@ -963,7 +902,11 @@ def execute_layout_plan(
         )
     groups_by_id = {group["id"]: group for group in device_groups}
 
-    routing_spec = _resolve_routing_spec(request.get("routing"))
+    # `None`: placement only (`routing.enabled: false`, #11244) -- nothing is
+    # routed and `compose()` runs declare-only.
+    routing_spec = nr.resolve_routing_spec(
+        request.get("routing"), LayoutPlanExecuteError
+    )
     options = validated["options"]
     pdk_spec = validated["pdk"]
 
@@ -1041,7 +984,7 @@ def execute_layout_plan(
             _build_connectivity(device_groups, digest, generated)
         )
         warnings.extend(connectivity_warnings)
-        nets = routing_spec.pop("nets", {})
+        nets = routing_spec.pop("nets", {}) if routing_spec else {}
         net_warnings = nr.apply_net_routing(connectivity, nets, LayoutPlanExecuteError)
         warnings.extend(net_warnings)
 
@@ -1068,26 +1011,18 @@ def execute_layout_plan(
                 "output": options.get("output"),
             },
         }
-        if connectivity:
+        if connectivity and routing_spec:
             compose_request["routing"] = routing_spec
 
         netlist = request["netlist"]
         composed = layout_plan_ports.compose_with_ports(
-            compose_request, digest, request_dir, LayoutPlanExecuteError, netlist
+            compose_request,
+            digest,
+            request_dir,
+            LayoutPlanExecuteError,
+            netlist,
+            placement_only=routing_spec is None,
         )
-
-        blocks_by_id = {block["id"]: block for block in composed["blocks"]}
-        device_groups_response = [
-            {
-                "id": group["id"],
-                "generator": group["generator"],
-                "devices": group["devices"],
-                "resolved_params": resolved_params_by_id[group["id"]],
-                "offset_um": blocks_by_id[group["id"]]["offset_um"],
-                "bbox_um": blocks_by_id[group["id"]]["bbox_um"],
-            }
-            for group in device_groups
-        ]
 
         return {
             "schema_version": SCHEMA_VERSION,
@@ -1095,7 +1030,10 @@ def execute_layout_plan(
             "gds_path": composed["gds_path"],
             "pdk": composed["pdk"],
             "bbox_um": composed["bbox_um"],
-            "device_groups": device_groups_response,
+            "device_groups": device_groups_response(
+                device_groups, generated, resolved_params_by_id, composed["blocks"]
+            ),
+            "routing_enabled": routing_spec is not None,
             "nets": composed["nets"],
             "pins": composed["pins"],
             "unrouted_nets": composed["unrouted_nets"],

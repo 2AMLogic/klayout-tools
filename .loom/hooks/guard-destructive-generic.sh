@@ -7447,15 +7447,26 @@ function mask_comment(s,   out, n, i, c, nx, prev, mode, SQ, DQ,
 #   - only a segment whose command word is `git` is considered.
 #   - `git -C <path> ...` sets <cpath>; other pre-subcommand global options are
 #     skipped (`-c <k=v>` consumes its argument).
-#   - push: emitted only when a --force/-f/--force-with-lease flag is present.
+#   - push: emitted only for a FORCED push or refspec (#17809). Four things
+#     force a push: a --force/-f/--force-with-lease flag (with or without
+#     `=`), a combined short-option cluster carrying `f` (-uf, -fu), a refspec
+#     that starts with `+` after quote removal ("+main", '+main', \+main) and
+#     `--mirror`. A `+` forces exactly its own refspec, so without a force
+#     flag only the `+` refspecs are emitted and every other refspec of the
+#     same push is left alone. `--mirror` is a forced push of every ref and
+#     emits ONE line with <target> = "@MIRROR@".
 #     ONE line is emitted per positional refspec (pos[2], pos[3], …) after the
 #     remote — a multi-refspec push like `git push --force origin a b` emits a
 #     line for `a` AND `b`, so a protected branch in any refspec position (not
 #     just the first) reaches the caller's per-line check (#3674 follow-up).
-#     <target> is the destination branch parsed from each refspec —
+#     <target> is the destination branch parsed from each refspec, shell
+#     quotes removed and a leading `refs/heads/` dropped so `refs/heads/<x>` is
+#     judged as `<x>`:
 #       * `<src>:<dst>` form => <dst>
 #       * a bare ref        => the ref with a leading `+` stripped
 #       * `HEAD`, or no ref => the literal "@HEAD@" (resolve checked-out branch)
+#     A delete refspec (`git push origin :main`) is not a force op and emits
+#     nothing unless a force flag is also present.
 #   - reset --hard: always emitted with <target> = "@HEAD@", PLUS a third
 #     SEP-joined field carrying the reset command's own positional TARGET
 #     literal verbatim (e.g. "origin/main", "HEAD~1"; defaults to the literal
@@ -7927,6 +7938,26 @@ parse_force_ops() {
         if (l == 0) l = match_assignword(seg)
         return l
     }
+    # #17809: a combined short-option cluster (-uf, -fu) carries each of its
+    # letters as an option. `git push` has one short option that takes a
+    # value, -o, and it consumes the rest of the cluster, so -of and -ouf
+    # carry no -f: `c` counts only before the first `o`.
+    function short_cluster_has(t, c,   body, pc, po) {
+        if (t !~ /^-[A-Za-z0-9][A-Za-z0-9]*$/) return 0
+        body = substr(t, 2)
+        pc = index(body, c)
+        po = index(body, "o")
+        return pc > 0 && (po == 0 || pc < po)
+    }
+    # #17809: the shell-unquoted text of a refspec token, with one leading
+    # backslash-escape removed. "" when a quote is left unterminated
+    # (strip_cd_quoting() then returns the raw token): nothing is guessed.
+    function refspec_text(t,   u) {
+        u = strip_cd_quoting(t)
+        if (index(u, sprintf("%c", 34)) > 0 || index(u, sprintf("%c", 39)) > 0) return ""
+        sub(/^\\/, "", u)
+        return u
+    }
     BEGIN { SEP = sprintf("%c", 31); curcwd = startcwd; cd_proven = 0; pending_cdpwd_name = ""; UNK = unknown_cwd() }
                                        # SEP is non-whitespace so bash read
                                        # does not trim an empty cpath.
@@ -8163,6 +8194,7 @@ parse_force_ops() {
             if (headcpath == "") headcpath = curcwd
             if (subcmd == "push") {
                 force = 0
+                mirror = 0
                 np = 0
                 # pos is a file-global awk array; clear it per segment
                 # (portable — split with an empty string empties the array) so
@@ -8172,11 +8204,23 @@ parse_force_ops() {
                 for (j = k+1; j <= m; j++) {
                     t = toks[j]
                     if (t == "--force" || t == "-f" || t == "--force-with-lease" || t ~ /^--force-with-lease=/) { force = 1; continue }
+                    # --mirror pushes every ref under refs/ with no fast-forward
+                    # check and prunes the rest: a force op over all of them.
+                    if (t == "--mirror") { mirror = 1; continue }
+                    # -uf / -fu: a short-option cluster carrying f is -f (#17809).
+                    if (short_cluster_has(t, "f")) { force = 1; continue }
                     if (t ~ /^-/) continue
                     np++
                     pos[np] = t
                 }
-                if (!force) continue
+                if (mirror) { print headcpath SEP "@MIRROR@"; continue }
+                # Without a force flag a '+' refspec is forced by itself, and
+                # only that refspec is (#17809).
+                plusany = 0
+                for (p = 2; p <= np; p++) {
+                    if (substr(refspec_text(pos[p]), 1, 1) == "+") plusany = 1
+                }
+                if (!force && !plusany) continue
                 # pos[1] is the remote; pos[2..np] are refspecs. Emit ONE line per
                 # positional refspec so a protected branch in ANY refspec position
                 # (not just the first) reaches the per-line check in the caller. A
@@ -8185,10 +8229,13 @@ parse_force_ops() {
                     print headcpath SEP "@HEAD@"
                 } else {
                     for (p = 2; p <= np; p++) {
-                        rs = pos[p]
+                        rs = refspec_text(pos[p])
+                        plus = substr(rs, 1, 1) == "+"
+                        if (!force && !plus) continue
                         sub(/^\+/, "", rs)
                         ci = index(rs, ":")
                         if (ci > 0) rs = substr(rs, ci + 1)
+                        sub(/^refs\/heads\//, "", rs)
                         if (rs != "HEAD" && rs != "") {
                             print cpath SEP rs
                         } else {
@@ -10869,6 +10916,32 @@ ALWAYS_BLOCK_PATTERNS=(
     'git push -f origin master'
     'git push --force-with-lease origin main'
     'git push --force-with-lease origin master'
+    # …and the same push written as a '+' refspec (#17809). Git forces a push
+    # whenever the refspec starts with '+', for that refspec only, with no
+    # flag: `git push origin +main` IS `git push --force origin main`, so it
+    # takes the same hard deny in every forceScope mode, in any refspec
+    # position. A regex rather than a literal because the refspec may be
+    # quoted or backslash-escaped ("+main", '+main', \+main) and need not be
+    # the first refspec. Only whole argument tokens may sit between `push` and
+    # it — plain or fully quoted, never a separator, an expansion or a partly
+    # quoted word — so a `+main` in a later command of a chain or inside a
+    # quoted argument is not read as a refspec (those still ask through the
+    # force-op block). The trailing class is anything that cannot continue a
+    # ref name: `+main:x` pushes to x, `+mainline` is another branch.
+    # Over-match, fail closed: an `-o` option VALUE spelled `+main` matches.
+    'git([[:space:]]+-C[[:space:]]+[^[:space:];&|]+)*[[:space:]]+push([[:space:]]+("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:];&|"`'"'"'()\\]+))*[[:space:]]+["'"'"'\\]*\+(main|master)([^A-Za-z0-9_./:~^@-]|$)'
+    # …and the six literals above with another option in the way, or with the
+    # force flag spelled inside a short-option cluster (#17809): `-uf` and
+    # `-fu` are `-f`, so `git push -uf origin main` is `git push -f origin
+    # main` and denies like it instead of falling through to an ask. Options
+    # only between `push` and the remote (`-o <value>` breaks the match and
+    # stays an ask); the refspec is the bare `main`/`master`, so
+    # `--force origin refs/heads/main`, `HEAD:main` and a protected branch in
+    # a LATER refspec keep their ask. As for the literals, a `git -C <path>`
+    # before `push` is not matched: that push keeps the force-op block's ask.
+    # A cluster counts only when `f` precedes `o`, because `-o` takes the
+    # rest of the cluster as its value (`-of`).
+    'git[[:space:]]+push([[:space:]]+-[^[:space:];&|]+)*[[:space:]]+(-[a-np-z0-9]*f[a-z0-9]*|--force|--force-with-lease(=[^[:space:];&|]*)?)([[:space:]]+-[^[:space:];&|]+)*[[:space:]]+[^[:space:];&|"`'"'"'()\\]+[[:space:]]+(main|master)([^A-Za-z0-9_./:~^@-]|$)'
 
     # Filesystem destruction — anchored to a *real* root/home target so that a
     # scoped path like `rm -rf /tmp/x` no longer trips the catastrophic rule,
@@ -14636,14 +14709,15 @@ function rw_target(j, rw,   op) {
     sub(/^[0-9]*<>/, "", op)
     return op
 }
-function emit_write_target(cwds, raw,   ids, count, k, target) {
+# extra=1 marks a record that does not count toward the consumer target limit.
+function emit_write_target(cwds, raw, extra,   ids, count, k, target) {
     target = resolve_var_q(raw)
     if (cwds == UNK || cwds == "") {
-        print 0 SEP cwds SEP target
+        print extra + 0 SEP cwds SEP target
         return
     }
     count = split(cwds, ids, " ")
-    for (k = 1; k <= count; k++) print (k > 1) SEP write_path[ids[k]] SEP target
+    for (k = 1; k <= count; k++) print (extra || k > 1) SEP write_path[ids[k]] SEP target
 }
 # The operator prefix (#16826) is an optional fd number OR the `&` of the
 # combined stdout+stderr redirect (`&>`, `&>>`) -- never both: bash has no fd
@@ -15776,9 +15850,18 @@ function emit_write_verb(verb, first_operand,   j, nf, nfargs, has_i, bare_i_pen
     } else if (verb == "cp" || verb == "mv") {
         nf = 0
         delete nfargs
+        delete nfsuffix
+        suffix_at = 0
+        opts_done = 0
         for (j = first_operand; j <= m; j++) {
             if (j in stdin_redir) continue
             if (j in numfd_redir) continue
+            # Note the word `-S` / `--suffix` takes, so the mv source loop
+            # below does not judge a backup suffix as a file (#17058).
+            if (!opts_done && j != suffix_at) {
+                if (toks[j] == "--") opts_done = 1
+                else if (toks[j] ~ /^(--suffix|-[^St-]*S)$/) suffix_at = j + 1
+            }
             if (toks[j] ~ /^-/) continue
             if (toks[j] == "") continue
             # OUTPUT-REDIRECT EXCLUSION (#16830) -- an OUTPUT redirection
@@ -15847,8 +15930,17 @@ function emit_write_verb(verb, first_operand,   j, nf, nfargs, has_i, bare_i_pen
             }
             nf++
             nfargs[nf] = toks[j]
+            nfsuffix[nf] = (j == suffix_at)
         }
         if (nf >= 2) emit_write_target(curcwd, nfargs[nf])
+        # `mv` also REMOVES every source, so each is a write target too
+        # (#17058); a `cp` source is only read. Sources are marked extra so
+        # they never push another target past the limit.
+        if (verb == "mv") {
+            for (j = 1; j < nf; j++) {
+                if (!nfsuffix[j]) emit_write_target(curcwd, nfargs[j], 1)
+            }
+        }
     } else if (verb == "mkdir") {
         # `mkdir` (with or without `-p`, and other common flags such
         # as `-m`) is a write idiom -- it creates a directory -- but
@@ -18408,8 +18500,31 @@ fi
 # already fired for those forms and are NOT reachable here in ANY mode — this
 # block only ever downgrades to ask/allow, never weakens a hard deny.
 #
+# A push is forced without a flag too (#17809): a refspec that starts with `+`
+# (for that refspec only), a short-option cluster carrying `f` (-uf, -fu), and
+# `--mirror` (every ref at once). The pre-check below lets all three through to
+# parse_force_ops(), which decides each exactly as `git push --force <remote>
+# <same refspec>`: `+feature` asks in "all" and passes in "protected", `+HEAD`
+# and `+HEAD:main` resolve like their flagged forms. One `+` form is a hard
+# deny instead of an ask — a refspec that names main/master itself
+# (`git push origin +main`, in any refspec position) — and that is an
+# ALWAYS_BLOCK pattern above, so it denies in every mode including "off".
+# `--mirror` never resolves to a single own branch, so "protected" always asks;
+# git takes no refspecs with it, so parse_force_ops() reads none.
+#
+# Stated decisions that stay unchanged (#17809): a delete refspec
+# (`git push origin :main`, `-d`, `--delete`) removes a ref without a
+# non-fast-forward update — it is not a force op and no mode gates it — and
+# `--mirror` in "off" mode stays allowed, because "off" keeps only the
+# main/master hard denies.
+#
 # A cheap pre-check keeps the config read + segment parser off the hot path for
-# the ~99% of commands with no force flag at all.
+# commands with no forced form at all. It also admits the three
+# flag-less forced forms (#17809): `--mirror`, a short-option cluster carrying
+# `f`, and a `+` refspec — a `+` after whitespace or an opening quote, on the
+# same line as and after a `push` word. Any first character may follow the `+`
+# (ref names can start with a digit or `_`): parse_force_ops() alone decides
+# what is a refspec, so the pre-check must not be narrower than it is.
 #
 # SCANS COMMAND_ASK_SCAN, NOT COMMAND_NO_COMMENT (#5216). parse_force_ops() is
 # another per-physical-line segment parser, so a heredoc BODY line that BEGINS
@@ -18420,7 +18535,7 @@ fi
 # op — bare, chained after `&&`, or inside `bash -c '…'` — is untouched.
 # =============================================================================
 if [[ "$COMMAND_ASK_SCAN" == *git* ]] && \
-   echo "$COMMAND_ASK_SCAN" | grep -qE '(--force|--force-with-lease|(^|[[:space:]])-f([[:space:]]|$)|--hard)'; then
+   echo "$COMMAND_ASK_SCAN" | grep -qE '(--force|--force-with-lease|--hard|--mirror|(^|[[:space:]])-[A-Za-z0-9]*f[A-Za-z0-9]*([[:space:]]|$)|push[^;&|]*[[:space:]"'"'"'\\]\+[^[:space:];&|])'; then
     _FORCE_MODE=$(force_scope_mode)
     if [[ "$_FORCE_MODE" != "off" ]]; then
         _FORCE_OPS=$(parse_force_ops "$COMMAND_ASK_SCAN" "$CWD") || _mask_failed parse_force_ops "$?" _FORCE_OPS
@@ -18443,6 +18558,13 @@ if [[ "$COMMAND_ASK_SCAN" == *git* ]] && \
                 # never silently allow.
                 if [[ "$_fcwd" == "$_LOOM_UNKNOWN_CWD" ]]; then
                     ask "Command requires confirmation: $COMMAND (force operation after a command word that may change the working directory in a way this guard cannot resolve statically — e.g. a quoted/escaped/expanded spelling of cd — so the branch it acts on is unknown)" "force-op:unknown-cwd"  # scan-reads: COMMAND_ASK_SCAN
+                fi
+                # --mirror (#17809) force-updates and prunes every remote ref at
+                # once, protected branches included, so it is never an own-branch
+                # operation: "protected" asks on the spot rather than resolving a
+                # branch identity for it.
+                if [[ "$_ftarget" == "@MIRROR@" ]]; then
+                    ask "Command requires confirmation: $COMMAND (git push --mirror force-updates and deletes every ref on the remote, protected branches included)" "force-op:protected"  # scan-reads: COMMAND_ASK_SCAN
                 fi
                 # Shell-accurate quote removal for cwd RESOLUTION (#5372,
                 # mirrors write-confinement's _wcwdclassify split at

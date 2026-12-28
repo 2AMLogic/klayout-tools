@@ -12,8 +12,9 @@ from collections.abc import Callable
 from typing import Any
 
 from ... import pex
-from .. import pex_cmd
+from .. import pex_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from .pex_check import add_pex_check_args
 from .pex_digital_in_place import add_pex_digital_in_place_args
 from .pex_extract import add_pex_extraction_args
 
@@ -177,6 +178,22 @@ def add_pex_parser(
         help=(
             "Schematic DUT subcircuit called by the testbench when its name "
             "differs from the physical top. Pins remain positional."
+        ),
+    )
+    pex_parser.add_argument(
+        "--bind-pins-by-name",
+        dest="bind_pins_by_name",
+        action="store_true",
+        default=False,
+        help=(
+            "bind the DUT's ports by name (case-insensitive) instead of by "
+            "position (issue #11157): each extracted leg simulates a copy of "
+            "its netlist whose top .SUBCKT header lists the schematic's "
+            "ports in the schematic's order, so one testbench written in "
+            "that order drives both legs. A parasitic substrate reference "
+            "port (vsubs) the schematic does not declare is tied to node 0; "
+            "any other port on one side only is an error (error.code "
+            "pin_name_mismatch). Reported as port_binding. Off by default."
         ),
     )
     pex_parser.add_argument(
@@ -470,5 +487,6 @@ def add_pex_parser(
     # The `klt extract` passthrough flags live in their own module (size
     # ratchet): they are forwarded verbatim and shape no measurement leg.
     add_pex_extraction_args(pex_parser)
+    add_pex_check_args(pex_parser)
     _add_format_arg(pex_parser)
-    pex_parser.set_defaults(func=pex_cmd.run)
+    pex_parser.set_defaults(func=pex_check_cmd.run)

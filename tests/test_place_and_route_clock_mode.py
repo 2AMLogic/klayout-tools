@@ -27,7 +27,12 @@ from test_place_and_route import (
     _stub_run_extract_for_post_route_spef,
     _write_request,
 )
-from test_place_and_route_feedback import FAKE_ENGINE, _under_tclsh
+from test_place_and_route_feedback import (
+    EVENTS,
+    FAKE_ENGINE,
+    NO_PATH_EVENTS,
+    _under_tclsh,
+)
 from test_place_and_route_feedback import PATH as FEEDBACK_PATH
 from test_post_route_sta import _LIVE_ONLY
 
@@ -126,6 +131,9 @@ def test_sessions_after_cts_use_the_mode_cts_measured(
     ideal, propagated = scripts["ideal"], scripts["propagated"]
     assert set(ideal) == set(propagated) == {"floorplan", "place", "cts"} | POST_CTS
     assert CLOCK_MODE_LINE in ideal["cts"]
+    # Only a generated clock's own `cts` script switches the mode before its
+    # repair (issue #10707); root-clock scripts carry no such line.
+    assert (PROPAGATE in ideal["cts"]) == bool(constraints.get("generated_clocks"))
     for session, lines in propagated.items():
         if session not in POST_CTS:
             # The mode is not known yet: identical scripts whatever it will be.
@@ -273,21 +281,24 @@ def test_a_resumed_cts_stage_carries_its_mode_forward(tmp_path, monkeypatch, dro
 
 
 # --------------------------------------------------------------------------- #
-# The feedback measurement's own switch (issue #10098)
+# A generated clock without a tree (issue #10707)
 # --------------------------------------------------------------------------- #
 
 
-def test_the_feedback_measurement_does_not_pass_for_a_tree(tmp_path):
-    """When CTS skips every net, setup and hold repair still need the
-    divider's CLK->Q delay. Restore ideal clocks for the stage report."""
-    result = _under_tclsh(tmp_path, FAKE_ENGINE.replace("set tree 1", "set tree 0"))
+@pytest.mark.parametrize("feedback", [True, False], ids=["feedback", "no-feedback"])
+def test_a_generated_clock_stays_propagated_when_cts_builds_no_tree(tmp_path, feedback):
+    """A generated clock is late by its source flop's CLK->Q delay whether or
+    not CTS built it a tree, so a treeless ``cts`` script now runs, measures
+    and reports exactly like one that built a tree; before, it ended
+    ``ideal|clock__propagated 0``."""
+    engine = FAKE_ENGINE.replace("set tree 1", "set tree 0")
+    if not feedback:
+        engine = engine.replace("{return DETECTED}", "return {}")
+    result = _under_tclsh(tmp_path, engine)
     assert result.returncode == 0, result.stderr
-    assert "|".join(result.stderr.splitlines()) == (
-        "estimate|propagate|measure before|getNet inv/A |disconnect inv/A |ideal|"
-        "cts|connect inv/A div_q|estimate|propagate|measure after|repair |"
-        "repair -hold|propagate|measure residual|ideal|clock__propagated 0"
-    )
-    assert parse_feedback_paths(result.stdout) == {"feedback_paths": [FEEDBACK_PATH]}
+    assert result.stderr.splitlines() == (EVENTS if feedback else NO_PATH_EVENTS)
+    paths = [FEEDBACK_PATH] if feedback else []
+    assert parse_feedback_paths(result.stdout) == {"feedback_paths": paths}
 
 
 # --------------------------------------------------------------------------- #
@@ -296,11 +307,14 @@ def test_the_feedback_measurement_does_not_pass_for_a_tree(tmp_path):
 
 
 def _live_request(
-    tmp_path, body: str, constraints: dict, corners=("tt_025C_1v80",), **overrides
+    tmp_path,
+    body: str,
+    constraints: dict,
+    corners=("tt_025C_1v80",),
+    ports="input clk, input d, output q",
+    **overrides,
 ) -> str:
-    (tmp_path / "ring.v").write_text(
-        f"module ring(input clk, input d, output q);\n{body}endmodule\n"
-    )
+    (tmp_path / "ring.v").write_text(f"module ring({ports});\n{body}endmodule\n")
     request = _base_request(
         netlist="ring.v", hdl_toplevel="ring", constraints=constraints, **overrides
     )
@@ -401,3 +415,67 @@ def test_live_sweep_reports_no_slack_that_no_corner_has(tmp_path, monkeypatch):
     assert report["worst_hold_slack_ns"] == min(holds)
     setups = [corner["setup_slack_ns"] for corner in report["corners"]]
     assert report["worst_setup_slack_ns"] == min(setups)
+
+
+def _propagated_sta(tmp_path, report, constraints: dict) -> dict:
+    """``klt sta`` with propagated clocks on the run's routed DEF and SPEF."""
+    return run_sta(
+        _write_request(
+            tmp_path / "sta.json",
+            {
+                "def": report["def_path"],
+                "spef": report["spef_sta"]["spef_path"],
+                "hdl_toplevel": "ring",
+                "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": CORNERS[1]},
+                "constraints": {**constraints, "propagated_clock": True},
+            },
+        )
+    )
+
+
+@_LIVE_ONLY
+def test_live_a_removal_check_sets_the_hold_slacks(tmp_path, monkeypatch):
+    """A reset released 0.3 ns after the edge drives the `RESET_B` of a flop
+    on a propagated clock. Hold repair fixes the removal check, and it stays
+    the worst hold check by far more than the tolerance, so the `route` stage
+    can report its slack only by timing it (issue #10910). In sign-off with
+    ideal clocks the same check reads 0.527 ns."""
+    monkeypatch.setenv("PDK", "sky130A")
+    monkeypatch.chdir(tmp_path)
+    count = 201
+    body = f"  wire [{count}:0] r;\n" + _flop("g0", "d", "r[0]")
+    body += "".join(_flop(f"g{i}", f"r[{i - 1}]", f"r[{i}]") for i in range(1, count))
+    body += (
+        f"  sky130_fd_sc_hd__xor2_1 x0 (.A(r[{count - 1}]), .B(r[0]), "
+        f".X(r[{count}]));\n"
+        f"  sky130_fd_sc_hd__dfrtp_1 rf (.CLK(clk), .D(r[{count}]), "
+        ".RESET_B(rst_n), .Q(q));\n"
+    )
+    constraints = {"clock_port": "clk", "clock_period_ns": 10, "input_delay_ns": 0.3}
+    report = run_place_and_route(
+        _live_request(
+            tmp_path,
+            body,
+            constraints,
+            post_route_spef=True,
+            ports="input clk, input d, output q, input rst_n",
+        )
+    )
+    assert _modes(report) == _all("propagated")
+
+    sta = _propagated_sta(tmp_path, report, constraints)
+    assert sta["worst_hold_path"]["check_type"] == "removal"
+    rows = sta["worst_paths_by_group"]["hold"]
+    worst = {
+        check: min(row["slack_ns"] for row in rows if row["check_type"] == check)
+        for check in ("removal", "hold")
+    }
+    tolerance = 0.05
+    assert worst["removal"] < worst["hold"] - tolerance
+
+    route = report["stages"][-1]
+    signoff = sta["worst_hold_slack_ns"]
+    assert route["nominal_hold_slack_ns"] == pytest.approx(signoff, abs=tolerance)
+    assert route["worst_hold_slack_ns"] == pytest.approx(signoff, abs=tolerance)
+    assert report["nominal_hold_slack_ns"] == route["nominal_hold_slack_ns"]
+    assert report["worst_hold_slack_ns"] == route["worst_hold_slack_ns"]

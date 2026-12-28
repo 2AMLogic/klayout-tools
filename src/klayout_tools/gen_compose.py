@@ -253,9 +253,11 @@ from .gen_compose_landing_pads import (
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
 from .gen_compose_net_contact import leg_regions, net_pin_sets
+from .gen_compose_output import check_output_path
+from .gen_compose_own_block_approach import own_block_approach_conflict
 from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
-from .gen_compose_pin_labels import plan_pin_label
+from .gen_compose_pin_labels import _label_promoted_pins
 from .gen_compose_pin_labels import promote_composed_ports as promote_composed_ports
 from .gen_compose_plane_change import RouteConflict, _blocking_net_field
 from .gen_compose_port_access import derive_label_ports, parse_ports_from_labels
@@ -272,7 +274,9 @@ from .gen_compose_routing import (
 from .gen_compose_routing import (
     _RING_GAP_PORT_PREFIX,
     _declare_only_bundle_result,
-    _leg_block_spacing_violation_um,
+    # re-export only (tests import it here); the check lives in
+    # `gen_compose_own_block_approach`
+    _leg_block_spacing_violation_um,  # noqa: F401
     _pad_self_notch_violation_um,
     _port_own_layer,
     _resolve_cross_block_route_layer,
@@ -2364,70 +2368,6 @@ def _check_pin_vs_connectivity(
     return True
 
 
-def _label_promoted_pins(
-    promoted_pins: list[dict[str, Any]],
-    blocks: dict[str, dict[str, Any]],
-    offsets_um: dict[str, dict[str, float]],
-    variant: Any,
-    port_request_plans: dict[int, dict[str, Any]],
-    routed_geometry: list[dict[str, Any]],
-    notes: list[str],
-    labelled_nets: set[str],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Label every ``pins[]`` entry (#210); returns ``(label placements,
-    response pins)``. ``labelled_nets`` are the nets whose route wrote a label.
-
-    An entry with a planned ``request`` (#3971) is labelled at its achieved
-    coordinate, its stub is appended to ``routed_geometry`` (drawn by
-    :func:`_write_composed_gds` like any other path), and its response entry
-    reports ``requested`` / ``achieved``. A plan with no stub (a request that
-    states only ``direction_deg``, #9522) reports the same two fields and
-    draws nothing.
-    """
-    pin_placements: list[dict[str, Any]] = []
-    response_pins: list[dict[str, Any]] = []
-    for pin_index, entry in enumerate(promoted_pins):
-        block_id = entry["block"]
-        port = blocks[block_id]["ports"].get(entry["port"])
-        plan = port_request_plans.get(pin_index)
-        if plan is not None:
-            port = {
-                **port,
-                "x_um": plan["achieved"]["x_um"] - offsets_um[block_id]["x"],
-                "y_um": plan["achieved"]["y_um"] - offsets_um[block_id]["y"],
-            }
-        labelled, placement = plan_pin_label(
-            entry, port, variant, offsets_um, notes, labelled_nets
-        )
-        if placement is not None:
-            pin_placements.append(placement)
-        response_pin: dict[str, Any] = {
-            "net": entry["net"],
-            "block": block_id,
-            "port": entry["port"],
-            "labelled": labelled,
-        }
-        if plan is not None:
-            response_pin["requested"] = plan["requested"]
-            response_pin["achieved"] = plan["achieved"]
-            stub = plan["stub"]
-            if stub is not None:
-                routed_geometry.append(
-                    {
-                        "net": entry["net"],
-                        "points_um": stub["points_um"],
-                        "width_um": stub["width_um"],
-                        "via_drops": [],
-                        "stub_widen": [],
-                        "route_layer": stub["layer"],
-                        "label_layer": None,
-                        "label": False,
-                    }
-                )
-        response_pins.append(response_pin)
-    return pin_placements, response_pins
-
-
 #: Allowed keys in ``request.pdk`` (spike section 2). Any other key is an
 #: application error rather than a silent fallback -- see #328: a typo such
 #: as ``{"pdk": {"name": "gf180mcuD"}}`` (``name`` being what ``klt gen``'s
@@ -2773,7 +2713,9 @@ def compose(
     must exist); it is *routed* only when ``routing`` is given (#1188): with
     ``routing`` absent or ``{}`` this is a **declare-only** request whose nets
     all land in the response with ``status: "unrouted"``/``reason: "routing
-    not requested"`` and no metal drawn. Supplying any ``routing`` key opts
+    not requested"`` and no metal drawn -- a ``pins[]`` entry on such a net is
+    then labelled at its own port, since no route carries its label (#11244).
+    Supplying any ``routing`` key opts
     into point-to-point routing and requires both ``routing.layer_role`` and
     ``routing.width_um``. Returns a dict matching ``docs/cli/gen-compose.md``.
 
@@ -2795,7 +2737,8 @@ def compose(
     Raises :class:`GenComposeError` for an unresolvable PDK, an unrecognised
     ``request.pdk`` key, a malformed request, an unsupported
     ``placement.strategy``, a ``connectivity[]`` reference to a nonexistent
-    block ``id``/port, or a GDS read/write failure.
+    block ``id``/port, an ``options.output`` that selects Magic output or
+    names a block's stream (issues #10753, #10962), or a GDS read/write failure.
     """
     if not isinstance(request, dict):
         raise GenComposeError("request must be a JSON object")
@@ -2850,10 +2793,7 @@ def compose(
     check_placement = options.get("check_placement", False)
     if not isinstance(check_placement, bool):
         raise GenComposeError("request.options.check_placement must be a boolean")
-
-    output_dir = os.path.dirname(os.path.abspath(output_path))
-    if output_dir and not os.path.isdir(output_dir):
-        raise GenComposeError(f"output directory does not exist: {output_dir}")
+    check_output_path(output_path, blocks)
 
     sources = _prepare_block_cells(blocks, order, required_stream_dbu(pdk_info))
     bboxes_um, local_boxes = _local_footprints(blocks, sources.cells)
@@ -3248,6 +3188,7 @@ def compose(
     ] = []
 
     _min_spacing_um_for_layer = partial(_route_spacing_rule, pdk_info["variant"])
+    _min_width_um_for_layer = partial(min_width_um_for_layer, pdk_info["variant"])
 
     _snap_routed_ports_to_grid(
         connectivity,
@@ -3259,6 +3200,7 @@ def compose(
     )
 
     endpoint_ports = endpoint_pad_ports(connectivity, blocks, offsets_um)
+    label_pins = net_pin_sets(connectivity)
     for net_index, entry in enumerate(connectivity):
         net_label = entry["net"]
         pins = entry["pins"]
@@ -3402,7 +3344,15 @@ def compose(
             )
 
         # This net's earlier legs, for the same-net check (#9156).
-        same_net_ledger = SameNetLegLedger(_min_spacing_um_for_layer, sources.dbu)
+        same_net_ledger = SameNetLegLedger(
+            _min_spacing_um_for_layer,
+            sources.dbu,
+            _min_width_um_for_layer,
+            net_label=net_label,
+            routed=accepted_route_regions,
+            block_geometry=_own_block_layer_geometry,
+            block_ids={block for block, _port in label_pins.get(net_label, ())},
+        )
 
         def _leg_conflict(
             points_um: list[tuple[float, float]],
@@ -3432,7 +3382,9 @@ def compose(
             bundle net converging on their shared node are never compared
             against each other here. ``SameNetLegLedger`` (#9156) checks a
             candidate against earlier legs already accepted for this net
-            (committed via ``on_leg_accepted``): overlap merges, near misses fail.
+            (committed via ``on_leg_accepted``): overlap merges, near misses
+            fail, and so does a sub-rule *width* neck in the net's whole
+            conductor (#11063): its legs, earlier entries and blocks.
 
             ``layer`` (issue #1386) is the *candidate*'s own effective
             drawing layer -- an already-accepted leg on a genuinely different
@@ -3580,44 +3532,20 @@ def compose(
             if contact_reason is not None:
                 return RouteConflict(contact_reason)
 
-            # Own-block approach spacing check (#1904): everything above is
-            # either a route-vs-route comparison or a *pad*-sized one. Nothing
-            # yet held the leg's own backbone to the resolved deck's same-layer
-            # `"space"` rule against the blocks its own pins sit on. The only
-            # own-block model route_two_pin has for that is check 5's bbox
-            # crossing measured against `_port_edge_margin_um` -- a flat
-            # per-block *margin* allowance ("this is how deep inside my own
-            # block my port sits"), not a rule lookup -- so an approach that
-            # threads a gap in the block's own drawn geometry narrower than the
-            # deck's own minimum spacing is modelled as legal and composes
-            # `routed: true` with no warning. #1904's reproduction is exactly
-            # that: `diff_pair`'s `Q1_1_G` gate pad sits sandwiched between the
-            # two interleaved rows' own S/D metal columns, so an external leg
-            # dropping onto it runs down a generator-drawn channel with ~0.01um
-            # of clearance on each side against gf180mcu's own 0.23um
-            # `metal1.space.1` -- two real violations `klt drc` reports against
-            # the `diff_pair` instance, on a block that is DRC-clean standalone.
-            #
-            # This is the same generalisation #1386 made for the route-vs-route
-            # half of this very function (overlap-only -> spacing-rule aware),
-            # applied to the route-vs-own-block case, and it reuses the same
-            # `_min_spacing_um_for_layer` deck lookup rather than a second,
-            # private threshold. Ordinary legs check their endpoint blocks.
-            # Climbs check every block on the candidate plane. Deliberately *not*
-            # restricted to `blocks[].cell` blocks the way #1527's own-block
-            # escape check is: that scoping exists because an *overlap* with a
-            # `generator_report` block's unreported-but-legitimate geometry
-            # (`mos_array`'s dummy matching columns) is not a real short, and
-            # `_leg_block_spacing_violation_um` excludes every overlapped shape
-            # for exactly that reason -- what is left is a near miss, which is a
-            # real `klt drc` finding against dummy metal the same as against any
-            # other drawn shape, since a rule-deck `"space"` check is
-            # net-agnostic.
+            # Own-block approach check (#1904): nothing above holds the
+            # leg's own backbone to the resolved deck's rules against the
+            # blocks its own pins sit on -- route_two_pin's only own-block
+            # model is check 5's bbox crossing against `_port_edge_margin_um`,
+            # a flat margin allowance, not a rule lookup. `compose()` reuses the
+            # `_min_spacing_um_for_layer` lookup #1386 introduced rather than a
+            # second, private threshold. Rationale and scope -- every placed
+            # block for an automatic climb, endpoint blocks otherwise, and
+            # deliberately never only `blocks[].cell` -- are recorded with the
+            # check itself, in `gen_compose_own_block_approach`.
             own_spacing = (
                 _min_spacing_um_for_layer(layer) if layer is not None else None
             )
             if own_spacing is not None and layer is not None:
-                own_spacing_um, own_rule_id = own_spacing
                 # An automatic climb can approach metal in any placed cell.
                 checked_blocks = (
                     blocks.keys()
@@ -3625,37 +3553,15 @@ def compose(
                     else {block for block, _port in _net_pin_set}
                 )
                 for block_id in sorted(checked_blocks):
-                    own_geometry = _own_block_layer_geometry(
-                        block_id, layer, sources.dbu
+                    conflict = own_block_approach_conflict(
+                        block_id,
+                        _own_block_layer_geometry(block_id, layer, sources.dbu),
+                        layer=layer,
+                        leg=(points_um, candidate_width_um, via_drops, stub_widen),
+                        spacing=own_spacing,
                     )
-                    if own_geometry is None:
-                        continue
-                    violation_um = _leg_block_spacing_violation_um(
-                        points_um,
-                        candidate_width_um,
-                        via_drops,
-                        stub_widen,
-                        layer,
-                        own_geometry,
-                        own_spacing_um,
-                    )
-                    if violation_um is not None:
-                        return RouteConflict(
-                            f"this leg's drawn {candidate_width_um:.4g}um metal "
-                            f"comes within {violation_um:.4g}um of block "
-                            f"'{block_id}''s own drawn geometry on layer "
-                            f"{layer} -- closer than the resolved deck's own "
-                            f"'{own_rule_id}' minimum same-layer spacing rule "
-                            "(no overlap, so no short, but a real `klt drc` "
-                            "violation on the composed layout, issue #1904). "
-                            "The approach threads a gap in that block's own "
-                            "drawn metal too narrow for this route: reach the "
-                            "net at a port that is not recessed between the "
-                            "block's own drawn geometry, route this net on "
-                            "another plane (connectivity[].layer_role, or "
-                            "routing.cross_block_layer_role), or supply "
-                            "waypoints_um that approach from a clear side"
-                        )
+                    if conflict is not None:
+                        return conflict
             cut_conflict = own_via_cut_clearance_reason(
                 via_drops,
                 pdk_info["variant"],
@@ -3664,13 +3570,21 @@ def compose(
             )
             if cut_conflict is not None:
                 return cut_conflict
+            same_net = _same_net_ledger.verdict(layer_regions)
+            if same_net is None:
+                same_net = _same_net_ledger.neck_verdict(
+                    layer_regions,
+                    points_um,
+                    route_layer=layer,
+                    block_ids=blocks if automatic else None,
+                )
             return (
                 leg_pad_notch_conflict(
                     layer_regions[layer], layer, own_spacing, sources.dbu
                 )
                 if via_drops
                 else None
-            ) or _same_net_ledger.verdict(layer_regions)
+            ) or same_net
 
         # Bundle (>2-pin) nets route as a spanning tree of two-pin legs
         # (#1073); a 2-pin net is the degenerate one-leg case of exactly the
@@ -3842,7 +3756,7 @@ def compose(
 
     warnings += contact_warnings(  # #9605/#9620/#9621: final geometry vs nets, blocks
         routed_geometry,
-        net_pin_sets(connectivity),
+        label_pins,
         _leg_regions,
         sources.dbu,
         route_layer,
@@ -3886,6 +3800,8 @@ def compose(
     labelled_nets = apply_interface_labels(
         routed_geometry, promoted_pins, interface_labels, label_layer
     )
+    # A declare-only request drew no route, so a connectivity[]-wired pin has
+    # no router label to promote: it is labelled at its own port (#11244).
     pin_placements, response_pins = _label_promoted_pins(
         promoted_pins,
         blocks,
@@ -3895,6 +3811,7 @@ def compose(
         routed_geometry,
         notes,
         labelled_nets,
+        router_labels=not declare_only,
     )
 
     # The composed cell's own ports[] (#1189) -- promoted from the pins[]

@@ -1,5 +1,7 @@
 """Clock constraints shared by the P&R stages and post-route timing sessions:
-root clocks, asynchronous clock groups and generated clocks."""
+root clocks, asynchronous clock groups, generated clocks and per-port I/O
+delays. :class:`ClockConstraints` is what every session declares; its request
+validation lives in :mod:`klayout_tools.place_and_route_clock_request`."""
 
 from __future__ import annotations
 
@@ -7,19 +9,16 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from . import _sta_generated_clocks as _generated
-from ._jsonnum import is_finite_number
 from ._openroad_io_delay import io_delay_lines
+from ._sta_clock_domains import create_clock_options
+from ._sta_io_delay_clock import IoDelayMap
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_feedback import parse_feedback_paths
-from .post_route_sta_errors import PostRouteStaError
-
-VIRTUAL_CLOCK_NAME = "klt_virtual_clk"
-
-#: The ``request.constraints`` keys :func:`validate_clock_constraints` reads.
-CLOCK_CONSTRAINT_KEYS = frozenset(
-    {"clock_port", "clock_period_ns", "clocks", "clock_groups", "generated_clocks"}
+from .place_and_route_io_delays import (
+    VIRTUAL_CLOCK_NAME,
+    port_delay_lines,
 )
 
 #: Issue #10034: bracket the target check every session's generated-clock
@@ -59,12 +58,21 @@ def _pattern(port: str) -> str:
 class ClockConstraints:
     port: str | None = None
     period_ns: float | None = None
-    secondary: tuple[tuple[str, float], ...] = ()
+    #: The later ``constraints.clocks`` roots as ``(port, period_ns, duty_pct)``.
+    secondary: tuple[tuple[str, float, float | None], ...] = ()
+    #: Issue #11014: the primary clock's declared duty cycle, its high time
+    #: as a percentage of the period; ``None`` (omitted or ``null``) keeps
+    #: the engine's 50 % default.
+    duty_pct: float | None = None
     groups: tuple[tuple[str, ...], ...] = ()
     #: Validated ``constraints.generated_clocks`` (issue #10034) in request
     #: order, in ``klt sta``'s shape: ``{index, name, source, pin,
     #: divide_by | edges}``.
     generated: tuple[dict[str, Any], ...] = ()
+    #: Validated ``constraints.input_delays``/``output_delays`` (issue
+    #: #10678) in ``klt sta``'s shape, ``None`` when omitted or empty.
+    input_delays: IoDelayMap | None = None
+    output_delays: IoDelayMap | None = None
     #: Issue #10681: whether :meth:`declaration_lines` also marks the clocks
     #: propagated, set by :meth:`timed_after` once ``cts`` built a tree.
     propagated: bool = False
@@ -98,16 +106,23 @@ class ClockConstraints:
         return replace(self, propagated=bool(measured)).clock_mode
 
     @property
-    def ports(self) -> tuple[str, ...]:
-        if self.port is None:
+    def roots(self) -> tuple[tuple[str, float, float | None], ...]:
+        """``(port, period_ns, duty_pct)`` per root clock, the primary first.
+        A port clock always has a period (request validation), so either
+        missing means no root clock at all."""
+        if self.port is None or self.period_ns is None:
             return ()
-        return (self.port, *(port for port, _ in self.secondary))
+        return ((self.port, self.period_ns, self.duty_pct), *self.secondary)
+
+    @property
+    def ports(self) -> tuple[str, ...]:
+        return tuple(port for port, _, _ in self.roots)
 
     def declaration_lines(self) -> list[str]:
         if self.port is None:
-            return virtual_clock_lines(self.period_ns, _UNIT_PIN_LINE)
+            return virtual_clock_lines(self.period_ns, self.duty_pct, _UNIT_PIN_LINE)
         lines = [_UNIT_PIN_LINE]
-        for port, period in ((self.port, self.period_ns), *self.secondary):
+        for port, period, duty in self.roots:
             name = _tcl_literal(port)
             lines += [
                 f"set klt_root [get_ports -quiet {_pattern(port)}]",
@@ -115,7 +130,7 @@ class ClockConstraints:
                 f"![string equal [get_full_name $klt_root] {name}]}} {{",
                 f"    error [format {{cannot resolve clock port '%s'}} {name}]",
                 "}",
-                f"create_clock -name {name} -period {period} $klt_root",
+                f"create_clock {create_clock_options(port, period, duty)} $klt_root",
             ]
         lines += _generated.constraint_lines(
             list(self.generated),
@@ -137,8 +152,13 @@ class ClockConstraints:
     def delay_lines(
         self, input_delay_ns: float | None, output_delay_ns: float | None
     ) -> list[str]:
+        if self.input_delays is not None or self.output_delays is not None:
+            return port_delay_lines(self, input_delay_ns, output_delay_ns)
         return _io_delay_lines(
-            self.port, input_delay_ns, output_delay_ns, self.secondary
+            self.port,
+            input_delay_ns,
+            output_delay_ns,
+            tuple((port, period) for port, period, _ in self.secondary),
         )
 
     def inventory_lines(self) -> list[str]:
@@ -198,7 +218,7 @@ class ClockConstraints:
 
     def inventory(self, metrics: dict[str, Any]) -> list[dict[str, Any]]:
         roots = []
-        for port in self.ports:
+        for port, _, duty in self.roots:
             key = port.encode("utf-8").hex()
             try:
                 period = metrics[f"clock__period_ns__{key}"]
@@ -207,9 +227,8 @@ class ClockConstraints:
                 raise PlaceAndRouteError(
                     f"OpenROAD did not report the inventory for clock port {port!r}"
                 ) from exc
-            roots.append(
-                {"port": port, "period_ns": period, "clocked_registers": registers}
-            )
+            row = {"port": port, "period_ns": period, "clocked_registers": registers}
+            roots.append({**row, "duty_pct": duty} if duty is not None else row)
         return roots
 
     def coverage(self, metrics: dict[str, Any]) -> dict[str, Any]:
@@ -247,12 +266,23 @@ class ClockConstraints:
             **parse_feedback_paths(stdout),
         }
 
+    def io_delay_response(self) -> dict[str, IoDelayMap]:
+        """The applied per-port maps, echoed only when the request gave
+        them (issue #10678)."""
+        maps = {
+            "input_delays": self.input_delays,
+            "output_delays": self.output_delays,
+        }
+        return {name: value for name, value in maps.items() if value is not None}
+
     def response_inventory(self, stage: dict[str, Any]) -> dict[str, Any]:
         """The top-level clock fields, read off the last completed stage's own
         entry: ``clock_mode``, ``clock_roots``, ``generated_clocks`` and
         ``timing_coverage``.
         The boolean states that the post-route sweep excludes the unclocked
-        registers whenever there are any (issue #10034)."""
+        registers whenever there are any (issue #10034). A port-less clock
+        that declared a duty cycle is echoed as ``virtual_clock`` (issue
+        #11014): it has no ``clock_roots`` row to carry it."""
         unclocked = stage.get("unclocked_registers")
         return {
             "clock_mode": stage["clock_mode"],
@@ -264,7 +294,17 @@ class ClockConstraints:
                     None if unclocked is None else unclocked > 0
                 ),
             },
+            **self.io_delay_response(),
+            **self.virtual_clock_response(),
         }
+
+    def virtual_clock_response(self) -> dict[str, Any]:
+        """``{"virtual_clock": {name, period_ns, duty_pct}}`` for a port-less
+        clock with a declared duty, ``{}`` otherwise (issue #11014)."""
+        if self.port is not None or self.duty_pct is None:
+            return {}
+        clock = {"name": VIRTUAL_CLOCK_NAME, "period_ns": self.period_ns}
+        return {"virtual_clock": {**clock, "duty_pct": self.duty_pct}}
 
 
 def generated_clock_link_error(stdout: str) -> str | None:
@@ -285,118 +325,18 @@ def generated_clock_link_error(stdout: str) -> str | None:
     return _generated.link_error(rows) if rows else None
 
 
-def _period(value: Any, field: str) -> float:
-    if not is_finite_number(value) or value <= 0:
-        raise PlaceAndRouteError(
-            f"{field} must be a positive number (finite nanoseconds)"
-        )
-    return float(value)
-
-
-def _root(entry: Any, where: str) -> tuple[str, float]:
-    if not isinstance(entry, dict):
-        raise PlaceAndRouteError(f"{where} must be a {{port, period_ns}} object")
-    if unknown := entry.keys() - {"port", "period_ns"}:
-        raise PlaceAndRouteError(
-            f"{where} has unknown field(s): {', '.join(sorted(unknown))}"
-        )
-    port = entry.get("port")
-    if not isinstance(port, str) or not port.strip():
-        raise PlaceAndRouteError(f"{where}.port must be a non-empty string")
-    return port, _period(entry.get("period_ns"), f"{where}.period_ns")
-
-
-def _groups(raw: Any, ports: set[str]) -> tuple[tuple[str, ...], ...]:
-    if not isinstance(raw, list) or len(raw) < 2:
-        raise PlaceAndRouteError(
-            "request.constraints.clock_groups needs at least two groups"
-        )
-    groups = []
-    for i, group in enumerate(raw):
-        field = f"request.constraints.clock_groups[{i}]"
-        if not isinstance(group, list) or not group:
-            raise PlaceAndRouteError(f"{field} must be a non-empty array")
-        for port in group:
-            if not isinstance(port, str) or port not in ports:
-                raise PlaceAndRouteError(f"{field} names an undeclared clock: {port!r}")
-        groups.append(tuple(dict.fromkeys(group)))
-    return tuple(groups)
-
-
-def _validate_root_list(constraints: dict[str, Any]) -> ClockConstraints:
-    if mixed := constraints.keys() & {"clock_port", "clock_period_ns"}:
-        raise PlaceAndRouteError(
-            "request.constraints.clocks cannot be combined with "
-            + ", ".join(sorted(mixed))
-        )
-    raw = constraints["clocks"]
-    if not isinstance(raw, list) or not raw:
-        raise PlaceAndRouteError("request.constraints.clocks must be a non-empty array")
-    roots = {}
-    for i, entry in enumerate(raw):
-        field = f"request.constraints.clocks[{i}]"
-        port, period = _root(entry, field)
-        if port in roots:
-            raise PlaceAndRouteError(f"{field}.port {port!r} is listed more than once")
-        roots[port] = period
-    (port, period), *secondary = roots.items()
-    groups = (
-        _groups(constraints["clock_groups"], set(roots))
-        if "clock_groups" in constraints
-        else ()
-    )
-    return ClockConstraints(port, period, tuple(secondary), groups)
-
-
-def _validate_scalar_clock(constraints: dict[str, Any]) -> ClockConstraints:
-    port = constraints.get("clock_port")
-    period = constraints.get("clock_period_ns")
-    if port is None and period is None:
-        return ClockConstraints()
-    if port is not None and not (isinstance(port, str) and port.strip()):
-        raise PlaceAndRouteError(
-            "request.constraints.clock_port must be a non-empty string"
-        )
-    return ClockConstraints(
-        port, _period(period, "request.constraints.clock_period_ns")
-    )
-
-
-def _generated_clocks(
-    constraints: dict[str, Any], ports: tuple[str, ...]
-) -> tuple[dict[str, Any], ...]:
-    """``klt sta``'s own validation and shape (:mod:`_sta_generated_clocks`),
-    surfaced as this verb's request error. A ``port`` target is ``klt
-    sta``'s alone (issue #10193): here a generated clock is a CTS root at a
-    linked pin."""
-    try:
-        return tuple(_generated.validate(constraints, ports, port_targets=False))
-    except PostRouteStaError as exc:
-        raise PlaceAndRouteError(str(exc)) from exc
-
-
-def validate_clock_constraints(constraints: dict[str, Any]) -> ClockConstraints:
-    if "clock_groups" in constraints and "clocks" not in constraints:
-        raise PlaceAndRouteError(
-            "request.constraints.clock_groups requires constraints.clocks"
-        )
-    clocks = (
-        _validate_root_list(constraints)
-        if "clocks" in constraints
-        else _validate_scalar_clock(constraints)
-    )
-    generated = _generated_clocks(constraints, clocks.ports)
-    return replace(clocks, generated=generated) if generated else clocks
-
-
 # Pins command units to ns / pF so the unit-less constraint numbers below and
 # the metric procs read back are Liberty-``time_unit``-independent (#4089).
 _UNIT_PIN_LINE = "set_cmd_units -time ns -capacitance pF"
 
 
-def _clock_lines(clock_port: str | None, clock_period_ns: float | None) -> list[str]:
+def _clock_lines(
+    clock_port: str | None, clock_period_ns: float | None, duty_pct: float | None = None
+) -> list[str]:
     """Create a clock after link_design/read_db resolves [get_ports] (#425)."""
-    return ClockConstraints(clock_port, clock_period_ns).declaration_lines()
+    return ClockConstraints(
+        clock_port, clock_period_ns, duty_pct=duty_pct
+    ).declaration_lines()
 
 
 def _io_delay_lines(
@@ -423,14 +363,14 @@ def _io_delay_lines(
     )
 
 
-def virtual_clock_lines(clock_period_ns: float | None, unit_line: str) -> list[str]:
+def virtual_clock_lines(
+    clock_period_ns: float | None, duty_pct: float | None, unit_line: str
+) -> list[str]:
     """``create_clock`` for a port-less clock (``[]`` without a period)."""
     if clock_period_ns is None:
         return []
-    return [
-        unit_line,
-        f"create_clock -name {VIRTUAL_CLOCK_NAME} -period {clock_period_ns}",
-    ]
+    options = create_clock_options(VIRTUAL_CLOCK_NAME, clock_period_ns, duty_pct)
+    return [unit_line, f"create_clock {options}"]
 
 
 def virtual_io_delay_lines(

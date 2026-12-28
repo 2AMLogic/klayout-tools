@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from . import _batch_common
+from ._magic_input import refuse_magic_input
 
 _E = TypeVar("_E", bound=Exception)
 
@@ -77,6 +78,16 @@ def run_git(cwd: str, *args: str, err_cls: type[_E]) -> bytes:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
         raise err_cls(f"git {' '.join(args)} failed in {cwd}: {detail}")
     return result.stdout
+
+
+def require_layout(path: str, err_cls: Callable[[str], Exception]) -> None:
+    """Refuse a layout a batch job cannot ship: not a file, or Magic.
+
+    Magic is refused here, before any upload, because the runner's ``klt`` may
+    predate the refusal and report the layout ``clean`` (issue #10749)."""
+    if not os.path.isfile(path):
+        raise err_cls(f"layout file not found: {path}")
+    refuse_magic_input(path, err_cls)
 
 
 def resolve_root(
@@ -261,6 +272,12 @@ def write_tarball(
             archive.addfile(info, io.BytesIO(body))
 
 
+def request_member_bytes(runner_request: Mapping[str, Any]) -> bytes:
+    """``runner_request`` as the bytes a job carries it in: sorted, indented
+    JSON."""
+    return json.dumps(runner_request, indent=2, sort_keys=True).encode("utf-8")
+
+
 def write_request_tarball(
     tree: TrackedTree,
     runner_request: Mapping[str, Any],
@@ -270,6 +287,7 @@ def write_request_tarball(
 ) -> None:
     """:func:`write_tarball` for a ``request.json``-backed job (``klt drc``
     and ``klt extract``): the tree's files plus ``runner_request`` as one
-    generated member, ``filename``, serialized as sorted, indented JSON."""
-    body = json.dumps(runner_request, indent=2, sort_keys=True).encode("utf-8")
+    generated member, ``filename``, serialized by
+    :func:`request_member_bytes`."""
+    body = request_member_bytes(runner_request)
     write_tarball(tree.root, tree.files, path, extra_members={filename: body})

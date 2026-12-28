@@ -144,6 +144,7 @@ def test_topmetal1_spacing_limit_in_database_units(tmp_path, pdk_root, variant, 
 #: (winding level, width the adjacent-edge rules make too narrow, width that
 #: drew a 3x3 array on the plain rule alone, the binding rule) per sky130 pair.
 _ADJACENT_PAIRS = [
+    (2, 0.64, 0.96, "met1.enclosing_adjacent.mcon.1"),
     (3, 0.63, 0.92, "met2.enclosing_adjacent.via.1"),
     (4, 0.74, 1.14, "met2.enclosing_adjacent.via2.1"),
     (5, 0.74, 1.14, "met3.enclosing_adjacent.via3.1"),
@@ -234,7 +235,7 @@ def test_gf180_arrays_start_at_the_conditional_side_overlap_boundaries(
 @pytest.mark.parametrize(
     ("family", "winding", "enclosure"),
     [
-        ("sky130", 2, 0.035),
+        ("sky130", 2, 0.065),
         ("sg13g2", 2, 0.011),
         ("sg13g2", 3, 0.006),
         ("sg13g2", 4, 0.006),
@@ -245,8 +246,8 @@ def test_gf180_arrays_start_at_the_conditional_side_overlap_boundaries(
     ],
 )
 def test_non_gf180_landing_keeps_deck_enclosure(family, winding, enclosure):
-    # These metal pairs have deck enclosure plus grid below GF180's 0.04 um
-    # floor and must retain their original enclosure.
+    # Each landing uses its deck enclosure plus one grid step. On sky130,
+    # m1.5 requires 0.060 um around mcon. The IHP cases stay below 0.040 um.
     rules = spiral_rules(family, winding, winding - 1)
     assert rules.via_enclosure_um == pytest.approx(enclosure)
 
@@ -265,15 +266,16 @@ def test_innermost_leg_keeps_spacing_across_the_opening(tmp_path, pdk_root, shap
 def test_octagonal_innermost_end_never_touches_an_enclosing_corner(tmp_path, pdk_root):
     # The innermost end met an enclosing 45-degree leg edge-on, a zero gap the
     # trim search skipped, so the winding touched itself (met1.space.1 and
-    # met1.width.1); the end is now trimmed until it keeps spacing_um.
+    # met1.width.1); the end is now trimmed until it keeps spacing_um. The
+    # width is the narrowest met1 landing m1.5 allows (issue #10366).
     _, gds = _gen(
         tmp_path,
         pdk_root,
         shape="octagonal",
         winding_metal=2,
-        width_um=0.62,
+        width_um=0.66,
         spacing_um=0.295,
-        outer_diameter_um=67.905,
+        outer_diameter_um=69.37,
         turns=9.75,
     )
     assert_transcribed_rules_pass(run_drc(gds, "sky130"))

@@ -77,7 +77,7 @@ def _fleet(monkeypatch, *, refusals: int = 0, status: dict | None = None):
     clock = _FakeClock()
     fleet = _WaitingFleet(refusals, status)
     install_fake_batch(monkeypatch, fleet)
-    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: True)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id, *, runner=None: True)
     monkeypatch.setattr(sb, "launch_job", _LAUNCH_JOB)
     monkeypatch.setattr(sb, "_run_subprocess", fleet.read)
     _on_clock(monkeypatch, clock)
@@ -222,7 +222,7 @@ def test_a_shard_that_never_launched_reports_no_wait(tmp_path, monkeypatch):
     # the second refusal, so neither shard ever launches.
     _fleet(monkeypatch, refusals=2)
 
-    report = _submit(tmp_path, monkeypatch, flag=10, **_SPLITS)
+    report = _submit(tmp_path, monkeypatch, flag=10, capacity_retries=0, **_SPLITS)
 
     remote = report["environment"]["remote"]
     assert [shard["state"] for shard in remote["shards"]] == ["failed", "failed"]

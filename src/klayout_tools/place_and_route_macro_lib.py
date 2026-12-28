@@ -1,0 +1,183 @@
+"""Pre-flight on the hard-macro Liberty files a ``klt place-and-route`` run
+reads from ``request.macros[].lib`` (issue #10204).
+
+An output-pin ``timing()`` arc that states a delay table (``cell_rise`` /
+``cell_fall``) and no matching transition table (``rise_transition`` /
+``fall_transition``) is a legitimate thing for a view to say when the output
+slew was never characterised -- and OpenROAD reads it without a word. The
+floorplan stage passes. The ``place`` stage then ends in exit 139:
+timing-driven global placement asks the macro's output arc for a drive
+resistance, the arc has no transition table to answer from, and the
+response's only hint is ``sta::GateTableModel::driveResistance`` in a stack
+trace that names no file, cell or pin.
+
+:func:`check_output_transition_tables` names them instead, before the engine
+starts. It reads each resolved file with the shared Liberty reader
+(:mod:`klayout_tools.liberty_parse`) and raises a request error listing every
+delay-only output arc. A file that reader cannot parse is left alone: the
+engine reads it exactly as it did before this check existed, so nothing
+OpenROAD accepts becomes a new failure here.
+
+The output arcs are those of every group whose ``timing()`` children belong
+to one pin (issue #11223): a ``pin`` group, a ``bus`` or ``bundle`` group,
+and a ``pin`` group inside one of those. Liberty declares a bussed output
+with the ``direction`` on the ``bus`` and the arc on the inner ``pin`` --
+the shape of the sky130 SRAM macros' ``dout0`` and ``dout1`` -- so a member
+pin takes its group's ``direction`` when it states none and its own when it
+does, and the pre-flight had walked past every such pin.
+
+That walk stays here rather than become a helper shared with
+``liberty_cells._cell_data``, the other ``cell.children("pin")`` reader,
+which sits in the ``characterize`` group this module does not import. The
+two want different things from a walk. This check reads every group whose
+arcs are an output's and names each by its own name, a bus and its member
+pins both; ``_cell_data`` keys ``inputs``, ``outputs`` and ``timing`` by one
+pin name each, and there a bus and its members are one port declared at two
+levels and a bundle's ``pins`` attribute names pins declared elsewhere in
+the cell, so reading bussed pins is a change to ``klt characterize
+--compare-to``'s pin names, not a walk to share. Its gap fails open, as an
+arc left uncompared; this one failed open on a crash.
+
+``klt characterize`` made the same condition loud on the emitting side
+(issue #7518); this module is the reading side.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Iterator
+
+from .liberty_parse import Group, LibertyParseError, parse_liberty
+from .place_and_route_base import PlaceAndRouteError
+
+#: The groups whose member ``pin`` groups carry arcs of their own and take
+#: the group's ``direction`` when they state none.
+_MEMBER_HOSTS = frozenset({"bus", "bundle"})
+
+#: A bit range inside a group name, ``[31:0]`` however the file spaces it.
+_BIT_RANGE = re.compile(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]")
+
+#: The transition table each delay table of an output arc needs beside it.
+#: The same four table names ``klt characterize --compare-to`` reads
+#: (:data:`klayout_tools.liberty_cells.TIMING_FIELDS`), paired rise with
+#: rise and fall with fall; this module states its own copy rather than
+#: import the characterize group's (import-boundaries.json).
+_TRANSITION_FOR = {
+    "cell_rise": "rise_transition",
+    "cell_fall": "fall_transition",
+}
+
+_HEADER = (
+    "request.macros[].lib has output-pin timing arcs with a delay table but no "
+    "transition table: timing-driven placement asks every output arc for a drive "
+    "resistance, read from its transition table, and OpenROAD crashes the place "
+    "stage (exit 139) on an arc that has none"
+)
+_FOOTER = (
+    "Add the missing transition table(s) to each arc above, or drop its delay "
+    "tables -- see docs/cli/place-and-route.md, `macros[].lib`"
+)
+
+
+def check_output_transition_tables(paths: Iterable[str]) -> None:
+    """Raise :class:`PlaceAndRouteError` naming every output arc in the
+    Liberty files ``paths`` that states a delay table with no matching
+    transition table; return quietly when there is none.
+
+    Each distinct path is read once, in order. A path the shared reader
+    cannot parse is skipped: the engine reads it as it did before this
+    check existed (the module docstring).
+    """
+    findings: list[str] = []
+    for path in dict.fromkeys(paths):
+        try:
+            library = parse_liberty(path)
+        except LibertyParseError:
+            continue
+        findings.extend(_delay_only_output_arcs(library, path))
+    if findings:
+        raise PlaceAndRouteError("\n".join([_HEADER, *findings, _FOOTER]))
+
+
+def _delay_only_output_arcs(library: Group, path: str) -> list[str]:
+    """One line per delay-only output arc of ``library``, in file order."""
+    findings: list[str] = []
+    for cell in library.children("cell"):
+        if not cell.args:
+            continue
+        for host, direction, within, timing in _timing_arcs(cell):
+            if direction != "output":
+                continue
+            stated, missing = _missing_transitions(timing)
+            if not missing:
+                continue
+            name = _named(host)
+            related = timing.attributes.get("related_pin", "?")
+            findings.append(
+                f"  '{path}' cell '{cell.args[0]}' output "
+                f"{_described(host, name, within)}, "
+                f"arc '{related} -> {name}': "
+                f"{', '.join(stated)} stated; {', '.join(missing)} missing"
+            )
+    return findings
+
+
+def _timing_arcs(cell: Group) -> Iterator[tuple[Group, str, Group | None, Group]]:
+    """``(host, direction, enclosing group, timing)`` for every ``timing()``
+    group of ``cell`` that belongs to one pin, in file order. The host is a
+    ``pin`` group, a ``bus`` / ``bundle`` group, or a member ``pin`` of one of
+    those. A nameless group is skipped together with its members."""
+    for group in cell.groups:
+        if group.args and (group.kind == "pin" or group.kind in _MEMBER_HOSTS):
+            yield from _host_arcs(group, group.attributes.get("direction", ""), None)
+
+
+def _host_arcs(
+    host: Group, direction: str, within: Group | None
+) -> Iterator[tuple[Group, str, Group | None, Group]]:
+    """:func:`_timing_arcs` for one host. A ``bus`` / ``bundle`` states its
+    own arcs and its member pins in any order, so both are read in one pass
+    over its children. A member's direction is its own ``direction`` or, when
+    it states none, its enclosing group's; the enclosing group is ``None``
+    for a host directly under the cell."""
+    for child in host.groups:
+        if child.kind == "timing":
+            yield host, direction, within, child
+        elif child.kind == "pin" and child.args and host.kind in _MEMBER_HOSTS:
+            yield from _host_arcs(
+                child, child.attributes.get("direction", direction), host
+            )
+
+
+def _described(host: Group, name: str, within: Group | None) -> str:
+    """``pin 'Z'`` or ``bus 'dout0'``, and ``pin 'dout0[31:0]' (bus 'dout0')``
+    for a member pin."""
+    where = f"{host.kind} '{name}'"
+    if within is None:
+        return where
+    return f"{where} ({within.kind} '{_named(within)}')"
+
+
+def _named(group: Group) -> str:
+    """``group``'s name, with a member's bit range spelled as the file
+    spells it (``dout0[31:0]``): the shared reader tokenizes on the ``:``
+    inside the range and rejoins the pieces with spaces."""
+    return _BIT_RANGE.sub(r"[\1:\2]", group.args[0])
+
+
+def _missing_transitions(timing: Group) -> tuple[list[str], list[str]]:
+    """``(delay tables the arc states, transition tables they need and it
+    lacks)``, each in ``cell_rise``, ``cell_fall`` order."""
+    stated = [delay for delay in _TRANSITION_FOR if _states(timing, delay)]
+    return stated, [
+        _TRANSITION_FOR[delay]
+        for delay in stated
+        if not _states(timing, _TRANSITION_FOR[delay])
+    ]
+
+
+def _states(timing: Group, table: str) -> bool:
+    """Whether arc ``timing`` states ``table``, as a table group or a scalar."""
+    return table in timing.attributes or any(
+        group.kind == table for group in timing.groups
+    )

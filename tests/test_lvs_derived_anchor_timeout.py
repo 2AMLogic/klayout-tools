@@ -38,6 +38,7 @@ clock = cb.clock  # pytest collects the fixture by module-level name
 _spy = cb._spy
 
 _TIMEOUT = "compare.timeout"
+_RETRY_INCONCLUSIVE = "compare.retry_inconclusive"
 _DERIVED = "topology.net_anchors_derived"
 _LADDER_PAIRS = [["A", "A"], ["B", "B"], ["T0", "T0"], ["T1", "T1"]]
 _BUDGET = 10.0
@@ -49,6 +50,16 @@ def compares(monkeypatch) -> list:
     """Every guarded compare the run launches, in order: which passes reached
     their compare at all, and on what budget (see :func:`_handed`)."""
     return _spy(monkeypatch, lvs, "_guarded_compare")
+
+
+@pytest.fixture
+def forbid_compare(monkeypatch):
+    """Fail inside the CLI worker if an exhausted budget launches a compare."""
+
+    def unexpected_compare(*args):
+        raise AssertionError("launched a compare after the budget expired")
+
+    monkeypatch.setattr(lvs, "_guarded_compare", unexpected_compare)
 
 
 def _handed(compares: list) -> list[float | None]:
@@ -162,7 +173,7 @@ def _assert_timed_out(report: dict, timeout_s: float, elapsed_s: float | None = 
 # --------------------------------------------------------------------------- #
 
 
-def test_a_budget_no_derivation_can_meet_exits_4(tmp_path, capsys, compares):
+def test_a_budget_no_derivation_can_meet_exits_4(tmp_path, capsys, forbid_compare):
     """The real clock, with a budget the very first graph build outlives."""
     path = _request(
         tmp_path,
@@ -180,7 +191,6 @@ def test_a_budget_no_derivation_can_meet_exits_4(tmp_path, capsys, compares):
     assert entry["description"].startswith("the netlist compare did not finish")
     assert report["options"]["compare_timeout_s"] == 1e-9
     assert report["options"]["derive_net_anchors"] is True
-    assert compares == []
 
 
 def test_a_round_that_outlives_the_budget_stops_the_next_one(
@@ -262,7 +272,7 @@ def test_expired_final_round_stops_before_pair_collection(
 
 
 def test_completed_empty_derivation_is_disclosed_on_timeout(
-    tmp_path, clock, monkeypatch, compares, capsys
+    tmp_path, clock, monkeypatch, forbid_compare, capsys
 ):
     path = _request(
         tmp_path,
@@ -283,7 +293,6 @@ def test_completed_empty_derivation_is_disclosed_on_timeout(
     assert derived["pairs"] == []
     assert derived["pair_count"] == 0
     assert derived["skipped_occupied_count"] == len(_LADDER_PAIRS)
-    assert compares == []
 
 
 def test_a_compare_that_outlives_what_is_left_reports_the_callers_budget(
@@ -346,6 +355,9 @@ def test_net_counting_is_outside_the_compare_budget(
 
     assert _handed(compares) == [None, _BUDGET - 2.0 if derive else _BUDGET]
     assert report["options"].pop("compare_timeout_s") == _BUDGET
+    # Each run's wall seconds are its own (issue #11432); nothing else is.
+    report.pop("timing")
+    untimed.pop("timing")
     assert report == untimed
     assert report["status"] == "match"
 
@@ -396,15 +408,19 @@ def test_a_retry_derivation_that_outlives_its_budget_keeps_the_first_pass_mismat
     ``mismatch``, and it is optional: when its derivation spends the budget
     the report is that first pass -- ``mismatch``, exit 3, no
     ``compare.timeout`` entry -- and its mismatches equal those of a run
-    that never retried."""
+    that never retried, plus the warning that the retry reached no verdict."""
     path = _swapped_pairing_request(
         tmp_path, derive_net_anchors=True, compare_timeout_s=_BUDGET
     )
     derivations = _delay_before_derivation(monkeypatch, clock, nth=2)
 
     rc, expired = _cli(path, capsys)
-
     assert rc == lvs_cmd.EXIT_MISMATCH == 3
+    # Exercise the same pass in-process to inspect its clock and call spies.
+    in_process = run_lvs(path)
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    in_process.pop("timing"), expired.pop("timing")
+    assert in_process == expired
     assert expired["status"] == "mismatch"
     assert expired["mismatches"]
     assert _timeouts(expired) == []
@@ -422,6 +438,12 @@ def test_a_retry_derivation_that_outlives_its_budget_keeps_the_first_pass_mismat
     )
     _, without_retry = _cli(path, capsys)
 
+    (entry,) = (
+        m for m in expired["mismatches"] if m["category"] == _RETRY_INCONCLUSIVE
+    )
+    assert entry["severity"] == "warning"
+    assert entry["details"] == {"reason": "time_limit"}
+    expired["mismatches"].remove(entry)
     assert expired["mismatches"] == without_retry["mismatches"]
     assert expired["derived_net_anchors"] == without_retry["derived_net_anchors"]
 
@@ -446,8 +468,12 @@ def test_repeated_label_retry_excludes_renaming_from_its_fresh_budget(
     path = _swapped_pairing_request(tmp_path, compare_timeout_s=_BUDGET, **options)
 
     rc, report = _cli(path, capsys)
-
     assert rc == 0
+    in_process = run_lvs(path)
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    in_process.pop("timing"), report.pop("timing")
+    assert in_process == report
+
     assert report["status"] == "match"
     assert len(renames) == 2
     assert _handed(compares) == [_BUDGET, _BUDGET - 1.0 if derive else _BUDGET]

@@ -70,6 +70,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.lef_rule_skips import GF180MCU_SKIPPED_LEF_RULES, assert_lef_rule_skips
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.place_and_route_merge import (
     _skipped_m4_grid_repair,
@@ -88,6 +89,12 @@ from klayout_tools.place_and_route import (
     PlaceAndRouteError,
     load_request,
     run_place_and_route,
+)
+from place_and_route_preset_expectations import (
+    _EXPECTED_PRESET_CONNECTS,
+    _EXPECTED_PRESET_STRAPS,
+    _PRESET_CELL_LIBRARIES,
+    _PRESET_SOURCE_PREFIXES,
 )
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -182,11 +189,8 @@ def _non_layer_map_warnings(report: dict) -> list[str]:
 
 def _power_without_placed(report: dict) -> dict:
     """The response's `power` block minus issue #2086's additive `placed`
-    audit, so an exact-dict assertion can still pin every other member.
-
-    `power.placed` carries a `tmp_path`-derived `def_path`, which cannot be
-    spelled in a literal -- every caller asserts on it separately.
-    """
+    audit (its `tmp_path`-derived `def_path` cannot be spelled in a literal),
+    so an exact-dict assertion can still pin every other member."""
     return {key: value for key, value in report["power"].items() if key != "placed"}
 
 
@@ -430,7 +434,7 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 32
+    assert len(_ALLOWED_REQUEST_KEYS) == 36
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
     for key in _ALLOWED_REQUEST_KEYS:
         request.setdefault(key, {} if key in ("backend", "batch", "outputs") else 1)
@@ -1609,270 +1613,6 @@ def test_power_connects_entry_omitting_all_tuning_normalizes_to_none_fields():
     ]
 
 
-# --------------------------------------------------------------------------- #
-# `request.power.preset` -- platform-default PDN recipes (issue #2123).
-#
-# Each preset is this repo's own transcription of a real ORFS PDN config, so
-# the expectations below are spelled out literally from those files rather
-# than read back out of `_PDN_PRESETS` (which would only assert the table
-# equals itself). Sources, all `The-OpenROAD-Project/OpenROAD-flow-scripts`
-# @ `95ebc50a258390f4c7896e5f04db743f62279c2d`:
-#
-#   gf180mcu_7t_6M -> flow/platforms/gf180/openROAD/pdn/
-#                     pdn_grid_strategy_7t_6M.cfg
-#   gf180mcu_9t_6M -> flow/platforms/gf180/openROAD/pdn/
-#                     pdn_grid_strategy_9t_6M.cfg
-#   sky130hd       -> flow/platforms/sky130hd/pdn.tcl
-#
-# `sg13g2` (issue #2447) is the exception: IHP-Open-PDK ships no ORFS
-# platform, so that recipe is transcribed from IHP's own LibreLane config
-# (`libs.tech/librelane/{,sg13g2_stdcell/}config.tcl` @ IHP-Open-PDK
-# v0.3.0) instead -- and one of its numbers, the `Metal1` rail pitch, is
-# not a transcription at all but this repo's own derivation (see
-# `_EXPECTED_PRESET_STRAPS` below and the entry's own `source` string).
-# --------------------------------------------------------------------------- #
-
-
-#: The `standard cell grid` straps each named preset must resolve to, keyed
-#: by preset name -- transcribed here a second time, straight from the cited
-#: config, so a typo in `_PDN_PRESETS` fails rather than round-trips.
-_EXPECTED_PRESET_STRAPS: dict[str, list[dict[str, object]]] = {
-    # Issue #4494: ORFS `grid_strategy-M1-M2-M5-M6.tcl` M1/M2 rails verbatim;
-    # M5/M6 deviate (M5 0.216 wide for the tech LEF's wide-V4 rule; pitches,
-    # offsets and spacings on the deck's 24/32 nm edge grids).
-    "asap7sc7p5t": [
-        {
-            "layer": "M1",
-            "width_um": 0.018,
-            "pitch_um": 0.54,
-            "offset_um": 0.0,
-            "spacing_um": None,
-            "followpins": True,
-            "extend_to_boundary": False,
-        },
-        {
-            "layer": "M2",
-            "width_um": 0.018,
-            "pitch_um": 0.54,
-            "offset_um": 0.0,
-            "spacing_um": None,
-            "followpins": True,
-            "extend_to_boundary": False,
-        },
-        {
-            "layer": "M5",
-            "width_um": 0.216,
-            "pitch_um": 5.4,
-            "offset_um": 0.312,
-            "spacing_um": 0.312,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-        {
-            "layer": "M6",
-            "width_um": 0.288,
-            "pitch_um": 5.376,
-            "offset_um": 0.344,
-            "spacing_um": 0.096,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-    ],
-    "gf180mcu_7t_6M": [
-        # add_pdn_stripe -grid {block} -layer {Metal1} -width {0.600}
-        #     -pitch {3.92} -offset {0} -followpins
-        {
-            "layer": "Metal1",
-            "width_um": 0.6,
-            "pitch_um": 3.92,
-            "offset_um": 0.0,
-            "spacing_um": None,
-            "followpins": True,
-            "extend_to_boundary": False,
-        },
-        # add_pdn_stripe -grid {block} -layer {Metal4} -width {4.480}
-        #     -spacing {0.56} -pitch {44.8} -offset {22.4}
-        {
-            "layer": "Metal4",
-            "width_um": 4.48,
-            "pitch_um": 44.8,
-            "offset_um": 22.4,
-            "spacing_um": 0.56,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-        # add_pdn_stripe -grid {block} -layer {Metal5} -width {4.480}
-        #     -pitch {89.6} -offset {44.8}
-        {
-            "layer": "Metal5",
-            "width_um": 4.48,
-            "pitch_um": 89.6,
-            "offset_um": 44.8,
-            "spacing_um": None,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-    ],
-    "gf180mcu_9t_6M": [
-        # The 9t config differs from the 7t one above in exactly one place:
-        # the taller row's own Metal1 rail width/pitch.
-        {
-            "layer": "Metal1",
-            "width_um": 0.9,
-            "pitch_um": 5.04,
-            "offset_um": 0.0,
-            "spacing_um": None,
-            "followpins": True,
-            "extend_to_boundary": False,
-        },
-        {
-            "layer": "Metal4",
-            "width_um": 4.48,
-            "pitch_um": 44.8,
-            "offset_um": 22.4,
-            "spacing_um": 0.56,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-        {
-            "layer": "Metal5",
-            "width_um": 4.48,
-            "pitch_um": 89.6,
-            "offset_um": 44.8,
-            "spacing_um": None,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-    ],
-    "sg13g2": [
-        # set ::env(PDN_RAIL_LAYER) Metal1 / PDN_RAIL_OFFSET 0, plus
-        # sg13g2_stdcell/config.tcl's own PDN_RAIL_WIDTH 0.44. The pitch is
-        # the one derived number in this recipe -- LibreLane states none
-        # (`-followpins` places off the rows), so it is 2x the 3.78 um
-        # `CoreSite` row height, i.e. one VDD/VSS rail pair.
-        {
-            "layer": "Metal1",
-            "width_um": 0.44,
-            "pitch_um": 7.56,
-            "offset_um": 0.0,
-            "spacing_um": None,
-            "followpins": True,
-            "extend_to_boundary": False,
-        },
-        # set ::env(PDN_VERTICAL_LAYER) TopMetal1 / PDN_VWIDTH 2.2 /
-        # PDN_VSPACING 4.0 / PDN_VPITCH 75.6 / PDN_VOFFSET 13.6
-        {
-            "layer": "TopMetal1",
-            "width_um": 2.2,
-            "pitch_um": 75.6,
-            "offset_um": 13.6,
-            "spacing_um": 4.0,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-        # set ::env(PDN_HORIZONTAL_LAYER) TopMetal2 / PDN_HWIDTH 2.2 /
-        # PDN_HSPACING 4.0 / PDN_HPITCH 75.6 / PDN_HOFFSET 13.6
-        {
-            "layer": "TopMetal2",
-            "width_um": 2.2,
-            "pitch_um": 75.6,
-            "offset_um": 13.6,
-            "spacing_um": 4.0,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-    ],
-    "sky130hd": [
-        # add_pdn_stripe -grid {grid} -layer {met1} -width {0.48}
-        #     -pitch {5.44} -offset {0} -followpins
-        {
-            "layer": "met1",
-            "width_um": 0.48,
-            "pitch_um": 5.44,
-            "offset_um": 0.0,
-            "spacing_um": None,
-            "followpins": True,
-            "extend_to_boundary": False,
-        },
-        # add_pdn_stripe -grid {grid} -layer {met4} -width {1.600}
-        #     -pitch {27.140} -offset {13.570}
-        {
-            "layer": "met4",
-            "width_um": 1.6,
-            "pitch_um": 27.14,
-            "offset_um": 13.57,
-            "spacing_um": None,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-        # add_pdn_stripe -grid {grid} -layer {met5} -width {1.600}
-        #     -pitch {27.200} -offset {13.600}
-        {
-            "layer": "met5",
-            "width_um": 1.6,
-            "pitch_um": 27.2,
-            "offset_um": 13.6,
-            "spacing_um": None,
-            "followpins": False,
-            "extend_to_boundary": False,
-        },
-    ],
-}
-
-#: The via-stack tuning each preset must resolve to. The 9t gf180mcu config
-#: carries `add_pdn_connect -grid {block} -layers {Metal1 Metal4}
-#: -max_columns {5} -ongrid {Metal2 Metal3 Metal4} -split_cuts {Metal3
-#: 0.128}` plus a bare `{Metal4 Metal5}` pair; both gf180mcu presets drop
-#: the `-split_cuts` (issue #4301: DRC-dirty vias under `klt drc --deck
-#: gf180mcu`). sky130hd's `pdn.tcl` carries two bare pairs and therefore no
-#: tuning at all, and IHP's LibreLane config names no via-stack tuning for
-#: `sg13g2` either.
-_GF180MCU_9T_PRESET_CONNECTS = [
-    {
-        "layers": ["Metal1", "Metal4"],
-        "max_columns": 5,
-        "ongrid": ["Metal2", "Metal3", "Metal4"],
-        "split_cuts": None,
-    }
-]
-_GF180MCU_7T_PRESET_CONNECTS = _GF180MCU_9T_PRESET_CONNECTS
-_EXPECTED_PRESET_CONNECTS: dict[str, list[dict[str, object]]] = {
-    "asap7sc7p5t": [
-        {
-            "layers": ["M2", "M5"],
-            "max_columns": 1,
-            "ongrid": ["M3", "M4"],
-            "split_cuts": None,
-        },
-        {"layers": ["M5", "M6"], "max_columns": 1, "ongrid": None, "split_cuts": None},
-    ],
-    "gf180mcu_7t_6M": _GF180MCU_7T_PRESET_CONNECTS,
-    "gf180mcu_9t_6M": _GF180MCU_9T_PRESET_CONNECTS,
-    "sg13g2": [],
-    "sky130hd": [],
-}
-
-#: Every preset's own target standard-cell library.
-_PRESET_CELL_LIBRARIES = {
-    "asap7sc7p5t": "asap7sc7p5t_28",
-    "gf180mcu_7t_6M": "gf180mcu_fd_sc_mcu7t5v0",
-    "gf180mcu_9t_6M": "gf180mcu_fd_sc_mcu9t5v0",
-    "sg13g2": "sg13g2_stdcell",
-    "sky130hd": "sky130_fd_sc_hd",
-}
-
-#: The provenance prefix each preset's `source` string must carry: the ORFS
-#: commit the three ORFS-derived recipes were read at, and IHP-Open-PDK's
-#: own release tag for the one that has no ORFS platform to read.
-_PRESET_SOURCE_PREFIXES = {
-    "asap7sc7p5t": "OpenROAD-flow-scripts@95ebc50a258390f4c7896e5f04db743f62279c2d:",
-    "gf180mcu_7t_6M": "OpenROAD-flow-scripts@95ebc50a258390f4c7896e5f04db743f62279c2d:",
-    "gf180mcu_9t_6M": "OpenROAD-flow-scripts@95ebc50a258390f4c7896e5f04db743f62279c2d:",
-    "sg13g2": "IHP-Open-PDK@v0.3.0:",
-    "sky130hd": "OpenROAD-flow-scripts@95ebc50a258390f4c7896e5f04db743f62279c2d:",
-}
-
-
 def test_pdn_presets_cover_exactly_the_documented_set():
     """The shipped preset names are part of the JSON contract (documented in
     `docs/cli/place-and-route.md`'s "Power delivery" section), so adding or
@@ -1946,7 +1686,8 @@ def test_power_preset_unknown_name_lists_the_supported_set():
         PlaceAndRouteError,
         match=(
             r"unknown request\.power\.preset 'gf180mcu_5t_6M' \(supported: "
-            r"asap7sc7p5t, gf180mcu_7t_6M, gf180mcu_9t_6M, sg13g2, sky130hd\)"
+            r"asap7sc7p5t, gf180mcu_7t_6M, gf180mcu_9t_6M, sg13cmos5l, "
+            r"sg13g2, sky130hd\)"
         ),
     ):
         place_and_route._validate_power({"preset": "gf180mcu_5t_6M"})
@@ -2711,7 +2452,7 @@ def _stub_openroad_success(
 
         return fake_completed(returncode=0, stdout="\n".join(stdout_lines))
 
-    patch_openroad_run(monkeypatch, fake_run)
+    patch_openroad_run(monkeypatch, fake_run, answer_gap_probe=True)
 
 
 def _stub_merge_def_to_gds(monkeypatch) -> list[dict]:
@@ -2942,7 +2683,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
     # Issue #2086's own additive `power.placed` block is compared separately
     # below (it carries a tmp-path `def_path`) -- this assertion still pins
     # every *other* `power` member exactly, so a field addition has to be
-    # deliberate (issue #9239's `split_cuts_drc` is additive and `null` here).
+    # deliberate (`split_cuts_drc` #9239 and `macro_pg_pins` #11122 are `null` here).
     assert _power_without_placed(report) == {
         "preset": None,
         "connects_overridden": False,
@@ -2958,7 +2699,11 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
         "filler_masters": [],
         "straps": [],
         "connects": [],
+        "global_connections": [],
+        "unconnected_supplies": None,
+        "crossed_supplies": None,
         "split_cuts_drc": None,
+        "macro_pg_pins": None,
         "row_rail": {
             "emitted": True,
             "layer": "met1",
@@ -2978,13 +2723,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
     assert report["power"]["placed"]["evidence"] == "unavailable"
     assert report["power"]["placed"]["status"] == "unknown"
     assert report["power"]["placed"]["tapcells"] is None
-    floorplan_script = os.path.join(
-        os.path.dirname(request_path),
-        ".klt",
-        "place-and-route",
-        "pnr_gcd_floorplan.tcl",
-    )
-    floorplan_lines = _script_lines(floorplan_script)
+    floorplan_lines = _script_lines(_stage_script(request_path, "floorplan"))
     assert not any(
         line.startswith(("tapcell", "add_global_connection", "pdngen"))
         for line in floorplan_lines
@@ -3210,6 +2949,10 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
             },
         ],
         "split_cuts_drc": None,
+        "global_connections": [],
+        "unconnected_supplies": None,
+        "crossed_supplies": None,
+        "macro_pg_pins": None,
         # Issue #1442: a `request.power`-bearing run's own `straps[]`
         # already carries a `met1` `-followpins` entry (`_BASE_STRAPS`
         # below) -- the row-rail fallback below is `request.power`'s own
@@ -3234,13 +2977,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
     assert len(report["warnings"]) == 2
     assert "KLayout LEF/DEF layer map" in report["warnings"][1]
 
-    floorplan_script = os.path.join(
-        os.path.dirname(request_path),
-        ".klt",
-        "place-and-route",
-        "pnr_gcd_floorplan.tcl",
-    )
-    floorplan_lines = _script_lines(floorplan_script)
+    floorplan_lines = _script_lines(_stage_script(request_path, "floorplan"))
     # `tapcell` -- well/substrate ties, before the PDN grid Tcl.
     assert (
         "tapcell -distance 14 -tapcell_master sky130_fd_sc_hd__tapvpwrvgnd_1"
@@ -3496,8 +3233,8 @@ def test_count_antenna_violations_defensive_when_markers_missing():
     """`_count_antenna_violations` returns `None` (never `0`) when the
     markers are absent from stdout -- keeps a genuinely missing signal
     distinguishable from a confirmed-zero violation count, mirroring
-    `count_violations`'s own defensive-`0` fallback shape but for a `None`
-    sentinel (this field is nullable, unlike the setup/hold counts)."""
+    `reported_violation_count`'s own `None` for a missing marker pair
+    (the setup/hold counts are nullable the same way, issue #11363)."""
     assert place_and_route._count_antenna_violations("no markers here") is None
 
 
@@ -7239,7 +6976,7 @@ def test_power_still_raises_for_a_library_in_neither_tapcell_table(
         match=(
             r"no tapcell master known for standard-cell library 'acme_fd_sc_hd' "
             r"\(supported: .*; libraries with no tap/endcap cells at all: "
-            r"sg13g2_stdcell\)"
+            r"sg13cmos5l_stdcell, sg13g2_stdcell\)"
         ),
     ):
         run_place_and_route(request_path)
@@ -7499,7 +7236,7 @@ def test_route_stage_runs_post_route_antenna_repair(tmp_path, monkeypatch):
     repair_index = next(
         i for i, line in enumerate(route_lines) if line.startswith("repair_antennas")
     )
-    check_index = route_lines.index("check_antennas")
+    check_index = max(i for i, s in enumerate(route_lines) if "check_antennas" in s)
     write_def_index = next(
         i for i, line in enumerate(route_lines) if line.startswith("write_def")
     )
@@ -7569,7 +7306,6 @@ def test_congestion_and_density_knobs_default_to_prior_tcl(tmp_path, monkeypatch
     request_path = _setup_success_env(tmp_path, monkeypatch)
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
-
     report = run_place_and_route(request_path)
 
     place_lines = _script_lines(_stage_script(request_path, "place"))
@@ -7582,6 +7318,7 @@ def test_congestion_and_density_knobs_default_to_prior_tcl(tmp_path, monkeypatch
         "placement_density": 0.6,
         "route_congestion_iterations": None,
         "route_allow_congestion": False,
+        "antenna_repair_ratio_margin": 0,
         "signal_layers": "met1-met5",
     }
 
@@ -7596,7 +7333,6 @@ def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypat
     )
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
-
     report = run_place_and_route(request_path)
 
     place_lines = _script_lines(_stage_script(request_path, "place"))
@@ -7612,6 +7348,7 @@ def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypat
         "placement_density": 0.45,
         "route_congestion_iterations": 60,
         "route_allow_congestion": True,
+        "antenna_repair_ratio_margin": 0,
         "signal_layers": "met1-met5",
     }
 
@@ -8953,18 +8690,11 @@ def test_merge_def_to_gds_merges_macro_gds_view_when_declared(tmp_path):
 
 def _write_matching_cell_gds_at_dbu(path: Path, cell_name: str, dbu: float) -> None:
     """Same shape as `_write_matching_cell_gds`, but at an explicit `dbu`
-    rather than always 0.001 -- a real PDK install's own std-cell GDS views
-    share one resolution with its tech LEF's `DATABASE MICRONS` (e.g. every
-    gf180mcu asset is 0.0005, matching `DATABASE MICRONS 2000`, never mixed
-    with sky130-style 0.001 views). `_merge_def_to_gds` merges this cell GDS
-    into the DEF-derived layout via a second, options-less `Layout.read()`
-    call (`place_and_route.py`'s own merge loop) that resets the shared
-    layout's `dbu` to match whatever it reads -- rescaling only *new*
-    shapes, not shapes already inserted by the DEF/LEF read. A cell GDS at
-    the wrong dbu would corrupt the DEF-derived via-cut geometry checked
-    below the exact same way a DEF/tech-LEF DBU mismatch would (this is why
-    every asset in a real PDK install shares one dbu, not test-fixture
-    sloppiness)."""
+    rather than always 0.001. The #1090 tests merge such a view into a
+    DEF-derived layout read at a different dbu: every real gf180mcu GDS is
+    0.001 while its tech LEF declares `DATABASE MICRONS 2000` (0.0005), and
+    before #1090's `_merge_gds_view` the merge adopted the incoming stream's
+    dbu without rescaling the DEF-derived shapes already present."""
     layout = kdb.Layout()
     layout.dbu = dbu
     cell = layout.create_cell(cell_name)
@@ -9079,6 +8809,9 @@ def test_merge_def_to_gds_resolves_dbu_from_tech_lef_database_microns(tmp_path, 
     out_path = tmp_path / "out.gds"
 
     capfd.readouterr()  # drain anything buffered before this test's own read
+    # The via cuts sit on odd 0.0005 um units, which gf180mcu's default
+    # 0.001 um stream (issue #11211) cannot halve exactly: ask for the
+    # native dbu (the refusal is `test_place_and_route_output_dbu.py`'s).
     place_and_route._merge_def_to_gds(
         def_path=str(def_path),
         tech_lef=str(tech_lef),
@@ -9088,6 +8821,7 @@ def test_merge_def_to_gds_resolves_dbu_from_tech_lef_database_microns(tmp_path, 
         hdl_toplevel="top",
         macros=[],
         out_path=str(out_path),
+        output_dbu_um=0.0005,
     )
     captured = capfd.readouterr()
     assert "DEF UNITS does not match reader DBU" not in captured.out
@@ -9247,6 +8981,8 @@ def test_merge_def_to_gds_preserves_dbu_when_cell_gds_differs(tmp_path):
     _write_via_def(def_path, database_microns=2000, cell_name=cell_name)
 
     out_path = tmp_path / "out.gds"
+    # Native dbu on purpose: the via cuts sit on odd 0.0005 um units, which
+    # gf180mcu's default 0.001 um stream refuses to halve (issue #11211).
     place_and_route._merge_def_to_gds(
         def_path=str(def_path),
         tech_lef=str(tech_lef),
@@ -9256,6 +8992,7 @@ def test_merge_def_to_gds_preserves_dbu_when_cell_gds_differs(tmp_path):
         hdl_toplevel="top",
         macros=[],
         out_path=str(out_path),
+        output_dbu_um=0.0005,
     )
 
     assert out_path.is_file()
@@ -10269,7 +10006,7 @@ def test_integration_real_openroad_gcd_worked_example_gf180mcu(tmp_path, monkeyp
 
     report = run_place_and_route(request_path)
 
-    assert report["status"] == "ok"
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
     assert report["stage_reached"] == "route"
     assert report["def_path"] is not None
     assert os.path.isfile(report["def_path"])
@@ -10503,9 +10240,9 @@ def _run_preset_pdn_integration(
     This is the automated form of this issue's "a preset-driven run reaches
     `power.placed.status == "complete"` with no #2086/#2122 audit warning on
     a real toolchain run (not a stub), for each supported library"
-    acceptance criterion. Each caller below makes both assertions (a
-    gf180mcu caller expects `[]` too, since #9238 put the table pitch at
-    the deck's 15 um reach).
+    acceptance criterion. A gf180mcu caller expects exactly one warning, the
+    #10883 tap gap that the built-in 15 um `filltie` pitch raises; the other
+    libraries expect none.
     """
     root, variant = variant_gate
     monkeypatch.setenv("PDK_ROOT", root)
@@ -10541,7 +10278,6 @@ def _run_preset_pdn_integration(
 
     report = run_place_and_route(request_path)
 
-    assert report["status"] == "ok"
     assert report["stage_reached"] == "route"
     assert report["power"]["preset"] == preset
     assert report["power"]["pdn"] is True
@@ -10581,7 +10317,7 @@ def test_integration_real_openroad_preset_pdn_sky130hd(tmp_path, monkeypatch):
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert_lef_rule_skips(report, [])
 
 
 @pytest.mark.skipif(
@@ -10616,7 +10352,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_9t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, "tapcell gap warning")
 
 
 @pytest.mark.skipif(
@@ -10658,7 +10394,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_7t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, "tapcell gap warning")
 
 
 @pytest.mark.skipif(
@@ -10707,7 +10443,7 @@ def test_integration_real_openroad_preset_pdn_sg13g2(tmp_path, monkeypatch):
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert_lef_rule_skips(report, [])
     # This library places no tapcells/endcaps at all (issue #2441), so
     # "complete" here means exactly that the checks which *can* apply
     # passed -- not that the two inapplicable ones were quietly skipped
@@ -11671,7 +11407,7 @@ def test_stubbed_bracketed_macro_instance_is_escaped_for_pdn_instances(
 
 
 def test_pdn_instances_arg_escapes_glob_and_list_metacharacters():
-    from klayout_tools.place_and_route_script import _pdn_instances_arg
+    from klayout_tools.place_and_route_pdn_script import _pdn_instances_arg
 
     bs = "\\"
     assert _pdn_instances_arg("u_sram") == "u_sram"
@@ -11741,93 +11477,6 @@ def test_macro_halo_with_power_but_no_pg_pins_is_rejected(tmp_path, monkeypatch)
     _stub_openroad_success(monkeypatch, stages=("floorplan",))
 
     with pytest.raises(PlaceAndRouteError, match="no POWER/GROUND pin with PORT"):
-        run_place_and_route(request_path)
-
-
-def test_macro_halo_with_power_on_an_unstrapped_layer_connects_to_next_strap(
-    tmp_path, monkeypatch
-):
-    """Issue #4703: only the *upper* layer of the macro connect needs a core
-    strap, so a met3 pin (sky130hd straps met1/met4/met5) joins met4."""
-    _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer="met3")
-    request_path = _setup_success_env(
-        tmp_path,
-        monkeypatch,
-        target_stage="floorplan",
-        power={"preset": "sky130hd", "power_net": "VPWR", "ground_net": "VGND"},
-        macros=[
-            {
-                "instance": "u_sram",
-                "lef": "sram.lef",
-                "x_um": 10.0,
-                "y_um": 20.0,
-                "halo": 2.0,
-            }
-        ],
-    )
-    _stub_openroad_success(monkeypatch, stages=("floorplan",))
-
-    run_place_and_route(request_path)
-
-    lines = _script_lines(
-        os.path.join(
-            os.path.dirname(request_path),
-            ".klt",
-            "place-and-route",
-            "pnr_gcd_floorplan.tcl",
-        )
-    )
-    assert "add_pdn_connect -grid {macro_u_sram} -layers {met3 met4}" in lines
-    assert not any("met3" in line and "add_pdn_stripe" in line for line in lines)
-
-
-def test_macro_halo_with_power_above_every_strap_is_rejected(tmp_path, monkeypatch):
-    _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer="met6")
-    request_path = _setup_success_env(
-        tmp_path,
-        monkeypatch,
-        target_stage="floorplan",
-        power={"preset": "sky130hd", "power_net": "VPWR", "ground_net": "VGND"},
-        macros=[
-            {
-                "instance": "u_sram",
-                "lef": "sram.lef",
-                "x_um": 10.0,
-                "y_um": 20.0,
-                "halo": 2.0,
-            }
-        ],
-    )
-    _stub_openroad_success(monkeypatch, stages=("floorplan",))
-
-    with pytest.raises(
-        PlaceAndRouteError, match="strap \\*above\\* the macro's own P/G"
-    ):
-        run_place_and_route(request_path)
-
-
-def test_macro_halo_with_power_on_unparseable_layer_is_rejected(tmp_path, monkeypatch):
-    _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer="mettop")
-    request_path = _setup_success_env(
-        tmp_path,
-        monkeypatch,
-        target_stage="floorplan",
-        power={"preset": "sky130hd", "power_net": "VPWR", "ground_net": "VGND"},
-        macros=[
-            {
-                "instance": "u_sram",
-                "lef": "sram.lef",
-                "x_um": 10.0,
-                "y_um": 20.0,
-                "halo": 2.0,
-            }
-        ],
-    )
-    _stub_openroad_success(monkeypatch, stages=("floorplan",))
-
-    with pytest.raises(
-        PlaceAndRouteError, match="strap \\*above\\* the macro's own P/G"
-    ):
         run_place_and_route(request_path)
 
 
@@ -11924,50 +11573,6 @@ def test_ord_2013_failure_names_request_macros(tmp_path, monkeypatch):
     assert "ORD-2013" in message
     assert "request.macros" in message
     assert "sram_8x8" in message
-
-
-# -- `_macro_pdn_grid_lines` with supplies on several layers ----------------- #
-
-
-def _pdn_macro(layers):
-    return {
-        "instance": "u_sram",
-        "halo": {"left": 2, "bottom": 2, "right": 2, "top": 2},
-        "power_ground_layers": layers,
-    }
-
-
-_PDN_POWER = {
-    "straps": [
-        {"layer": "met1"},
-        {"layer": "met3"},
-        {"layer": "met4"},
-        {"layer": "met5"},
-    ]
-}
-
-
-def test_macro_pdn_connects_every_supply_pin_layer():
-    """POWER on met1, GROUND on met3: each layer gets its own
-    `add_pdn_connect`, not just the first-declared one."""
-    lines = place_and_route._macro_pdn_grid_lines(
-        [_pdn_macro(["met1", "met3"])], _PDN_POWER
-    )
-
-    connects = [line for line in lines if line.startswith("add_pdn_connect")]
-    assert connects == [
-        "add_pdn_connect -grid {macro_u_sram} -layers {met1 met3}",
-        "add_pdn_connect -grid {macro_u_sram} -layers {met3 met4}",
-    ]
-
-
-def test_macro_pdn_connects_unstrapped_supply_layer_to_next_strap_above():
-    """A second supply layer with no matching strap connects to the lowest
-    strap above it (issue #4703) rather than being rejected."""
-    power = {"straps": [{"layer": "met1"}, {"layer": "met4"}, {"layer": "met5"}]}
-    lines = place_and_route._macro_pdn_grid_lines([_pdn_macro(["met1", "met3"])], power)
-    assert "add_pdn_connect -grid {macro_u_sram} -layers {met1 met4}" in lines
-    assert "add_pdn_connect -grid {macro_u_sram} -layers {met3 met4}" in lines
 
 
 # --------------------------------------------------------------------------- #

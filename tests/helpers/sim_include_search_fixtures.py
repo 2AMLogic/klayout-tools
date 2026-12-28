@@ -7,6 +7,8 @@ import re
 import subprocess
 
 from klayout_tools import sim_staging as st
+from klayout_tools.sim_batch_contract import BATCH_NETLIST_FILENAME
+from klayout_tools.sim_batch_netlist import BatchNetlist
 
 FRAG = (
     "* frag\n"
@@ -80,13 +82,20 @@ def _stage_deck(netlist, job_dir):
     return str(job_dir / "netlist.cir")
 
 
+#: A directive that names a file: ``.include``/``.inc``, or a two-token ``.lib``.
+_FILE_DIRECTIVE = re.compile(
+    r"^\s*\.(?:inc(?:lude)?\s+(\S+)|lib\s+(\S+)\s+\S+)", re.IGNORECASE
+)
+
+
 def _loaded_closure(deck: str) -> list[str]:
     """Every file ngspice loads for ``deck``, in read order, as the circuit
     it carries (directive lines dropped: a relocated or staged copy carries
     other spellings of them). The rule is the engine's, written out again
     here: a directory joins the search list when a file in it is read, an
-    include is read as its directive is met, and the working directory and
-    the klt-owned corner deck's directory hold no netlist file."""
+    include is read as its directive is met, a ``$NAME`` that starts a target
+    comes from the environment, and the working directory and the klt-owned
+    corner deck's directory hold no netlist file."""
     loaded: list[str] = []
     read: list[str] = []
 
@@ -99,14 +108,17 @@ def _loaded_closure(deck: str) -> list[str]:
             "".join(
                 line + "\n"
                 for line in text.split("\n")
-                if not re.match(r"^\s*\.inc(?:lude)?\s", line, re.IGNORECASE)
+                if not _FILE_DIRECTIVE.match(line)
             )
         )
         for line in text.split("\n"):
-            match = re.match(r"^\s*\.inc(?:lude)?\s+(\S+)", line, re.IGNORECASE)
+            match = _FILE_DIRECTIVE.match(line)
             if match is None:
                 continue
-            target = match.group(1).strip("\"'")
+            target = (match.group(1) or match.group(2)).strip("\"'")
+            if target.startswith("$"):
+                name, _, rest = target[1:].partition("/")
+                target = os.path.join(os.environ[name], rest)
             if os.path.isabs(target):
                 hit = target
             else:
@@ -142,3 +154,58 @@ def _op_current(deck: str, corner_dir, seed: int, source: str = "vd") -> float:
     match = re.search(rf"{source}#branch\s+([-+0-9.eE]+)", output)
     assert match is not None, output
     return float(match.group(1))
+
+
+def _model_job(body, root, *, captured, process=("tt",), models=None):
+    """Stage ``body``'s model closure for ``corners.process`` and materialize
+    the job under ``root``: ``(root, job)``."""
+    request = {
+        "models": {"lib": "models/top.lib"} if models is None else models,
+        "corners": {"process": list(process)},
+        "options": {"stage_model_inputs": True},
+    }
+    snapshot = (
+        BatchNetlist.capture(request, str(body)).require_staged() if captured else None
+    )
+    job = st.stage_sim_job(
+        request,
+        str(body),
+        request_dir=str(body.parent),
+        netlist_staged_name=BATCH_NETLIST_FILENAME,
+        backend="batch",
+        captured_netlist=snapshot,
+    )
+    root.mkdir()
+    _materialize(job.files, root)
+    return root, job
+
+
+def _staged_deck(root, job, sections, name="corner.cir"):
+    """One corner's deck over the staged job, as `klt sim` writes it: the
+    model ``.lib`` cards, then the staged netlist. The library is expanded
+    after the complete body include has been read."""
+    library = root / job.request["models"]["lib"]
+    netlist = root / job.netlist.netlist.staged_name
+    return _write(
+        root,
+        name,
+        "".join(f'.lib "{library}" {section}\n' for section in sections)
+        + f'.include "{netlist}"\n',
+    )
+
+
+def _deck(root, name, sections, library, netlist="body.cir"):
+    """A corner deck: the model ``.lib`` cards, then the netlist."""
+    return _write(
+        root,
+        name,
+        "".join(f".lib {library} {section}\n" for section in sections)
+        + f".include {netlist}\n",
+    )
+
+
+def _currents(tmp_path, decks, prefix):
+    return [
+        _op_current(str(deck), tmp_path / f"{prefix}{n}", 1)
+        for n, deck in enumerate(decks)
+    ]

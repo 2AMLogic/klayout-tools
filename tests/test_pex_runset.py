@@ -8,9 +8,10 @@ runset extracts ``NMOS`` devices, whose KLayout parameters are
 exercised through ``--measure-command`` (a tiny Python harness), which the pex
 envelope grades exactly as it does testbench legs.
 
-The CLI surface lives in ``tests/test_pex_runset_cli.py`` and the ``klt
-signoff`` surfacing in ``tests/test_pex_runset_signoff.py`` (file-size ratchet:
-new files stay at or under 500 lines). One PDK-gated test at the end runs a
+The CLI surface lives in ``tests/test_pex_runset_cli.py``, the ``klt signoff``
+surfacing in ``tests/test_pex_runset_signoff.py`` and the body-bias rule in
+``tests/test_pex_runset_body_bias.py`` (file-size ratchet: new files stay at
+or under 500 lines). One PDK-gated test at the end runs a
 **single** local ``klt pex --extract-only`` on IHP's ``pnpMPA`` testcase; it
 skips without the ``ihp-sg13cmos5l`` install.
 """
@@ -153,16 +154,17 @@ def test_params_not_carried_is_empty_once_every_parameter_is_declared(
     assert report["extraction"]["params_not_carried"] == {}
 
 
-def test_body_bias_is_not_assessed_for_a_runset_leg(tmp_path, fake_klayout):
-    """The runset engine never runs the curated deck's floating-body check, so
-    `"biased"` would state a clean result nothing measured."""
+def test_body_bias_is_assessed_for_a_runset_leg(tmp_path, fake_klayout):
+    """Issue #11088: a runset leg's bodies are read off its own netlist. This
+    fixture's NMOS sits on an anonymous bulk net no tap reaches, so it reads
+    `unbiased` -- never the blanket `not_assessed` of issue #6559."""
     report = _extract_only(tmp_path)
 
     assert report["body_bias"] == {
-        "status": "not_assessed",
-        "unbiased_device_count": None,
-        "unbiased_nets": None,
-        "unbiased_pmos_body_nets": None,
+        "status": "unbiased",
+        "unbiased_device_count": 1,
+        "unbiased_nets": ["\\$2"],
+        "unbiased_pmos_body_nets": [{"device": "$1", "net": "\\$2"}],
     }
 
 
@@ -268,6 +270,8 @@ def test_curated_deck_under_the_runset_engine_is_the_merged_route(
     extraction = report["extraction"]
     assert extraction["deck"] == "sky130"
     assert extraction["parasitics_carried"] is False
+    assert "lateral_coupling" not in extraction
+    assert "warnings" not in report
     correspondence = extraction["net_correspondence"]
     assert correspondence["deck"] == "sky130"
     assert correspondence["attached_card_count"] == 0
@@ -286,7 +290,8 @@ def test_curated_deck_under_the_runset_engine_is_the_merged_route(
         ({"pdk_variant": "sky130A"}, "--pdk"),
         ({"pdk_root": "/nonexistent"}, "--pdk-root"),
         ({"deck_options": {"poly_res": "2k"}}, "--deck-option"),
-        ({"critical_nets": ["n1"]}, "--critical-net"),
+        ({"distributed_rc": True}, "--distributed-rc"),
+        ({"critical_net_patterns": ["n*"], "distributed_rc": True}, "--distributed-rc"),
     ],
 )
 def test_merged_route_refuses_what_the_docs_say_it_refuses(
@@ -295,7 +300,9 @@ def test_merged_route_refuses_what_the_docs_say_it_refuses(
     """Issue #6606: `docs/cli/pex.md` promises the refusals hold "under the
     merged route too" -- `--pdk`/`--pdk-root` included. The merged branch
     builds its refusal dict by hand, so a key missing there is a flag silently
-    dropped (the curated leg would run at the default PDK resolution)."""
+    dropped (the curated leg would run at the default PDK resolution). It does
+    honour `--critical-net*` (`test_pex_merged_critical_nets.py`, #11075);
+    `--distributed-rc`, which needs them to name its nets, stays refused."""
     with pytest.raises(PexError, match=rf"cannot honour .*{flag}\b"):
         _extract_only(tmp_path, deck="sky130", **kwargs)
     # Refused before either extraction launched.

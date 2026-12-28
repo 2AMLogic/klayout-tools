@@ -4,6 +4,8 @@ shared case-insensitive device-class lookup."""
 from collections.abc import Set as AbstractSet
 from typing import Any
 
+from ._deck_refusal import RegistryRefusal
+
 #: Stable mismatch-category ids (spike section 2b). Never renumbered/
 #: repurposed once shipped -- the same contract guarantee a DRC rule id
 #: carries.
@@ -100,6 +102,9 @@ CATEGORY_DEVICE_COMBINE_INCOMPLETE = "device.combine_incomplete"
 #: Issue #4165: `options.compare_timeout_s` expired; `status` is
 #: `"inconclusive"` and this is the only `mismatches[]` entry.
 CATEGORY_COMPARE_TIMEOUT = "compare.timeout"
+#: Issue #10604: the ``severity: "warning"`` entry of a ``mismatch`` whose
+#: neutral-name retry reached no verdict. See `lvs_anonymous_nets`.
+CATEGORY_COMPARE_RETRY_INCONCLUSIVE = "compare.retry_inconclusive"
 #: Issues #1497/#2374: KLayout's native `Netlist.combine_devices()` can
 #: return **normally** with a combined device's parameters inconsistent with
 #: the parallel group it folded -- with no exception raised and no
@@ -214,6 +219,9 @@ CATEGORY_TOPOLOGY_REFERENCE_PORT_ALIAS_JOINED = "topology.reference_port_alias_j
 #: the `pin.open` entry beside it diagnoses (issue #9928).
 CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED = "topology.top_level_pins_anchored"
 CATEGORY_TOPOLOGY_NET_ANCHORS_DERIVED = "topology.net_anchors_derived"
+#: Issue #10604: the ``severity: "warning"`` disclosure of a match reached only
+#: once anonymous (``$n``) net names were neutralised. See `lvs_anonymous_nets`.
+CATEGORY_TOPOLOGY_ANONYMOUS_NET_NAMES_IGNORED = "topology.anonymous_net_names_ignored"
 DERIVED_NET_ANCHOR_METHOD = "connectivity_refinement"
 
 #: Issue #3014: the single ``severity: "warning"`` disclosure a run emits when
@@ -431,7 +439,15 @@ class LvsError(Exception):
     traceback. Distinct from a documented ``status: "mismatch"`` response --
     that is a trustworthy verdict, not a failure to run (see this module's
     docstring).
+
+    The KLayout supervisor saves the deck registry's ``refusal`` for a rejected
+    deck option or unknown label-layer role (issues #10859, #10875) because
+    pickle drops the worker's ``__cause__`` chain. Netgen preserves the chain
+    and leaves ``refusal`` as ``None``. Text output uses either source to escape
+    the caller's fields.
     """
+
+    refusal: RegistryRefusal | None = None
 
 
 def find_device_class(netlist: Any, name: str) -> Any:

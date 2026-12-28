@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .lvs_composite_report import environment_block, report_conversion_echo
 from .lvs_derived_anchors import derived_net_anchors_block
+from .lvs_extraction_deck import extraction_deck_provenance
 from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_options_echo import options_echo
@@ -35,6 +37,21 @@ def _implicit_connect_disclosure(
     return {"join_same_named_nets": True}
 
 
+def _deck_module_echo(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
+    """The report echo of a deck module (issue #11060): ``deck_file`` as the
+    committable `{path, scope}` input, the shape ``klt extract`` records a
+    deck module under. ``{}`` for a built-in deck."""
+    if user_deck is None:
+        return {}
+    from . import env_provenance
+
+    return {
+        "deck_file": env_provenance.repo_relative_path(
+            user_deck.path, repo_root=repo_root
+        )
+    }
+
+
 def assemble_lvs_report(
     *,
     mismatches: Any,
@@ -45,6 +62,7 @@ def assemble_lvs_report(
     engine_version: Any,
     netgen_binary: Any,
     layout_deck_name: Any,
+    extraction_deck: Any = None,
     layout_hash_source: Any,
     layout_coverage: dict[str, Any],
     layout_input_role: Any,
@@ -64,6 +82,7 @@ def assemble_lvs_report(
     equivalent_pins_applied: Any,
     constant_bindings: Any,
     same_nets_hints: Any = (),
+    same_nets_declared: Any = None,
     power_connectivity: Any,
     body_verification: Any,
     anchor_top_level_pins: Any,
@@ -71,9 +90,11 @@ def assemble_lvs_report(
     derived_anchors: Any = None,
     device_parameter_coverage: Any,
     reference_parameter_coverage: list[dict[str, Any]] | None = None,
+    ungraded_cells: list[dict[str, Any]] | None = None,
     counts: Any,
     device_classes: Any,
     net_correspondence: Any,
+    device_correspondence: Any = None,
     portable_paths: Any,
     request_dir: Any,
     opts: Any,
@@ -94,7 +115,12 @@ def assemble_lvs_report(
     # Deferred: these helpers live in ``lvs`` (which imports this module).
     from . import env_provenance
     from ._provenance import build_provenance, sha256_file
-    from .decks import deck_source_path
+    from .decks.user_deck import (
+        deck_provenance_fixup,
+        deck_provenance_overrides,
+        registered_deck,
+        resolved_deck_source,
+    )
     from .env_provenance_walk import common_repo_root
     from .lvs import (
         SCHEMA_VERSION,
@@ -133,7 +159,7 @@ def assemble_lvs_report(
 
     provenance = build_provenance(
         deck_name=layout_deck_name,
-        deck_path=(deck_source_path(layout_deck_name) if layout_deck_name else None),
+        deck_path=resolved_deck_source(layout_deck_name),
         # Issue #1901: populated only for a `gate-level-verilog`
         # reference whose `reference.pdk`/`reference.pdk_root` resolved
         # a PDK (see `reference_pdk_info` above) -- `None` for a plain
@@ -178,7 +204,9 @@ def assemble_lvs_report(
         # returns `None` and this has no effect.
         resolve_deck_options=True,
         include_klayout_version_mismatch=True,
+        **deck_provenance_overrides(layout_deck_name),
     )
+    provenance = deck_provenance_fixup(provenance, layout_deck_name)
     # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
     # field by git's verdict on that path (a `.git`-less copy of a checkout
     # under an unrelated repository reports `external`); `common_repo_root`
@@ -187,6 +215,7 @@ def assemble_lvs_report(
         [layout_hash_source, reference_netlist_path],
         find_repo_root=env_provenance.find_checkout_root,
     )
+    provenance.update(extraction_deck_provenance(extraction_deck, repo_root))
     pdk_root = (reference_pdk_info or {}).get("root")
     if reference_pin_order_sources:
         # Issue #2693: *which* pin-order sources this compare's cell pin
@@ -246,6 +275,10 @@ def assemble_lvs_report(
         # with "top cell/subcircuit not found in reference netlist" -- see
         # `_reconstruct_lvs_request`.
         "reference_top": reference_circuit.name,
+        # Issue #11060: the deck module the layout-side deck was loaded from,
+        # as the committable `{path, scope}` input, so `--check` can find
+        # it. Absent for a built-in deck (byte-identical reports).
+        **_deck_module_echo(registered_deck(layout_deck_name), repo_root),
         # Issue #2673: the reference-conversion context `--rerun` needs to
         # replay a `reference.form: "subckt-call"` reference -- see
         # `_reference_conversion_echo`. Absent for every other form, so those
@@ -253,11 +286,20 @@ def assemble_lvs_report(
         # `reference.source_cards` policy and (issue #9362) a
         # `reference.device_bulk` map, which ride the same block so `--rerun`
         # replays them.
-        **_reference_conversion_echo(
-            reference_form,
+        # Issue #11156: a composite reference adds its Verilog inputs here.
+        **report_conversion_echo(
+            prepared_reference,
+            _reference_conversion_echo(
+                reference_form,
+                reference_spec,
+                portable_pin_order_files(
+                    reference_pin_order_files, pdk_root, repo_root
+                ),
+                source_cards=opts.source_cards,
+            ),
             reference_spec,
-            portable_pin_order_files(reference_pin_order_files, pdk_root, repo_root),
-            source_cards=opts.source_cards,
+            pdk_root,
+            repo_root,
         ),
         # Issue #589: the effective `options.parameter_tolerance`, echoed so a
         # consumer reading only the response can tell whether a `"match"` was
@@ -286,7 +328,7 @@ def assemble_lvs_report(
         # (`{constant: layout net}`) and the declared `hints.same_nets` pairs
         # -- the echoes `--rerun` replays; `null`/absent when none.
         "constant_nets_applied": _constant_nets_echo(constant_bindings),
-        **_same_nets_echo(same_nets_hints),
+        **_same_nets_echo(same_nets_hints, same_nets_declared),
         "status": status,
         # Issue #1952: the power/ground half of a `reference.form:
         # "gate-level-verilog"` compare, reported as its own verdict beside
@@ -303,7 +345,10 @@ def assemble_lvs_report(
         # place the final `status` and the `net_correspondence` are both in
         # scope -- so a matched compare whose requested supplies paired
         # reports the evidence the compare itself produced. Every
-        # non-deriving path returns the block unchanged (byte-identical).
+        # non-deriving path returns the block unchanged (byte-identical),
+        # except the one a device-less macro withholds (issue #11263):
+        # `ungraded_cells` names the reference cells whose pins took no part,
+        # read off the reference before any flatten removed them.
         "power_connectivity": derive_finfet_gate_level_power(
             power_connectivity,
             status,
@@ -312,6 +357,7 @@ def assemble_lvs_report(
             reference_form=reference_form,
             power_connectivity_enabled=opts.power_connectivity_enabled,
             supply_nets=opts.supply_nets,
+            ungraded_cells=ungraded_cells,
         ),
         # Issue #1983: whether this layout's MOS body terminals were resolved
         # from real drawn/labelled geometry or from a deck-synthesized net --
@@ -398,11 +444,11 @@ def assemble_lvs_report(
                 layout_hash_source, layout_input_role, repo_root=repo_root
             ),
             "reference_sha256": (
-                prepared_reference.source_sha256
-                if prepared_reference is not None
-                else sha256_file(reference_netlist_path)
-            ),
+                prepared_reference and prepared_reference.source_sha256
+            )
+            or sha256_file(reference_netlist_path),
             **reference_closure(reference_netlist_path, reference_form, repo_root),
+            **environment_block(prepared_reference, repo_root),
             "extracted_netlist": extracted_netlist_path,
             **(
                 prepared_reference.module_names
@@ -417,6 +463,8 @@ def assemble_lvs_report(
         # summary field above was tallied from the full list before this.
         "mismatches": [] if omit_mismatches else mismatches,
         "net_correspondence": net_correspondence,
+        # Issue #10568: `null` (not reported) on the netgen engine.
+        "device_correspondence": device_correspondence,
     }
     return _finish_response(
         report,

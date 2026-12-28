@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._c_stdout import magic_output_problem, require_distinct_output
 from ._jsonnum import is_finite_number
 from ._paths import resolve_relative
 from ._request_fields import check_known_fields
@@ -18,6 +19,13 @@ from .gen_compose_port_access import parse_layer_pair
 _KNOWN_FIELDS = ("layout", "pdk", "routing", "nets", "options")
 
 _OVERLAP_CHECKS = ("report",)
+
+#: ``klt route`` writes the routed layout to a new file (issue #10962); an
+#: output that names the input is refused before the layout is read.
+_OUTPUT_NAMES_INPUT = (
+    "request.options.output must differ from request.layout.gds_path: klt route "
+    "writes a copy, it never edits the input in place"
+)
 
 _LABEL_KEYS = ("label", "layers", "access")
 _POSITION_KEYS = ("x_um", "y_um", "layer")
@@ -162,7 +170,25 @@ def _disambiguate_port_keys(nets: list[dict[str, Any]]) -> None:
             pin["port_key"] = key
 
 
+def _check_output(gds_path: str, output: str) -> None:
+    """Refuse the resolved ``options.output``: first a name that selects
+    KLayout's Magic writer (issue #10753), as `klt cut` and `klt fill` refuse
+    it (#10748), then a name that denotes the input layout (issue #10962)."""
+    if problem := magic_output_problem(output):
+        raise RouteError(problem)
+    require_distinct_output(gds_path, output, RouteError, _OUTPUT_NAMES_INPUT)
+
+
 def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
+    """Validate one ``klt route`` request and return its parsed form, with
+    every path resolved against ``request_dir``.
+
+    ``options.output``, when given, is resolved and then refused twice over,
+    before the layout is read (:func:`_check_output`): a name that selects
+    KLayout's Magic writer (issue #10753), then a name that denotes
+    ``layout.gds_path`` (issue #10962). Each raises :class:`RouteError`; a dry
+    run names no output to refuse.
+    """
     request = _require_object(request, "request")
     check_known_fields(request, _KNOWN_FIELDS, verb="route", error_cls=RouteError)
 
@@ -223,6 +249,9 @@ def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
     output = options.get("output")
     if output is not None and (not isinstance(output, str) or not output):
         raise RouteError("request.options.output must be a non-empty string")
+    output = None if output is None else resolve_relative(output, request_dir)
+    if output is not None:
+        _check_output(gds_path, output)
 
     return {
         "gds_path": gds_path,
@@ -231,5 +260,5 @@ def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
         "layer_role": layer_role,
         "width_um": float(width_um),
         "nets": nets,
-        "output": None if output is None else resolve_relative(output, request_dir),
+        "output": output,
     }

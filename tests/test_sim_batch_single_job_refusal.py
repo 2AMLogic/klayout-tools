@@ -34,8 +34,9 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.sim import run_sim
-from klayout_tools.sim_batch_capacity_watch import _REASON_LIMIT, _SingleJobRefusal
+from klayout_tools.sim_batch_capacity_watch import _SingleJobRefusal
 from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
+from klayout_tools.sim_batch_refusal import REASON_LIMIT as _REASON_LIMIT
 from test_sim_batch import (
     _CAPACITY_REFUSAL,
     _VCPU_REFUSAL,
