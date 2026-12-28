@@ -10606,9 +10606,40 @@ without the flag — output is byte-identical to a run that never had it):
 | `terminals` | Terminal names, sorted. `via@x,y` is a contact/via where current leaves the modelled conductor (µm, centre of the cut); `device@x,y` is a device card terminal's port -- a device-body cut edge (a fragment edge strictly inside the role's drawn layer), a MOS face on a deck with diffusion contacts, or, on a net admitted by contact grouping, the group of one-sided contacts one card terminal owns (issue #10135), named after the group's first contact. `plate@x,y` is a MiM capacitor plate's attachment to a modelled conductor (issue #10577), named after the centre of its first rectangle: a bottom plate attaches over its device's plate overlap on the declared `bottom_plate` metal, a top plate where the `top_plate_via` cuts on its own plate land on `top_plate_via_metal`. `pin:<name>@x,y` is a promoted pin at its drawn anchor. `[]` when `unsupported`. |
 | `pair_resistance_ohm` | `T x T` symmetric effective resistance between terminals, ohms, `0.0` diagonal, `null` for two terminals in different connected components (with `terminals_disconnected`). `[]` unless `ok`. |
 | `legacy_resistance_ohm` | The unchanged series-sum `resistance_ohm` of the same net, as a cross-check. |
+| `pair_sheet_resistance_ohm` / `pair_cut_resistance_ohm` | Issue #11573 (additive): the two parts of every `pair_resistance_ohm` entry, same `T x T` shape and `null` placement. A pair resistance is the power a unit current dissipates, so it splits exactly along the graph's edges by the solved current distribution: `in_plane` edges (conductor sheet resistance, port and landing attachments included) give the sheet part, `via` edges (the deck's per-cut values, `--resistance-graph-r-cut` when given) the per-cut part. The two add up to the pair value to rounding. On a meshed, multi-path net the split is each kind's share of the dissipation under that pair's excitation -- not a count of squares. A reduced `--resistance-network` resistor is a Kron-reduction artifact with no split of its own; the pair matrix it came from does. |
+| `terminal_details[]` | Issue #11573 (additive): one `{name, site, roles}` per `terminals[]` entry, in the same order. `roles` are the conductor roles the port's patches sit on. `site` is `resistor_body_edge` (a drawn resistor's port on its body's cut edge, on the head conductor: every ampere to it crosses that head, and its contact when the per-cut part is non-zero), `resistor_contacted_end` (the port on the conductor the head's own contact lands on: head poly and contact are left to the device card), `device_face` (a MOS, gate or capacitor-plate face), `via` (a one-sided contact), `pin` (a promoted pin), `plate`, or `declared_port` under `--resistance-port`. |
+| `selected_resistance_split_ohm` | Issue #11573 (additive): `{sheet_ohm, cut_ohm}` -- the parts of `selected_resistance_ohm` when `resistance_source` is `graph`, else `null`. |
 | `selected_resistance_ohm` / `resistance_source` / `resistance_source_reason` | Scalar selection (issue #2983, see below). `resistance_source` is `"graph"` or `"legacy"`; `selected_resistance_ohm` is the number a caller wanting the topology-aware scalar should read (never `null`). |
 | `nodes` / `edges` | Counts only; full node/edge lists are not part of this output. |
 | `diagnostics` | `{code, message, detail}` as produced by the builder/solver: `sheet_resistance_unknown`, `via_resistance_unknown`, `unsupported_geometry`, `graph_too_large`, `singular_system`, `terminals_disconnected`, `floating_component`, `too_few_terminals`, `unattached_port`, `spreading_mesh_reduced`. An `ok` net can carry the last one: its values may read high (see the limits below). |
+
+**Drawn-resistor terminal convention (issue #11573).** A drawn resistor's
+body is cut out of its conductor, so the graph finds the device at the
+body's cut edge -- the `resistor_body_edge` site -- and every ampere reaching
+that port crosses the device's own head poly and its contact. A compact
+model whose card already carries that end term would count it twice. So for
+every `ResistorDevice` whose card value carries the model's end term (the
+deck entries with `fixed_offset_ohm` / `end_term_ohm_um`: sky130
+`res_high_po`, sg13g2 / sg13cmos5l `rsil`, `rppd`, `rhigh`; issues #518,
+#2652) the port sits instead at the **contacted end**: on the conductor the
+head's own contact lands on (`resistor_contacted_end`). The port covers
+the cuts on the local overlap of head and routed conductor. On a shared
+head conductor, each cut belongs to the uniquely nearest device face;
+an equidistant cut stays part of the routing. Contacts on a separate,
+more distant overlap stay on the path. This rule also identifies Metal1
+landings on decks such as SG13G2 that omit poly sheet resistance.
+
+A modelled body face with no attributable head contact keeps its body-edge
+port. Resistors with no deck end term (for example sky130 `res_generic_po`)
+use the body-edge convention and expect an `rsh`-only card or a bare
+resistance. When a terminal sits at a contacted end, the extract report
+records the convention in `parasitics.model.resistor_terminal`. By default
+the deck correction is applied to the extracted device resistance.
+With `--defer-resistor-fixed-offset`, the port stays at the contacted end
+and the report marks the correction as deferred. The unbound card contains
+the body resistance, and its downstream consumer supplies the end term. `selected - legacy` is not a measure of
+the duplicated term (the legacy sum counts head poly differently): read the
+split and the sites instead.
 
 **Boundary conditions and limits.**
 
