@@ -18,6 +18,13 @@ on a channel consumers commit beside the report.
 The batch runner that applies deck-list ``options.ngspice_init`` without
 recording this block is :mod:`klayout_tools.sim_deck_init_provenance`'s
 concern (issue #11353).
+
+A collected corner-mode ``batch`` run knows more than ``runner``: each job's
+worker reports the init file it resolved (``environment.remote``'s
+``worker_environment.ngspice_init``). :func:`observe_batch_init` surfaces that
+observation as ``environment.ngspice_init.observed`` -- only when every job of
+the run reported the same one -- and warns when a job read no init file at
+all (issue #11663).
 """
 
 from __future__ import annotations
@@ -29,6 +36,7 @@ from typing import Any
 
 from . import _warn
 from ._home_path import home_relative
+from .sim_batch_contract_worker import bounded_ngspice_init
 from .sim_batch_hints import is_model_selection_abort
 from .sim_errors import SimError
 
@@ -326,3 +334,79 @@ def add_deck_init_hints(report: dict, declared: tuple[str, ...]) -> dict:
         if hint := _model_selection_hint(diagnostics):
             diagnostics.append(hint)
     return report
+
+
+def observed_members(remote: dict[str, Any] | None) -> list[dict[str, Any] | None]:
+    """The bounded init block each job of a collected corner-mode batch run
+    reported (issue #11663): one per ``fleet[]`` member, else the single
+    job's, each read from that job's own ``worker_environment`` and bounded
+    again on the way, so what is surfaced carries no path. ``None`` for a job
+    without a usable observation -- missing, legacy, Xyce or malformed -- and
+    for each ``unfinished_shards[]`` entry, a job ``--collect-partial`` left
+    uncollected."""
+    remote = remote or {}
+    fleet = remote.get("fleet")
+    jobs: list[Any] = fleet if isinstance(fleet, list) and fleet else [remote]
+    blocks = [
+        bounded_ngspice_init(job.get("worker_environment"))
+        if isinstance(job, dict)
+        else None
+        for job in jobs
+    ]
+    unfinished = remote.get("unfinished_shards")
+    if isinstance(unfinished, list):
+        blocks.extend([None] * len(unfinished))
+    return blocks
+
+
+def observed_init(remote: dict[str, Any] | None) -> dict[str, Any] | None:
+    """``environment.ngspice_init.observed`` of a collected corner-mode batch
+    run: the worker's ``{source, lines, sha256}`` when every job reported the
+    same one. ``None`` when a job is unobserved or the jobs differ, so no one
+    member's value stands for the whole run -- the per-job blocks stay on
+    ``environment.remote`` (``worker_environment.ngspice_init`` of the single
+    job or of each ``fleet[]`` member). No client value is ever substituted."""
+    blocks = observed_members(remote)
+    if not blocks or blocks[0] is None or any(block != blocks[0] for block in blocks):
+        return None
+    return blocks[0]
+
+
+def batch_none_warning(
+    backend: str, engine: str, declared: tuple[str, ...], remote: dict[str, Any] | None
+) -> str | None:
+    """The stderr warning for a collected ngspice batch run one of whose
+    workers read no init file (issue #11663): ``None`` when the request
+    declares ``options.ngspice_init`` lines, the engine is Xyce, the backend
+    is not ``batch``, or no job reported ``none`` -- an unobserved job never
+    warns. Names the option, never a home directory."""
+    if backend != "batch" or engine != "ngspice" or declared:
+        return None
+    if not any(
+        block and block["source"] == "none" for block in observed_members(remote)
+    ):
+        return None
+    return (
+        "klt: warning: a worker on this batch run read no init file "
+        "(options.ngspice_init is not declared), so ngspice applied its "
+        "built-in defaults on that job. Declare the needed lines in "
+        "options.ngspice_init to make the request self-contained."
+    )
+
+
+def observe_batch_init(
+    block: dict[str, Any] | None,
+    backend: str,
+    engine: str,
+    declared: tuple[str, ...],
+    remote: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """``block`` -- the client's ``environment.ngspice_init`` -- as a collected
+    corner-mode ``batch`` run reports it (issue #11663): the ``runner`` block
+    plus ``observed`` (:func:`observed_init`), and the no-init warning
+    (:func:`batch_none_warning`) emitted once for the run."""
+    if warning := batch_none_warning(backend, engine, declared, remote):
+        _warn.warn(warning)
+    if backend != "batch" or not block:
+        return block
+    return {**block, "observed": observed_init(remote)}
