@@ -170,10 +170,13 @@ def test_live_glob_fences_keep_each_child_in_its_own_region(tmp_path, monkeypatc
     right_id = max(regions, key=lambda name: regions[name][0])
     assert regions[left_id][1] <= _CHANNEL[0] * 1000
     assert regions[right_id][0] >= _CHANNEL[1] * 1000
-    assert _def_groups(def_text) == {
-        left_id: members["left"],
-        right_id: members["right"],
-    }
+    # Each group holds its child's cells and, besides them, only repeaters
+    # the fence qualified for and klt bound before legalization (#11303).
+    def_groups = _def_groups(def_text)
+    for fence_id, side in ((left_id, "left"), (right_id, "right")):
+        assert members[side] <= def_groups[fence_id]
+        bound = def_groups[fence_id] - members[side]
+        assert all(not name.startswith("u_child_") for name in bound), bound
 
     # The channel holds no child cell: only buffers, taps, decap and fill.
     strays = [c for c in components if _CHANNEL[0] <= c[2] < _CHANNEL[1]]
