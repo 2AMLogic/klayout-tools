@@ -10,6 +10,7 @@ provision script, or the network.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from helpers.subprocess_fakes import fake_completed, read_job_contract
@@ -169,6 +170,9 @@ def install_fake_batch(monkeypatch, fleet):
             source, local_dir = argv[argv.index("cp") + 1 :][:2]
             assert source.endswith("/inputs/")
             return _inputs_read(fleet, source.split("/")[-3], local_dir)
+        if argv[1:3] == ["status", "--json"]:  # a missing job: nothing listed
+            empty = '{"queue_depth": 0, "instances": []}'
+            return subprocess.CompletedProcess(argv, 0, empty, "")
         return deck_fleet_read(argv, fleet.specs)
 
     monkeypatch.setattr(sb, "_run_subprocess", run)
@@ -177,6 +181,18 @@ def install_fake_batch(monkeypatch, fleet):
     monkeypatch.setattr(sb, "poll_status", fleet.poll)
     monkeypatch.setattr(sb, "collect_outputs", fleet.collect)
     return fleet
+
+
+def stub_job_exists(monkeypatch, found):
+    """Replace ``sim_batch.job_exists`` with ``found(job_id)`` under the real
+    signature. Stub it through here: a re-attach forwards ``runner=`` (issue
+    #10605), which a narrower ``lambda config, job_id:`` rejects."""
+    from klayout_tools import sim_batch as sb
+
+    def job_exists(config, job_id, *, runner=None):
+        return found(job_id)
+
+    monkeypatch.setattr(sb, "job_exists", job_exists)
 
 
 CLIENT_TIMESTAMP_FIELDS = (

@@ -10,7 +10,7 @@ import pytest
 
 import test_sim_decks_batch_timeout_recovery as timeout_fleet
 from helpers.batch_memory_fakes import install_fake_batch
-from klayout_tools import remote_transport, sim_decks
+from klayout_tools import remote_transport, sim_decks, sim_decks_collect
 from test_sim_decks import (
     _FakeFleet,
     _resume,
@@ -237,3 +237,200 @@ def test_timeout_discards_malformed_recorded_closure(tmp_path, monkeypatch):
     ][0]
     assert unit["diagnostics"][0]["code"] == "batch_job_timeout"
     assert unit["include_sha256"] is None and unit["stdout_partial"]
+
+
+# --------------------------------------------------------------------------- #
+# A units[] row and the unit's unit.json (issue #11510)
+# --------------------------------------------------------------------------- #
+
+_DOC = Path(__file__).resolve().parents[1] / "docs" / "cli" / "sim.md"
+
+
+def _row_v_record_section() -> str:
+    """The doc's statement of how a report row relates to ``unit.json``,
+    from its heading up to the next one."""
+    text = _DOC.read_text(encoding="utf-8")
+    start = text.index("### A unit's report row and its `unit.json`")
+    return text[start : text.index("\n### ", start)]
+
+
+def _read_record(tmp_path, unit):
+    return json.loads((tmp_path / "out" / unit["id"] / "unit.json").read_text())
+
+
+def _differences(row, record):
+    """(fields only the row carries, shared fields whose values differ)."""
+    result = record["result"]
+    return sorted(set(row) - set(result)), sorted(
+        field for field in row.keys() & result.keys() if row[field] != result[field]
+    )
+
+
+class _OldRunnerFleet(_FakeFleet):
+    """A fleet whose runner reports a unit without the content hashes."""
+
+    def collect(self, config, job_id, local_dir, **kwargs):
+        super().collect(config, job_id, local_dir, **kwargs)
+        report_path = Path(local_dir, "report.json")
+        report = json.loads(report_path.read_text())
+        for unit in report["units"]:
+            for field in _HASH_FIELDS:
+                unit.pop(field, None)
+        report_path.write_text(json.dumps(report))
+
+
+def _local_row(tmp_path, monkeypatch):
+    return run_local(tmp_path, deck_request(tmp_path))["units"][0]
+
+
+def _batch_row(tmp_path, monkeypatch, fleet=None):
+    install_fake_batch(
+        monkeypatch, fleet or _FakeFleet({"state": "done", "exit_code": "0"})
+    )
+    return run_local(tmp_path, batch_deck_request(tmp_path))["units"][0]
+
+
+def _older_runner_row(tmp_path, monkeypatch):
+    return _batch_row(
+        tmp_path, monkeypatch, _OldRunnerFleet({"state": "done", "exit_code": "0"})
+    )
+
+
+def _run_then_age_record(tmp_path):
+    """Run one unit locally, then make its record predate the hashes."""
+    request = deck_request(tmp_path)
+    row = _local_row(tmp_path, None)
+    old = _read_record(tmp_path, row)
+    for field in _HASH_FIELDS:
+        old["result"].pop(field)
+    (tmp_path / "out" / row["id"] / "unit.json").write_text(json.dumps(old))
+    return request, old
+
+
+def _resumed_row(tmp_path, monkeypatch, legacy=False):
+    if legacy:
+        request, _ = _run_then_age_record(tmp_path)
+    else:
+        request = deck_request(tmp_path)
+        _local_row(tmp_path, None)
+    return _resume(tmp_path, request)["units"][0]
+
+
+def _grade(request, row):
+    report = {"units": [dict(row)], "status": "pass", "environment": {}}
+    sim_decks_collect.grade(report, {**request, "options": {"require_pdk_match": True}})
+    return report["units"][0]
+
+
+def _graded_row(tmp_path, monkeypatch):
+    request = deck_request(tmp_path)
+    return _grade(request, _local_row(tmp_path, None))
+
+
+def _failed_remote_row(tmp_path, monkeypatch):
+    install_fake_remote(monkeypatch, tmp_path)
+    run_worker = remote_transport.run_remote_job
+
+    def disconnect(**kwargs):
+        run_worker(**kwargs)
+        raise remote_transport.RemoteTransportError("connection closed")
+
+    monkeypatch.setattr(remote_transport, "run_remote_job", disconnect)
+    return run_local(tmp_path, remote_deck_request(tmp_path))["units"][0]
+
+
+#: case -> (row builder, (fields only the row carries, shared fields whose
+#: values differ)) against the ``unit.json`` beside the row, as the doc
+#: states each. The older-runner case is not listed: its fake runs the
+#: current runner, so its record is current while the row is filled; what
+#: the client did to that row is asserted in its own test.
+_ROW_VS_RECORD = {
+    "local_run": (_local_row, ([], [])),
+    "batch_run": (_batch_row, ([], [])),
+    "resumed": (_resumed_row, (["resumed"], [])),
+    "resumed_older_record": (
+        lambda tmp_path, monkeypatch: _resumed_row(tmp_path, monkeypatch, legacy=True),
+        (sorted([*_HASH_FIELDS, "resumed"]), []),
+    ),
+    "graded": (_graded_row, ([], ["diagnostics", "status"])),
+    "failed_remote": (
+        _failed_remote_row,
+        (
+            [],
+            [
+                "deck_sha256",
+                "diagnostics",
+                "duration_s",
+                "engine_version",
+                "exit_code",
+                "status",
+            ],
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_ROW_VS_RECORD))
+def test_row_v_record_differences_are_the_documented_ones(tmp_path, monkeypatch, case):
+    build, expected = _ROW_VS_RECORD[case]
+    row = build(tmp_path, monkeypatch)
+    assert _differences(row, _read_record(tmp_path, row)) == expected
+
+
+def test_older_runner_row_is_null_where_its_record_holds_the_digests(
+    tmp_path, monkeypatch
+):
+    row = _older_runner_row(tmp_path, monkeypatch)
+    assert row["output_sha256"] == {"out/measure.raw": None}
+    assert all(row[field] is None for field in _HASH_FIELDS[1:])
+    record = _read_record(tmp_path, row)
+    unit_dir = tmp_path / "out" / row["id"]
+    assert record["output_sha256"] == {
+        "out/measure.raw": digest((unit_dir / "out/measure.raw").read_bytes())
+    }
+    assert record["key"]["includes"] == {
+        name: digest((unit_dir / name).read_bytes())
+        for name in record["key"]["includes"]
+    }
+
+
+def test_resume_of_an_older_record_projects_its_digests_and_leaves_it_alone(tmp_path):
+    request, old = _run_then_age_record(tmp_path)
+    row = _resume(tmp_path, request)["units"][0]
+    path = tmp_path / "out" / row["id"] / "unit.json"
+    assert json.loads(path.read_text()) == old
+    assert row["output_sha256"] == old["output_sha256"]
+    assert row["input_sha256"] == old["key"]["inputs"]
+    assert row["include_sha256"] == old["key"]["includes"]
+    assert row["stdout_sha256"] is row["stderr_sha256"] is None
+
+
+def test_grading_leaves_the_record_as_the_engine_wrote_it(tmp_path):
+    request = deck_request(tmp_path)
+    row = _local_row(tmp_path, None)
+    path = tmp_path / "out" / row["id"] / "unit.json"
+    before = path.read_bytes()
+    graded = _grade(request, row)
+    assert graded["status"] == "error"
+    assert graded["diagnostics"][-1]["code"] == "pdk_stamp_not_comparable"
+    assert path.read_bytes() == before
+
+
+def test_doc_names_each_case_and_the_fields_it_changes():
+    section = _row_v_record_section()
+    for case, (_, (row_only, changed)) in _ROW_VS_RECORD.items():
+        for field in (*row_only, *changed):
+            assert field in section, f"{case}: {field}"
+    for phrase in (
+        "**is** that `result`",
+        "not a contract",
+        "before `0.10.11`",
+        "`key.inputs`",
+        "`key.includes`",
+        "`unverified_files`",
+        "`pdk_stamp_mismatch`",
+        "`pdk_stamp_not_comparable`",
+        "`remote_job_failed`",
+        "not rewritten",
+    ):
+        assert phrase in section, phrase

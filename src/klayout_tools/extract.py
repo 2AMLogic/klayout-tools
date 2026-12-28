@@ -166,6 +166,7 @@ from ._report_verify import (
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
+from ._report_verify_hints import positional_input_hash_check
 from .build_identity import require_supported_klayout
 from .deck_module_replay import deck_drift_result
 from .decks import (
@@ -238,6 +239,12 @@ from .extract_base import substrate_tie_written_ohms as substrate_tie_written_oh
 # Bipolar (BJT) device recognition moved out of `_extract_netlist` (issue #8194).
 from .extract_bipolar import extract_bipolars
 from .extract_cap_top_plate import _recognised_capacitor_top_regions
+from .extract_core_connectivity import connect_metal_stack, connect_tap_ties
+from .extract_declared_ports import (
+    ResistancePort,
+    require_measured_nets,
+    resolve_resistance_ports,
+)
 
 # The pre-report detection/warning run also moved out of `run_extract`
 # (issue #5196, stage 7) -- see `extract_detect_block.py`'s module docstring.
@@ -284,6 +291,7 @@ from .extract_flavour import (
     apportion_shared_sd,
     connect_flavour_gates,
 )
+from .extract_hierarchical_preflight import _validate_hierarchical_request
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
@@ -308,6 +316,12 @@ from .extract_net_renames import (
     load_lvs_net_names,
     lvs_net_names_warnings,
 )
+from .extract_netlist_cleanup import (
+    _promote_orphan_named_nets as _promote_orphan_named_nets,
+)
+from .extract_netlist_cleanup import (
+    _purge_preserving_named_nets as _purge_preserving_named_nets,
+)
 from .extract_netlist_target import _resolve_netlist_target as _resolve_netlist_target
 from .extract_netlist_target import (
     _validate_no_netlist_flags as _validate_no_netlist_flags,
@@ -324,7 +338,7 @@ from .extract_netlist_write import (
     write_flat_netlist,
     write_spice_netlist,
 )
-from .extract_netselect import NetSelectors
+from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
 from .extract_orient import orient_asymmetric_mos
 from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
@@ -617,26 +631,6 @@ def _substrate_spreading_block(
     return block
 
 
-def _adopt_resolved_net_selectors(
-    net_selectors: NetSelectors | None,
-    critical_nets_set: frozenset[str] | None,
-    parasitics_nets_set: frozenset[str] | None,
-    distributed_rc: bool,
-) -> tuple[frozenset[str] | None, frozenset[str] | None]:
-    """Take the net sets :class:`NetSelectors` resolved during extraction
-    (issue #2974); ``--distributed-rc`` needs the resolved set non-empty."""
-    if net_selectors is None:
-        return critical_nets_set, parasitics_nets_set
-    critical_nets_set = net_selectors.critical_nets or critical_nets_set
-    parasitics_nets_set = net_selectors.parasitics_nets or parasitics_nets_set
-    if distributed_rc and not critical_nets_set:
-        raise ExtractError(
-            "--distributed-rc requires --critical-net: the requested "
-            "--critical-net-pattern/--critical-net-all resolved to no net"
-        )
-    return critical_nets_set, parasitics_nets_set
-
-
 @_timed
 @user_deck_run
 def run_extract(
@@ -707,6 +701,8 @@ def run_extract(
     lvs_report: str | None = None,
     parasitics_delay: Sequence[str] | None = None,
     parasitics_file: str | None = None,
+    *,
+    resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -1237,8 +1233,8 @@ def run_extract(
     ``resistance_graph_caps`` (#6964) accepts positive per-net limits keyed by
     builder argument. The ``--resistance-graph-max-*`` options override the
     defaults of 64 terminals, 4096 mesh cells, 5000 nodes and 20000 edges.
-    An exceeded cap reports ``graph_too_large`` and its value, retaining the
-    legacy scalar. Omitted caps use the builder defaults. Requires a graph.
+    An exceeded cap reports ``graph_too_large`` and its value, keeping the legacy
+    scalar. Requires a graph. See :mod:`.extract_declared_ports` for the ports.
 
     ``distributed_rc`` (``klt extract --distributed-rc``, issue #977, Epic
     #709 Phase 2b) replaces the single-lumped-element star/Gamma-shunt R/C
@@ -2195,6 +2191,12 @@ def run_extract(
         parasitics=parasitics,
         probes=probes,
     )
+    declared_ports = resolve_resistance_ports(
+        resistance_ports,
+        parasitics_deck,
+        resistance_graph=resistance_graph,
+        emits_graph=emit_selected_resistance or emit_resistance_network,
+    )
 
     # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
     # unparseable or non-matching report fails fast. The loader owns its `None` test
@@ -2272,6 +2274,7 @@ def run_extract(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        resistance_ports=declared_ports,
         emit_resistance_network=emit_resistance_network,
         def_pins=def_pins,
         pin_source_cells=pin_source_cells,
@@ -2298,6 +2301,7 @@ def run_extract(
         lvs_net_names=lvs_net_names_source,
         lvs_net_names_out=lvs_net_names,
     )
+    require_measured_nets(declared_ports, parasitic_nets)
 
     dead_metal_summary = _dead_metal.summarize_dead_metal(dead_metal)
     dead_metal = _dead_metal.drop_dead_metal_rows(dead_metal, warnings, omit_dead_metal)
@@ -2353,8 +2357,7 @@ def run_extract(
     circuit = netlist.circuit_by_name(top_cell_name)
     bend_approximations = _bends.resistor_bend_approximations(circuit, deck)
     if circuit is not None:
-        # The extractor already applied the capacitor perimeter and resistor offset
-        # corrections (#512, #518). Both JSON and SPICE read those same devices.
+        # JSON and SPICE read the same device parameters after any corrections.
         devices, device_counts = _describe_devices(circuit, device_instance_paths)
         nets = _describe_nets(circuit, net_label_positions)
     else:
@@ -2552,6 +2555,7 @@ def run_extract(
         nets=nets,
         parasitics_report=parasitics_report,
         emit_resistance_network=emit_resistance_network,
+        apply_resistor_fixed_offset=apply_resistor_fixed_offset,
         path=path,
         pdk_info=pdk_info,
         report_parasitics_shape=report_parasitics,
@@ -2869,9 +2873,11 @@ def check_extract_report(
     """Verify layout, deck (or runset), and raw netlist hashes without extraction.
 
     Explicit paths win; see :func:`resolve_committed_path` and ``docs/cli/extract.md``.
-    A netlist without a recorded digest is disclosed and leaves the verdict intact,
-    unless ``netlist_path`` named a file: nothing was compared, so that is
-    ``unverifiable`` (exit 4) unless a check drifts, as for an unavailable file.
+    An input the report alone cannot locate says to pass it as the positional
+    ``<file>`` (issue #11243). A netlist without a recorded digest is disclosed
+    and leaves the verdict intact, unless ``netlist_path`` named a file: nothing
+    was compared, so that is ``unverifiable`` (exit 4) unless a check drifts, as
+    for an unavailable file.
     """
     committed = _load_committed_report(report_path, ExtractError)
     # Issue #11236: a report made with `--parasitics-file` also verifies that
@@ -2879,16 +2885,13 @@ def check_extract_report(
     # deck row compares the file (which *is* the deck) instead.
     deck_row, file_row = _coefficient_file_checks(committed, report_path=report_path)
     checks = [
-        hash_check(
+        positional_input_hash_check(
             "provenance.input.content_hash",
             get_path(committed, ("provenance", "input", "content_hash")),
-            content_hash(
-                resolve_committed_path(
-                    committed.get("file"),
-                    report_path=report_path,
-                    override=input_path,
-                )
-            ),
+            committed.get("file"),
+            report_path,
+            override=input_path,
+            hasher=content_hash,
         ),
         deck_row
         if deck_row is not None
@@ -3138,6 +3141,9 @@ def extract_netlist_from_layout(
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
     deck: ExtractionDeck | None = None,
+    *,
+    resistance_ports: Sequence[ResistancePort] = (),
+    hierarchical: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3340,6 +3346,18 @@ def extract_netlist_from_layout(
     (``docs/design/lvs-extraction-spike.md`` 2b), which may join same-named top nets
     (``join_same_named_nets``) and skips dead metal (``detect_dead_metal``, #8453).
 
+    ``hierarchical`` (issue #11418, ``klt lvs``'s ``layout.hierarchical``):
+    ``True`` extracts the curated sky130 deck on a ``RecursiveShapeIterator``
+    so each cell definition reaches KLayout's native device and connectivity
+    extraction once, then resolves every label to its own occurrence and
+    flattens, so the post-processing sees the circuit the flat extractor
+    would have produced -- see :mod:`klayout_tools.extract_hierarchical`.
+    Supported only for ``sky130``, a layout drawing nothing but its core
+    MOS and interconnect layers, and no option that needs a flat probe;
+    anything else is an :class:`ExtractError` naming the field or layer,
+    raised before any extraction work. ``False`` (the default) is
+    byte-identical to before this parameter existed.
+
     Raises :class:`ExtractError` for a bad file, unknown deck, invalid
     ``deck_options``/``label_layers``/``abstract_cell_pins`` entry, or a
     missing/ambiguous top cell, with the same semantics as :func:`run_extract`.
@@ -3371,6 +3389,7 @@ def extract_netlist_from_layout(
             "--substrate-spreading": substrate_spreading_net is not None,
             "--pdk": pdk_info is not None,
             "--label-scope": label_scope is not None,
+            "--hierarchical": hierarchical,
         },
     )
 
@@ -3381,6 +3400,42 @@ def extract_netlist_from_layout(
     # live hierarchy (absent / top / unreachable) before any
     # extraction work or output.
     _validate_hierarchical_selection(layout, top_cell, hierarchical_cells)
+
+    # Issue #11418: the opt-in's own preflight, in the same window -- before
+    # any extraction work -- so an unsupported deck, option or drawn layer
+    # is refused by name rather than extracted as a silently smaller netlist.
+    if hierarchical:
+        _validate_hierarchical_request(
+            deck_name,
+            deck,
+            layout,
+            top_cell,
+            unsupported=_hierarchical_unsupported(
+                top_cell_pins_only=top_cell_pins_only,
+                def_pins=def_pins is not None,
+                def_net_names=def_net_names,
+                pin_source_cells=pin_source_cells is not None,
+                abstract_cells=bool(
+                    abstract_cell_patterns
+                    or abstract_cell_lef_paths
+                    or abstract_cell_pins
+                ),
+                probes=bool(probes),
+                parasitics=parasitics_deck is not None,
+                net_selectors=net_selectors is not None,
+                mom_net=mom_net is not None,
+                substrate_spreading_net=substrate_spreading_net is not None,
+                hierarchical_cells=bool(hierarchical_cells),
+                subcircuit_cell=subcircuit_cell is not None,
+                ignore_devices_in_cells=bool(ignore_devices_in_cells),
+                lvs_net_names=lvs_net_names is not None,
+                join_same_named_nets=join_same_named_nets,
+                detect_dead_metal=detect_dead_metal,
+                resistance_graph=resistance_graph,
+                emit_resistance_network=emit_resistance_network,
+                resistance_ports=bool(resistance_ports),
+            ),
+        )
 
     # `--rename-declared-pins` (issue #2854) needs a declared set to rename
     # to -- validated before any extraction work, the same window every
@@ -3513,7 +3568,9 @@ def extract_netlist_from_layout(
         pin_renames,
     ) = _staged(
         "device_extraction",
-        _netlist_extractor(deck),
+        _hierarchical_extractor(deck_name)
+        if hierarchical
+        else _netlist_extractor(deck),
         layout,
         top_cell,
         deck,
@@ -3544,6 +3601,7 @@ def extract_netlist_from_layout(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        resistance_ports=resistance_ports,
         emit_resistance_network=emit_resistance_network,
         def_pins=def_pins,
         pin_source_cells=pin_source_cells,
@@ -4241,180 +4299,6 @@ def _pin_source_cell_net_names(
     return promoted_names, sorted(unresolved_labels), selected_by_cluster
 
 
-def _promote_orphan_named_nets(netlist: kdb.Netlist) -> None:
-    """Promote to pins the top-circuit named nets ``make_top_level_pins()``
-    silently skips (issue #539).
-
-    ``Netlist.make_top_level_pins()``'s docstring says it "will turn all
-    named nets of top-level circuits ... into pins", but empirically
-    (verified directly against ``klayout.db``, independent of this module)
-    it only promotes a named net that already has at least one device
-    terminal or subcircuit pin attached -- the same internal "not floating"
-    test ``Net.is_floating()``/``purge()`` use. A net that is *only* named
-    (e.g. a bond pad, seal ring, or RDL segment carrying a pin-purpose
-    label but touching zero recognised devices) is skipped entirely, even
-    though it is real, distinct, and correctly labelled.
-
-    Called right after ``netlist.make_top_level_pins()`` and *before* the
-    below-top-label/declared-pins demotion passes, so a net this function
-    promotes is still subject to exactly the same demotion rules as a
-    "normally" promoted one -- no separate code path for orphan nets to
-    silently diverge from.
-    """
-    for circuit in netlist.top_circuits():
-        for net in circuit.each_net():
-            if not net.name:
-                continue
-            if net.pin_count() > 0:
-                continue
-            if net.terminal_count() or net.subcircuit_pin_count():
-                continue
-            pin = circuit.create_pin(net.name)
-            circuit.connect_pin(pin, net)
-
-
-def _purge_preserving_named_nets(
-    netlist: kdb.Netlist, *, keep_subcircuit_only_nets: bool = False
-) -> None:
-    """Run ``Netlist.purge()`` without discarding named/labelled nets that
-    are currently exposed as a pin but have no device terminal and no
-    subcircuit pin attached (issue #539).
-
-    ``Netlist.purge()``'s own floating-net definition -- "no device and no
-    subcircuit on it" -- does *not* treat a pin connection as exempting a
-    net: verified directly against ``klayout.db`` that manually creating
-    and connecting a pin to such a net and then calling ``purge()`` still
-    removes the net *and* its pin, and (when nothing else keeps the owning
-    circuit alive) the circuit itself. A circuit whose nets are only ever
-    named/labelled -- zero recognised devices -- would otherwise purge to
-    an empty netlist even though its nets are real, distinct, and
-    correctly labelled (the bug this issue reports).
-
-    By default, snapshot only pinned floating nets. An unpinned floating
-    net has no SPICE representation, so dropping it keeps the in-memory
-    netlist consistent with a SPICE round trip (including for `klt lvs`).
-
-    The FinFET ``--def-net-names`` path sets ``keep_subcircuit_only_nets``
-    (issue #10321) to also snapshot named nets with subcircuit pins but no
-    device terminal. If purge removes the device-free subcircuits, the
-    parent net still supplies geometry for SPEF, including for an internal
-    macro-to-macro route. Recreate its circuit and net as needed, restoring
-    a circuit pin only if the net originally had one.
-
-    A recreated circuit/net also carries its predecessor's
-    ``Circuit.cell_index``/``Net.cluster_id`` across the purge. That pair is
-    the key ``LayoutToNetlist`` uses to find a net's shapes, so a rescued net
-    stays fully queryable -- ``polygons_of_net`` (and therefore
-    :func:`_compute_parasitics`, which runs *after* this pass and iterates
-    every surviving net) returns its real geometry instead of faulting inside
-    KLayout's hierarchical network processor on the default cluster id ``0``.
-    Without it, ``klt extract --parasitics`` crashed with an unhandled
-    internal ``RuntimeError`` on exactly the device-less labelled layouts this
-    function exists to preserve (bond pads, seal rings, RDL segments,
-    power-mesh straps -- all plausible parasitic-extraction targets).
-
-    A circuit with genuinely no devices *and* no named/labelled nets finds
-    no survivors to snapshot here, so it purges to nothing exactly as
-    before -- this function only ever *adds back* named nets ``purge()``
-    would otherwise silently drop, never changes behaviour for the
-    legitimate "nothing extracted" case.
-
-    **Restore-matching is by ``cluster_id``, not by ``name`` (issue #1540).**
-    Two or more distinct, device-free pinned nets on the *same* circuit can
-    legitimately share one ``name`` string -- the exact "flat extraction of a
-    layout with internally-repeated sub-cells" collision this issue reports
-    (e.g. a ring of identical stages, each junction node carrying no device
-    of its own). Matching the restore loop's "does this net already exist"
-    check by ``name`` (as this function did before #1540) collapses every
-    later same-named survivor onto the *first* one restored: the second
-    survivor's own ``cluster_id`` is silently discarded, the two distinct
-    islands merge into one recreated ``kdb.Net`` object, and one of the two
-    real, physically-separate nets vanishes from the response entirely --
-    not merely mis-labelled, genuinely gone. Verified directly against
-    ``klayout.db`` before this fix: a device-free two-net-one-name fixture
-    (mirroring this function's own bond-pad/seal-ring/RDL motivating case)
-    extracted only one of the two nets. Matching by ``cluster_id`` instead
-    -- unique across every net *object* on a circuit, the same identity
-    :func:`_compute_parasitics`'s ``net_id`` and this issue's own
-    ``nets[].net_id`` already rely on for this exact "several distinct nets,
-    one label" shape (issue #765/#811) -- restores each survivor to its own
-    distinct net regardless of how many others share its name.
-    """
-    import klayout.db as kdb
-
-    survivors: list[tuple[str, int, str, int, bool]] = []
-    for circuit in netlist.each_circuit():
-        for net in circuit.each_net():
-            if not net.name or net.terminal_count():
-                continue
-            had_pin = net.pin_count() > 0
-            has_subcircuit_pins = net.subcircuit_pin_count() > 0
-            if (had_pin and not has_subcircuit_pins) or (
-                keep_subcircuit_only_nets and has_subcircuit_pins
-            ):
-                survivors.append(
-                    (
-                        circuit.name,
-                        circuit.cell_index,
-                        net.name,
-                        net.cluster_id,
-                        had_pin,
-                    )
-                )
-
-    netlist.purge()
-
-    for circuit_name, cell_index, net_name, cluster_id, had_pin in survivors:
-        circuit = netlist.circuit_by_name(circuit_name)
-        if circuit is None:
-            circuit = kdb.Circuit()
-            circuit.name = circuit_name
-            # Re-link the recreated circuit to the layout cell it was
-            # extracted from (issue #563): `LayoutToNetlist`'s shape queries
-            # (`polygons_of_net`, used by `_compute_parasitics`) look the
-            # net's cluster up in the per-cell cluster store keyed by
-            # `Circuit.cell_index`. A bare `kdb.Circuit()` leaves that at its
-            # default, so every later shape query against a net it owns would
-            # fault inside KLayout's hierarchical network processor.
-            circuit.cell_index = cell_index
-            netlist.add(circuit)
-
-        # By `cluster_id` when non-zero, by `name` only for the `0` sentinel
-        # (issue #1540; the docstring says why a name key collapses distinct
-        # same-named survivors). `0` -- what `_compute_parasitics` guards too --
-        # is never tied to a real `LayoutToNetlist` cluster: every net of a
-        # hand-built `kdb.Netlist`, which all share it, so key on `name` there.
-        if cluster_id != 0:
-            net = next(
-                (n for n in circuit.each_net() if n.cluster_id == cluster_id), None
-            )
-        else:
-            net = next(
-                (
-                    n
-                    for n in circuit.each_net()
-                    if n.name == net_name and n.cluster_id == 0
-                ),
-                None,
-            )
-        if net is None:
-            net = circuit.create_net(net_name)
-            # Same rationale as `cell_index` above, for the other half of the
-            # (cell, cluster) key: `Net.cluster_id` is what ties a net back to
-            # the connectivity cluster `LayoutToNetlist` extracted it from. A
-            # freshly created net starts at cluster 0 -- the sentinel KLayout
-            # asserts against (`id > 0 was not true in
-            # LayoutToNetlist.polygons_of_net`) -- so a rescued net must carry
-            # the id its purged predecessor had, or `klt extract --parasitics`
-            # crashes on exactly the device-less labelled layouts (bond pads,
-            # seal rings, RDL, power straps) issue #539 exists to preserve.
-            net.cluster_id = cluster_id
-
-        if had_pin and net.pin_count() == 0:
-            pin = circuit.create_pin(net_name)
-            circuit.connect_pin(pin, net)
-
-
 def _rewrite_dotted_net_names(netlist: kdb.Netlist) -> list[tuple[str, str, str]]:
     """Rename every net whose name contains ngspice's hierarchy separator
     (``.``) to the SPICE-addressable ``_`` spelling
@@ -4765,6 +4649,83 @@ def _netlist_extractor(deck: ExtractionDeck) -> Callable[..., Any]:
     return extract_netlist_tuple if is_finfet_deck(deck) else _extract_netlist
 
 
+_HIERARCHICAL_PASSTHROUGH = (
+    "apply_resistor_fixed_offset",
+    "label_scope",
+    "declared_pins",
+    "rename_declared_pins",
+    "tie_declared_pins",
+    "extractor_out",
+)
+
+
+def _hierarchical_extractor(deck_name: str) -> Callable[..., Any]:
+    """The opt-in's extractor for ``deck_name``: the hierarchical sky130 path
+    (:func:`~klayout_tools.extract_hierarchical.extract_hierarchical_netlist`),
+    taking the same keyword arguments :func:`_extract_netlist` does so the
+    one ``_staged`` call can serve both. Only the arguments the path
+    supports are forwarded; every other one has been refused by name by
+    :func:`_validate_hierarchical_request` before this is reached."""
+    from .extract_hierarchical import extract_hierarchical_netlist
+
+    def extract(
+        layout: kdb.Layout,
+        top_cell: kdb.Cell,
+        deck: ExtractionDeck,
+        # `_staged` passes the parasitics deck positionally; a non-None one
+        # has already been refused by name before this is reached.
+        parasitics_deck: ParasiticsDeck | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        return extract_hierarchical_netlist(
+            layout,
+            top_cell,
+            deck,
+            deck_name=deck_name,
+            **{
+                name: kwargs[name]
+                for name in _HIERARCHICAL_PASSTHROUGH
+                if name in kwargs
+            },
+        )
+
+    return extract
+
+
+def _hierarchical_unsupported(**fields: bool) -> dict[str, bool]:
+    """The request fields ``layout.hierarchical`` refuses, mapped to whether
+    each is active, in the order :func:`_validate_hierarchical_request`
+    should name them."""
+    return {
+        "top_cell_pins_only (--top-cell-pins)": fields["top_cell_pins_only"],
+        "def_net_names (--def-net-names)": fields["def_net_names"],
+        "def_pins (--def-pins)": fields["def_pins"],
+        "pin_source_cells (--pin-source-cells)": fields["pin_source_cells"],
+        "layout.abstract_cells and friends (--abstract-cells)": fields[
+            "abstract_cells"
+        ],
+        "probes (--probe)": fields["probes"],
+        "parasitics": fields["parasitics"],
+        "net_selectors (--critical-net, --parasitics-net, probe)": fields[
+            "net_selectors"
+        ],
+        "mom_net (--mom-net)": fields["mom_net"],
+        "substrate_spreading_net (--substrate-spreading)": fields[
+            "substrate_spreading_net"
+        ],
+        "hierarchical_cells (--hierarchical-cells)": fields["hierarchical_cells"],
+        "subcircuit_cell (--subcircuit)": fields["subcircuit_cell"],
+        "ignore_devices_in_cells": fields["ignore_devices_in_cells"],
+        "lvs_net_names (--net-names-from-lvs)": fields["lvs_net_names"],
+        "join_same_named_nets": fields["join_same_named_nets"],
+        "detect_dead_metal": fields["detect_dead_metal"],
+        "resistance_graph / emit_resistance_network": (
+            fields["resistance_graph"] or fields["emit_resistance_network"]
+        ),
+        "resistance_ports": fields["resistance_ports"],
+    }
+
+
 def _apply_declared_pins(
     netlist: kdb.Netlist,
     top_name: str,
@@ -4910,6 +4871,7 @@ def _extract_netlist(
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    resistance_ports: Sequence[ResistancePort] = (),
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -5184,9 +5146,7 @@ def _extract_netlist(
 
     # Keep every island’s DEF identity for the abstract-pin short check.
     def_net_name_probes = (
-        _def_net_name_probes(
-            layout, top_cell, deck.metals, all_islands=bool(abstract_instances)
-        )
+        _def_net_name_probes(layout, top_cell, deck.metals, abstract_instances)
         if def_net_names
         else {}
     )
@@ -6349,17 +6309,15 @@ def _extract_netlist(
         l2n.connect(body_region)
         l2n.connect(body_region, nwell)
     if tap_declared:
-        l2n.connect(tap)
-        l2n.connect(nwell, tap)
-        l2n.connect(tap, contact)
-        # Substrate-tie slice of `tap` (issue #490): a separate registered
-        # layer (a geometric subset of `tap`), so it needs its own `contact`
-        # connection to join the tap ring's routed net. Safe to `connect()`
-        # (unlike `nfet_body`): it is never a device terminal. Split per
-        # isolated region (#1128); a no-op without `isolation_islands`.
-        l2n.connect(tap_substrate_outside, contact)
-        for isolated_slice in tap_substrate_isolated:
-            l2n.connect(isolated_slice, contact)
+        # The substrate-tie slices of `tap` (issue #490), split per isolated
+        # region (#1128); a single one without `isolation_islands`.
+        connect_tap_ties(
+            l2n,
+            nwell,
+            tap,
+            contact,
+            (tap_substrate_outside, *tap_substrate_isolated),
+        )
     # Connect terminal poly and retain its probe layers for abstract-pin wiring (#7663).
     poly_probes = connect_terminal_poly(l2n, terminal_poly_cover, poly, contact)
     # Re-join an abstracted macro's own well to the contact/metal stack its
@@ -6390,18 +6348,7 @@ def _extract_netlist(
     l2n.connect(poly, contact)
     _split_terminal.connect_terminals(l2n, resistors, contact)
 
-    if metals:
-        l2n.connect(contact, metals[0])
-        l2n.connect(metals[0])
-        if metal_labels and metal_labels[0] is not None:
-            l2n.connect(metals[0], metal_labels[0])
-        for index in range(len(vias)):
-            l2n.connect(metals[index], vias[index])
-            l2n.connect(vias[index])
-            l2n.connect(vias[index], metals[index + 1])
-            l2n.connect(metals[index + 1])
-            if index + 1 < len(metal_labels) and metal_labels[index + 1] is not None:
-                l2n.connect(metals[index + 1], metal_labels[index + 1])
+    connect_metal_stack(l2n, contact, metals, vias, metal_labels)
 
     l2n.connect_global(nfet_body, deck.substrate_net)
     # `connect_global` with the *same* name on a second, ordinary (non-
@@ -7108,7 +7055,8 @@ def _extract_netlist(
                 resistance_graph=resistance_graph,
                 resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
                 resistance_graph_caps=resistance_graph_caps,
-                # Issue #10720: after every pin promotion and rename above.
+                resistance_ports=resistance_ports,
+                resistor_bodies={s.name: body for s, body, _head, _split in resistors},
                 pin_labels=pin_label_scope(
                     emit_resistance_network,
                     circuit,

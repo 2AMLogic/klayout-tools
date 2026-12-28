@@ -70,8 +70,11 @@ def add_sta_parser(
             "`constraints.input_delays`/`.output_delays` entry may name the declared "
             "clock it is relative to via an optional `clock` key (issue #7399) -- "
             "e.g. a data pin against a secondary strobe clock -- defaulting to the "
-            "primary clock. With `pdk.corners`, an entry's `min_ns`/`max_ns` may each "
-            "be a {corner: ns} map whose keys equal `pdk.corners` exactly (issue "
+            "primary clock. With `constraints.propagated_clock: true`, an entry may "
+            "also name `reference_pin`, a pin or output port the clock reaches "
+            "whose propagated clock arrival is added to its delay (issue #11037). "
+            "With `pdk.corners`, an entry's `min_ns`/`max_ns` may each be a "
+            "{corner: ns} map whose keys equal `pdk.corners` exactly (issue "
             "#11280). An optional `spef` path feeds a caller-supplied SPEF "
             "(e.g. from `klt extract --parasitics`) in via `read_spef`, with the same "
             "net-name-correlation sanity check `klt place-and-route`'s own "
@@ -160,6 +163,31 @@ def add_power_parser(
             "which of --deck's published interconnect-resistance corners "
             "defaults a via's resistance (default: nominal). Distinct from "
             "`klt stackup --corner`'s tech-LEF min/nom/max; requires --deck"
+        ),
+    )
+    power_parser.add_argument(
+        "--max-ir-iterations",
+        default=None,
+        type=int,
+        metavar="N",
+        help=(
+            "cap the IR solve's conjugate-gradient iterations per component "
+            "(default: the spec's 'max_ir_iterations', else the solver's own "
+            "cap, which does not bound run time in practice). An island that "
+            "runs out is reported unsolved_reason 'not_converged' with null "
+            "voltages instead of running until it is killed (issue #11561)"
+        ),
+    )
+    power_parser.add_argument(
+        "--progress",
+        action=argparse.BooleanOptionalAction,
+        # None means on. A True default would make Python <= 3.11 append
+        # "(default: True)" to the help, which 3.12+ does not.
+        default=None,
+        help=(
+            "write a long IR solve's iteration count and residual to stderr "
+            "every 10s once it has run 5s (stdout stays the pure response); "
+            "--no-progress silences it (issue #11561)"
         ),
     )
     _add_format_arg(power_parser)

@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_memory_fakes import stub_job_exists
 from klayout_tools import cli, sim, sim_batch_async, sim_batch_fleet_status, sim_set
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_contract import BATCH_JOB_CANCELLED_CODE
@@ -85,9 +86,7 @@ class _Fleet(_MultiFleet):
 def install_fleet(monkeypatch, uploads: Path) -> _Fleet:
     fake = _Fleet(uploads)
     install_fake_batch(monkeypatch, fake)
-    monkeypatch.setattr(
-        sb, "job_exists", lambda c, job: job in fake.specs and job not in fake.gone
-    )
+    stub_job_exists(monkeypatch, lambda job: job in fake.specs and job not in fake.gone)
     # A reservation without a launch has no instance in the fleet inventory.
     monkeypatch.setattr(
         sim_batch_fleet_status, "read_fleet_inventory", lambda *a, **kw: {"jobs": []}
@@ -322,13 +321,14 @@ def test_a_refused_launch_is_not_mistaken_for_a_running_job(
 
 
 def test_an_unknown_launch_outcome_is_waited_out_once(tmp_path, fleet, monkeypatch):
-    """The client died during the launch command. The job may be booting, so
-    it is waited for; one that published nothing for as long as a poll waits
-    is submitted again."""
+    """Ctrl-C stopped the launch command. The job may be booting, so it is
+    waited for; one that published nothing for as long as a poll waits is
+    submitted again."""
     path = _request(tmp_path)
 
     def die(config, job_id, *, on_phase, **kwargs):
         on_phase("launching")
+        on_phase("launch_ended")  # as launch_job does when it catches Ctrl-C
         raise KeyboardInterrupt
 
     with monkeypatch.context() as killed:
@@ -365,10 +365,10 @@ def test_nothing_is_submitted_when_a_job_cannot_be_looked_up(
     (first,) = fleet.launched
     fleet.new_jobs()
 
-    def offline(config, job_id):
+    def offline(job_id):
         raise sb.BatchError("no credentials", code="batch_launch_credentials")
 
-    monkeypatch.setattr(sb, "job_exists", offline)
+    stub_job_exists(monkeypatch, offline)
     with pytest.raises(sim.SimError, match=first) as err:
         _run(path)
     assert err.value.code == "batch_launch_credentials"

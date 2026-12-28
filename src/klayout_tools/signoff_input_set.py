@@ -22,11 +22,13 @@ from .signoff_artifact import (
     evidence_dir_of,
     evidence_file_of,
     resolve_input_artifact_value,
+    unverifiable_input_reason,
 )
 from .signoff_attest_canonical_yaml import rehash_members
 from .signoff_base import AttestationError, input_set_digest
 from .signoff_git_source import GitPath, git_scoped
 from .signoff_records import declared_records, parse_records, records_owner
+from .signoff_records_index import grader_reason
 
 
 def member_identity(path: Any) -> tuple[str, ...] | None:
@@ -116,7 +118,7 @@ def unverified_members(results: Sequence[Mapping[str, Any]]) -> list[dict[str, A
     """The rows of a member re-hash that did not verify, in the shape
     ``detail.artifact_binding.members`` lists them: a local member by its
     repo-relative path string, a Git member by its binding, and -- for a row
-    that says why -- its ``reason`` (issue #10732)."""
+    that says why -- its ``reason`` (issues #10732 and #11247)."""
     return [
         {
             "path": member["path"]
@@ -137,26 +139,41 @@ def verify_generic_input_set(
     evidence_file: str | None,
     repo_root: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Re-hash local candidates and pinned Git blobs for the member report."""
+    """Re-hash local candidates and pinned Git blobs for the member report.
+
+    A local member that could not be re-hashed carries the
+    :func:`~.signoff_artifact.unverifiable_input_reason` cause (issue #11247)
+    -- the #9471 vocabulary a single-path binding's one member already has --
+    asked only of the ``unverifiable`` rows, so the happy path pays nothing.
+    ``verified`` and ``stale`` rows keep their shape, and a Git member's row
+    is left as it was: its blob is read from an object database, not a
+    working tree, so none of that vocabulary describes it."""
     evidence_dir = (
         os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
     )
     results: list[dict[str, Any]] = []
     for path_value, recorded in members:
+        row: dict[str, Any] = {"path": path_value, "content_hash": recorded}
         if git_scoped(path_value):
             root = repo_root or find_repo_root(
                 evidence_dir or spec.get("cwd") or os.getcwd()
             )
             location = GitPath.parse(path_value, "Git member")
             digest = location.sha256(root)
-            status = (
+            row["status"] = (
                 "unverifiable"
                 if digest is None
                 else ("verified" if recorded == f"sha256:{digest}" else "stale")
             )
         else:
-            status = _local_status(path_value, recorded, spec, evidence_dir, repo_root)
-        results.append({"path": path_value, "content_hash": recorded, "status": status})
+            row["status"] = _local_status(
+                path_value, recorded, spec, evidence_dir, repo_root
+            )
+            if row["status"] == "unverifiable":
+                row["reason"] = unverifiable_input_reason(
+                    path_value, recorded, spec, evidence_dir, repo_root
+                )
+        results.append(row)
     return results
 
 
@@ -425,8 +442,9 @@ def fold_records(
     :func:`verify_generic_input_set``, ``attest: "yaml"`` lines through the
     canonical-parse re-hash of :mod:`.signoff_attest_canonical_yaml` -- so
     ``verified`` / ``stale`` / ``unverifiable`` mean exactly what they mean
-    for a ``paths`` set. A records file that is unreadable, malformed or
-    empty is ``unverifiable``, never a pass; a stale line is ``False``. The
+    for a ``paths`` set. A records file that is untracked (issue #11578),
+    unreadable, malformed or empty is ``unverifiable``, never a pass, its
+    reason saying which; a stale line is ``False``. The
     envelope states its own coverage: a records file that does not cover
     exactly ``attestation.covered`` is unverifiable, each disagreement named
     (:func:`_uncovered`). The records file's owner line must name the
@@ -439,9 +457,8 @@ def fold_records(
     evidence_dir = evidence_dir_of(resolution)
     read = _read_records(records, spec, evidence_dir, repo_root)
     if read is None:
-        return [_unverifiable(records, None, "records_unreadable")], _unverified(
-            input_verified
-        )
+        reason = grader_reason(records, spec, evidence_dir, repo_root)
+        return [_unverifiable(records, None, reason)], _unverified(input_verified)
     owner, lines = read
     bound = envelope["provenance"]["input"].get("path")
     if member_identity(bound) != ("path", owner):

@@ -1,7 +1,10 @@
 """A timed-out or interrupted ``klt signoff`` command takes its whole process
 group with it (issue #11165).
 
-Every test here spawns real processes and checks which of them survive."""
+Every test here spawns real processes and checks which of them survive. A
+grandchild is judged by ``helpers.proc_liveness.alive``: right after the
+call returns it is usually a zombie awaiting its reaper, which counts as
+gone, and so does a process reaped while it is being checked (#11445)."""
 
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.proc_liveness import alive as _alive
 from klayout_tools import _engine_proc, signoff, signoff_attest_command
 
 pytestmark = pytest.mark.skipif(not hasattr(os, "killpg"), reason="POSIX only")
@@ -51,18 +55,6 @@ def _no_ledger_and_no_leftovers(monkeypatch, tmp_path):
             os.kill(int(pidfile.read_text()), signal.SIGKILL)
         except (ValueError, OSError):
             pass
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:  # a zombie still answers kill(0); treat it as gone
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return True
 
 
 def _pid(path: Path) -> int:
