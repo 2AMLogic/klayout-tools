@@ -3194,10 +3194,13 @@ def _run_sim_corners(
     remote_environment = sim_batch_history.finish(
         history, remote_environment, corners, len(corner_points)
     )
-    # Issue #11663: what the collected batch jobs' workers observed, surfaced
-    # on the client's `runner` block, with its no-init warning.
-    ngspice_init_env = sim_spiceinit.observe_batch_init(
-        ngspice_init_env, backend, engine, ngspice_init_lines, remote_environment
+    ngspice_init_env = sim_spiceinit.observe_batch_init(  # Issue #11663
+        ngspice_init_env,
+        resolved,
+        backend,
+        remote_environment,
+        pre_completed,
+        checkpoint,
     )
     # Issue #10653: the worker libraries, read before the checkpoint is cleared.
     reuse = sim_batch_reuse.models_lib_reuse(

@@ -8,7 +8,9 @@
   carries `observed`: the worker's `{source, lines, sha256}` when every job
   of the run reported the same one, `null` when the jobs differ or any is
   unobserved -- never one member's value for the whole run, and never a
-  client value in place of a missing one. A run where any job's worker
+  client value in place of a missing one. Corners reused by `--resume` count
+  too: the checkpoint and completion record keep each corner's observation
+  (an older record without one leaves `observed` `null`). A run where any job's worker
   reported `source: "none"` on a request that declares no
   `options.ngspice_init` also emits one `klt: warning:` on stderr, naming the
   option and no path; unit statuses, the exit code and stdout JSON are

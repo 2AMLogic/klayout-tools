@@ -26,6 +26,10 @@ its own library, never reads it, so the worker's hash says nothing about them.
 The record of the libraries that ``checkpoint.json`` and the completion record
 ``batch-complete.json`` both keep lives here too (:func:`recorded_payload`,
 :func:`recorded_libraries`): the key is a ``batch`` concern, not theirs.
+
+The init observation each worker reports (issue #11663) is kept the same way,
+and for the same reason: a ``--resume`` does not re-read the job of a corner
+it already holds (:func:`recorded_ngspice_init`, :func:`reused_ngspice_init`).
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ from typing import TYPE_CHECKING, Any
 
 from . import _warn, sim_staging
 from ._digest import normalize_sha256
+from .sim_batch_contract_worker import bounded_ngspice_init
+from .sim_batch_fleet_rollups import job_records
 
 if TYPE_CHECKING:
     from .sim import _ResolvedSimRequest
@@ -62,6 +68,9 @@ REUSED_IDENTITY_UNAVAILABLE = "reused_identity_unavailable"
 #: The checkpoint and completion-record key: ``{corner_id: models_lib_sha256}``.
 RECORDED_LIBRARIES = "worker_models_lib_sha256"
 
+#: The checkpoint and completion-record key: ``{corner_id: ngspice_init}``.
+RECORDED_NGSPICE_INIT = "worker_ngspice_init"
+
 #: Corner ids a warning names at most; the block lists them all.
 _NAMED_IDS = 4
 
@@ -69,6 +78,7 @@ _WHERE = "environment.resume.models_lib_reuse lists every corner by library"
 
 __all__ = [
     "RECORDED_LIBRARIES",
+    "RECORDED_NGSPICE_INIT",
     "REUSE_CODES",
     "REUSE_MISMATCH_CODE",
     "REUSE_UNVERIFIED_CODE",
@@ -77,8 +87,11 @@ __all__ = [
     "diagnostic",
     "models_lib_reuse",
     "recorded_libraries",
+    "recorded_ngspice_init",
     "recorded_payload",
+    "reused_ngspice_init",
     "worker_models_lib_by_corner",
+    "worker_ngspice_init_by_corner",
 ]
 
 
@@ -125,19 +138,51 @@ def worker_models_lib_by_corner(
     }
 
 
+def worker_ngspice_init_by_corner(
+    remote_environment: dict[str, Any] | None,
+) -> dict[str, dict[str, Any] | None]:
+    """``{corner_id: ngspice_init | None}`` for every corner the job records
+    of ``remote_environment`` name (issue #11663): the bounded block each job's
+    worker reported, or ``None`` when it reported no usable one."""
+    named: dict[str, dict[str, Any] | None] = {}
+    for record in job_records(remote_environment):
+        ids = record.get("corner_ids") if record else None
+        if not record or not isinstance(ids, list):
+            continue
+        block = bounded_ngspice_init(record.get("worker_environment"))
+        named.update((cid, block) for cid in ids if isinstance(cid, str))
+    return named
+
+
 def recorded_payload(
-    libraries: dict[str, str], completed: Container[str]
+    recorded: dict[str, Any],
+    completed: Container[str],
+    key: str = RECORDED_LIBRARIES,
 ) -> dict[str, Any]:
-    """The keys that keep ``libraries`` in a checkpoint or completion record
-    (issue #10653): :data:`RECORDED_LIBRARIES` holding the entries whose
-    corner ``completed`` still records, or ``{}`` when none is left -- a
-    document that recorded no library keeps its original keys."""
+    """The keys that keep ``recorded``, per-corner worker evidence, in a
+    checkpoint or completion record (issue #10653): ``key`` holding the entries
+    whose corner ``completed`` still records, or ``{}`` when none is left -- a
+    document that recorded no evidence keeps its original keys."""
     kept = {
-        corner_id: digest
-        for corner_id, digest in libraries.items()
+        corner_id: value
+        for corner_id, value in recorded.items()
         if corner_id in completed
     }
-    return {RECORDED_LIBRARIES: kept} if kept else {}
+    return {key: kept} if kept else {}
+
+
+def recorded_ngspice_init(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """``{corner_id: ngspice_init}`` the checkpoint or completion record
+    ``document`` recorded for its corners (issue #11663), each bounded again;
+    ``{}`` when it recorded none."""
+    recorded = document.get(RECORDED_NGSPICE_INIT)
+    if not isinstance(recorded, dict):
+        return {}
+    blocks = {
+        str(corner_id): bounded_ngspice_init({"ngspice_init": value})
+        for corner_id, value in recorded.items()
+    }
+    return {corner_id: block for corner_id, block in blocks.items() if block}
 
 
 def recorded_libraries(document: dict[str, Any]) -> dict[str, str]:
@@ -163,6 +208,23 @@ def _ran(corner: dict[str, Any]) -> bool:
         isinstance(diagnostic, dict) and diagnostic.get("code") in NEVER_RAN_CODES
         for diagnostic in corner.get("diagnostics") or ()
     )
+
+
+def reused_ngspice_init(
+    reused: dict[str, dict[str, Any]],
+    remote_environment: dict[str, Any] | None,
+    checkpoint: Any,
+) -> list[dict[str, Any] | None]:
+    """The init observations of the ``reused`` corners whose job is not in
+    ``remote_environment`` (issue #11663): one per corner that ran, as the
+    checkpoint recorded it, ``None`` where nothing was recorded."""
+    named = worker_ngspice_init_by_corner(remote_environment)
+    recorded = {} if checkpoint is None else checkpoint.worker_ngspice_init
+    return [
+        recorded.get(corner_id)
+        for corner_id, corner in reused.items()
+        if corner_id not in named and _ran(corner)
+    ]
 
 
 def models_lib_reuse(

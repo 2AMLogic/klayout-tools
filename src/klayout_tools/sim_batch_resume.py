@@ -120,12 +120,11 @@ def _record_batch_checkpoint(
     errored is recorded as locally. A no-op without a checkpoint or off ``batch``.
 
     The ran corners go into the checkpoint through one `record_many` call
-    (issue #9507): the whole set is in hand, and each per-corner `record`
-    would rewrite every record so far, which made a large `--resume`
-    campaign quadratic in its unit count.
+    (issue #9507): the whole set is in hand, and each per-corner `record` would
+    rewrite every record so far, making a large `--resume` campaign quadratic.
 
-    ``remote_environment`` (issue #10653) is the job blocks these corners came
-    from; the model-library hash each reports is kept beside its corners.
+    ``remote_environment`` is the job blocks these corners came from; each
+    one's library hash (#10653) and observed init (#11663) are kept per corner.
     Without ``persist`` (a resume's final subset, issue #10546) the file stays
     paired with the last receipt: all of this is noted in memory only."""
     if checkpoint is None or backend != "batch":
@@ -138,6 +137,7 @@ def _record_batch_checkpoint(
         ],
         engine_version,
         sim_batch_reuse.worker_models_lib_by_corner(remote_environment),
+        sim_batch_reuse.worker_ngspice_init_by_corner(remote_environment),
         persist=persist,
     )
 

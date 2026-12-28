@@ -922,7 +922,12 @@ malformed) or `--collect-partial` left a shard uncollected
 (`unfinished_shards[]`): no one member's value stands for the whole run and no
 client value — request lines or the client's `$HOME` — is substituted; the
 per-job blocks stay on `environment.remote.worker_environment.ngspice_init`
-and `environment.remote.fleet[].worker_environment.ngspice_init`. The
+and `environment.remote.fleet[].worker_environment.ngspice_init`. The jobs are
+those of [Batch job records](#batch-job-records): a block with no job record
+contributes nothing. Corners `--resume` reused count too, even when
+`environment.remote` no longer names the job that ran them: the checkpoint and
+completion record keep each corner's observation, and a reused corner with none
+recorded (including from an older record) makes `observed` `null`. The
 `remote` (SSH) backend carries no `observed`.
 
 Two stderr warnings (stdout JSON unaffected, silent when no
@@ -941,7 +946,8 @@ A collected ngspice `batch` run adds a third, **no init file**
 `klt: warning:` on stderr when any job's worker reported
 `worker_environment.ngspice_init.source: "none"` -- it wrote no `.spiceinit`
 and had no `~/.spiceinit`, so ngspice ran on its built-in defaults -- and the
-request declared no `options.ngspice_init`. A batch replay of decks minted
+request declared no `options.ngspice_init`. The job of a corner `--resume`
+reused counts, so a resumed or replayed report warns too. A batch replay of decks minted
 under a client-side init file is only comparable to its source when the same
 lines are declared, and nothing else prompts the author to look: the signal
 sat under `environment.remote`. The warning names `options.ngspice_init` and

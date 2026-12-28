@@ -11,6 +11,7 @@ travel the same fake transport as issue #6045
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -51,7 +52,7 @@ MALFORMED = {"source": "request", "lines": ["set wnflag=1"], "sha256": "truncate
 
 
 def _single(block):
-    return {"worker_environment": {"ngspice_init": block}}
+    return {"job_id": "klt-sim-one", "worker_environment": {"ngspice_init": block}}
 
 
 def _fleet(*observations):
@@ -72,11 +73,14 @@ _UNFINISHED = [{"index": 1, "job_id": "klt-sim-uncollected", "state": "running"}
         ({}, None),
         (_fleet(NONE), NONE),
         (_fleet(REQUEST), REQUEST),
-        ({"worker_environment": {}}, None),
-        ({"worker_environment": {"ngspice_init": None}}, None),
-        ({"worker_environment": {"ngspice_init": MALFORMED}}, None),
-        ({"worker_environment": {"ngspice_init": "/home/private/.spiceinit"}}, None),
+        ({"job_id": "klt-sim-one", "worker_environment": {}}, None),
+        (_single(None), None),
+        (_single(MALFORMED), None),
+        (_single("/home/private/.spiceinit"), None),
         ({"fleet": []}, None),
+        # No job record (``job_records`` is empty): nothing was observed.
+        ({"fleet": [], **_single(NONE)}, None),
+        ({"worker_environment": {"ngspice_init": NONE}}, None),
         (_fleet(NONE, NONE, NONE), NONE),
         (_fleet(NONE, HOME), None),
         (_fleet(NONE, None), None),
@@ -91,15 +95,13 @@ def test_observed_is_the_common_observation_or_nothing(remote, expected):
 
 
 def test_observed_block_is_bounded_again_not_copied():
-    remote = {
-        "worker_environment": {
-            "ngspice_init": {
-                **HOME,
-                "lines": ["private home content"],
-                "path": "/home/private/.spiceinit",
-            }
+    remote = _single(
+        {
+            **HOME,
+            "lines": ["private home content"],
+            "path": "/home/private/.spiceinit",
         }
-    }
+    )
     assert init.observed_init(remote) == HOME
 
 
@@ -119,16 +121,9 @@ def test_unobserved_jobs_borrow_no_client_home(tmp_path, monkeypatch):
         _single(NONE),
         _fleet(HOME, NONE),
         _fleet(NONE, None),
-        {"fleet": [], **_single(NONE)},
         _fleet(NONE) | {"unfinished_shards": _UNFINISHED},
     ],
-    ids=[
-        "single",
-        "one-of-fleet",
-        "beside-unobserved",
-        "empty-fleet",
-        "beside-uncollected",
-    ],
+    ids=["single", "one-of-fleet", "beside-unobserved", "beside-uncollected"],
 )
 def test_warning_text_when_any_job_read_no_init(remote):
     message = init.batch_none_warning("batch", "ngspice", (), remote)
@@ -153,6 +148,8 @@ def test_warning_text_when_any_job_read_no_init(remote):
         ("batch", "ngspice", (), _single(HOME)),
         ("batch", "ngspice", (), _single(PIN)),
         ("batch", "ngspice", (), _fleet(HOME, PIN)),
+        ("batch", "ngspice", (), {"fleet": [], **_single(NONE)}),
+        ("batch", "ngspice", (), {"worker_environment": {"ngspice_init": NONE}}),
     ],
     ids=[
         "lines-declared",
@@ -166,6 +163,8 @@ def test_warning_text_when_any_job_read_no_init(remote):
         "home",
         "thread-pin",
         "fleet-without-none",
+        "empty-fleet",
+        "no-job-id",
     ],
 )
 def test_silent_outside_the_condition(backend, engine, declared, remote):
@@ -174,7 +173,8 @@ def test_silent_outside_the_condition(backend, engine, declared, remote):
 
 def test_observe_batch_init_changes_only_the_batch_runner_block(capsys):
     def observe(backend, engine, block, remote):
-        return init.observe_batch_init(block, backend, engine, (), remote)
+        run = SimpleNamespace(engine=engine, ngspice_init_lines=())
+        return init.observe_batch_init(block, run, backend, remote, {}, None)
 
     assert observe("batch", "ngspice", RUNNER, _single(NONE)) == {
         **RUNNER,

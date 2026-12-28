@@ -72,9 +72,15 @@ def restore_checkpoint(
     only when it names this request; otherwise its corners are counted in
     ``unverified_init_corners``.
     """
-    completed, loaded_engine_version, recorded, recorded_request, libraries, keyed = (
-        _load_checkpoint(checkpoint_path, fingerprint)
-    )
+    (
+        completed,
+        loaded_engine_version,
+        recorded,
+        recorded_request,
+        libraries,
+        keyed,
+        inits,
+    ) = _load_checkpoint(checkpoint_path, fingerprint)
     checkpoint = _Checkpoint(checkpoint_path, fingerprint)
     checkpoint.engine_identity = engine_identity
     if engine_identity is not None and (
@@ -89,14 +95,15 @@ def restore_checkpoint(
         completed, loaded_engine_version = {}, None
     if match_request and recorded_request not in (None, request_sha256):
         checkpoint.superseded_corners = len(completed)
-        completed, loaded_engine_version, libraries = {}, None, {}
+        completed, loaded_engine_version, libraries, inits = {}, None, {}, {}
     if not keyed and (recorded_request is None or recorded_request != request_sha256):
         checkpoint.unverified_init_corners = len(completed)
-        completed, loaded_engine_version, libraries = {}, None, {}
+        completed, loaded_engine_version, libraries, inits = {}, None, {}, {}
     if not completed or recorded_request == request_sha256:
         checkpoint.request_sha256 = request_sha256
     checkpoint.completed = dict(completed)
     checkpoint.worker_models_lib = libraries
+    checkpoint.worker_ngspice_init = inits
     checkpoint.engine_version = loaded_engine_version
     return completed, loaded_engine_version, checkpoint
 
