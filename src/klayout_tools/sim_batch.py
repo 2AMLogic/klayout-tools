@@ -155,9 +155,8 @@ from .sim_batch_kept_artifacts import (
 )
 from .sim_batch_launch import (
     RefusalWait,
-    _classify_launch_failure,
+    _classify_launch_failure,  # noqa: F401 - re-exported
     _verify_launch_limit,
-    hold_launch,
 )
 from .sim_batch_launch_seen import (
     _remote_state_note,  # noqa: F401 - re-exported
@@ -165,6 +164,7 @@ from .sim_batch_launch_seen import (
 )
 from .sim_batch_log import read_collected_log
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
+from .sim_batch_paid_launch import run_paid_launch
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
 from .sim_batch_pdk import _compare_staged_model_inputs
@@ -188,6 +188,7 @@ from .sim_batch_reattach import (
 )
 from .sim_batch_receipt import check_collected_netlist
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
+from .sim_batch_refusal import attach_through
 from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
@@ -374,7 +375,7 @@ from .sim_batch_knobs import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_launch_fields import launch_fields
-from .sim_batch_launch_record import LaunchRecord
+from .sim_batch_launch_record import LaunchRecord, confirmed_shard, unrecorded_launch
 from .sim_batch_models import (  # noqa: F401
     BATCH_MODELS_LIB_HOST_PATH_CODE,
     BATCH_MODELS_LIB_PDK_VAR_CODE,
@@ -1153,10 +1154,9 @@ def launch_job(
     immediately. Every launch gets the AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on such a refusal, and ``allocated`` when the fleet confirms an instance.
-    Once a launch in this process is refused for the shared vCPU budget, paid
-    launches run one at a time until one succeeds (#11274), and its backoff ends
-    early once a fleet status reading fits the hold it names (#11399); ``abort``
-    raises before a retry, or while queued there, once the client is interrupted.
+    A shared vCPU budget refusal serializes paid launches until one succeeds
+    (#11274); backoff ends early once a fleet status fits the named hold
+    (#11399). ``abort`` raises before a retry or while queued, once interrupted.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1179,17 +1179,10 @@ def launch_job(
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
                 config.announce_held()  # a retry launches without uploading
-                with hold_launch(abort), sim_batch_observer.launch_phase(on_phase):
-                    result = _run_checked(
-                        run,
-                        argv,
-                        _BATCH_LAUNCH_TIMEOUT_S,
-                        "batch-fleet-provision.sh launch",
-                        classify=_classify_launch_failure,
-                        launch_profile=config.image_profile,
-                        redact=config.bucket,
-                    )
-            allocated = sim_batch_observer.report_launched(job_id, result.stdout)
+                allocated = run_paid_launch(
+                    config, job_id, argv, run, on_phase=on_phase, abort=abort
+                )
+            sim_batch_observer.report_launched(job_id, allocated)
             if allocated:
                 on_phase("allocated")
             return tally.observed(allocated)
@@ -2231,6 +2224,8 @@ class _ShardManifest:
             # Commit the transition in memory only after its write succeeds.
             entries = {**self._entries, key: updated}
             self._flush_locked(entries)
+            if state == "launching" and self.unsaved:
+                raise unrecorded_launch(str(entry["job_id"]), self.path)
             self._entries = entries
 
     def mark_interrupted(self, index: int) -> None:
@@ -3089,7 +3084,7 @@ class _BatchFleetRun:
                     units = [point.corner_id for point in points]
                     manifest.record(index, job_id, _ids_digest(units), units=units)
                 return
-            if state != "allocated":
+            if state not in ("allocated", "launch_unknown", "launch_ended"):
                 self.watch.phase(index, state, job_id)
             if self.manifest is None:
                 return
@@ -3269,6 +3264,9 @@ class _BatchFleetRun:
         prior = reattach_entry(manifest, index, shard_points)
         job_id = None if manifest is None else manifest.planned_job_id(index)
         if manifest is not None and prior is not None:
+            prior = confirmed_shard(
+                self.config, manifest, index, prior, self.abortable_sleep
+            )
             prior_job = str(prior["job_id"])
             result = _try_reattach_job(
                 lambda: self._run_job(
@@ -3554,12 +3552,13 @@ def _submit_batch_shards(
                 manifest.mark(index, "submitted")
                 state = "submitted"
             if state == "submitted":
-                launch_process.interruptible(launch_job)(
-                    config,
-                    job_id,
-                    runner=runner,
-                    on_phase=partial(manifest.mark, index),
-                )
+                with attach_through(manifest.path):
+                    launch_process.interruptible(launch_job)(
+                        config,
+                        job_id,
+                        runner=runner,
+                        on_phase=partial(manifest.mark, index),
+                    )
                 manifest.mark(index, "launched")
             elif state == "launching":
                 print_diagnostic(

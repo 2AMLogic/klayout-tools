@@ -325,8 +325,7 @@ def test_top_layer_without_direction_leaves_the_window_enclosed(tmp_path, monkey
         ("WIDTH 0.2 ;", ""),
         (
             "SPACING 0.2 ;",
-            "SPACINGTABLE PARALLELRUNLENGTH 0.0\n    WIDTH 0.1 0.2 ;\n"
-            "  SPACINGTABLE INFLUENCE\n    WIDTH 0.4 WITHIN 1.0 SPACING 0.5 ;",
+            "SPACINGTABLE INFLUENCE\n    WIDTH 0.4 WITHIN 1.0 SPACING 0.5 ;",
         ),
         ("SPACING 0.2 ;", 'PROPERTY LEF58_SPACING "SPACING 0.49 ;" ;'),
     ],

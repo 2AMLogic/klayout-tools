@@ -297,6 +297,7 @@ from .lvs_include_closure import (
 )
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
+from .lvs_layout_connectivity import layout_connectivity_replay
 from .lvs_mismatch import (
     _apply_tolerance_snaps,  # noqa: F401
     _build_mismatches,  # noqa: F401
@@ -1798,7 +1799,7 @@ def _reconstruct_lvs_request(
         # roles included; a report without the echo replays without one.
         layout_spec.update(_label_layers_replay(committed))
         # Replay the applied connectivity and DEF naming options.
-        layout_spec.update(_layout_connectivity_replay(committed))
+        layout_spec.update(layout_connectivity_replay(committed))
         # Issue #2853: replay the cell-level black-box abstraction too.
         layout_spec.update(_layout_abstraction_replay(committed))
         layout_spec.update(ignore_devices_replay(committed))
@@ -2231,20 +2232,6 @@ def _parse_layout_label_layers(
     return overrides
 
 
-def _layout_connectivity_replay(committed: dict[str, Any]) -> dict[str, Any]:
-    """Rebuild the layout-side DEF and implicit-connect options for replay.
-    ``join_same_named_nets`` and ``def_pins`` pass through verbatim, so a
-    malformed recorded value is rejected by the request parsers on replay."""
-    replay: dict[str, Any] = {}
-    if "join_same_named_nets" in committed:
-        replay["join_same_named_nets"] = committed["join_same_named_nets"]
-    if committed.get("def_net_names") is True:
-        replay["def_net_names"] = True
-    if committed.get("def_pins") is not None:
-        replay["def_pins"] = committed["def_pins"]
-    return replay
-
-
 def _label_layers_echo(
     label_layers: Mapping[str, tuple[int, int] | None] | None,
 ) -> dict[str, Any]:
@@ -2307,6 +2294,7 @@ def _resolve_layout(
     apply_resistor_fixed_offset: bool = True,
     deck_missing_findings_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    hierarchical: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2417,6 +2405,14 @@ def _resolve_layout(
     half. ``deck_missing_findings_out`` (same issue), like
     ``ignored_device_cells_out``, is an optional output collector for the
     ``device.deck_missing`` warnings (:mod:`klayout_tools.lvs_deck_x_cards`).
+
+    ``hierarchical`` (issue #11418, ``request.layout.hierarchical``) forwards
+    the opt-in to :func:`~klayout_tools.extract.extract_netlist_from_layout`
+    for the ``layout.file`` shape: inline extraction keeps the layout
+    hierarchy through KLayout's native device and connectivity extraction
+    and flattens afterwards, so each repeated cell definition is extracted
+    once. ``False`` (the default) is the unchanged flat path; ``True`` with
+    any input the opt-in does not model is an :class:`LvsError` naming it.
     """
     import klayout.db as kdb
 
@@ -2519,6 +2515,7 @@ def _resolve_layout(
                 extractor_out=extractor_out,
                 ignore_devices_in_cells=ignore_devices_in_cells,
                 ignored_device_cells_out=ignored_device_cells_out,
+                hierarchical=hierarchical,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc

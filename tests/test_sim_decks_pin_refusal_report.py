@@ -332,7 +332,7 @@ def test_the_kept_report_reaches_the_envelope_of_a_run_and_of_a_set_member():
     )
 
     assert refusal_fields(exc) == {"collected_report": "/out/report.unvouched.json"}
-    assert raised_fields(exc, [], "/out")["error"] == {
+    assert raised_fields(exc, [], "/out", "request.json")["error"] == {
         "message": "refused",
         "code": sim.ENGINE_VERSION_UNMET_CODE,
         "collected_report": "/out/report.unvouched.json",
