@@ -351,3 +351,49 @@ def test_roles_without_gate_rows_measure_no_gate_geometry():
     state = _GroundMeasurements(num_metals=0)
     measure_coupling_regions(None, None, deck, layer_index, parasitics, state)
     assert state.role_regions == {}
+
+
+@pytest.mark.parametrize("priced", [False, True])
+def test_diffusion_cut_connects_device_face_to_its_promoted_pin(tmp_path, priced):
+    prices = {
+        role: {"name": role, "nominal_ohm": 7.0} for role in ("nfet_sd", "pfet_sd")
+    }
+    _, by_net = _run(
+        tmp_path,
+        _document(diffusion_contacts=prices if priced else None),
+        resistance_graph=True,
+        resistance_graph_r_cut_ohm=2.0,
+    )
+    for name in ("S", "D"):
+        graph = by_net[name]["resistance_graph"]
+        face, pin = graph["terminal_details"]
+        assert (face["site"], face["roles"]) == ("device_face", ["nfet_sd"])
+        assert pin["name"].startswith(f"pin:{name}@")
+        assert graph["resistance_source"] == "graph"
+        assert graph["pair_cut_resistance_ohm"][0][1] == pytest.approx(4.0)
+        assert graph["selected_resistance_ohm"] == graph["pair_resistance_ohm"][0][1]
+
+
+def test_default_cut_inventory_counts_both_declared_cuts(tmp_path):
+    _, by_net = _run(tmp_path, _document())
+    for name, lower, level in (
+        ("G", "poly", "gate_contact"),
+        ("S", "nfet_sd", "diff_contact"),
+        ("D", "nfet_sd", "diff_contact"),
+    ):
+        assert by_net[name]["unlisted_cut_count"] == 0
+        assert {
+            (cut["lower_role"], cut["upper_role"], cut["cut_count"], cut["ohm_per_cut"])
+            for cut in by_net[name]["cut_landings"]
+        } == {(lower, level, 1, None), (level, "metal0", 1, None)}
+
+
+def test_sub_metal_port_refusal_identifies_unsupported_layer(tmp_path):
+    ports = (
+        {"name": "a", "net": "S", "layer": "diff_contact", "edge": "left"},
+        {"name": "b", "net": "S", "layer": "metal0", "edge": "right"},
+    )
+    with pytest.raises(
+        ExtractError, match="unsupported measurement port layer 'diff_contact'"
+    ):
+        _run(tmp_path, _document(), resistance_graph=True, resistance_ports=ports)

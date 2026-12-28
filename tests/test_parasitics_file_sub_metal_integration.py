@@ -233,3 +233,125 @@ def test_curated_extended_deck_preserves_json_option_error(tmp_path, capsys):
     expected = json.loads(capsys.readouterr().err)
     assert main([*args, "--parasitics-file", str(path)]) == 1
     assert json.loads(capsys.readouterr().err) == expected
+
+
+def test_abstracted_poly_pin_connects_at_remote_declared_cut(tmp_path):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    leaf = layout.create_cell("LEAF")
+    leaf.shapes(layout.layer(30, 0)).insert(kdb.Box(0, 0, 1000, 500))
+    leaf.shapes(layout.layer(30, 10)).insert(kdb.Text("P", 100, 250))
+    top = layout.create_cell("TOP")
+    top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
+    for layer in (950, 951, 952):
+        top.shapes(layout.layer(layer, 0)).insert(kdb.Box(900, 100, 1050, 350))
+    top.shapes(layout.layer(34, 0)).insert(kdb.Box(850, 0, 1500, 500))
+    top.shapes(layout.layer(34, 10)).insert(kdb.Text("PAD", 1250, 250))
+    level = {
+        "name": "gate_contact",
+        "layer": "950/0",
+        "cuts": [
+            {"name": "down", "layer": "951/0", "joins": "poly"},
+            {"name": "up", "layer": "952/0", "joins": 0},
+        ],
+    }
+    gds, spice = tmp_path / "poly.gds", tmp_path / "poly.spice"
+    coeff = write_file(tmp_path, curated_document("gf180mcu", sub_metals=[level]))
+    layout.write(str(gds))
+    run_extract(
+        str(gds),
+        "gf180mcu",
+        parasitics_file=str(coeff),
+        output=str(spice),
+        abstract_cell_patterns=("LEAF",),
+    )
+    assert "XLEAF_0 PAD LEAF" in spice.read_text().splitlines()
+
+
+@pytest.mark.parametrize(
+    ("gap", "taper", "lookback", "expected"),
+    [
+        (0, 0, 0.0, 0.0),
+        (20, 0, 0.02, 0.0),
+        (20, 0, 0.0201, 0.1),
+        (20, 2, 0.0201, 0.005),
+    ],
+)
+def test_named_cross_layer_lookback(tmp_path, gap, taper, lookback, expected):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    # Label the sub-metal through a pad at its far end on metal1.
+    top.shapes(layout.layer(120, 0)).insert(kdb.Box(-100, 0, 0, 500))
+    top.shapes(layout.layer(122, 0)).insert(kdb.Box(-90, 20, -70, 40))
+    top.shapes(layout.layer(103, 0)).insert(kdb.Box(-100, 0, -50, 100))
+    top.shapes(layout.layer(103, 10)).insert(kdb.Text("A", -80, 30))
+    top.shapes(layout.layer(102, 0)).insert(
+        kdb.Polygon(
+            [
+                kdb.Point(gap, 0),
+                kdb.Point(gap + taper, 500),
+                kdb.Point(gap + taper + 100, 500),
+                kdb.Point(gap + 100, 0),
+            ]
+        )
+    )
+    top.shapes(layout.layer(102, 10)).insert(kdb.Text("B", gap + 50, 250))
+    level = {**DIFF_CONTACT, "cuts": [{"name": "up", "layer": "122/0", "joins": 1}]}
+    doc = _document(
+        sub_metals=[level],
+        cross_layer_sidewalls=[
+            {
+                "role_a": "diff_contact",
+                "role_b": 0,
+                "cap_ff_um": 0.2,
+                "lookback_um": lookback,
+            }
+        ],
+    )
+    gds = tmp_path / "parallel.gds"
+    layout.write(str(gds))
+    report = run_extract(
+        str(gds),
+        None,
+        parasitics=True,
+        critical_net_all=True,
+        parasitics_file=str(write_file(tmp_path, doc)),
+    )
+    assert report["parasitics"]["cc_count"] == int(expected > 0)
+    assert report["parasitics"]["total_coupling_capacitance_ff"] == pytest.approx(
+        expected, abs=0.00002
+    )
+
+
+def test_cut_inventory_adds_layers_of_one_type_and_counts_one_sided_cuts(tmp_path):
+    from test_parasitics_file_sub_metals import _layout
+
+    layout = _layout()
+    shapes = layout.top_cell().shapes(layout.layer(123, 0))
+    # The first cut lands on both source conductors. The second lands on the
+    # same sub-metal but lies below the end of the labelled metal pad.
+    shapes.insert(kdb.Box(140, 380, 200, 440))
+    shapes.insert(kdb.Box(140, 100, 200, 120))
+    level = {
+        **DIFF_CONTACT,
+        "cuts": [
+            *DIFF_CONTACT["cuts"],
+            {"name": "second_up", "layer": "123/0", "joins": 0},
+        ],
+    }
+    # Landings remain physical even when the file omits the level's own R/C.
+    for key in RC:
+        level.pop(key)
+    doc = _document(sub_metals=[level])
+    gds = tmp_path / "cuts.gds"
+    layout.write(str(gds))
+    report = run_extract(
+        str(gds), None, parasitics=True, parasitics_file=str(write_file(tmp_path, doc))
+    )
+    source = next(n for n in report["parasitics"]["nets"] if n["net"] == "S")
+    assert source["unlisted_cut_count"] == 1
+    assert [
+        (cut["lower_role"], cut["upper_role"], cut["cut_count"])
+        for cut in source["cut_landings"]
+    ] == [("diff_contact", "metal0", 2), ("nfet_sd", "diff_contact", 1)]

@@ -6308,8 +6308,6 @@ def _extract_netlist(
             contact,
             (tap_substrate_outside, *tap_substrate_isolated),
         )
-    # Connect terminal poly and retain its probe layers for abstract-pin wiring (#7663).
-    poly_probes = connect_terminal_poly(l2n, terminal_poly_cover, poly, contact)
     # Re-join an abstracted macro's own well to the contact/metal stack its
     # tie was contacted up through (issue #2398) -- the `tap`/`nwell`/
     # `contact` triangle above, restricted to the well-tie geometry erasure
@@ -6336,7 +6334,12 @@ def _extract_netlist(
         l2n.connect(f_nfet_sd, contact)
         l2n.connect(f_pfet_sd, contact)
     l2n.connect(poly, contact)
-    connect_sub_metals(l2n, deck, sub_metal_regions, poly, diffusion, metals)
+    poly_cuts = connect_sub_metals(
+        l2n, deck, sub_metal_regions, poly, diffusion, metals
+    )
+    poly_probes = connect_terminal_poly(
+        l2n, terminal_poly_cover, poly, contact, *poly_cuts
+    )
     _split_terminal.connect_terminals(l2n, resistors, contact)
 
     connect_metal_stack(l2n, contact, metals, vias, metal_labels)

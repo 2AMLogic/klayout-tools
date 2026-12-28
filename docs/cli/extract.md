@@ -7242,7 +7242,9 @@ gate region are paired with it (a spatial query), so the cost follows the
 number of gates and what is drawn beside them. A qualifying conductor can
 include routing or belong to the substrate reference net. At 0.2 fF/µm,
 a 0.5 µm gate edge 0.02 µm from a bar couples 0.1 fF. Separation must be
-strictly below `lookback_um`, and zero lookback disables the row.
+strictly below `lookback_um`, and zero lookback disables the row. For a
+tapered contact only the portion of the facing edge inside the limit
+contributes. Rows with zero capacitance contribute no pair or SPICE card.
 The `poly` row excludes the gate edge, and `cross_layer_pairs` lists
 `["gate", <role>]` beside the `["poly", <role>]` entries so the report
 says which declaration fed a pair. On a deck-less run, gate rows require
@@ -7287,7 +7289,10 @@ Diffusion cuts require `layers.active` and `layers.nwell` on a deck-less run.
 The level joins nets, takes part in the resistance graph, and reports
 `by_layer[]` under its name. The graph treats these cuts as ideal
 connections by default and uses the uniform `--resistance-graph-r-cut`
-value when supplied. The lumped `R` of each conductor a
+value when supplied. A cut joining diffusion can connect a MOS device face
+to its labelled pin in that graph. The default cut inventory includes each
+declared cut, with `ohm_per_cut: null` for a two-sided landing because the
+file declares its geometry alone. The lumped `R` of each conductor a
 cut joins (the level and the other end) treats that cut's shapes as a port.
 On a net with `sub_metals` cuts on poly, the dead-end gate-poly split is not
 computed. Every `sub_metals` layer must be distinct from all effective
@@ -10507,8 +10512,8 @@ The `cut_landings[]` entry fields:
 
 | Field | Type | Description |
 |---|---|---|
-| `lower_role` | string | The conductor the cut lands **from**: `poly`, `metal<i>`, or a MOS source/drain role (`nfet_sd`, `pfet_sd`). |
-| `upper_role` | string | The conductor it lands **on**: `metal<i>` -- `metal0` for a contact, `metal<i + 1>` for via layer `i`. |
+| `lower_role` | string | The lower conductor role (`poly`, `nfet_sd`, `pfet_sd`, a named sub-metal or `metal<i>`). |
+| `upper_role` | string | The upper conductor role (a named sub-metal or `metal<i>`). A cut between two named levels uses the declaring level as its upper role. |
 | `cut_count` | integer | Cuts of this landing type on the net. One merged cut-layer polygon is one cut. |
 | `ohm_per_cut` | number \| `null` | The deck's per-cut resistance for this role pair at the selected corner (`CutRC.nominal_ohm`, after `--deck-option parasitic_corner=...` is applied). `null` when the deck curates no value for the pair. |
 
@@ -10520,14 +10525,14 @@ The `cut_landings[]` entry fields:
   derived from it, `resistance_ohm`, `by_layer[]`, `terminals[]` and the
   written SPICE are unchanged, and `model_revision` stays at its value.
 - **A landing is a cut that overlaps a conductor on both sides.** The
-  conductors are the metal levels with a coefficient, MOS source/drain, and
+  conductors are the metal levels, named sub-metals, MOS source/drain and
   poly. Poly counts even where the deck curates no poly sheet resistance:
   `sg13g2` has none but prices the poly contact at 15 ohm, so its gate nets
   list their contacts at that price, and `sg13cmos5l`, which prices neither,
   lists them at `null`.
 - **`unlisted_cut_count` counts every other cut on the net.** Examples are a
   well tap, a contact to a device layer other than MOS source/drain, a MiM
-  top-plate via, a cut to a metal level with no coefficient, a cut that only
+  top-plate via, a cut with an absent landing conductor, a cut that only
   abuts its conductor, and on `asap7` each `V0` contact and source/drain
   trench contact, which land on local interconnect. The star leaves these
   out as well, and the count carries no price even where the deck has one

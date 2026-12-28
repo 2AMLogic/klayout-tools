@@ -297,13 +297,13 @@ def test_device_only_leg_skips_a_coefficient_only_file(tmp_path):
 def test_gate_pass_only_measures_nearby_nets(tmp_path, monkeypatch):
     """Distant nets add no facing-length measurements."""
     calls = []
-    measure = extract_parasitics_cross._gate_facing_length_um
+    measure = extract_parasitics_cross._facing_length_um
 
     def counting(*args):
         calls.append(args)
         return measure(*args)
 
-    monkeypatch.setattr(extract_parasitics_cross, "_gate_facing_length_um", counting)
+    monkeypatch.setattr(extract_parasitics_cross, "_facing_length_um", counting)
     layout = _layout()
     top = layout.top_cell()
     for i in range(20):

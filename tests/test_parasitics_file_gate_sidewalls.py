@@ -172,7 +172,7 @@ def test_gate_lookback_is_exclusive(tmp_path, source_x, lookback, expected_ff):
 
 
 def test_gate_lookback_resolves_off_grid_diagonal_spacing():
-    from klayout_tools.extract_parasitics_cross import _gate_facing_length_um
+    from klayout_tools.extract_parasitics_cross import _facing_length_um
 
     gate = kdb.Region(
         kdb.Polygon(
@@ -181,8 +181,8 @@ def test_gate_lookback_resolves_off_grid_diagonal_spacing():
     )
     target = gate.moved(0, 59)
     # Opposite edges are 29 / sqrt(2) DBU apart, between these two limits.
-    assert _gate_facing_length_um(gate.edges(), target, 20.4, 0.001) == 0
-    assert _gate_facing_length_um(gate.edges(), target, 20.6, 0.001) > 0.68
+    assert _facing_length_um(gate.edges(), target, 20.4, 0.001) == 0
+    assert _facing_length_um(gate.edges(), target, 20.6, 0.001) > 0.68
 
 
 def test_gate_sidewalls_follow_drawn_poly_edges(tmp_path):
@@ -326,3 +326,56 @@ def test_cross_layer_row_accepts_a_sub_metal_role_name(tmp_path):
         ExtractError, match="cross_layer_sidewalls\\[0\\].role_b must be.*'li'"
     ):
         _run(tmp_path, doc)
+
+
+@pytest.mark.parametrize("rise", [2, -2])
+def test_tapered_contact_charges_only_the_gate_within_lookback(tmp_path, rise):
+    layout = _layout()
+    bars = layout.top_cell().shapes(layout.layer(102, 0))
+    source = next(bar for bar in bars.each() if bar.bbox().left > 0)
+    source.delete()
+    x = 120 if rise > 0 else 122
+    bars.insert(
+        kdb.Polygon(
+            [
+                kdb.Point(x, 0),
+                kdb.Point(x + rise, 500),
+                kdb.Point(x + rise + 100, 500),
+                kdb.Point(x + 100, 0),
+            ]
+        )
+    )
+    _, by_net, _ = _run(
+        tmp_path, _document(gate_sidewalls=[_gate_row(lookback=0.0201)]), layout
+    )
+    # The gap increases from 20 to 22 nm over 500 nm: about 25 nm qualifies.
+    assert _coupled(by_net, "G", "S")["capacitance_ff"] == pytest.approx(
+        0.005, abs=0.00002
+    )
+    assert _coupled(by_net, "G", "D")["capacitance_ff"] == pytest.approx(0.1)
+
+
+def test_zero_coefficient_neither_emits_nor_attributes_charge(tmp_path):
+    doc = _document(gate_sidewalls=[_gate_row(cap=0)])
+    para, by_net, cards = _run(tmp_path, doc)
+    assert (para["cc_count"], by_net["G"]["coupled"], cards) == (0, [], [])
+    doc["cross_layer_sidewalls"] = [
+        {
+            "role_a": "poly",
+            "role_b": 0,
+            "cap_ff_um": CAP_FF_UM,
+            "lookback_um": LOOKBACK_UM,
+        }
+    ]
+    para, by_net, cards = _run(tmp_path, doc, critical_net_all=True)
+    assert para["cc_count"] == len(cards) == 2
+    assert _coupled(by_net, "G", "S")["cross_layer_pairs"] == [["poly", 0]]
+
+
+def test_two_contacts_facing_the_same_gate_span_count_it_once():
+    from klayout_tools.extract_parasitics_cross import _facing_length_um
+
+    edge = kdb.Edges(kdb.Edge(100, 500, 100, 0))
+    contacts = kdb.Region(kdb.Box(120, 0, 125, 250))
+    contacts.insert(kdb.Box(126, 230, 131, 500))
+    assert _facing_length_um(edge, contacts, 30.1, 0.001) == pytest.approx(0.5)

@@ -101,20 +101,13 @@ def _graph_landings_and_ports(
     from .extract_resistance_graph import LandingInput, PortInput
 
     region_of = {name: region for name, _rs, region, _drawn in roles}
-    joins: list[tuple[kdb.Region, list[str], str, bool]] = []
+    joins: list[tuple[kdb.Region, Sequence[str], str, bool]] = []
     if contacts is not None:
         joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0", False))
     joins.extend(
         (via, [f"metal{i}"], f"metal{i + 1}", False) for i, via in enumerate(vias)
     )
-    for level, target, region in sub_metals:
-        if isinstance(target, int):
-            lower_names = [f"metal{target}"]
-        elif target == "diffusion":
-            lower_names = [*MOS_SD_ROLES, target]
-        else:
-            lower_names = [target]
-        joins.append((region, lower_names, level, True))
+    joins.extend((cut.region, *cut.role_pair(), True) for cut in sub_metals)
 
     landings: list[LandingInput] = []
     cuts: list[GraphCut] = []
@@ -163,7 +156,7 @@ def _graph_landings_and_ports(
                     graph_port_name("via", box, dbu), ((attached[0], patch),)
                 )
                 terminals.setdefault(port.name, port)
-                if upper == "metal0" and lower is None:
+                if cut_region is contacts and upper == "metal0" and lower is None:
                     metal_only_contacts.insert(polygon)
     landings.sort(
         key=lambda lnd: (
@@ -210,7 +203,9 @@ class ResistanceGraphCollector:
         # Index the source/drain layers once for all terminal footprint queries.
         self._sd_layers = (
             mos_sd_layers(l2n, extraction_deck.mos_flavours)
-            if enabled and deck and deck.diffusion_contacts
+            if enabled
+            and deck
+            and (deck.diffusion_contacts or extraction_deck.sub_metals)
             else None
         )
         self._plates = (
@@ -248,8 +243,17 @@ class ResistanceGraphCollector:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
         if self._enabled:
             contacts, vias, sub_metals = self._landings[net]
+            # Only cuts that actually join diffusion can locate a MOS terminal.
+            sd_contacts = (
+                contacts if self._deck and self._deck.diffusion_contacts else None
+            )
+            for cut in sub_metals:
+                if cut.joins == "diffusion":
+                    sd_contacts = (
+                        cut.region if sd_contacts is None else sd_contacts + cut.region
+                    )
             mos_roles, mos_ports = mos_graph_inputs(
-                self._l2n, net, self._sd_layers, contacts, dbu
+                self._l2n, net, self._sd_layers, sd_contacts, dbu
             )
             plate_ports, unattached = capacitor_plate_ports(
                 self._l2n, net, self._plates, dbu

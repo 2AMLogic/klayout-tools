@@ -35,10 +35,12 @@ an empty ``cut_landings`` with a zero count is a net without cuts.
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from .extract_cut_resistance import cut_resistance_resolver
 from .extract_graph_mos import MOS_SD_ROLES, mos_sd_layers
+from .extract_sub_metals import conductor_key
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -46,6 +48,7 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck, ParasiticsDeck
+    from .extract_sub_metals import SubMetalLanding
 
 #: The conductor roles a contact-layer cut lands from, in the priority order
 #: ``--resistance-graph`` resolves a cut that touches more than one of them:
@@ -193,19 +196,29 @@ class CutLandingInventory:
         )
         self._side_cuts = tuple(_side_cut_layers(l2n, deck))
         self._resolve = cut_resistance_resolver(None, parasitics_deck)
+        self._level_indices = {
+            level.name: l2n.layer_index(conductor_key(level))
+            for level in deck.sub_metals
+        }
+        self._sub_metals: Sequence[SubMetalLanding] = ()
         self._net: kdb.Net | None = None
         self._contacts: kdb.Region | None = None
         self._vias: Sequence[kdb.Region] = ()
         self._conductors: dict[str, kdb.Region] = {}
 
     def begin_net(
-        self, net: kdb.Net, contacts: kdb.Region | None, vias: Sequence[kdb.Region]
+        self,
+        net: kdb.Net,
+        contacts: kdb.Region | None,
+        vias: Sequence[kdb.Region],
+        sub_metals: Sequence[SubMetalLanding] = (),
     ) -> None:
         """Start ``net`` with its cut-layer geometry, as :func:`_net_port_regions`
         read it (``contacts`` ``None`` when the deck registers no contact layer)."""
         self._net = net
         self._contacts = contacts
         self._vias = vias
+        self._sub_metals = sub_metals
         self._conductors = {}
 
     def add_role(self, name: str, region: kdb.Region) -> None:
@@ -220,8 +233,6 @@ class CutLandingInventory:
         conductors = source_drain_regions(self._l2n, net, self._source_drain_layers)
         if self._poly_index is not None:
             conductors["poly"] = self._l2n.polygons_of_net(net, self._poly_index)
-        if "metal0" in self._conductors:
-            conductors["metal0"] = self._conductors["metal0"]
         return conductors
 
     def _side_cut_count(self, net: kdb.Net) -> int:
@@ -250,22 +261,28 @@ class CutLandingInventory:
         """
         net = self._net
         assert net is not None, "begin_net() must precede finish_net()"
-        counts: dict[tuple[str, str], int] = {}
+        counts: Counter[tuple[str, str]] = Counter()
         unlisted = self._side_cut_count(net)
+        conductors = self._conductors
+        cuts = [(cut.region, *cut.role_pair()) for cut in self._sub_metals]
         if self._contacts is not None and not self._contacts.is_empty():
-            counts, unlisted_contacts = count_landings(
-                self._contacts.merged(),
-                _CONTACT_LOWER_ROLES,
-                "metal0",
-                self._contact_conductors(net),
+            cuts.append((self._contacts, _CONTACT_LOWER_ROLES, "metal0"))
+        if cuts:
+            conductors.update(self._contact_conductors(net))
+        if self._sub_metals:
+            conductors.update(
+                (name, self._l2n.polygons_of_net(net, index))
+                for name, index in self._level_indices.items()
             )
-            unlisted += unlisted_contacts
-        for level, via in enumerate(self._vias):
-            landings, unlisted_vias = count_landings(
-                via.merged(), (f"metal{level}",), f"metal{level + 1}", self._conductors
+        cuts.extend(
+            (via, (f"metal{i}",), f"metal{i + 1}") for i, via in enumerate(self._vias)
+        )
+        for region, lower_roles, upper in cuts:
+            landings, other = count_landings(
+                region.merged(), lower_roles, upper, conductors
             )
             counts.update(landings)
-            unlisted += unlisted_vias
+            unlisted += other
         return {
             "cut_landings": [
                 {

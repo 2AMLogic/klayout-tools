@@ -183,8 +183,8 @@ def resolve_resistance_ports(
     for port in ports:
         if port.layer not in roles:
             raise ExtractError(
-                f"{FLAG} {port.name!r}: this deck has no sheet resistance for "
-                f"layer {port.layer!r} (available: {', '.join(roles)})"
+                f"{FLAG} {port.name!r}: unsupported measurement port layer "
+                f"{port.layer!r} (available: {', '.join(roles)})"
             )
     return ports
 

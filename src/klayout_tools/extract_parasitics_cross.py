@@ -41,8 +41,9 @@ implementation module, not part of the public API**.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from decimal import Decimal
-from math import ceil
+from math import ceil, hypot, sqrt
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
@@ -135,62 +136,118 @@ def _accumulate_role_pair(
     :func:`compute_cross_layer_coupling` owns. ``critical_nets`` ``None``
     (a gate-sidewall row) admits every pair; an empty selection none."""
     roles = row.roles
-    if gate_edges is None:
-        lookback_dbu = max(1, round(row.lookback_um / dbu))
-        gate_lookback = 0.0
-    else:
-        gate_lookback = float(Decimal(str(row.lookback_um)) / Decimal(str(dbu)))
-        if gate_lookback <= 0.0:
-            return
-        lookback_dbu = ceil(gate_lookback)
+    if row.cap_ff_um == 0 or row.lookback_um == 0:
+        return
+    lookback = float(Decimal(str(row.lookback_um)) / Decimal(str(dbu)))
+    radius = ceil(lookback)
+    # Files using only the original poly/indexed-metal roles retain their
+    # grid-based measurement. Gate and named-level rows use the physical limit.
+    legacy_grid = all(role == POLY_ROLE or isinstance(role, int) for role in roles)
+    grid_limit = max(1, round(row.lookback_um / dbu))
     nets_b = list(regions_b.items())
     near = _neighbour_index([region for _net, region in nets_b])
     for net_a, region_a in regions_a.items():
         a_is_critical = critical_nets is None or (
             spice_safe_net_name(net_names[net_a]) in critical_nets
         )
-        halo_bbox = region_a.bbox().enlarged(lookback_dbu)
-        for position in near(region_a, lookback_dbu):
+        source = region_a if gate_edges is None else gate_edges.get(net_a)
+        if source is None:
+            continue
+        halo_bbox = region_a.bbox().enlarged(radius)
+        for position in near(region_a, radius):
             net_b, region_b = nets_b[position]
             b_is_critical = critical_nets is None or (
                 spice_safe_net_name(net_names[net_b]) in critical_nets
             )
-            if not (a_is_critical or b_is_critical):
+            if net_a is net_b or not (a_is_critical or b_is_critical):
                 continue
-            if gate_edges is None:
+            if legacy_grid:
                 facing_length_um = _lateral_facing_length_um(
-                    net_a, region_a, net_b, region_b, halo_bbox, lookback_dbu, dbu
+                    net_a, region_a, net_b, region_b, halo_bbox, grid_limit, dbu
                 )
             else:
-                if net_a is net_b or net_a not in gate_edges:
-                    continue
-                facing_length_um = _gate_facing_length_um(
-                    gate_edges[net_a], region_b, gate_lookback, dbu
-                )
-            if not facing_length_um:
+                facing_length_um = _facing_length_um(source, region_b, lookback, dbu)
+            charge = (facing_length_um or 0.0) * row.cap_ff_um
+            if not charge:
                 continue
             key = _net_pair_key(net_ids[net_a], net_ids[net_b])
-            cross_ff[key] = cross_ff.get(key, 0.0) + facing_length_um * row.cap_ff_um
+            cross_ff[key] = cross_ff.get(key, 0.0) + charge
             contributing.setdefault(key, set()).add(roles)
 
 
-def _gate_facing_length_um(
-    physical_edges: kdb.Edges,
+def _edge_coordinates(edge: kdb.Edge, point: kdb.Point) -> tuple[float, float]:
+    """Distance along the directed edge and signed distance to its line, in DBU."""
+    dx, dy = edge.dx(), edge.dy()
+    x, y = point.x - edge.x1, point.y - edge.y1
+    length = hypot(dx, dy)
+    return (dx * x + dy * y) / length, (dx * y - dy * x) / length
+
+
+def _facing_interval(
+    source: kdb.Edge, target: kdb.Edge, radius: float
+) -> tuple[float, float] | None:
+    """The interval along source within the open radius on target's outer side.
+
+    In target coordinates the Euclidean neighbourhood is a rectangle with
+    round ends. Keep sub-DBU interval endpoints until lengths have been summed.
+    """
+    import klayout.db as kdb
+
+    start = _edge_coordinates(target, source.p1)
+    stop = _edge_coordinates(target, source.p2)
+    if min(start[1], stop[1]) >= radius:
+        return None
+    line = kdb.DEdge(*start, *stop)
+    length = hypot(target.dx(), target.dy())
+    # Clip to the exterior half-plane as well as the finite source edge.
+    window = line.clipped(kdb.DBox(-radius, 0, length + radius, radius))
+    if window is None:
+        return None
+    origin = line.p1
+    bounds: list[float] = []
+    middle = line.clipped(kdb.DBox(0, 0, length, radius))
+    if middle is not None:
+        bounds.extend((origin.distance(middle.p1), origin.distance(middle.p2)))
+    for endpoint in (target.p1, target.p2):
+        along, height = _edge_coordinates(source, endpoint)
+        if abs(height) < radius:
+            half = sqrt((radius - abs(height)) * (radius + abs(height)))
+            bounds.extend((along - half, along + half))
+    if not bounds:
+        return None
+    lo = max(origin.distance(window.p1), min(bounds))
+    hi = min(origin.distance(window.p2), max(bounds))
+    return (lo, hi) if hi > lo else None
+
+
+def _facing_length_um(
+    source: kdb.Edges | kdb.Region,
     target: kdb.Region,
     lookback_dbu: float,
     dbu: float,
 ) -> float:
-    """Measure only the facing parts of the gate's physical poly edges."""
+    """Union the qualifying spans on each physical edge facing this target."""
     import klayout.db as kdb
 
-    # The integer-grid check can round an oblique gap up to the candidate
-    # cutoff. Allow one extra DBU here and apply the actual distance below.
-    facing = kdb.Edges()
-    candidates = physical_edges.separation_check(target.edges(), ceil(lookback_dbu) + 1)
+    spans: dict[kdb.Edge, list[tuple[float, float]]] = defaultdict(list)
+    # An integer check finds candidates. Request the original edges because
+    # the endpoints of a partial oblique marker are rounded to the DBU grid.
+    search_radius = ceil(lookback_dbu) + 1
+    if isinstance(source, kdb.Edges):
+        candidates = source.separation_check(target.edges(), search_radius, True)
+    else:
+        candidates = source.separation_check(target, search_radius, True)
     for pair in candidates.each():
-        if pair.to_dtype(1.0).distance() < lookback_dbu:
-            facing.insert(pair.first)
-    return facing.length() * dbu
+        span = _facing_interval(pair.first, pair.second, lookback_dbu)
+        if span is not None:
+            spans[pair.first].append(span)
+    length = 0.0
+    for intervals in spans.values():
+        end = 0.0
+        for lo, hi in sorted(intervals):
+            length += max(0.0, hi - max(lo, end))
+            end = max(end, hi)
+    return length * dbu
 
 
 def compute_cross_layer_coupling(

@@ -91,13 +91,15 @@ def connect_sub_metals(
     poly: kdb.Region,
     diffusion: list[kdb.Region],
     metals: list[kdb.Region],
-) -> None:
+) -> list[kdb.Region]:
     """Join each level's conductor to every region its cuts name: the
     ``poly`` role, every MOS source/drain region, a ``metals`` index, or
     another level's conductor. A cut joining a metal index the deck lacks
-    joins nothing (the schema already refused one out of range)."""
+    joins nothing (the schema already refused one out of range). Return the
+    registered cuts that can also land on an abstracted cell's poly terminal."""
     from .decks.extraction_sub_metal import JOINS_DIFFUSION, JOINS_POLY
 
+    poly_cuts = []
     for level in deck.sub_metals:
         conductor = regions[conductor_key(level)]
         l2n.connect(conductor)
@@ -106,6 +108,7 @@ def connect_sub_metals(
             l2n.connect(conductor, cut_layer)
             if cut.joins == JOINS_POLY:
                 l2n.connect(cut_layer, poly)
+                poly_cuts.append(cut_layer)
             elif cut.joins == JOINS_DIFFUSION:
                 for region in diffusion:
                     l2n.connect(cut_layer, region)
@@ -114,12 +117,21 @@ def connect_sub_metals(
                     l2n.connect(cut_layer, metals[cut.joins])
             else:
                 l2n.connect(cut_layer, regions[conductor_key(_level(deck, cut.joins))])
+    return poly_cuts
 
 
 class SubMetalLanding(NamedTuple):
     level: str
     joins: str | int
     region: kdb.Region
+
+    def role_pair(self) -> tuple[tuple[str, ...], str]:
+        """Lower role candidates and upper role for graph and cut inventory."""
+        if isinstance(self.joins, int):
+            return (self.level,), f"metal{self.joins}"
+        if self.joins == "diffusion":
+            return ("nfet_sd", "pfet_sd", "diffusion"), self.level
+        return (self.joins,), self.level
 
 
 def sub_metal_landings(
