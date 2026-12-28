@@ -8898,10 +8898,12 @@ directory whose path has no whitespace or Tcl metacharacters ...`. Keep
 `.klt/place-and-route/` (or the request's `outputs.dir`) under a path free
 of those characters; the request's own inputs may stay where they are. A
 script `klt` names itself is never refused: a `hdl_toplevel` holding a
-metacharacter (a Yosys `$paramod\...` escaped identifier) is percent-encoded
-in `pnr_<top>_<stage>.tcl` and the route-SPEF, corner, ECO and macro-model
-scripts (`$` as `%24`, `\` as `%5C`), while the netlist, checkpoints and
-DEF keep the caller's spelling. The
+metacharacter (a Yosys `$paramod\...` escaped identifier) or `%` is
+percent-encoded in `pnr_<top>_<stage>.tcl` and the route-SPEF, corner, ECO and
+macro-model scripts (`$` as `%24`, `\` as `%5C`, `%` as `%25`). The corner,
+ECO and macro-model sessions name their other per-session files after the same
+encoded spelling; the stage netlists, checkpoints and DEF keep the caller's.
+The
 driver waits at most one second at a time so it can handle Ctrl-C, SIGTERM
 or SIGHUP during a stage (#9715). When a configured `stage_timeout_s`
 expires, the driver stops the engine process group and cleans up its recorded

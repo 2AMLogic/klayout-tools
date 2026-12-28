@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import FakePopen, fake_completed
+from helpers.subprocess_fakes import FakePopen, fake_completed, patch_openroad_run
 from klayout_tools import _openroad_engine as engine
 from klayout_tools import _openroad_io as io
 from klayout_tools import _openroad_launch as launch
@@ -24,11 +25,15 @@ from klayout_tools import _tcl, post_route_sta_multicycle
 from klayout_tools.cli import main
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from test_post_route_sta import (
+    _base_request,
+    _setup_success_env,
     _setup_verilog_success_env,
+    _sha256_of,
     _stub_openroad_success,
     _verilog_base_request,
     _write_request,
 )
+from test_sta_multicycle_run import _mcp_stdout, _stub_openroad_multicycle
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -119,8 +124,9 @@ def test_check_script_argument_is_an_os_error_naming_the_path_and_characters():
         "the script path '/x/a b$c/sta_top.tcl' contains ' ', '$', which "
         "OpenROAD re-evaluates as Tcl in its script argument; keep the run's "
         "files in a directory whose path has no whitespace or Tcl "
-        "metacharacters (klt sta: --work-dir DIR; place-and-route: request "
-        "outputs.dir)"
+        "metacharacters (klt sta: --work-dir DIR; synthesize and "
+        "place-and-route: request outputs.dir, as an absolute path when the "
+        "request's own directory holds them)"
     )
     assert launch._launch_failure_hint(refused.value) == ""
     launch.check_script_argument('/x/a"b{c}d]e#f/sta_top.tcl')
@@ -273,7 +279,7 @@ def test_multicycle_rerun_script_follows_the_same_rule(tmp_path, launches):
     )
 
 
-def test_script_stem_percent_encodes_only_the_metacharacters():
+def test_script_stem_percent_encodes_metacharacters_and_percent():
     """A script is named after a caller's identifier (``pnr_<top>_<stage>.tcl``,
     ``sta_<input stem>.tcl``); an ordinary name stays byte-for-byte, so every
     existing script name is unchanged, and a Yosys ``$paramod\\...`` top gets
@@ -281,6 +287,8 @@ def test_script_stem_percent_encodes_only_the_metacharacters():
     assert io.script_stem("gcd") == "gcd"
     assert io.script_stem('top#1~+"{}]') == 'top#1~+"{}]'
     assert io.script_stem("a b$c[d\\e;f\tg") == "a%20b%24c%5Bd%5Ce%3Bf%09g"
+    # `%` is encoded too, so a literal `%20` never lands on a space's script.
+    assert io.script_stem("a%20b") == "a%2520b" != io.script_stem("a b")
     assert io.stage_script_path("/w", "gcd", "route") == "/w/pnr_gcd_route.tcl"
     assert io.stage_script_path("/w", "a b", "route") == "/w/pnr_a%20b_route.tcl"
 
@@ -312,3 +320,109 @@ def test_klt_sta_names_its_script_safely_after_a_netlist_with_a_metacharacter(
     assert seen[0][-1] == str(tmp_path / ".klt" / "sta" / "sta_top%24x.tcl")
     verilog = (tmp_path / "top$x.v").as_posix().replace("$", "\\$")
     assert f"read_verilog {verilog}" in Path(seen[0][-1]).read_text()
+
+
+@pytest.mark.parametrize("corner_key", ["corner", "corners"])
+def test_refused_netlist_sta_starts_no_openroad_at_all(
+    tmp_path, monkeypatch, corner_key
+):
+    """Neither the analysis nor the ``openroad -version`` probe: through a
+    container wrapper the probe alone would start one for a request that can
+    only be refused."""
+    spaced = tmp_path / "a b"
+    spaced.mkdir()
+    pdk = {"cell_library": "sky130_fd_sc_hd", corner_key: "tt_025C_1v80"}
+    if corner_key == "corners":
+        pdk[corner_key] = ["tt_025C_1v80"]
+    request = _setup_verilog_success_env(spaced, monkeypatch, pdk=pdk)
+    seen: list[list[str]] = []
+    real_run = subprocess.run
+
+    def run(cmd, **kwargs):
+        if cmd[0] != "openroad":
+            return real_run(cmd, **kwargs)
+        seen.append(list(cmd))
+        return fake_completed(stdout="26Q3-771-gdeadbeef\n")
+
+    def popen(argv, **kwargs):
+        seen.append(list(argv))
+        return FakePopen(fake_completed())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(engine, "Popen", popen)
+
+    with pytest.raises(PostRouteStaError, match="could not launch openroad"):
+        run_sta(request)
+
+    assert seen == []
+
+
+def _write_sdf_as_named(monkeypatch):
+    """Over the installed stub, write each script's ``write_sdf`` target --
+    unquoting ``\\ ``, so a stem holding a space lands under its own name."""
+    inner = subprocess.run
+
+    def run(cmd, **kwargs):
+        result = inner(cmd, **kwargs)
+        if cmd[0] == "openroad" and cmd[1] != "-version":
+            for line in Path(cmd[-1]).read_text().splitlines():
+                if line.startswith("write_sdf "):
+                    target = line.split("-include_typ ", 1)[1].replace("\\ ", " ")
+                    Path(target).write_text(f"(DELAYFILE) ; {cmd[-1]}\n")
+        return result
+
+    patch_openroad_run(monkeypatch, run)
+
+
+def test_inputs_that_encode_alike_keep_distinct_outputs_in_one_work_dir(
+    tmp_path, monkeypatch
+):
+    """``chip a.def`` and a literal ``chip%20a.def`` share a work directory
+    without sharing a script, a metrics file or an SDF; the SDF and metrics
+    keep the DEF's own stem."""
+    (tmp_path / "top.spef").write_text("*D_NET clk 0.01\n*END\n", encoding="utf-8")
+    _setup_success_env(tmp_path, monkeypatch)
+    _stub_openroad_success(monkeypatch, spef_check=(1, 1, 1, 1))
+    _write_sdf_as_named(monkeypatch)
+    stems = {"chip%20a": "chip%2520a", "chip a": "chip%20a"}
+    reports = {}
+
+    for stem in stems:
+        shutil.copyfile(tmp_path / "top.def", tmp_path / f"{stem}.def")
+        request = _base_request(**{"def": f"{stem}.def"}, spef="top.spef", sdf=True)
+        reports[stem] = run_sta(_write_request(tmp_path / f"{stem}.json", request))
+
+    out_dir = tmp_path / ".klt" / "sta"
+    for stem, script_stem in stems.items():
+        assert (out_dir / f"sta_{script_stem}.tcl").is_file()
+        assert (out_dir / f"{stem}_metrics.json").is_file()
+        # The first run's SDF survives the second, byte for byte.
+        sdf_file = out_dir / f"{stem}.tt_025C_1v80.sdf"
+        assert reports[stem]["sdf"]["content_hash"] == _sha256_of(sdf_file)
+
+
+def test_multicycle_rerun_of_a_metacharacter_netlist_is_named_safely(
+    tmp_path, monkeypatch
+):
+    feedback = {"from": "ff_fb", "to": "ff_fb", "setup": 4, "hold": 3}
+    _setup_verilog_success_env(tmp_path, monkeypatch)
+    shutil.copyfile(tmp_path / "top.v", tmp_path / "top$x.v")
+    request = _write_request(
+        tmp_path / "dollar.json",
+        _verilog_base_request(
+            verilog="top$x.v",
+            constraints={
+                "clocks": [{"port": "clk", "period_ns": 2.0}],
+                "multicycle_paths": [feedback],
+            },
+        ),
+    )
+    _stub_openroad_multicycle(monkeypatch, _mcp_stdout(3, -1, 0.5))
+
+    run_sta(request)
+
+    out_dir = tmp_path / ".klt" / "sta"
+    assert sorted(path.name for path in out_dir.glob("*.tcl")) == [
+        "sta_top%24x.tcl",
+        "sta_top%24x__mcp0.tcl",
+    ]

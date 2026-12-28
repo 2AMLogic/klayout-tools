@@ -14,13 +14,15 @@
   path '/x/checkout a b/.klt/sta/sta_top.tcl' contains ' ', which OpenROAD
   re-evaluates as Tcl in its script argument; keep the run's files in a
   directory whose path has no whitespace or Tcl metacharacters (klt sta:
-  --work-dir DIR; place-and-route: request outputs.dir)`, and retains a
+  --work-dir DIR; synthesize and place-and-route: request outputs.dir, as an
+  absolute path when the request's own directory holds them)`, and retains a
   `launch_failed` invocation record with no `container_id`. The multicycle
   rerun script follows the same rule. Scripts `klt` names itself are no
   longer refused: `pnr_<top>_<stage>.tcl`, the route-SPEF/corner/ECO/
   macro-model scripts and `sta_<input stem>.tcl` percent-encode each
-  metacharacter of the ``hdl_toplevel`` or input stem they are named
-  after (`$` as `%24`, `\` as `%5C`), so a Yosys `$paramod\\...` top --
+  metacharacter, and `%`, of the ``hdl_toplevel`` or input stem they are
+  named after (`$` as `%24`, `\` as `%5C`, `%` as `%25`; `klt sta`'s metrics
+  and SDF files keep the input stem as written), so a Yosys `$paramod\\...` top --
   whose P&R run failed the same way on a real engine before -- launches,
   while every ordinary name is byte-for-byte as before. The request's
   inputs may stay under

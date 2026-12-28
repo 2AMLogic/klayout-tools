@@ -83,6 +83,7 @@ def check_script_argument(script_path: str) -> None:
             f"the script path '{script_path}' contains {listed}, which "
             "OpenROAD re-evaluates as Tcl in its script argument; keep the "
             "run's files in a directory whose path has no whitespace or Tcl "
-            "metacharacters (klt sta: --work-dir DIR; place-and-route: "
-            "request outputs.dir)"
+            "metacharacters (klt sta: --work-dir DIR; synthesize and "
+            "place-and-route: request outputs.dir, as an absolute path when "
+            "the request's own directory holds them)"
         )

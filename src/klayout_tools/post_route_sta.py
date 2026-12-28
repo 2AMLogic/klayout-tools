@@ -757,7 +757,7 @@ def run_sta(
 
     input_path = def_path if has_def else verilog_path
     assert input_path is not None
-    basename = script_stem(os.path.splitext(os.path.basename(input_path))[0])
+    basename = os.path.splitext(os.path.basename(input_path))[0]
 
     report_paths = _ReportPaths.build(
         def_path=def_path,
@@ -1311,7 +1311,7 @@ def _run_corner_session(
     decks = (liberty_path, *macro_files.liberty_paths)
     scrub = report_paths.scrub
 
-    script_path = os.path.join(output_dir, f"sta_{script_tag}.tcl")
+    script_path = os.path.join(output_dir, f"sta_{script_stem(script_tag)}.tcl")
     metrics_path = os.path.join(output_dir, f"{script_tag}_metrics.json")
     mcp_lines = _multicycle_lines(run.multicycle)
     # Issue #11551: both blocks after the parasitics and derived delays,
@@ -1605,7 +1605,6 @@ def _run_multi_corner(
     report_paths = run.report_paths
     input_hash_before = sha256_file(run.input_path)
 
-    engine_version = openroad_version()
     shared_pdk_info: dict[str, Any] | None = None
     corner_entries: list[dict[str, Any]] = []
     spef_axis: list[tuple[str | None, str | None]] = (
@@ -1667,6 +1666,7 @@ def _run_multi_corner(
             "reported"
         )
 
+    engine_version = openroad_version()
     provenance = build_provenance(
         deck_name=None,
         deck_path=None,

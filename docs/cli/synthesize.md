@@ -1103,6 +1103,15 @@ Check the emitted Verilog for their names after Yosys mapping. Entry syntax and
 selector rules are shared with [standalone STA](sta.md#multicycle-paths-constraintsmulticycle_paths-issue-6921);
 `constraints.false_path_edges` is not carried into this analysis.
 
+That analysis runs OpenROAD scripts from inside the run directory, so its path
+must hold no whitespace or Tcl metacharacter (`;`, `$`, `[`, `\`; issue
+#11679). Otherwise the request fails before OpenROAD is launched, with `could
+not launch openroad: the script path ...`. The default
+`.klt/synthesize/<run_id>/` sits beside the request file; when that directory
+holds such a character, set [`outputs.dir`](#artifacts-written-to-kltsynthesizerun_id)
+to a clean absolute path. The request, sources and macro files may stay where
+they are.
+
 ```json
 {
   "constraints": {

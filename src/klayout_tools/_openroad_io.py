@@ -42,10 +42,13 @@ def script_stem(name: str) -> str:
     Yosys ``$paramod\\some_module\\N=8`` escaped identifier is such a top.
     Each character of :data:`~klayout_tools._tcl.TCL_METACHARACTERS` is
     percent-encoded (``$`` as ``%24``, ``\\`` as ``%5C``, a space as
-    ``%20``), the way corner names already are; an ordinary name comes back
-    byte-for-byte, so every existing script name is unchanged."""
+    ``%20``), the way corner names already are. ``%`` itself is encoded too
+    (``%25``), so two names never share a script (``a b`` and ``a%20b``); a
+    name holding none of these comes back byte-for-byte. Only *script* names
+    need this: metrics, SDF and other outputs keep the caller's spelling."""
     return "".join(
-        f"%{ord(char):02X}" if char in TCL_METACHARACTERS else char for char in name
+        f"%{ord(char):02X}" if char == "%" or char in TCL_METACHARACTERS else char
+        for char in name
     )
 
 

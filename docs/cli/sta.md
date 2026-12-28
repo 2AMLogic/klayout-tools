@@ -4365,8 +4365,12 @@ klt sta evidence/sta.json --work-dir /tmp/sta-scratch --format json
   script quotes the paths it reads and the wrapper mounts them. `"`, `{`,
   `}`, `]` and `#` are not refused: Tcl gives them a meaning only at the
   start of a word or command, never where OpenROAD puts the path. Nor is a
-  script `klt sta` names itself: a netlist stem holding a metacharacter
-  (`top$x.v`) is percent-encoded in `sta_<stem>.tcl` (`sta_top%24x.tcl`).
+  script `klt sta` names itself: a `def`/`verilog` stem holding a
+  metacharacter or `%` is percent-encoded in the *script* names only
+  (`top$x.v` runs `sta_top%24x.tcl`; `chip%20a.def` runs
+  `sta_chip%2520a.tcl`, apart from `chip a.def`'s `sta_chip%20a.tcl`), while
+  the metrics and SDF files keep the stem as written
+  (`<def stem>.<corner>.sdf`).
 - **`--check`.** `--check REPORT --rerun --work-dir DIR` runs the analysis in
   `DIR`; a plain `--check REPORT` runs nothing, so it accepts the flag and
   creates no directory. See [`--check` / `--rerun`](#--check----rerun-issue-5841).
