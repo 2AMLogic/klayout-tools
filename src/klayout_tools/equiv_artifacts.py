@@ -44,14 +44,16 @@ def _copy_atomically(source: Path, target: Path) -> None:
 #: (``$xor$/work/gate.v:6$2``). The trailing ``:line$`` keeps a string
 #: constant that merely looks like a path out of it.
 _RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/$"]*/)*(?=[^\s/$"]*:\d+\$)')
+# Flatten preserves the original module and cell locations on $scopeinfo cells.
+_RTLIL_LOCATION_RE = re.compile(r"\s*attribute \\(?:src|module_src|cell_src) ")
 
 
 def publish_cut_design(path: str, output_dir: str, label: str) -> tuple[str, str]:
     """Move a validated design to a name taken from its content, so the proof
     stages and the resume fingerprint refer to exactly this one.
 
-    The digest ignores ``src`` attributes and source directories: the same
-    request checked out elsewhere must still resume.
+    The digest ignores source-location attributes and source directories: the
+    same request checked out elsewhere must still resume.
     """
     try:
         with open(path, encoding="utf-8") as handle:
@@ -59,7 +61,7 @@ def publish_cut_design(path: str, output_dir: str, label: str) -> tuple[str, str
         text = "\n".join(
             _RTLIL_DIR_RE.sub("", line)
             for line in lines
-            if not line.lstrip().startswith("attribute \\src ")
+            if not _RTLIL_LOCATION_RE.match(line)
         )
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         published = os.path.join(

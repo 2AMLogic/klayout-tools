@@ -21,6 +21,7 @@ from typing import Any
 from ._jsonnum import is_int
 from ._provenance import content_hash
 from ._verilog_params import uses_systemverilog
+from .equiv_coverage import source_hashes_by_side
 from .equiv_errors import EquivError
 from .equiv_resume_inputs import stage_resume_refusal
 from .equiv_seq_trace import _parse_module_ports
@@ -46,8 +47,8 @@ STAGE1_UNPROVEN_CELLS = "unproven_cells"
 _STAGE1_CLASSIFICATIONS = (STAGE1_ALL_PROVEN, STAGE1_UNPROVEN_CELLS)
 
 # Bump when a change to stage 1 invalidates proofs from the previous recipe.
-# Version 1 includes whitebox bodies in the proof (read_verilog -nowb).
-_STAGE1_PROOF_VERSION = 1
+# Version 2 requires stable input files before committing the proof.
+_STAGE1_PROOF_VERSION = 2
 
 
 def stage_record_path(output_dir: str, stage: int) -> str:
@@ -72,6 +73,7 @@ def stage_fingerprint(
     sim_backend: str,
     fsm_encoding_digest: str | None = None,
     elaboration_hash: str | None = None,
+    source_hashes: dict[str, Any] | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a
     sequential run's stages actually compute -- the basis for deciding
@@ -118,7 +120,12 @@ def stage_fingerprint(
         "sim_backend": sim_backend,
     }
     if elaboration_hash is None:
-        payload.update(gold=_side_fingerprint(gold), gate=_side_fingerprint(gate))
+        if source_hashes is None:
+            source_hashes = source_hashes_by_side(gold, gate)
+        payload.update(
+            gold=_side_fingerprint(gold, source_hashes["gold"]),
+            gate=_side_fingerprint(gate, source_hashes["gate"]),
+        )
     else:
         payload["elaboration_hash"] = elaboration_hash
     # Invalidate both edited-map records and records predating snapshots.
@@ -128,7 +135,9 @@ def stage_fingerprint(
     return hashlib.sha256(blob).hexdigest()
 
 
-def _side_fingerprint(side: dict[str, Any]) -> dict[str, Any]:
+def _side_fingerprint(
+    side: dict[str, Any], sources: list[dict[str, Any]]
+) -> dict[str, Any]:
     """Mapless checkpoint inputs, with optional values present when set.
 
     Issue #9652: the declared-module files change what elaborates, so a stage
@@ -137,8 +146,11 @@ def _side_fingerprint(side: dict[str, Any]) -> dict[str, Any]:
     fields = {
         "top": side["top"],
         "sources": [
-            (content_hash(path), uses_systemverilog(str(path)))
-            for path in side["sources"]
+            (
+                f"sha256:{entry['sha256']}" if entry["sha256"] is not None else None,
+                uses_systemverilog(str(entry["path"])),
+            )
+            for entry in sources
         ],
         "liberty_sha256": content_hash(side["liberty"])
         if side.get("liberty")

@@ -35,6 +35,8 @@ from .place_and_route_base import (
     _ANTENNA_VIOLATIONS_END,
     PlaceAndRouteError,
 )
+from .place_and_route_detour import reroute_detour_lines
+from .place_and_route_progress import route_operation_lines
 
 #: The response keys this module produces, ``"route"`` stage onward.
 RESPONSE_KEYS = (
@@ -211,6 +213,19 @@ def repair_antennas_call(diode_cell: str, ratio_margin: int) -> str:
     if ratio_margin:
         call += f" -ratio_margin {ratio_margin}"
     return call
+
+
+def repair_pass_lines(diode_cell: str, ratio_margin: int, pass_index: int) -> list[str]:
+    """Repair pass ``pass_index`` of the route script: the
+    :func:`repair_antennas_call` between flushed boundaries naming it, then
+    the detour recheck that precedes its reroute (issue #11564)."""
+    return [
+        *route_operation_lines(
+            f"repair_antennas:{pass_index}",
+            [repair_antennas_call(diode_cell, ratio_margin)],
+        ),
+        *reroute_detour_lines(),
+    ]
 
 
 def check_ratio_margin_repair(

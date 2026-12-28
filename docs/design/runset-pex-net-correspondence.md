@@ -107,13 +107,45 @@ owners throughout, including nets with multiple labels or punctuation.
 The merged leg is staged privately until the merge succeeds. A named runset
 net keeps its SPICE spelling after escaping and collision resolution. An
 anonymous net can adopt a unique, SPICE-safe curated label. The writer
-adds one lumped series `R` (node→hub), one ground `C`,
-matched coupling capacitors, and the deck's substrate DC tie. This is
-deliberately **coarser than the curated engine's own star** — the curated
-netlist distributes a net's R across its *curated* device terminals,
-terminals that do not exist in a runset leg; the merged writer collapses to
-the single-lumped form `parasitics.nets[]` already publishes
-(`rc_model: "lumped"`).
+adds the matched nets' series `R`, one ground `C` per net,
+matched coupling capacitors, and the deck's substrate DC tie.
+
+**Where the series `R` goes (issue #11528).** The first form wrote one
+lumped `R` from the net's node to a hub holding only capacitors, with every
+device terminal left on the node: no extracted resistance sat in a signal
+path, so shorting every such `R` left a delay essentially unchanged. The
+writer now carries the curated engine's own per-terminal star onto the
+runset devices. The correspondence joins nets; a second, *terminal* join
+(`pex_merged_terminals.py`) joins the device terminals on a matched net:
+
+- a curated `(device, terminal)` pairs with a runset one only when both
+  carry the same terminal name, the two devices declare the same terminal
+  set, and on every terminal whose curated net is **matched** the runset
+  device's same terminal sits on the matched runset net — the net
+  correspondence is the evidence; a terminal on an unmatched net, or on an
+  ambiguous label, verifies nothing and contradicts nothing;
+- a pairing is used only when it is unique on both sides. Everything else
+  is reported and keeps its place on the hub, so nothing is guessed by
+  name or by order and no node floats;
+- each mapped runset terminal moves to `<net>__kltt<i>` (`i` its index in
+  the curated `terminals[]`) with `R<net>_plt<i>` back to the net at the
+  curated star's own per-terminal value, so the legs written for a net agree
+  with the curated star and nothing is counted twice. The net itself is the
+  hub, where the ground capacitor, the coupling capacitors and the port
+  stay, exactly as in a curated netlist. An unmapped terminal's share of `R`
+  is left out (`unwritten_resistance_ohm`): the two engines' devices cannot
+  be put in correspondence, so there is no evidence for where that share
+  would go;
+- a net with no mappable terminal keeps the earlier lumped form, which only
+  shields the capacitance. `extraction.net_correspondence.series_resistance[]`
+  says per matched net which form was written (`topology`), which terminals
+  stayed on the hub and why (`unmapped_terminals[]`), and how much `R` was
+  left out;
+- the legs come from the sheet resistance of the conductor fragments only.
+  Contact and via (cut) resistance is not included, and the merged report's
+  `model.resistance` says so in its own words: the curated text it replaced
+  describes a ladder this route never writes and points at `cut_landings[]`,
+  which this route does not emit.
 
 The selected subcircuit owns these cards. A cluster ID joins each probe match
 to the curated R/C row even when disconnected islands share a label.
@@ -127,7 +159,9 @@ node accompany the item-7 citation so a reader can assess the return path.
 
 | Layout | Result |
 |---|---|
-| inverter fixture, controlled runset with Metal1 contacts | 5/8 runset nets matched (VGND, Y, VPWR, Y, A — five distinct curated cluster IDs), 3 body clusters unmatched, 0 disagreements, 11 cards (5 R/C pairs and the substrate tie). Both Y islands carry their own pair. The substrate return has no runset match |
+| inverter fixture, controlled runset with Metal1 contacts | 5/8 runset nets matched (VGND, Y, VPWR, Y, A — five distinct curated cluster IDs), 3 body clusters unmatched, 0 disagreements, 11 cards (5 R/C pairs and the substrate tie). Both Y islands carry their own pair. The substrate return has no runset match. This stand-in leaves the gate metal apart from the poly, so the runset devices' gates sit on a cluster the curated `A` never matches: the terminal join refuses every device (`device_mismatch`) and each net keeps the lumped shielding form |
+| inverter fixture, the same stand-in with the gate poly joined through its contact | the same 5 matches; the terminal join maps every source, drain and gate, so each net's `R` is a star over its runset terminals (6 legs, 12 cards); the stand-in's body terminals, on the gate net in the runset and on the supply in the curated deck, are listed as `no_curated_terminal` and stay on the hub |
+| two such inverters in a chain, the first driving the second | the middle net's two driver drains and two receiver gates sit on four distinct leg nodes with 0.72 Ω each between them and the hub — shorting the parasitic `R` cards would merge terminals that were distinct |
 | inverter fixture, IHP PDK runset | 3 of 4 runset nets matched (VGND, Y and A), 0 disagreements, 7 cards |
 | inverter fixture, runset contact-to-metal joins omitted | every labelled curated net reported as a merge over exactly its 2 fragments; 0 matches; no cards — and no stray ground tie |
 | inverter fixture, diffusion bridged to gate (deliberate wrong join) | 2 split disagreements naming the curated nets each bridged cluster spans; the one cluster left whole still matches |
@@ -169,8 +203,10 @@ merged_boundary_paths`):
   curated islands did not, and each omitted coupling. A runset net with no
   curated counterpart (a body cluster) is counted but is not a loss — the
   curated leg modelled nothing for it.
-- **Supply and ground** are never modelled: the writer's one R lies between
-  a net's node and its capacitor hub, never between the blocks' taps.
+- **Supply and ground** are never modelled: a mapped tap's leg `R` ends at
+  the net's hub, which a supply or ground pin's ideal source holds, and an
+  unmapped net's single `R` lies between its node and its capacitor hub —
+  never between the blocks' taps.
 - **Substrate** is never modelled: one return node, whose `dc_tie` is the
   writer's own `substrate_return` record or `null` when no tie was written.
 
@@ -206,6 +242,18 @@ itself is disclosed on the citation and grades `met`, bounded by it.
   `klt extract --engine klayout-runset` refuse every `--critical-net*`
   option as before. So does a `probe:<name>` selector: `klt pex` takes no
   `--probe`, and the correspondence's own probes are not caller inputs.
+- Contact and via (cut) resistance is not in the merged netlist (issue
+  #11528, left out of scope there): the legs come from the sheet resistance
+  of the conductor fragments only, so `poly_contact` and
+  `diffusion_contacts` coefficients reach no card on this route. The merged
+  report's `model.resistance` says so and does not point at `cut_landings[]`,
+  which only `klt extract` emits.
+- The terminal join reaches the selected circuit's own devices only. A
+  terminal inside a child circuit — an `X` instance of another circuit on
+  the net — stays on the hub and is listed as `child_circuit_pin`; a
+  hierarchical runset's devices therefore keep the lumped form for the nets
+  that reach them only through their parent's pins. Run the runset in flat
+  mode for the shape the join can carry.
 - Added cards get instance names unique in SPICE's case-insensitive
   namespace (a `_<n>` suffix on a repeat), because joining two node names
   with `_` can spell the same name for two different pairs. The names are

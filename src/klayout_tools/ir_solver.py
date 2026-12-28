@@ -34,14 +34,15 @@ Method (stated plainly, because "the solver is right" is the whole claim):
   is relative to the *droop* rather than to the supply rail -- a 1 mV droop
   on a 1.8 V rail is resolved to the solver's full relative precision instead
   of being swamped by the rail it rides on.
-- **Jacobi-preconditioned conjugate gradients.** The matrix is a weighted
-  graph Laplacian with a Dirichlet boundary: symmetric positive definite, so
-  CG applies and (in exact arithmetic) terminates in at most ``n`` steps. No
+- **Preconditioned conjugate gradients.** The matrix is a weighted graph
+  Laplacian with a Dirichlet boundary: symmetric positive definite, so CG
+  applies and (in exact arithmetic) terminates in at most ``n`` steps. No
   numpy/scipy: ``klayout-tools``'s runtime dependency set is deliberately
   just ``klayout``/``jsonschema``, and a power grid is sparse enough that
-  pure-Python CG over adjacency lists is the honest trade. The kernel lives
-  in :mod:`klayout_tools._ir_solver_pcg`; the achieved relative residual is
-  reported per component, never hidden.
+  pure-Python CG over adjacency lists is the honest trade. Series and leaf
+  nodes are eliminated first and the rest is SSOR-preconditioned (issue
+  #11561). The kernel lives in :mod:`klayout_tools._ir_solver_pcg`; the
+  achieved relative residual is reported per component, never hidden.
 - **A component with no pad is reported unsolved, never guessed.** An
   un-strapped power island has no DC path to a supply and genuinely has no
   operating point; ``power.py`` turns that into a warning naming the island
@@ -52,11 +53,12 @@ Method (stated plainly, because "the solver is right" is the whole claim):
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from ._ir_solver_pcg import pcg
+from ._ir_solver_reduce import solve_component
+from ._ir_solver_report import worst_deviation as worst_deviation
 from ._unionfind import UnionFind
 
 #: Relative residual the conjugate-gradient iteration aims for.
@@ -114,6 +116,8 @@ class _DirichletSystem(NamedTuple):
     diag: list[float]
     neighbours: list[list[tuple[int, float]]]
     rhs: list[float]
+    #: The share of ``diag`` that comes from pinned (pad) neighbours.
+    ground: list[float]
 
 
 def _index_nodes(
@@ -253,6 +257,7 @@ def _assemble_dirichlet_system(
     local = {u: i for i, u in enumerate(unknowns)}
 
     diag = [0.0] * len(unknowns)
+    ground = [0.0] * len(unknowns)
     neighbours: list[list[tuple[int, float]]] = [[] for _ in unknowns]
     rhs = [0.0] * len(unknowns)
     for u in unknowns:
@@ -262,20 +267,27 @@ def _assemble_dirichlet_system(
             diag[i] += g
             if v in pinned:
                 rhs[i] += g * (pinned[v] - reference)
+                ground[i] += g
             else:
                 neighbours[i].append((local[v], g))
-    return _DirichletSystem(reference, pinned, unknowns, local, diag, neighbours, rhs)
+    return _DirichletSystem(
+        reference, pinned, unknowns, local, diag, neighbours, rhs, ground
+    )
 
 
 def _solve_component(
-    system: _DirichletSystem, tolerance: float, max_iterations: int | None
+    system: _DirichletSystem,
+    tolerance: float,
+    max_iterations: int | None,
+    progress: Callable[[int, float], None] | None = None,
 ) -> tuple[list[float], int, float]:
-    """Run the preconditioned CG on one component's reduced system. The
-    iteration budget defaults to ``max(500, 10 * unknowns)``."""
+    """Solve one component's reduced system (see
+    :mod:`klayout_tools._ir_solver_reduce`). The iteration budget defaults
+    to ``max(500, 10 * unknowns)``."""
     iters = max_iterations
     if iters is None:
         iters = max(500, 10 * len(system.unknowns))
-    return pcg(system.diag, system.neighbours, system.rhs, tolerance, iters)
+    return solve_component(system, tolerance, iters, progress)
 
 
 def _compute_pad_current(
@@ -366,6 +378,7 @@ def solve_ir_drop(
     injections: Mapping[str, float] | None = None,
     tolerance: float = DEFAULT_TOLERANCE,
     max_iterations: int | None = None,
+    progress: Callable[[int, float], None] | None = None,
 ) -> dict[str, Any]:
     """Solve one resistive network for its DC node voltages.
 
@@ -375,6 +388,12 @@ def solve_ir_drop(
     ``pads`` maps a node id to the voltage it is held at; ``injections`` maps
     a node id to the current (amps) injected *into* that node (negative for a
     load drawing current off the net).
+
+    ``max_iterations`` caps the CG iteration per component (default
+    ``max(500, 10 * unknowns)``); a component out of budget is reported
+    ``solved: False`` / ``reason: "not_converged"``. ``progress``, when
+    given, is called after every iteration with ``(iteration, relative
+    residual)``.
 
     Returns a dict:
 
@@ -438,7 +457,7 @@ def solve_ir_drop(
 
         system = _assemble_dirichlet_system(graph, members, pad_supers)
         solution, iterations, residual = _solve_component(
-            system, tolerance, max_iterations
+            system, tolerance, max_iterations, progress
         )
 
         report["unknown_count"] = len(system.unknowns)
@@ -472,22 +491,3 @@ def solve_ir_drop(
         super_reference,
         component_reports,
     )
-
-
-def worst_deviation(
-    deviations: Mapping[str, float | None], node_ids: Sequence[str] | None = None
-) -> tuple[str | None, float]:
-    """The ``(node_id, |deviation|)`` pair with the largest magnitude among
-    ``node_ids`` (default: every solved node), or ``(None, 0.0)`` when no
-    node was solved. Ties resolve to the first node in iteration order, so
-    the answer is deterministic for a given network."""
-    worst_id: str | None = None
-    worst = 0.0
-    for node_id in node_ids if node_ids is not None else deviations:
-        value = deviations.get(node_id)
-        if value is None:
-            continue
-        if worst_id is None or abs(value) > worst:
-            worst_id = node_id
-            worst = abs(value)
-    return worst_id, worst

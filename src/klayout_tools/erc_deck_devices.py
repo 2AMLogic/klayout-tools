@@ -13,13 +13,106 @@ from __future__ import annotations
 
 from typing import Any
 
-from .decks import ExtractionDeck, UnknownExtractionDeckError, get_extraction_deck
+from ._layout import region as _region
+from .decks import (
+    ExtractionDeck,
+    ResistorDevice,
+    UnknownExtractionDeckError,
+    get_extraction_deck,
+)
 from .erc_spec import ErcError
 from .extract import (
     capacitor_plate_regions,
     capacitor_top_via_overlap_region,
     resistor_body_region,
 )
+from .extract_passive_regions import sever_terminal_enclosure_bands
+
+
+def _carved_role(
+    roles_by_layer: dict[tuple[int, int], list[str]],
+    declared_roles: dict[str, str],
+    layer: tuple[int, int],
+) -> str | None:
+    """The first role on ``layer`` the deck itself carves -- ``None`` when
+    the layer names no role, or a hand-declared ``devices[]`` entry won
+    every role on it."""
+    for role in roles_by_layer.get(layer, []):
+        if role not in declared_roles:
+            return role
+    return None
+
+
+def _band_targets(
+    recognised: list[tuple[ResistorDevice, Any]],
+    roles_by_layer: dict[tuple[int, int], list[str]],
+    declared_roles: dict[str, str],
+) -> list[tuple[ResistorDevice, Any, tuple[int, int], str]]:
+    """``(spec, body, terminal_layer, role)`` for every recognised resistor
+    whose enclosure band is severed (issue #11508): it declares
+    ``terminal_enclosure_um``, and both its body layer and its terminal
+    layer (``terminal``, defaulting to ``body``) are roles the deck still
+    carves. A superseded role keeps today's behaviour, band and all."""
+    targets = []
+    for spec, body in recognised:
+        if body.is_empty() or spec.terminal_enclosure_um <= 0.0:
+            continue
+        terminal_layer = spec.terminal if spec.terminal is not None else spec.body
+        role = _carved_role(roles_by_layer, declared_roles, terminal_layer)
+        if role is not None and _carved_role(roles_by_layer, declared_roles, spec.body):
+            targets.append((spec, body, terminal_layer, role))
+    return targets
+
+
+def _enclosure_band_cuts(
+    layout: Any,
+    top_cell: Any,
+    recognised: list[tuple[ResistorDevice, Any]],
+    roles_by_layer: dict[tuple[int, int], list[str]],
+    declared_roles: dict[str, str],
+    cuts: dict[str, Any],
+) -> dict[tuple[int, int], Any]:
+    """Per terminal layer, the enclosure-band flanks to cut from the roles
+    on it (issue #11508) -- ``klt extract``'s own
+    :func:`~klayout_tools.extract_passive_regions.sever_terminal_enclosure_bands`
+    applied to the conductor ``klt erc`` walks.
+
+    The conductor each band is severed against is the role's own, *after*
+    every cut so far (all bodies on the layer, capacitor plates included),
+    so what this returns is exactly what leaves the graph's conductor."""
+    import klayout.db as kdb
+
+    targets = _band_targets(recognised, roles_by_layer, declared_roles)
+    bases: dict[tuple[int, int], Any] = {}
+    for _spec, _body, terminal_layer, role in targets:
+        if terminal_layer not in bases:
+            bases[terminal_layer] = _region(
+                layout, top_cell, terminal_layer
+            ) - cuts.get(role, kdb.Region())
+    if not bases:
+        return {}
+    before = {layer: conductor.dup() for layer, conductor in bases.items()}
+    sever_terminal_enclosure_bands(
+        layout, [(spec, body, layer) for spec, body, layer, _role in targets], bases
+    )
+    return {layer: before[layer] - bases[layer] for layer in bases}
+
+
+def _fold_band_cuts(
+    cuts: dict[str, Any],
+    bands: dict[tuple[int, int], Any],
+    roles_by_layer: dict[tuple[int, int], list[str]],
+    declared_roles: dict[str, str],
+) -> None:
+    """Add each layer's severed band to every role on it the deck carves."""
+    import klayout.db as kdb
+
+    for layer, band in bands.items():
+        if band.is_empty():
+            continue
+        for role in roles_by_layer[layer]:
+            if role not in declared_roles:
+                cuts[role] = (cuts.get(role, kdb.Region()) + band).merged()
 
 
 def _deck_device_cuts(
@@ -106,6 +199,22 @@ def _deck_device_cuts(
     it from a hand-declared entry's own ``"source": "declared"`` (added by
     ``run_erc`` only when a deck is selected -- see that function for why
     the field is conditional).
+
+    **The terminal-enclosure band is severed too (issue #11508).** A
+    resistor whose deck entry declares ``terminal_enclosure_um`` (gf180mcu's
+    SB.10/SB.7, 220 nm) is drawn with conductor extending past its marker,
+    and that unmarked band would otherwise wrap the body as one conductor
+    touching both leads -- merging every gate net that reaches either
+    terminal. ``klt extract`` severs those band flanks
+    (:func:`~klayout_tools.extract_passive_regions.sever_terminal_enclosure_bands`,
+    #5889) and keeps the leads crossing it; this applies the *same* function
+    to the carved conductor of every role such a resistor sits on
+    (:func:`_enclosure_band_cuts`), so the two verbs agree on what a
+    terminal is. Like the bodies, the severed flanks land in ``cuts`` and
+    reach both the net graph and the tie graph. They are *not* added to
+    ``body_area_um2``, which stays the recognised body's own area: the band
+    is a per-layer result shared by every resistor on the role, so it cannot
+    be attributed to one entry.
     """
     dbu2_um2 = layout.dbu * layout.dbu
     roles_by_layer: dict[tuple[int, int], list[str]] = {}
@@ -114,6 +223,7 @@ def _deck_device_cuts(
 
     cuts: dict[str, Any] = {}
     applied: list[dict[str, Any]] = []
+    recognised: list[tuple[ResistorDevice, Any]] = []
 
     def _record(name: str, layer: tuple[int, int], region: Any) -> None:
         region = region.merged()
@@ -160,11 +270,9 @@ def _deck_device_cuts(
             )
 
     for resistor in deck.resistors:
-        _record(
-            resistor.name,
-            resistor.body,
-            resistor_body_region(layout, top_cell, resistor),
-        )
+        body = resistor_body_region(layout, top_cell, resistor).merged()
+        recognised.append((resistor, body))
+        _record(resistor.name, resistor.body, body)
 
     for capacitor in deck.capacitors:
         top_region, _bottom_region = capacitor_plate_regions(
@@ -178,6 +286,14 @@ def _deck_device_cuts(
                 capacitor_top_via_overlap_region(layout, top_cell, capacitor),
             )
 
+    _fold_band_cuts(
+        cuts,
+        _enclosure_band_cuts(
+            layout, top_cell, recognised, roles_by_layer, declared_roles, cuts
+        ),
+        roles_by_layer,
+        declared_roles,
+    )
     return cuts, applied
 
 

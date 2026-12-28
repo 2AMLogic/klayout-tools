@@ -172,23 +172,22 @@ def add_sim_parser(
         "--attach",
         dest="attach_job_id",
         metavar="JOB_ID_OR_SHARD_MAP",
-        default=None,
         help=(
-            "re-attach to an already-submitted batch job (the id `klt sim` "
-            "prints on stderr at launch), or to the shards of a sharded "
-            "--submit-only (the batch-shards.json path it reports), instead "
-            "of submitting a new one: "
-            "waits for it (bounded by the request's `batch.poll_timeout_s`) "
-            "and reports it, never re-launching. Pass the same request the "
-            "job was submitted from (and --hosts), with --backend batch. See "
-            "docs/cli/sim.md."
+            "collect an existing batch job by ID, or a sharded submit by its "
+            "batch-shards.json path. Use the submitted request and --backend "
+            "batch. Waits up to batch.poll_timeout_s without launching."
         ),
     )
     sim_parser.add_argument(
+        "--attach-deck",
+        dest="attach_decks",
+        action="append",
+        metavar="ID",
+        help="for --attach JOB_ID, select a submitted deck ID (repeat for each deck)",
+    )
+    sim_parser.add_argument(
         "--collect-partial",
-        dest="collect_partial",
         action="store_true",
-        default=False,
         help=(
             "with `--attach <batch-shards.json>`: read each shard's status "
             "once instead of waiting; finished shards are merged, every "

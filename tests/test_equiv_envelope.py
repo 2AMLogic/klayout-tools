@@ -23,8 +23,9 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import equiv
-from klayout_tools._digest import content_hash
+from klayout_tools._digest import content_hash, sha256_file
 from klayout_tools.equiv import EquivError, run_equiv
+from klayout_tools.equiv_aux import ProofInputs
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -68,6 +69,7 @@ _COMBINATIONAL_KEYS = [
     "elapsed_s",
     "counterexample",
     "diagnostics",
+    "coverage",
     "artifacts",
     "provenance",
 ]
@@ -88,6 +90,7 @@ _SEQUENTIAL_KEYS = [
     "counterexample",
     "diagnostics",
     "transition_check",
+    "coverage",
     "artifacts",
     "provenance",
 ]
@@ -436,7 +439,12 @@ def test_saved_input_digest_is_the_check_recipe(tmp_path, monkeypatch, engine):
     report = run_equiv(request)
 
     assert list(report["provenance"]) == _PROVENANCE_KEYS
-    assert list(report["provenance"]["input"]) == ["content_hash", "role"]
+    # Issue #11252: the per-file `source_hashes` beside the combined digest.
+    assert list(report["provenance"]["input"]) == [
+        "content_hash",
+        "role",
+        "source_hashes",
+    ]
     assert report["provenance"]["input"]["role"] == "source"
     assert report["provenance"]["input"]["content_hash"] == equiv._equiv_input_hash(
         report["gold"], report["gate"]
@@ -453,6 +461,7 @@ def test_single_source_digest_is_the_per_file_content_hash(tmp_path):
     gate = {"sources": []}
 
     report = equiv._build_report(
+        input_hashes=ProofInputs.capture(gold, gate).verified_hashes(),
         engine="yosys",
         engine_version=None,
         yosys_binary="yosys",
@@ -473,6 +482,10 @@ def test_single_source_digest_is_the_per_file_content_hash(tmp_path):
     assert report["provenance"]["input"] == {
         "content_hash": content_hash(str(source)),
         "role": "source",
+        "source_hashes": {
+            "gold": [{"path": str(source), "sha256": sha256_file(str(source))}],
+            "gate": [],
+        },
     }
     assert report["provenance"]["input"]["content_hash"] == equiv._equiv_input_hash(
         gold, gate

@@ -13,6 +13,7 @@ import copy
 import os
 import re
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -122,7 +123,7 @@ def stage1_failure_report(
         raise EquivError(
             yosys_error_message(stage1.stdout, stage1.stderr, stage1.returncode)
         )
-    return report_ctx.build(
+    return replace(report_ctx, stage1_completed=False).build(
         status="inconclusive",
         elapsed_s=elapsed_s,
         counterexample=None,
@@ -253,10 +254,11 @@ def _plan_in(
         label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_original.json")
         for label in sides
     }
-    revision = PlanningInputs(sides, work_dir)
+    revision = PlanningInputs(sides, work_dir, output_dir)
+    captured = {"gold": revision.inputs.gold, "gate": revision.inputs.gate}
     logs: dict[str, list[Path]] = {}
     lines: list[str] = []
-    for label, side in sides.items():
+    for label, side in captured.items():
         reads, logs[label] = capture_declarations(
             _side_read_lines(side), work_dir, label
         )
@@ -283,7 +285,7 @@ def _plan_in(
             lines, _PLAN_NAME, work_dir, timeout_s - elapsed, yosys_binary
         )
         revision.verify(_PLAN_NAME)
-    for label, side in sides.items():
+    for label, side in captured.items():
         refuse_two_state(_side_read_lines(side), logs[label], label)
     if port_map:
         check_port_map(port_map, originals, sides)
@@ -304,7 +306,7 @@ def _plan_in(
     elapsed += _probe_interfaces(
         work_dir,
         names,
-        sides,
+        captured,
         interfaces,
         logs,
         revision,
@@ -346,7 +348,8 @@ def _plan_in(
         ready[label] = publish_cut_design(ready_il, output_dir, label)
     plan = cut_echo(shape, names, interfaces["gold"], ports)
     for label, side in sides.items():
-        side["opaque_cut"] = CutPlan(copy.deepcopy(plan), *ready[label])
+        cut = CutPlan(copy.deepcopy(plan), *ready[label])
+        side["opaque_cut"] = captured[label]["opaque_cut"] = cut
     return elapsed, revision
 
 
