@@ -10,8 +10,7 @@ output. Two small entry points here let a caller hand the run off:
   the job's identity **without polling or collecting**.
 * :func:`read_job_status` -- one ``status.json`` read by job id (plus one
   ``job.json`` head for its submit token, issue #10745, and, for an old
-  ``running`` / ``executing`` record, one ``job.json`` read that bounds its
-  ``stale`` verdict, issue #9712).
+  ``running`` / ``executing`` record, one to bound ``stale``, issue #9712).
 
 What a status read can report is bounded by what the fleet publishes: the
 harness writes ``status.json`` at state transitions only and carries **no
@@ -29,6 +28,7 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -182,7 +182,9 @@ def submit_only(
         request=request,
         recorded_shard_size=max(map(len, shards), default=None),
     )
-    sim_batch_submit_record.refuse_sharded_token(submit_token, hosts)
+    sim_batch_submit_record.refuse_sharded_token(
+        submit_token, hosts, saved_map=manifest is not None
+    )
     if manifest is None and hosts > 1:
         refuse_capped_submit(hosts, config.max_concurrent_jobs, "a request")
         shards = sim_batch._shard_corner_points(corner_points, hosts)
@@ -225,7 +227,7 @@ def submit_only(
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    with staged_job(spec, artifacts_dir) as inputs_root:
+    with staged_job(spec, artifacts_dir) as upload:
         return launch_prepared_job(
             job_id=job_id,
             config=config,
@@ -241,7 +243,7 @@ def submit_only(
             artifacts_dir=artifacts_dir,
             runner=runner,
             submit_token=submit_token,
-            submit_extra={"staged_inputs_root": inputs_root},
+            **upload,
         ) | prelaunch_diagnostics_field(config)
 
 
@@ -310,6 +312,7 @@ def launch_prepared_job(
     submit_extra: dict[str, Any] | None = None,
     launch_extra: dict[str, Any] | None = None,
     submit_token: str | None = None,
+    before_upload: Callable[[], None] = lambda: None,
 ) -> dict[str, Any]:
     """Submit a prepared corner or deck job (#3958). The record and payload
     use the receipt's digest. Keep the record until launch succeeds and the
@@ -324,6 +327,7 @@ def launch_prepared_job(
         artifacts_dir, config, job_id, digest, submit_token
     )
     stored = sim_batch_submit_record.token_upload_args(submit_token)
+    before_upload()  # every required local write has succeeded
     try:
         submit_job(
             config,

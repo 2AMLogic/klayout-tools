@@ -26,6 +26,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from helpers.batch_status_fakes import missing_until_launched
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
     fail_shard_uploads,
@@ -6503,8 +6504,7 @@ def test_prelaunch_refuses_dual_injection_on_an_old_image_even_under_warn(
 
 
 def _split_runner(monkeypatch):
-    """A fake transport that answers each uploaded shard request with a
-    report naming exactly the units that shard was sent."""
+    """A fake transport: each shard's report names exactly the units it was sent."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -6522,7 +6522,7 @@ def _split_runner(monkeypatch):
                     )
                 )
             }
-        return runner(argv, timeout_s)
+        return missing_until_launched(runner, argv, runner(argv, timeout_s))
 
     monkeypatch.setattr(sb, "_run_subprocess", _capture)
     return runner, shard_sizes

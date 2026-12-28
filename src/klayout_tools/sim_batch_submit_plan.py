@@ -36,7 +36,12 @@ from .sim_batch_shards import (
     resolve_fingerprint,
     shard_map_mismatch,
 )
-from .sim_batch_submit_contract import retain_submission, verify_uploaded_contracts
+from .sim_batch_submit_contract import (
+    reconcile_launched,
+    record_launch_phase,
+    retain_submission,
+    verify_uploaded_contracts,
+)
 from .sim_batch_verified_input import VerifiedBatchInput, share_identical_files
 from .sim_corner_point import CornerPoint
 from .sim_decks_shard_map import job_location
@@ -315,9 +320,12 @@ def receipt_unit_starts(
 
 
 @contextlib.contextmanager
-def staged_job(spec: BatchJobSpec, artifacts_dir: str | None) -> Iterator[str]:
-    """Yield a one-job submit's upload copy. The completed run is discarded only
-    once it is made, so a local staging failure leaves that run recoverable."""
+def staged_job(
+    spec: BatchJobSpec, artifacts_dir: str | None
+) -> Iterator[dict[str, Any]]:
+    """Make a one-job submit's upload copy and yield the upload arguments of
+    ``launch_prepared_job``. The completed run is discarded by its
+    ``before_upload``, so any earlier local failure leaves it recoverable."""
     from .sim_batch_complete import discard_record
 
     with tempfile.TemporaryDirectory(prefix="klt-batch-submit-") as staging:
@@ -325,8 +333,10 @@ def staged_job(spec: BatchJobSpec, artifacts_dir: str | None) -> Iterator[str]:
             root = sim_batch_transport.stage_job_inputs(spec, staging)
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-        discard_record(artifacts_dir)
-        yield root
+        yield {
+            "submit_extra": {"staged_inputs_root": root},
+            "before_upload": partial(discard_record, artifacts_dir),
+        }
 
 
 def submit_batch_shards(
@@ -380,6 +390,7 @@ def submit_batch_shards(
         pending: sim_batch._ShardEntries,
     ) -> None:
         uploaded.update(uploaded_unlaunched(reusable, config, runner=runner))
+        reconcile_launched(reusable, uploaded, config, runner=runner)
         verify_uploaded_contracts(
             manifest.path,
             reusable,
@@ -463,7 +474,7 @@ def _dispatch_shards(
                     config,
                     job_id,
                     runner=runner,
-                    on_phase=partial(manifest.mark, index),
+                    on_phase=partial(record_launch_phase, manifest, index),
                 )
                 manifest.mark(index, "launched")
             elif state == "launching":

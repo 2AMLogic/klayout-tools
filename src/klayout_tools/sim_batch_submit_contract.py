@@ -11,7 +11,13 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_receipt
+from . import (
+    remote_transport,
+    sim_batch,
+    sim_batch_launch_record,
+    sim_batch_receipt,
+    sim_batch_shard_map,
+)
 from ._broken_pipe import print_diagnostic
 from ._digest import canonical_json_sha256, normalize_sha256
 from .sim_batch_contract_spec import BatchJobSpec
@@ -45,6 +51,40 @@ def _read_contract(
     except ValueError:
         return None
     return document if isinstance(document, dict) else None
+
+
+def reconcile_launched(
+    entries: sim_batch._ShardEntries,
+    uploaded: dict[str, str],
+    config: sim_batch.BatchConfig,
+    runner: remote_transport.CommandRunner | None = None,
+) -> None:
+    """Drop from ``uploaded`` every job the bucket shows was launched, and move
+    its row to ``launched``. A map whose later writes failed can still call such
+    a job ``pending`` or ``submitted``; launching it again or replacing its
+    ``job.json`` would act on a running job. Only a confirmed missing
+    ``status.json`` leaves a job unlaunched: any other failed read raises."""
+    run = runner if runner is not None else sim_batch._run_subprocess
+    for key, job_id in list(uploaded.items()):
+        if sim_batch_launch_record.status_published(config, job_id, run):
+            del uploaded[key]
+            updated = sim_batch_shard_map.advance_entry(entries[key], "launched")
+            entries[key] = updated or entries[key]
+
+
+def record_launch_phase(
+    manifest: sim_batch._ShardManifest, index: int, state: str
+) -> None:
+    """Record a launch phase. ``launching`` precedes each paid command and must
+    reach the disk first: without it a retry would launch the job again."""
+    manifest.mark(index, state)
+    if state == "launching" and manifest.unsaved:
+        raise SimError(
+            f"--submit-only: could not record the launch of shard {index} in the "
+            f"shard map {manifest.path}, so its job was not launched; make it "
+            "writable and retry",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
 
 
 def _settings(document: dict[str, Any]) -> dict[str, Any]:

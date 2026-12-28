@@ -2333,9 +2333,10 @@ A token names **one** job. A request that is split into several
 (`--hosts`, `--max-units-per-job`, a `split` ceiling check), corners or decks,
 refuses it before any S3 write with
 `error.code: "batch_submit_token_unsupported"`; its shard map already holds
-every job id before that job is uploaded. A deck list whose `-o` directory
-already holds a `batch-shards.json` refuses it the same way, even when the map
-lists one job, because a retry from the map does not store it. Without `--submit-only`, or with
+every job id before that job is uploaded. A submit, corners or decks, whose
+`-o` directory already holds a `batch-shards.json` refuses it the same way,
+even when the map lists one job, because a retry from the map does not store it.
+Without `--submit-only`, or with
 `--batch-set`, `--dry-run`, `--attach`, `--job-status`, `--cancel`,
 `--list-jobs`, `--op-lint`, `--check` or `--regrade`, the token is a usage
 error (exit `2`) that names the flag. It is never accepted and then dropped.
@@ -2453,6 +2454,14 @@ when every recorded job matches its slice of the original balanced split.
 On a resumed map, each receipt range refers to the original request order.
 If a single job spans disjoint ranges, use `--attach` on the map or
 `--resume`. A submit-only refusal leaves the map untouched.
+A corner submit-only split writes `launching` to the map before each launch
+command. If that write fails, the job is not launched and the run exits `1` with
+`error.code: "resume_fingerprint_mismatch"`; jobs launched before it keep
+running. A map can also lag behind the fleet, so before a retry launches or
+uploads again a job the map calls `pending` or `submitted`, it reads the job's
+`status.json`. A job that has one is recorded as `launched` and left alone. A
+read that fails for any reason but a missing object stops the retry with
+`error.code: "batch_job_status_unreadable"` (or the credential failure's own code).
 A recorded job that was uploaded but never launched keeps the
 `timeout_seconds` in its `job.json`; the retry's settings cannot change it. If
 it exceeds the retry's `job_ceiling.job_bound_s`, the retry is refused with
