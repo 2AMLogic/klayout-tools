@@ -49,6 +49,7 @@
       "modules": [
         "klayout_tools.characterize",
         "klayout_tools.characterize_arcs",
+        "klayout_tools.characterize_attributes",
         "klayout_tools.characterize_async",
         "klayout_tools.characterize_bisect",
         "klayout_tools.characterize_bisect_deck",
