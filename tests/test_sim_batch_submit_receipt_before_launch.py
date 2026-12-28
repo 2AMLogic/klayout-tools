@@ -15,12 +15,13 @@ made. A deck list's own record is ``test_sim_decks_resume_job_records.py``.
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 import pytest
 
 from helpers.batch_launch_fakes import PaidFleet
-from helpers.batch_submit_fakes import corner_case, install, records
+from helpers.batch_submit_fakes import CASES, corner_case, install, records
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
@@ -219,3 +220,24 @@ def test_resume_follows_a_recorded_job_that_is_still_running(
     assert fleet.paid == [submitted]
     assert _read(out)["job_id"] == submitted
     assert _collected_by(report) == submitted
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_a_paid_job_id_is_returned_when_nothing_after_the_launch_can_be_written(
+    tmp_path, out, fleet, monkeypatch, case
+):
+    """A read-only artifacts directory and a full stderr: neither the receipt
+    completion nor the submit record cleanup may cost the caller the id."""
+    if os.geteuid() == 0:
+        pytest.skip("root writes to a read-only directory")
+    path = case(tmp_path)
+    fleet.on_launch = lambda job_id: out.chmod(0o500)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(sys, "stderr", _FullDiskStderr())
+            result = _submit(path, out)
+    finally:
+        out.chmod(0o755)
+
+    assert fleet.paid == [result["job_id"]]
+    assert _read(out)["job_id"] == result["job_id"]

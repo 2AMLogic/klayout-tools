@@ -1843,6 +1843,7 @@
         "klayout_tools.sim_batch_job_timeout",
         "klayout_tools.sim_batch_knobs",
         "klayout_tools.sim_batch_launch_fields",
+        "klayout_tools.sim_batch_earlier_receipt",
         "klayout_tools.sim_batch_launch_record",
         "klayout_tools.sim_batch_launch_seen",
         "klayout_tools.sim_batch_memory",

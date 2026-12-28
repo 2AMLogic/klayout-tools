@@ -207,7 +207,9 @@ def drop_submit_record(path: str | None, job_id: str) -> None:
     try:
         os.unlink(path)
     except OSError as exc:
-        _warn.warn(
-            f"klt sim: warning: could not remove submit record {path}: {exc}; "
-            f"{BATCH_RECEIPT_FILENAME} names the same job"
-        )
+        # The job is paid for: a full-disk stderr must not lose its id.
+        with contextlib.suppress(OSError):
+            _warn.warn(
+                f"klt sim: warning: could not remove submit record {path}: {exc}; "
+                f"{BATCH_RECEIPT_FILENAME} names the same job"
+            )

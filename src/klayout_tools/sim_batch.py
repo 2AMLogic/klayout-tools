@@ -84,6 +84,7 @@ recorded-call-log discipline on the other side of the same seam.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -2133,15 +2134,14 @@ def _utc_now() -> str:
 
 
 def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> bool:
-    """Atomically (temp + rename) write the submit receipt. A failure to
-    write is a stderr warning, never a failed sweep: the receipt is
-    provenance, not part of the result."""
+    """Atomically write the submit receipt; a failure warns and never raises."""
     from . import sim_batch_shard_map
 
     try:
         sim_batch_shard_map._publish_batch_json(path, receipt)
     except OSError as exc:
-        _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
+        with contextlib.suppress(OSError):  # stderr may be on the same full disk
+            _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
         return False
     return True
 

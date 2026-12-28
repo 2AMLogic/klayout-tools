@@ -11,7 +11,13 @@
   `error.code: "batch_receipt_unwritable"`, and a later `--resume` submits
   afresh, exactly once. A `--submit-only` that returns a job id has a receipt
   naming it whatever its disk or stderr did after the launch, so `--resume`
-  re-attaches to that job instead of launching another. The receipt of a
+  re-attaches to that job instead of launching another.
+  **Behaviour change:** a corner request, blocking or `--submit-only`, no longer
+  replaces a `batch-receipt.json` that cannot be read or parsed; it is refused
+  with `error.code: "batch_receipt_unreadable"` before the launch. A readable
+  earlier receipt is kept in `batch-receipt.json.previous` until the new launch
+  succeeds, and is renamed back when nothing was launched, even on a full disk.
+  The receipt of a
   corner `--submit-only` gains `launch_started_at`; the `--submit-only`
   payload is unchanged. A deck list's `--submit-only` receipt now carries
   `launched_at` in the same ISO-8601 form as its blocking receipt, and a

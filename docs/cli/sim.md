@@ -3618,6 +3618,24 @@ and one that returns a job id has a receipt naming it, whatever its stderr or
 its disk did afterwards. A deck list records each job before its launch, with
 or without `--submit-only`, see below.
 
+**A launch that never happens does not cost the earlier receipt**
+([#10591](https://github.com/2AMLogic/klayout-tools/issues/10591)). The receipt
+already in the directory may be all that names an earlier paid job. For a corner
+request, blocking or `--submit-only`:
+
+- If it exists but cannot be read or parsed as a JSON object, the launch is
+  refused with `error.code: "batch_receipt_unreadable"` and the file is left
+  alone. Restore it, or move it away once its job is accounted for.
+- Otherwise it is copied to `batch-receipt.json.previous` before the new record
+  takes its place. When nothing is launched, the copy is renamed back, which
+  needs no free disk space.
+- If the rename fails too, the copy is kept and a warning names both files. The
+  new record stays as an unknown outcome, so `--resume` launches nothing. Move
+  the copy over `batch-receipt.json`, then `--resume`.
+
+The copy is removed once the new launch succeeds. After a launch that failed, or
+whose outcome is unknown, it stays beside the new record.
+
 Because the receipt is updated before the `launched` line, a stderr write
 that fails there (stderr redirected to a file on a full disk) still leaves
 the job recorded, and `--resume` re-attaches to it instead of launching a
@@ -3628,7 +3646,7 @@ What the receipt says after a launch that did not succeed:
 
 | Outcome of `launch` | Receipt | Next `--resume` |
 | --- | --- | --- |
-| Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | As it was before: the earlier receipt, or none | As if this run had not been made |
+| Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | Corner request: as it was before, the earlier receipt or none. A deck list keeps its new receipt (see below) | Corner request: as if this run had not been made |
 | Failed any other way or the client caught an interrupt | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the job before attempting another launch |
 | Timed out with no launch confirmation, or the client stopped before recording an outcome | `state: "launching"` with `launch_outcome_unknown: true` | Checks for the original job without launching again |
 
@@ -3650,7 +3668,9 @@ when one was given, `submit_token`.
 | The launch succeeded but the receipt could not be completed | The receipt from before the launch. For corners it keeps `state: "launching"` and `launch_outcome_unknown: true`, so `--resume` checks that job and re-attaches once it finds evidence of the launch. The `--submit-only` output carries the job id and a warning is printed if stderr is writable |
 | The client stopped during upload, or the upload failed | The record |
 | The client stopped during the paid command, or the launch timed out without confirmation | The record and the receipt naming the job. On a timeout, `--resume` checks the recorded job and keeps its id until it can confirm the launch |
-| The launch was refused, with `batch_no_capacity` for example, or the command could not be started | The record. The receipt from before the launch is taken back, leaving the earlier one, if any |
+| A corner launch was refused, with `batch_no_capacity` for example, or the command could not be started | The record. The receipt from before the launch is taken back, leaving the earlier one, if any |
+| A deck list launch was refused, or the command could not be started | The record and the deck list's receipt, which names the staged job. Its `launch_state` is `"submitted"` after a refusal and `"launching"` when the command could not be started |
+| A corner submit found an earlier receipt it cannot read | The record and the earlier receipt, untouched. The launch was refused with `batch_receipt_unreadable` |
 | The receipt could not be written before the launch | The record. The job was staged and the launch was refused with `batch_receipt_unwritable`; a later `--resume` submits afresh, and the staged job does not strand the request |
 | The record cannot be written, or it or its directory entry cannot be synced to disk | Nothing. The submit is refused with `error.code: "batch_submit_record_unwritable"` before any upload. A file system that has no directory sync is accepted |
 
