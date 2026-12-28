@@ -180,6 +180,15 @@ def test_unquoted_file_value_is_a_parameter_and_left_as_written(tmp_path, value)
     assert staged.netlist.content is None
 
 
+def test_empty_file_value_adds_no_staged_file(tmp_path):
+    netlist = _deck(tmp_path, file='""')
+
+    staged = _stage(netlist)
+
+    assert [item.staged_name for item in staged.files] == ["netlist.cir"]
+    assert staged.netlist.content is None
+
+
 def test_a_filesource_model_in_a_netlist_library_is_followed(tmp_path):
     """The netlist's own ``.lib <file> <section>`` is part of its closure,
     so a ``filesource`` model defined there is staged and rewritten too."""
