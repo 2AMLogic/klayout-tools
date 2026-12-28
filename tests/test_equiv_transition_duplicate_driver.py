@@ -15,9 +15,14 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv, equiv_transition_budget, equiv_transition_duplicate
-from klayout_tools.equiv_transition import ANALYSIS_SCRIPT, PROOF_SCRIPT
+from klayout_tools.equiv_transition import (
+    ANALYSIS_SCRIPT,
+    PROOF_SCRIPT,
+    STORED_SCRIPT,
+    run_transition_check,
+)
 from klayout_tools.equiv_transition_duplicate import DUPLICATE_STEM
-from test_equiv_transition import _DESIGN, _run_outcome
+from test_equiv_transition import _DESIGN, _run_outcome, _side
 from test_equiv_transition import _FakeYosys as _ScriptedYosys
 from test_equiv_transition_duplicate import (
     _ambiguous,
@@ -62,8 +67,9 @@ End of script.
 
 
 class _FakeYosys(_ScriptedYosys):
-    """The transition fake, answering a run's duplicate-proof scripts from
-    ``duplicates`` in order -- failing or killing them when asked."""
+    """The transition fake, answering the stored-register analysis with the
+    same design and a run's duplicate-proof scripts from ``duplicates`` in
+    order -- failing or killing those when asked."""
 
     def __init__(
         self, proof_stdout: str, *, duplicates=(), fail_duplicate=False, **kwargs
@@ -73,6 +79,11 @@ class _FakeYosys(_ScriptedYosys):
         self.fail_duplicate = fail_duplicate
 
     def __call__(self, script_path: str, timeout_s: float, binary: str = "yosys"):
+        if Path(script_path).name == STORED_SCRIPT:
+            self.scripts.append(STORED_SCRIPT)
+            self.budgets[STORED_SCRIPT] = timeout_s
+            self._write_design(script_path)
+            return equiv._YosysRunResult(False, 0, "", "", 0.5)
         if Path(script_path).name.startswith(DUPLICATE_STEM.format(side="")):
             self.scripts.append(Path(script_path).name)
             self.budgets[Path(script_path).name] = timeout_s
@@ -101,18 +112,18 @@ def test_a_proven_duplicate_joins_the_group_and_the_pair_is_proven(tmp_path):
     outcome = _run_outcome(tmp_path, fake)
 
     assert outcome.status == "proven", outcome.block["reason"]
-    assert fake.scripts == [ANALYSIS_SCRIPT, _DUP["gold"], PROOF_SCRIPT]
+    assert fake.scripts == [ANALYSIS_SCRIPT, STORED_SCRIPT, _DUP["gold"], PROOF_SCRIPT]
     assert outcome.block["registers"] == {"gold": 2, "gate": 1, "mapped": 1}
     assert outcome.block["mapping"][0]["gold"] == [["a[0]", "p[0]"], ["b[0]", "q[0]"]]
-    assert outcome.block["elapsed_s"] == 1.5
-    # The duplicate proof gets what is left after the analysis; the proof,
-    # what is left after the duplicate proof.
-    assert fake.budgets[_DUP["gold"]] == 59.5
-    assert fake.budgets[PROOF_SCRIPT] == 59.0
+    assert outcome.block["elapsed_s"] == 2.0
+    # Each run gets what is left after the ones before it.
+    assert fake.budgets[STORED_SCRIPT] == 59.5
+    assert fake.budgets[_DUP["gold"]] == 59.0
+    assert fake.budgets[PROOF_SCRIPT] == 58.5
     miter = json.loads((tmp_path / "equiv_seq_transition_miter.json").read_text())
     assert miter["modules"]["equiv_transition"]["ports"]["state_0"]["bits"] == [10]
     script = (tmp_path / _DUP["gold"]).read_text()
-    assert "sat -set-def-inputs -prove-asserts -show-public -timeout 60 " in script
+    assert "sat -set-def-inputs -prove-asserts -show-public -timeout 59 " in script
     circuit = json.loads(
         (tmp_path / "equiv_seq_transition_duplicate_gold_1.json").read_text()
     )
@@ -134,7 +145,7 @@ def test_a_found_model_leaves_the_map_ambiguous_and_names_the_members(tmp_path):
         "gold registers a[0], b[0] are not proven duplicates (differs at D)"
     )
     assert PROOF_SCRIPT not in fake.scripts
-    assert outcome.block["elapsed_s"] == 1.0
+    assert outcome.block["elapsed_s"] == 1.5
 
 
 def test_a_model_naming_no_member_ends_the_round_after_one_run(tmp_path):
@@ -168,9 +179,9 @@ def test_the_map_is_tried_again_after_a_join_so_a_later_stage_can_prove(tmp_path
 
     assert outcome.status == "proven", outcome.block["reason"]
     runs = [_DUP["gold"].replace("_1.", f"_{n}.") for n in (1, 2, 3)]
-    assert fake.scripts == [ANALYSIS_SCRIPT, *runs, PROOF_SCRIPT]
+    assert fake.scripts == [ANALYSIS_SCRIPT, STORED_SCRIPT, *runs, PROOF_SCRIPT]
     assert outcome.block["registers"] == {"gold": 4, "gate": 2, "mapped": 2}
-    assert outcome.block["elapsed_s"] == 2.5
+    assert outcome.block["elapsed_s"] == 3.0
     assert [entry["names"] for entry in outcome.block["mapping"]] == [
         ["a1[0]", "b1[0]"],
         ["a2[0]", "b2[0]"],
@@ -187,6 +198,7 @@ def test_both_sides_of_a_group_are_proven_on_their_own_circuit(tmp_path):
     assert outcome.status == "proven", outcome.block["reason"]
     assert fake.scripts == [
         ANALYSIS_SCRIPT,
+        STORED_SCRIPT,
         _DUP["gold"],
         _DUP["gate"],
         PROOF_SCRIPT,
@@ -209,6 +221,7 @@ def test_one_side_proving_does_not_rescue_the_other(tmp_path):
     assert outcome.status == "unsupported"
     assert fake.scripts == [
         ANALYSIS_SCRIPT,
+        STORED_SCRIPT,
         _DUP["gold"],
         _DUP["gate"],
         _DUP["gate"].replace("_1.", "_2."),
@@ -224,7 +237,7 @@ def test_one_side_proving_does_not_rescue_the_other(tmp_path):
     [
         (
             _FakeYosys("", design=_ambiguous(), kill="duplicate"),
-            "duplicate proof did not complete within 59.5s",
+            "duplicate proof did not complete within 59.0s",
         ),
         (
             _FakeYosys(
@@ -281,21 +294,22 @@ def test_a_duplicate_proof_phase_that_spends_the_budget_ends_the_check(
 
     outcome = _run_outcome(tmp_path, fake)
 
-    assert fake.scripts == [ANALYSIS_SCRIPT]
+    assert fake.scripts == [ANALYSIS_SCRIPT, STORED_SCRIPT]
     assert outcome.status == "inconclusive"
     assert outcome.block["reason"] == (
-        f"the check's 60.0s budget ran out while {phase} (60.5s spent); "
+        f"the check's 60.0s budget ran out while {phase} (61.0s spent); "
         "the proof did not start"
     )
-    assert outcome.block["elapsed_s"] == 60.5
+    assert outcome.block["elapsed_s"] == 61.0
 
 
 @pytest.mark.parametrize(
     ("slow_log", "delay", "phase", "elapsed"),
     [
         ("analysis", 60.0, "analysis", 60.5),
-        ("duplicate_gold_1", 60.0, "duplicate-proof", 61.0),
-        ("duplicate_gold_1", 5.0, None, 6.5),
+        ("stored", 60.0, "analysis", 61.0),
+        ("duplicate_gold_1", 60.0, "duplicate-proof", 61.5),
+        ("duplicate_gold_1", 5.0, None, 7.0),
     ],
 )
 def test_solver_log_writes_are_charged_before_the_next_run(
@@ -317,5 +331,31 @@ def test_solver_log_writes_are_charged_before_the_next_run(
         assert outcome.status == "inconclusive"
         assert f"writing the {phase} log" in outcome.block["reason"]
     else:
-        assert fake.budgets[PROOF_SCRIPT] == 59.0 - delay
+        assert fake.budgets[PROOF_SCRIPT] == 58.5 - delay
         assert outcome.status == "proven"
+
+
+def test_a_join_without_the_stored_registers_is_unsupported(tmp_path):
+    """A common pre-elaborated design has been through ``opt -noff``, so what
+    the two sides stored cannot be read back and nothing is joined."""
+
+    fake = _FakeYosys(_PROVEN, design=_ambiguous(), duplicates=[_PROVEN])
+
+    outcome = run_transition_check(
+        gold=_side("gold.v"),
+        gate=_side("gate.v"),
+        port_map={},
+        output_dir=str(tmp_path),
+        timeout_s=60.0,
+        yosys_binary="yosys",
+        run_yosys=fake,
+        elaborated_path=str(tmp_path / "elaborated.il"),
+    )
+
+    assert outcome.status == "unsupported"
+    assert fake.scripts == [ANALYSIS_SCRIPT]
+    assert outcome.block["reason"] == (
+        "ambiguous register map: 2 gold and 1 gate registers share a stable name; "
+        "the stored registers were not read: a pre-elaborated design no longer "
+        "holds them"
+    )

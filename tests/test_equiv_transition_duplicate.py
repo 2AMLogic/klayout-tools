@@ -306,7 +306,7 @@ def test_three_registers_with_a_reset_merge_into_one_state_bit(tmp_path):
     outcome = _check(tmp_path, gold, gate)
 
     assert outcome.status == "proven", outcome.block["reason"]
-    assert outcome.block["registers"] == {"gold": 2, "gate": 1, "mapped": 1}
+    assert outcome.block["registers"] == {"gold": 3, "gate": 1, "mapped": 1}
     assert outcome.block["register_types"] == {"$_DFF_PP0_": 1}
     (entry,) = outcome.block["mapping"]
     assert sorted(name for names in entry["gold"] for name in names) == [
@@ -429,7 +429,8 @@ def test_report_proves_the_rtl_against_a_netlist_with_one_flip_flop(
 ):
     """Through ``run_equiv``, with either side as gold: against a real
     ``synth -flatten`` netlist, and against the issue's hand-written gate,
-    whose visibly identical pair the check's own ``opt -noff`` merges."""
+    whose visibly identical pair is still two stored registers and so is
+    paired one-to-one."""
 
     rtl = _write(
         tmp_path, "gold.v", _POISON_RTL.replace("reg ra, rb;", "reg ra = 0, rb = 0;")
@@ -451,22 +452,30 @@ def test_report_proves_the_rtl_against_a_netlist_with_one_flip_flop(
     assert report["counterexample"] is None
     check = report["transition_check"]
     assert check["status"] == "proven"
-    assert check["registers"] == {rtl_side: 4, netlist_side: 3, "mapped": 3}
+    netlist_count = 3 if synthesized else 4
+    assert check["registers"] == {
+        rtl_side: 4,
+        netlist_side: netlist_count,
+        "mapped": netlist_count,
+    }
     joined = [entry for entry in check["mapping"] if len(entry[rtl_side]) > 1]
-    assert joined == [
-        {
-            "names": ["p[0]", "q[0]", "ra[0]", "rb[0]"],
-            "type": "$_DFF_P_",
-            rtl_side: [["p[0]", "ra[0]"], ["q[0]", "rb[0]"]],
-            netlist_side: [["p[0]", "q[0]", "ra[0]", "rb[0]"]],
-        }
-    ]
+    expected = {
+        "names": ["p[0]", "q[0]", "ra[0]", "rb[0]"],
+        "type": "$_DFF_P_",
+        rtl_side: [["p[0]", "ra[0]"], ["q[0]", "rb[0]"]],
+        netlist_side: [["p[0]", "q[0]", "ra[0]", "rb[0]"]],
+    }
+    assert joined == ([expected] if synthesized else [])
     proven = report["diagnostics"][-1]
     assert proven["code"] == "equiv_transition_proven"
     counts = check["registers"]["gold"], check["registers"]["gate"]
-    assert (
+    how = (
         f"1 of them joining flip-flops proven duplicates ({counts[0]} gold and "
-        f"{counts[1]} gate flip-flops)" in proven["message"]
+        f"{counts[1]} gate flip-flops)"
+        if synthesized
+        else "mapped one-to-one by stable RTL names"
     )
-    duplicate = f"equiv_seq_transition_duplicate_{rtl_side}_1.log"
-    assert "SUCCESS!" in (tmp_path / ".klt" / "equiv" / duplicate).read_text()
+    assert how in proven["message"]
+    if synthesized:
+        duplicate = f"equiv_seq_transition_duplicate_{rtl_side}_1.log"
+        assert "SUCCESS!" in (tmp_path / ".klt" / "equiv" / duplicate).read_text()

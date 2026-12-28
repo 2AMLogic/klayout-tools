@@ -168,7 +168,7 @@ def test_the_last_verdict_is_charged_before_the_check_reports_it(
     assert outcome.block["reason"].startswith(
         "the check's 60.0s budget ran out while reading the duplicate proof's verdict"
     )
-    assert outcome.block["elapsed_s"] == 61.0
+    assert outcome.block["elapsed_s"] == 61.5
 
 
 def test_state_aliases_lists_each_class_once_in_first_seen_order():

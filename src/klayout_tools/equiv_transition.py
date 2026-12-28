@@ -61,6 +61,7 @@ import json
 import os
 from collections import Counter
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
@@ -84,6 +85,11 @@ from .equiv_yosys import _run_yosys_subprocess
 ANALYSIS_SCRIPT = "equiv_seq_transition_analysis.ys"
 ANALYSIS_LOG = "equiv_seq_transition_analysis.log"
 ANALYSIS_JSON = "equiv_seq_transition_design.json"
+#: The second analysis a join needs (issue #11227): the registers as the
+#: designs store them, before ``opt -noff`` merged any.
+STORED_SCRIPT = "equiv_seq_transition_stored.ys"
+STORED_LOG = "equiv_seq_transition_stored.log"
+STORED_JSON = "equiv_seq_transition_stored_design.json"
 MITER_JSON = "equiv_seq_transition_miter.json"
 PROOF_SCRIPT = "equiv_seq_transition.ys"
 PROOF_LOG = "equiv_seq_transition.log"
@@ -107,6 +113,7 @@ def _write_analysis_script(
     port_map: dict[str, str],
     json_path: str,
     elaborated_path: str | None = None,
+    coalesce: bool = True,
 ) -> None:
     """Stage 1's own preparation of both sides, then ``simplemap`` (one-bit
     flip-flop cells), ``check -assert`` (no combinational loop, no conflicting
@@ -114,7 +121,9 @@ def _write_analysis_script(
     defined is unsupported, never proven) and the JSON export the mapping is
     computed from. Every path is absolute, like stage 1's own scripts."""
 
-    lines = paired_design_lines(gold, gate, port_map, elaborated_path)
+    lines = paired_design_lines(
+        gold, gate, port_map, elaborated_path, coalesce=coalesce
+    )
     lines += ["simplemap", "check -assert", f"write_json {json_path}"]
     _write_lines(path, lines)
 
@@ -166,25 +175,37 @@ def _analyze(
     run_yosys: Callable[..., Any],
     budget: Budget,
     elaborated_path: str | None,
+    stored: bool = False,
 ) -> _Outcome:
     """Run the analysis script and load its design export:
     ``("planned", document, elapsed)`` or ``(status, reason, elapsed)``.
-    The design JSON load is charged against ``budget`` as it ends."""
+    The design JSON load is charged against ``budget`` as it ends.
+    ``stored`` exports the registers before ``opt -noff``, which a common
+    pre-elaborated design (``elaborated_path``) no longer holds."""
 
-    script = os.path.join(output_dir, ANALYSIS_SCRIPT)
+    if stored and elaborated_path is not None:
+        reason = "a pre-elaborated design no longer holds them"
+        return "unsupported", reason, budget.elapsed
+    script_name, log_name, json_name = (
+        (STORED_SCRIPT, STORED_LOG, STORED_JSON)
+        if stored
+        else (ANALYSIS_SCRIPT, ANALYSIS_LOG, ANALYSIS_JSON)
+    )
+    script = os.path.join(output_dir, script_name)
     try:
         _write_analysis_script(
             script,
             gold=gold,
             gate=gate,
             port_map=port_map,
-            json_path=os.path.join(output_dir, ANALYSIS_JSON),
+            json_path=os.path.join(output_dir, json_name),
             elaborated_path=elaborated_path,
+            coalesce=not stored,
         )
     except OSError as exc:
         return "inconclusive", f"could not write the analysis script ({exc})", 0.0
-    analysis = run_yosys(script, timeout_s, yosys_binary)
-    budget.record_run(analysis, os.path.join(output_dir, ANALYSIS_LOG))
+    analysis = run_yosys(script, max(round(budget.remaining, 3), 0.001), yosys_binary)
+    budget.record_run(analysis, os.path.join(output_dir, log_name))
     if analysis.timed_out:
         return (
             "inconclusive",
@@ -200,7 +221,7 @@ def _analyze(
     expired = budget.spent("writing the analysis log")
     if expired:
         return "inconclusive", expired, budget.elapsed
-    document, problem = _load_analysis(os.path.join(output_dir, ANALYSIS_JSON))
+    document, problem = _load_analysis(os.path.join(output_dir, json_name))
     expired = budget.spent("loading the analysis design JSON")
     problem = problem or expired
     if problem:
@@ -215,6 +236,7 @@ def _map(
     yosys_binary: str,
     run_yosys: Callable[..., Any],
     budget: Budget,
+    read_stored: Callable[[], _Outcome],
 ) -> _Outcome:
     """Map the registers, proving duplicates where one stable name covers
     several flip-flops on a side (issue #11227): ``("planned", plan,
@@ -224,10 +246,14 @@ def _map(
     tried again once anything joined: a duplicated pipeline stage is provable
     only once the stage before it is one state bit. A failed register map and
     its candidate scan are charged against ``budget`` as they end;
-    :func:`_prove` charges an established one."""
+    :func:`_prove` charges an established one. Before the first join,
+    ``document`` is replaced by ``read_stored``'s: ``opt -noff`` merges
+    registers which may start apart, so a map that needs a join is made,
+    proven and checked on the registers as the designs store them."""
 
     sharing = Sharing()
     attempts: Counter[str] = Counter()
+    stored = False
     while True:
         mapped = plan(document, sharing)
         if not isinstance(mapped, str):
@@ -242,6 +268,14 @@ def _map(
             return "inconclusive", expired, budget.elapsed
         if not readings:
             return "unsupported", mapped, budget.elapsed
+        if not stored:
+            status, found, _ = read_stored()
+            if status == "unsupported":
+                found = f"{mapped}; the stored registers were not read: {found}"
+            if status != "planned":
+                return status, found, budget.elapsed
+            document, stored = found, True
+            continue
         status, note, _ = prove_duplicates(
             document,
             readings,
@@ -396,7 +430,8 @@ def run_transition_check(
         "log_path": None,
     }
     budget = Budget(timeout_s)
-    status, document, elapsed = _analyze(
+    analyze = partial(
+        _analyze,
         gold=gold,
         gate=gate,
         port_map=port_map,
@@ -407,6 +442,7 @@ def run_transition_check(
         budget=budget,
         elaborated_path=elaborated_path,
     )
+    status, document, elapsed = analyze()
     if status != "planned":
         return _fallback(status, document, elapsed, paths)
     status, mapped, elapsed = _map(
@@ -415,6 +451,7 @@ def run_transition_check(
         yosys_binary=yosys_binary,
         run_yosys=run_yosys,
         budget=budget,
+        read_stored=partial(analyze, stored=True),
     )
     if status != "planned":
         return _fallback(status, mapped, elapsed, paths)
