@@ -21,7 +21,10 @@ fleet job when the backend is selected *explicitly* (``--backend batch`` or
   OpenROAD thread count and the fleet job metadata in ``environment``.
 * **No fallback, ever.** A failed upload, launch, poll or run raises
   :class:`~klayout_tools.place_and_route.PlaceAndRouteError` carrying the
-  existing ``batch_*`` ``error.code``; OpenROAD is never launched here.
+  existing ``batch_*`` ``error.code``; OpenROAD is never launched here. What
+  a failed job's runner had written is installed under
+  ``.klt/place-and-route/failed-<job_id>/`` and named in the error (issue
+  #11572, :mod:`klayout_tools.place_and_route_batch_failure`).
 
 Transport, packaging, the job spec, the preflight and the failure translation
 are :mod:`klayout_tools.place_and_route_batch`'s, called as they are.

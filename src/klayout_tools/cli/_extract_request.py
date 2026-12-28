@@ -115,6 +115,7 @@ _REQUEST_FIELD_DESTS = {
             "resistance_graph_max_cells",
             "resistance_graph_max_nodes",
             "resistance_graph_max_edges",
+            "resistance_graph_max_net_seconds",
             "resistance_ports",
             "resistance_subcircuit",
             "distributed_rc",
@@ -265,7 +266,12 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
                 key: _request_int(request, key)
                 for key in request
                 if key.startswith("resistance_graph_max_")
+                and key != "resistance_graph_max_net_seconds"
             },
+            # Issue #11175: seconds, so a number rather than an integer cap.
+            "resistance_graph_max_net_seconds": _number(
+                "resistance_graph_max_net_seconds"
+            ),
             "resistance_ports": request.get("resistance_ports"),
             "resistance_subcircuit": _path("resistance_subcircuit"),
             "distributed_rc": _bool("distributed_rc"),

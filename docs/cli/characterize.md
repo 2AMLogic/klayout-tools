@@ -839,6 +839,20 @@ tighter one can bring the transient aborts back; leave `abstol` out to keep
 `1e-10` on the constraint decks. (Measured on ngspice-47, from the `option`
 listing: `echo $abstol` reports the first card, not the one in force.)
 
+**How an uncaptured probe is graded.** Most probes of a bracket deck never
+capture, by construction, and ngspice answers each with `out of interval`.
+Every constraint probe deck declares `on_unreached: "null"` on its delay
+cards (issue #11627), so a miss grades `not_reached` -- an `info`
+`measurement_not_reached` note, value `null` -- rather than `error`, and
+`klt characterize` reads it as "no capture". That keeps a deck whose
+operating point needs a DC homotopy readable: ngspice narrates `Warning:
+singular matrix` / `... stepping failed` on its way to a completed run, and
+`klt sim` forgives that narration only beside measurements that are not
+`error`. The recovered homotopy note itself (`info` `dc_homotopy_recovery`)
+never fails a deck, whichever deck carries it. A genuine failure still does:
+an aborted analysis, a timeout, a netlist error or unrecovered stepping is
+reported with the diagnostics that blocked the deck.
+
 A request that sets none of the three generates byte-identical `klt sim`
 requests. The values are part of `--resume`'s reuse key (change one and the
 leg is re-simulated), and `klt sim`'s own backend rules apply unchanged: on

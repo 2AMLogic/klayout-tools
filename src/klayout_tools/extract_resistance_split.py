@@ -24,6 +24,8 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ._time_budget import checked
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -141,7 +143,7 @@ def component_pairs(
     reference = group[0]
     transfer = {reference: dict.fromkeys(group, 0.0)}
     drops = {reference: [0.0] * len(cuts.edges)}
-    for count, source in enumerate(group[1:], start=1):
+    for count, source in enumerate(checked(group[1:]), start=1):
         row = factored.transfer(nodes[source], targets)
         if row is None:
             return False, count
@@ -151,7 +153,7 @@ def component_pairs(
 
     for k, a in enumerate(group):
         i = position[a]
-        for b in group[k + 1 :]:
+        for b in checked(group[k + 1 :]):
             j = position[b]
             r = transfer[a][a] + transfer[b][b] - 2.0 * transfer[a][b]
             matrix[i][j] = matrix[j][i] = r

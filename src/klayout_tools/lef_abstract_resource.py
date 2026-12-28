@@ -35,6 +35,7 @@ from .lef_abstract_obs_access import (
     guard_drawn_metal,
     pin_access_openings,
 )
+from .lef_abstract_overlap import pin_region
 
 #: The ``DIRECTION`` values a tech-LEF routing layer may declare (LEF 5.7
 #: grammar, uppercase) -- anything else leaves the preferred direction
@@ -57,6 +58,7 @@ def resolve_obs_regions(
     routing_stack: tuple[str, ...] | None = None,
     dbu_um: float | None = None,
     warnings: list[str] | None = None,
+    pin_polygons_by_layer: dict[str, list[Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the obstruction regions: every shape drawn on a GDS layer that
     maps to a routing-type LEF layer, unioned per LEF layer, shifted into
@@ -90,6 +92,7 @@ def resolve_obs_regions(
     """
     import klayout.db as kdb
 
+    polygons_by_layer = pin_polygons_by_layer or {}
     regions_by_layer = _seeded_regions(
         layout=layout,
         top_cell=top_cell,
@@ -106,6 +109,7 @@ def resolve_obs_regions(
         routing_stack=routing_stack,
         dbu_um=dbu_um,
         pin_boxes_by_layer=pin_boxes_by_layer,
+        pin_polygons_by_layer=polygons_by_layer,
         routing_layers=routing_layers,
         width_dbu=width_dbu,
         height_dbu=height_dbu,
@@ -128,6 +132,7 @@ def resolve_obs_regions(
                 pin_boxes_by_layer.get(lef_layer),
                 outline=outline_box_dbu,
                 dbu_um=dbu_um,
+                pin_polygons=polygons_by_layer.get(lef_layer),
             )
         region.merge()
         region = region & kdb.Region(outline_box_dbu)
@@ -145,13 +150,13 @@ def resolve_obs_regions(
                 drawn=region,
                 metal=metal.transformed(translation),
                 pin_boxes=pin_boxes_by_layer.get(lef_layer),
+                pin_polygons=polygons_by_layer.get(lef_layer),
                 opening=openings.get(lef_layer),
             )
-        elif pin_boxes_by_layer.get(lef_layer):
-            pin_region = kdb.Region()
-            for box in pin_boxes_by_layer[lef_layer]:
-                pin_region.insert(kdb.Box(*box))
-            region = region - pin_region
+        else:
+            region = region - pin_region(
+                pin_boxes_by_layer.get(lef_layer), polygons_by_layer.get(lef_layer)
+            )
         region.merge()
         region &= kdb.Region(local_outline_box)
 
@@ -204,6 +209,7 @@ def _coarse_openings(
     routing_stack: tuple[str, ...] | None,
     dbu_um: float | None,
     pin_boxes_by_layer: dict[str, list[tuple[int, int, int, int]]],
+    pin_polygons_by_layer: dict[str, list[Any]],
     routing_layers: dict[str, dict[str, Any]],
     width_dbu: int,
     height_dbu: int,
@@ -216,6 +222,7 @@ def _coarse_openings(
         return {}, ()
     return pin_access_openings(
         pin_boxes_by_layer=pin_boxes_by_layer,
+        pin_polygons_by_layer=pin_polygons_by_layer,
         routing_layers=routing_layers,
         routing_stack=routing_stack,
         dbu_um=dbu_um,
