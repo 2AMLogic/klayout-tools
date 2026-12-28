@@ -216,7 +216,23 @@ def _resolve_committed_gds(gds: str | None, out_path: str) -> str | None:
     return gds
 
 
-def _snapshot(source: str, directory: str, kind: str) -> str:
+def _check_erc_spec_input(erc_spec: str | None, gds: str | None) -> None:
+    """``--erc-spec`` grades the ``--gds`` stream, so it needs one."""
+    if erc_spec is None:
+        return
+    if gds is None:
+        raise PlaceAndRouteError("--erc-spec requires --gds")
+    if not os.path.isfile(erc_spec):
+        raise PlaceAndRouteError(f"--erc-spec file not found: {erc_spec}")
+
+
+def _optional_snapshot(
+    source: str | None, directory: str, kind: str, sources: dict[str, str]
+) -> str | None:
+    return None if source is None else _snapshot(source, directory, kind, sources)
+
+
+def _snapshot(source: str, directory: str, kind: str, sources: dict[str, str]) -> str:
     """Give every reader and the digest the same private copy of the input."""
     path = os.path.join(directory, kind, os.path.basename(source))
     try:
@@ -226,6 +242,7 @@ def _snapshot(source: str, directory: str, kind: str) -> str:
         raise PlaceAndRouteError(
             f"could not snapshot {kind} '{source}': {exc}"
         ) from exc
+    sources[path] = source
     return path
 
 
@@ -248,6 +265,7 @@ def run_merge_from_def(
     from_def: str,
     *,
     gds: str | None = None,
+    erc_spec: str | None = None,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
 ) -> dict[str, Any]:
@@ -261,7 +279,9 @@ def run_merge_from_def(
     exactly as the full flow threads them. ``gds`` (issue #11569) is the
     CLI's ``--gds``: the committed GDS the routed DEF is asserted to
     describe -- only ever read, hashed into the response, and compared with
-    the merge's own instances (see the module docstring).
+    the merge's own instances (see the module docstring). ``erc_spec`` is
+    ``--erc-spec``, the ``klt erc`` spec whose labelled connectivity shows
+    which supply each strap of that GDS is on; it needs ``gds``.
 
     No OpenROAD stage runs: no ODB checkpoint, commit record or metrics file
     is read or written, and the response carries no stage timing, routing or
@@ -293,6 +313,7 @@ def run_merge_from_def(
     if not os.path.isfile(from_def):
         raise PlaceAndRouteError(f"--from-def DEF not found: {from_def}")
     from_def = os.path.abspath(from_def)
+    _check_erc_spec_input(erc_spec, gds)
 
     fields = _merge_request_fields(
         request, request_dir, pdk_variant=pdk_variant, pdk_root=pdk_root
@@ -350,11 +371,10 @@ def run_merge_from_def(
         scratch = ownership.enter_context(
             tempfile.TemporaryDirectory(prefix="klt-merge-")
         )
-        routed = _snapshot(from_def, scratch, "DEF")
-        committed = _snapshot(gds, scratch, "GDS") if gds is not None else None
-        sources = {routed: from_def}
-        if committed is not None and gds is not None:
-            sources[committed] = gds
+        sources: dict[str, str] = {}
+        routed = _snapshot(from_def, scratch, "DEF", sources)
+        committed = _optional_snapshot(gds, scratch, "GDS", sources)
+        spec = _optional_snapshot(erc_spec, scratch, "ERC-spec", sources)
         with _naming_sources(sources):
             merge_info = _merge_def_to_gds(
                 def_path=routed,
@@ -391,6 +411,7 @@ def run_merge_from_def(
                         pdk_info,
                     ),
                     special_nets=power["placed"]["special_nets"] or [],
+                    erc_spec=spec,
                 )
                 correspondence["gds"]["path"] = gds
 

@@ -152,6 +152,18 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
             "routed DEF'"
         ),
     )
+    parser.add_argument(
+        "--erc-spec",
+        dest="erc_spec",
+        metavar="SPEC",
+        default=None,
+        help=(
+            "with --from-def --gds (issue #11569): the 'klt erc' spec of that "
+            "GDS. Its labelled connectivity records which supply each power "
+            "strap is on (from_def.gds.supply_bound_nets), which 'klt signoff' "
+            "item 11 requires; cite the 'klt erc' report run with this spec"
+        ),
+    )
     add_eco_argument(parser)
     add_wait_for_capacity_arg(
         parser,
@@ -181,10 +193,11 @@ def _capacity_wait_conflict(args: argparse.Namespace) -> str | None:
 
 
 def _gds_conflict(args: argparse.Namespace) -> str | None:
-    """Why ``--gds`` is refused here (issue #11569): it names work only the
-    ``--from-def`` merge does."""
-    if getattr(args, "gds", None) is not None and args.from_def is None:
-        return "--gds requires --from-def"
+    """Why ``--gds``/``--erc-spec`` are refused here (issue #11569): they name
+    work only the ``--from-def`` merge does."""
+    for flag in ("gds", "erc_spec"):
+        if getattr(args, flag, None) is not None and args.from_def is None:
+            return f"--{flag.replace('_', '-')} requires --from-def"
     return None
 
 
@@ -314,6 +327,7 @@ def _run_from_def(args: argparse.Namespace) -> int:
             args.request,
             args.from_def,
             gds=args.gds,
+            erc_spec=args.erc_spec,
             pdk_variant=args.pdk,
             pdk_root=args.pdk_root,
         )

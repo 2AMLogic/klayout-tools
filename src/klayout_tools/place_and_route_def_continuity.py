@@ -19,11 +19,11 @@ class GridComparison(NamedTuple):
 
     missing: set[str]
     has_cut: bool
-    connected: bool
-    #: The routing found, by conductor (non-cut) layer.
-    conductors: dict[str, Any]
     #: ``(DEF layer, GDS "layer/datatype")`` of every strap run found.
     strap_layers: set[tuple[str, str]]
+    #: The strap runs of the connected pieces (none when not connected), by
+    #: GDS "layer/datatype", in the committed stream's dbu.
+    straps: dict[str, Any]
 
 
 def via_links(special: Any, special_top: Any, cuts: set[str]) -> set[tuple[str, str]]:
@@ -83,48 +83,34 @@ def _overlaps(piece: dict[str, Any], regions: dict[str, Any]) -> bool:
     )
 
 
-def strap_connected(
+def connected_straps(
     required: dict[str, Any],
     present: dict[str, Any],
     links: set[tuple[str, str]],
     cuts: set[str],
     strap_runs: dict[str, Any],
     rails: dict[str, Any],
-) -> bool:
-    """Whether the committed stream (``present``) splits none of the pieces
-    the DEF draws (``required``), and one piece carries a strap run through a
-    via to another conductor layer and to the net's FOLLOWPIN rails. A strap
-    and a via on separate pieces do not count, and a net that draws no rail
-    has nothing to say where its supply is, so it never passes."""
+) -> dict[str, Any]:
+    """The strap runs, by layer, of every piece that carries one through a via
+    to another conductor layer and to the net's FOLLOWPIN rails; none when the
+    committed stream (``present``) splits a piece the DEF draws
+    (``required``). A strap and a via on separate pieces do not count, and a
+    net that draws no rail has nothing to say where its supply is."""
+    import klayout.db as kdb
+
     pieces = list(_pieces(present, links))
     if len(pieces) > sum(1 for _ in _pieces(required, links)):
-        return False
-    return any(
-        _overlaps(piece, strap_runs)
-        and _overlaps(piece, rails)
-        and sum(not piece[layer].is_empty() for layer in piece.keys() - cuts) > 1
-        for piece in pieces
-    )
-
-
-def shared_conductors(
-    conductors: dict[str, dict[str, Any]], verified: list[str]
-) -> list[list[str]]:
-    """Every pair of special nets, at least one of them ``verified``, whose
-    routing touches on a layer: one physical conductor, which cannot show that
-    two different supplies each have a strap. ``klt signoff`` knows which
-    names are declared aliases, so it judges the pairs."""
-    pairs = {
-        tuple(sorted((name, other)))
-        for name in verified
-        for other, layers in conductors.items()
-        if other != name
-        and any(
-            layer in layers and not region.interacting(layers[layer]).is_empty()
-            for layer, region in conductors[name].items()
-        )
-    }
-    return [list(pair) for pair in sorted(pairs)]
+        return {}
+    found = {layer: kdb.Region() for layer in strap_runs}
+    for piece in pieces:
+        if (
+            _overlaps(piece, strap_runs)
+            and _overlaps(piece, rails)
+            and sum(not piece[layer].is_empty() for layer in piece.keys() - cuts) > 1
+        ):
+            for layer in strap_runs.keys() & piece.keys():
+                found[layer] += piece[layer] & strap_runs[layer]
+    return {layer: run for layer, run in found.items() if not run.is_empty()}
 
 
 def _via_geometry(special_top: Any, index: int) -> Any:
@@ -152,7 +138,7 @@ def compare_grid(
 ) -> GridComparison:
     """Check routing retained by the merge and require physical evidence
     of a run outside via pads, a cut on a technology CUT layer, and
-    (``strap_connected``) the two joined on the committed stream.
+    (``connected_straps``) the two joined on the committed stream.
     """
     import klayout.db as kdb
 
@@ -200,7 +186,7 @@ def compare_grid(
                 missing.discard(layer)
                 strap_runs[layer] = strap_runs.get(layer, kdb.Region()) + run
                 strap_layers.add((layer, f"{info.layer}/{info.datatype}"))
-    connected = strap_connected(
+    straps = connected_straps(
         required_grid,
         present_grid,
         via_links(special, special_top, cuts),
@@ -208,7 +194,14 @@ def compare_grid(
         strap_runs,
         {layer: scaled(region, special) for layer, region in rails.items()},
     )
-    conductors = {
-        layer: region for layer, region in present_grid.items() if layer not in cuts
-    }
-    return GridComparison(missing, has_cut, connected, conductors, strap_layers)
+    to_committed = kdb.ICplxTrans(dbu / committed.dbu)
+    return GridComparison(
+        missing,
+        has_cut,
+        strap_layers,
+        {
+            gds_layer: straps[layer].transformed(to_committed)
+            for layer, gds_layer in strap_layers
+            if layer in straps
+        },
+    )

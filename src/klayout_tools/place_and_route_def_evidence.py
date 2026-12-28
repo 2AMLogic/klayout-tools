@@ -44,13 +44,15 @@ from collections.abc import Iterator
 from typing import Any
 
 from ._provenance import content_hash_required
+from .erc_errors import ErcError
+from .erc_strap_supplies import supply_bound_nets
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_cell_libraries import (
     _NO_TAPCELL_LIBRARIES,
     _audit_filler_masters,
     _audit_tapcell_masters,
 )
-from .place_and_route_def_continuity import compare_grid, shared_conductors
+from .place_and_route_def_continuity import compare_grid
 from .place_and_route_def_drcfill import (
     _DEF_UNITS_RE,
     _ITEM_SHAPE_RE,
@@ -295,6 +297,7 @@ def def_gds_correspondence(
     *,
     special: Iterator[_SpecialNet],
     special_nets: list[dict[str, Any]],
+    erc_spec: str | None = None,
 ) -> dict[str, Any]:
     """Whether the committed GDS at ``committed_gds`` is the layout the
     routed DEF describes -- the ``from_def.gds`` block of a ``--from-def
@@ -310,7 +313,10 @@ def def_gds_correspondence(
     Equal placements do not show equal routing, so the measured grid is also
     compared (``compare_grid``): ``matches_def`` needs both. ``top_cell`` is
     the GDS cell compared, which ``klt signoff`` requires to be the one the
-    cited ERC and LVS reports checked.
+    cited ERC and LVS reports checked. With ``erc_spec``,
+    ``supply_bound_nets`` lists the verified nets whose strap is on the supply
+    they name (:func:`~klayout_tools.erc_strap_supplies.supply_bound_nets`);
+    without one it is empty.
     """
     merged = _read_layout(merged_gds, "the merged")
     committed = _read_layout(committed_gds, "the --gds")
@@ -320,7 +326,7 @@ def def_gds_correspondence(
     gds_instances = _placement_multiset(committed, committed_top, tolerance)
     missing: set[str] = set()
     verified: list[str] = []
-    conductors: dict[str, dict[str, Any]] = {}
+    straps: dict[str, dict[str, Any]] = {}
     strap_layers: set[tuple[str, str]] = set()
     nets = {net["name"]: net for net in special_nets}
     for name, layout, cuts, stripes, rails in special:
@@ -339,7 +345,6 @@ def def_gds_correspondence(
             rails,
         )
         missing.update(grid.missing)
-        conductors[name] = grid.conductors
         strap_layers |= grid.strap_layers
         if grid.missing or not stripes or not net["vias"]:
             continue
@@ -347,10 +352,11 @@ def def_gds_correspondence(
             missing.add(f"{name}: via cut")
         elif not rails:
             continue  # no FOLLOWPIN rail: the strap reaches no known supply
-        elif not grid.connected:
+        elif not grid.straps:
             missing.add(f"{name}: strap continuity")
         else:
             verified.append(name)
+            straps[name] = grid.straps
     return {
         "path": committed_gds,
         "content_hash": content_hash_required(committed_gds),
@@ -360,7 +366,14 @@ def def_gds_correspondence(
         and not missing,
         "pdn_missing_layers": sorted(missing),
         "verified_grid_nets": verified,
-        "shared_grid_nets": shared_conductors(conductors, verified),
+        "erc_spec_content_hash": (
+            None if erc_spec is None else content_hash_required(erc_spec)
+        ),
+        "supply_bound_nets": (
+            []
+            if erc_spec is None
+            else _bound_supplies(erc_spec, committed, committed_top, straps)
+        ),
         "strap_gds_layers": [
             {"layer": layer, "gds_layer": gds_layer}
             for layer, gds_layer in sorted(strap_layers)
@@ -370,6 +383,15 @@ def def_gds_correspondence(
         "def_only": _examples(def_instances - gds_instances),
         "gds_only": _examples(gds_instances - def_instances),
     }
+
+
+def _bound_supplies(
+    erc_spec: str, layout: Any, top: Any, straps: dict[str, dict[str, Any]]
+) -> list[str]:
+    try:
+        return supply_bound_nets(erc_spec, layout, top, straps)
+    except ErcError as exc:
+        raise PlaceAndRouteError(f"--erc-spec '{erc_spec}': {exc}") from exc
 
 
 def _top_cell(layout: Any, path: str, hdl_toplevel: str) -> Any:

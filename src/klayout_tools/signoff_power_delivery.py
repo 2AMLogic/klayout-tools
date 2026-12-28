@@ -738,7 +738,7 @@ def _pdn_branch_reason(
     power_connectivity = lvs["envelope"].get("power_connectivity") or {}
     if power_connectivity.get("status") != "match":
         return _REASON_LVS_SUPPLY_UNPROVEN, {}
-    return _routed_def.routed_def_drift_refusal(par) or (None, {})
+    return _routed_def.late_refusal(par, erc, supply_spec)
 
 
 #: The item-11 reason each of `klt erc`'s *disclosed* ``erc.missing_tie``

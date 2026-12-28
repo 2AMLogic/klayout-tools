@@ -86,6 +86,7 @@ def _measured(*nets: str) -> dict:
     envelope = deepcopy(FROM_DEF_ENVELOPE)
     envelope["power"]["placed"] = placed
     envelope["from_def"]["gds"]["verified_grid_nets"] = list(nets)
+    envelope["from_def"]["gds"]["supply_bound_nets"] = list(nets)
     return envelope
 
 
@@ -213,31 +214,32 @@ def test_item_11_accepts_redacted_portable_paths(tmp_path):
     assert _item_11(_grade(tmp_path, pdn=envelope))["status"] == "met"
 
 
-@pytest.mark.parametrize("aliased", [False, True], ids=["distinct", "declared-alias"])
-def test_item_11_credits_a_shared_conductor_only_to_declared_aliases(tmp_path, aliased):
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("supply_bound_nets", ["VPWR"], "no_pdn"),
+        ("supply_bound_nets", None, "def_gds_unverified"),
+        ("erc_spec_content_hash", None, "def_gds_unverified"),
+        ("erc_spec_content_hash", "sha256:" + "e" * 64, "def_gds_mismatch"),
+    ],
+    ids=["strap-off-its-supply", "no-binding", "no-spec", "other-spec"],
+)
+def test_item_11_requires_each_strap_bound_by_the_cited_spec(
+    tmp_path, field, value, reason
+):
     envelope = deepcopy(FROM_DEF_ENVELOPE)
-    envelope["from_def"]["gds"]["shared_grid_nets"] = [["VGND", "VPWR"]]
-    nets = [
-        {**net, "same_net_as": "VPWR"} if aliased and net["name"] == "VGND" else net
-        for net in ERC_SUPPLY_SPEC["nets"]
-    ]
+    envelope["from_def"]["gds"][field] = value
 
-    spec = {**ERC_SUPPLY_SPEC, "nets": nets}
-    item = _item_11(_grade(tmp_path, pdn=envelope, spec=spec))
+    item = _item_11(_grade(tmp_path, pdn=envelope))
 
-    if aliased:
-        assert item["reason"] != "no_pdn", item["detail"]
-    else:
-        assert item["reason"] == "no_pdn"
-        assert item["detail"]["supplies_without_grid"] == ["VPWR", "VGND"]
-        assert item["detail"]["nets_sharing_a_conductor"] == [["VGND", "VPWR"]]
+    assert item["reason"] == reason
+    if reason == "no_pdn":
+        assert item["detail"]["supplies_without_grid"] == ["VGND"]
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("shared_grid_nets", None),
-        ("shared_grid_nets", [["VPWR"]]),
         ("strap_gds_layers", None),
         ("strap_gds_layers", [{"layer": "met1", "gds_layer": "met1"}]),
         ("strap_gds_layers", [{"layer": "met1", "gds_layer": "68/20"}]),

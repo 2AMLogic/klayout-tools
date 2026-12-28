@@ -57,11 +57,42 @@ def _borrowed_ground(text: str, top, layout) -> str:
     )
 
 
+def _power_strap_on_the_ground_rail(text: str, top, layout) -> str:
+    """Both supplies' rail segments, cuts and straps land on the ground rail:
+    the DEF's two segments are disjoint and only the cells' continuous VGND
+    rail, which the DEF does not draw, joins them. The VPWR rail has no cut."""
+    for layer, datatype in ((68, 20), (68, 44)):
+        shapes = top.shapes(layout.layer(layer, datatype))
+        for shape in list(shapes.each()):
+            box = shape.bbox()
+            if box.center().y == 2600:
+                shape.delete()
+                if box.width() < 2160:
+                    shapes.insert(box.moved(0, -2500))
+    shapes = top.shapes(layout.layer(68, 20))
+    for shape in list(shapes.each()):
+        if shape.bbox().width() == 2160:
+            shape.delete()
+    for box in (kdb.Box(0, 0, 500, 200), kdb.Box(1600, 0, 2160, 200)):
+        shapes.insert(box)
+    return (
+        text.replace("( 0 2600 ) ( 2160 2600 )", "( 0 100 ) ( 500 100 )")
+        .replace("( 0 100 ) ( 2160 100 )", "( 1600 100 ) ( 2160 100 )")
+        .replace("( 200 2600 ) V1", "( 200 100 ) V1")
+    )
+
+
 @pytest.mark.parametrize(
-    "defect", [_without_rail_annotations, _borrowed_ground], ids=lambda f: f.__name__
+    ("defect", "uncovered"),
+    [
+        (_without_rail_annotations, ["VPWR", "VGND"]),
+        (_borrowed_ground, ["VGND"]),
+        (_power_strap_on_the_ground_rail, ["VPWR"]),
+    ],
+    ids=["no-rail-annotations", "borrowed-ground", "strap-on-the-other-rail"],
 )
 def test_item_11_binds_each_strap_to_its_own_supply(
-    tmp_path, monkeypatch, capsys, defect
+    tmp_path, monkeypatch, capsys, defect, uncovered
 ):
     request, routed, gds, spec, lvs_request = _build_routed_env(tmp_path, monkeypatch)
     layout = kdb.Layout()
@@ -70,13 +101,13 @@ def test_item_11_binds_each_strap_to_its_own_supply(
     Path(routed).write_text(defect(Path(routed).read_text(), top, layout))
     layout.write(gds)
 
-    report = _report(capsys, request, routed, "--gds", gds)
+    report = _report(capsys, request, routed, "--gds", gds, "--erc-spec", spec)
     item = _grade_real_reports(tmp_path, capsys, report, gds, spec, lvs_request)
 
     assert report["from_def"]["gds"]["matches_def"] is True, report["from_def"]
     assert item["status"] == "unmet"
     assert item["reason"] == "no_pdn"
-    assert item["detail"]["supplies_without_grid"] == ["VPWR", "VGND"]
+    assert item["detail"]["supplies_without_grid"] == uncovered
 
 
 def test_item_11_does_not_count_an_unplaced_tap_record(tmp_path, monkeypatch, capsys):
@@ -103,7 +134,7 @@ def test_item_11_requires_the_stackup_to_map_the_drawn_strap_layer(
     document["stackup"][-1]["layer"] = "70/20"
     Path(spec).write_text(json.dumps(document))
 
-    report = _report(capsys, request, routed, "--gds", gds)
+    report = _report(capsys, request, routed, "--gds", gds, "--erc-spec", spec)
     item = _grade_real_reports(tmp_path, capsys, report, gds, spec, lvs_request)
 
     assert item["status"] == "unmet"

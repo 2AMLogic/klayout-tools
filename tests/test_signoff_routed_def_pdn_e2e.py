@@ -51,10 +51,19 @@ _PDN_SPEC = {
     **ERC_SUPPLY_SPEC,
     "stackup": [
         *ERC_SUPPLY_SPEC["stackup"],
-        {"name": "M1", "layer": "19/0"},
+        {"name": "M1", "layer": "19/0", "label_layer": "19/5"},
         {"name": "M2", "layer": "20/0"},
     ],
+    "vias": [
+        *ERC_SUPPLY_SPEC["vias"],
+        {"name": "V1", "layer": "21/0", "between": ["M1", "M2"]},
+    ],
 }
+
+
+def _bound(tmp_path: Path) -> tuple[str, str]:
+    """The ``--erc-spec`` flag naming the spec :func:`_grade` cites."""
+    return "--erc-spec", _write(tmp_path, "bound-spec.json", _PDN_SPEC)
 
 
 def _grade(
@@ -117,9 +126,11 @@ def test_item_11_met_for_an_existing_gds_through_the_documented_workflow(
     )
     before = (_sha256(def_path), _sha256(gds_path))
 
-    report = _report(capsys, request_path, def_path, "--gds", gds_path)
+    report = _report(
+        capsys, request_path, def_path, "--gds", gds_path, "--erc-spec", spec
+    )
     assert report["from_def"]["gds"]["matches_def"] is True, report["from_def"]
-    assert report["from_def"]["gds"]["verified_grid_nets"] == ["VPWR", "VGND"]
+    assert report["from_def"]["gds"]["supply_bound_nets"] == ["VPWR", "VGND"]
     item = _grade_real_reports(tmp_path, capsys, report, gds_path, spec, lvs_request)
     assert item["status"] == "met", (item["reason"], item.get("detail"))
     assert item["reason"] is None
@@ -169,7 +180,9 @@ def test_item_11_stale_when_the_routed_def_changes_after_collection(
     tmp_path, monkeypatch, capsys
 ):
     request_path, def_path, gds_path = _build_env(tmp_path, monkeypatch)
-    report = _report(capsys, request_path, def_path, "--gds", gds_path)
+    report = _report(
+        capsys, request_path, def_path, "--gds", gds_path, *_bound(tmp_path)
+    )
     gds_hash = report["from_def"]["gds"]["content_hash"]
     assert _item_11(_grade(tmp_path, report, gds_hash))["status"] == "met"
 
@@ -227,7 +240,9 @@ def test_item_11_met_for_a_tapless_library_through_the_entry_point(
         placements=_NO_TAP_PLACEMENTS,
         library={"tapcell": None},
     )
-    report = _report(capsys, request_path, def_path, "--gds", gds_path)
+    report = _report(
+        capsys, request_path, def_path, "--gds", gds_path, *_bound(tmp_path)
+    )
 
     item = _item_11(_grade(tmp_path, report, report["from_def"]["gds"]["content_hash"]))
 
@@ -239,7 +254,9 @@ def test_item_11_unproven_when_the_lvs_power_connectivity_is_unchecked(
     tmp_path, monkeypatch, capsys
 ):
     request_path, def_path, gds_path = _build_env(tmp_path, monkeypatch)
-    report = _report(capsys, request_path, def_path, "--gds", gds_path)
+    report = _report(
+        capsys, request_path, def_path, "--gds", gds_path, *_bound(tmp_path)
+    )
 
     item = _item_11(
         _grade(
@@ -280,7 +297,9 @@ def test_item_11_accepts_the_portable_paths_the_producer_writes(
         tmp_path, monkeypatch, portable_paths=True
     )
 
-    report = _report(capsys, request_path, def_path, "--gds", gds_path)
+    report = _report(
+        capsys, request_path, def_path, "--gds", gds_path, *_bound(tmp_path)
+    )
     assert report["from_def"]["def_path"] == {
         "path": "evidence/top.def",
         "scope": "repo",
@@ -308,7 +327,9 @@ def test_item_11_stale_when_a_pdk_root_token_artifact_changes(
     installed.parent.mkdir()
     installed.write_bytes(Path(def_path).read_bytes())
 
-    report = _report(capsys, request_path, str(installed), "--gds", gds_path)
+    report = _report(
+        capsys, request_path, str(installed), "--gds", gds_path, *_bound(tmp_path)
+    )
     assert report["from_def"]["def_path"] == (
         f"$PDK_ROOT/asap7/libs.ref/{_CELL}/def/top.def"
     )
@@ -402,7 +423,7 @@ def test_item_11_requires_a_physical_grid_on_each_supply(
         next(shape for shape in cuts.each() if shape.bbox().center().x == 200).delete()
     Path(routed).write_text(text)
     layout.write(gds)
-    report = _report(capsys, request, routed, "--gds", gds)
+    report = _report(capsys, request, routed, "--gds", gds, "--erc-spec", spec)
     item = _grade_real_reports(tmp_path, capsys, report, gds, spec, lvs_request)
     assert item["status"] == "unmet"
     comparison = report["from_def"]["gds"]

@@ -71,6 +71,7 @@ _PROBLEM_OTHER_LAYOUT = "gds_is_not_the_cited_layout"
 _PROBLEM_NO_BLOCK = "no_from_def_block"
 _PROBLEM_NO_TOP = "no_layout_top"
 _PROBLEM_OTHER_TOP = "gds_cell_is_not_the_checked_top"
+_PROBLEM_OTHER_SPEC = "erc_spec_is_not_the_cited_one"
 
 _MISMATCH_HINT = (
     "the PDN facts were measured from a routed DEF that does not describe the "
@@ -82,6 +83,11 @@ _UNVERIFIED_HINT = (
     "the PDN facts name no GDS the cited ERC and LVS reports hashed: cite a "
     "`klt place-and-route --from-def <def> --gds <gds>` response, and ERC/LVS "
     "reports that record `provenance.input.content_hash`"
+)
+_BINDING_HINT = (
+    "no record shows which supply each strap is on: re-run `klt "
+    "place-and-route --from-def <def> --gds <gds> --erc-spec <spec>` with the "
+    "spec the cited `klt erc` report ran, and cite both"
 )
 _STALE_HINT = (
     "the routed DEF or committed GDS no longer hashes to what the cited "
@@ -364,6 +370,39 @@ def _drifted(value: Any, recorded: Any, spec: dict[str, Any]) -> bool:
     return read_any
 
 
+def supply_binding_refusal(
+    par: dict[str, Any], erc: dict[str, Any], supply_spec: dict[str, Any]
+) -> tuple[str, dict[str, Any]] | None:
+    """Refuse a ``--from-def`` part unless every ERC-declared supply has a
+    strap on the conductor that carries its own name or alias, measured with
+    the spec the cited ``erc`` report ran; ``None`` for a native part. Call it
+    only after :func:`routed_def_correspondence_refusal` validated the part."""
+    from_def = _from_def_block(par["envelope"])
+    if from_def is None:
+        return None
+    gds = _gds_block(from_def)
+    facts = _artifact_facts(from_def, gds)
+    recorded = gds.get("erc_spec_content_hash")
+    if not _is_digest(recorded) or not is_name_list(gds.get("supply_bound_nets")):
+        return REASON_DEF_GDS_UNVERIFIED, {
+            "routed_def": {
+                **facts,
+                "problem": "invalid or missing from_def.gds.erc_spec_content_hash",
+            },
+            "hint": _BINDING_HINT,
+        }
+    provenance = erc["envelope"].get("provenance") or {}
+    if (provenance.get("spec") or {}).get("content_hash") != recorded:
+        return REASON_DEF_GDS_MISMATCH, {
+            "routed_def": {**facts, "problem": _PROBLEM_OTHER_SPEC},
+            "hint": _BINDING_HINT,
+        }
+    detail = supply_grid_refusal(
+        par["envelope"]["power"], gds, supply_spec, "supply_bound_nets"
+    )
+    return None if detail is None else (_REASON_NO_PDN, detail)
+
+
 def routed_def_drift_refusal(
     par: dict[str, Any],
 ) -> tuple[str, dict[str, Any]] | None:
@@ -392,6 +431,18 @@ def routed_def_drift_refusal(
                 "hint": _STALE_HINT,
             }
     return None
+
+
+def late_refusal(
+    par: dict[str, Any], erc: dict[str, Any], supply_spec: dict[str, Any]
+) -> tuple[str | None, dict[str, Any]]:
+    """What item 11 checks after the native PDN and LVS reasons: a supply no
+    strap is bound to, else a drifted artifact; ``(None, {})`` when neither."""
+    return (
+        supply_binding_refusal(par, erc, supply_spec)
+        or routed_def_drift_refusal(par)
+        or (None, {})
+    )
 
 
 def pdn_part_citation_fields(par: dict[str, Any] | None) -> dict[str, Any]:

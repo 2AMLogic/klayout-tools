@@ -406,6 +406,7 @@
         "klayout_tools.erc_short_location",
         "klayout_tools.erc_spec",
         "klayout_tools.erc_spec_boxes",
+        "klayout_tools.erc_strap_supplies",
         "klayout_tools.erc_substrate",
         "klayout_tools.erc_substrate_bodies",
         "klayout_tools.erc_supply_domain",
@@ -2834,6 +2835,11 @@
       "consumer": "place_and_route",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "place_and_route",
+      "exporter": "erc",
+      "reason": "Issue #11569: `--from-def --gds --erc-spec` records which supply each power strap is on through `erc_strap_supplies.supply_bound_nets`, so the answer uses the same spec parser and labelled connectivity as the cited ERC run instead of a second extraction."
     },
     {
       "consumer": "place_and_route",

@@ -99,3 +99,5 @@ def _print_correspondence(gds: dict) -> None:
             print(f"  {side}: {example}")
     for layer in gds["pdn_missing_layers"]:
         print(f"  pdn_missing_layer: {layer}")
+    bound = ", ".join(gds["supply_bound_nets"])
+    print(f"  supply_bound_nets: {bound or '(none)'}")

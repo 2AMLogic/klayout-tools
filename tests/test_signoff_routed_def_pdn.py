@@ -11,6 +11,10 @@ refusal is reached without KLayout or a PDK install.
 
 from __future__ import annotations
 
+import hashlib
+import json
+from copy import deepcopy
+
 import pytest
 
 from klayout_tools.cli import main
@@ -32,11 +36,17 @@ from test_signoff import (
 #: The layout hash the ERC/LVS fixtures pin -- the GDS both reports ran on.
 LAYOUT_HASH = "sha256:" + "a" * 64
 
+
 #: A ``klt place-and-route --from-def --gds`` response as the CLI writes it
 #: (``place_and_route_merge_only``/``place_and_route_def_evidence``), trimmed
 #: to the fields ``klt signoff`` reads. The DEF it names is not on disk: the
 #: drift re-hash then has nothing to compare and keeps the grade, as an
 #: unverifiable layout does for a ``drc`` citation.
+def _spec_hash(spec: dict) -> str:
+    """The digest :func:`_erc_part` records for ``spec``."""
+    return "sha256:" + hashlib.sha256(json.dumps(spec).encode()).hexdigest()
+
+
 FROM_DEF_ENVELOPE = {
     "schema_version": 1,
     "status": "ok",
@@ -74,7 +84,8 @@ FROM_DEF_ENVELOPE = {
             "top_cell": "gcd",
             "matches_def": True,
             "verified_grid_nets": ["VPWR", "VGND"],
-            "shared_grid_nets": [],
+            "erc_spec_content_hash": _spec_hash(ERC_SUPPLY_SPEC),
+            "supply_bound_nets": ["VPWR", "VGND"],
             "strap_gds_layers": [
                 {"layer": "met1", "gds_layer": "68/20"},
                 {"layer": "met4", "gds_layer": "71/20"},
@@ -148,6 +159,13 @@ def _grade(
     lvs=None,
     spec=ERC_SUPPLY_SPEC,
 ):
+    # A default binding follows whichever spec this grade cites.
+    pdn = deepcopy(pdn or FROM_DEF_ENVELOPE)
+    block = pdn.get("from_def")
+    gds = block.get("gds") if isinstance(block, dict) else None
+    if isinstance(gds, dict):
+        if gds.get("erc_spec_content_hash") == _spec_hash(ERC_SUPPLY_SPEC):
+            gds["erc_spec_content_hash"] = _spec_hash(spec)
     evidence = [
         _erc_part(tmp_path, erc_layout_hash, spec),
         lvs if lvs is not None else _lvs_part(tmp_path, lvs_layout_hash),

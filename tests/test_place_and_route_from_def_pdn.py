@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -407,3 +408,63 @@ def test_cli_hashes_the_bytes_it_compared(tmp_path, monkeypatch, capsys, artifac
         else report["from_def"]["gds"]["content_hash"]
     )
     assert digest == f"sha256:{original}"
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (("--erc-spec", "spec.json"), "--erc-spec requires --gds"),
+        (("--gds", "{gds}", "--erc-spec", "{tmp}/nope.json"), "--erc-spec file not"),
+        (("--gds", "{gds}", "--erc-spec", "{bad}"), "--erc-spec"),
+    ],
+    ids=["no-gds", "missing", "invalid"],
+)
+def test_erc_spec_refusals(tmp_path, monkeypatch, capsys, extra, message):
+    request_path, def_path, gds_path = _build_env(tmp_path, monkeypatch)
+    bad = tmp_path / "bad_spec.json"
+    bad.write_text("{}", encoding="utf-8")
+    args = [a.format(gds=gds_path, tmp=tmp_path, bad=bad) for a in extra]
+
+    code, _, err = _run(capsys, request_path, def_path, *args)
+
+    assert code == 1
+    assert message in err
+    assert "ERC-spec/" not in err  # the caller's own file is named
+
+
+@pytest.mark.parametrize(
+    ("kinds", "bound"),
+    [
+        ({"VPWR": "supply", "VGND": "supply"}, ["VPWR", "VGND"]),
+        ({"VPWR": "supply", "VGND": "signal"}, ["VPWR"]),
+    ],
+    ids=["both", "undeclared-supply"],
+)
+def test_erc_spec_binds_labelled_supply_straps(
+    tmp_path, monkeypatch, capsys, kinds, bound
+):
+    request_path, def_path, gds_path = _build_env(tmp_path, monkeypatch)
+    spec = tmp_path / "spec.json"
+    spec.write_text(
+        json.dumps(
+            {
+                "stackup": [
+                    {"name": "poly", "layer": "66/20", "role": "gate"},
+                    {"name": "M1", "layer": "19/0", "label_layer": "19/5"},
+                    {"name": "M2", "layer": "20/0"},
+                ],
+                "vias": [{"name": "V1", "layer": "21/0", "between": ["M1", "M2"]}],
+                "nets": [{"name": n, "kind": k} for n, k in kinds.items()],
+            }
+        ),
+        encoding="utf-8",
+    )
+    args = ("--gds", gds_path, "--erc-spec", str(spec))
+
+    report = _report(capsys, request_path, def_path, *args)
+    _, text, _ = _run(capsys, request_path, def_path, *args, fmt="text")
+
+    gds = report["from_def"]["gds"]
+    assert gds["supply_bound_nets"] == bound
+    assert gds["erc_spec_content_hash"].startswith("sha256:")
+    assert f"supply_bound_nets: {', '.join(bound)}" in text

@@ -51,11 +51,6 @@ def _layer_pair(value: Any) -> tuple[int, int] | None:
 def _grid_error(gds: dict[str, Any]) -> str | None:
     if not is_name_list(gds.get("verified_grid_nets")):
         return "from_def.gds.verified_grid_nets"
-    shared = gds.get("shared_grid_nets")
-    if not isinstance(shared, list) or not all(
-        is_name_list(pair) and len(pair) == 2 for pair in shared
-    ):
-        return "from_def.gds.shared_grid_nets"
     drawn = gds.get("strap_gds_layers")
     if (
         not isinstance(drawn, list)
@@ -109,25 +104,21 @@ def _tap_error(power: dict[str, Any], placed: dict[str, Any]) -> str | None:
 
 
 def supply_grid_refusal(
-    power: dict[str, Any], gds: dict[str, Any], supply_spec: dict[str, Any]
+    power: dict[str, Any],
+    gds: dict[str, Any],
+    supply_spec: dict[str, Any],
+    proof: str = "verified_grid_nets",
 ) -> dict[str, Any] | None:
     """The ``no_pdn`` detail when an ERC-declared supply has no grid of its
     own, else ``None``. A supply needs a special net -- under its own name or
-    one it declares ``same_net_as`` -- with a stripe and a via, verified on the
-    committed stream. Two nets that are not declared aliases and share a
-    conductor credit neither."""
+    one it declares ``same_net_as`` -- with a stripe and a via, listed in the
+    stream's ``proof`` field: verified as drawn, or bound to its supply."""
     ties = supply_spec["same_net_as"]
     gridded = {
         net["name"]
         for net in power["placed"]["special_nets"]
         if net["stripe_segments"] > 0 and net["vias"] > 0
-    }.intersection(gds["verified_grid_nets"])
-    shared = [
-        [first, second]
-        for first, second in gds["shared_grid_nets"]
-        if second not in _closed_over_tie_groups({first}, ties)
-    ]
-    gridded.difference_update(*shared)
+    }.intersection(gds[proof])
     uncovered = [
         name
         for name in supply_spec["supply_nets"]
@@ -135,13 +126,10 @@ def supply_grid_refusal(
     ]
     if not uncovered:
         return None
-    detail = {
+    return {
         "supplies_without_grid": uncovered,
         "gridded_special_nets": sorted(gridded),
     }
-    if shared:
-        detail["nets_sharing_a_conductor"] = shared
-    return detail
 
 
 def outside_stackup(

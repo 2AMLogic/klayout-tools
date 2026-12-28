@@ -695,11 +695,12 @@ written to every block.
       SPICE-reference LVS already carries its supplies. A block that a
       standalone OpenROAD script routed need not re-route to obtain the
       response: `klt place-and-route --from-def <routed.def> --gds
-      <committed.gds>` measures the same PDN facts from the committed
+      <committed.gds> --erc-spec <supply-spec>` measures the same PDN facts from the committed
       routing (`power.pdn`, the placed `tapcell_master` or `tapless`, the
       strap layers) and checks the DEF against that GDS. Each credited
       supply needs a drawn strap beyond the via pads, joined through a drawn
-      via cut to the grid in the committed stream.
+      via cut to the grid in the committed stream, on the conductor the
+      `--erc-spec` labels name for that supply.
       That response satisfies the Digital column only when `klt signoff` can tie
       it to the layout the other citations checked — the GDS it was compared
       against must be the stream the ERC and LVS reports hashed — so a DEF

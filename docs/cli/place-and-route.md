@@ -49,6 +49,9 @@ Like `klt synthesize`/`klt lvs`/`klt sim`, `klt place-and-route` takes a
   asserted to describe, compared instance-by-instance so the response can
   serve as T1 item 11's PDN evidence for that GDS. See
   [T1 item-11 evidence from a committed routed DEF](#t1-item-11-evidence-from-a-committed-routed-def---gds-issue-11569).
+- `--erc-spec <SPEC>` — with `--from-def --gds`: the `klt erc` supply spec of
+  that GDS, used to record which supply each power strap is on. Item 11
+  requires it.
 - `--eco <ECO>` — apply a caller-listed edit set to an already-routed ODB or
   DEF incrementally and measure the repaired design (issue #11364). See
   [Incremental post-route repair (`--eco`)](#incremental-post-route-repair---eco-issue-11364).
@@ -1049,7 +1052,8 @@ message naming the DEF and the line, and no GDS is written; `;` inside a
 `#` comment or a `"…"` string does not count (issue #8289). `--from-def` is
 mutually exclusive with `--check`, `--rerun`, `--resume` and `--backend`;
 `--gds` requires `--from-def`, and refuses a missing file or the merge's own
-output path.
+output path. `--erc-spec` requires `--gds`, and refuses a missing or invalid
+spec.
 
 **Comparing the original and regenerated stream with the same deck** — the
 post-hoc repair-validation workflow:
@@ -1099,7 +1103,7 @@ that already exist:
 ```
 # the PDN facts, measured from the committed routing and tied to the committed GDS
 klt place-and-route request.json --from-def artifacts/gcd.def --gds artifacts/gcd.gds \
-    --format json > artifacts/gcd_pdn.json
+    --erc-spec erc_supply_spec.json --format json > artifacts/gcd_pdn.json
 # the two reports item 11 cites beside it, on that same GDS
 klt erc artifacts/gcd.gds erc_supply_spec.json --format json > artifacts/gcd_erc.json
 klt lvs artifacts/gcd_lvs_request.json --format json > artifacts/gcd_lvs.json
@@ -1208,9 +1212,18 @@ are, so a net that annotates none (or only zero-width ones) is not listed. Conti
 A net that fails is listed in `pdn_missing_layers` as
 `"<net>: strap continuity"`.
 
-`shared_grid_nets` lists each pair of special nets, at least one of them
-verified, whose routing touches on a conductor layer. `strap_gds_layers` lists
-the `{"layer", "gds_layer"}` of every strap run found.
+`strap_gds_layers` lists the `{"layer", "gds_layer"}` of every strap run found.
+
+A net's own routing cannot show which supply it is on: a standard cell's rail,
+which the DEF does not draw, can join a strap recorded as `VPWR` to ground.
+`--erc-spec` therefore runs `klt erc`'s labelled connectivity over the whole
+committed stream (the spec's `stackup`, `vias` and `devices`).
+`supply_bound_nets` lists the verified nets with a strap on the conductor
+labelled with their own name or a `same_net_as` alias; a conductor that also
+carries another, unaliased supply's label binds neither.
+`erc_spec_content_hash` is the spec's byte hash. Without `--erc-spec` the list
+is empty and the hash is `null`. A `klt erc --deck` device carve-out is not
+applied here: declare such bodies in the spec's `devices[]`.
 
 `matches_def` is `true` only when
 the placement multisets agree, neither is empty, and `pdn_missing_layers` is
@@ -1228,10 +1241,11 @@ so an ERC or LVS citation for another stream or cell, a DEF paired with an
 unrelated GDS, or a `--from-def` run without `--gds` each refuse the item
 (`def_gds_mismatch` / `def_gds_unverified`), with the cause under
 `detail.routed_def`. Every supply the ERC spec declares must also have a
-measured grid in `verified_grid_nets`, under its own name or a
-`same_net_as` alias (`no_pdn`). Two nets in `shared_grid_nets` that are not
-declared aliases are one conductor, so neither is credited. Regenerate older
-reports that lack these fields with `--from-def --gds`. The DEF and the committed GDS are re-read at
+measured grid in `supply_bound_nets`, under its own name or a
+`same_net_as` alias (`no_pdn`), and `erc_spec_content_hash` must equal the
+cited `erc` part's `provenance.spec.content_hash` (`def_gds_unverified` when
+absent, `def_gds_mismatch` when it differs). Regenerate older reports that lack
+these fields with `--from-def --gds --erc-spec`. The DEF and the committed GDS are re-read at
 grading time, and one that no longer hashes to its recorded value is
 `stale_evidence`; one that cannot be read keeps the grade, as an unreadable
 layout does for a `drc` citation. `portable_paths` responses are resolved

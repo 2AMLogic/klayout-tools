@@ -1,13 +1,11 @@
 """Fixtures for `klt place-and-route --from-def --gds` and the T1 item-11
 evidence it produces (issue #11569).
 
-A synthetic OpenROAD-routed block: a fabricated open_pdks-layout ``asap7``
-install (tech LEF with a via, a cell LEF with a standard cell, a tap cell and
-a filler, their GDS, a layer map), a routed DEF whose ``SPECIALNETS`` carry a
-PDN, and -- built with KLayout directly, independently of klt's merge -- the
-GDS a standalone flow would have merged from that DEF. Shared by
-``tests/test_place_and_route_from_def_pdn.py`` (the producer) and
-``tests/test_signoff_routed_def_pdn_e2e.py`` (the manifest grading).
+A synthetic OpenROAD-routed block: a fabricated ``asap7`` install (tech LEF,
+cell LEF with a standard, a tap and a filler cell, their GDS, a layer map), a
+routed DEF whose ``SPECIALNETS`` carry a PDN, and the GDS a standalone flow
+would have merged from it, built independently of klt's merge. Shared by the
+producer and manifest-grading tests.
 """
 
 from __future__ import annotations
@@ -183,7 +181,10 @@ def _committed_gds(
                 kdb.Trans(rot, mirror, round(x * scale), round(y * scale)),
             )
         )
-    for y in (1350, 4050):
+    for y, net in ((1350, "VPWR"), (4050, "VGND")):
+        top_cell.shapes(layout.layer(19, 5)).insert(
+            kdb.Text(net, round(2000 * scale), round(y * scale))
+        )
         rail = (0, y - 50, 4000, y + 50)
         top_cell.shapes(layout.layer(*_M1)).insert(
             kdb.Box(*(round(v * scale) for v in rail))
