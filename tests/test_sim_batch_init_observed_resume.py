@@ -11,12 +11,14 @@ Fake S3 transport only: no cloud call and no engine run.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import test_sim_batch_resume_models_lib as cut_off
-from klayout_tools import sim, sim_batch_complete, sim_batch_reuse
+import test_sim_set_partial_capacity_retry as capacity
+from klayout_tools import sim, sim_batch_complete, sim_batch_reuse, sim_set
 from klayout_tools.cli import main
 from klayout_tools.sim_checkpoint_file import _Checkpoint
 from test_sim_batch import _status, fake_completed
@@ -60,6 +62,10 @@ def _observed_and_warnings(report: dict, capsys) -> tuple[object, int]:
         report["environment"]["ngspice_init"]["observed"],
         err.count("read no init file"),
     )
+
+
+def _recorded(document: dict) -> dict:
+    return sim_batch_reuse.recorded_ngspice_init(document)
 
 
 def _drop_evidence(path) -> None:
@@ -116,7 +122,7 @@ def test_local_replacements_drop_batch_init_evidence(
     run, observed, artifacts = _cut_off(tmp_path, monkeypatch, NONE, resume=True)
     path = artifacts / "checkpoint.json"
     original = json.loads(path.read_bytes())
-    assert original[_KEY] == dict.fromkeys(original["completed"], NONE)
+    assert _recorded(original) == dict.fromkeys(original["completed"], NONE)
     home = tmp_path / "local-home"
     home.mkdir()
     (home / ".spiceinit").write_text("set wnflag=1\n")
@@ -167,6 +173,140 @@ def test_local_replacements_drop_batch_init_evidence(
     assert _KEY not in replaced
 
 
+def _local_engine(tmp_path, monkeypatch) -> None:
+    """A local ngspice measuring 0.4 V, under a home init file of its own."""
+    home = tmp_path / "local-home"
+    home.mkdir()
+    (home / ".spiceinit").write_text("set wnflag=1\n")
+    engine = tmp_path / "local-ngspice"
+    engine.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "** ngspice-46"; exit 0; fi\n'
+        'while [ "$1" != "-o" ]; do shift; done\n'
+        'printf "vout = 0.4\\n" > "$2"\n'
+    )
+    engine.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("KLT_NGSPICE_BINARY", str(engine))
+
+
+def test_a_corner_a_job_skipped_is_not_credited_to_its_worker(
+    tmp_path, monkeypatch, capsys
+):
+    inner = cut_off._worker_report
+    skipped = cut_off._IDS[0]
+
+    def report(ids, image):
+        document = json.loads(inner(ids, image))
+        document["environment"]["ngspice_init"] = HOME
+        for corner in document["corners"]:
+            if corner["corner_id"] == skipped:
+                corner.update(status="error", measurements=[])
+                corner["diagnostics"] = [
+                    {"code": "budget_exceeded", "severity": "error", "message": "-"}
+                ]
+        return json.dumps(document)
+
+    monkeypatch.setattr(cut_off, "_worker_report", report)
+    cut_off._client_install(tmp_path, monkeypatch)
+    request = cut_off._request(
+        tmp_path,
+        models=cut_off._FORMS["pdk_relative"],
+        corners={"process": ["tt"], "temperature_c": cut_off._TEMPERATURES},
+    )
+    artifacts = str(tmp_path / "artifacts")
+    cut_off._fake_fleet(monkeypatch, {"sha": cut_off._OLD, "vout": 0.5})
+    sim.run_sim(str(request), artifacts_dir=artifacts, hosts=2)
+
+    class LocalInterrupted(Exception):
+        pass
+
+    record = _Checkpoint.record
+
+    def stop_after_one(checkpoint, corner_id, corner, version):
+        record(checkpoint, corner_id, corner, version)
+        raise LocalInterrupted
+
+    with monkeypatch.context() as local:
+        _local_engine(tmp_path, local)
+        local.setattr(_Checkpoint, "record", stop_after_one)
+        with pytest.raises(LocalInterrupted):
+            sim.run_sim(
+                str(request), artifacts_dir=artifacts, backend="local", resume=True
+            )
+    capsys.readouterr()
+
+    for _ in ("the finishing run", "the offline replay"):
+        completed = sim.run_sim(
+            str(request), artifacts_dir=artifacts, hosts=2, resume=True
+        )
+        assert completed["passed"] == 4
+        assert [c["measurements"][0]["value"] for c in completed["corners"]] == [
+            0.4,
+            0.5,
+            0.5,
+            0.5,
+        ]
+        assert _observed_and_warnings(completed, capsys) == (None, 0)
+
+
+@pytest.mark.parametrize(
+    "first_worker, observed, warnings",
+    [(HOME, HOME, 0), (NONE, None, 1)],
+    ids=["home", "none"],
+)
+def test_capacity_retry_keeps_the_observations_of_reused_corners(
+    tmp_path, monkeypatch, capsys, first_worker, observed, warnings
+):
+    worker = dict(first_worker)  # read by the fake fleet as each job uploads
+    path, _, jobs, _ = capacity._corner_fleet(
+        tmp_path, monkeypatch, 1, worker_init=worker
+    )
+    request = json.loads(path.read_text())
+    request["corners"]["temperature_c"] = [27, 28, 29, 30]
+    path.write_text(json.dumps(request))
+    out = tmp_path / "out"
+    (directory,) = sim_set._request_dirs([str(path)], str(out))
+
+    complete_report = capacity._sim_report
+
+    def two_skipped(corner_ids, **environment):
+        document = json.loads(complete_report(corner_ids, **environment))
+        for corner in document["corners"][2:]:
+            corner["status"] = "error"
+            corner["diagnostics"] = [
+                {"code": "budget_exceeded", "severity": "error", "message": "-"}
+            ]
+        return json.dumps(document)
+
+    with monkeypatch.context() as first:
+        first.setattr(capacity, "_sim_report", two_skipped)
+        sim.run_sim(
+            str(path), artifacts_dir=directory, backend="batch", resume=True, hosts=1
+        )
+    worker.clear()
+    worker.update(HOME)
+    capsys.readouterr()
+
+    for attempt in ("the retried run", "the offline replay"):
+        envelope = sim_set.run_sim_set(
+            [str(path)],
+            outdir=str(out),
+            resume=True,
+            capacity_wait_s=0,
+            capacity_retries=1,
+            member_capacity_retries=0,
+            sleep=lambda _: None,
+        )
+        (entry,) = envelope["requests"]
+        assert entry["error"] is None, (attempt, entry)
+        report = json.loads(Path(entry["report"]).read_text())
+        assert [unit["status"] for unit in report["corners"]] == ["pass"] * 4
+        assert report["environment"]["ngspice_init"]["observed"] == observed
+        assert capsys.readouterr().err.count("read no init file") == warnings
+    assert len(jobs) == 4
+
+
 def test_completion_record_without_observations_replays_as_null(
     tmp_path, monkeypatch, capsys
 ):
@@ -205,26 +345,72 @@ def test_unsharded_resume_does_not_borrow_the_finishing_jobs_observation(
     assert len(fleet.argvs_matching("launch", "--apply")) == 2
 
 
-def test_recorded_evidence_counts_even_when_a_current_job_names_the_corner():
-    # A collected job can list a corner it never ran, one an earlier job did.
-    remote = {
-        "job_id": "klt-sim-later",
-        "corner_ids": ["a", "b"],
-        "worker_environment": {"ngspice_init": HOME},
-    }
+def test_only_evidence_recorded_with_a_reused_result_counts():
+    # A collected job can list a corner it skipped: "b" has no recorded
+    # producer, whichever jobs name it.
     checkpoint = SimpleNamespace(worker_ngspice_init={"a": NONE})
-    reused = {corner_id: {"corner_id": corner_id} for corner_id in ("a", "b", "c")}
-    assert sim_batch_reuse.reused_ngspice_init(reused, remote, checkpoint) == [
-        NONE,
-        None,
-    ]
+    reused = {corner_id: {"corner_id": corner_id} for corner_id in ("a", "b")}
+    assert sim_batch_reuse.reused_ngspice_init(reused, checkpoint) == [NONE, None]
 
 
 def test_recorded_observations_are_bounded_again():
     tampered = {**HOME, "lines": ["private home content"], "path": "/home/x"}
-    document = {_KEY: {"a": tampered, "b": {"source": "/home/x/.spiceinit"}}}
-    assert sim_batch_reuse.recorded_ngspice_init(document) == {"a": HOME}
-    assert sim_batch_reuse.recorded_ngspice_init({_KEY: ["a"]}) == {}
+    document = {
+        _KEY: {
+            "observations": [tampered, {"source": "/home/x/.spiceinit"}],
+            "corners": {"a": 0, "b": 1, "c": 2, "d": -1, "e": "0"},
+        }
+    }
+    assert _recorded(document) == {"a": HOME}
+    for malformed in (["a"], {"a": HOME}, {"observations": [HOME], "corners": []}):
+        assert _recorded({_KEY: malformed}) == {}
+
+
+def test_each_distinct_observation_is_written_once(tmp_path):
+    line = "set sourcepath = ( " + "x" * 1900 + " )"
+    text = "".join(f"{line}\n" for _ in range(16))
+    large = {"source": "request", "lines": [line] * 16, "sha256": _sha(text)}
+    path = tmp_path / "checkpoint.json"
+    checkpoint = _Checkpoint(str(path), "fingerprint")
+    ids = [f"c{index}" for index in range(200)]
+    # Two jobs that report equal observations, then one that differs.
+    for chunk, block in ((ids[:80], large), (ids[80:199], dict(large))):
+        checkpoint.record_many(
+            [(cid, {"corner_id": cid}) for cid in chunk],
+            "46",
+            worker_ngspice_init=dict.fromkeys(chunk, block),
+        )
+    checkpoint.record_many([(ids[199], {})], "46", worker_ngspice_init={ids[199]: HOME})
+
+    written = json.loads(path.read_bytes())
+    assert written[_KEY]["observations"] == [large, HOME]
+    assert path.stat().st_size < 2 * len(text)
+    assert _recorded(written) == {**dict.fromkeys(ids[:199], large), ids[199]: HOME}
+
+
+def test_replay_of_a_fresh_sharded_run_keeps_its_observation(
+    tmp_path, monkeypatch, capsys
+):
+    inner = cut_off._worker_report
+
+    def report(ids, image):
+        document = json.loads(inner(ids, image))
+        document["environment"]["ngspice_init"] = HOME
+        return json.dumps(document)
+
+    monkeypatch.setattr(cut_off, "_worker_report", report)
+    cut_off._client_install(tmp_path, monkeypatch)
+    request = cut_off._request(
+        tmp_path,
+        models=cut_off._FORMS["pdk_relative"],
+        corners={"process": ["tt"], "temperature_c": cut_off._TEMPERATURES},
+    )
+    artifacts = str(tmp_path / "artifacts")
+    cut_off._fake_fleet(monkeypatch, {"sha": cut_off._OLD, "vout": 0.5})
+    first = sim.run_sim(str(request), artifacts_dir=artifacts, hosts=2)
+    assert first["environment"]["ngspice_init"]["observed"] == HOME
+    replay = sim.run_sim(str(request), artifacts_dir=artifacts, hosts=2, resume=True)
+    assert _observed_and_warnings(replay, capsys) == (HOME, 0)
 
 
 @pytest.mark.parametrize("backend", ["local", "batch"])
@@ -240,4 +426,4 @@ def test_rerecording_without_an_observation_drops_the_earlier_one(tmp_path, back
 
     assert checkpoint.worker_ngspice_init == {"b": NONE}
     written = json.loads((tmp_path / "checkpoint.json").read_bytes())
-    assert written[_KEY] == {"b": NONE}
+    assert _recorded(written) == {"b": NONE}

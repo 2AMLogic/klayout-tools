@@ -345,7 +345,7 @@ def observed_members(
     #11663): one per job record of ``remote``
     (:func:`~klayout_tools.sim_batch_fleet_rollups.job_records`), each read
     from that job's own ``worker_environment`` and bounded again on the way, so
-    what is surfaced carries no path; then ``reused``, one per corner an
+    ``source`` is a path-free label; then ``reused``, one per corner an
     earlier job produced (:func:`~klayout_tools.sim_batch_reuse.reused_ngspice_init`).
     ``None`` marks a job without a usable observation -- lost, missing, legacy,
     Xyce or malformed -- including each ``unfinished_shards[]`` entry, a job
@@ -416,7 +416,7 @@ def observe_batch_init(
     and ``checkpoint`` the run's, for what their workers reported."""
     if backend != "batch":
         return block
-    earlier = sim_batch_reuse.reused_ngspice_init(reused, remote, checkpoint)
+    earlier = sim_batch_reuse.reused_ngspice_init(reused, checkpoint)
     declared = run.ngspice_init_lines
     if warning := batch_none_warning(backend, run.engine, declared, remote, earlier):
         _warn.warn(warning, once=True)

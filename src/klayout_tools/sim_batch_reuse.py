@@ -68,7 +68,8 @@ REUSED_IDENTITY_UNAVAILABLE = "reused_identity_unavailable"
 #: The checkpoint and completion-record key: ``{corner_id: models_lib_sha256}``.
 RECORDED_LIBRARIES = "worker_models_lib_sha256"
 
-#: The checkpoint and completion-record key: ``{corner_id: ngspice_init}``.
+#: The checkpoint and completion-record key: the distinct ``observations[]``
+#: and, under ``corners``, each corner's index into them.
 RECORDED_NGSPICE_INIT = "worker_ngspice_init"
 
 #: Corner ids a warning names at most; the block lists them all.
@@ -86,6 +87,7 @@ __all__ = [
     "RUNNER_HASH_UNAVAILABLE",
     "diagnostic",
     "models_lib_reuse",
+    "recorded_init_payload",
     "recorded_libraries",
     "recorded_ngspice_init",
     "recorded_payload",
@@ -155,20 +157,41 @@ def worker_ngspice_init_by_corner(
 
 
 def recorded_payload(
-    recorded: dict[str, Any],
-    completed: Container[str],
-    key: str = RECORDED_LIBRARIES,
+    recorded: dict[str, str], completed: Container[str]
 ) -> dict[str, Any]:
-    """The keys that keep ``recorded``, per-corner worker evidence, in a
-    checkpoint or completion record (issue #10653): ``key`` holding the entries
-    whose corner ``completed`` still records, or ``{}`` when none is left -- a
-    document that recorded no evidence keeps its original keys."""
+    """The keys that keep ``recorded``, each corner's worker library, in a
+    checkpoint or completion record (issue #10653): the entries whose corner
+    ``completed`` still records, or ``{}`` when none is left -- a document
+    that recorded no evidence keeps its original keys."""
     kept = {
         corner_id: value
         for corner_id, value in recorded.items()
         if corner_id in completed
     }
-    return {key: kept} if kept else {}
+    return {RECORDED_LIBRARIES: kept} if kept else {}
+
+
+def recorded_init_payload(
+    recorded: dict[str, Any], completed: Container[str]
+) -> dict[str, Any]:
+    """:func:`recorded_payload` for the init observations (issue #11663). Each
+    distinct one is written once: it can hold 32 KB of init lines, and a
+    campaign has thousands of corners."""
+    observations: list[dict[str, Any]] = []
+    seen: dict[int, int] = {}  # the corners of one job share one block
+    corners: dict[str, int] = {}
+    for corner_id, block in recorded.items():
+        if corner_id not in completed or not block:
+            continue
+        index = seen.get(id(block))
+        if index is None:
+            if block not in observations:
+                observations.append(block)
+            index = seen[id(block)] = observations.index(block)
+        corners[corner_id] = index
+    if not corners:
+        return {}
+    return {RECORDED_NGSPICE_INIT: {"observations": observations, "corners": corners}}
 
 
 def recorded_ngspice_init(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -178,11 +201,16 @@ def recorded_ngspice_init(document: dict[str, Any]) -> dict[str, dict[str, Any]]
     recorded = document.get(RECORDED_NGSPICE_INIT)
     if not isinstance(recorded, dict):
         return {}
-    blocks = {
-        str(corner_id): bounded_ngspice_init({"ngspice_init": value})
-        for corner_id, value in recorded.items()
+    observations = recorded.get("observations")
+    corners = recorded.get("corners")
+    if not isinstance(observations, list) or not isinstance(corners, dict):
+        return {}
+    blocks = [bounded_ngspice_init({"ngspice_init": value}) for value in observations]
+    return {
+        str(corner_id): block
+        for corner_id, index in corners.items()
+        if type(index) is int and 0 <= index < len(blocks) and (block := blocks[index])
     }
-    return {corner_id: block for corner_id, block in blocks.items() if block}
 
 
 def recorded_libraries(document: dict[str, Any]) -> dict[str, str]:
@@ -211,19 +239,15 @@ def _ran(corner: dict[str, Any]) -> bool:
 
 
 def reused_ngspice_init(
-    reused: dict[str, dict[str, Any]],
-    remote_environment: dict[str, Any] | None,
-    checkpoint: Any,
+    reused: dict[str, dict[str, Any]], checkpoint: Any
 ) -> list[dict[str, Any] | None]:
     """The init observations of the ``reused`` corners (issue #11663): one per
-    corner that ran, as the checkpoint recorded it; ``None`` where nothing was
-    recorded and no job record of ``remote_environment`` names the corner."""
-    named = worker_ngspice_init_by_corner(remote_environment)
+    corner that ran, as recorded with its result; ``None`` where nothing was. A
+    job record naming the corner is no substitute: ``corner_ids`` also lists
+    the rows a job skipped, whose results something else produced."""
     recorded = {} if checkpoint is None else checkpoint.worker_ngspice_init
     return [
-        recorded.get(corner_id)
-        for corner_id, corner in reused.items()
-        if _ran(corner) and (corner_id in recorded or corner_id not in named)
+        recorded.get(corner_id) for corner_id, corner in reused.items() if _ran(corner)
     ]
 
 

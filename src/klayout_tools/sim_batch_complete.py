@@ -266,16 +266,16 @@ def finish(
         }
         if request_sha256 is not None:
             document["request_sha256"] = request_sha256
-        if checkpoint is not None:
-            done = {corner["corner_id"] for corner in corners}
+        ran = {corner["corner_id"] for corner in corners}
+        if checkpoint is None:
+            # Nothing was reused: this run's jobs produced every corner.
+            inits = sim_batch_reuse.worker_ngspice_init_by_corner(remote)
+        else:
+            inits = checkpoint.worker_ngspice_init
             document.update(
-                sim_batch_reuse.recorded_payload(checkpoint.worker_models_lib, done)
-                | sim_batch_reuse.recorded_payload(
-                    checkpoint.worker_ngspice_init,
-                    done,
-                    sim_batch_reuse.RECORDED_NGSPICE_INIT,
-                )
+                sim_batch_reuse.recorded_payload(checkpoint.worker_models_lib, ran)
             )
+        document.update(sim_batch_reuse.recorded_init_payload(inits, ran))
         if not _write(path, document):
             return False
     sim_batch._remove_shard_manifest(artifacts_dir)
@@ -356,8 +356,11 @@ def reuse_or_harvest(
             harvested = {"fleet": fleet} if fleet else None
             checkpoint.completed.clear()
             checkpoint.engine_version = version
+            # An attempt with a checkpoint recorded what produced each retained
+            # result. Without one its own jobs did, and any file is older.
+            kept = dict(checkpoint.worker_ngspice_init) if "resume" in env else None
             sim_batch_resume._record_batch_checkpoint(
-                checkpoint, backend, units, version, harvested
+                checkpoint, backend, units, version, harvested, inits=kept
             )
             return version, harvested, None
         if read_records:

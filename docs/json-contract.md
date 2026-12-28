@@ -1562,8 +1562,9 @@ includes the earlier jobs of corners `--resume` reused, as kept by the
 checkpoint and completion record; a reused corner with no recorded observation
 also makes `observed` `null`, and so does a report with no job record and no
 reused corner. The block is
-bounded again on the way, so `observed` is path-free and never carries home
-contents. The `remote` (SSH) backend collects no worker observation, so its
+bounded again on the way: `observed.source` is a path-free label and a `home`
+observation carries no contents. `observed.lines` of a `request` or
+`thread_pin` observation is the file's lines verbatim, which may name paths. The `remote` (SSH) backend collects no worker observation, so its
 `runner` block carries no `observed` key; deck-list reports are outside this
 field's scope. Additive; no `schema_version` bump.
 

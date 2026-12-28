@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from .sim_batch_reuse import (
-    RECORDED_NGSPICE_INIT,
+    recorded_init_payload,
     recorded_libraries,
     recorded_ngspice_init,
     recorded_payload,
@@ -193,11 +193,7 @@ class _Checkpoint:
         if self.request_sha256 is not None:
             payload["request_sha256"] = self.request_sha256
         payload.update(recorded_payload(self.worker_models_lib, self.completed))
-        payload.update(
-            recorded_payload(
-                self.worker_ngspice_init, self.completed, RECORDED_NGSPICE_INIT
-            )
-        )
+        payload.update(recorded_init_payload(self.worker_ngspice_init, self.completed))
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         os.replace(tmp_path, self._path)

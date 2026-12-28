@@ -11,6 +11,7 @@ from klayout_tools import sim, sim_batch_reattach, sim_set
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_observer import FleetAllocations, observe_batch_jobs
+from klayout_tools.sim_corners import expand_corners
 from klayout_tools.sim_set_tracker import _ShardTracker
 from test_sim_batch import (
     _CAPACITY_REFUSAL,
@@ -153,7 +154,12 @@ def _corner_fleet(tmp_path, monkeypatch, retries, *, worker_init=None):
             source, dest = argv[argv.index("cp") + 1 : argv.index("cp") + 3]
             job = job_id_of(dest)
             worker = json.loads((Path(source) / "request.json").read_text())
-            points = sim._corner_points_from_wire(worker["_explicit_points"])
+            wire = worker.get("_explicit_points")  # absent for a whole grid
+            points = (
+                sim._corner_points_from_wire(wire)
+                if wire
+                else expand_corners(worker["corners"], [])
+            )
             submitted[job] = [point.corner_id for point in points]
             environment = {} if worker_init is None else {"ngspice_init": worker_init}
             if options := worker.get("options", {}).get("ngspice_options"):
@@ -217,6 +223,8 @@ def test_split_corner_retry_preserves_the_collected_sibling(
         *submitted[jobs[0]],
         *submitted[jobs[1]],
     ]
+    # The first attempt kept no checkpoint, so its own jobs are the evidence.
+    assert report["environment"]["ngspice_init"]["observed"] == NONE
     assert capsys.readouterr().err.count("read no init file") == 1
 
 
