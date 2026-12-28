@@ -106,6 +106,31 @@ def _print_well_taps(report: dict) -> None:
         )
 
 
+def _print_compaction(report: dict) -> None:
+    """options.compact (#11307): what the reroute-and-verify search published
+    -- the before/after areas and the economy critical paths of the saved
+    layout. Nothing prints when the request did not opt in."""
+    block = report.get("compaction")
+    if not block:
+        return
+    print()
+    print("compaction:")
+    reason = f" ({block['reason']})" if block["reason"] else ""
+    print(f"  status: {block['status']}{reason}")
+    before, after = block["area_before_um2"], block["area_after_um2"]
+    percent = block["area_reduction_fraction"] * 100.0
+    print(f"  bbox area: {before:.6g} -> {after:.6g} um2 ({percent:.1f}% smaller)")
+    for axis in ("x", "y"):
+        path = block[f"critical_path_{axis}"]
+        if path:
+            print(
+                f"  critical path {axis}: span {path['span_um']:.6g}um, "
+                f"gaps {path['gap_um']:.6g}um"
+            )
+    for rejection in block["rejections"]:
+        print(f"  rejected: {rejection}")
+
+
 def _print_text(report: dict) -> None:
     print(f"cell_name: {report['cell_name']}")
     print(f"gds_path: {report['gds_path']}")
@@ -154,6 +179,7 @@ def _print_text(report: dict) -> None:
 
     _print_layer_suggestions(report)
     _print_well_taps(report)
+    _print_compaction(report)
 
     pins = report.get("pins") or []
     if pins:

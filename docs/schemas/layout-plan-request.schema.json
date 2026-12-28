@@ -269,6 +269,11 @@
         "output": {
           "type": "string",
           "minLength": 1
+        },
+        "compact": {
+          "type": "boolean",
+          "default": false,
+          "description": "Optional (issue #11307). The opt-in reroute-and-verify compaction at execution: the plan is first executed and verified as written (every net routed, klt lvs match against netlist, no violation under the curated deck of the resolved PDK family), then smaller placements are proposed by the constrained placement solver, each recomposed and rerouted and verified the same way, and only a strictly smaller verified candidate -- by the composed bbox_um area after routing -- is published; otherwise the verified baseline is. rows[].spacing_um and rows[].margin_um padding may shrink to the generators' declared clearances and the channel demand of the nets joining each pair; abutment[].gap_um, row alignment, encloses and the generator parameters are kept. The response gains a compaction block with area_before_um2, area_after_um2, area_reduction_fraction and the critical_path_x / critical_path_y of the published layout. A baseline that does not verify (an unrouted net, routing.enabled: false, a DRC finding, an LVS mismatch) is an application error, exit 1, and nothing is written. Requires the compaction extra. A non-boolean value is a usage error (exit 2); omitted or false changes nothing, and the normalized plan echoes the flag only when declared. Separate from klt gen-compose's placement.strategy: \"compact\" (#8880), an unverified packing strategy."
         }
       }
     }
