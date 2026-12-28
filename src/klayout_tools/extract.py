@@ -294,7 +294,7 @@ from .extract_flavour import (
 from .extract_hierarchical_preflight import _validate_hierarchical_request
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
-from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
+from .extract_layer_coverage import _unread_stream_layers
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
 )
@@ -3363,13 +3363,14 @@ def extract_netlist_from_layout(
     missing/ambiguous top cell, with the same semantics as :func:`run_extract`.
     """
     # The preflight checks are shared with the engine-free PEX dry run.
-    extract_label_scope.validate_label_scope(label_scope, error_cls=ExtractError)
-    deck, layout, top_cell = preflight_layout(
+    deck, layout, top_cell, label_override_warnings = preflight_layout(
         path,
         deck_name,
         top=top,
         deck_options=deck_options,
         label_layers=label_layers,
+        label_scope=label_scope,
+        coverage=layout_coverage,
         deck=deck,
         refuse_options={
             "--top-cell-pins": top_cell_pins_only,
@@ -3393,7 +3394,6 @@ def extract_netlist_from_layout(
         },
     )
 
-    capture_layout_coverage(layout_coverage, layout, top_cell, deck, label_scope)
     _validate_probes(deck, probes)
 
     # `--hierarchical-cells` (issue #2722): selection validated against the
@@ -3639,7 +3639,7 @@ def extract_netlist_from_layout(
     ) = _staged(
         "diagnostics", _detect_voltage_domain_overlap, layout, top_cell, deck, deck_name
     )
-    warnings = warnings + voltage_domain_prose_warnings
+    warnings = warnings + label_override_warnings + voltage_domain_prose_warnings
 
     # Missing flavour markers (issue #2417): additive diagnostic, reported
     # through the optional `missing_flavour_markers` out-parameter (same
