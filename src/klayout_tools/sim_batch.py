@@ -107,6 +107,7 @@ from . import (
     remote_transport,
     sim_batch_capacity,
     sim_batch_image,
+    sim_batch_ledger,
     sim_batch_observer,
     sim_batch_pdk,
     sim_batch_receipt,
@@ -370,7 +371,12 @@ from .sim_batch_knobs import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_launch_fields import launch_fields
-from .sim_batch_launch_record import LaunchRecord, confirmed_shard, unrecorded_launch
+from .sim_batch_launch_record import (
+    LaunchRecord,
+    _write_batch_receipt,
+    confirmed_shard,
+    unrecorded_launch,
+)
 from .sim_batch_models import (  # noqa: F401
     BATCH_MODELS_LIB_HOST_PATH_CODE,
     BATCH_MODELS_LIB_PDK_VAR_CODE,
@@ -1137,6 +1143,7 @@ def submit_job(
     progress: bool = True,
     staged_inputs_root: str | None = None,
     job_json_args: tuple[str, ...] = (),
+    unit_count: int | None = None,
 ) -> None:
     """Upload inputs, optionally pre-staged, then publish and register job.json."""
     sim_batch_observer.admit_dispatch()
@@ -1178,6 +1185,7 @@ def submit_job(
                 before_retry=sim_batch_observer.admit_dispatch,
                 redact=config.bucket,
             )
+    sim_batch_ledger.published(job_id, unit_count)
 
 
 def launch_job(
@@ -1446,7 +1454,9 @@ def collect_outputs(
     """Pull ``s3://<bucket>/<jobs>/<job-id>/outputs/`` into ``local_dir``
     and return it. ``outputs/**`` is the only structured collection channel
     the harness offers (``harness.log`` mixes the harness's own log lines
-    with the job command's, and is not parsed here)."""
+    with the job command's, and is not parsed here). The directory is also
+    entered in the batch job ledger (issue #11686), so the runner identity
+    :func:`read_runner_identity` reads here is that job's."""
     run = runner if runner is not None else _run_subprocess
     os.makedirs(local_dir, exist_ok=True)
     outputs_uri = f"{job_uri(config, job_id)}/outputs/"
@@ -1470,7 +1480,7 @@ def collect_outputs(
         aws_transfer=True,
         redact=config.bucket,
     )
-    return local_dir
+    return sim_batch_ledger.collected(job_id, local_dir)
 
 
 # --------------------------------------------------------------------------- #
@@ -1712,7 +1722,9 @@ def read_runner_identity(
     ``status`` of ``supported`` / ``unsupported`` / ``unknown``; see
     docs/cli/sim.md. A non-empty ``decks[]`` (issue #4109) adds ``decks``
     to ``required``, judged by :func:`_runner_supports_decks` since it is
-    not a plain min-version entry.
+    not a plain min-version entry. For a job this process collected through
+    :func:`collect_outputs`, the three identity fields also go to the batch
+    job ledger (issue #11686); the fields themselves are returned unchanged.
     """
     client = _provenance.klt_version()
     runner: str | None = None
@@ -1768,7 +1780,7 @@ def read_runner_identity(
             )
     if warning is not None:
         fields["runner_compatibility_warning"] = warning
-    return fields
+    return sim_batch_ledger.observed(local_dir, fields)
 
 
 def _read_job_identity(
@@ -2035,20 +2047,6 @@ def _utc_now() -> str:
     """The current wall clock as an RFC3339 UTC string (the default ``now``
     seam of :func:`_run_batch_job`)."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-
-def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> bool:
-    """Atomically (temp + rename) write the submit receipt. A failure to
-    write is a stderr warning, never a failed sweep: the receipt is
-    provenance, not part of the result."""
-    from . import sim_batch_shard_map
-
-    try:
-        sim_batch_shard_map._publish_batch_json(path, receipt)
-    except OSError as exc:
-        _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
-        return False
-    return True
 
 
 def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
@@ -2491,7 +2489,7 @@ def _run_batch_job(
                 inputs_sha256=digest,
             )
         record_submission(manifest, index, job_id, spec, request)
-    submit_job(config, job_id, spec, runner=runner)
+    submit_job(config, job_id, spec, runner=runner, unit_count=len(corner_points))
     notify("submitted")
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:

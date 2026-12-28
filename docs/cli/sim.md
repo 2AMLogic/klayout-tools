@@ -3196,6 +3196,23 @@ finished `--submit-only` job's report is
 `--attach`, below: the full flow is `--submit-only` → `--job-status` (repeat) →
 `--attach <job_id>`, and an `interrupted` job is reported, never re-launched.
 
+**A durable list of the jobs a process publishes
+([#11686](https://github.com/2AMLogic/klayout-tools/issues/11686)).** With
+`$KLT_BATCH_JOB_LEDGER` naming a directory, every batch job a `klt` process
+publishes -- corners, a deck list or a command list; one job or every shard of
+a split; `--submit-only` included; the jobs of klt's other batch backends
+too -- appends one line to `<directory>/batch-jobs.jsonl`: its `job_id` and
+`unit_count` as soon as `job.json` is published, then the
+`runner_klt_version`, `runner_compatibility` and `client_klt_version` a
+collection reads from that job's outputs. Unlike the receipt and the shard
+map it does not live under `-o`, so a wrapper that removes its output
+directory keeps it. A job never collected keeps `null` runner fields and a
+backend that reports no unit count a `null` count; a job the process only
+re-attaches to is not written, and a line that cannot be written is skipped.
+`klt signoff --attest` sets the
+variable for each declared command and reports the jobs as the check's
+live-only `batch_jobs` ([signoff](signoff.md)).
+
 ### Waiting, job id, and re-attaching ([#2978](https://github.com/2AMLogic/klayout-tools/issues/2978))
 
 Unsharded `--attach <job_id>` checks the supplied request against the

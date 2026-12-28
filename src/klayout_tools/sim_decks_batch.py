@@ -374,7 +374,13 @@ def _run_decks_batch(
             )
             enable_error_report()
             timestamps.client_submitted_at = sim_batch._utc_now()
-            sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
+            sim_batch.submit_job(
+                config,
+                job_id,
+                spec,
+                staged_inputs_root=root,
+                unit_count=len(worker_request[DECKS_FIELD]),
+            )
         observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
         timestamps.client_launched_at = sim_batch._utc_now()
         receipt.mark("launched")
