@@ -147,11 +147,11 @@ def _accept(
                 block,
                 [value, *choices],
             )
-        key = next(iter(matches), None)
-        if key is None or key not in gated:
+        selected = next(iter(matches)) if matches else None
+        if selected is None or selected not in gated:
             unused.append(value)
         else:
-            gated[key]["accepted"] = True
+            gated[selected]["accepted"] = True
     if not unused:
         return
     shown = ", ".join(f"--accept-member '{value}'" for value in unused)
