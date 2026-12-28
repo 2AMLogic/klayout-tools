@@ -48,6 +48,24 @@ def test_symlink_replays_resolved_source_under_its_logical_name(tmp_path, capsys
 
 
 @pytest.mark.parametrize("verb", ["extract", "lvs"])
+def test_a_deck_named_refusal_runs_and_replays(tmp_path, capsys, verb):
+    """``refusal`` names no ``klayout_tools.decks`` module, so a deck file may
+    take it: shared diagnostics stay outside the package that reserves stems
+    (PR #11481)."""
+    _checkout(tmp_path)
+    inputs = _finfet_inputs(tmp_path)
+    deck = Path(inputs[1]).rename(tmp_path / "refusal.py")
+    report = _run(verb, inputs, deck, tmp_path)
+    assert report["provenance"]["deck"]["name"] == "refusal"
+    saved = tmp_path / "report.json"
+    saved.write_text(json.dumps(report))
+    assert main([verb, "--check", str(saved), "--rerun", "--format", "json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "match"
+    assert result["drift"] == []
+
+
+@pytest.mark.parametrize("verb", ["extract", "lvs"])
 def test_symlink_to_external_source_keeps_path_redacted(tmp_path, verb):
     checkout = tmp_path / "repo"
     checkout.mkdir()

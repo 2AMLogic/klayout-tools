@@ -48,9 +48,10 @@ import math
 import re
 from typing import Any
 
-from ._layout import bbox_um_dict, clip_box, load_layout, region, resolve_top_cell
+from ._layout import bbox_um_dict, load_layout, region, resolve_top_cell
 from ._paths import load_request_json, parse_layer_datatype
 from ._provenance import sha256_file
+from ._region_box import region_box
 from .build_identity import require_supported_klayout
 
 #: Stable rule ids -- never renumbered/repurposed once shipped.
@@ -407,8 +408,7 @@ def _resolve_geometry(
 
     subject_region = _expr_region(layout, top_cell, terms["subject"])
     if region_um is not None:
-        window = kdb.Region(clip_box(kdb, region_um, layout.dbu))
-        subject_region = subject_region & window
+        subject_region &= region_box(kdb, region_um, layout.dbu, TapDistanceError)
     if subject_region.is_empty():
         detail = f"subject expression {base['subject']!r} resolves to no geometry"
         return _unsupported(base, "subject_empty", detail), None, None, []
