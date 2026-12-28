@@ -9,8 +9,8 @@ from cmos_row_plan_support import FIXTURES, cell, fixture
 from cmos_row_schedule_support import access, devices, layout, regions, sizes
 from klayout_tools.cmos_row import RowError
 from klayout_tools.cmos_row_plan import plan_row
-from klayout_tools.cmos_row_rules import strip_rules
 from klayout_tools.cmos_row_schedule import RowScheduleError, schedule_row
+from klayout_tools.cmos_row_strip_rules import strip_rules
 
 #: Trails whose every facing pair presents net ``a`` or ``x``.
 N = {"N1": ("a", "A", "b"), "N2": ("x", "B", "a"), "N3": ("y", "C", "x")}

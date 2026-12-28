@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Literal, TypedDict
 
 from .cmos_row import OrientedDevice, RowInput, RowPlan
-from .cmos_row_rules import (
+from .cmos_row_strip_rules import (
     RowScheduleError,
     Rules,
     Sized,

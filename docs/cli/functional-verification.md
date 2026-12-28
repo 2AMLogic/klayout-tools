@@ -600,6 +600,8 @@ selects the same repo across invocations.
 A relative `-o/--outdir` resolves against the invoking directory, so an
 artifact can move outside that repo and change from `repo` to `external`.
 If the base directory is outside every repo, all present paths are `external`.
+If the repository ignores the base directory, output path envelopes have
+`scope: "external"` and carry a `request_dir_path` locator (see "Artifacts").
 
 `sha256` is the digest of the file's bytes at run time,
 so two runs of one testbench against different sources (an RTL run and a
@@ -626,6 +628,34 @@ source and testbench paths still resolve against the request's own directory
 `trace.path`, coverage and mutation `log_path` fields report the chosen
 location (`environment.*` and mutation `log_path` as the repo-relative `{path, scope}`
 envelope — see [`docs/json-contract.md`](../json-contract.md)).
+
+**When the request's directory is git-ignored (issue #11483).** This includes
+requests in an ignored `scratch/` sweep directory or in a `.git`-less copy of
+a checkout staged under an unrelated repository. The report uses
+`{"path": null, "scope": "external"}` for `environment.results_xml`,
+`test_log`, `build_log`, `coverage.info_path`, `initial_state.runs[].results_xml`,
+`sdf.timing_checks.log`, the generated files in `sdf.output_assign_rewritten[]`
+and `sdf.cond_path_wrappers[]`, and each mutation `log_path`. Each withheld
+envelope also carries `request_dir_path`, a POSIX path relative to the base
+directory used to resolve the request's paths. This is `--base-dir` if given,
+the request file's parent, or the invoking directory for `-` or inline JSON.
+
+```json
+"results_xml": {
+  "path": null,
+  "scope": "external",
+  "sha256": "sha256:…",
+  "request_dir_path": ".klt/functional-verification/results_icarus.xml"
+}
+```
+
+Join `request_dir_path` to the base directory and verify the file against
+`sha256` when the envelope includes a digest. The locator identifies a file
+below the base directory, including in a staged copy. If `-o/--outdir` points
+outside that directory, even elsewhere in the same repository, the locator is
+`null`. The key appears only on withheld outputs. `--format text` prints the
+local path. The `klt: warning:` line on stderr names the ignored directory and
+the output layout (`.klt/functional-verification/` or `-o/--outdir`).
 
 | Artifact | What it is |
 | --- | --- |
@@ -2288,7 +2318,7 @@ The baseline run's own response fields (`status`, `test_count`, `tests[]`,
 | `mutation_testing.rejected_count` | integer | Proposals that failed anchor validation (bad `file`/duplicate anchor/`original_code` not found or ambiguous on `line`/empty or identical text) or failed to build in isolation (a syntax error the mutation itself introduced) — never run against the testbench at all. |
 | `mutation_testing.killed_count` / `survived_count` | integer | Of the `valid_count` proposals actually run: how many produced at least one test failure the baseline did not (`killed`) vs. reproduced the baseline's own all-passing structure exactly (`survived`). **A timed-out variant counts as `killed`** — ported verbatim from booley's own rule: "a timed-out mutant counts as detected because the mutation can wedge the design." |
 | `mutation_testing.mutation_score` | number \| null | `killed_count / valid_count`, or `null` when `valid_count == 0` (every proposal was rejected, or the proposal set was empty) — never silently reported as a perfect or zero score. |
-| `mutation_testing.results[]` | array\<object\> | One entry per proposal, in the order `<proposals>.proposals[]` declared them. `status` is `"killed"`/`"survived"`/`"rejected"`. `reason` (string) is present **only** on `"rejected"`, naming the validation/build failure verbatim. `first_killing_test` (string \| null) is the first `@cocotb.test()` name whose failure the baseline did not have, `null` on `"survived"`/`"rejected"`/a timed-out `"killed"`. `log_path` is the `{path, scope}` envelope of the isolated variant's own captured build+test transcript (`{path: null, scope: "absent"}` for a proposal rejected before any build ran — an out-of-scope `file` or an anchor mismatch) — the same "artifacts are paths, kept, never deleted" convention this document's "Artifacts" section already establishes, extended per-mutant under `.klt/functional-verification/mutants/`. |
+| `mutation_testing.results[]` | array\<object\> | One entry per proposal, in the order `<proposals>.proposals[]` declared them. `status` is `"killed"`/`"survived"`/`"rejected"`. `reason` (string) is present **only** on `"rejected"`, naming the validation/build failure verbatim. `first_killing_test` (string \| null) is the first `@cocotb.test()` name whose failure the baseline did not have, `null` on `"survived"`/`"rejected"`/a timed-out `"killed"`. `log_path` is the `{path, scope}` envelope of the isolated variant's own captured build+test transcript (`{path: null, scope: "absent"}` for a proposal rejected before any build ran — an out-of-scope `file` or an anchor mismatch) — the same "artifacts are paths, kept, never deleted" convention this document's "Artifacts" section already establishes, extended per-mutant under `.klt/functional-verification/mutants/`. When the request's directory is git-ignored the envelope is `external` with a `request_dir_path` locator relative to the request's directory (issue #11483; see "Artifacts"). |
 
 ### Isolation and the per-mutant subprocess timeout
 

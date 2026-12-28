@@ -55,7 +55,7 @@ from typing import Any
 from ._c_stdout import output_dbu_problem, stream_format
 from ._jsonnum import is_finite_number
 from ._layout import load_layout, write_layout
-from .draw_validation import _oasis_cell_extent, _OasisBounds
+from ._oasis_span import require_oasis_span
 from .gen_compose_dbu import DbuReconcileError, rescale_stream
 
 
@@ -95,15 +95,12 @@ def _require_oasis_span(output_name: str, layout) -> None:
     """
     import klayout.db as kdb  # lazy, as in _layout.load_layout()
 
-    if stream_format(output_name, kdb.SaveLayoutOptions()) != "OASIS":
-        return
-    for cell in layout.each_cell():
-        _oasis_cell_extent(
-            _OasisBounds(RescaleError, _SPAN_REFUSAL),
-            layout,
-            cell,
-            f"cell '{cell.name}'",
-        )
+    require_oasis_span(
+        layout,
+        stream_format(output_name, kdb.SaveLayoutOptions()),
+        RescaleError,
+        _SPAN_REFUSAL,
+    )
 
 
 def run_rescale(
