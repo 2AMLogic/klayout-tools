@@ -14,7 +14,11 @@
   group (a found model names the members that differ; those stay ambiguous).
   Members must also start at the same defined value, or at most one of their
   Q nets may feed a primary output or cell input. This preserves observations
-  before the first edge and on independent clocks.
+  before the first edge and on independent clocks. Because `opt -noff` has
+  already merged registers that can start apart, a map that needs a join is
+  made and checked on a second analysis of both sides without that pass
+  (artifacts `equiv_seq_transition_stored.*`); where the stored registers
+  cannot be read back (`fsm_encoding`), nothing is joined.
   The map is tried again after any group joins, so a duplicated pipeline
   stage proves once the stage before it is one state bit. Groups are also
   found under the `/`-read-as-`.` reading of #11218 when the exact names

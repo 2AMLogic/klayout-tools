@@ -28,7 +28,9 @@ a pair that is equivalent. This stage proves such a pair from the
    stage is proven once the stage before it is one state bit. Members without
    a shared declared ``init`` value may also start apart, so the join is kept
    only when at most one member feeds a primary output or cell input
-   (:mod:`klayout_tools.equiv_transition_startup`). What is not
+   (:mod:`klayout_tools.equiv_transition_startup`). ``opt -noff`` hides such
+   members, so a map that needs a join is made on a second export of both
+   sides without it, holding the registers as stored. What is not
    established, and anything else the map cannot handle, is unsupported and the
    existing fallback (stage 2) runs unchanged.
 3. **Prove.** Remove every flip-flop, make each pair's Q one shared input

@@ -288,7 +288,18 @@ exactly that position) the engine therefore proves the pair from its
    visibly identical and leaves `assign b = a`, so the RTL has `a` and `b`
    where the netlist has one flip-flop under both names. Such a group is
    not paired as it stands (a plain N-to-1 map would prove two independent
-   toggles against one flip-flop). Before it counts as one state bit the
+   toggles against one flip-flop).
+
+   A join is never judged on the merged design. `opt -noff` has by then
+   merged registers that can start apart, so as soon as the map needs a join
+   the check analyzes both sides a second time without that pass
+   (`equiv_seq_transition_stored.ys`, `.log` and
+   `equiv_seq_transition_stored_design.json`; with `opaque_cut`, from
+   `equiv_opaque_cut_ready_<side>_stored_<digest>.il`), and maps, proves,
+   startup-checks and compares the registers as each design stores them. The
+   reported flip-flop counts are those. A common pre-elaborated design
+   (`fsm_encoding`) no longer holds them, so nothing is joined there and the
+   check is `unsupported`. Before a group counts as one state bit the
    check proves its members duplicates: a circuit of that side alone, every
    flip-flop removed and every state bit a free input of its own, asserts
    each member's input ports equal to the first member's, and one `sat`
