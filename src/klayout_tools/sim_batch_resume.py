@@ -30,6 +30,7 @@ from .sim_batch_resume_map import (
     _mark_map_collected,
     held_corners,
     observe_resume_state,
+    reused_unnamed_job,
 )
 from .sim_batch_resume_map import (
     merge_resume_environment as merge_resume_environment,
@@ -39,7 +40,7 @@ from .sim_batch_resume_status import (
     expired_interruption,
     terminal_resume_status,
 )
-from .sim_batch_shards import load_resume_shard_map, map_records_request
+from .sim_batch_shards import load_resume_shard_map
 from .sim_batch_submit_plan import verify_corner_location
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -113,9 +114,8 @@ def _record_batch_checkpoint(
 ) -> None:
     """Record a ``batch`` run's returned corner reports into the checkpoint.
 
-    Issue #3367: `_run_batch` collects a shard's reports in one
-    ``report.json``, so there is nothing to record incrementally; record the
-    returned set after dispatch. A corner with a diagnostic in
+    Issue #3367: `_run_batch` collects a shard's reports in one ``report.json``,
+    so record the returned set after dispatch. A corner with a diagnostic in
     ``NEVER_RAN_CODES`` stays out of the checkpoint. A corner that ran and
     errored is recorded as locally. A no-op without a checkpoint or off ``batch``.
 
@@ -130,6 +130,8 @@ def _record_batch_checkpoint(
     paired with the last receipt: all of this is noted in memory only."""
     if checkpoint is None or backend != "batch":
         return
+    if reused_unnamed_job(checkpoint.directory, remote_environment):
+        checkpoint.request_sha256 = None  # their request is unknown (#11034)
     checkpoint.record_many(
         [
             (corner["corner_id"], corner)
@@ -422,8 +424,6 @@ def harvest_resume_shard_map(
     pre_completed.update(held)
     if not corners:
         return None, environment
-    if not map_records_request(artifacts_dir):
-        checkpoint.request_sha256 = None
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
     pre_completed.update(
         {corner["corner_id"]: corner for corner in corners if _corner_ran(corner)}

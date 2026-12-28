@@ -112,6 +112,11 @@ class _Checkpoint:
                 self.engine_version = engine_version
             self._flush_locked()
 
+    @property
+    def directory(self) -> str:
+        """The artifacts directory this checkpoint is kept in."""
+        return os.path.dirname(self._path)
+
     def record_many(
         self,
         items: Iterable[tuple[str, dict[str, Any]]],
