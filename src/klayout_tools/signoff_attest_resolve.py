@@ -22,11 +22,11 @@ the result is held against the two branches git is merging:
   identical entries once, one side's change kept, both sides' additions
   kept. The same ``id`` judged differently on both sides, or a judgment a
   branch made that the resolved inventory and the current checks no longer
-  produce, is named and refused -- a resolution must not drop or reword an
-  audit unawares.
+  produce, or now produce with other fields, is named and refused -- a
+  resolution must not drop or reword an audit unawares.
 
 Every refusal exits ``1`` with both artifacts as they were, so nothing here
-runs after a write: the inventory and every covered file must be resolved
+runs after a write: this audit's inventory and covered files must be resolved
 (first, before any check runs), then the pair is attested, reconciled and
 only then published. With no merge in progress nothing is reconciled, and a
 current pair is left byte for byte. Git facts are
@@ -37,9 +37,13 @@ current pair is left byte for byte. Git facts are
 
 from __future__ import annotations
 
+import fnmatch
+import posixpath
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .signoff_attest import _read_inventory
+from .signoff_attest_glob import _validated_pattern
 from .signoff_attest_resolve_git import (
     _NOTHING,
     merge_sides,
@@ -60,25 +64,66 @@ def input_problem(
     inventory: str, records_file: str, output: str
 ) -> tuple[str, list[str]] | None:
     """Why ``--resolve`` cannot attest this tree yet, with the paths it
-    names, else ``None``: a path still unmerged other than the two
-    artifacts. The inventory and every covered file are attested inputs,
-    and an unmerged one would be attested with its conflict markers in it
-    -- so this is asked before any check runs, whatever state the
-    artifacts themselves are in."""
+    names, else ``None``: an input of this audit -- its inventory, or a file
+    the inventory names or globs -- still unmerged. An unmerged input would
+    be attested with its conflict markers in it, so this is asked before any
+    check runs, whatever state the artifacts themselves are in. A conflict
+    this audit does not read (another audit's pair) does not hold it up."""
     root = repo_root(inventory)
     if root is None:
         return None  # The attestation refuses an inventory outside a repository.
     artifacts = {relative(records_file, root), relative(output, root)}
-    unresolved = [path for path in unmerged_paths(root) if path not in artifacts]
+    unmerged = [path for path in unmerged_paths(root) if path not in artifacts]
+    own = relative(inventory, root)
+    if own in unmerged:  # Unreadable until resolved, so it is all there is.
+        unresolved = [own]
+    elif unmerged:
+        unresolved = _named_by(_read_inventory(inventory)[0], unmerged)
+    else:
+        unresolved = []
     if not unresolved:
         return None
     shown = ", ".join(f"'{path}'" for path in unresolved)
     return (
-        f"--resolve needs every conflict resolved but the two artifacts; "
-        f"still unmerged: {shown} -- resolve and git add the inventory and "
-        f"every covered file first, then retry. {_NOTHING}",
+        "--resolve needs this audit's inputs resolved; still unmerged: "
+        f"{shown} -- resolve and git add the inventory and every covered file "
+        f"first, then retry. {_NOTHING}",
         unresolved,
     )
+
+
+def _named_by(inventory: Mapping[str, Any], paths: Sequence[str]) -> list[str]:
+    """Those of ``paths`` the inventory names -- as a literal path, a command
+    argument (from the repository root or the command's ``cwd``) or a match
+    of one of its globs. Read off the raw document, whatever key holds it:
+    the attestation validates it afterwards."""
+    names: set[str] = set()
+    patterns: set[str] = set()
+
+    def walk(node: Any, cwd: str) -> None:
+        if isinstance(node, Mapping):
+            if set(node) == {"glob"}:
+                patterns.add(_validated_pattern(node["glob"], "glob"))
+                return
+            if isinstance(node.get("cwd"), str):
+                cwd = node["cwd"]
+            for key, value in node.items():
+                walk(key, cwd)
+                walk(value, cwd)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, cwd)
+        elif isinstance(node, str):
+            for text in (node, node.partition("=")[2]):  # ``--flag=path`` too
+                names.add(posixpath.normpath(text))
+                names.add(posixpath.normpath(posixpath.join(cwd, text)))
+
+    walk(inventory, ".")
+    return [
+        path
+        for path in paths
+        if path in names or any(fnmatch.fnmatchcase(path, each) for each in patterns)
+    ]
 
 
 def _no_merge(result: dict[str, Any], accept: Sequence[str]) -> Refusal | None:
@@ -116,6 +161,7 @@ def attach_resolve(
             "from_theirs": [],
             "removed": [],
             "new": [],
+            "altered": [],
             "incompatible": [],
             "missing": [],
         },
@@ -131,6 +177,19 @@ def attach_resolve(
         return refusal
     result["resolve"] = block
     return None
+
+
+def records_conflicted(
+    result: Mapping[str, Any], inventory: str, records_file: str
+) -> bool:
+    """Whether a reconciled ``result`` replaces a records file git left
+    unmerged. Both branches' copies are then verified to be this audit's
+    (:func:`.signoff_attest_resolve_merge.reconcile_members`), which the
+    conflicted file itself may no longer say."""
+    root = repo_root(inventory)
+    if root is None or result["resolve"]["merge"] is None:
+        return False
+    return relative(records_file, root) in unmerged_paths(root)
 
 
 def resolve_lines(result: Mapping[str, Any]) -> list[str]:
@@ -182,8 +241,9 @@ def add_resolve_argument(parser: Any) -> None:
             "with both branches (HEAD, MERGE_HEAD and their merge base). A "
             "member both branches changed is named and refused until you "
             "pass --accept-member; an audit judged differently on both "
-            "sides, or dropped by the resolution, is named and refused. "
-            "Every conflict but the two artifacts must be resolved first. "
+            "sides, or dropped or changed by the resolution, is named and "
+            "refused. This audit's inventory and the files it names must be "
+            "resolved first. "
             "Exit 1 and nothing written on a refusal; a current pair is "
             "left byte for byte."
         ),

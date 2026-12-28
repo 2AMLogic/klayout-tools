@@ -6,7 +6,8 @@ the pair re-derived from the merged tree. Identical entries stand once; a
 change on one side stands; a change on both sides is a member the user must
 accept (its merged bytes match neither attested pin) or a judgment the user
 must settle. A judgment a branch made that the resolved inventory no longer
-produces is refused too: a resolution must not drop an audit unawares. Every
+produces, or produces with other fields, is refused too: a resolution must
+not drop or reword an audit unawares. Every
 refusal is a :class:`Refusal`, raised before anything is written.
 
 Git facts come from :mod:`.signoff_attest_resolve_git`; the entry point,
@@ -24,7 +25,12 @@ from typing import Any
 from .signoff_attest_resolve_git import _NOTHING, MergeSides, blob
 from .signoff_base import RECORDS_ENVELOPE_KIND
 from .signoff_git_source import member_label
-from .signoff_records import _unique_key, parse_records, records_owner
+from .signoff_records import (
+    _unique_key,
+    declared_records,
+    parse_records,
+    records_owner,
+)
 
 
 @dataclass
@@ -100,10 +106,17 @@ def side_members(
 
 
 def side_judgments(
-    blob: bytes | None, side: str, rev: str | None, rel: str, block: dict
+    blob: bytes | None,
+    side: str,
+    rev: str | None,
+    rel: str,
+    audit: tuple[str, str],
+    block: dict,
 ) -> dict[str, dict[str, Any]]:
     """One side's judgment checks by ``id``, ``{}`` where that side has no
-    envelope. Anything but a record-format envelope refuses."""
+    envelope. Anything but a record-format envelope refuses, and so does one
+    bound to another inventory or records file than ``audit``, the
+    ``(inventory, records)`` pair being resolved."""
     if blob is None:
         return {}
     try:
@@ -128,7 +141,38 @@ def side_judgments(
             block,
             [rel],
         )
+    bound = _bound_audit(doc)
+    if bound != audit:
+        theirs = (
+            "names no usable inventory and records file"
+            if bound is None
+            else f"records the audit of '{bound[0]}' with records '{bound[1]}'"
+        )
+        raise Refusal(
+            f"the envelope '{rel}' at {side} ({rev}) {theirs}, not of "
+            f"'{audit[0]}' with records '{audit[1]}' -- conflicting audit "
+            "ownership; write the pair with the ordinary --records write. "
+            f"{_NOTHING}",
+            block,
+            [rel, *(bound or ()), *audit],
+        )
     return {check["id"]: check for check in checks}
+
+
+def _bound_audit(envelope: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The ``(inventory, records)`` paths a record-format ``envelope`` binds,
+    ``None`` when its declarations do not hold together."""
+    try:
+        records = declared_records(envelope)
+    except ValueError:
+        return None
+    inventory = envelope.get("source")
+    if records is None or not isinstance(inventory, str):
+        return None
+    pinned = envelope["provenance"]["input"].get("path")
+    if pinned != {"path": inventory, "scope": "repo"}:
+        return None
+    return inventory, records
 
 
 def _pin(line: Mapping[str, Any] | None) -> str:
@@ -233,18 +277,38 @@ def reconcile_members(
         )
 
 
+#: How a run obtained a command's outcome (a ledger result, an earlier run's),
+#: not what was judged: two runs of one audit may differ here.
+_RUN_PROVENANCE = frozenset({"ledger_sourced", "carried"})
+
+
+def _differing(attested: Mapping[str, Any], fresh: Mapping[str, Any]) -> list[str]:
+    """The fields two entries of one judgment disagree on."""
+    return sorted(
+        key
+        for key in (attested.keys() | fresh.keys()) - _RUN_PROVENANCE
+        if json.dumps(attested.get(key), sort_keys=True)
+        != json.dumps(fresh.get(key), sort_keys=True)
+    )
+
+
 def reconcile_judgments(
     root: str, sides: MergeSides, rel: str, fresh: Mapping[str, Any], block: dict
 ) -> None:
     """Fill ``block["judgments"]`` from the three envelopes and the fresh
     result, refusing an id judged differently on both sides and a judgment
-    the resolved inventory and the current checks no longer produce."""
+    a branch attested that the resolved inventory and the current checks no
+    longer produce, or now produce with other fields."""
+    ref = fresh["provenance"]["input"]
+    audit = (fresh["source"], ref["records"]["path"])
     base = side_judgments(
-        blob(root, sides.base, rel), "the merge base", sides.base, rel, block
+        blob(root, sides.base, rel), "the merge base", sides.base, rel, audit, block
     )
-    ours = side_judgments(blob(root, sides.ours, rel), "ours", sides.ours, rel, block)
+    ours = side_judgments(
+        blob(root, sides.ours, rel), "ours", sides.ours, rel, audit, block
+    )
     theirs = side_judgments(
-        blob(root, sides.theirs, rel), "theirs", sides.theirs, rel, block
+        blob(root, sides.theirs, rel), "theirs", sides.theirs, rel, audit, block
     )
     merged, clashes = three_way(base, ours, theirs)
     judged = block["judgments"]
@@ -270,13 +334,15 @@ def reconcile_judgments(
             judged["from_ours"].append(key)
         else:
             judged["from_theirs"].append(key)
-    fresh_ids = {check["id"] for check in fresh["attestation"]["checks"]}
-    judged["missing"] = [
-        key
-        for key, stands in merged.items()
-        if stands is not None and key not in fresh_ids and key not in clashes
+    produced = {check["id"]: check for check in fresh["attestation"]["checks"]}
+    surviving = {key: entry for key, entry in merged.items() if entry is not None}
+    judged["missing"] = [key for key in surviving if key not in produced]
+    judged["altered"] = [
+        {"id": key, "attested": entry, "resolved": produced[key]}
+        for key, entry in surviving.items()
+        if key in produced and _differing(entry, produced[key])
     ]
-    judged["new"] = sorted(key for key in fresh_ids if merged.get(key) is None)
+    judged["new"] = sorted(key for key in produced if merged.get(key) is None)
     if clashes:
         shown = ", ".join(f"'{key}'" for key in clashes)
         raise Refusal(
@@ -286,6 +352,21 @@ def reconcile_judgments(
             f"{_NOTHING}",
             block,
             list(clashes),
+        )
+    if judged["altered"]:
+        shown = "; ".join(
+            f"'{entry['id']}' (attested on "
+            f"{_attested_by(entry['id'], ours, theirs)}, differs in "
+            f"{', '.join(_differing(entry['attested'], entry['resolved']))})"
+            for entry in judged["altered"]
+        )
+        raise Refusal(
+            f"the merge resolution changed {shown}: the resolved inventory and "
+            "the current checks do not reproduce what was attested -- restore "
+            "the attested declaration, or settle it deliberately with the "
+            f"ordinary --records write. {_NOTHING}",
+            block,
+            [entry["id"] for entry in judged["altered"]],
         )
     if judged["missing"]:
         shown = ", ".join(

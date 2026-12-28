@@ -28,6 +28,7 @@ from ..signoff_attest_pin_bump import ToolPinUsageError, update_tool_pin
 from ..signoff_attest_pin_remedy import attach_pin_remedy, pin_remedy_lines
 from ..signoff_attest_resolve import (
     attach_resolve,
+    records_conflicted,
     resolve_lines,
 )
 from ..signoff_attest_resolve import (
@@ -198,10 +199,13 @@ def _publish(
         and not getattr(args, "update_tool_pin", False)
     ):
         return None
+    conflicted = False
     if getattr(args, "resolve", False):
         assert inventory is not None
         try:
             refusal = attach_resolve(args, result, inventory, output)
+            if refusal is None:
+                conflicted = records_conflicted(result, inventory, args.records)
         except SignoffError as exc:
             return emit_error("signoff", str(exc), args.format)
         if refusal is not None:
@@ -212,7 +216,12 @@ def _publish(
                 details={"resolve": refusal.resolve},
                 carried=refusal.carried,
             )
-    problem = write_result(result, output, getattr(args, "records", None))
+    problem = write_result(
+        result,
+        output,
+        getattr(args, "records", None),
+        records_conflicted=conflicted,
+    )
     if problem is not None:
         return emit_error("signoff", problem, args.format)
     return None

@@ -57,6 +57,7 @@ def test_judgments_contributed_on_both_branches_are_kept_in_id_order(
         "from_theirs": ["command:audit:name=right"],
         "removed": [],
         "new": [],
+        "altered": [],
         "incompatible": [],
         "missing": [],
     }
@@ -252,7 +253,7 @@ def test_a_branch_envelope_that_is_not_record_format_refuses():
     classic = json.dumps({"kind": "generic", "attestation": {"checks": []}}).encode()
 
     with pytest.raises(merge.Refusal, match="not a record-format envelope"):
-        merge.side_judgments(classic, "theirs", "t", "e.json", block)
+        merge.side_judgments(classic, "theirs", "t", "e.json", ("i.json", "r"), block)
 
 
 def test_three_way_merges_by_key():

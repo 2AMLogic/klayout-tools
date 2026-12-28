@@ -4329,12 +4329,15 @@ no `schema_version` bump, and the classic envelope is unchanged:
   same_on_both}` where each side's value is that side's records line (or
   `null`), `side` is `ours`, `theirs` or `both`, and `change` is `added`,
   `renewed` or `removed`; `judgments` is `{shared, from_ours, from_theirs,
-  removed, new, incompatible, missing}`, lists of check ids, the last two
-  always empty on success. A refusal is exit `1`, nothing written, and the
-  error envelope carries the same object as `error.resolve` --
+  removed, new, incompatible, missing, altered}`, lists of check ids except
+  `incompatible` and `altered`; those two and `missing` are always empty on
+  success. A refusal is exit `1`, nothing written, and the error envelope
+  carries the same object as `error.resolve` --
   `members.changed_on_both_sides[]` with `accepted: false` naming each
   member to review, or `judgments.incompatible[]` (`{id, base, ours,
-  theirs}`) and `judgments.missing[]` naming the ids to settle.
+  theirs}`), `judgments.altered[]` (`{id, attested, resolved}`: a branch's
+  entry and the one the resolution produces) and `judgments.missing[]`
+  naming the ids to settle.
   `--accept-member PATH` is repeatable; nothing else on the envelope
   changes. See
   [`cli/signoff.md`](cli/signoff.md#resolving-a-merge-conflict---resolve-issue-5946).

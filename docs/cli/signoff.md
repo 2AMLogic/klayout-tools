@@ -3407,14 +3407,18 @@ klt signoff --attest 1 --inventory attest/item1.json \
 git add attest/item1.records evidence/item1.json && git commit
 ```
 
-**Resolve everything else first.** The inventory and every covered file are
-attested inputs, and an unmerged one would be attested with its conflict
+**Resolve this audit's inputs first.** The inventory and every covered file
+are attested inputs, and an unmerged one would be attested with its conflict
 markers in it. Before any check runs, `--resolve` lists the index's
 unmerged paths (`git ls-files -u`) and refuses (exit `1`, nothing written)
-while any is left but the records file and the envelope themselves -- the
-inventory, a covered file, or a path a glob would match. Resolve and `git
-add` those, then retry. The artifacts' own conflicts are what the flag is
-for: they may be unmerged, cleanly merged or already hand-resolved.
+while this audit's inventory is unmerged, or any path it names -- a covered
+file, a pin source, a command argument naming a file -- or matches with a
+glob. Resolve and `git add` those, then retry. A conflict the audit does not
+read, such as another audit's pair, does not hold it up, so independent
+audits can be resolved in either order. A file a command only opens on its
+own is not one of these inputs; resolve it first if the command reads it.
+The artifacts' own conflicts are what the flag is for: they may be unmerged,
+cleanly merged or already hand-resolved, in any `merge.conflictStyle`.
 
 **The pair is re-derived, never copied.** Coverage and pins come from the
 normal attestation over the resolved tree and index -- glob membership from
@@ -3439,9 +3443,12 @@ merge base) and held against that result:
   kept, written in the format's canonical `id` order. The same `id` judged
   differently on both sides, or a judgment a branch made that the resolved
   inventory and the current checks no longer produce -- a resolution that
-  dropped an audit -- is named and refused. Settle which audit it is in the
-  inventory and, having reviewed both entries, write the pair with the
-  ordinary `--records` write. A judgment the resolution declares that
+  dropped an audit -- is named and refused. So is one the resolution now
+  produces with other fields than the branch attested (a rewritten `argv`,
+  say): the surviving entry and the fresh one must agree on everything but
+  how the outcome was obtained (`ledger_sourced`, `carried`). Settle which
+  audit it is in the inventory and, having reviewed both entries, write the
+  pair with the ordinary `--records` write. A judgment the resolution declares that
   neither branch attested is run like any other and reported as `new`.
 
 **Diagnostics.** A refusal is exit `1` with nothing written, and both
@@ -3449,11 +3456,13 @@ artifacts exactly as they were. Under `--format json` the error envelope on
 stderr carries the findings as an additive `error.resolve` object (the same
 shape as the success block below, with `members.changed_on_both_sides[]`
 naming each refused member with its `base`, `ours` and `theirs` lines, or
-`judgments.incompatible[]` / `judgments.missing[]` naming the ids); under
+`judgments.incompatible[]` / `judgments.altered[]` / `judgments.missing[]`
+naming the ids); under
 `--format text` the `klt signoff: ...` line names the members or ids and
 the flag or command to run next. A side's records file that is no records
 file or belongs to another inventory, a side's envelope that is not record
-format, an octopus merge (`MERGE_HEAD` naming several parents), and every
+format or binds another inventory or records file than the pair being
+resolved, an octopus merge (`MERGE_HEAD` naming several parents), and every
 destination refusal of the ordinary write -- a file the audit attests, a
 path under an inventory glob, a records file owned by another inventory --
 are refusals the same way.
@@ -3476,7 +3485,7 @@ On success the live result (`--format json` on stdout) carries an additive
   "judgments": {
     "shared": ["command:audit:name=ci-run"], "from_ours": ["command:audit:name=left"],
     "from_theirs": ["command:audit:name=right"], "removed": [], "new": [],
-    "incompatible": [], "missing": []
+    "incompatible": [], "missing": [], "altered": []
   }
 }
 ```

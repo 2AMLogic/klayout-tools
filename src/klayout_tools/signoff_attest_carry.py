@@ -266,7 +266,11 @@ def destination_glob_problem(
 
 
 def write_result(
-    result: Mapping[str, Any], output: str, records_file: str | None
+    result: Mapping[str, Any],
+    output: str,
+    records_file: str | None,
+    *,
+    records_conflicted: bool = False,
 ) -> str | None:
     """Write a passing ``--attest`` result: the envelope to ``output`` (only
     if its bytes changed) and, in record format, the per-file lines to
@@ -293,7 +297,9 @@ def write_result(
                 (records_file, lines.encode("utf-8")),
                 (output, render_envelope(view).encode("utf-8")),
             ],
-            lambda: signoff_records_guard.ownership_problem(records_file, owner),
+            lambda: signoff_records_guard.ownership_problem(
+                records_file, owner, conflicted=records_conflicted
+            ),
         )
     except OSError as exc:
         named = f"'{exc.filename or output}'"
