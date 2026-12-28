@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .sim_errors import SimError
+from .sim_errors import SimError, refuse_non_finite
 from .sim_slug import _slugify_label
 
 _VARIANT_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
@@ -30,7 +30,9 @@ def _parse_variants(raw: Any) -> list[tuple[str | None, dict[str, float]]]:
     Each variant's ``sources`` map a voltage-source name to a number or to an
     arithmetic expression of the *other* sources in the same variant; the
     resolved numbers are applied with ``alter`` exactly like ``supply_v`` and
-    override a same-named ``supply_v`` key.
+    override a same-named ``supply_v`` key. A source that resolves to a
+    non-finite number, and an integer too large for a ``float``, are refused
+    naming the variant and the source (issue #10430).
     """
     if raw is None:
         return [(None, {})]
@@ -82,11 +84,11 @@ def _resolve_variant_sources(variant: str, sources: dict[str, Any]) -> dict[str,
                 f"corners.variants[{variant!r}].sources has a cyclic "
                 f"expression: {cycle}"
             )
+        where = f"corners.variants[{variant!r}].sources[{key!r}]"
         value = sources[key]
         if isinstance(value, bool) or not isinstance(value, (int, float, str)):
             raise SimError(
-                f"corners.variants[{variant!r}].sources[{key!r}] must be a "
-                "number or an arithmetic expression string"
+                f"{where} must be a number or an arithmetic expression string"
             )
         if isinstance(value, str):
             visiting.append(key)
@@ -94,7 +96,9 @@ def _resolve_variant_sources(variant: str, sources: dict[str, Any]) -> dict[str,
                 result = _eval_source_expr(variant, key, value, lowered, resolve)
             finally:
                 visiting.pop()
+            refuse_non_finite(result, where)
         else:
+            refuse_non_finite(value, where)
             result = float(value)
         resolved[key] = result
         return result

@@ -5948,7 +5948,7 @@ def test_run_sta_without_completeness_block_is_unknown_not_zero(tmp_path, monkey
 
     completeness = report["constraint_completeness"]
     assert completeness["status"] == "unknown"
-    for key in ("unconstrained_endpoints", "unclocked_registers"):
+    for key in completeness.keys() - {"status", "sample_limit"}:
         check = completeness[key]
         assert check["status"] == "unavailable"
         assert check["count"] is None
@@ -6072,8 +6072,8 @@ def test_cli_text_prints_constraint_completeness(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: incomplete "
-        "(unconstrained_endpoints=50, unclocked_registers=25)"
+        "constraint_completeness: incomplete (unconstrained_endpoints=50, "
+        "unclocked_registers=25, unconstrained_inputs=0)"
     ) in out
     assert "unclocked_registers (sample): u00/CLK, u01/CLK" in out
     assert "... (25 total)" in out
@@ -6087,8 +6087,8 @@ def test_cli_text_prints_unavailable_not_zero(tmp_path, monkeypatch, capsys):
 
     out = capsys.readouterr().out
     assert (
-        "constraint_completeness: unknown "
-        "(unconstrained_endpoints=unavailable, unclocked_registers=unavailable)"
+        "constraint_completeness: unknown (unconstrained_endpoints=unavailable, "
+        "unclocked_registers=unavailable, unconstrained_inputs=unavailable)"
     ) in out
 
 
