@@ -44,6 +44,7 @@ from .equiv_errors import EquivError
 from .equiv_flatten import flatten_option, separator_checks
 from .equiv_fsm_encoding import FSM_ENCODING_ENGINE, FSM_ENCODING_FIELD
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
+from .equiv_reset_start import reset_checks
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
 from .request_paths import RequestPaths, resolve_readable_files
@@ -397,35 +398,33 @@ def check_equiv_report_with(
     #2280): verify a previously committed ``klt equiv --format json``
     report at ``report_path`` still reproduces from the request at
     ``request``. A mapped proof also checks its elaboration, without running
-    the solver.
+    the solver. This is the body of
+    :func:`klayout_tools.equiv.check_equiv_report`; the request loader is
+    injected so this module never imports ``equiv`` (#8630). The committed
+    report is loaded *first* and the request second, so a missing report and
+    an unresolvable request surface in that order exactly as before.
 
     Re-resolves the gold and gate sources with :func:`_resolve_side` (and a
     top-level ``pdk`` selector the way the run did, issue #10194, so the
     Liberty it selected is hashed like an explicit one) and compares their
-    current or legacy digest to the committed source pin.
-    A missing digest fails the check. The result reports the current digest
-    even when the recorded digest uses legacy path ordering.
+    current or legacy digest to the committed source pin. A missing digest
+    fails the check. The result reports the current digest even when the
+    recorded digest uses legacy path ordering. Mapless file checks support
+    relocated inputs; the RTLIL pin of a mapped proof can include the tool
+    version and source paths.
 
     A side's ``defines`` and ``parameters`` are request values, not files,
     so the content hash does not cover them (issue #9668): each is compared
     directly (:func:`_side_value_check`) as four more ``checks[]`` entries
     appended after the content hash, so no earlier position moves --
     ``gold.defines``, ``gate.defines``, ``gold.parameters``,
-    ``gate.parameters``. A dropped, added or changed value reports
-    ``drifted`` naming ``<side>.<field>``.
-
-    A side's liberty, fallback and blackbox files are compared on
-    ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
-    after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
-
-    Mapless file checks support relocated inputs. The RTLIL pin of a mapped
-    proof can include the tool version and source paths.
-
-    This is the body of :func:`klayout_tools.equiv.check_equiv_report`; the
-    request loader is injected so this module never imports ``equiv`` (#8630).
-    The committed report is loaded *first* and the request second, so a
-    missing report and an unresolvable request surface in that order exactly
-    as they did before the split.
+    ``gate.parameters``; a dropped, added or changed value reports
+    ``drifted`` naming ``<side>.<field>``. The request's ``reset`` (issue
+    #11563) is compared the same way (:func:`reset_checks`), after the
+    separator entries. A side's liberty, fallback and blackbox files are
+    compared on ``provenance.input.aux_content_hash`` too (issue #9665),
+    one more entry after those four
+    (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
     """
     committed = load_committed_report(report_path, EquivError)
     request_doc, request_dir = load_request_arg_fn(request)
@@ -442,6 +441,7 @@ def check_equiv_report_with(
             checks.append(_side_value_check(committed, label, field, side[field]))
     aux, skipped = _equiv_aux_check(committed, gold, gate, (request_doc, request_dir))
     checks.extend(aux + separator_checks(committed, gold, gate))
+    checks.extend(reset_checks(committed, request_doc))
     if (
         request_doc.get("engine") == FSM_ENCODING_ENGINE
         and request_doc.get(FSM_ENCODING_FIELD) is not None

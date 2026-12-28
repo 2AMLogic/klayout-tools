@@ -32,6 +32,7 @@ from .equiv_replay import (
     run_counterexample_confirmation as run_counterexample_confirmation,
 )
 from .equiv_report import _build_report as _build_report
+from .equiv_reset_start import validate_reset_input
 from .equiv_seq_stage1 import (  # noqa: F401  (re-exported)
     _EQUIV_NONE_FOUND_RE,
     _finish_stage1,
@@ -199,6 +200,7 @@ def _run_sequential(
     request_doc: dict[str, Any],
     request_dir: str,
     fsm_encoding: FsmEncodingInput | None = None,
+    reset: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``"yosys-sequential"`` engine's own top-level driver, called from
     ``run_equiv`` once ``gold``/``gate``/``port_map``/``workspace`` are
@@ -215,7 +217,10 @@ def _run_sequential(
     map, or ``None``: it reaches stage 1 (every refinement pass), stage 2
     and the stage fingerprint, and -- through the report context -- the
     reset base case every ``"equivalent"`` verdict of a map-based run
-    passes."""
+    passes. ``reset`` (issue #11563) is the request's ``request.reset``:
+    it reaches stage 2, the stage fingerprint and the report's echo, and
+    its port is checked against the flattened netlist as soon as stage 1
+    has written it, live or resumed."""
     output_dir = str(workspace.path)
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
@@ -245,6 +250,7 @@ def _run_sequential(
         output_dir=output_dir,
         run_yosys=_run_yosys_subprocess,
         pdk_liberty=pdk_liberty,
+        reset=reset,
     )
     report_ctx, preparation_elapsed, stopped = prepare_mapped_inputs(
         report_ctx, output_dir
@@ -263,6 +269,7 @@ def _run_sequential(
         sim_backend=sim_backend,
         fsm_encoding_digest=fsm_encoding.digest if fsm_encoding else None,
         elaboration_hash=elaboration_hash,
+        reset=reset,
     )
 
     stage1_record, resume_diagnostics = load_stage1_for_resume(
@@ -291,6 +298,7 @@ def _run_sequential(
         # final envelope directly; an `unproven_cells` record falls
         # through to stage 2 with the reconstructed state.
         workspace.adopt(stage1_record)
+        validate_reset_input(netlist_path, reset)
         (
             resumed_report,
             blacklisted,
@@ -377,6 +385,8 @@ def _run_sequential(
                 transition=transition,
             )
 
+        if stage1.returncode == 0:
+            validate_reset_input(netlist_path, reset)
         finished = _finish_stage1(
             stage1,
             report_ctx,
@@ -447,4 +457,5 @@ def _run_sequential(
         parse_module_ports=_parse_module_ports,
         confirm_counterexample=_confirm_sequential_counterexample,
         encfile=encfile,
+        reset=reset,
     )

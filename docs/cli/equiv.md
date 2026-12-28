@@ -245,6 +245,34 @@ engine already made for `miter`/`sat`. Two stages:
    unbounded claim induction itself could not prove) — **never** silently
    upgraded to `"equivalent"`.
 
+**Starting stage 2 from a reset (`request.reset`, issue #11563).** The zero
+start is not where a design with a reset is used from, and the replay,
+which starts from `x`, cannot show a divergence that only the zero state
+has: the search has no reason to assert a reset the zero state makes
+unnecessary, so its trace may never clock one, every register stays `x`
+in the replay, and a real change ends `"inconclusive"` with
+`counterexample_not_reproduced`. A request that names the reset -- the
+input port and the level that asserts it -- starts the search from that
+reset's state instead. Stage 2 holds the input at its active level for
+three steps while every input port that clocks a register is driven `0`,
+`1`, `0` (one rising and one falling edge, so a synchronous or
+asynchronous reset on either edge has taken effect), leaves those steps'
+assertions out (`-prove-skip 3`) and proves the `induction_depth` steps
+after them. The trace it reports begins with the same three cycles, shown
+as `counterexample.reset_cycles: 3`, and the replay reaches the reset
+state through the design's own reset logic: no register is ever forced to
+a value neither the request nor the design gives it. A register the reset
+does not define is `0` in the search and `x` in the replay, so a
+divergence that depends on one is still not reproduced. The verdict rule
+is unchanged: a divergence is `counterexample` only when the replay
+reproduces it, and a search from the reset state that finds nothing is
+`inconclusive` (`unproven_by_induction`, naming the start). A map-based
+run's trace is still never `counterexample` (see "FSM encoding map"). A
+name that is not a one-bit `input` port of the flattened `gold` module is
+exit `1` naming `request.reset.input`, checked as soon as stage 1 has
+written that netlist -- live or resumed -- whatever the pair goes on to
+prove.
+
 **Register-transition check (issue #8185), between the two stages.** Stage
 1's correspondence is only as good as the wire *names*: a mapping step that
 renumbers instances leaves the registers under different auto-generated
@@ -343,7 +371,9 @@ replayed in a single phase.
 
 **`request.induction_depth`** (integer, default `4`, must be positive) —
 overrides both stage 1's `equiv_induct -seq` depth and stage 2's `sat -seq`
-bound. `4` matches `equiv_induct`'s own Yosys-internal default.
+bound. `4` matches `equiv_induct`'s own Yosys-internal default. Under
+`request.reset` stage 2's bound is three steps longer than this, for the
+reset's own cycles, which are not searched.
 
 #### Latches: a clock gate built from a mapped latch (issue #10870)
 
@@ -780,6 +810,7 @@ Nothing is fabricated and nothing silently substitutes for it:
 | `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's run — stage 1, the register-transition check, stage 2, and for a map-based run (issue #10176) the reset base case — so a worst-case run may take up to 3x this budget (4x with a map; see "Timeout and the inconclusive verdict"). |
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
 | `fsm_encoding` | string \| omitted | #10176. Path to an FSM **encoding map** — Yosys's `.fsm`/`.map` text that `synth -encfile` writes and `klt synthesize` reports as `fsm_encoding_path` — naming the recoding of every state machine synthesis detected. **`"yosys-sequential"` only:** `equiv_make` decodes the gate's re-encoded state registers back onto the gold's code through it (see "FSM encoding map" above); ignored (no effect) for the `"yosys"` engine. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). Validated when read: a malformed line, a pattern of the wrong width or a file naming no state machine is exit `1` naming the line; so is a file that cannot be read as UTF-8 text, naming the path. Its contents are covered by `provenance.input.aux_content_hash`, the stage fingerprint and `--check`. |
+| `reset` | object \| omitted | Issue #11563. `{"input": "<port name>", "active_level": 0 \| 1}` — the reset the stage-2 search starts from: an **input port of `gold`** (one bit wide; after `port_map`, so by its gold name) and the level that asserts it. The bounded search holds it active for three cycles while every clock input toggles, and proves the `induction_depth` cycles after them; the trace it reports begins with those cycles, and the replay reaches the reset state through the design's own reset logic. See "Starting stage 2 from a reset" above. **`"yosys-sequential"` only:** ignored (no effect) for the `"yosys"` engine, which has no register to reset. Validated for either engine: a value that is not such an object, or an `active_level` other than the integers `0` and `1`, is exit `1` naming `request.reset`; a name that is not a one-bit `input` port of the flattened `gold` module is exit `1` naming `request.reset.input`. A request without it is byte-identical to before the field existed. |
 | `yosys_binary` / `iverilog_binary` / `vvp_binary` | string \| omitted | Issue #2423. Explicit binary name or path for the corresponding tool, overriding `$KLT_YOSYS_BINARY`/`$KLT_IVERILOG_BINARY`/`$KLT_VVP_BINARY` and the bare name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. See "Engine" above. |
 
 ### Resolving a side's liberty from the PDK
@@ -938,6 +969,7 @@ stage 1, always run):
 | Field | Type | Description |
 | --- | --- | --- |
 | `induction_depth` | integer | Echo of the effective `induction_depth` used (request field, or the `4` default). |
+| `reset` | object | **Issue #11563, present only when the request names one** (absent, not `null`, otherwise). The request's `reset` echoed as `{"input": <port>, "active_level": 0 \| 1}`: the start of stage 2's search, and of the trace it reports when it finds one. `--check` compares it against the request like `gold.defines` (see "`--check` / `--rerun`" below), and the stage fingerprint covers it for `--resume`. |
 | `artifacts.stage2_script_path` / `artifacts.stage2_log_path` | string \| null | The stage-2 (bounded counterexample search) `.ys` script and raw Yosys log, when stage 2 ran (i.e. stage 1 alone did not reach `"equivalent"`) — `null` when stage 2 never ran. |
 | `artifacts.stage1_blacklist_path` | string \| null | The `equiv_make -blacklist` file stage 1's cut-point refinement loop wrote (issue #1353) — one internal wire name per line, the exact set of same-named `gold`/`gate` wires whose pairing was dropped. `null` when the run converged without refinement. Top-level ports are never listed here. |
 | `transition_check` | object \| null | **Issue #8185.** The register-transition check's record (shape below): `null` when it never ran, i.e. stage 1 alone reached `"equivalent"` (live or resumed). Present for every run that went on to the check, whether it proved or fell back — including after a stage-1 process timeout (issue #8204), which runs the check next on its own full `timeout_s`. |
@@ -1117,9 +1149,10 @@ one, generalising it for a genuinely sequential trace:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `cycles` | array\<object\> | One entry per captured cycle (`induction_depth` entries), each the same `{time, inputs, gold_outputs, gate_outputs, diverging_outputs}` shape a single combinational vector has (see "Counterexample shape" above), plus `time` (the 1-indexed cycle number). |
+| `cycles` | array\<object\> | One entry per captured cycle (`induction_depth` entries, or `induction_depth + reset_cycles` under `request.reset`), each the same `{time, inputs, gold_outputs, gate_outputs, diverging_outputs}` shape a single combinational vector has (see "Counterexample shape" above), plus `time` (the 1-indexed cycle number). |
 | `diverging_outputs` | array\<string\> | The union of every cycle's own `diverging_outputs` — every output that diverged on *any* captured cycle. |
 | `first_diverging_cycle` | integer \| null | The `time` of the earliest cycle with a nonempty `diverging_outputs`. |
+| `reset_cycles` | integer | **Issue #11563, present only under `request.reset`:** `3`, the leading `cycles` the request's reset added — the reset held at its active level while every clock input is driven `0`, `1`, `0` — so the search covers cycles `reset_cycles + 1` on, and the replay's first cycle (`x`, before the reset's first edge) is followed by the solver's own. |
 | `confirmed_by_simulation` | boolean \| null | Same meaning (and same `status`-downgrade-to-`"inconclusive"`-on-`false` behavior, issue #1349) as the combinational shape, but "confirmed" means the reported divergence reproduces on *some* replayed cycle, not necessarily the identical cycle index — see the `"yosys-sequential"` engine's own "Engine" section above for why (a real Verilog simulation's registers start at `x`, unlike the solver's own `-set-init-zero` assumption). |
 | `simulation.cycles` | array\<object\> | The independent `iverilog`/`vvp` run's own per-cycle `{time, gold_outputs, gate_outputs, diverging_outputs}` (raw `{name: bin_string}` values, not the richer `{bin, width, value}` shape). |
 | `simulation.diverging_outputs` | array\<string\> | The union of every simulated cycle's own divergence. |
@@ -1148,7 +1181,9 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     and any `parameters`, `defines`, or `flatten_separator`
     (issues #3466, #10879, and #11118).
     It also covers `port_map`, `engine`, `engine_version`, `induction_depth`,
-    `sim_backend`, and `timeout_s`.
+    `sim_backend`, and `timeout_s`, and the request's `reset` when it names
+    one (issue #11563): a record committed under another reset, or none,
+    is discarded rather than adopted.
     Source order matters because a later file sees an earlier file's
     `` `define ``. The mode distinguishes SystemVerilog (`.sv` and `.svh`,
     case-insensitive) from plain Verilog even when two files have identical
@@ -1343,6 +1378,13 @@ reproduce *from this request*".
     case read `"match"`. A report that recorded the digest is always
     compared against the request as it stands now, so a request that has
     since dropped such a file drifts too.
+  - **`reset` is compared the same way as the side values** (issue
+    #11563): when the report echoes one or the request names one, one
+    more `checks[]` entry follows the separator entries, `field:
+    "reset"`, the echo against what the request resolves to. A changed
+    level, a dropped reset or an added one is `drifted` naming it;
+    neither having one adds no entry, and the `"yosys"` engine ignores
+    the field, so its reports never drift on it.
   - **A report written before #9665** records no digest of those files.
     There is nothing to compare, which is not drift: the sources still
     verify, `status` stays `"match"` and the payload carries a `skipped`

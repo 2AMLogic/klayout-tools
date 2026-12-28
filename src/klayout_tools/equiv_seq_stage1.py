@@ -225,7 +225,9 @@ class _SequentialReportContext:
     ``artifacts.transition_*`` paths.
 
     ``fsm_encoding`` (issue #10176) is the request's resolved FSM encoding
-    map, ``None`` without one. ``output_dir`` is where artifacts go and
+    map, ``None`` without one; ``reset`` (issue #11563) is the request's
+    ``request.reset``, echoed beside ``induction_depth`` when given.
+    ``output_dir`` is where artifacts go and
     ``run_yosys`` the caller's resolved Yosys launcher, which the drivers
     above honor so a patch of ``equiv_sequential._run_yosys_subprocess``
     reaches them too. :meth:`build` is the one place an ``"equivalent"``
@@ -257,6 +259,7 @@ class _SequentialReportContext:
     run_yosys: Callable[..., Any] = _run_yosys_subprocess
     elaborated_path: str | None = None
     input_hashes: dict[str, str | None] | None = None
+    reset: dict[str, Any] | None = None
 
     def build(
         self,
@@ -334,6 +337,9 @@ class _SequentialReportContext:
             at = [key for key, _ in items].index("port_map") + 1
             items.insert(at, ("fsm_encoding", self.fsm_encoding.path))
             items.append(("reset_check", reset.block if reset is not None else None))
+        if self.reset is not None:
+            at = [key for key, _ in items].index("induction_depth") + 1
+            items.insert(at, ("reset", self.reset))
         return dict(items)
 
 
