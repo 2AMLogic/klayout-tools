@@ -2,7 +2,8 @@
 
 The deck half of :mod:`klayout_tools.pdk_option_devices`: which device classes
 each ``case <option>`` branch declares, which of those declarations are plain
-ones that run whenever their branch does, and whether every
+ones that run whenever their branch does, the same for an ``if``/``unless``
+block gated on a bound option constant (#10341), and whether every
 ``extract_devices`` call could be attributed to a class at all.
 """
 
@@ -10,9 +11,10 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from .pdk_option_closure import runs_plainly
+from .pdk_option_closure import open_blocks, own_statement, runs_plainly
 from .pdk_option_ruby import strings_masked
 
 # `POLY_RES = $poly_res || '1k'` -- a deck option constant and its default.
@@ -21,6 +23,16 @@ _DECK_OPTION_RE = re.compile(
     r"""(?:\s*\|\|\s*(['"])(?P<default>[^'"]*)\3)?\s*(?:#.*)?$"""
 )
 _CASE_RE = re.compile(r"^\s*case\s+(?P<subject>\$?[A-Za-z_]\w*)\s*(?:#.*)?$")
+# `unless METAL_LEVEL == '4LM' || METAL_LEVEL == '3LM'` -- a block gated on an
+# option constant; its `else`/`elsif` lines bound its branches.
+_GATE_RE = re.compile(r"^\s*(?P<keyword>if|unless)\s+(?P<condition>.+?)\s*$")
+_ELSIF_ELSE_RE = re.compile(r"^\s*(?P<keyword>elsif|else)\b")
+_THEN_RE = re.compile(r"\s+then$")
+_GATE_ATOM_RE = re.compile(
+    r"""(?P<join>&&|\|\|)?\s*(?P<name>[A-Z][A-Z0-9_]*)\s*(?P<compare>==|!=)\s*"""
+    r"""(?P<quote>['"])(?P<value>(?:(?!\#\{)[^'"])*)(?P=quote)\s*"""
+)
+_CONSTANT_WORD_RE = re.compile(r"\b[A-Z][A-Z0-9_]*\b")
 # `when 'a', 'b'` -- a branch that is exactly a list of quoted literals.
 _WHEN_LIST_RE = re.compile(
     r"""^\s*when\s+(?P<values>(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*)"""
@@ -105,8 +117,28 @@ class Arm:
 
 
 @dataclass
+class Gate:
+    """One ``if``/``unless``/``else`` branch of a block gated on an option
+    constant: the literals its condition compares the constant to, and whether
+    the branch then runs. ``listed`` is ``None`` for a condition not read."""
+
+    listed: frozenset[str] | None
+    when_listed: bool = False
+    #: Model as the deck spells it -> {rule deck: its declarations there}.
+    models: dict[str, Counter[str]] = field(default_factory=dict)
+    #: Lower-cased models declared plainly in the branch, which run whenever
+    #: it does.
+    plain: set[str] = field(default_factory=set)
+
+    def holds(self, value: str) -> bool:
+        """Whether the branch runs when the option is ``value``."""
+        return self.listed is not None and (value in self.listed) == self.when_listed
+
+
+@dataclass
 class Family:
-    """One deck option: the device classes its ``case`` branches build."""
+    """One deck option: the device classes its ``case`` branches and its
+    option gates build."""
 
     constant: str | None = None
     #: The exact Ruby expressions each device-declaring case reads.
@@ -119,6 +151,9 @@ class Family:
     else_models: dict[str, Counter[str]] = field(default_factory=dict)
     #: The models of a branch whose ``when`` values could not be read.
     unlisted: Counter[str] = field(default_factory=Counter)
+    #: The device-declaring branches of the ``if``/``unless`` blocks on the
+    #: option, in order.
+    gates: list[Gate] = field(default_factory=list)
     #: Lower-cased models the deck also declares outside this option's
     #: branches, so no value of it is shown to be exclusive.
     elsewhere: set[str] = field(default_factory=set)
@@ -139,8 +174,8 @@ class Family:
 
     def taken(self, value: str) -> tuple[set[str], set[str]]:
         """The lower-cased models declared, and those declared plainly, by the
-        arm each ``case`` takes for ``value``: the first ``when`` listing it,
-        else the ``else``."""
+        arm each ``case`` takes for ``value`` -- the first ``when`` listing it,
+        else the ``else`` -- and by each gate that holds for it."""
         declared: set[str] = set()
         plain: set[str] = set()
         for arms in self.cases:
@@ -148,12 +183,31 @@ class Family:
             for arm in (listing or [a for a in arms if a.values is None])[:1]:
                 declared.update(arm.models)
                 plain.update(model for model, runs in arm.models.items() if runs)
+        for gate in self.gates:
+            if gate.holds(value):
+                declared.update(model.lower() for model in gate.models)
+                plain.update(gate.plain)
         return declared, plain
 
     def models(self) -> set[str]:
         """Every model the branches declare, as the deck spells it."""
-        branches = [*self.values.values(), self.else_models]
+        branches = [
+            *self.values.values(),
+            self.else_models,
+            *(gate.models for gate in self.gates),
+        ]
         return set(self.unlisted).union(*branches)
+
+    def universe(self) -> set[str]:
+        """Every value the deck lists for the option: a ``when`` literal of any
+        of its ``case`` blocks, a literal a gate compares it to, or its
+        default."""
+        listed = {v for arms in self.cases for a in arms if a.values for v in a.values}
+        return (
+            listed
+            | set(self.defaults)
+            | set().union(*(g.listed for g in self.gates if g.listed))
+        )
 
 
 def deck_families(decks: list[tuple[str, str]]) -> dict[str, Family]:
@@ -186,10 +240,13 @@ def deck_families(decks: list[tuple[str, str]]) -> dict[str, Family]:
             (s for s in sorted(family.subjects) if s in constants), None
         )
         family.defaults = _case_defaults(family.subjects, defaults)
+        # A gate that declares no device (gf180mcu's layer derivations are
+        # gated the same way its extractions are) says nothing about models.
+        family.gates = [gate for gate in family.gates if gate.models]
     families = {
         key: family
         for key, family in families.items()
-        if family.values or family.else_models or family.unlisted
+        if family.values or family.else_models or family.unlisted or family.gates
     }
     _mark_shared_models(families, texts)
     return families
@@ -206,7 +263,8 @@ def _mark_shared_models(families: dict[str, Family], texts: list[str]) -> None:
     )
     for family in families.values():
         attributed = Counter(model.lower() for model in family.unlisted.elements())
-        for branch in [*family.values.values(), family.else_models]:
+        branches = [*family.values.values(), family.else_models]
+        for branch in [*branches, *(gate.models for gate in family.gates)]:
             for model, decks in branch.items():
                 attributed[model.lower()] += sum(decks.values())
         family.elsewhere = set(declared - attributed)
@@ -242,20 +300,95 @@ def _plain_declarations(text: str) -> set[str]:
     }
 
 
+#: One ``extract_devices`` call: the model it names, whether it is a statement
+#: of its own, and the blocks open around it -- a declaration runs with a
+#: branch only as a statement of its own, and which blocks enclose it says
+#: whose it is.
+_Declaration = tuple[str, bool, list[tuple[int, str]]]
+
+
+def _line_starts(lines: list[str]) -> list[int]:
+    """The offset of each line of a text split on ``\n``, and of its end."""
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line) + 1)
+    return starts
+
+
+def _declarations(text: str, masked: str) -> dict[int, list[_Declaration]]:
+    """``{line: declarations}`` for the ``extract_devices`` calls of ``text``,
+    each with whether it is a statement of its own and the blocks open around
+    it. Matched over the whole text, as `_mark_shared_models` counts them, so
+    a call wrapped across lines belongs to the branch it starts in."""
+    declared: dict[int, list[_Declaration]] = {}
+    for match in _EXTRACT_MODEL_RE.finditer(text):
+        start = text.count("\n", 0, match.start())
+        declared.setdefault(start, []).append(
+            (
+                match["model"],
+                own_statement(masked, match.start()),
+                open_blocks(masked[: match.start()]),
+            )
+        )
+    return declared
+
+
+def _option_gates(
+    text: str,
+    masked: str,
+    lines: list[str],
+    starts: list[int],
+    families: dict[str, Family],
+    constants: dict[str, str],
+) -> dict[int, _Chain]:
+    """The top-level ``if``/``unless`` blocks of a deck that gate a bound
+    option constant, by the offset of their opener."""
+    gates: dict[int, _Chain] = {}
+    for number, opening in _gate_headers(lines, starts).items():
+        if open_blocks(masked[: starts[number]]):
+            # Inside a `case` arm or another block the gate is that branch's
+            # own code: what it declares may or may not run there.
+            continue
+        read = _gate(
+            text[opening.start : opening.end],
+            masked[opening.start : opening.end],
+            constants,
+        )
+        if read is None:
+            continue
+        names, listed, when_listed = read
+        constant = names[0]
+        gate = Gate(listed, when_listed != (opening.keyword == "unless"))
+        # A condition that is not read leaves every option it names unknown,
+        # since what the block declares may depend on each.
+        for name in names[1:]:
+            families.setdefault(constants[name], Family()).ambiguous = True
+        family = families.setdefault(constants[constant], Family())
+        family.ambiguous = family.ambiguous or listed is None
+        family.gates.append(gate)
+        family.subjects.add(constant)
+        gates[starts[number]] = _Chain(constant, family, gate)
+    return gates
+
+
 def _scan_cases(
     text: str, deck_file: str, families: dict[str, Family], constants: dict[str, str]
 ) -> None:
-    """Record the option branches of ``text``."""
-    # Matched over the whole text, as `_mark_shared_models` counts them, so a
-    # call wrapped across lines belongs to the branch it starts in.
+    """Record the option branches of ``text``: the arms of its ``case`` blocks
+    and the branches of the ``if``/``unless`` blocks it gates on an option."""
     masked = strings_masked(text)
-    declared: dict[int, list[tuple[str, bool]]] = {}
-    for match in _EXTRACT_MODEL_RE.finditer(text):
-        start = text.count("\n", 0, match.start())
-        plain = runs_plainly(masked, match.start(), cases=1)
-        declared.setdefault(start, []).append((match["model"], plain))
+    lines = text.split("\n")
+    starts = _line_starts(lines)
+    declared = _declarations(text, masked)
+    gates = _option_gates(text, masked, lines, starts, families, constants)
     case: _Case | None = None
-    for number, line in enumerate(text.split("\n")):
+    for number, line in enumerate(lines):
+        at = starts[number]
+        if at in gates:
+            continue
+        _attribute(declared.get(number, ()), deck_file, case, gates)
+        if _rebranches(masked[:at], line, gates):
+            continue
         header = _CASE_RE.match(line)
         if header is not None:
             key = _case_option(header["subject"], constants)
@@ -270,9 +403,118 @@ def _scan_cases(
         elif case.header(line):
             if case.closed:
                 case = None
-        else:
-            for model, plain in declared.get(number, ()):
-                case.record(model, deck_file, plain)
+
+
+def _rebranches(before: str, line: str, gates: dict[int, _Chain]) -> bool:
+    """Whether ``line`` is the ``else``/``elsif`` of an option gate -- found by
+    the block still open before it, ``before`` being the deck up to the line --
+    in which case the gate starts its next branch."""
+    keyword = _ELSIF_ELSE_RE.match(line)
+    if keyword is None:
+        return False
+    stack = open_blocks(before)
+    chain = gates.get(stack[-1][0]) if stack else None
+    if chain is None:
+        return False
+    chain.branch(keyword["keyword"])
+    return True
+
+
+def _attribute(
+    declarations: Sequence[_Declaration],
+    deck_file: str,
+    case: _Case | None,
+    gates: dict[int, _Chain],
+) -> None:
+    """Give each declaration to the innermost option gate around it, else to
+    the ``case`` arm it is in; one in neither is the deck's own."""
+    for model, own, stack in declarations:
+        chain = next((gates[at] for at, _ in reversed(stack) if at in gates), None)
+        if chain is not None:
+            chain.record(model, deck_file, own and stack[-1][0] in gates)
+        elif case is not None:
+            case.record(
+                model, deck_file, own and [kind for _, kind in stack] == ["case"]
+            )
+
+
+@dataclass
+class _Header:
+    """An ``if``/``unless`` line of a deck, with the span of its condition."""
+
+    keyword: str
+    start: int
+    end: int
+
+
+def _gate_headers(lines: list[str], starts: list[int]) -> dict[int, _Header]:
+    """``{line: header}`` over the ``if``/``unless`` lines of a deck: a
+    condition ending in ``||`` or ``&&`` carries on into the next line."""
+    headers: dict[int, _Header] = {}
+    number = 0
+    while number < len(lines):
+        header = _GATE_RE.match(lines[number])
+        if header is None:
+            number += 1
+            continue
+        first = number
+        start = starts[number] + header.start("condition")
+        while lines[number].rstrip().endswith(("||", "&&")) and number + 1 < len(lines):
+            number += 1
+        headers[first] = _Header(header["keyword"], start, starts[number + 1] - 1)
+        number += 1
+    return headers
+
+
+def _gate(
+    condition: str, masked: str, constants: dict[str, str]
+) -> tuple[list[str], frozenset[str] | None, bool] | None:
+    """``(constants, literals, whether the block runs when the constant is one
+    of them)`` for an ``if``/``unless`` condition on a bound option constant:
+    the one a read condition compares, or every one an unread condition names
+    (``literals`` is then ``None``). ``None`` for a condition on anything
+    else, which gates no option. ``masked`` is ``condition`` with its literals
+    blanked."""
+    if (then := _THEN_RE.search(condition)) is not None:
+        condition, masked = condition[: then.start()], masked[: then.start()]
+    test = _gate_test(condition, masked)
+    if test is not None:
+        constant, listed, when_listed = test
+        return ([constant], listed, when_listed) if constant in constants else None
+    named = [name for name in _CONSTANT_WORD_RE.findall(masked) if name in constants]
+    return (named, None, False) if named else None
+
+
+def _gate_test(condition: str, masked: str) -> tuple[str, frozenset[str], bool] | None:
+    """``(constant, literals, whether the block runs when the constant is one
+    of them)`` for a condition of the shape ``C == 'a' || C == 'b'`` or
+    ``C != 'a' && C != 'b'``; ``None`` for any other, so nothing is presumed
+    about when it runs."""
+    atoms: list[re.Match[str]] = []
+    at = 0
+    while (atom := _GATE_ATOM_RE.match(masked, at)) is not None:
+        if bool(atoms) != (atom["join"] is not None):
+            return None
+        atoms.append(atom)
+        at = atom.end()
+    if not atoms or at != len(masked) or len({a["name"] for a in atoms}) > 1:
+        return None
+    joins = {a["join"] for a in atoms[1:]}
+    if len({a["compare"] for a in atoms}) > 1 or len(joins) > 1:
+        return None
+    # `==` names the values that run and `!=` the ones that do not; the other
+    # pairings are always true or always false.
+    join, compare = atoms[-1]["join"], atoms[0]["compare"]
+    if join is not None and (join == "&&") != (compare == "!="):
+        return None
+    values = [condition[a.start("value") : a.end("value")] for a in atoms]
+    computed = any(
+        a["quote"] == '"' and _COMPUTED_RE.search(value)
+        for a, value in zip(atoms, values, strict=True)
+    )
+    if computed:
+        return None
+    return atoms[0]["name"], frozenset(values), compare == "=="
 
 
 def _literal_values(listed: str) -> list[str] | None:
@@ -357,3 +599,32 @@ class _Case:
         for index, value in enumerate(self.arm.values):
             branch = self.family.values.setdefault(value, {})
             branch.setdefault(model, Counter())[deck_file] += index == 0
+
+
+@dataclass
+class _Chain:
+    """One top-level ``if``/``unless`` block on a bound option constant being
+    read, with the branch of it being read."""
+
+    subject: str
+    family: Family
+    gate: Gate
+
+    def record(self, model: str, deck_file: str, plain: bool) -> None:
+        self.family.subjects.add(self.subject)
+        self.family.files.add(deck_file)
+        self.gate.models.setdefault(model, Counter())[deck_file] += 1
+        if plain:
+            self.gate.plain.add(model.lower())
+
+    def branch(self, keyword: str) -> None:
+        """Start the block's ``else``/``elsif`` branch: the ``else`` of a
+        condition that was read runs under exactly the values it excludes."""
+        if keyword == "else" and self.gate.listed is not None:
+            self.gate = Gate(self.gate.listed, not self.gate.when_listed)
+        else:
+            # An `elsif` condition is not read, nor is the `else` of a branch
+            # whose own was not.
+            self.family.ambiguous = True
+            self.gate = Gate(None)
+        self.family.gates.append(self.gate)

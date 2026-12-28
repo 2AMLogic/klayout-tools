@@ -19,7 +19,9 @@ imported, spawned or evaluated:
   includes): the option constants with their defaults (``POLY_RES =
   $poly_res || '1k'``) and the option-controlled extraction declarations
   (``case POLY_RES`` / ``when '2k'`` / ``extract_devices(...('ppolyf_u_2k',
-  ...))``) map each option value to the device classes it builds.
+  ...))``, or a top-level ``unless METAL_LEVEL == '2LM' || METAL_LEVEL ==
+  '3LM'`` block comparing a bound constant to literals, #10341) map each
+  option value to the device classes it builds.
 
 A model is **excluded** when the deck extracts it under some value of an
 option but not under the selected one. Everything else is left alone: a class
@@ -30,12 +32,14 @@ capability is *unknown*, never that the netlist is compatible. Commented-out
 declarations declare nothing.
 
 Reading is best-effort, and what cannot be read is never guessed. A ``when``
-clause that is not a literal list, or a selection the deck does not list,
-makes that option unknown. So does a runner that is present and may bind the
-option without a literal binding having been read for the variant: the runner
-overrides the deck's defaults, so a default is no evidence then. It stands
-only for a variant with no runner, or a runner whose ``-rd`` flags are traced
-and that never names the option. A
+clause that is not a literal list, a selection the deck does not list, or an
+``if``/``unless`` condition on an option constant that is not one shape of
+literal comparisons (``C == 'a' || C == 'b'``, ``C != 'a' && C != 'b'``; an
+``elsif`` is not read) makes that option unknown. So does a runner that is
+present and may bind the option without a literal binding having been read
+for the variant: the runner overrides the deck's defaults, so a default is no
+evidence then. It stands only for a variant with no runner, or a runner whose
+``-rd`` flags are traced and that never names the option. A
 runset with an included file that is missing or unreadable is unknown as a
 whole (:mod:`klayout_tools.pdk_option_closure`), as is one the runner is not
 shown to launch by path (:mod:`klayout_tools.pdk_option_launch`): its switches
@@ -280,15 +284,20 @@ def _option_entry(key: str, family: Family, runner: Runner) -> dict[str, Any]:
 def _excluded(family: Family, selected: str) -> dict[str, list[str]]:
     """``{model: values that build it}`` for the models ``selected`` does not.
     A value builds what the arm each ``case`` takes for it declares, so an
-    ``else`` counts only for the values no ``when`` lists. Model names are
-    compared without case, as the simulator reads them, and keep the deck's
-    spelling."""
+    ``else`` counts only for the values no ``when`` lists, and what each gate
+    holding for it declares: an ``unless`` body under every listed value it
+    does not name. Model names are compared without case, as the simulator
+    reads them, and keep the deck's spelling."""
     spelled: dict[str, str] = {}
     branches = [family.values[value] for value in sorted(family.values)]
-    for branch in [*branches, family.else_models]:
+    for branch in [*branches, family.else_models, *(g.models for g in family.gates)]:
         for model in sorted(branch):
             spelled.setdefault(model.lower(), model)
     built = {value: family.taken(value)[0] for value in sorted(family.values)}
+    for value in sorted(family.universe()):
+        built.setdefault(value, set()).update(
+            model.lower() for g in family.gates if g.holds(value) for model in g.models
+        )
     provided = family.taken(selected)[0] | family.elsewhere
     return {
         model: values
@@ -323,6 +332,8 @@ def _unknown_reason(family: Family, selected: str | None) -> str | None:
         return "no_selection"
     if family.ambiguous:
         return "branch_values_not_literal"
-    if selected not in family.values:
+    # An option with `when` branches must list the selection in one of them;
+    # one built only by gates needs any value the deck lists.
+    if selected not in (family.values or family.universe()):
         return "selection_not_in_deck"
     return None
