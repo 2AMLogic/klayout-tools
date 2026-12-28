@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -91,6 +92,44 @@ def test_inline_report_times_each_stage_and_the_extraction(pads, capfd):
     assert not any(
         "klt lvs: extract_layout" in line for line in narrated.err.splitlines()
     )
+
+
+def test_credited_extraction_excludes_timer_startup_and_teardown(monkeypatch, capsys):
+    from klayout_tools import extract_progress, lvs_progress
+
+    now = 0.0
+    monkeypatch.setattr(
+        extract_progress, "time", SimpleNamespace(monotonic=lambda: now)
+    )
+
+    class SlowTimer(extract_progress.StageTimer):
+        def start(self):
+            nonlocal now
+            now += 2.0
+            super().start()
+
+        def close(self):
+            nonlocal now
+            super().close()
+            now += 3.0
+
+    monkeypatch.setattr(lvs_progress, "StageTimer", SlowTimer)
+    outer = extract_progress.StageTimer()
+    with (
+        extract_progress.active_timer(outer),
+        lvs_progress.extract_layout_progress(True),
+    ):
+        now += 1.0
+        with extract_progress.stage("devices"):
+            now += 4.0
+
+    assert "extract_layout finished in 5.0s" in capsys.readouterr().err
+    assert outer.credited["extract_layout"] == {
+        "total_seconds": 5.0,
+        "unattributed_seconds": 0.0,
+        "stages": {"extract_layout": 1.0, "devices": 4.0},
+    }
+    assert outer.report()["total_seconds"] == 10.0
 
 
 def test_a_pre_extracted_layout_reports_no_extraction_stage(tmp_path):

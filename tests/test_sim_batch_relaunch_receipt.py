@@ -209,7 +209,12 @@ def test_a_resume_that_launches_a_submitted_shard_writes_its_receipt(
 
 
 @pytest.mark.parametrize(
-    "changes", [{"capacity_retries": 1}, {"poll_timeout_s": 999.0}]
+    "changes",
+    [
+        {"capacity_retries": 1},
+        {"poll_timeout_s": 999.0},
+        {"capacity_backoff_cap_s": 60},
+    ],
 )
 def test_a_resume_with_changed_client_settings_keeps_the_submitted_digests(
     tmp_path, monkeypatch, changes

@@ -1,7 +1,7 @@
-"""``klt fill --rules``: the rules file and the CLI flags (issue #10983). A
-malformed or incomplete file is refused before anything is written; with
-``--rules`` neither ``--pdk`` nor the single-valued fill flags apply. The
-process is invented (``tests/helpers/fill_rules_fixture.py``).
+"""``klt fill --rules``: the rules file and the CLI flags (issues #10983,
+#11049). A malformed or incomplete file is refused before anything is
+written; with ``--rules`` neither ``--pdk`` nor the single-valued fill flags
+apply. The process is invented (``tests/helpers/fill_rules_fixture.py``).
 """
 
 from __future__ import annotations
