@@ -148,6 +148,7 @@ def _print_text(report: dict) -> None:
         print(f"reset: input={reset['input']} active_level={reset['active_level']}")
     print(f"status: {report['status']}")
     _print_policy(report)
+    _print_gold_x(report)
     _print_opaque_cut(report["gold"].get("opaque_cut"))
     print(f"timeout_s: {report['timeout_s']}  elapsed_s: {report['elapsed_s']}")
     _print_resume_line(report.get("resume"))
@@ -167,6 +168,16 @@ def _print_policy(report: dict) -> None:
         print(f"assume: {report['assume']}  (verdict covers only these inputs)")
     if report.get("three_valued"):
         print("three_valued: true  (x is compared as a value)")
+
+
+def _print_gold_x(report: dict) -> None:
+    """Issue #11742: a verdict under ``ignore_gold_x`` is not a strict one, so
+    say so next to the status, with the outputs it may have leaned on."""
+    if not report.get("ignore_gold_x"):
+        return
+    names = report["gold_x_outputs"]
+    listed = "unknown" if names is None else ", ".join(names) or "none"
+    print(f"ignore_gold_x: true  (gold x bits are don't-care; can be x: {listed})")
 
 
 def _print_opaque_cut(cut: dict | None) -> None:

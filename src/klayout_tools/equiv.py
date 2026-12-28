@@ -43,6 +43,8 @@ Invariants that live only in code, and must be preserved:
   seeing every port. Its ``_PORT_DECL_RE`` matches signed and escaped ports
   (``\\q.x ;``). A header name without a readable declaration raises (#10963).
 - ``request.fsm_encoding`` (issue #10176): see ``equiv_fsm_reset``.
+- ``request.ignore_gold_x`` (#11742) is off unless asked for, and its report
+  says so: see ``equiv_gold_x``.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
   nothing is ``"inconclusive"``, never ``"equivalent"``. A request that
@@ -77,10 +79,11 @@ from .equiv_aux import (
     ProofInputs,  # noqa: F401 -- re-exported: test hook
     _equiv_aux_hash,  # noqa: F401 -- re-exported: test hook
 )
-from .equiv_combinational import _run_combinational
+from .equiv_combinational import run_combinational
 from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
+from .equiv_gold_x import resolve_ignore_gold_x
 from .equiv_opaque import plan_opaque_cut
 from .equiv_paths import validate_engine_paths
 from .equiv_pdk import _resolve_request_sides
@@ -240,6 +243,8 @@ def run_equiv(
 
     ``request.opaque_cut`` (issue #10869) is validated by
     :func:`~klayout_tools.equiv_opaque.plan_opaque_cut` before any proof is built.
+    ``request.ignore_gold_x`` (#11742, ``"yosys"`` only) makes an ``x`` gold
+    output bit a don't-care.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/equiv.md``). Request, engine and artifact errors raise
@@ -279,6 +284,7 @@ def run_equiv(
     port_map = _validate_port_map(request_doc)
     fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
     reset = resolve_reset(request_doc, engine)
+    ignore_gold_x = resolve_ignore_gold_x(request_doc, engine)
     policy = resolve_policy(request_doc, engine)
     # Issue #10258: last of the request checks, before any engine script is
     # written -- a path Yosys could not open literally is a request error,
@@ -322,7 +328,7 @@ def run_equiv(
                 reset=reset,
             )
         else:
-            report = _run_combinational(
+            report = run_combinational(
                 engine=engine,
                 gold=gold,
                 gate=gate,
@@ -335,9 +341,10 @@ def run_equiv(
                 pdk_liberty=pdk_liberty,
                 request_doc=request_doc,
                 request_dir=request_dir,
+                ignore_gold_x=ignore_gold_x,
                 policy=policy,
-                run_yosys_subprocess=_run_yosys_subprocess,
-                confirm_counterexample=confirm_counterexample,
+                run_yosys_fn=_run_yosys_subprocess,
+                confirm_fn=confirm_counterexample,
             )
         report["elapsed_s"] = round(report["elapsed_s"] + plan_elapsed, 3)
         return workspace.report(report)

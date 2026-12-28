@@ -349,6 +349,8 @@
         "klayout_tools.equiv_fsm_encoding",
         "klayout_tools.equiv_fsm_reset",
         "klayout_tools.equiv_fsm_sync",
+        "klayout_tools.equiv_gold_x",
+        "klayout_tools.equiv_gold_x_scan",
         "klayout_tools.equiv_opaque",
         "klayout_tools.equiv_opaque_decode",
         "klayout_tools.equiv_opaque_interface",

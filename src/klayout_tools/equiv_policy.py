@@ -21,6 +21,11 @@ ASSUME_FIELD = "assume"
 THREE_VALUED_FIELD = "three_valued"
 POLICY_ENGINE = "yosys"
 
+#: The ``sat`` options that model unknown values and keep every input defined
+#: (``0`` or ``1``): ``three_valued`` and ``ignore_gold_x`` (#11742) both need
+#: them.
+UNDEF_SAT_FLAGS = "-enable_undef -set-def-inputs "
+
 #: The whole vocabulary of an assumption. It is request text that ends up in a
 #: generated Verilog module, so it is read as these tokens and nothing else:
 #: no ``;``, assignment, comment, attribute, string, escape, macro or ``$``
@@ -76,12 +81,6 @@ class ComparisonPolicy:
     assume: str | None = None
     three_valued: bool = False
 
-    @property
-    def sat_flags(self) -> str:
-        """The ``sat`` options of the three-valued mode: model unknown values,
-        and keep every input defined (``0`` or ``1``)."""
-        return "-enable_undef -set-def-inputs " if self.three_valued else ""
-
     def echo(self) -> dict[str, Any]:
         """The report keys: only the fields the request turned on, so any
         other report keeps its shape."""
@@ -118,6 +117,33 @@ def resolve_policy(request_doc: dict[str, Any], engine: str) -> ComparisonPolicy
                 f"engine, not {engine!r}"
             )
     return policy
+
+
+def differing_outside_shared_x(
+    names: list[str],
+    gold: dict[str, str],
+    gate: dict[str, str],
+    counterexample: dict[str, Any],
+) -> list[str]:
+    """The ``names`` whose replayed bits differ somewhere the solver's model
+    does not hold ``x`` on both sides. The three-valued proof calls those bits
+    equal, but a replay can still read them apart: an undriven one is ``z``
+    to Icarus."""
+
+    def _differs(name: str) -> bool:
+        solver = [
+            counterexample[f"{side}_outputs"].get(name, {}).get("bin", "")
+            for side in ("gold", "gate")
+        ]
+        bits = [gold[name], gate[name], *solver]
+        if len({len(value) for value in bits}) != 1:
+            return True
+        return any(
+            left != right and not model_left == model_right == "x"
+            for left, right, model_left, model_right in zip(*bits, strict=True)
+        )
+
+    return [name for name in names if _differs(name)]
 
 
 def policy_checks(

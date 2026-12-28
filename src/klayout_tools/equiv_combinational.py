@@ -1,11 +1,10 @@
-"""The ``engine == "yosys"`` (combinational) run of :mod:`klayout_tools.equiv`:
-write the ``miter -equiv`` / ``sat -prove-asserts`` script, run Yosys,
-classify the result, replay a counterexample and build the report.
+"""The ``engine == "yosys"`` (combinational) run of ``klt equiv``.
 
-Split out of ``equiv.py`` (issue #11739) when that file reached its file-size
-ceiling. The Yosys launcher and the replay step are passed in by the caller, so
-the seams the tests patch stay ``equiv._run_yosys_subprocess`` and
-``equiv.confirm_counterexample``.
+Split out of ``equiv.py`` (#11742) to keep that file under the file-size
+ceiling; behaviour and JSON output are unchanged by the move. It imports
+nothing from ``equiv``: the Yosys launcher and the replay function are passed
+in, so ``equiv._run_yosys_subprocess`` and ``equiv.confirm_counterexample``
+stay the seams tests patch.
 """
 
 from __future__ import annotations
@@ -19,9 +18,11 @@ from ._yosys_error_messages import yosys_error_message
 from .equiv_assume import classify_assumed_result, plan_assumption
 from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
+from .equiv_gold_x import GOLD_X_OUTPUTS_FIELD, IGNORE_GOLD_X_FIELD
+from .equiv_gold_x_scan import scan_gold_x_outputs
 from .equiv_opaque import opaque_cell_diagnostic
 from .equiv_pdk import _PdkLiberty
-from .equiv_policy import ComparisonPolicy
+from .equiv_policy import UNDEF_SAT_FLAGS, ComparisonPolicy
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_report import _build_report
 from .equiv_yosys import (
@@ -31,10 +32,11 @@ from .equiv_yosys import (
     _sequential_error_message,
     _write_script,
     _write_yosys_log,
+    _YosysRunResult,
 )
 
 
-def _run_combinational(
+def run_combinational(
     *,
     engine: str,
     gold: dict[str, Any],
@@ -48,24 +50,37 @@ def _run_combinational(
     pdk_liberty: _PdkLiberty | None,
     request_doc: dict[str, Any],
     request_dir: str,
+    ignore_gold_x: bool,
     policy: ComparisonPolicy,
-    run_yosys_subprocess: Callable[..., Any],
-    confirm_counterexample: Callable[..., None],
+    run_yosys_fn: Callable[..., _YosysRunResult],
+    confirm_fn: Callable[..., None],
 ) -> dict[str, Any]:
-    """Run the combinational proof under ``policy`` and return its report."""
+    """Write the ``miter -equiv`` / ``sat -prove-asserts`` script, run it with
+    ``run_yosys_fn``, classify the result, replay a counterexample with
+    ``confirm_fn``, and build the report. ``ignore_gold_x`` (#11742) relaxes
+    the proof and the replay on gold ``x`` bits, and runs a second Yosys pass
+    to name the gold outputs that can be ``x``. ``policy`` (#11739) restricts
+    the proof to an assumption and/or compares ``x`` as a value."""
     # `resume` has no effect on this engine beyond the envelope block --
     # re-entry *is* the re-run.
     script_path = os.path.join(output_dir, "equiv.ys")
     netlist_path = os.path.join(output_dir, "equiv_netlist.v")
     log_path = os.path.join(output_dir, "equiv.log")
+    miter_path = (
+        os.path.join(output_dir, "gold_x_miter.json") if ignore_gold_x else None
+    )
 
     int_timeout = max(1, round(effective_timeout_s))
     inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
-    run_yosys = inputs.snapshot.runner(run_yosys_subprocess)
+    run_yosys = inputs.snapshot.runner(run_yosys_fn)
+    # Either field needs unknown values modelled; an assumed proof takes the
+    # same flags, or a gate-only `x` would be solved as `0` under it.
+    sat_flags = UNDEF_SAT_FLAGS if policy.three_valued or ignore_gold_x else ""
     plan = None
     if policy.assume is not None:
         plan = plan_assumption(
-            policy=policy,
+            expression=policy.assume,
+            sat_flags=sat_flags,
             gold=inputs.gold,
             output_dir=output_dir,
             run_yosys=run_yosys,
@@ -83,11 +98,14 @@ def _run_combinational(
             port_map=port_map or {},
             netlist_path=netlist_path,
             sat_timeout_s=int_timeout,
-            sat_flags=policy.sat_flags,
+            gold_x_miter_path=miter_path,
+            sat_flags=sat_flags,
             proof_lines=None if plan is None else plan.proof_lines,
         )
         run = run_yosys(script_path, effective_timeout_s, yosys_binary)
-        elapsed_s = run.elapsed_s + (0.0 if plan is None else plan.elapsed_s)
+        elapsed_s = run.elapsed_s
+        if plan is not None:
+            elapsed_s = round(elapsed_s + plan.elapsed_s, 3)
     _write_yosys_log(log_path, run)
 
     # Issue #2423: re-derive `engine_version` from the *same* binary that was
@@ -128,8 +146,8 @@ def _run_combinational(
 
         if status == "counterexample":
             signals = _parse_signal_table(proof)
-            counterexample = _build_counterexample(signals)
-            confirm_counterexample(
+            counterexample = _build_counterexample(signals, ignore_gold_x)
+            confirm_fn(
                 counterexample=counterexample,
                 netlist_path=netlist_path,
                 output_dir=output_dir,
@@ -137,7 +155,9 @@ def _run_combinational(
                 sim_backend=sim_backend,
                 request_doc=request_doc,
                 request_dir=request_dir,
-                **({"z_as_x": True} if policy.three_valued else {}),
+                # Only when on: a strict replay is called as it always was.
+                **({"ignore_gold_x": True} if ignore_gold_x else {}),
+                **({"three_valued": True} if policy.three_valued else {}),
             )
             if replay_evidence_is_untrustworthy(counterexample):
                 # Either the replay through the flattened netlists did not
@@ -151,6 +171,18 @@ def _run_combinational(
                 # $PATH): no evidence either way, so the solver's verdict stands.
                 status = "inconclusive"
 
+    gold_x_outputs = None
+    if miter_path is not None and not run.timed_out and run.returncode == 0:
+        gold_x_outputs, scan_diagnostics, scan_elapsed_s = scan_gold_x_outputs(
+            miter_json_path=miter_path,
+            output_dir=output_dir,
+            timeout_s=effective_timeout_s,
+            yosys_binary=yosys_binary,
+            run_yosys=run_yosys,
+        )
+        diagnostics = diagnostics + scan_diagnostics
+        elapsed_s = round(elapsed_s + scan_elapsed_s, 3)
+
     report = _build_report(
         input_hashes=inputs.verified_hashes(),
         resume=resume_block,
@@ -163,7 +195,7 @@ def _run_combinational(
         gate=gate,
         port_map=port_map,
         timeout_s=effective_timeout_s,
-        elapsed_s=round(elapsed_s, 3),
+        elapsed_s=elapsed_s,
         counterexample=counterexample,
         diagnostics=diagnostics,
         script_path=script_path,
@@ -171,6 +203,10 @@ def _run_combinational(
         log_path=log_path,
         pdk_liberty=pdk_liberty,
     )
+    if ignore_gold_x:
+        # Present only when on, so a strict report keeps its shape.
+        report[IGNORE_GOLD_X_FIELD] = True
+        report[GOLD_X_OUTPUTS_FIELD] = gold_x_outputs
     # Issue #11739: a verdict under an assumption, or in three-valued mode,
     # says so.
     report.update(policy.echo())

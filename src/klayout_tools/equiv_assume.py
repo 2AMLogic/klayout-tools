@@ -26,7 +26,7 @@ from ._verilog_identifiers import verilog_identifier
 from ._yosys_error_messages import yosys_error_message
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
-from .equiv_policy import ASSUME_FIELD, ComparisonPolicy, tokenize_assumption
+from .equiv_policy import ASSUME_FIELD, tokenize_assumption
 from .equiv_yosys import (
     _SAT_MODEL_RE,
     _SAT_NO_MODEL_RE,
@@ -184,17 +184,18 @@ def _read_ports(path: str, module: str) -> dict[str, dict[str, Any]]:
 
 def plan_assumption(
     *,
-    policy: ComparisonPolicy,
+    expression: str,
+    sat_flags: str,
     gold: dict[str, Any],
     output_dir: str,
     run_yosys: Callable[..., _YosysRunResult],
     yosys_binary: str,
     timeout_s: float,
 ) -> AssumptionPlan:
-    """Validate ``policy.assume`` against gold's elaborated ports and build
+    """Validate ``expression`` against gold's elaborated ports and build
     the proof lines that apply it. Each preparation run has the proof's own
-    ``timeout_s``."""
-    tokens = tokenize_assumption(str(policy.assume))
+    ``timeout_s``. ``sat_flags`` are the comparison's ``sat`` options."""
+    tokens = tokenize_assumption(expression)
     harness = os.path.join(output_dir, "equiv_assume.v")
     elapsed = 0.0
 
@@ -248,7 +249,7 @@ def plan_assumption(
             f"{_WHERE} must be 1 bit wide, not {width} (compare it, e.g. 'sel != 0')"
         )
 
-    sat = f"{policy.sat_flags}-set {_OK} 1 -timeout {max(1, round(timeout_s))}"
+    sat = f"{sat_flags}-set {_OK} 1 -timeout {max(1, round(timeout_s))}"
     proof_lines = [
         f"read_verilog {yosys_path_token(harness)}",
         f"hierarchy -top {_TOP_MODULE}",

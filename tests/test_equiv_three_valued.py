@@ -21,6 +21,7 @@ from klayout_tools.equiv import (
 )
 from klayout_tools.equiv_assume import classify_assumed_result
 from klayout_tools.equiv_policy import (
+    differing_outside_shared_x,
     policy_checks,
     resolve_policy,
     tokenize_assumption,
@@ -120,6 +121,66 @@ def test_undriven_output_is_the_same_unknown_as_x(tmp_path):
     assert report["counterexample"]["simulation"]["gold_outputs"]["q"] == "z"
     assert report["counterexample"]["simulation"]["diverging_outputs"] == ["p"]
     assert report["counterexample"]["diverging_outputs"] == ["p"]
+
+
+@needs_tools
+@pytest.mark.parametrize("other", ["1'b0", "1'b1", "1'bx"])
+def test_written_z_is_a_value_of_its_own(tmp_path, other):
+    """Unlike an undriven net, ``1'bz`` is not ``x`` to the solver."""
+    head = "module m(input a, output y);\n  assign y = "
+    gold = head + "1'bz;\nendmodule\n"
+    gate = head + other + ";\nendmodule\n"
+
+    report = run_equiv(_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "counterexample"
+    assert report["counterexample"]["diverging_outputs"] == ["y"]
+    same = run_equiv(_request(tmp_path, gold, gold, three_valued=True))
+    assert same["status"] == "equivalent"
+
+
+def test_only_bits_unknown_on_both_sides_are_discounted():
+    model = {
+        "gold_outputs": {"p": {"bin": "x0"}, "q": {"bin": "x0"}},
+        "gate_outputs": {"p": {"bin": "x0"}, "q": {"bin": "00"}},
+    }
+    replay_gold = {"p": "z0", "q": "z0", "r": "1"}
+    replay_gate = {"p": "x0", "q": "x0", "r": "0"}
+
+    names = differing_outside_shared_x(["p", "q", "r"], replay_gold, replay_gate, model)
+
+    assert names == ["q", "r"]
+
+
+@needs_tools
+@pytest.mark.parametrize("fields", [{}, {"three_valued": True}])
+def test_gate_only_x_is_a_mismatch_under_assume_and_ignore_gold_x(tmp_path, fields):
+    """``ignore_gold_x`` needs unknowns modelled; the assumed proof must keep
+    that, or the gate's ``x`` would be solved as ``0`` and pass."""
+    fields = {**fields, "ignore_gold_x": True, "assume": "sel == 3"}
+
+    report = run_equiv(_mux_request(tmp_path, _ZERO, _PAST, **fields))
+
+    assert report["status"] == "counterexample"
+    assert report["counterexample"]["gate_outputs"]["y"]["bin"] == "x"
+    assert report["counterexample"]["confirmed_by_simulation"] is True
+    script = Path(report["artifacts"]["script_path"]).read_text()
+    assert "miter -equiv -ignore_gold_x" in script
+    assert "-enable_undef -set-def-inputs -set klt_assume_ok 1" in script
+
+
+@needs_tools
+@pytest.mark.parametrize("fields", [{"assume": "sel == 3"}, {"three_valued": True}])
+def test_ignore_gold_x_still_masks_gold_beside_the_other_fields(tmp_path, fields):
+    fields = {**fields, "ignore_gold_x": True}
+
+    report = run_equiv(_mux_request(tmp_path, _PAST, _ZERO, **fields))
+
+    assert report["status"] == "equivalent"
+    assert report["ignore_gold_x"] is True
+    assert report["gold_x_outputs"] == ["y"]
+    for name, value in fields.items():
+        assert report[name] == value
 
 
 @needs_tools
