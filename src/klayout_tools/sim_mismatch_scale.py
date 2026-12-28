@@ -184,8 +184,7 @@ def resolve(
         # One entry per distinct deck: each point reads its own sections.
         list(
             dict.fromkeys(
-                tuple(selected_sections([point], models or {}))
-                for point in corner_points
+                tuple(deck_sections(point, models or {})) for point in corner_points
             )
         ),
         models or {},
@@ -208,20 +207,26 @@ def selected_sections(
     ``corner_lib_lines`` writes into the deck, so the scan reads exactly the
     file the deck's ``.lib`` card will name.
     """
-    pairs: list[tuple[str, str | None]] = []
+    return list(
+        dict.fromkeys(
+            pair for point in corner_points for pair in deck_sections(point, models)
+        )
+    )
+
+
+def deck_sections(point: Any, models: dict[str, Any]) -> list[tuple[str, str | None]]:
+    """One point's :func:`selected_sections` pairs as its deck writes them: a
+    repeated section stays, since its later copy's assignments win."""
     default = models.get("lib")
-    for point in corner_points:
-        sections = getattr(point, "process_sections", None)
-        if sections is None:
-            process = getattr(point, "process", None)
-            if process:
-                pairs.append((process, default))
-            continue
-        libs = getattr(point, "process_section_libs", None) or [None] * len(sections)
-        for index, section in enumerate(sections):
-            ref = libs[index] if index < len(libs) else None
-            pairs.append((section, ref or default))
-    return list(dict.fromkeys(pairs))
+    sections = getattr(point, "process_sections", None)
+    if sections is None:
+        process = getattr(point, "process", None)
+        return [(process, default)] if process else []
+    libs = getattr(point, "process_section_libs", None) or [None] * len(sections)
+    return [
+        (section, (libs[index] if index < len(libs) else None) or default)
+        for index, section in enumerate(sections)
+    ]
 
 
 def attach_unreached_families(

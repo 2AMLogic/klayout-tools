@@ -58,7 +58,9 @@ def _keyed_sources(candidates: list[str]) -> str:
 
 
 def _validate_supply_override_targets(
-    netlist_path: str, corner_points: list[CornerPoint]
+    netlist_path: str,
+    corner_points: list[CornerPoint],
+    param_file: str | None = None,
 ) -> list[dict[str, Any]]:
     """Reject a ``supply_v`` override that ngspice's ``alter`` cannot apply.
 
@@ -111,7 +113,7 @@ def _validate_supply_override_targets(
                 "corners.supply_v" + hint
             )
     decl = _netlist_declarations(text)
-    included, _, complete = _walk_included_declarations(netlist_path, text)
+    included, _, complete = _walk_included_declarations(netlist_path, text, param_file)
     param_only, unknown = _classify_declared_targets(
         decl, included if complete else None, targets
     )

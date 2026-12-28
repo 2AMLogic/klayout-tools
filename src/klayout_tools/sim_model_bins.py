@@ -24,12 +24,12 @@ from __future__ import annotations
 import math
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, NamedTuple
 
 from . import _spice_number as spice_number
 from ._spice_text import logical_lines
-from .sim_include_expand import DeckExpansion
+from .sim_include_expand import Card, DeckExpansion
 from .sim_include_reader import ClosureReader, deck_search
 
 #: Cap on library files followed through ``.include``/``.lib`` per run.
@@ -67,6 +67,7 @@ def parse_bins(
     *,
     netlist_text: str | None = None,
     param_file: str | None = None,
+    decks: Sequence[Sequence[tuple[str, str]]] = (),
 ) -> dict[str, list[Bin]]:
     """``{lowercased model base name: [bin, ...]}`` for ``library_path`` and
     the files it ``.include``s/``.lib``s (bounded; never raises).
@@ -75,23 +76,52 @@ def parse_bins(
     directories the deck read before the library (``param_file``, then
     ``netlist_path``) and then from the library's own reads, in order. Without
     them the search starts at the library, which differs only where one of
-    them reached a directory holding another copy of a file it names."""
+    them reached a directory holding another copy of a file it names.
+
+    ``decks`` is each corner deck's ``(library, section)`` cards: then only
+    what those sections pull in is followed, each deck on its own search, so
+    an unused section's files are not looked up. Without it every library
+    reference of ``library_path`` is followed."""
     bins: dict[str, list[Bin]] = {}
     if not library_path:
         return bins
-    try:
-        search = deck_search(
-            netlist_path,
-            text=netlist_text,
-            leading=[param_file] if param_file else [],
+    parsed: dict[str, Any] = {}  # each file's cards, shared by the decks
+    counted: set[tuple[str, int]] = set()
+    runs: list[Sequence[tuple[str, str]] | None] = [*decks]
+    for deck in runs or [None]:
+        try:
+            search = deck_search(
+                netlist_path,
+                text=netlist_text,
+                leading=[param_file] if param_file else [],
+            )
+        except (OSError, ValueError):  # advisory: the netlist's reads are unknown
+            search = None
+        walk = DeckExpansion(
+            ClosureReader(search=search, expand_variables=True),
+            max_files=_MAX_FILES,
+            parsed=parsed,
         )
-    except (OSError, ValueError):  # advisory: the netlist's own reads are not known
-        search = None
-    walk = DeckExpansion(
-        ClosureReader(search=search, expand_variables=True), max_files=_MAX_FILES
-    )
-    _read_bins(walk, library_path, bins, set(), set())
+        if deck is None:
+            _read_bins(walk, library_path, bins, set(), counted)
+            continue
+        for path, section in deck:
+            _record_bins(walk.section(path, section), bins, counted)
     return bins
+
+
+def _record_bins(
+    cards: Iterable[Card],
+    bins: dict[str, list[Bin]],
+    counted: set[tuple[str, int]],
+) -> None:
+    for card in cards:
+        if (card.path, card.first) in counted:
+            continue  # a repeat: its model card can be thousands of lines long
+        counted.add((card.path, card.first))
+        binned = _bin_of(card.code)
+        if binned is not None:
+            bins.setdefault(binned[0], []).append(binned[1])
 
 
 def _read_bins(
@@ -108,18 +138,9 @@ def _read_bins(
     if real in libraries:
         return
     libraries.add(real)
-    references = []
-    for card in walk.library(path) or []:
-        if card.kind == "lib":
-            references.append(card)
-            continue
-        if (card.path, card.first) in counted:
-            continue  # a repeat: its model card can be thousands of lines long
-        counted.add((card.path, card.first))
-        binned = _bin_of(card.code)
-        if binned is not None:
-            bins.setdefault(binned[0], []).append(binned[1])
-    for card in references:
+    cards = walk.library(path) or []
+    _record_bins((card for card in cards if card.kind != "lib"), bins, counted)
+    for card in (card for card in cards if card.kind == "lib"):
         hit = walk.reader.library(card.target, os.path.dirname(card.path), library=real)
         if hit is not None and os.path.isfile(hit):
             _read_bins(walk, hit, bins, libraries, counted)

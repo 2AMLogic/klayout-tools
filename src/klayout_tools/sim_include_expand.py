@@ -19,6 +19,7 @@ refuses the run.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
@@ -36,6 +37,14 @@ from .sim_netlist_includes import (
 MAX_FILES = 128
 MAX_DEPTH = 16
 _MAX_EXPANSIONS = 4096
+
+#: A ``.include``/``.lib`` operand that starts with a variable. The shared
+#: comment rule reads its ``$`` as a comment, so these are matched as written.
+_VARIABLE_RE = re.compile(r"^\$[A-Za-z_{(]")
+_VARIABLE_LIB_RE = re.compile(
+    r"^\s*\.lib\s+[\"']?(\$[A-Za-z_{(][^\s\"';]*)[\"']?\s+([^\s;$]+)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -56,14 +65,21 @@ class Card:
 
 class DeckExpansion:
     """Expand files and library sections on one ``reader``, in ngspice's read
-    order. Use one instance per generated deck."""
+    order. Use one instance per generated deck; ``parsed`` shares the files'
+    own cards between the instances of several decks."""
 
-    def __init__(self, reader: ClosureReader, *, max_files: int = MAX_FILES) -> None:
+    def __init__(
+        self,
+        reader: ClosureReader,
+        *,
+        max_files: int = MAX_FILES,
+        parsed: dict[str, list[tuple[Card, str | None]] | None] | None = None,
+    ) -> None:
         self.reader = reader
         self.max_files = max_files
         self._expansions = 0
         #: Each file's own cards, parsed once however often it is included.
-        self._parsed: dict[str, list[tuple[Card, str | None]] | None] = {}
+        self._parsed = {} if parsed is None else parsed
         self._libraries: dict[str, list[Card] | None] = {}
 
     def include(self, path: str) -> list[Card] | None:
@@ -91,6 +107,15 @@ class DeckExpansion:
                 yield card
         for card in references:
             yield from self._reference(card, None, frozenset(), 0)
+
+    def in_place(self, cards: Iterable[Card]) -> Iterator[Card]:
+        """The ``cards`` of an included file (:meth:`include`) in deck order:
+        each of its ``.lib`` cards expanded where it sits."""
+        for card in _region(cards, None):
+            if card.kind == "lib":
+                yield from self._reference(card, None, frozenset(), 0)
+            else:
+                yield card
 
     def section(
         self,
@@ -140,16 +165,13 @@ class DeckExpansion:
             except OSError:
                 self._parsed[real] = None
                 return None
-            raw = text.split("\n")
-            parsed: list[tuple[Card, str | None]] = []
-            for first, last, code, _comment, _folded in logical_lines_with_comments(
-                text
-            ):
-                include = _NETLIST_INCLUDE_RE.match(code)
-                target = None if include is None else _split_include_target(include)[1]
-                parsed.append((_card(real, raw, first, last, code), target))
-            self._parsed[real] = parsed
+            self._parsed[real] = _cards_of(real, text)
         return self._parsed[real]
+
+    def preload(self, path: str, text: str) -> None:
+        """Take ``path``'s ``text`` from a caller that has read it already."""
+        real = os.path.realpath(path)
+        self._parsed[real] = _cards_of(real, text)
 
     def _read(
         self, path: str, *, library: bool, active: frozenset[str]
@@ -181,7 +203,30 @@ class DeckExpansion:
         return cards
 
 
+def _cards_of(real: str, text: str) -> list[tuple[Card, str | None]]:
+    """Each card of the file, with the target of an inline include."""
+    raw = text.split("\n")
+    parsed: list[tuple[Card, str | None]] = []
+    for first, last, code, _comment, _folded in logical_lines_with_comments(text):
+        include = _NETLIST_INCLUDE_RE.match(code) or _variable_include(raw[first])
+        target = None if include is None else _split_include_target(include)[1]
+        parsed.append((_card(real, raw, first, last, code), target))
+    return parsed
+
+
+def _variable_include(line: str) -> re.Match[str] | None:
+    """An include card whose ``$VAR`` operand reads as a comment."""
+    match = _NETLIST_INCLUDE_RE.match(line)
+    if match is None or not _VARIABLE_RE.match(_split_include_target(match)[1]):
+        return None
+    return match
+
+
 def _card(path: str, raw: list[str], first: int, last: int, code: str) -> Card:
+    variable = _VARIABLE_LIB_RE.match(raw[first])
+    if variable:
+        section = spice_lib_section(variable.group(2))
+        return Card(path, raw, first, last, code, "lib", variable.group(1), section)
     if _LIB_DIRECTIVE.match(code):
         tokens = spice_lib_tokens(raw, first)
         if len(tokens) == 2:

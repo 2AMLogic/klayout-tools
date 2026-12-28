@@ -55,7 +55,7 @@ from collections.abc import Sequence
 from . import sim_staging
 from ._spice_text import strip_spice_inline_comment
 from .sim_include_env import engine_env
-from .sim_include_reader import ClosureReader
+from .sim_include_reader import ClosureReader, closure_files
 from .sim_mismatch_gate import GateError
 from .sim_netlist_includes import (
     _NETLIST_INCLUDE_RE,
@@ -70,6 +70,9 @@ _MIB = 1024 * 1024
 
 #: A ``+`` continuation of the previous card.
 _CONTINUATION_RE = re.compile(r"^\s*\+")
+
+#: Control commands that change where a later ``source`` searches.
+_MOVES_RE = re.compile(r"(?:cd|chdir)(?:\s|$)|set\s+sourcepath\b")
 
 #: An ngspice ``source <file>`` control command with one bare argument.
 _SOURCE_RE = re.compile(r"^(?P<lead>\s*source\s+)(?P<target>[^\s\"']+)\s*$", re.I)
@@ -97,6 +100,7 @@ def flatten(
     offhost: bool = False,
     destination: str | None = None,
     pdk_root: str | None = None,
+    deck_files: tuple[str | None, Sequence[str]] = (None, ()),
 ) -> tuple[str, list[str]]:
     """``(text, files)``: ``netlist_path`` as the gate reads it, and the
     files that text came from -- the netlist first, then each spliced file
@@ -113,6 +117,9 @@ def flatten(
     with ``offhost``, for a pinned reference the stager cannot ship and for
     an include of a spliced file named through a variable other than
     ``$PDK_ROOT``, each naming its file and line.
+
+    ``deck_files`` is ``(models.param_file, model libraries)``: what the deck
+    reads besides the netlist, which a control-block ``source`` also searches.
     """
     files: list[str] = []
     budget = _Budget(offhost)
@@ -142,9 +149,66 @@ def flatten(
         frozenset(),
         budget,
         files,
-        ClosureReader(GateError, strict=True, search=walk.search),
+        _SourceReader(walk, deck_files),
     )
     return text, files
+
+
+class _SourceReader(ClosureReader):
+    """The search a control-block ``source`` runs with, and what could make
+    ngspice load another file than the netlist's own reads find."""
+
+    def __init__(
+        self, walk: _ClosureWalk, deck_files: tuple[str | None, Sequence[str]]
+    ) -> None:
+        super().__init__(GateError, strict=True, search=walk.search)
+        self.moved = False  # a `cd` or `sourcepath` command has run
+        self._deck_files = deck_files
+        self._directories: list[str] | None = None
+
+    def check_source(self, target: str, candidate: str | None) -> None:
+        """Refuse to pin the relative ``source <target>`` to ``candidate``
+        unless that is the file ngspice loads when the command runs."""
+        if os.path.isabs(target):
+            return
+        if self.moved:
+            raise GateError(
+                f"control-block `source {target}` follows a command that "
+                "changes where ngspice searches (`cd`/`sourcepath`), so "
+                "monte_carlo.instances cannot tell which file the gated copy "
+                "should load: name it by an absolute path"
+            )
+        if candidate is None:
+            return  # left as written
+        for directory in self._deck_directories(target):
+            other = os.path.join(directory, target)
+            if os.path.isfile(other) and not os.path.samefile(other, candidate):
+                raise GateError(
+                    f"control-block `source {target}` may load '{other}', in a "
+                    "directory models.param_file or models.lib reads, rather "
+                    f"than '{candidate}': name it by an absolute path"
+                )
+
+    def _deck_directories(self, target: str) -> list[str]:
+        """The directories the parameter file and the libraries read."""
+        if self._directories is None:
+            param_file, libraries = self._deck_files
+            found: list[str] = []
+            for path in (param_file, *libraries):
+                if path is None or not os.path.isfile(path):
+                    continue
+                closure = closure_files(path)
+                if path == param_file and not closure.complete:
+                    raise GateError(
+                        f"control-block `source {target}`: cannot read every "
+                        f"file models.param_file '{path}' includes, so its "
+                        "search is unknown: name it by an absolute path"
+                    )
+                for file in closure.files:
+                    found.append(os.path.dirname(file.path))
+                    found.append(os.path.dirname(os.path.realpath(file.path)))
+            self._directories = list(dict.fromkeys(found))
+        return self._directories
 
 
 def _read(path: str) -> str:
@@ -165,7 +229,7 @@ def _flatten_file(
     active: frozenset[str],
     budget: _Budget,
     files: list[str],
-    reader: ClosureReader,
+    reader: _SourceReader,
 ) -> str:
     if path not in files:
         files.append(path)
@@ -185,6 +249,8 @@ def _flatten_file(
             in_control = True
         elif low.startswith(".endc"):
             in_control = False
+        elif in_control and _MOVES_RE.match(low):
+            reader.moved = True
         elif low.startswith(".subckt"):
             in_subckt += 1
         elif low.startswith(".ends"):
@@ -228,7 +294,7 @@ def _kept_card(
     number: int,
     in_control: bool,
     ref: _Reference | None,
-    reader: ClosureReader,
+    reader: _SourceReader,
     budget: _Budget,
 ) -> list[str]:
     """A card kept as written in the gated copy (it starts at line ``number``
@@ -303,7 +369,7 @@ def pin_file_references(
     in_control: bool,
     ref: _Reference | None,
     placed: dict[str, str],
-    reader: ClosureReader,
+    reader: _SourceReader,
 ) -> list[str]:
     """``card`` (one line, or a ``.lib`` line with its ``+`` continuations)
     with its resolved target pinned for a gate running outside the source tree.
@@ -354,7 +420,7 @@ def pin_file_references(
     return card
 
 
-def _pin_source(line: str, directory: str, reader: ClosureReader) -> str:
+def _pin_source(line: str, directory: str, reader: _SourceReader) -> str:
     match = _SOURCE_RE.match(strip_spice_inline_comment(line))
     if match is None:
         return line
@@ -365,7 +431,7 @@ def _pin_source(line: str, directory: str, reader: ClosureReader) -> str:
     return line[:start] + pinned + line[match.end("target") :]
 
 
-def _pinned(raw: str, directory: str, reader: ClosureReader) -> str | None:
+def _pinned(raw: str, directory: str, reader: _SourceReader) -> str | None:
     """``raw`` (a target as written, maybe quoted) as the absolute path of the
     file ngspice loads for it, quoted the same way; ``None`` to leave it. A
     path with whitespace is left: ngspice-46 reads neither a ``.lib`` nor a
@@ -376,7 +442,10 @@ def _pinned(raw: str, directory: str, reader: ClosureReader) -> str | None:
     if not target or "$" in target or target.startswith("~"):
         return None
     candidate = reader.include(target, directory)
-    if candidate is None or not os.path.isfile(candidate):
+    if candidate is not None and not os.path.isfile(candidate):
+        candidate = None
+    reader.check_source(target, candidate)
+    if candidate is None:
         return None
     if any(ch.isspace() for ch in candidate):
         return None

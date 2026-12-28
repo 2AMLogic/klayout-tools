@@ -14452,7 +14452,12 @@ values), *and* reduced to a per-measurement statistical verdict under
     includes are searched in ngspice's order, and a sigma's nominal is the
     last value that deck assigns it. One card per sigma is written for the
     whole request, so corners that give a sigma **different** nominals are
-    refused; run them in separate requests.
+    refused; run them in separate requests. The parameter file, a repeated
+    section and the netlist's own assignments count, and a file the deck
+    names that this host cannot read refuses the scale, since it could
+    reassign a sigma. `monte_carlo.instances` likewise refuses a relative
+    control-block `source` that follows `cd`/`sourcepath`, or whose name also
+    exists where `models.param_file`/`models.lib` read: name it absolutely.
     Echoed as `environment.monte_carlo.mismatch_scale` plus
     `mismatch_params` (an object: parameter name → value written), so the
     response names exactly what was changed. **The reach is MOS-only**:

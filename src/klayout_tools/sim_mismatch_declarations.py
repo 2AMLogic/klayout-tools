@@ -250,10 +250,32 @@ def collect(
         return declared
     models_lib = resolve(models_lib_ref)
     param_file = resolve(param_file_ref)
+    decks: list[dict[str, set[str]]] = []
     for sections in corner_sections(corner_points, models_lib, resolve) or [[]]:
+        decks.append({})
         for cards in deck_regions(netlist_path, param_file, sections):
-            _record_cards(cards, declared, None)
-    return declared
+            _record_cards(cards, decks[-1], None)
+    # One gated copy serves every deck, so a parameter counts only when each
+    # deck's own definition declares it.
+    return {
+        name: set.intersection(*(deck.get(name, set()) for deck in decks))
+        for name in set().union(*decks)
+    }
+
+
+def deck_files(
+    corner_points: Sequence[Any] = (),
+    models_lib_ref: str | None = None,
+    resolve: Any = None,
+    param_file_ref: str | None = None,
+) -> tuple[str | None, list[str]]:
+    """``(parameter file, model libraries)`` the run's decks read besides the
+    netlist; takes :func:`gate_context`'s values, or nothing."""
+    if resolve is None:
+        return None, []
+    decks = corner_sections(list(corner_points), resolve(models_lib_ref), resolve)
+    libraries = [path for deck in decks for path, _section in deck]
+    return resolve(param_file_ref), list(dict.fromkeys(libraries))
 
 
 def library_sections(

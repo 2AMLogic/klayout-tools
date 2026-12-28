@@ -3,9 +3,11 @@
 Reads the mismatch-sigma ``.param <name>_mm = <number>`` cards out of the
 ``.lib <section>`` blocks one deck selects, following each block's
 ``.include`` / nested ``.lib <file> <section>`` closure and skipping
-``.subckt`` bodies. Split out of :mod:`sim_mismatch_scale` so that module stays
-under the per-file size ratchet; it resolves nothing itself -- the policy (which
-sections, what to emit) stays there. The cards, and the order they apply in,
+``.subckt`` bodies. What the parameter file and the netlist assign around
+those sections is read too, since the last assignment wins. Split out of
+:mod:`sim_mismatch_scale` so that module stays under the per-file size
+ratchet; it resolves nothing itself -- the policy (which sections, what to
+emit) stays there. The cards, and the order they apply in,
 are :mod:`klayout_tools.sim_include_expand`'s (issue #10657).
 """
 
@@ -13,13 +15,13 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from ._spice_number import parse as _spice_literal
 from .sim_errors import SimError
 from .sim_include_expand import Card, DeckExpansion
-from .sim_include_reader import ClosureReader, deck_search
+from .sim_include_reader import ClosureReader
 from .sim_include_search import IncludeSearchPath
 
 #: Suffix that marks a mismatch-sigma ``.param`` in a scanned library.
@@ -49,37 +51,49 @@ def _deck_sigma_params(
     field: str,
     deck: Sequence[tuple[str, str, bool]],
     search: IncludeSearchPath | None = None,
+    *,
+    param_file: str | None = None,
+    netlist_path: str | None = None,
 ) -> dict[str, float]:
     """The nominal of every ``<name>_mm`` sigma the mismatch sections of one
     deck define, as that deck ends up with it.
 
     ``deck`` is each ``(library, section, is a mismatch section)`` the deck's
-    ``.lib`` cards select, in deck order: the other sections are read too,
-    since what they open joins the search, and a later assignment in any of
-    them wins. Each card names the file ngspice loads for it (issue #10657):
-    searched from the directories the deck read first -- ``search``,
-    :func:`sim_include_reader.deck_search`, which a caller supplies since
-    nothing here sees the netlist -- then beside the library. A search this
-    host cannot reproduce refuses the scan, rather than scaling a sigma
-    another file defines.
+    ``.lib`` cards select, in deck order, a repeated card included. The deck
+    reads ``param_file`` before those cards and ``netlist_path`` after them,
+    and the last assignment in any of them wins. Each card names the file
+    ngspice loads for it (issue #10657): searched from the directories the
+    deck read first, then beside the library. A card naming a file this host
+    did not read, or a search it cannot reproduce, refuses the scan.
     """
     walk = DeckExpansion(
         ClosureReader(SimError, strict=True, expand_variables=True, search=search)
     )
+    # ngspice reads every inline include before it expands any `.lib` card.
+    param_cards = _read_inline(walk, field, param_file)
+    walk.reader.search.drop_empty_param_dirs()
+    netlist_cards = _read_inline(walk, field, netlist_path)
+    # (the mismatch section being read, or None; its cards), in deck order.
+    steps: list[tuple[str | None, Iterable[Card]]] = []
+    steps.append((None, walk.in_place(param_cards)))
+    steps += [
+        (section if mismatch else None, walk.section(path, section))
+        for path, section, mismatch in deck
+    ]
+    steps.append((None, walk.in_place(netlist_cards)))
     scaled: dict[str, str] = {}  # lower-cased name -> name as written
     assigned: dict[str, tuple[str, str]] = {}  # ... -> (value, file)
-    for path, section, mismatch in deck:
+    for mismatch_section, cards in steps:
         depth = 0
-        for card in walk.section(path, section):
-            if mismatch:
-                _refuse_card(field, card, section)
+        for card in cards:
+            _refuse_card(field, card, mismatch_section)
             if _SUBCKT_RE.match(card.code):
                 depth += 1
             elif _SUBCKT_END_RE.match(card.code):
                 depth = max(depth - 1, 0)
             elif not depth and not card.kind:
                 for name, value in _sigma_assignments(card.code):
-                    if mismatch:
+                    if mismatch_section is not None:
                         _literal(field, card.path, name, value)
                         scaled.setdefault(name.lower(), name)
                     assigned[name.lower()] = (value, card.path)
@@ -89,10 +103,22 @@ def _deck_sigma_params(
     }
 
 
-def _refuse_card(field: str, card: Card, section: str) -> None:
-    """Refuse a card of a selected mismatch section whose meaning is in
-    doubt, rather than scaling only the sigmas found so far."""
-    if card.kind == "section":
+def _read_inline(walk: DeckExpansion, field: str, path: str | None) -> list[Card]:
+    """The cards of a file the deck ``.include``s, its own includes followed."""
+    if path is None:
+        return []
+    cards = walk.include(path)
+    if cards is None:
+        raise SimError(f"{field} cannot read {path!r}, which the deck includes")
+    walk.reader.finish(path)
+    return cards
+
+
+def _refuse_card(field: str, card: Card, section: str | None) -> None:
+    """Refuse a card whose meaning is in doubt, rather than scaling only the
+    sigmas found so far. ``section`` is the mismatch section being read, or
+    ``None`` for any other part of the deck."""
+    if card.kind == "section" and section is not None:
         # SPICE sections do not nest, so a one-argument `.lib` inside an open
         # section can only be an include form (issue #7671).
         raise SimError(
@@ -102,11 +128,18 @@ def _refuse_card(field: str, card: Card, section: str) -> None:
             "an include) -- refusing rather than scaling only the parameters "
             "before it"
         )
-    if card.kind == "unresolved":
+    if card.kind != "unresolved":
+        return
+    if section is not None:
         raise SimError(
             f"{field} cannot read model library {card.target!r}, which "
             f"'{card.path}' names in the selected mismatch section, on this host"
         )
+    raise SimError(
+        f"{field} cannot read {card.target!r}, which '{card.path}' names, on "
+        "this host: it may reassign a mismatch sigma -- refusing rather than "
+        "scaling a value the deck may not end with"
+    )
 
 
 def _strip_comment(body: str) -> str:
@@ -172,17 +205,18 @@ def scan_nominals(
             f"selected (selected: {selected}); select one via corners.process "
             "(e.g. mos_tt_mismatch) or drop the field"
         )
-    nominals: dict[str, float] = {}
+    nominals: dict[str, tuple[str, float]] = {}  # SPICE names ignore case
     for deck in decks:
         if not any(_is_scanned(name, prefix) for name, _ in deck):
             continue
         for name, nominal in _deck_nominals(
             prefix, field, deck, models, request_dir, resolve_lib_ref, netlist_path
         ).items():
-            if nominals.setdefault(name, nominal) != nominal:
+            first = nominals.setdefault(name.lower(), (name, nominal))[1]
+            if first != nominal:
                 raise SimError(
                     f"{field} cannot scale {name!r}: the selected corners give "
-                    f"it different nominals ({nominals[name]!r} and "
+                    f"it different nominals ({first!r} and "
                     f"{nominal!r}), and one request writes one value for every "
                     "corner -- run those corners in separate requests"
                 )
@@ -193,7 +227,7 @@ def scan_nominals(
             f"mismatch-sigma parameter in the libraries the selected section(s) "
             f"{read} pull in -- refusing rather than running an unscaled sweep"
         )
-    return nominals
+    return dict(nominals.values())
 
 
 def _deck_nominals(
@@ -220,30 +254,29 @@ def _deck_nominals(
                 raise
             continue
         steps.append((path, name, mismatch))
-    # The deck reads the parameter file, then the netlist, before its `.lib`
-    # cards expand.
-    search = deck_search(
-        netlist_path,
-        leading=_param_file(models, request_dir, resolve_lib_ref),
-        error=SimError,
+    return _deck_sigma_params(
+        field,
+        steps,
+        param_file=_param_file(models, request_dir, resolve_lib_ref),
+        netlist_path=netlist_path,
     )
-    return _deck_sigma_params(field, steps, search)
 
 
 def _param_file(
     models: dict[str, Any],
     request_dir: str,
     resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None,
-) -> list[str]:
-    """``models.param_file`` as the deck includes it, or nothing when the
+) -> str | None:
+    """``models.param_file`` as the deck includes it, or ``None`` when the
     request declares none (its own errors are reported where it is read)."""
     ref = models.get("param_file")
     if not ref or resolve_lib_ref is None:
-        return []
+        return None
     try:
-        return [resolve_lib_ref(ref, models, request_dir)]
+        path = resolve_lib_ref(ref, models, request_dir)
     except SimError:
-        return []
+        return None
+    return path if os.path.isfile(path) else None
 
 
 def _is_scanned(section: str, prefix: str) -> bool:

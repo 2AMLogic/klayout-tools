@@ -2335,17 +2335,16 @@ def _prepare_sim_request(
         library_context=library_context,
     )
 
-    # Issue #2706: fail fast (before any probe or backend dispatch) when a
-    # supply override targets a source with an explicit transient waveform.
-    # Issue #9463: a near-miss key over an unresolved include closure is
-    # accepted and reported at the report level instead.
-    supply_warnings = _validate_supply_override_targets(netlist_path, corner_points)
+    # Issue #2706: refuse before dispatch an override of a waveform source;
+    # #9463: a near-miss key over an unresolved include closure only warns.
+    checked = (netlist_path, corner_points, library_context[2](library_context[3]))
+    supply_warnings = _validate_supply_override_targets(*checked)
     # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
     supply_warnings += sim_mc_frozen_stat.warnings_for(
         request, request_dir, corner_points, provenance_pdk, repo_root, netlist_path
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
-    _validate_param_targets(netlist_path, corner_points)
+    _validate_param_targets(*checked)
     # Issue #10179: per-instance mismatch slopes, after the caller's own names
     # are checked. Each point becomes a nominal unit plus a +/- pair per probe.
     dispatch_netlist_path, corner_points, sensitivity_plan = (
@@ -2373,8 +2372,8 @@ def _prepare_sim_request(
     )
     # Issue #2482: the same pre-dispatch check for a step's own `alter`
     # overrides (plus a clash with the corner's own supply axis).
-    sim_steps.validate_alter_targets(analysis, netlist_path, corner_points)
-    sim_passes.validate_alter_targets(analysis, netlist_path, corner_points)
+    sim_steps.validate_alter_targets(analysis, *checked)
+    sim_passes.validate_alter_targets(analysis, *checked)
     _validate_search_targets(measurements_spec, netlist_path, corner_points)
     # Issue #2977: the declarative timed stimulus, validated and expanded
     # before any corner is dispatched (an off-host worker re-expands it
@@ -2943,7 +2942,7 @@ def _run_sim_corners(
     )
 
     bin_diagnostic = sim_bin_range.preflight_with_bins(
-        netlist_path, models_lib, _find_width_ceiling_culprit, param_file
+        netlist_path, models_lib, _find_width_ceiling_culprit, param_file, corner_points
     )
     save_diagnostic = sim_save_diagnostic.preflight(
         netlist_path, engine, save_mode, save_vectors, want_waveforms
@@ -3997,6 +3996,7 @@ def _maybe_gate_instances(
         )
         text, _files = sim_mismatch_closure.flatten(
             netlist_path,
+            deck_files=sim_mismatch_declarations.deck_files(*gate_context),
             roots=roots,
             offhost=offhost and not host_probe,
             destination=gated_path,
@@ -4624,7 +4624,7 @@ def _stimulus_existing_elements(netlist_path: str) -> set[str]:
 
 
 def _validate_param_targets(
-    netlist_path: str, corner_points: list[CornerPoint]
+    netlist_path: str, corner_points: list[CornerPoint], param_file: str | None = None
 ) -> None:
     """Reject a ``corners.params`` name that no top-level ``.param`` declares
     (issue #3035), before any dispatch.
@@ -4647,8 +4647,8 @@ def _validate_param_targets(
     except (OSError, UnicodeDecodeError):
         return
     declared = set(decl.params)
-    if decl.includes:
-        closure = _included_declarations(netlist_path, text)
+    if decl.includes or param_file:
+        closure = _included_declarations(netlist_path, text, param_file)
         if closure is None:
             return
         declared |= closure[1]

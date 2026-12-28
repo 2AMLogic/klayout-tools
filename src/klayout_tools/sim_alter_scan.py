@@ -19,12 +19,14 @@ through the shared include search (issue #10657).
 from __future__ import annotations
 
 import functools
+import os
 import re
 from typing import NamedTuple
 
 from ._spice_text import circuit_lines, logical_lines
 from .sim_errors import SimError
-from .sim_include_reader import closure_files
+from .sim_include_expand import Card, DeckExpansion
+from .sim_include_reader import ClosureReader
 
 _WAVEFORM_KEYWORDS = frozenset(
     {"pwl", "pulse", "sin", "exp", "sffm", "am", "trnoise", "trrandom", "external"}
@@ -124,47 +126,71 @@ def _record_declaration(decl: _NetlistDeclarations, line: str) -> None:
             decl.voltage_specs[word] = " ".join(lowered.split()[3:])
 
 
-def _included_elements(netlist_path: str, text: str | None = None) -> set[str] | None:
+def _included_elements(
+    netlist_path: str, text: str | None = None, param_file: str | None = None
+) -> set[str] | None:
     """Element names declared at the top level of every file the netlist
     pulls in through ``.include``/``.lib`` (recursively), or ``None`` when
     any reference cannot be resolved and read -- an unresolved declaration
     is never assumed absent. ``text`` is the netlist's own, already read."""
-    closure = _walk_included_declarations(netlist_path, text)
+    closure = _walk_included_declarations(netlist_path, text, param_file)
     return None if not closure[2] else closure[0]
 
 
 def _included_declarations(
-    netlist_path: str, text: str | None = None
+    netlist_path: str, text: str | None = None, param_file: str | None = None
 ) -> tuple[set[str], set[str]] | None:
     """``(elements, params)`` declared at the top level of every file in the
     ``.include``/``.lib`` closure (see :func:`_included_elements`; the same
     walk also collects the ``.param`` names, issue #3035)."""
-    elements, params, complete = _walk_included_declarations(netlist_path, text)
+    elements, params, complete = _walk_included_declarations(
+        netlist_path, text, param_file
+    )
     return (elements, params) if complete else None
 
 
 def _walk_included_declarations(
-    netlist_path: str, text: str | None = None
+    netlist_path: str, text: str | None = None, param_file: str | None = None
 ) -> tuple[set[str], set[str], bool]:
-    """``(elements, params, complete)`` of the ``.include``/``.lib`` closure.
+    """``(elements, params, complete)`` of what the deck reads through
+    ``param_file`` and the netlist (``text`` when the caller has read it).
 
-    Each card names the file ngspice loads for it (issue #10657): the
-    directories it read first, in order, then the carrying file's own.
-    ``complete`` is ``False`` when any reference could not be resolved and
-    read, or the file bound was passed. The walk still reads every other
-    reference, so the two sets hold all the declarations this host *could*
-    read (issue #9463's near-miss warning reads them; an inconclusive closure
-    still never proves an element absent)."""
-    closure = closure_files(netlist_path, text=text, max_files=_MAX_DECLARATION_FILES)
-    elements: set[str] = set()
-    params: set[str] = set()
-    for file in closure.files[1:]:  # the netlist's own cards are the caller's
-        if file.local:  # included inside a `.subckt`: nothing here is global
+    The cards are the ones the deck ends up with (issue #10657): the parameter
+    file is read first, each card names the file ngspice loads for it, a
+    ``.lib`` card pulls in only its own section, and a file included inside a
+    ``.subckt`` declares nothing global. ``complete`` is ``False`` when a card
+    the deck follows could not be resolved and read, or the file bound was
+    passed. The walk still reads every other reference, so the two sets hold
+    all the declarations this host *could* read (issue #9463's near-miss
+    warning reads them; an inconclusive closure still never proves an element
+    absent)."""
+    walk = DeckExpansion(
+        ClosureReader(expand_variables=True), max_files=_MAX_DECLARATION_FILES
+    )
+    if text is not None:
+        walk.preload(netlist_path, text)
+    roots: list[list[Card]] = []
+    complete = True
+    for path in (param_file, netlist_path):
+        if path is None:
             continue
-        decl = _netlist_declarations(file.text)
-        elements |= decl.elements
-        params |= decl.params
-    return elements, params, closure.complete
+        cards = walk.include(path)
+        complete = complete and cards is not None
+        roots.append(cards or [])
+        walk.reader.finish(path)
+        if path == param_file:
+            walk.reader.search.drop_empty_param_dirs()
+    deck = [card for cards in roots for card in walk.in_place(cards)]
+    complete = complete and all(card.kind != "unresolved" for card in deck)
+    own = os.path.realpath(netlist_path)  # its elements are the caller's
+    lines = [
+        card.code
+        for card in deck
+        if card.kind != "unresolved"
+        and (card.path != own or card.code.lstrip().startswith("."))
+    ]
+    decl = _netlist_declarations("\n".join(lines))
+    return decl.elements, decl.params, complete
 
 
 def _supply_near_misses(name: str, elements: set[str]) -> list[str]:
@@ -221,8 +247,9 @@ class AlterNetlistScan:
     waveform is known, no ``.param`` is reported and no AC source is rejected.
     """
 
-    def __init__(self, netlist_path: str) -> None:
+    def __init__(self, netlist_path: str, param_file: str | None = None) -> None:
         self.netlist_path = netlist_path
+        self.param_file = param_file  # ``models.param_file``, read first
         try:
             with open(netlist_path, encoding="utf-8") as handle:
                 self._text: str | None = handle.read()
@@ -246,7 +273,7 @@ class AlterNetlistScan:
         decl = self._declarations
         if decl is None:
             return None
-        return _included_elements(self.netlist_path, self._text)
+        return _included_elements(self.netlist_path, self._text, self.param_file)
 
     def param_only_targets(self, targets: list[str]) -> dict[str, list[str]]:
         """The ``alter`` targets that name a top-level ``.param`` and no

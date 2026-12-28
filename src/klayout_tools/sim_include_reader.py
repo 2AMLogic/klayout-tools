@@ -261,9 +261,17 @@ def deck_search(
     if root is None:
         return search
     walk = _ClosureWalk(root, skip=skip, env=env)
+    pending = []
     for path in paths:
-        walk.read(path, _read(path), strict=False)
+        pending += walk.read(path, _read(path), strict=False)
         walk.search.drop_empty_param_dirs()
     if netlist_path is not None:
         walk.read(netlist_path, text or _read(netlist_path), strict=False)
+    # The parameter file's `.lib` cards expand before the deck's.
+    last = walk.search.last_include
+    try:
+        walk.resolve_libs(pending, strict=False)
+    except IncludeRelocationError:
+        pass  # a repeated file: the directories read so far stand
+    walk.search.last_include = last
     return walk.search
