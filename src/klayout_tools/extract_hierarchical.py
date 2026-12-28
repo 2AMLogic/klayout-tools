@@ -274,6 +274,7 @@ def extract_hierarchical_netlist(
     declared_pins: frozenset[str] | None = None,
     rename_declared_pins: bool = False,
     tie_declared_pins: bool = False,
+    dotted_renames_out: list[tuple[str, str, str]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
 ) -> tuple[Any, ...]:
     """Hierarchical sky130 extraction, flattened to the flat contract.
@@ -387,7 +388,12 @@ def extract_hierarchical_netlist(
         tie=tie_declared_pins,
     )
     warnings.extend(rename_prose)
-    warnings.extend(_dotted_rename_warnings(_rewrite_dotted_net_names(netlist)))
+    dotted_renames = _rewrite_dotted_net_names(netlist)
+    if dotted_renames_out is not None:
+        # Issue #2903, as on the flat path: the `(circuit, before, after)`
+        # triples, so `--def-net-connections` keys can follow the rename.
+        dotted_renames_out.extend(dotted_renames)
+    warnings.extend(_dotted_rename_warnings(dotted_renames))
     final_circuit = netlist.circuit_by_name(top_cell.name)
     net_label_positions: dict[int, list[dict[str, Any]]] = {}
     device_instance_paths: dict[int, list[dict[str, Any]]] = {}

@@ -78,6 +78,7 @@ def maybe_gate_instances(
         gated_path = os.path.join(scratch_dir(), "netlist.mismatch-gated.cir")
         text, _files = sim_mismatch_closure.flatten(
             netlist_path,
+            deck_files=sim_mismatch_declarations.deck_files(*gate_context),
             roots=roots,
             offhost=offhost and not host_probe and refusal is None,
             destination=gated_path,

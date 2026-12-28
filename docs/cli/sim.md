@@ -26,17 +26,18 @@ this document (and the code) win.
   to stdout. Without `--report-out`, a completed single-request run
   ([#5776](https://github.com/2AMLogic/klayout-tools/issues/5776)) also
   writes the report envelope to `<outdir>/report.json` — the directory is
-  created if missing, `--dry-run`/`--submit-only` write nothing, and a write
-  failure exits 1 with the error envelope — so a finished run's evidence is
-  on disk even when the caller forgot `--report-out`. `--report-out <path>`
-  remains the way to choose another path (`.gz` included) and wins outright
-  when both are given; a path directly inside `<outdir>` gets the directory
-  created the same way
-  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A deck
-  list's report that the `engine_version` pin refused is kept apart from both
-  as `<outdir>/report.unvouched.json`
-  ([#10833](https://github.com/2AMLogic/klayout-tools/issues/10833)); see
-  "Pinning the simulator version".
+  created if missing, and a write failure exits 1 with the error envelope.
+  An explicit `--report-out <path>` selects the destination (`.gz` included).
+  A path directly inside `<outdir>` gets the directory created the same way
+  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A run
+  that ends in a terminal error after preflight saves the error envelope to
+  the same destination
+  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)). Use an
+  explicit `--report-out` to save a successful dry-run plan or submission receipt.
+  If an `engine_version` pin refuses a collected deck list, the envelope
+  names the collected report at `<outdir>/report.unvouched.json`.
+  See "Pinning the simulator version"
+  ([#10833](https://github.com/2AMLogic/klayout-tools/issues/10833)).
 
   Requests in the same directory share one default `.klt/sim/`. One run owns
   it at a time, and a later batch submit can overwrite an earlier job's
@@ -277,7 +278,24 @@ this document (and the code) win.
   behind a write error. Any other parent directory must already exist. The
   report is staged as a sibling temporary file and renamed into
   place, so the path's parent directory must be writable; a failed write
-  preserves the previous file.
+  preserves the previous file. A run that ends in a terminal error after
+  preflight saves the full error envelope to the same destination
+  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)). In JSON
+  mode, the saved bytes match the document on stderr, including its trailing
+  newline. For example, a `batch_no_capacity` refusal records its `code`,
+  `limit` and `pool_error_counts`. A terminal error still exits 1.
+  Request validation, destination conflicts and lock refusals during setup
+  leave existing reports intact. An error is saved once the run has started
+  work: running its first unit, writing to the batch fleet, provisioning a
+  remote host, or attaching to a verified job. An `engine_version` refusal of a
+  deck report that `--resume` assembled wholly from verified records is saved
+  too. Choose a destination distinct from the run's recovery files, such as
+  its batch receipt, shard map or earlier-job record. A collision
+  with these files reports `sim_report_out_collision` (deck submit
+  uses `batch_shard_manifest_report_out` for its shard map). The CLI
+  holds the run's output locks through publication and also locks the
+  resolved report destination. If it cannot write the error envelope, the
+  original diagnostic also names the destination and the write failure.
 - `--portable-paths` — keep the submitting machine's engine path out of the
   report
   ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)). On
@@ -640,10 +658,12 @@ carries the same key), and `error.message` ends with the path, which is where
 streams, outputs and diagnostics included, its `outdir` retyped the way a
 returned report's is -- and is not vouched for: read it as evidence of what
 the units produced, never as the pinned run's result, whatever its `status`
-says (units that passed on a mismatching engine leave it `"pass"`). It is
-never written as `<outdir>/report.json` or to `--report-out`, which stay the
-report of a run klt vouches for; without `-o` it lands in the default
-`.klt/sim/` next to the request. A report that cannot be written changes
+says (units that passed on a mismatching engine leave it `"pass"`). The usual
+report destination holds the error envelope, including `error.collected_report`
+when the collected report was saved. A pinned
+off-host deck collection reserves `report.unvouched.json` for that report.
+Without `-o` the collected report lands in the default `.klt/sim/` next
+to the request. A report that cannot be written changes
 nothing but the message, which then says it was not kept. `--submit-only` and
 `--dry-run` collect nothing and keep nothing. A job whose runner failed for
 another reason and left no usable report ("Reading `the batch runner's report
@@ -1938,8 +1958,11 @@ as for a lost shard.
 
 **What `--resume` does with a retained shard map**
 ([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). A deck with
-an include or a `.lib` the worker reads from its own PDK is refused
-([rule](#resume-worker-resolved-lib)). For any other deck, before the
+a `.lib` the worker reads from its own PDK is refused
+([rule](#resume-worker-resolved-lib)), and so is one with a worker-read
+`.include`, which is refused naming the collects that reach the paid-for
+shards ([rule](#resume-worker-read-include-shard-map)). For any other deck,
+before the
 outstanding units are dispatched, `--resume` **harvests** the map: each
 recorded shard's `status.json` is read (an unreadable read is re-read a
 small fixed number of times before it counts as `unknown`,
@@ -1961,7 +1984,14 @@ waited on or launched by the harvest. A shard whose job may still be running
 — read `running` or `interrupted`, or not readable at all — keeps its
 recorded job id and unit list: dispatch re-attaches to it and polls it, so
 its units are not launched again because a sibling shard finished
-([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)). The units
+([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)). A
+blocking run's map records no `request_sha256`, so once a result is taken from
+one of its earlier jobs, harvested or polled, the completion record leaves out
+its `request_sha256`
+([#11034](https://github.com/2AMLogic/klayout-tools/issues/11034)). A resume
+that takes none (the map lists no shards, or its jobs are gone or failed
+without finishing a unit) keeps its own digest, and so does one that takes
+results only from a `--submit-only` map's jobs. The units
 of a terminally failed shard and of a never-launched one are
 re-dispatched as new jobs, split under the hosts the kept shards leave free
 (a `submitted` shard whose grouping is
@@ -2033,7 +2063,11 @@ uncovered units as `lost_shard`. A further `--resume` can use the same map,
 which retains `schema_version: 1`. A map
 written for a different request refuses with
 `error.code: "resume_fingerprint_mismatch"` rather than attaching stale
-results. `--attach <batch-shards.json> --collect-partial` remains the
+results -- except that a map of a deck with a worker-read `.include` whose
+fingerprint differs only in the nonces keyed on that include is collected,
+with those entries reported unverified
+([rule](#resume-worker-read-include-shard-map)). `--attach
+<batch-shards.json> --collect-partial` remains the
 non-blocking form of the same read-once collect, and `--attach` (explicit)
 takes precedence when both are given; `--collect-partial` still requires
 `--attach <shard map>`. The two-command recovery (`--collect-partial`, then
@@ -2207,6 +2241,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.runner_version_check` | `"enforce"` \| `"warn"` | Runner/client `klt` version-skew policy (default `"enforce"`), applied both to the pre-launch check against the batch image pointer's published runner version and to the runner-side preflight; see "Runner/client `klt` version skew" below. Any other value is rejected before any S3 write. |
 | `batch.image_pointer_timeout_s` | number > 0 | The budget, in seconds, for each attempt to read the published batch image pointer (`images/eda-batch-runner/current.json`) ahead of the pre-launch checks ([#11336](https://github.com/2AMLogic/klayout-tools/issues/11336)). Resolution order: this field, then `$KLT_BATCH_IMAGE_POINTER_TIMEOUT_S` (a host-wide default for a busy shared client), else `5`. A read that outlasts the budget is tried once more, so the read is bounded by twice the budget, before the runner is reported `unknown` with `published_runner.status_reason: "timeout"`; raise it on a loaded client host where the `aws` CLI child is slow to answer. A present but not positive-finite number -- a `bool`, zero, negative, non-numeric or non-finite -- is rejected before any S3 write with a message naming its source; on `--dry-run` the request field is refused the same way on a host without fleet configuration. |
 | `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)), or a launch refused for an unconfirmed reservation (at most 3 re-launches, [#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. Resolution order: `--wait-for-capacity` (which wins, even at `0`; a command-list request refuses the flag, so this field decides there), this field, then `$KLT_BATCH_CAPACITY_WAIT_S` (an environment-wide default for `klt sim` launches, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)), else `0`. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value from any of the three is rejected before any S3 write. |
+| `batch.capacity_backoff_cap_s` | number in `[30, 600]`, or unset | Opt-in lower ceiling on the backoff a `batch.capacity_wait_s` wait sleeps between re-launches of the same job ([#11352](https://github.com/2AMLogic/klayout-tools/issues/11352)). The schedule doubles from 30 s and otherwise stops at 10 min; with a cap it stops at the cap instead (a 60 s cap asks about once a minute), so a long wait is seldom asleep when the fleet frees a reservation. Unset (or `null`) keeps the 10-minute cap, exactly as before. The wait still ends at `capacity_wait_s`, the first re-launch is unchanged, and each delay is still jittered into 50–100 % of its nominal value. Every re-launch is a paid `launch --apply` that holds a counted reservation while the fleet decides ([#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)), so a low cap asks the fleet more often on behalf of other clients; 30 s is the floor because it is the schedule's own first retry. A value outside the range, a `bool`, a non-number or a non-finite number is rejected before any S3 write. Request only: there is no flag and no environment default. See "Capacity refusal and `batch_no_capacity`" below. |
 | `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. |
 | `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. `$KLT_BATCH_MAX_JOB_SECONDS` is held to the same limit when it supplies the budget ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)): a value above the selected profile's configured limit is refused the same way, with a message naming the variable, its value, the profile and its limit, and an equal or lower one is the budget, reported with source `"env"`. A valid request value is used before the variable is read, so it takes precedence even when the variable is above the limit. The other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request or the environment supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank. Only a submission or a dry run is compared: `--attach` and collection are not, and a `--resume` with units still to dispatch is refused (see "Only a submission or a dry run is compared" below). |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split corner request reports `environment.remote` as an object carrying a `fleet[]` list (one block per job, even with `remote.hosts: 1`) with the `job_ids` / `runner_compatibility` roll-ups as sibling keys on that same object, beside `fleet`, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
@@ -2772,7 +2807,13 @@ digest ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
 and reports just its corners. It leaves that map in place and writes no
 completion record, so the other shards stay collectible
 ([#10913](https://github.com/2AMLogic/klayout-tools/issues/10913)); use the
-shard-map attach for the merged report.
+shard-map attach for the merged report. Under a `-o` dir with no map listing
+that job there is nothing to narrow the request with, so the whole grid is
+asked for and one shard's report cannot cover it: the command fails with
+`error.code: "batch_report_invalid"` naming the supported form -- the `-o`
+dir of the submitting run, or `--attach <that dir>/batch-shards.json` for
+every shard together
+([#11581](https://github.com/2AMLogic/klayout-tools/issues/11581)).
 
 A **deck-list request** (`decks`, [#3958](https://github.com/2AMLogic/klayout-tools/issues/3958))
 is one job with one job id, so it supports the same flow: `--submit-only`
@@ -3358,7 +3399,8 @@ job the shard map already records.
 `batch.capacity_wait_s` opts into waiting instead of failing. With a positive
 budget, a `batch_no_capacity` or `batch_concurrency_cap` refusal re-invokes `launch` for the **same
 job id** after a jittered exponential backoff (about 30 s, doubling, capped at
-10 min, each delay drawn from 50–100 % of its nominal value and never past
+10 min, or at `batch.capacity_backoff_cap_s` when the request sets a lower
+cap, each delay drawn from 50–100 % of its nominal value and never past
 the remaining budget) until the budget elapses; then the request fails with
 the same code, its message noting how many attempts were
 made. Things worth knowing:
@@ -3429,6 +3471,39 @@ made. Things worth knowing:
   count a launch brought forward like any other: `attempts` counts it, and
   `waited_s` counts the sleeps before it, not the time the readings took.
   Nothing new is printed for it.
+- **A request may cap the backoff lower**
+  ([#11352](https://github.com/2AMLogic/klayout-tools/issues/11352)). The
+  headroom watch needs a reading it can use: a fleet that sets no budget or
+  reports no reservations, a status command that fails, or a refusal worded
+  without its figures leaves the wait on the timer alone, and on the timer a
+  job asleep in a 10 min backoff asks the fleet seldom while a submission
+  that started later asks sooner. So `request.batch.capacity_backoff_cap_s`
+  lowers the ceiling the backoff doubles up to, from 30 s (the schedule's own
+  first retry, the least the wait ever asks) to 600 s (the default), while
+  `--wait-for-capacity` / `batch.capacity_wait_s` keeps deciding how long
+  the wait lasts. With `60` the re-launches come after about 30 s, then 60 s
+  at a time, for as long as the budget runs. The first re-launch and the
+  jitter are unchanged, the last sleep is still clipped to the budget, an
+  exhausted wait still fails with the refusal's own code, and an unrelated
+  launch failure still exits at once. The cap applies to every refusal waited
+  out under the budget -- the four capacity limits, and an unconfirmed
+  reservation, whose three re-launches it does not change -- and composes
+  with the headroom watch: a reading that fits still ends a backoff early,
+  and a cap of 30 s makes every backoff no longer than the floor, so the
+  watch never engages and the client asks with a paid launch every 15–30 s
+  instead. **What a low cap costs:** every re-launch is a paid `launch
+  --apply` that takes a reservation of the fleet's largest configured
+  instance type while the provisioner decides (some 40 s of AWS reads,
+  [#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)), and
+  every other launch counts that hold. Over a 30 min wait a 60 s cap is
+  roughly 40 launches where the default makes about 8, and a 30 s cap
+  roughly 80. Leave it unset unless launches are being overtaken, and raise
+  it once they are not. The setting is a request field only (no flag, no
+  environment variable). Unlike `capacity_wait_s`, it is part of
+  `request_sha256`, as every `batch` setting without a flag is: keep it
+  unchanged between a submit and its `--attach` or `--resume`. A client that
+  predates the field hashed it the same way, so work submitted with it in the
+  request file is still recovered after an upgrade.
 - **The budget is per `launch` call for a single job, and per shard or per
   run for a sharded one** ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018),
   [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)). Which one
@@ -3884,6 +3959,45 @@ since this host cannot verify them
 new job without waiting, drop `--resume`. The passes of `--retry-interrupted`
 continue the job their own command submitted, so they still collect or
 replace it.
+
+<a id="resume-worker-read-include-shard-map"></a>
+**A shard map of a deck with a worker-read `.include` attaches by its
+recorded key; `--resume` refuses and names the collects**
+([#11581](https://github.com/2AMLogic/klayout-tools/issues/11581)). The
+resume fingerprint of such a deck carries the nonce keyed on each worker-read
+include, so it differs on every run, even of an unchanged deck. A sharded
+run's map (`batch-shards.json`) stores that fingerprint, and a later run
+compared it for equality: `--attach <shard map>` and `--resume` refused a map
+the same request had just written, and only the per-shard `--attach <job id>`
+with the original `-o` could still reach the jobs. A map written since also
+records the include-closure key it was keyed with (`netlist_closure`), and
+`--attach <shard map>` hashes this run again under that recorded key:
+
+- **Only the nonces differ** (the netlist, every staged include, the set of
+  worker-read targets, the analysis, the measurements and the corners are as
+  they were): the map is collected -- every shard that finished, or only
+  those with `--collect-partial` -- and one stderr notice says so. Each
+  collected shard's `environment.remote.fleet[]` entry lists the worker-read
+  entries under `netlist_closure_unverified`, as a single job's `--attach`
+  does (above), and the receipt is never cited as having verified them. It
+  works whether or not the submitting run used `--wait-for-capacity`.
+- **Anything this host can read differs**: refused with `error.code:
+  "resume_fingerprint_mismatch"` (exit `1`) before any collection, as for any
+  other request, and the map is kept.
+- **A map written before the key was recorded** (by a klt before #11581)
+  cannot be compared on its nonces: it is kept and refused the same way, and
+  the message names this run's worker-read entries and the per-shard route
+  below.
+
+`--resume` reuses what the map records, so it takes no such map: it refuses
+with `error.code: "resume_fingerprint_mismatch"` before any S3 read, naming
+the worker-read entries and the commands that reach the paid-for shards --
+`--attach <batch-shards.json> --collect-partial` with the same `-o` for the
+shards that finished (a plain `--attach <batch-shards.json>` also waits for
+the rest and launches shards that were submitted but never launched), or
+`--attach <shard job_id>` with the same `-o` for one shard. The map is never
+to be deleted for this; units still unmeasured after the collect can be run
+from a request narrowed to them.
 
 **Terminating the client does not cancel the job.** A SIGINT/SIGTERM during
 the wait prints one stderr line naming the job id and region and stating that
@@ -15246,7 +15360,23 @@ values), *and* reduced to a per-measurement statistical verdict under
     resolved libraries at request time — names and nominals are never
     hardcoded in `klt`, so a PDK pin bump cannot leave a stale value
     behind — and writes one `.param <name>=<nominal × scale>` card per
-    sigma. Echoed as `environment.monte_carlo.mismatch_scale` plus
+    sigma. The libraries are read as each corner's deck reads them
+    ([#10657](https://github.com/2AMLogic/klayout-tools/issues/10657)):
+    includes are searched in ngspice's order, and a sigma's nominal is the
+    last value that deck assigns it. One card per sigma is written for the
+    whole request, so corners that give a sigma **different** nominals are
+    refused; run them in separate requests. So is a sigma that one corner
+    scales and another uses outside any mismatch section. The parameter file,
+    a repeated section and the netlist's own assignments count, and a file the deck
+    names that this host cannot read refuses the scale, since it could
+    reassign a sigma. So does a form of `.include`/`.lib` that klt does not
+    follow (`.incl`, or extra words on a `.lib` card). `$PDK_ROOT` in an
+    include is the request's `models.pdk_root`. `monte_carlo.instances`
+    likewise refuses a relative control-block `source` that follows
+    `cd`/`sourcepath` or an earlier `source`, one for which the whole deck
+    (parameter file, model libraries, netlist) may load another file, or one
+    where part of that deck cannot be read: name it absolutely.
+    Echoed as `environment.monte_carlo.mismatch_scale` plus
     `mismatch_params` (an object: parameter name → value written), so the
     response names exactly what was changed. **The reach is MOS-only**:
     only `mos_*_mismatch` sections are scanned, so sg13g2's resistor,
@@ -17068,16 +17198,18 @@ written or submitted.
   },
   "instance_count": 3,
   "diagnostics": [ { "severity": "warning", "code": "model_option_excluded", "...": "..." } ],
+  "unjudged": [],
   "provenance": { "pdk": { "name": "gf180mcuD", "source": "search root: ~/.ciel", "version": "open_pdks f6eeac7d..." } }
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted). `clean` — the variant's capability is known and nothing excluded is instantiated (exit `0`). `not_checked` — the capability is unknown, so nothing was judged (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read. |
+| `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted); it still holds when `unjudged[]` is non-empty. `clean` — the variant's capability is known, nothing excluded is instantiated and `unjudged[]` is empty, so every referenced model was judged (exit `0`). `not_checked` — the capability is unknown, so nothing was judged, or the capability is known but a referenced model is listed in `unjudged[]` and no warning was emitted, so that model has no verdict (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read or on a model that could not be judged. |
 | `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `runset_not_paired`, `no_option_families`, `no_resolved_option`, `unread_declaration`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck's `case` branches list with the models each builds (an option built only by `if`/`unless` gates, such as gf180mcu's `metal_level`, has `{}` here: what its gates build shows in `excluded` and `undecided`), the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `option_value_rewritten`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing; `runner_cause` is non-null only with `runner_binding_unreadable`. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
+| `unjudged` | Referenced models no verdict covers, each with `model`, `option`, `reason` and `instances`; `[]` when every referenced model was judged. With no diagnostic, a non-empty list makes `status` `not_checked` — see "What `--check-models` could not judge" above. |
 | `provenance` | The shared block; `provenance.pdk` names the variant, its source and version, and `provenance.input` pins the netlist by hash. |
 
 `--fail-on-diagnostic model_option_excluded` applies here with the same
@@ -18700,7 +18832,9 @@ finding, `4` the operating point itself produced no trustworthy result. See
 Under `--check-models` (issue #10314): `0` is `clean` or `findings` — the
 `model_option_excluded` warning is not a failure unless
 `--fail-on-diagnostic model_option_excluded` promotes it to `1` — `4` is
-`not_checked` (the variant's runset cannot be read, so nothing was judged),
+`not_checked` (the variant's runset cannot be read, so nothing was judged, or
+the capability is known but a referenced model is in `unjudged[]` with no
+warning, so that model went unjudged),
 `1` an unresolvable `--pdk` variant, an unreadable netlist or a promoted
 warning, and `2` a usage error (including neither `--pdk` nor `$PDK`). See "Models the variant's options exclude"
 above.

@@ -23,7 +23,6 @@ Split out of ``sim.py`` so that file stays under its size ratchet.
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -33,7 +32,7 @@ from . import sim_mismatch_gate
 from ._jsonnum import is_finite_number, is_int
 from .pdk_families import pdk_variant_family
 from .sim_errors import SimError
-from .sim_mismatch_scan import SIGMA_SUFFIX, _section_sigma_params
+from .sim_mismatch_scan import scan_nominals
 
 #: ``diagnostics[].code`` for a selected ``*_mismatch`` section whose device
 #: family the scale does not reach (issue #5486).
@@ -140,6 +139,7 @@ def resolve(
     models: dict[str, Any] | None = None,
     request_dir: str = "",
     resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None = None,
+    netlist_path: str | None = None,
 ) -> MismatchScale | None:
     """Validate ``request.monte_carlo.mismatch_scale`` and resolve the deck
     cards that apply it, or ``None`` when the request omits the field.
@@ -152,6 +152,12 @@ def resolve(
     undeterminable (no mismatch section selected, an unreadable library, no
     sigma ``.param`` found) is a :class:`SimError` here, before any corner is
     dispatched, never a silently unscaled run.
+
+    ``netlist_path`` is the netlist whose deck reads the libraries: ngspice
+    searches each library card from the directories the deck read first
+    (issue #10657), so the scan does too. Without it the search starts at the
+    library, which is right only when no file it names sits in a directory
+    the netlist reached.
     """
     if "mismatch_scale" not in mc_spec:
         return None
@@ -171,14 +177,20 @@ def resolve(
             f"magnitudes klt can resolve ({known}); models.pdk {pdk!r} "
             f"resolves to family {family!r}"
         )
-    nominals = _scan_nominals(
+    nominals = scan_nominals(
         prefix,
         family or "",
         field,
-        selected_sections(corner_points, models or {}),
+        # One entry per distinct deck: each point reads its own sections.
+        list(
+            dict.fromkeys(
+                tuple(deck_sections(point, models or {})) for point in corner_points
+            )
+        ),
         models or {},
         request_dir,
         resolve_lib_ref,
+        netlist_path,
     )
     cards = tuple((name, nominal * scale) for name, nominal in sorted(nominals.items()))
     return MismatchScale(scale, None, cards)
@@ -195,85 +207,26 @@ def selected_sections(
     ``corner_lib_lines`` writes into the deck, so the scan reads exactly the
     file the deck's ``.lib`` card will name.
     """
-    pairs: list[tuple[str, str | None]] = []
+    return list(
+        dict.fromkeys(
+            pair for point in corner_points for pair in deck_sections(point, models)
+        )
+    )
+
+
+def deck_sections(point: Any, models: dict[str, Any]) -> list[tuple[str, str | None]]:
+    """One point's :func:`selected_sections` pairs as its deck writes them: a
+    repeated section stays, since its later copy's assignments win."""
     default = models.get("lib")
-    for point in corner_points:
-        sections = getattr(point, "process_sections", None)
-        if sections is None:
-            process = getattr(point, "process", None)
-            if process:
-                pairs.append((process, default))
-            continue
-        libs = getattr(point, "process_section_libs", None) or [None] * len(sections)
-        for index, section in enumerate(sections):
-            ref = libs[index] if index < len(libs) else None
-            pairs.append((section, ref or default))
-    return list(dict.fromkeys(pairs))
-
-
-def _scan_nominals(
-    prefix: str,
-    family: str,
-    field: str,
-    sections: list[tuple[str, str | None]],
-    models: dict[str, Any],
-    request_dir: str,
-    resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None,
-) -> dict[str, float]:
-    """The sigma ``.param`` name -> nominal map of every selected
-    ``<prefix>_*_mismatch`` section, or a :class:`SimError` naming what was
-    missing."""
-    wanted = [(name, ref) for name, ref in sections if _is_scanned(name, prefix)]
-    if not wanted:
-        selected = ", ".join(name for name, _ in sections) or "(none)"
-        raise SimError(
-            f"{field} on PDK family {family!r} scales the mismatch-sigma "
-            f".params of a {prefix}_*_mismatch process section, and none is "
-            f"selected (selected: {selected}); select one via corners.process "
-            "(e.g. mos_tt_mismatch) or drop the field"
-        )
-    nominals: dict[str, float] = {}
-    for name, ref in wanted:
-        path = _resolve_section_lib(
-            field, name, ref, models, request_dir, resolve_lib_ref
-        )
-        nominals.update(_section_sigma_params(field, path, name))
-    if not nominals:
-        read = ", ".join(sorted({name for name, _ in wanted}))
-        raise SimError(
-            f"{field} found no '.param <name>{SIGMA_SUFFIX} = <number>' "
-            f"mismatch-sigma parameter in the libraries the selected section(s) "
-            f"{read} pull in -- refusing rather than running an unscaled sweep"
-        )
-    return nominals
-
-
-def _is_scanned(section: str, prefix: str) -> bool:
-    low = section.lower()
-    return low.startswith(f"{prefix}_") and low.endswith("_mismatch")
-
-
-def _resolve_section_lib(
-    field: str,
-    section: str,
-    ref: str | None,
-    models: dict[str, Any],
-    request_dir: str,
-    resolve_lib_ref: Callable[[str, dict[str, Any], str], str] | None,
-) -> str:
-    if ref is None or resolve_lib_ref is None:
-        raise SimError(
-            f"{field} needs the model library that defines process section "
-            f"{section!r} to read its mismatch-sigma parameters, and the "
-            "request resolves none (set models.lib, or the section's own lib)"
-        )
-    path = resolve_lib_ref(ref, models, request_dir)
-    if not os.path.isfile(path):
-        raise SimError(
-            f"{field} cannot read the model library for process section "
-            f"{section!r}: {path} is not a readable file on this host"
-        )
-    return path
+    sections = getattr(point, "process_sections", None)
+    if sections is None:
+        process = getattr(point, "process", None)
+        return [(process, default)] if process else []
+    libs = getattr(point, "process_section_libs", None) or [None] * len(sections)
+    return [
+        (section, (libs[index] if index < len(libs) else None) or default)
+        for index, section in enumerate(sections)
+    ]
 
 
 def attach_unreached_families(

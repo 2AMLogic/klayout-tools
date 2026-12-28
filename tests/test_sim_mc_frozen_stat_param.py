@@ -90,7 +90,7 @@ def _tree(tmp_path, stat=STAT_LIB, model=MODEL_LIB, corner=CORNER_LIB) -> Path:
 
 def _scan(tmp_path, process=("typ_stat",)):
     points = sim.expand_corners({"process": list(process)}, [])
-    _points, lib_ref, resolve = sim_mismatch_declarations.gate_context(
+    _points, lib_ref, resolve, _param_file = sim_mismatch_declarations.gate_context(
         {"lib": "corner.lib"}, str(tmp_path), points, resolve_lib_ref
     )
     return sim_mc_frozen_stat.scan(points, lib_ref, resolve)

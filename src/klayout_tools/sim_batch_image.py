@@ -8,12 +8,16 @@ import re
 import subprocess
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._jsonnum import is_finite_number
 from .pdk_families import pdk_variant_family
 from .sim_errors import SimError
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .sim_batch import BatchConfig
 
 
 def _text(value: Any) -> str | None:
@@ -175,3 +179,16 @@ def read_batch_runner_pointer(
     except (ValueError, RecursionError):
         return PointerRead([], "invalid")
     return PointerRead(images, None if images else "invalid")
+
+
+def _with_runner_read(config: BatchConfig, pdk: str | None) -> BatchConfig:
+    """``config`` with the pointer snapshot read into it once -- its runner
+    identities and, when there are none, why -- so every gate and shard of
+    the request reuses it instead of reading again (issue #11336).
+
+    Moved from :mod:`klayout_tools.sim_batch` unchanged, to keep that
+    module's size ratchet green (issue #11352)."""
+    if config.runner_images is not None:
+        return config
+    read = config.read_runner_pointer(pdk)
+    return replace(config, runner_images=read.images, runner_read_reason=read.reason)

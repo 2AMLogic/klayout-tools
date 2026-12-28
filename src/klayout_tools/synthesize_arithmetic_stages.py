@@ -33,6 +33,8 @@ class _EngineOptions:
     abc_script_path: str | None = None
     abc_timeout_s: float | None = None
     memory_nordff: bool = False
+    #: Issue #11667: the staged genlib every trial maps through, or `None`.
+    genlib_path: str | None = None
 
     @property
     def target_period_ns(self) -> float | None:
@@ -360,6 +362,7 @@ def _measure_candidate(
         parameters=parameters,
         defines=defines,
         stats_capture=capture,
+        genlib_path=engine_options.genlib_path,
     )
 
     try:

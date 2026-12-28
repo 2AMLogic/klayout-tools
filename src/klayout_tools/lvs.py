@@ -126,7 +126,6 @@ from contextlib import ExitStack
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ._jsonnum import is_int
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json, resolve_relative
 from ._paths import validate_request_shape as _shared_validate_request_shape
@@ -297,6 +296,7 @@ from .lvs_include_closure import (
 )
 from .lvs_known_limits import note_known_limit
 from .lvs_label_coverage import REFERENCE_PORT_ALIAS_CATEGORY  # noqa: F401
+from .lvs_label_layers import _label_layers_replay
 from .lvs_layout_connectivity import layout_connectivity_replay
 from .lvs_mismatch import (
     _apply_tolerance_snaps,  # noqa: F401
@@ -1348,6 +1348,7 @@ def _run_loaded_lvs(
         layout_ignore_devices_warnings,
         layout_deck_missing_warnings,
         extraction_deck,
+        layout_checkpoint,
     ) = layout_stage
 
     ref_stage = _read_reference_stage(
@@ -1549,6 +1550,7 @@ def _run_loaded_lvs(
         reference_netlist_path=ref_stage.reference_netlist_path,
         prepared_reference=reference_preparation,
         extracted_netlist_path=extracted_netlist_path,
+        layout_checkpoint=layout_checkpoint,
         equivalent_pins_applied=comparison.equivalent_pins_applied,
         constant_bindings=comparison.constant_bindings,
         same_nets_hints=comparison.same_nets_hints,
@@ -2123,6 +2125,9 @@ def rerun_lvs_report(
             "sg13g2_passive_pairing",
             "device_correspondence",  # Issue #10568
             "reference_parameter_coverage",  # Issue #10538
+            # Issue #11647: whether this run read a checkpoint is a property
+            # of the run, not of what was compared; a rerun never resumes.
+            "layout_checkpoint",
         )
         if field not in committed
     )
@@ -2164,114 +2169,6 @@ def _require_path(spec: dict[str, Any], field: str, side: str, request_dir: str)
     return resolved
 
 
-def _parse_layout_label_layers(
-    layout_spec: dict[str, Any],
-) -> dict[str, tuple[int, int] | None] | None:
-    """``request.layout.label_layers`` (issue #2686) as the ``{role: (layer,
-    datatype) | None}`` mapping
-    :func:`~klayout_tools.extract.extract_netlist_from_layout`'s own
-    ``label_layers`` parameter takes, or ``None`` when the field is absent
-    or ``null``.
-
-    The JSON shape is exactly ``klt extract``'s request-document
-    ``label_layers`` field (issue #2656): an object mapping a label role
-    (``well``/``poly``/``metal<i>``) to a ``[layer, datatype]`` pair of
-    non-negative integers, or ``null`` to read no label layer for that role.
-    Validated without coercion (a bool, a float, a string ``"8/25"`` or a
-    wrong-length array is rejected, never converted), matching
-    :func:`klayout_tools.cli._request_document.get_label_layer_map_as_pairs`.
-    An empty object is accepted and is a no-op, the same as ``klt extract``
-    given an empty ``label_layers`` object.
-
-    Role *names* are not checked here: the role set depends on the deck, and
-    :meth:`~klayout_tools.decks.ExtractionDeck.with_label_layers` rejects an
-    unknown one during inline extraction (surfaced as :class:`LvsError`,
-    naming the roles that deck does have).
-
-    A non-empty override is **extraction-only**: it changes where inline
-    extraction reads net/pin name text from, so it requires ``layout.file``
-    plus ``layout.deck``. The pre-extracted ``layout.netlist`` shape is
-    rejected outright -- its net names were fixed when that netlist was
-    written, and silently accepting an override that cannot rename anything
-    would read as "the override had no effect". (``layout.deck_options`` is
-    different on purpose: it *is* honored for that shape, issue #585.)
-    """
-    raw = layout_spec.get("label_layers")
-    if raw is None:
-        return None
-    if not isinstance(raw, dict):
-        raise LvsError(
-            "request.layout.label_layers must be a JSON object mapping a label "
-            'role to a [layer, datatype] pair (or null), e.g. {"metal0": [8, 25]}'
-        )
-    overrides: dict[str, tuple[int, int] | None] = {}
-    for role, value in raw.items():
-        if value is None:
-            overrides[role] = None
-            continue
-        if not (
-            isinstance(value, list)
-            and len(value) == 2
-            and all(is_int(v) and v >= 0 for v in value)
-        ):
-            raise LvsError(
-                f"request.layout.label_layers.{role} must be a [layer, datatype] "
-                f"pair of non-negative integers, or null (got {value!r})"
-            )
-        overrides[role] = (value[0], value[1])
-    if overrides and "netlist" in layout_spec:
-        raise LvsError(
-            "request.layout.label_layers applies only to inline extraction "
-            "(request.layout.file + request.layout.deck): a pre-extracted "
-            "request.layout.netlist already carries its net names and cannot "
-            "be re-read from a different label purpose -- re-extract it with "
-            "`klt extract --label-layer ...`, or give request.layout.file instead"
-        )
-    if overrides and not layout_spec.get("deck"):
-        raise LvsError("request.layout.label_layers requires request.layout.deck")
-    return overrides
-
-
-def _label_layers_echo(
-    label_layers: Mapping[str, tuple[int, int] | None] | None,
-) -> dict[str, Any]:
-    """``{"label_layers": {role: [layer, datatype] | null}}`` when this run
-    applied a non-empty ``layout.label_layers`` override (issue #2686), else
-    ``{}``.
-
-    Omitted entirely (not ``null``) when no override was applied, so every
-    report from a request without the field -- and every report committed
-    before it existed -- stays byte-identical, and ``--check --rerun`` of
-    such a report cannot see the field as drift. The value shape is ``klt
-    extract``'s own ``label_layers`` echo (sorted by role, a cleared role kept
-    as ``null``); :func:`_label_layers_replay` reads it back.
-    """
-    if not label_layers:
-        return {}
-    return {
-        "label_layers": {
-            role: (None if layer is None else [layer[0], layer[1]])
-            for role, layer in sorted(label_layers.items())
-        }
-    }
-
-
-def _label_layers_replay(committed: dict[str, Any]) -> dict[str, Any]:
-    """The ``request.layout`` key that rebuilds a committed report's
-    ``label_layers`` echo (issue #2686), or ``{}`` for a report without one
-    (every run that applied no override, and every report committed before
-    the field existed -- those replay exactly as they used to).
-
-    Passed through verbatim, ``null`` roles included: a malformed recorded
-    value stays malformed, so :func:`_parse_layout_label_layers` rejects it
-    on replay rather than it silently becoming a different, valid override.
-    """
-    echoed = committed.get("label_layers")
-    if not isinstance(echoed, dict) or not echoed:
-        return {}
-    return {"label_layers": dict(echoed)}
-
-
 def _resolve_layout(
     layout_spec: dict[str, Any],
     request_dir: str,
@@ -2295,6 +2192,8 @@ def _resolve_layout(
     deck_missing_findings_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
     hierarchical: bool = False,
+    resume_extract: bool = False,
+    checkpoint_out: dict[str, Any] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2434,6 +2333,61 @@ def _resolve_layout(
             raise LvsError("request.layout.deck is required when layout.file is given")
 
         pin_options = parse_layout_pin_options(layout_spec, engine=engine)
+        # Issue #11647: what a checkpoint must match to stand for the
+        # extraction -- built only when one is written or read.
+        from .lvs_checkpoint import extraction_identity, resume_layout_checkpoint
+
+        identity = (
+            extraction_identity(
+                deck=deck_name,
+                deck_options=deck_options,
+                label_layers=label_layers,
+                abstraction=abstraction,
+                def_net_names=def_net_names,
+                def_pins=def_pins,
+                join_same_named_nets=join_same_named_nets,
+                top=layout_spec.get("top"),
+                pin_options=pin_options,
+                ignore_devices_in_cells=ignore_devices_in_cells,
+                apply_resistor_fixed_offset=(
+                    not combine_devices and apply_resistor_fixed_offset
+                ),
+                engine=engine,
+                hierarchical=hierarchical,
+            )
+            if (keep_extracted or resume_extract)
+            else {}
+        )
+        if resume_extract:
+            resumed, why = resume_layout_checkpoint(
+                layout_file,
+                request_dir,
+                layout_spec.get("top"),
+                deck_name,
+                deck_options,
+                identity,
+            )
+            if resumed is not None:
+                netlist, checkpoint_path, state, record = resumed
+                if checkpoint_out is not None:
+                    checkpoint_out.update(
+                        resumed=True, path=checkpoint_path, record=record
+                    )
+                if coverage is not None:
+                    coverage.update(state.get("coverage") or {})
+                return (
+                    netlist,
+                    layout_spec["file"],
+                    layout_file,
+                    checkpoint_path,
+                    {},
+                    state.get("pin_renames"),
+                    state.get("abstracted_cells") or [],
+                    pin_options.echo,
+                    {},
+                )
+            if checkpoint_out is not None:
+                checkpoint_out.update(resumed=False, reason=why)
         # Issue #4347: stderr stage/heartbeat narration for the (possibly
         # minutes-long) inline extraction, on `klt extract`'s own timer.
         progress_scope = extract_layout_progress(progress)
@@ -2529,18 +2483,36 @@ def _resolve_layout(
                 lvs_artifacts_dir(request_dir), f"{top_cell_name}.spice"
             )
             os.makedirs(os.path.dirname(extracted_netlist_path), exist_ok=True)
+            from ._digest import sha256_file_required
+            from .decks import deck_content_hash
+            from .lvs_checkpoint import checkpoint_destination, write_checkpoint
+
             writer = kdb.NetlistSpiceWriter()
             writer.use_net_names = True
             description = f"extracted by klt lvs (deck {deck_name})"
-            try:
-                write_spice_netlist(
-                    netlist, extracted_netlist_path, writer, description
+
+            with checkpoint_destination(extracted_netlist_path) as staged:
+                try:
+                    write_spice_netlist(netlist, staged, writer, description)
+                except Exception as exc:
+                    raise LvsError(
+                        f"could not write extracted netlist "
+                        f"'{extracted_netlist_path}': {exc}"
+                    ) from exc
+                write_checkpoint(
+                    staged,
+                    top=top_cell_name,
+                    layout_path=layout_file,
+                    layout_sha256=sha256_file_required(layout_file),
+                    deck=deck_name,
+                    deck_hash=deck_content_hash(deck_name),
+                    extraction=identity,
+                    state={
+                        "abstracted_cells": list(_abstracted_cells),
+                        "pin_renames": _pin_renames,
+                        "coverage": dict(coverage or {}),
+                    },
                 )
-            except Exception as exc:
-                raise LvsError(
-                    f"could not write extracted netlist "
-                    f"'{extracted_netlist_path}': {exc}"
-                ) from exc
 
         return (
             netlist,
