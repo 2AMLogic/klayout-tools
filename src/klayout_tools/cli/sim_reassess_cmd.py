@@ -12,7 +12,8 @@ Exit codes mirror ``klt sim``'s, taken from the derived report's ``status``:
     0 - every corner passed (``pass``/``pass_partial``)
     1 - could not reassess (a request that does not correspond to the
         report, an out-of-scope request or report, an unreadable input)
-    2 - usage error, including a ``--report-out`` that names an input
+    2 - usage error, including a ``--report-out`` that names an input or an
+        existing file other than an earlier derived report
     3 - the derived report fails a limit
     4 - a corner errored, was graded inconclusive, or nothing was checked
 """
@@ -25,8 +26,7 @@ from collections.abc import Iterable
 
 from .. import env_provenance
 from ..sim_errors import SimError, keeping_request_strings
-from ..sim_reassess import _reassess
-from ..sim_reassess_evidence import artifact_paths
+from ..sim_reassess import _read_report, reassess_report
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_cmd import EXIT_CORNER_ERRORED, EXIT_MEASUREMENT_FAILED, EXIT_PASS
@@ -37,8 +37,8 @@ from .sim_report_out import _write_report_out
 def _overwrite_failure(
     args: argparse.Namespace, paths: Iterable[tuple[str, str]]
 ) -> int | None:
-    """``--report-out`` may not name an input: the source report and its
-    artifacts are evidence the reassessment never rewrites."""
+    """``--report-out`` may not name an input: the source report is evidence
+    the reassessment never rewrites."""
     target = getattr(args, "report_out", None)
     if not target:
         return None
@@ -108,11 +108,11 @@ def run(args: argparse.Namespace) -> int:
     inputs = (("source report", args.report), ("request", args.request))
     if (failure := _overwrite_failure(args, inputs)) is not None:
         return failure
+    if (failure := _existing_file_failure(args)) is not None:
+        return failure
     with keeping_request_strings():
         try:
-            source, report = _reassess(
-                args.request, args.report, args.on_unreached_null
-            )
+            report = reassess_report(args.request, args.report, args.on_unreached_null)
         except SimError as exc:
             return emit_sim_error(
                 exc,
@@ -120,26 +120,32 @@ def run(args: argparse.Namespace) -> int:
                 requests=(args.request,),
                 command="sim-reassess",
             )
-    if (failure := _protect_artifacts(args, source)) is not None:
-        return failure
     if (failure := _write_report_out(report, args, command="sim-reassess")) is not None:
         return failure
     emit_success(report, args.format, _print_text)
     return _exit_code(report)
 
 
-def _protect_artifacts(args: argparse.Namespace, source: dict) -> int | None:
-    if not args.report_out:
+def _existing_file_failure(args: argparse.Namespace) -> int | None:
+    """``--report-out`` replaces only an earlier reassessment's own output.
+
+    A report names its logs, decks and plots relative to the directory the run
+    was invoked from, which it does not record, so no list of them can say
+    whether an existing file is one. None of them is a derived report."""
+    target = args.report_out
+    if not target or not os.path.isfile(target):
         return None
-    # A relative --plot path is emitted relative to the invocation directory.
-    # Moved archives can also carry report-relative artifact paths.
-    report_dir = os.path.dirname(os.path.abspath(args.report))
-    return _overwrite_failure(
-        args,
-        (
-            ("source artifact", os.path.join(root, path))
-            for path in artifact_paths(source)
-            if path
-            for root in (os.getcwd(), report_dir)
-        ),
+    try:
+        document, _ = _read_report(target)
+    except SimError:
+        document = {}
+    if isinstance(document.get("reassess"), dict):
+        return None
+    return emit_error(
+        "sim-reassess",
+        f"--report-out names an existing file that is not a klt sim-reassess "
+        f"report ({target}); it may be a source artifact, so choose a new path",
+        args.format,
+        exit_code=EXIT_USAGE_ERROR,
+        carried=(target,),
     )

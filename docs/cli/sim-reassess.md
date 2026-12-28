@@ -49,6 +49,7 @@ only when **all** of the following hold:
 | The log is retained | `corners[].artifacts.log` names a readable, non-empty file | `log_not_retained` |
 | The log belongs to the archived observation | `corners[].log_sha256` matches its bytes when present, and the archived diagnostic agrees with the window miss | `archive_observation_mismatch` |
 | The failed card is identifiable | the retained declaration identifies the card when ngspice substitutes an expression in its echo | `card_identity_unconfirmed` |
+| The reused definitions are confirmed | `environment.request_identity`; in a report without it, a retained deck confirms `spice` and `expr` measurements only, and no `netlist_overrides` | `definition_unconfirmed` |
 | It is a window miss | the log pairs ngspice's `out of interval` reason with that card's own `failed!` line (matched by `klt sim`'s own matcher) | `not_a_window_miss` |
 | No engine error remains effective | no error-severity engine diagnostic: a diverged solve (`timestep_too_small`), a timeout or ngspice's `simulation(s) aborted` trailer keeps the miss `error`, exactly as at run time | `blocked_by_engine_error` |
 | The grade is attributable to the miss | the corner carries that card's no-value diagnostic (`measurement` for an error or `measurement_absent` for an optional card) | `measurement_diagnostic_missing` |
@@ -94,10 +95,11 @@ re-graded). Everything else -- `environment`, artifacts, runtimes, waveforms
 
 The source report and its artifacts are never written. `--report-out PATH`
 adds a durable copy of the derived report, byte-identical to `--format json`
-stdout (gzip-compressed when `PATH` ends `.gz`). An output path that names
-the request, source report or a referenced artifact, including through a
-filesystem link, is a usage error (exit `2`).
-
+stdout (gzip-compressed when `PATH` ends `.gz`). `PATH` must be new, or an
+earlier `klt sim-reassess` report, which is replaced. An input or any other
+existing file, including one reached through a filesystem link, is a usage
+error (exit `2`): a report does not record the directory its artifact paths
+are relative to, so an existing file may be one of them.
 ## Identifying the derived output
 
 The output is a `klt sim` report (`schema_version` `4`) with one **additive**
@@ -114,8 +116,12 @@ are refused by name (exit `1`, the error envelope with
 `error.command: "sim-reassess"`, nothing re-graded) rather than graded
 approximately:
 
-- **The request does not correspond to the report.** Another engine on either
-  side; a request whose measurement list differs from the report's
+- **The request does not correspond to the report.** A request other than the
+  one that produced it (`environment.request_identity`: only
+  `measurements[].on_unreached` may differ; `corners` and `exclude` are checked
+  against `corners[]`); a netlist whose `environment.netlist_identity`, or
+  `netlist_sha256` and `netlist_closure` digests, differ from the archive's, or
+  that is no longer readable; another engine on either side; a request whose measurement list differs from the report's
   `measurements[]` rollup; a selected name missing from either input or with
   no `spice` card. Reassessment checks every measurement's archived unit,
   limits, plausible range, spec row and case, along with the expanded corner
@@ -128,7 +134,8 @@ approximately:
   once, or that a corner reports more than once.
 - **Out of scope.** A `monte_carlo` request or report, an `analysis_steps[]`
   request or report (step-scoped cards), a cross-corner `derive` measurement,
-  a `decks`/`commands` request; a `mode:` document (a `--regrade`, `decks` or
+  a `decks`/`commands` request, or one using `adapt` (the report pins private
+  adapted copies); a `mode:` document (a `--regrade`, `decks` or
   `commands` report) or a report with no `corners[]`.
 - **An input cannot be read** or is not a JSON object.
 
@@ -149,7 +156,7 @@ nothing and changes only how an already-archived miss is graded.
 | `fail` | `3` | at least one measurement failed a limit |
 | `error`, `inconclusive`, `not_checked` | `4` | a corner errored, was graded inconclusive, or nothing was checked |
 | (none) | `1` | could not reassess: a request that does not correspond to the report, an out-of-scope input, an unreadable input |
-| (none) | `2` | usage error, including a `--report-out` that names an input |
+| (none) | `2` | usage error, including a `--report-out` that names an input or another existing file |
 
 A retained candidate is a verdict, not a tool failure: the derived report is
 on stdout and the exit is taken from its `status`.

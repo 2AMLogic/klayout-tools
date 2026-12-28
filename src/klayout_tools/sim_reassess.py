@@ -20,6 +20,8 @@ from . import (
     env_provenance_repo,
     sim_analysis_overrides,
     sim_derive,
+    sim_netlist_identity,
+    sim_reassess_identity,
     sim_report_rollup,
 )
 from ._jsongz import GZIP_MAGIC, READ_ERRORS
@@ -47,29 +49,21 @@ _LOAD_ERRORS: tuple[type[Exception], ...] = (*READ_ERRORS, ValueError, Recursion
 def reassess_report(
     request_path: str, report_path: str, names: list[str]
 ) -> dict[str, Any]:
-    """The derived report of ``report_path`` re-graded under
-    ``on_unreached: "null"`` for ``names``.
+    """``report_path`` re-graded under ``on_unreached: "null"`` for ``names``.
 
     Raises :class:`SimError` -- never a partial grade -- when the request does
-    not correspond to the report (another engine, another measurement list, a
-    selected name missing from either), when the scope is outside what the
-    archive can evidence, or when an input cannot be read. Candidates whose
-    retained evidence is missing or inconclusive keep their archived grade
-    and say why in ``reassess.candidates[]``. Never writes to either input.
+    not correspond to the report (another engine, netlist or request), when the
+    archive cannot evidence its scope, or when an input cannot be read. An
+    unconfirmed candidate keeps its archived grade and says why in
+    ``reassess.candidates[]``. Never writes to either input.
     """
-    _, derived = _reassess(request_path, report_path, names)
-    return derived
-
-
-def _reassess(
-    request_path: str, report_path: str, names: list[str]
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return both the source and derived reports for the CLI's write guard."""
-    request, analysis, specs = _resolve_request(request_path)
+    request, analysis, specs, identity = _resolve_request(request_path)
     selected = _select(specs, names)
     source, content_hash = _read_report(report_path)
     _check_report(source, report_path)
     _check_identity(specs, source["measurements"], selected)
+    environment = source["environment"]
+    sim_reassess_identity.check_netlist(request, request_path, environment)
     points = _corner_grid(request, analysis, source["corners"])
     legacy_policy = _legacy_diagnostic_policy(source, request)
 
@@ -77,10 +71,17 @@ def _reassess(
     rows = []
     cards = declared_cards(specs)
     lint = _meas_at_lint(analysis, specs)
+    unattested = sim_reassess_identity.unattested_by_deck(request, environment)
     log_root = os.path.dirname(os.path.abspath(report_path))
     for corner in report["corners"]:
         evidence = corner_evidence(
-            corner, cards, specs, analysis, points[corner["corner_id"]], log_root
+            corner,
+            cards,
+            specs,
+            analysis,
+            points[corner["corner_id"]],
+            log_root,
+            unattested,
         )
         rows.extend(
             regrade_corner(
@@ -93,11 +94,12 @@ def _reassess(
                 fail_on_diagnostic=_corner_diagnostic_policy(corner, legacy_policy),
             )
         )
+    sim_reassess_identity.check_request(identity, environment)  # after named checks
     _rollup(report, source, specs, selected)
     report["reassess"] = _block(
         request_path, report_path, report, source, content_hash, specs, selected, rows
     )
-    return source, report
+    return report
 
 
 # --------------------------------------------------------------------------- #
@@ -107,13 +109,19 @@ def _reassess(
 
 def _resolve_request(
     request_path: str,
-) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
-    """``(request, analysis, measurements_spec)`` from the request file,
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], str]:
+    """``(request, analysis, measurements_spec, identity)`` from the request file,
     resolved the way :func:`klayout_tools.sim.run_sim` resolves it, after the
     scope refusals."""
     from . import sim, sim_commands
 
     request = sim.load_request(request_path)
+    identity = sim_netlist_identity.request_identity(request)
+    if "adapt" in request:
+        raise SimError(
+            "an adapt request is not supported: the report pins private adapted "
+            "copies of the netlist that cannot be verified offline"
+        )
     if sim_commands.COMMANDS_FIELD in request or "decks" in request:
         raise SimError(
             "klt sim-reassess takes a corner request (netlist + analysis): "
@@ -142,7 +150,7 @@ def _resolve_request(
         )
     options = request.get("options") or {}
     sim._resolve_plausible_ranges(specs, options)
-    return request, analysis, specs
+    return request, analysis, specs, identity
 
 
 def _corner_grid(

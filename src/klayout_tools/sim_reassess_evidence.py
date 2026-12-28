@@ -5,27 +5,19 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_analysis_overrides, sim_passes, sim_plot, sim_twoport
+from . import (
+    sim_analysis_overrides,
+    sim_passes,
+    sim_plot,
+    sim_post_commands,
+    sim_twoport,
+)
 from ._spice_text import circuit_lines, logical_lines
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
-
-
-def artifact_paths(report: dict[str, Any]) -> Iterator[str]:
-    """All file references in a scalar report, including plots and AC pass rawfiles."""
-    for corner in report.get("corners") or []:
-        artifacts = corner.get("artifacts")
-        if not isinstance(artifacts, dict):
-            artifacts = {}
-        yield from (value for value in artifacts.values() if isinstance(value, str))
-        yield from (plot.get("path") for plot in artifacts.get("plots") or [])
-        yield from (p.get("raw") for p in corner.get("passes") or [] if p.get("raw"))
-    yield from (plot.get("path") for plot in report.get("plots") or [])
-    yield from (m["plot"] for m in report.get("measurements") or [] if m.get("plot"))
 
 
 def attach_plots(
@@ -63,9 +55,13 @@ def _card(text: str) -> str:
 
 _SOLVER_COMMANDS = frozenset("ac dc disto noise op pz sens sp tf tran".split())
 _SUBSTITUTED_VALUE = re.compile(
-    r"\{[^{}]+\}|'[^']+'|\bpar\((?:[^()]|\([^()]*\))*\)"
-    r"|(?<==)(?!last\b)[a-z_][a-z0-9_]*(?=\s|$)"
+    # A whole value after "=": a bare run, or brace/quote/nested-paren groups.
+    r"(?<==)(?:[^\s(){}']|\{[^{}]*\}|'[^']*'"
+    r"|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))+"
+    r"|\{[^{}]+\}|'[^']+'|\bpar\((?:[^()]|\([^()]*\))*\)"
 )
+#: A value ngspice echoes as written.
+_LITERAL_VALUE = re.compile(r"last|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?[a-z]*")
 _EVALUATED_VALUE = r"(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|pa_\d+)"
 
 
@@ -90,9 +86,16 @@ def _check_deck_analysis(
         kind = analysis["kind"]
         expected = [f"{kind} {sim_analysis_overrides.deck_args(point, analysis)}"]
     observed = _solver_commands(control)
+    transforms = ["linearize"] if analysis.get("linearize") is True else []
+    transforms += sim_post_commands.control_lines(analysis)
     # The scalar deck may run additional searches after its main analysis.
     if observed[: len(expected)] != [_card(line) for line in expected] or (
-        ("linearize" in control) != (analysis.get("linearize") is True)
+        [
+            line
+            for line in control
+            if line.split(" ")[0] in sim_post_commands.ALLOWED_COMMANDS
+        ]
+        != [_card(line) for line in transforms]
     ):
         raise SimError(
             f"the request analysis does not match the retained deck "
@@ -158,7 +161,12 @@ def _matches_substituted_card(card: str, echo: str) -> bool:
     pieces: list[str] = []
     start = 0
     for value in _SUBSTITUTED_VALUE.finditer(card):
-        pieces.extend((re.escape(card[start : value.start()]), _EVALUATED_VALUE))
+        if _LITERAL_VALUE.fullmatch(value[0]):
+            continue
+        # A vector such as ``v(b)`` is echoed as written, an expression as
+        # the number it evaluated to.
+        either = f"(?:{re.escape(value[0])}|{_EVALUATED_VALUE})"
+        pieces.extend((re.escape(card[start : value.start()]), either))
         start = value.end()
     return (
         bool(pieces)
@@ -168,10 +176,13 @@ def _matches_substituted_card(card: str, echo: str) -> bool:
 
 def _check_failed_cards(
     log: str, expected: dict[str, str | None], corner_id: str, *, has_deck: bool
-) -> set[str]:
+) -> tuple[set[str], set[str]]:
+    """``(unconfirmed, verbatim)``: cards only a missing deck could confirm,
+    and cards the log echoes exactly as declared."""
     from . import sim
 
     unconfirmed: set[str] = set()
+    verbatim: set[str] = set()
     for line in log.splitlines():
         match = sim._MEAS_FAILED_RE.match(line.strip())
         if not match:
@@ -182,6 +193,7 @@ def _check_failed_cards(
         card = expected[name]
         echo = _card(line.strip()[: -len("failed!")])
         if echo == card:
+            verbatim.add(name)
             continue
         # ngspice substitutes parameter values and par() expressions before
         # echoing the card. Only its retained declaration can attest the source
@@ -194,7 +206,7 @@ def _check_failed_cards(
             f"measurement {name!r}: the request card does not match "
             f"the failed card echoed for corner {corner_id!r}"
         )
-    return unconfirmed
+    return unconfirmed, verbatim
 
 
 def declared_cards(specs: list[dict[str, Any]]) -> dict[str, str | None]:
@@ -215,6 +227,7 @@ class CornerEvidence:
     log_changed: bool
     unreached_names: set[str]
     unconfirmed_cards: set[str]
+    unattested: tuple[str, ...]
 
 
 def corner_evidence(
@@ -224,8 +237,12 @@ def corner_evidence(
     analysis: dict[str, Any],
     point: CornerPoint,
     root: str,
+    unattested: tuple[str, ...] | None,
 ) -> CornerEvidence:
-    """Bind the live eligibility evidence to this corner and its declarations."""
+    """Bind the live eligibility evidence to this corner and its declarations.
+
+    ``unattested`` is ``None`` when the report records the request's identity,
+    else what even a retained deck cannot confirm."""
     from . import sim
 
     artifacts = corner.get("artifacts")
@@ -265,10 +282,30 @@ def corner_evidence(
     if deck is not None:
         _check_deck(deck, cards, specs, analysis, point)
     if log_changed:
-        return CornerEvidence(log, problem, True, set(), set())
-    unconfirmed = _check_failed_cards(
+        return CornerEvidence(log, problem, True, set(), set(), ())
+    unconfirmed, verbatim = _check_failed_cards(
         log, cards, corner["corner_id"], has_deck=deck is not None
     )
     return CornerEvidence(
-        log, problem, False, sim._parse_meas_unreached_names(log), unconfirmed
+        log,
+        problem,
+        False,
+        sim._parse_meas_unreached_names(log),
+        unconfirmed,
+        _unconfirmed_definitions(unattested, specs, deck is not None, verbatim),
     )
+
+
+def _unconfirmed_definitions(
+    unattested: tuple[str, ...] | None,
+    specs: list[dict[str, Any]],
+    has_deck: bool,
+    verbatim: set[str],
+) -> tuple[str, ...]:
+    """What one corner cannot confirm: nothing once the request identity is
+    recorded; without a deck, everything the log does not echo as declared."""
+    if unattested is None:
+        return ()
+    if has_deck:
+        return unattested
+    return tuple(str(s["name"]) for s in specs if s["name"].lower() not in verbatim)

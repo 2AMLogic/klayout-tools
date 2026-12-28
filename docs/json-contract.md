@@ -380,6 +380,12 @@ refused before simulating (exit 1, usual error envelope) with both stamps in
 the message. No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s
 "`environment.netlist_identity`".
 
+Corner reports also gain an additive `environment.request_identity` (issue
+#11395): `"sha256:<hex>"` of the request as loaded, leaving out `corners`,
+`exclude`, `options.require_pdk_match` and each
+`measurements[].on_unreached`. [`klt sim-reassess`](cli/sim-reassess.md)
+refuses a request with another identity. No `schema_version` bump.
+
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on
 `local`; off-host, the worker's own report carries it). When the request sets

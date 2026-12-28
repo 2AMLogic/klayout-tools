@@ -29,7 +29,10 @@ not `klt --version`, if you need to detect this kind of drift. See
   is missing or inconclusive keeps its archived grade with a `reason`. Exits
   with `klt sim`'s own verdicts (`0`/`3`/`4`), `1` (a request that does not
   correspond to the report, out-of-scope input) or `2` (usage). The source
-  report and its artifacts are never written. See
+  report and its artifacts are never written, and `--report-out` replaces only
+  an earlier derived report. `klt sim` reports gain an additive
+  `environment.request_identity`, which `sim-reassess` compares with the
+  request it is given. See
   [`docs/cli/sim-reassess.md`](docs/cli/sim-reassess.md).
 
 - **`klt extract --resistance-graph` names each terminal's convention and

@@ -214,6 +214,12 @@ def _regrade_measurement(
             "the failed card echo contains a substituted expression and the "
             "original deck is unavailable to verify its definition",
         )
+    if evidence.unattested:
+        return _retained(
+            "definition_unconfirmed",
+            "the report records no request identity and the retained evidence "
+            "cannot confirm the definition of: " + ", ".join(evidence.unattested),
+        )
     if blocks_not_reached(engine, evidence.log):
         return _retained(BLOCKED_BY_ENGINE_ERROR, _blocking(codes))
     index = _no_value_index(window, spec, entry["status"])
