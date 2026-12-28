@@ -139,10 +139,10 @@ def run(args: argparse.Namespace) -> int:
         return emit_sim_error(exc, args.format, requests=(args.request,))
     if record.get("dry_run"):
         # The validated selection preview: no dispatch, no companion record.
-        from .sim_cmd import _print_dry_run_text
+        from .sim_dry_run_text import print_dry_run_text
 
         preview = _sim_portable.apply(record, args)  # like any dry run
-        emit_success(preview, args.format, _print_dry_run_text)
+        emit_success(preview, args.format, print_dry_run_text)
         return EXIT_PASS
     # The durable copy is <regrade dir>/regrade.json (written by run_regrade
     # beside the re-run's artifacts); an explicit --report-out adds another.

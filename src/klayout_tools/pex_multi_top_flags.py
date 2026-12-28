@@ -87,10 +87,9 @@ def _reject_multi_top_conflicts(
 
     This is deliberately a refusal rather than a design: every flag listed
     at the call site is single-top by construction (it takes one cell name,
-    names one net of one extraction, or records one request a list-valued
-    top would not round-trip), and inventing a per-top syntax for each one
-    here would make this mode's contract several times larger than the
-    capability it adds. Support for any individual flag is additive later;
+    or names one net of one extraction), and inventing a per-top syntax for
+    each one here would make this mode's contract several times larger than
+    the capability it adds. Support for any individual flag is additive later;
     a refusal now is not a dead end, and it is what keeps a multi-top run's
     envelope honest about what it measured.
     """
@@ -118,9 +117,6 @@ def reject_unsupported_flags(
     mom_rlc_net: str | None = None,
     measure_command: Sequence[str] | None = None,
     extract_only: bool = False,
-    submit_only: bool = False,
-    attach: str | None = None,
-    resume: bool | None = None,
     schematic_top: str | None = None,
     bind_pins_by_name: bool = False,
     runset_engine: bool = False,
@@ -142,11 +138,14 @@ def reject_unsupported_flags(
     - ``--measure-command`` measures one netlist per side.
     - ``--extract-only`` has no schematic side, so the per-top ``.SUBCKT``
       pre-flight this mode is built on has nothing to check against.
-    - ``--submit-only`` / ``--attach``: the manifest records a single-valued
-      top and would not round-trip a list.
-    - ``--resume``: a sharded leg's resume fingerprint content-hashes the
-      testbench *body*, not the extracted netlist its DUT ``.include`` names,
-      so it cannot tell one ``--top`` list's shards from another's.
+
+    The batch-recovery flags are *not* here (issue #11583). ``--resume`` and
+    ``--attach`` identify a leg's extracted side by the content hash of the
+    file its DUT ``.include`` names (:func:`sim_checkpoint.netlist_closure_key`,
+    ``AsyncLegs.verify``), which is the combined netlist -- so a shard map or
+    manifest written for one ``--top`` list never stands in for another's.
+    ``--submit-only`` / a bare ``--attach`` round-trip the list through the
+    manifest's ``request`` block, which keeps ``top`` as a list.
     """
     _reject_multi_top_conflicts(
         tops,
@@ -207,25 +206,6 @@ def reject_unsupported_flags(
                 "it reports an extraction without a schematic side, so the "
                 "per-top `.SUBCKT` pre-flight this mode is built on has "
                 "nothing to check against",
-            ),
-            (
-                submit_only,
-                "--submit-only",
-                "the submit manifest records a single-valued top and would "
-                "not round-trip a list on --attach",
-            ),
-            (
-                attach is not None,
-                "--attach",
-                "the submit manifest records a single-valued top, so an "
-                "attach cannot verify it against a list",
-            ),
-            (
-                bool(resume),
-                "--resume",
-                "a sharded leg's resume fingerprint hashes the testbench "
-                "body, not the extracted netlist the DUT `.include` names, "
-                "so it cannot tell one --top list's shards from another's",
             ),
         ),
     )

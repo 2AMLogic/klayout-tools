@@ -8,9 +8,11 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from .lvs_combine import _flatten_netlist_safely
+from .lvs_crash_diagnostics import crash_stage
 from .lvs_fold_members import combine_netlist_devices
 
 
+@crash_stage("layout flatten and FinFET combine")
 def flatten_layout_netlist(
     netlist: kdb.Netlist,
     finfet: bool,

@@ -17,6 +17,7 @@ import pytest
 from klayout_tools.decks import DerivedLayer, DrcRule
 from klayout_tools.drc import DrcError, list_deck_rules, run_drc
 from klayout_tools.drc_operand import OperandSpec, required_layers
+from klayout_tools.drc_poly_res import PolyResSpec
 
 MARK, BODY, TAG, COVER, CUT = (10, 0), (10, 1), (10, 2), (10, 3), (10, 4)
 LAYER_NAMES = {MARK: "mark", BODY: "body", TAG: "tag", COVER: "cover", CUT: "cut"}
@@ -494,4 +495,4 @@ def test_list_rules_names_the_operand_and_nulls_a_non_distance_threshold(
 def test_drc_rule_annotations_resolve_at_runtime():
     hints = typing.get_type_hints(DrcRule)
 
-    assert OperandSpec in typing.get_args(hints["region_spec"])
+    assert {OperandSpec, PolyResSpec} <= set(typing.get_args(hints["region_spec"]))
