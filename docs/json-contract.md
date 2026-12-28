@@ -2754,6 +2754,28 @@ stability statement, concrete precedents, and drift-detection guidance, and
     *effective* set: the gf180mcu family script's `variant`, and the
     `beol`/`offgrid` values the sky130A `--deck-var feol=true` opt-in supplies
     beside the caller's globals (issue #9294). See `docs/cli/drc.md`.
+  - A `klt drc --engine klayout` run given `--deck-define NAME=VALUE`
+    (request field `deck_defines`, issue #11721) adds `provenance.deck.defines`
+    — `{"source_content_hash", "launched_content_hash", "changes": [{"name",
+    "from", "to", "line"}]}` — and nothing else changes: `name` and
+    `content_hash` stay the **installed** deck's, so `--check`'s re-hash,
+    `--expect-deck-hash`, `klt deck resolve --content-hash` and the batch deck
+    pin keep naming the deck the request resolved. The flag overrides a
+    boolean constant the deck hard-codes as a Ruby literal (sky130A's
+    `sky130A.lydrc` ships `FEOL = false` and reads no `$feol`, so no
+    `--deck-var` reaches it); klt launches a scratch copy with that one
+    literal rewritten and never writes the installed deck.
+    `source_content_hash` equals `content_hash`; `launched_content_hash` is
+    the `sha256:` digest of the exact bytes `klayout -r` was given; each
+    `changes[]` entry records one rewrite with the 1-based `line` it was made
+    at (`from` is the deck's own literal, `to` the override — equal when the
+    override matches the deck). Absent when no `--deck-define` was given or
+    the run used the curated engine, so every earlier report is unchanged.
+    `--check --rerun` replays `changes` as `{name: to}` and re-derives the
+    copy; `--list-rule-categories` records the same block on its
+    `provenance.deck`. Under `--engine both` the block is on
+    `reports.native.provenance.deck`. See `docs/cli/drc.md`, "Overriding a
+    deck constant".
   A pinned `content_hash` can be turned back into the klayout-tools git
   tag/PyPI version that shipped it with `klt deck resolve --content-hash
   <hash>` (issue #623) — a resolve-only lookup against a generated
