@@ -2508,8 +2508,8 @@ def _run_batch_job(
         observed: CapacityWaitObserved | None = None
         receipt: dict[str, Any] | None = None
         if launch_if_unlaunched:
-            # A first launch's receipt (#11678): a shard's is written by the launch
-            # itself, an unsharded job's by its caller's own LaunchRecord (#10567).
+            # A first launch's receipt (#11678): the launch completes it in place
+            # with what the submission recorded, writes it, and the poll keeps it.
             receipt = receipt_for(config, job_id, request, corner_points, batch_netlist)
             # Enforce the requested ceiling even when the prior upload was uncapped.
             launched = _launch_attached_if_unlaunched(
@@ -2521,7 +2521,7 @@ def _run_batch_job(
                 admit_dispatch=admit_dispatch,
                 record=(receipt_path, shard_record),
                 launch_kwargs=launch_kwargs,
-                launch_receipt=receipt if receipt_name is not None else None,
+                launch_receipt=receipt,
             )
             attach_timestamps["client_launched_at"], observed = launched
             receipt = receipt if attach_timestamps["client_launched_at"] else None

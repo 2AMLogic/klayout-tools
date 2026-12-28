@@ -221,8 +221,8 @@ def _launch_attached_if_unlaunched(
     identifies a launched job. Returns the launch timestamp and capacity wait
     (issue #9729), or ``(None, None)`` when no launch was needed.
 
-    ``launch_receipt`` (issue #11678) is the receipt a launch of this job
-    writes for a caller that keeps no ``LaunchRecord`` (a fleet shard's)."""
+    ``launch_receipt`` (issue #11678) is this job's receipt, which a launch that
+    starts it completes in place and writes (``record_launch``)."""
     from .sim_batch import _run_subprocess, launch_single_job
 
     kwargs = dict(launch_kwargs or {})
@@ -254,7 +254,7 @@ def _launch_attached_if_unlaunched(
     launched_at = now()
     if launch_receipt is not None:
         sim_batch_launch_record.record_launch(
-            record[0], launch_receipt, observed.allocated
+            record, launch_receipt, observed.allocated
         )
     notify("launched")
     print_diagnostic(

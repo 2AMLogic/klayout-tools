@@ -49,6 +49,10 @@ LAUNCHING_STATE = "launching"
 # make a timeout retryable. An outcome other than a timeout clears it.
 OUTCOME_UNKNOWN = "launch_outcome_unknown"
 
+#: Shard map row field: the request digests of the upload that made the job,
+#: for the receipt of a later recovery launch (issue #11678).
+RECEIPT_REQUEST_FIELD = "receipt_request"
+
 _T = TypeVar("_T")
 
 
@@ -187,15 +191,33 @@ class LaunchRecord:
 
 
 def record_launch(
-    path: str, receipt: dict[str, Any], allocated: bool
-) -> dict[str, Any]:
-    """Put on disk the receipt of a launch that started its job (issue
-    #11678): what :meth:`LaunchRecord.launched` writes, for a launch no
-    record followed phase by phase. ``allocated`` is the provisioner's own
-    confirmation of an instance."""
-    return LaunchRecord(
+    record: tuple[str, tuple[_ShardManifest, int] | None],
+    receipt: dict[str, Any],
+    allocated: bool,
+) -> None:
+    """Complete ``receipt`` in place with a recovery launch that started its
+    job, and write it (issue #11678). ``receipt`` is built from this run's
+    request, so what the submission recorded wins over it: the digests on the
+    job's shard map row, or the receipt already on disk. The caller polls with
+    this same document, so the completion write makes good a failed write here.
+    """
+    path, shard = record
+    job_id = receipt["job_id"]
+    if shard is not None:
+        manifest, index = shard
+        with manifest._lock:
+            rows = {**manifest.prior, **manifest._entries}
+        row = rows.get(str(index), {})
+        if row.get("job_id") == job_id:
+            receipt.update(row.get(RECEIPT_REQUEST_FIELD, {}))
+    current = sim_batch_receipt._read_receipt_file(path)
+    if current is not None and current.get("job_id") == job_id:
+        receipt.update(current)
+    launched = LaunchRecord(
         path, receipt, sim_batch_observer.ignore_phase, before_launch=False
     ).launched(allocated=allocated)
+    receipt.clear()
+    receipt.update(launched)
 
 
 def _age_s(receipt: dict[str, Any], field: str) -> float:

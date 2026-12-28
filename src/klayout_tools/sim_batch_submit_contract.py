@@ -121,6 +121,7 @@ def retain_submission(
     An identity already on the row is kept."""
     if SUBMISSION_FIELD in entry:
         return
+    _retain_receipt_request(entry, request)
     prefix = f"export {IDENTITY_ENV}="
     first, _, _ = str(cmd).partition("\n")
     if first.startswith(prefix) and (
@@ -133,6 +134,13 @@ def retain_submission(
             ),
             "request_sha256": collection_request_sha256(request),
         }
+
+
+def _retain_receipt_request(entry: dict[str, Any], request: dict[str, Any]) -> None:
+    """Keep the request digests a receipt of this upload records (#11678)."""
+    entry[sim_batch_launch_record.RECEIPT_REQUEST_FIELD] = (
+        sim_batch_receipt.corner_receipt_identity(request, None)
+    )
 
 
 def record_submission(
@@ -150,6 +158,8 @@ def record_submission(
             return
         entry = manifest._entries.setdefault(key, dict(entry))
         retain_submission(entry, spec.cmd, spec, request)
+        # A row uploaded again keeps its identity, but job.json is this request's.
+        _retain_receipt_request(entry, request)
         manifest._flush_locked()
 
 

@@ -9,6 +9,7 @@ written for a launch that never happened.
 
 from __future__ import annotations
 
+import errno
 import json
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch_shard_map
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _corner_points,
@@ -77,7 +78,7 @@ def _refusing_fleet(tmp_path, monkeypatch, runner, **batch):
         **batch,
     }
 
-    def dispatch(**overrides):
+    def dispatch(batch_changes=None, **overrides):
         kwargs = {
             "corner_points": _corner_points(2),
             "netlist_path": str(_write_body(tmp_path)),
@@ -85,7 +86,10 @@ def _refusing_fleet(tmp_path, monkeypatch, runner, **batch):
             "keep_artifacts": True,
             "want_waveforms": False,
             "artifacts_dir": str(artifacts),
-            "request": {"netlist": "body.spice", "batch": batch},
+            "request": {
+                "netlist": "body.spice",
+                "batch": {**batch, **(batch_changes or {})},
+            },
             "hosts": 2,
             "measurements_spec": _measurements_spec(),
             "shard_fingerprint": "fp-11678",
@@ -204,6 +208,49 @@ def test_a_resume_that_launches_a_submitted_shard_writes_its_receipt(
     )
 
 
+@pytest.mark.parametrize(
+    "changes", [{"capacity_retries": 1}, {"poll_timeout_s": 999.0}]
+)
+def test_a_resume_with_changed_client_settings_keeps_the_submitted_digests(
+    tmp_path, monkeypatch, changes
+):
+    runner = _runner()
+    runner.queue("launch", fake_completed(returncode=1, stderr=_NO_CAPACITY))
+    dispatch, artifacts = _refusing_fleet(
+        tmp_path, monkeypatch, runner, capacity_retries=0
+    )
+    dispatch()
+    recovered, collected = (entry["job_id"] for entry in _shards(artifacts))
+
+    dispatch(resume=True, batch_changes=changes)
+
+    _assert_completed(
+        _receipt(artifacts, recovered), recovered, _receipt(artifacts, collected)
+    )
+
+
+def test_a_map_without_recorded_digests_still_gets_a_receipt(tmp_path, monkeypatch):
+    # An earlier client's map: the receipt records the resuming run's digests.
+    runner = _runner()
+    runner.queue("launch", fake_completed(returncode=1, stderr=_NO_CAPACITY))
+    dispatch, artifacts = _refusing_fleet(
+        tmp_path, monkeypatch, runner, capacity_retries=0
+    )
+    dispatch()
+    path = artifacts / sb.BATCH_SHARDS_FILENAME
+    document = json.loads(path.read_text())
+    for row in document["shards"]:
+        del row["receipt_request"]
+    path.write_text(json.dumps(document))
+    recovered, collected = (entry["job_id"] for entry in _shards(artifacts))
+
+    dispatch(resume=True)
+
+    _assert_completed(
+        _receipt(artifacts, recovered), recovered, _receipt(artifacts, collected)
+    )
+
+
 def test_a_collection_only_resume_restamps_no_receipt(tmp_path, monkeypatch):
     runner, dispatch, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
     dispatch(keep_artifacts=True)
@@ -265,6 +312,45 @@ def test_attaching_the_map_launches_a_submitted_shard_and_records_it(
     )
 
 
+# -- A write of the launch failed ------------------------------------------- #
+
+
+def _fail_launch_writes(monkeypatch) -> list[str]:
+    """A full disk at launch time: no receipt write lands that first carries
+    ``launched_at``; the terminal write does. Returns the refused paths."""
+    publish = sim_batch_shard_map._publish_batch_json
+    refused: list[str] = []
+
+    def failing(path, document):
+        launch_write = "launched_at" in document and "completed_at" not in document
+        if Path(path).name.startswith("batch-receipt") and launch_write:
+            refused.append(path)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        publish(path, document)
+
+    monkeypatch.setattr(sim_batch_shard_map, "_publish_batch_json", failing)
+    return refused
+
+
+def test_a_failed_launch_write_keeps_the_recovered_shards_launch_evidence(
+    tmp_path, monkeypatch
+):
+    runner = _runner()
+    runner.queue("launch", fake_completed(returncode=1, stderr=_NO_CAPACITY))
+    dispatch, artifacts = _refusing_fleet(
+        tmp_path, monkeypatch, runner, capacity_retries=1
+    )
+    refused = _fail_launch_writes(monkeypatch)
+
+    dispatch()
+
+    recovered, first = (entry["job_id"] for entry in _shards(artifacts))
+    assert {Path(path).parent.name for path in refused} == {recovered, first}
+    control = _receipt(artifacts, first)
+    _assert_completed(control, first, control)
+    _assert_completed(_receipt(artifacts, recovered), recovered, control)
+
+
 # -- An unsharded job a --resume launched ----------------------------------- #
 
 
@@ -288,3 +374,24 @@ def test_a_resumed_unsharded_relaunch_completes_the_receipt(request):
     )
     assert receipt["request_sha256"] == recorded["request_sha256"]
     _assert_collected(report, recorded["job_id"])
+
+
+def test_a_failed_launch_write_keeps_an_unsharded_relaunchs_evidence(
+    request, monkeypatch
+):
+    rerun, paid, receipt_file = (
+        request.getfixturevalue(name) for name in ("run", "fleet", "receipt_path")
+    )
+    paid.launch_outcomes = [UNKNOWN_FAILURE]
+    with pytest.raises(sim.SimError):
+        rerun()
+    recorded = _read(receipt_file)
+    refused = _fail_launch_writes(monkeypatch)
+
+    rerun(resume=True)
+
+    receipt = _read(receipt_file)
+    assert refused
+    assert (receipt["job_id"], receipt["state"]) == (recorded["job_id"], "done")
+    assert receipt["launched_at"] and receipt["allocation_confirmed"] is True
+    assert receipt["request_sha256"] == recorded["request_sha256"]

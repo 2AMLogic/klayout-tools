@@ -3577,8 +3577,12 @@ then launches (`had been submitted but never launched; launched it`): its
 receipt names the job id the shard was submitted under and records the launch
 that started it, at the same artifact location as a first launch's; a shard
 that stays unlaunched has none
-([#11678](https://github.com/2AMLogic/klayout-tools/issues/11678)). The
-receipt holds
+([#11678](https://github.com/2AMLogic/klayout-tools/issues/11678)). Its
+`request_sha256` and `units_request_sha256` are those of the request the job
+was uploaded with, kept on its `batch-shards.json` row, so a `--resume` with
+changed client settings records the same ones. A map written by an earlier
+client has no such record, and the receipt then holds the resuming request's.
+The receipt holds
 `job_id`, `jobs_prefix`, `region`, `profile`, `launch_started_at` (UTC, when
 the `launch` command was started; unsharded only), `launched_at` (UTC; absent
 until the launch succeeded),
