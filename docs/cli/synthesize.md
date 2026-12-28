@@ -2405,6 +2405,13 @@ RTL so that the intent is in the source: `leaf u_leaf(.a(a), .b(1'b0),
 `expected_*` request field for an open input — a port that may stay open is
 tied, not left floating.
 
+**Positional connections are only partly checked.** In a positional list
+(`leaf u(a, b, y);`), an empty slot (`leaf u(a, , y);`) is reported for a
+module defined in the netlist, but ports left off the end of a short list are
+not, and a library cell's positional list is not checked at all. A clean
+report is no proof for those instances; connect by name to have every input
+checked.
+
 Never reported: an unconnected *output*, an `inout` pin, or a supply pin
 (Liberty `pg_pin` groups and LEF pins with `USE POWER`/`GROUND`; gate-level
 netlists leave all of these to the power grid). A cell whose pin directions

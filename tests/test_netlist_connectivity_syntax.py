@@ -9,6 +9,8 @@ finding, and none of which may hide one. The scan itself is
 
 from __future__ import annotations
 
+import pytest
+
 from klayout_tools.netlist_connectivity_scan import CellPins, scan_open_inputs
 
 _NAND2 = CellPins(inputs={"A1", "A2"}, outputs={"ZN"})
@@ -158,3 +160,51 @@ endmodule
 """
 
     assert _kinds(_scan(text)) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "8'b 00111111",
+        "8 'b00111111",
+        "8 'sb\n 1",
+        "4'h F",
+        "1'b x",
+        "8'b /* c */ 1",
+        "8'b // c\n 1",
+        "'x",
+        "'Z",
+    ],
+)
+def test_a_literal_is_a_constant_however_it_is_spaced(literal):
+    """White space or a comment between a literal's size, base and digits is
+    legal Verilog, as are SystemVerilog's ``'x``/``'z``: no digit is a net,
+    and an undriven net beside such a literal is still reported."""
+    tied = f"""\
+module top(a, y, oe);
+  input a;
+  output y;
+  output [8:0] oe;
+  wire tie, open;
+  assign tie = {literal};
+  assign oe = {{open, {literal}}};
+  nand2 u (.A1(a), .A2(tie), .ZN(y));
+endmodule
+"""
+    driven = tied.replace("endmodule", "  assign open = a;\nendmodule")
+
+    assert _kinds(_scan(driven)) == ([], [], [])
+    assert [f["net"] for f in _scan(tied)["undriven_nets"]] == ["open"]
+
+
+def test_the_gap_before_a_literal_base_stops_at_a_comment_end():
+    """A number, a comment and a later comment followed by a base are not one
+    literal: the net named between them is still read."""
+    text = """\
+module top(output [8:0] y);
+  wire open;
+  assign y = {1 /* hi */, open, /* lo */ 'b0};
+endmodule
+"""
+
+    assert [f["net"] for f in _scan(text)["undriven_nets"]] == ["open"]

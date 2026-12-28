@@ -30,17 +30,23 @@ def _is_name(tok: _Tok) -> bool:
     return tok.kind in ("ident", "escaped")
 
 
-#: The token pattern: one token per match. A sized constant (``1'b0``,
-#: ``8'hff``, ``2'b1x``) is a single ``number`` token, so an ``x`` or ``z``
-#: digit can never be mistaken for an identifier, and an escaped identifier
-#: (``\\inst/port ``) runs to its terminating whitespace, so an embedded
-#: ``[`` is part of the name.
+#: What may separate a literal's size, base and digits (``8 'b 0011``,
+#: IEEE 1364-2005 3.5.1): white space or comments. The block-comment form
+#: cannot run past its own ``*/`` when a match backtracks.
+_GAP = r"(?:\s|//[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*"
+
+#: The token pattern: one token per match. A constant (``1'b0``, ``8'h ff``,
+#: ``2'b1x``, ``'z``) is a single ``number`` token, so a digit such as ``b``
+#: or ``x`` can never be mistaken for an identifier, and an escaped
+#: identifier (``\\inst/port ``) runs to its terminating whitespace, so an
+#: embedded ``[`` is part of the name.
 _TOKEN_RE = re.compile(
     r"\s+"
     r"|//[^\n]*|/\*.*?\*/"
     r'|"(?:\\.|[^"\\])*"'
     r"|(?P<escaped>\\\S+)"
-    r"|(?P<number>(?:\d[\d_]*)?'[sS]?[bBoOdDhH][0-9a-fA-FxXzZ_?]+|\d[\d_]*)"
+    rf"|(?P<number>(?:\d[\d_]*{_GAP})?'[sS]?[bBoOdDhH]{_GAP}[0-9a-fA-FxXzZ_?]+"
+    r"|'[xXzZ](?![A-Za-z0-9_$])|\d[\d_]*)"
     r"|(?P<ident>[A-Za-z_$][A-Za-z0-9_$]*)"
     r"|(?P<punct>\S)",
     re.DOTALL,
