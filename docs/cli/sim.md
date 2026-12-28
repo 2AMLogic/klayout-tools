@@ -17180,9 +17180,11 @@ both statically — parsed or matched, never imported, executed or evaluated:
    `no_literal_binding`. This appears in `--check-models` output only; a sweep
    still emits nothing for an unknown option.
 2. The **LVS deck closure** (`<variant>.lvs` and the files it includes): the
-   option constants with their defaults, and every `case <CONST>` whose
+   option constants with their defaults, every `case <CONST>` whose
    `when 'value'` branches carry `extract_devices(...('<model>', ...))`
-   declarations map each option value to the device classes it builds. The
+   declarations, and every top-level `if`/`unless` block whose condition
+   compares a bound option constant to literals, map each option value to the
+   device classes it builds (the gates are read since #10341). The
    closure follows active includes only: KLayout's `# %include` lines and
    Ruby's `require_relative`/`require`/`load` outside comments and strings.
    Conditions are not evaluated, so an include inside a block or behind a
@@ -17213,14 +17215,46 @@ Every `extract_devices` in the closure must have the
 `extract_devices(constructor('<model>', ...` shape; any other may declare any
 class, so the whole capability is unknown (`unread_declaration`). A
 declaration establishes that a class is built only as a statement of its own,
-with no modifier and in no block other than the option's `case`. A class
-declared under the selected value only behind a guard (the installed
+with no modifier and in no block other than the option's `case` or gate. A
+class declared under the selected value only behind a guard (the installed
 gf180mcuD's `ppolyf_u_1k_dw`, under `if CONSIDER_DN_DW_FEATURES`) is neither
 built nor excluded: it is listed in the option's `undecided`.
 
-A value of an option builds what the arm each `case` on it takes declares:
-the first `when` listing the value, else the `else`. A model is excluded when
-some listed value builds it and the selected one does not. A class the deck
+**Which deck constructs are read, and what happens to the rest.** The check
+reads two shapes of option-controlled extraction, and nothing else:
+
+- a `case <CONST>` / `when 'value'` block on a bound option constant (above);
+- a top-level `if`/`unless` block (read since #10341) whose condition is one
+  shape of literal comparisons of a *bound* option constant — `unless
+  METAL_LEVEL == '4LM' || METAL_LEVEL == '3LM'`, `if C == 'a' || C == 'b'`,
+  `if C != 'a' && C != 'b'` — together with its `else`, whose body runs under
+  exactly the values the condition excludes. The installed gf180mcu
+  `res_extraction.lvs` gates `rm2`..`rm5` this way rather than by a `case`,
+  so gf180mcuA (`metal_level=3LM`) is shown to build neither `rm3` nor `rm4`,
+  gf180mcuB (`4LM`) not `rm4`, and C/D (`5LM`) both.
+
+Everything else keeps its verdict. A gate on a name bound to no `-rd` switch
+(`if CONSIDER_DN_DW_FEATURES`, which the deck binds with
+`bool_check?($consider_dn_dw_features)`) is no option's, so what it declares at
+top level gets no verdict: the installed `nplus_u` stays `clean` on every
+variant. A gate inside a `case` arm, or any other block, is that branch's own
+code, like the `ppolyf_u_1k_dw` guard: its models stay in the option's
+`undecided`. A condition on a bound option constant that is not one of the
+shapes above (`METAL_LEVEL == '5LM' && CONSIDER_DN_DW_FEATURES`,
+`METAL_LEVEL.start_with?('5')`, two constants, an `==` joined by `&&`), or an
+`elsif` branch, leaves every option it depends on `unknown`
+(`branch_values_not_literal`): their models, the block's included, are
+`undecided`, and `unjudged` when instantiated — never `clean`, never
+excluded. A gate that declares no device (the installed `res_derivations.lvs`
+gates its layer derivations the same way its extractions are gated) is no
+family. A value an option can take is whatever the deck lists for it: a `when`
+literal of any of its `case` blocks (one naming no device included), a literal
+a gate compares it to, or its deck default.
+
+A value of an option builds what the arm each `case` on it takes declares —
+the first `when` listing the value, else the `else` — and what each gate
+holding for it declares. A model is excluded when some listed value builds it
+and the selected one does not. A class the deck
 also extracts outside that option's branches (unconditionally, like `rm1`, or
 under another option), a class only an `else` that no listed value takes
 declares (it is listed in `undecided`), or a name the deck never declares (the
@@ -17228,20 +17262,22 @@ SPICE library's own `cap_mim_1f0_m2m3_noshield` wrapper, say) is never
 excluded.
 Model names are compared without case. Commented-out declarations (`#`,
 `=begin`/`=end`) and calls quoted in a string or heredoc declare nothing. Nothing is hardcoded per PDK: the installed gf180mcuD runset
-yields the `poly_res` and `mim_cap` families (and `metal_top`'s terminal
-resistors), and a changed runner binding in the variant's own files changes
-which models warn.
+yields the `poly_res`, `mim_cap` and `metal_level` families (and `metal_top`'s
+terminal resistors), and a changed runner binding in the variant's own files
+changes which models warn.
 
 **When the check cannot know, it says nothing.** A request without a
 resolvable `models.pdk` (no variant, or one this host cannot resolve — the
 variant is never inferred from another installation), a `models.pdk_root`
 holding several variants with neither `models.pdk` nor `$PDK` naming one
 (`variant_not_selected` — the first by sort order is no evidence), a variant
-without a
-readable LVS runset (sky130A declares no option-controlled families), a
+without a readable LVS runset (sky130A's deck declares devices through
+`Extractor::new` constructors the reader does not attribute:
+`unread_declaration`), a
 runner binding that cannot be read, a `when` clause that is not a literal
 list (a double-quoted value with interpolation or an escape is computed, not
-literal), a selection the deck does not list, or an active include that was not
+literal), an `if`/`unless` condition on an option that is not read (above), a
+selection the deck does not list, or an active include that was not
 read (missing, not UTF-8, a computed path or a guarded load:
 `incomplete_lvs_deck`, since the unread file may declare any class) leave the capability (or the one
 option concerned) *unknown*: no warning is emitted and nothing is
@@ -17369,7 +17405,7 @@ written or submitted.
 | Field | Meaning |
 | --- | --- |
 | `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted); it still holds when `unjudged[]` is non-empty. `clean` — the variant's capability is known, nothing excluded is instantiated and `unjudged[]` is empty, so every referenced model was judged (exit `0`). `not_checked` — the capability is unknown, so nothing was judged, or the capability is known but a referenced model is listed in `unjudged[]` and no warning was emitted, so that model has no verdict (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read or on a model that could not be judged. |
-| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `runset_not_paired`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `option_value_rewritten`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing; `runner_cause` is non-null only with `runner_binding_unreadable`. |
+| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `runset_not_paired`, `no_option_families`, `no_resolved_option`, `unread_declaration`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck's `case` branches list with the models each builds (an option built only by `if`/`unless` gates, such as gf180mcu's `metal_level`, has `{}` here: what its gates build shows in `excluded` and `undecided`), the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `option_value_rewritten`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing; `runner_cause` is non-null only with `runner_binding_unreadable`. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
 | `unjudged` | Referenced models no verdict covers, each with `model`, `option`, `reason` and `instances`; `[]` when every referenced model was judged. With no diagnostic, a non-empty list makes `status` `not_checked` — see "What `--check-models` could not judge" above. |
