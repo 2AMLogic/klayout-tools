@@ -40,6 +40,8 @@ Invariants that live only in code, and must be preserved:
   seeing every port. Its ``_PORT_DECL_RE`` matches signed and escaped ports
   (``\\q.x ;``). A header name without a readable declaration raises (#10963).
 - ``request.fsm_encoding`` (issue #10176): see ``equiv_fsm_reset``.
+- ``request.ignore_gold_x`` (#11742) is off unless asked for, and its report
+  says so: see ``equiv_gold_x``.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
   nothing is ``"inconclusive"``, never ``"equivalent"``. A request that
@@ -53,14 +55,14 @@ Invariants that live only in code, and must be preserved:
   Concurrent runs serialize publication of the report paths and checkpoint
   under ``.klt/equiv/``, including runs under a delegated PEX lock.
 
-Yosys execution lives in ``equiv_yosys``; report and verification helpers
-live in ``equiv_report``, with proof coverage in ``equiv_coverage`` and
-the rerun comparison in ``equiv_rerun``. Names used by callers are re-exported here.
+Yosys execution lives in ``equiv_yosys`` and the combinational run in
+``equiv_combinational``; report and verification helpers live in
+``equiv_report``, with proof coverage in ``equiv_coverage`` and the rerun
+comparison in ``equiv_rerun``. Names used by callers are re-exported here.
 """
 
 from __future__ import annotations
 
-import os
 import subprocess  # noqa: F401 -- tests patch ``equiv.subprocess.run``
 from typing import Any
 
@@ -68,25 +70,22 @@ from . import equiv_sequential
 from ._jsonnum import is_int, is_number
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json, validate_request_shape
-from ._provenance import yosys_version
-from ._yosys_error_messages import yosys_error_message
+from ._yosys_error_messages import yosys_error_message  # noqa: F401 -- test hook
 from .equiv_artifacts import artifact_workspace
-from .equiv_aux import (
-    ProofInputs,
-    _equiv_aux_hash,  # noqa: F401 -- re-exported: test hook
-)
+from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
+from .equiv_combinational import run_combinational
 from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
-from .equiv_opaque import opaque_cell_diagnostic, plan_opaque_cut
+from .equiv_gold_x import resolve_ignore_gold_x
+from .equiv_opaque import plan_opaque_cut
 from .equiv_paths import validate_engine_paths
-from .equiv_pdk import _PdkLiberty, _resolve_request_sides
+from .equiv_pdk import _resolve_request_sides
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
     DEFAULT_SIM_BACKEND,
     SUPPORTED_SIM_BACKENDS,
     confirm_counterexample,
-    replay_evidence_is_untrustworthy,
     resolve_sim_backend,
 )
 from .equiv_report import (  # noqa: F401 -- re-exported: public + test/canonicalizer hooks
@@ -237,6 +236,8 @@ def run_equiv(
 
     ``request.opaque_cut`` (issue #10869) is validated by
     :func:`~klayout_tools.equiv_opaque.plan_opaque_cut` before any proof is built.
+    ``request.ignore_gold_x`` (#11742, ``"yosys"`` only) makes an ``x`` gold
+    output bit a don't-care.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/equiv.md``). Request, engine and artifact errors raise
@@ -276,6 +277,7 @@ def run_equiv(
     port_map = _validate_port_map(request_doc)
     fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
     reset = resolve_reset(request_doc, engine)
+    ignore_gold_x = resolve_ignore_gold_x(request_doc, engine)
     # Issue #10258: last of the request checks, before any engine script is
     # written -- a path Yosys could not open literally is a request error,
     # never a misread file or an injected script command.
@@ -318,7 +320,7 @@ def run_equiv(
                 reset=reset,
             )
         else:
-            report = _run_combinational(
+            report = run_combinational(
                 engine=engine,
                 gold=gold,
                 gate=gate,
@@ -331,131 +333,12 @@ def run_equiv(
                 pdk_liberty=pdk_liberty,
                 request_doc=request_doc,
                 request_dir=request_dir,
+                ignore_gold_x=ignore_gold_x,
+                run_yosys_fn=_run_yosys_subprocess,
+                confirm_fn=confirm_counterexample,
             )
         report["elapsed_s"] = round(report["elapsed_s"] + plan_elapsed, 3)
         return workspace.report(report)
-
-
-def _run_combinational(
-    *,
-    engine: str,
-    gold: dict[str, Any],
-    gate: dict[str, Any],
-    port_map: dict[str, str] | None,
-    output_dir: str,
-    effective_timeout_s: float,
-    sim_backend: str,
-    resume_block: dict[str, Any] | None,
-    yosys_binary: str,
-    pdk_liberty: _PdkLiberty | None,
-    request_doc: dict[str, Any],
-    request_dir: str,
-) -> dict[str, Any]:
-    """The ``engine == "yosys"`` (combinational, Phase 0/1) run: write the
-    ``miter -equiv`` / ``sat -prove-asserts`` script, run Yosys once, classify
-    the result, replay a counterexample, and build the report.
-
-    Lives here rather than in ``equiv_yosys`` because it calls
-    :func:`confirm_counterexample` through this module's namespace, which is
-    the seam ``tests/test_equiv.py`` patches (``equiv.confirm_counterexample``).
-    """
-    # `resume` has no effect on this engine beyond the envelope block --
-    # re-entry *is* the re-run.
-    script_path = os.path.join(output_dir, "equiv.ys")
-    netlist_path = os.path.join(output_dir, "equiv_netlist.v")
-    log_path = os.path.join(output_dir, "equiv.log")
-
-    int_timeout = max(1, round(effective_timeout_s))
-    inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
-    _write_script(
-        script_path=script_path,
-        gold=inputs.gold,
-        gate=inputs.gate,
-        port_map=port_map or {},
-        netlist_path=netlist_path,
-        sat_timeout_s=int_timeout,
-    )
-
-    run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
-    run = run_yosys(script_path, effective_timeout_s, yosys_binary)
-    _write_yosys_log(log_path, run)
-
-    # Issue #2423: re-derive `engine_version` from the *same* binary that was
-    # actually invoked above, so a `request.yosys_binary`/`$KLT_YOSYS_BINARY`
-    # override never reports the bare-PATH `yosys`'s version (or `None`) instead.
-    engine_version = yosys_version(yosys_binary)
-
-    status = "inconclusive"
-    counterexample = None
-    diagnostics: list[dict[str, str]] = []
-    if run.timed_out:
-        diagnostics = [
-            {
-                "severity": "error",
-                "code": "process_timeout",
-                "message": (
-                    f"yosys did not complete within {effective_timeout_s}s "
-                    "(process killed) -- proof is inconclusive, not "
-                    "'equivalent'"
-                ),
-            }
-        ]
-    elif run.returncode != 0:
-        # Issue #9652: stopped at a declared opaque instance -> "inconclusive".
-        opaque = opaque_cell_diagnostic(run.stdout, run.stderr, gold, gate)
-        if opaque is None:
-            message = _sequential_error_message(run.stdout, run.stderr)
-            if message is None:
-                message = yosys_error_message(run.stdout, run.stderr, run.returncode)
-            raise EquivError(message)
-        diagnostics = [opaque]
-    else:
-        status, diagnostics = _classify_sat_result(run.stdout)
-
-        if status == "counterexample":
-            signals = _parse_signal_table(run.stdout)
-            counterexample = _build_counterexample(signals)
-            confirm_counterexample(
-                counterexample=counterexample,
-                netlist_path=netlist_path,
-                output_dir=output_dir,
-                diagnostics=diagnostics,
-                sim_backend=sim_backend,
-                request_doc=request_doc,
-                request_dir=request_dir,
-            )
-            if replay_evidence_is_untrustworthy(counterexample):
-                # Either the replay through the flattened netlists did not
-                # reproduce a diverging output (`counterexample_not_reproduced`,
-                # appended above) -- an unsound `$equiv`/miter artifact, not a
-                # demonstrated functional difference -- or (`sim_backend: "both"`)
-                # the two replay backends disagreed. Either way "inconclusive" is
-                # the honest verdict, as in the sequential engine's stage 2
-                # (equiv_sequential). Never when `confirmed_by_simulation` is
-                # `None` because no simulator was available (e.g. no `iverilog` on
-                # $PATH): no evidence either way, so the solver's verdict stands.
-                status = "inconclusive"
-
-    return _build_report(
-        input_hashes=inputs.verified_hashes(),
-        resume=resume_block,
-        engine=engine,
-        engine_version=engine_version,
-        yosys_binary=yosys_binary,
-        sim_backend=sim_backend,
-        status=status,
-        gold=gold,
-        gate=gate,
-        port_map=port_map,
-        timeout_s=effective_timeout_s,
-        elapsed_s=run.elapsed_s,
-        counterexample=counterexample,
-        diagnostics=diagnostics,
-        script_path=script_path,
-        netlist_path=netlist_path,
-        log_path=log_path,
-        pdk_liberty=pdk_liberty,
-    )
 
 
 def check_equiv_report(report_path: str, request: str) -> dict[str, Any]:
