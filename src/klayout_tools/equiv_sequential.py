@@ -25,6 +25,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
 from .equiv_elaboration import ELABORATION_HASH, prepare_mapped_inputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput
+from .equiv_opaque_sources import PlanningInputs
 from .equiv_pdk import _PdkLiberty
 from .equiv_replay import DEFAULT_SIM_BACKEND
 from .equiv_replay import diverging_names as diverging_names
@@ -32,6 +33,7 @@ from .equiv_replay import (
     run_counterexample_confirmation as run_counterexample_confirmation,
 )
 from .equiv_report import _build_report as _build_report
+from .equiv_report import _equiv_provenance
 from .equiv_reset_start import validate_reset_input
 from .equiv_seq_stage1 import (  # noqa: F401  (re-exported)
     _EQUIV_NONE_FOUND_RE,
@@ -184,6 +186,22 @@ def _run_stage1_refinement(
     return stage1, blacklisted, refinements, active_blacklist_path, total_elapsed_s
 
 
+def _planned_provenance(
+    planning_inputs: PlanningInputs | None,
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    pdk_liberty: _PdkLiberty | None,
+    request_dir: str,
+) -> dict[str, Any] | None:
+    """The provenance binding the report and stage record to the files that
+    elaborated an opaque cut, or ``None`` without one."""
+    if planning_inputs is None:
+        return None
+    provenance = _equiv_provenance(gold, gate, pdk_liberty)
+    provenance["input"].update(planning_inputs.provenance(request_dir))
+    return provenance
+
+
 def _run_sequential(
     *,
     gold: dict[str, Any],
@@ -199,28 +217,20 @@ def _run_sequential(
     pdk_liberty: _PdkLiberty | None,
     request_doc: dict[str, Any],
     request_dir: str,
+    planning_inputs: PlanningInputs | None = None,
     fsm_encoding: FsmEncodingInput | None = None,
     reset: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The ``"yosys-sequential"`` engine's own top-level driver, called from
-    ``run_equiv`` once ``gold``/``gate``/``port_map``/``workspace`` are
-    already resolved -- see this module's docstring, "Engine:
-    yosys-sequential" section, for the two-stage rationale, and
-    "Resumable runs" (issue #2280) for the ``resume`` contract: a
-    fingerprint-matched, log-corroborated ``stage1.commit.json`` skips
-    stage 1 (an ``all_proven`` record yields the final ``"equivalent"``
-    envelope directly; an ``unproven_cells`` record re-enters at stage 2),
-    and every other case re-runs stage 1, committing its own record for
-    the next resume.
+    """Run or resume the sequential proof with one report context for all stages.
 
     ``fsm_encoding`` (issue #10176) is the request's resolved FSM encoding
-    map, or ``None``: it reaches stage 1 (every refinement pass), stage 2
-    and the stage fingerprint, and -- through the report context -- the
-    reset base case every ``"equivalent"`` verdict of a map-based run
-    passes. ``reset`` (issue #11563) is the request's ``request.reset``:
-    it reaches stage 2, the stage fingerprint and the report's echo, and
-    its port is checked against the flattened netlist as soon as stage 1
-    has written it, live or resumed."""
+    map, or ``None``: it reaches stage 1 (every refinement pass), stage 2,
+    the stage fingerprint and, through the report context, the reset base
+    case every ``"equivalent"`` verdict of a map-based run passes.
+    ``reset`` (issue #11563) is the request's ``request.reset``: it reaches
+    stage 2, the stage fingerprint and the report's echo, and its port is
+    checked against the flattened netlist once stage 1 has written it,
+    live or resumed."""
     output_dir = str(workspace.path)
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
@@ -231,6 +241,9 @@ def _run_sequential(
 
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
+    provenance = _planned_provenance(
+        planning_inputs, gold, gate, pdk_liberty, request_dir
+    )
     report_ctx = _SequentialReportContext(
         engine=engine,
         engine_version=engine_version,
@@ -250,6 +263,7 @@ def _run_sequential(
         output_dir=output_dir,
         run_yosys=_run_yosys_subprocess,
         pdk_liberty=pdk_liberty,
+        provenance=provenance,
         reset=reset,
     )
     report_ctx, preparation_elapsed, stopped = prepare_mapped_inputs(
@@ -271,6 +285,9 @@ def _run_sequential(
         elaboration_hash=elaboration_hash,
         reset=reset,
     )
+    # After every input hash above, so that all of them name what was planned.
+    if planning_inputs is not None:
+        planning_inputs.check_revision()
 
     stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
@@ -282,21 +299,19 @@ def _run_sequential(
         sides={"gold": gold, "gate": gate} if elaboration_hash is None else {},
     )
 
-    # Stage 1, run as a bounded cut-point refinement loop: each pass drops
-    # the wrongly-paired *internal* wires the previous pass could not prove
-    # (never a top-level port) from `equiv_make`'s matching, so their false
-    # cut points stop poisoning every downstream proof. See this module's
-    # docstring, "Stage 1 cut-point refinement" (issue #1353).
+    # Stage 1, run as a bounded cut-point refinement loop: each pass drops the
+    # wrongly-paired *internal* wires the previous pass could not prove (never a
+    # top-level port) from `equiv_make`'s matching, so their false cut points
+    # stop poisoning every downstream proof (module docstring, issue #1353).
     blacklisted: set[str] = set()
     refinements = 0
     total_elapsed_s = round(preparation_elapsed, 3)
     active_blacklist_path: str | None = None
 
     if stage1_record is not None:
-        # Resume reuse path (issue #2280): reconstruct stage 1's outcome
-        # from the committed record. An `all_proven` record yields the
-        # final envelope directly; an `unproven_cells` record falls
-        # through to stage 2 with the reconstructed state.
+        # Resume reuse path (issue #2280): reconstruct stage 1 from the
+        # committed record. `all_proven` yields the final envelope directly;
+        # `unproven_cells` falls through to stage 2 with the restored state.
         workspace.adopt(stage1_record)
         validate_reset_input(netlist_path, reset)
         (
@@ -367,8 +382,6 @@ def _run_sequential(
             ]
             transition, total_elapsed_s, proven = _run_transition_stage(
                 report_ctx=report_ctx,
-                output_dir=output_dir,
-                effective_timeout_s=effective_timeout_s,
                 diagnostics=diagnostics,
                 total_elapsed_s=total_elapsed_s,
                 stage1_blacklist_path=active_blacklist_path,
@@ -421,8 +434,6 @@ def _run_sequential(
     # timeout) falls through to stage 2 unchanged.
     transition, total_elapsed_s, proven = _run_transition_stage(
         report_ctx=report_ctx,
-        output_dir=output_dir,
-        effective_timeout_s=effective_timeout_s,
         diagnostics=refinement_diagnostics,
         total_elapsed_s=total_elapsed_s,
         stage1_blacklist_path=active_blacklist_path,

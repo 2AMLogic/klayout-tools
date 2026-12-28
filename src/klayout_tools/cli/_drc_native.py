@@ -13,32 +13,15 @@ from typing import Any
 from .. import pdk
 from .._drc_gf180_3lm import configure_prelude
 from ..drc import DrcError
-from ..pdk_native_drc import native_drc_main_script, native_drc_sibling_deck
+from ..pdk_native_drc import (
+    OPT_IN_OFF_VALUES,
+    OPT_IN_SIBLING_DECKS,
+    native_drc_main_script,
+    native_drc_sibling_deck,
+)
 from ..pdk_root_token import expand_pdk_root_token_suffix, place_pdk_root_token
 from . import _request_document as reqdoc
 from ._parsing import parse_deck_options
-
-#: Sibling decks a ``--deck-var`` opts into (issue #9294), keyed by the
-#: resolved PDK variant. sky130A's variant-named ``sky130A.lydrc`` sets its
-#: section switches as Ruby constants (``FEOL = false``), so a ``feol`` ``-rd``
-#: global reaches a deck that never reads it and the MiM ``capm.*`` rules,
-#: which sit in the FEOL section, cannot run through it. The sibling
-#: ``sky130A_mr.drc`` reads ``$feol``/``$beol``/``$offgrid`` but defaults each
-#: to false, so ``deck_vars_defaulted`` names the sections the default deck
-#: keeps on and an opt-in run supplies unless the caller set them. Never
-#: selected on its own: the two decks differ in rule inventory and
-#: implementation.
-_OPT_IN_SIBLINGS: dict[str, dict[str, Any]] = {
-    "sky130A": {
-        "global": "feol",
-        "sibling": "sky130A_mr.drc",
-        "deck_vars_defaulted": {"beol": "true", "offgrid": "true"},
-    },
-}
-
-#: Values that leave an opt-in global off -- the sibling's own
-#: ``$feol == "0" || $feol == "false"`` test, matched without regard to case.
-_OFF_VALUES = ("0", "false")
 
 
 def _family_variant(args: argparse.Namespace) -> tuple[str | None, str | None]:
@@ -93,11 +76,11 @@ def _opt_in_sibling(
     if not deck_vars:
         return None
     info = pdk.find_pdk(variant=variant, root=root)
-    entry = _OPT_IN_SIBLINGS.get(info["variant"])
+    entry = OPT_IN_SIBLING_DECKS.get(info["variant"])
     if entry is None:
         return None
     requested = deck_vars.get(entry["global"])
-    if requested is None or requested.lower() in _OFF_VALUES:
+    if requested is None or requested.lower() in OPT_IN_OFF_VALUES:
         return None
     sibling = native_drc_sibling_deck(
         entry["sibling"], variant=info["variant"], root=root
@@ -138,7 +121,7 @@ def resolve_native_deck(
     ``--deck-file`` wins: a ``$PDK_ROOT/`` token in it is placed first, against
     ``--pdk-root`` alone when given, else the host's own roots (issue #11018),
     and the placed path is what runs. Otherwise an opt-in ``--deck-var`` (issue
-    #9294, :data:`_OPT_IN_SIBLINGS`) selects the PDK's sibling deck with its
+    #9294, :data:`OPT_IN_SIBLING_DECKS`) selects the PDK's sibling deck with its
     defaulted sections merged under the caller's globals. Otherwise the
     variant-named deck (:func:`pdk.drc_deck_file`, unchanged for
     sky130/IHP) is tried, then the PDK's family main script (gf180mcu), whose

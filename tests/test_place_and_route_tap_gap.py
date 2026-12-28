@@ -442,14 +442,18 @@ def test_preflight_announces_with_the_corner_prefix_and_returns_the_slice(
     flagged = _stage(tmp_path, _NINE_TRACK, _OVER_WIDE)
     clear = _stage(tmp_path, _SEVEN_TRACK, _AT_THE_GAP, stem="b")
 
-    (warning,) = preflight_tap_gap(
+    warnings, risk = preflight_tap_gap(
         _NINE_TRACK, None, _power(_NINE_TRACK), *flagged, "ff_125C_5v50"
     )
-    assert preflight_tap_gap(_SEVEN_TRACK, None, _power(_SEVEN_TRACK), *clear) == []
+    assert preflight_tap_gap(_SEVEN_TRACK, None, _power(_SEVEN_TRACK), *clear) == (
+        [],
+        None,
+    )
 
     assert capsys.readouterr().err == (
-        f"klt place-and-route: warning: [ff_125C_5v50] {warning}\n"
+        f"klt place-and-route: warning: [ff_125C_5v50] {warnings[0]}\n"
     )
+    assert _names(risk) == _OVER_WIDE_ORDERED
 
 
 @pytest.mark.parametrize(

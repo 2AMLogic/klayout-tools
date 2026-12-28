@@ -147,8 +147,6 @@ def _write_equiv_blacklist(path: str, names: set[str]) -> None:
 def _run_transition_stage(
     *,
     report_ctx: _SequentialReportContext,
-    output_dir: str,
-    effective_timeout_s: float,
     diagnostics: list[dict[str, str]],
     total_elapsed_s: float,
     stage1_blacklist_path: str | None,
@@ -159,16 +157,7 @@ def _run_transition_stage(
     base case first. Each caller handles the fallback according to whether
     stage 1 completed or timed out."""
 
-    transition = run_transition_check(
-        gold=report_ctx.gold,
-        gate=report_ctx.gate,
-        port_map=report_ctx.port_map or {},
-        output_dir=output_dir,
-        timeout_s=effective_timeout_s,
-        yosys_binary=report_ctx.yosys_binary or "yosys",
-        run_yosys=report_ctx.run_yosys,
-        elaborated_path=report_ctx.elaborated_path,
-    )
+    transition = report_ctx.check_transition()
     total_elapsed_s = round(total_elapsed_s + transition.elapsed_s, 3)
     if transition.status != "proven":
         return transition, total_elapsed_s, None
@@ -227,16 +216,11 @@ class _SequentialReportContext:
     ``fsm_encoding`` (issue #10176) is the request's resolved FSM encoding
     map, ``None`` without one; ``reset`` (issue #11563) is the request's
     ``request.reset``, echoed beside ``induction_depth`` when given.
-    ``output_dir`` is where artifacts go and
-    ``run_yosys`` the caller's resolved Yosys launcher, which the drivers
-    above honor so a patch of ``equiv_sequential._run_yosys_subprocess``
-    reaches them too. :meth:`build` is the one place an ``"equivalent"``
-    envelope is made, so it is where a map-based run proves its reset base
-    case: :func:`klayout_tools.equiv_fsm_reset.run_reset_check` runs there,
-    and a base case that fails or cannot complete turns the status
-    ``"inconclusive"``. A resumed ``all_proven`` record passes through the
-    same door, so a cached stage-1 proof never yields ``"equivalent"`` past
-    a reset state the map does not correspond on.
+
+    Fresh and resumed stage-1 proofs both pass through ``build``. Mapped
+    proofs establish their reset base case there. An opaque cut must prove
+    equivalence from corresponding initial register values using the
+    register-transition check, even when stage 1 discharged every cell.
     """
 
     engine: str
@@ -253,6 +237,7 @@ class _SequentialReportContext:
     netlist_path: str
     resume: dict[str, Any] | None
     pdk_liberty: _PdkLiberty | None
+    provenance: dict[str, Any] | None = None
     fsm_encoding: FsmEncodingInput | None = None
     encfile: str | None = None
     output_dir: str | None = None
@@ -260,6 +245,18 @@ class _SequentialReportContext:
     elaborated_path: str | None = None
     input_hashes: dict[str, str | None] | None = None
     reset: dict[str, Any] | None = None
+
+    def check_transition(self) -> TransitionOutcome:
+        return run_transition_check(
+            gold=self.gold,
+            gate=self.gate,
+            port_map=self.port_map or {},
+            output_dir=self.output_dir or ".",
+            timeout_s=self.timeout_s,
+            yosys_binary=self.yosys_binary or "yosys",
+            run_yosys=self.run_yosys,
+            elaborated_path=self.elaborated_path,
+        )
 
     def build(
         self,
@@ -273,6 +270,24 @@ class _SequentialReportContext:
         stage1_blacklist_path: str | None = None,
         transition: TransitionOutcome | None = None,
     ) -> dict[str, Any]:
+        if (
+            status == "equivalent"
+            and self.gold.get("opaque_cut")
+            and transition is None
+        ):
+            # equiv_induct proves a step under prior agreement. A macro can
+            # sample a differing input before that agreement first holds.
+            transition = self.check_transition()
+            elapsed_s = round(elapsed_s + transition.elapsed_s, 3)
+            if transition.status != "proven":
+                status = "inconclusive"
+                diagnostics = diagnostics + [
+                    {
+                        **transition.diagnostic,
+                        "message": "Could not prove the cut from corresponding "
+                        f"initial states: {transition.block['reason']}",
+                    }
+                ]
         reset = None
         if status == "equivalent" and self.fsm_encoding is not None:
             reset = run_reset_check(self, stage1_blacklist_path)
@@ -285,6 +300,7 @@ class _SequentialReportContext:
         report = _build_report(
             resume=self.resume,
             pdk_liberty=self.pdk_liberty,
+            provenance=self.provenance,
             engine=self.engine,
             engine_version=self.engine_version,
             yosys_binary=self.yosys_binary,
@@ -415,23 +431,11 @@ def _resume_report_from_committed_stage1(
     resume_diagnostics: list[dict[str, str]],
     elapsed_s: float = 0.0,
 ) -> tuple[dict[str, Any] | None, set[str], int, str | None]:
-    """Adopt a loader-validated stage-1 commit record (issue #2280): the
-    committed record IS stage 1's outcome, so reconstruct the exact
-    post-stage-1 state the interrupted run left -- blacklisted set,
-    refinement count, refinement diagnostic, blacklist artifact -- without
-    re-running Yosys. The loader has already corroborated the recorded
-    classification against the committed log's own bytes, which is what
-    makes this reconstruction safe to trust (see
-    :func:`load_committed_stage1`).
+    """Restore the blacklist and refinement count of a log-verified checkpoint.
 
-    Returns ``(report, blacklisted, refinements, active_blacklist_path)``
-    where ``report`` is the final ``"equivalent"`` envelope when the
-    record's classification is ``all_proven`` (the run is done -- stage 2
-    must not run; for a map-based run, issue #10176, it still passes the
-    reset base case inside :meth:`_SequentialReportContext.build`, which a
-    cached stage-1 proof never skips), or ``None`` when it is
-    ``unproven_cells`` and the caller falls through to stage 2 with the
-    reconstructed state.
+    An ``all_proven`` record uses the same verdict checks as a live proof,
+    including a cut's register correspondence or a map's reset base case.
+    An ``unproven_cells`` record returns the restored state for the fallback.
     """
     blacklisted = set(stage1_record["blacklist"])
     refinements = stage1_record["refinements"]

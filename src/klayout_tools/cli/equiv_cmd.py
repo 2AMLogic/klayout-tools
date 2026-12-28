@@ -6,13 +6,11 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/equiv.md`` for the full table):
     0 - proven equivalent (``status: "equivalent"``)
-    1 - failed to run at once (bad request, unresolvable/unreadable RTL
+    1 - failed to run (bad request, unresolvable/unreadable RTL
         source, unsupported engine, a sequential design in this
-        combinational-only MVP's scope, a Yosys elaboration/miter error, or
-        a missing ``yosys`` binary), or after waiting for another run that
-        still owns the ``.klt/equiv/`` artifact directory (``error.code``
-        ``outdir_locked``, issue #11349) -- returned by ``emit_error`` as
-        ``output.ERROR_EXIT_CODE``
+        combinational-only engine, a Yosys elaboration/miter error, a missing
+        ``yosys`` binary, or an output lock failure). Returned by
+        ``emit_error`` as ``output.ERROR_EXIT_CODE``.
     3 - ran successfully, proven non-equivalent (``status: "counterexample"``)
     4 - ran but the proof is inconclusive -- solver or process timeout
         (``status: "inconclusive"``); never ``0``
@@ -85,7 +83,9 @@ def run(args: argparse.Namespace) -> int:
             resume=args.resume,
         )
     except EquivError as exc:
-        return emit_error("equiv", str(exc), args.format, code=exc.code)
+        return emit_error(
+            "equiv", str(exc), args.format, code=exc.code, details=exc.details
+        )
 
     emit_success(report, args.format, _print_text)
 
@@ -111,7 +111,9 @@ def _run_check(args: argparse.Namespace) -> int:
         else:
             result = check_equiv_report(args.check, args.request)
     except EquivError as exc:
-        return emit_error("equiv", str(exc), args.format, code=exc.code)
+        return emit_error(
+            "equiv", str(exc), args.format, code=exc.code, details=exc.details
+        )
 
     emit_success(
         result, args.format, render_rerun_drift if args.rerun else render_check_text
@@ -145,6 +147,7 @@ def _print_text(report: dict) -> None:
         reset = report["reset"]
         print(f"reset: input={reset['input']} active_level={reset['active_level']}")
     print(f"status: {report['status']}")
+    _print_opaque_cut(report["gold"].get("opaque_cut"))
     print(f"timeout_s: {report['timeout_s']}  elapsed_s: {report['elapsed_s']}")
     _print_resume_line(report.get("resume"))
     _print_reset_check(report.get("reset_check"))
@@ -154,6 +157,17 @@ def _print_text(report: dict) -> None:
 
     _print_counterexample(report["counterexample"])
     _print_artifacts(report["artifacts"])
+
+
+def _print_opaque_cut(cut: dict | None) -> None:
+    """Issue #10869: a verdict around a cut instance is relative to it, so name
+    the instance and the assumption next to the status."""
+    if cut is None:
+        return
+    print(
+        f"opaque_cut: instance={cut['instance']}  module={cut['module']}  "
+        "(verdict assumes both sides instantiate the same macro)"
+    )
 
 
 def _print_vectors(entry: dict, prefix: str = "") -> None:

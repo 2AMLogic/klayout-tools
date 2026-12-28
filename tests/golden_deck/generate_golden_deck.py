@@ -74,7 +74,7 @@ REPO_ROOT = GOLDEN_DECK_DIR.parent.parent
 sys.path[0:0] = [str(REPO_ROOT / "src"), str(GOLDEN_DECK_DIR)]
 
 from _allowed_checks import ALLOWED_CHECKS  # noqa: E402  (data table; see below)
-from _gf180mcu_esd_gr_fixtures import GF180MCU_ESD_GR_FIXTURES  # noqa: E402
+from _gf180mcu_fixtures import GF180MCU_FIXTURES  # noqa: E402
 from _golden_exemptions import (  # noqa: E402
     _COMP_COVERAGE_RULE_ID,
     _exempt_comp_from_df12,
@@ -865,7 +865,7 @@ _DERIVED_LAYER_FIXTURES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
 }
 
 
-_DERIVED_LAYER_FIXTURES.update(GF180MCU_ESD_GR_FIXTURES)
+_DERIVED_LAYER_FIXTURES.update(GF180MCU_FIXTURES)
 
 
 def _add_cut_landings(

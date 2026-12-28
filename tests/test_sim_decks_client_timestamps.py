@@ -6,7 +6,7 @@ from collections import defaultdict
 
 import pytest
 
-from helpers.batch_memory_fakes import CLIENT_TIMESTAMP_FIELDS
+from helpers.batch_memory_fakes import CLIENT_TIMESTAMP_FIELDS, stub_job_exists
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks_reattach
 from test_sim_batch import _fake_clock
@@ -123,7 +123,7 @@ def test_partial_attach_keeps_the_terminal_read_when_a_job_disappears(
     monkeypatch.setattr(
         sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
     )
-    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: False)
+    stub_job_exists(monkeypatch, lambda job: False)
     monkeypatch.setattr(sb, "_utc_now", _fake_clock())
     report = _run(
         tmp_path,

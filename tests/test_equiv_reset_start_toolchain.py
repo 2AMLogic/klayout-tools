@@ -17,8 +17,10 @@ from pathlib import Path
 import pytest
 
 from klayout_tools.cli import main
-from klayout_tools.equiv import run_equiv
+from klayout_tools.equiv import check_equiv_report, run_equiv
 from klayout_tools.equiv_reset_start import RESET_CYCLES
+from test_equiv_opaque_cut import _commit
+from test_equiv_opaque_cut import _request as _cut_request
 
 HAVE_YOSYS = shutil.which("yosys") is not None
 HAVE_IVERILOG = shutil.which("iverilog") is not None
@@ -293,3 +295,49 @@ def test_replay_backends_agree_from_the_reset_on(tmp_path):
         (entry["cycle"], entry["explained_by"])
         for entry in cross_check["output_mismatches"]
     ] == [(1, "two_state_backend")] * 2
+
+
+#: A macro behind a synchronous reset, and the logic consuming its output
+#: changed: the pair ``opaque_cut`` (issue #10869) and ``reset`` share.
+_CUT_RESET_GOLD_RTL = """\
+module seq (input wire clk, input wire rst, input wire [3:0] d,
+            output reg [3:0] y);
+  reg [3:0] r;
+  wire [3:0] q;
+  sram_256x32 u_sram (.A(r), .clk(clk), .Q(q));
+  always @(posedge clk) begin
+    if (rst) r <= 4'h0; else r <= d;
+    if (rst) y <= 4'h0; else y <= q;
+  end
+endmodule
+"""
+_CUT_RESET_GATE_RTL = _CUT_RESET_GOLD_RTL.replace("y <= q;", "y <= ~q;")
+
+
+@requires_toolchain
+def test_an_opaque_cut_searches_from_the_named_reset(tmp_path):
+    """Both request fields reach one run: the trace starts with the reset
+    cycles and is replayed around the cut, the report echoes both, and
+    ``--check`` compares both."""
+    request = _cut_request(
+        tmp_path,
+        rtl=_CUT_RESET_GOLD_RTL,
+        gate_rtl=_CUT_RESET_GATE_RTL,
+        opaque_cut="u_sram",
+        reset=_RESET,
+    )
+
+    report = run_equiv(request)
+
+    assert report["status"] == "counterexample"
+    assert report["reset"] == _RESET
+    assert report["gold"]["opaque_cut"]["instance"] == "u_sram"
+    counterexample = report["counterexample"]
+    assert counterexample["reset_cycles"] == RESET_CYCLES
+    assert "y" in counterexample["diverging_outputs"]
+    assert counterexample["confirmed_by_simulation"] is True
+
+    checked = check_equiv_report(_commit(tmp_path, report), request)
+    matches = {check["field"]: check["match"] for check in checked["checks"]}
+    assert checked["status"] == "match"
+    assert matches["reset"] and matches["gold.opaque_cut"]
