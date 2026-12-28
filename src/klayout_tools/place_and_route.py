@@ -443,7 +443,7 @@ def load_request(
         request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
     )
     validate_threads(request, threads)
-    validate_dont_touch(request.get("dont_touch"))  # issue #11745, also `--check`
+    validate_dont_touch(request)  # issue #11745, also `--check`
     if "stage_timeout_s" in request:
         _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
     _validate_outputs(request, request_path)

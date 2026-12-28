@@ -5576,16 +5576,16 @@ separately, so a net listed as an instance (or the reverse) is unresolved.
 OpenROAD's own `set_dont_touch` only warns about an unknown name, which is why
 `klt` does not use it.
 
-**When it applies.** Names are resolved right after `link_design`. The
-OpenDB do-not-touch flag is set at the end of the `floorplan` stage, after the
-power grid has connected supplies and before any step that can resize, buffer,
-replace or remove a cell. The flag is stored in the stage checkpoints, so
-`place`, `cts` and `route` run under it. `global_connect` skips a
-do-not-touch instance, so where the `route` stage connects supplies the
-instance flags are held off for that call alone. Protected instances are
-still placed, moved by legalization and routed. The response echoes the lists,
-repeats removed, as `applied.dont_touch`; without the field, the stage scripts
-and the response are unchanged.
+**When it applies.** The flow resolves the names and sets the OpenDB
+do-not-touch flags immediately after `link_design`, before tap-cell insertion
+can clean up instances with tap or endcap name prefixes. Stage checkpoints
+carry those flags into `place`, `cts` and `route`. During `global_connect`,
+the flow temporarily lifts instance flags to wire their supply pins. If a
+global connection rule targets a protected net, the run fails with the rail's
+name. This applies to both an explicit power grid and the route-stage row-rail
+fallback. Remove the named rail from `dont_touch.nets` to allow supply wiring.
+Protected instances are still placed, moved by legalization and routed. The
+response echoes the lists with repeats removed as `applied.dont_touch`.
 
 **What protection can stop.** The engine does not work around a protected
 object: a step that would have to change one fails the run. Its error names
@@ -5594,6 +5594,7 @@ the object, and `klt` adds a clause pointing here. Reproduced on OpenROAD
 
 | Protected | Failing stage | Engine error |
 |---|---|---|
+| an instance targeted by tap-cell cleanup | `floorplan` (`tapcell`) | `ODB-0362` |
 | a load on a net that needs buffering (high fanout) | `place` (`repair_design`) | `RSZ-3006`, after `ODB-1211` names the load pin |
 | a flip-flop, or any instance, clocked by a tree `cts` builds | `cts` | `ODB-0370` |
 | a clock net `cts` builds a tree on | `cts` | `ODB-0372` |

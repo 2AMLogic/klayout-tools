@@ -1,27 +1,17 @@
 """``request.dont_touch``: keep named instances and nets as they are through
 the resizer and clock-tree synthesis (issue #11745).
 
-The generated stage scripts gain three things, and only when the request lists
-a name (:meth:`DontTouch.stage_lines`):
-
-* Right after ``link_design``, every name is resolved against the linked design
-  with OpenDB's exact lookups, never a pattern. OpenROAD's own
-  ``set_dont_touch`` is not used: it glob-matches, and an unknown name is only
-  a warning. A name that resolves to nothing, or to several objects, stops the
-  session with a marker block :func:`dont_touch_link_error` reads.
-* At the end of the ``floorplan`` stage the resolved objects get OpenDB's
-  do-not-touch flag, which ``write_db``/``read_db`` carry into later stages.
-  Not earlier: ``global_connect`` skips a do-not-touch instance (``ODB-0383``),
-  which would leave its supply pins unconnected. Nothing before that point
-  resizes, buffers or removes a cell.
-* For the same reason the ``route`` stage holds the instance flags off for its
-  own ``global_connect`` calls (the row-rail fallback connects supplies there
-  for the first time).
+Resolve and flag the exact OpenDB objects immediately after ``link_design``,
+before operations such as tap-cell cleanup can delete an instance. Stage
+checkpoints carry the flags forward. Where the flow runs ``global_connect``,
+it temporarily lifts the instance flags to connect their supply pins. A
+protected target net conflicts with that wiring and fails the stage explicitly.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,7 +22,7 @@ from .place_and_route_base import PlaceAndRouteError
 _KINDS = ("instances", "nets")
 _CHECK_BEGIN = "===KLT_PNR_DONT_TOUCH_CHECK_BEGIN==="
 _CHECK_END = "===KLT_PNR_DONT_TOUCH_CHECK_END==="
-#: Exit status of the session that check stops, before any stage work.
+#: Exit status when a stage detects a request conflict.
 _CHECK_EXIT_CODE = 3
 
 # OpenDB keeps some names escaped (an escaped identifier `\reg[3] ` links as
@@ -53,15 +43,29 @@ proc klt_dont_touch_resolve {kind find all names} {
         if {$object ne "NULL"} {
             lappend found $object
         } elseif {![dict exists $plain $name]} {
-            lappend ::klt_dont_touch_bad "$kind\tmissing\t$name"
+            lappend ::klt_dont_touch_bad [list $kind missing $name]
         } elseif {[llength [dict get $plain $name]] != 1} {
-            lappend ::klt_dont_touch_bad "$kind\tambiguous\t$name"
+            lappend ::klt_dont_touch_bad [list $kind ambiguous $name]
         } else {
             lappend found [lindex [dict get $plain $name] 0]
         }
     }
     return $found
 }
+""".strip()
+
+# Encode names so delimiters and line breaks in a name stay inside its record.
+_REJECT_TCL = f"""
+proc klt_dont_touch_reject {{problems}} {{
+    puts "{_CHECK_BEGIN}"
+    foreach problem $problems {{
+        lassign $problem kind reason name
+        set encoded [binary encode hex [encoding convertto utf-8 $name]]
+        puts "$kind\\t$reason\\t$encoded"
+    }}
+    puts "{_CHECK_END}"
+    exit {_CHECK_EXIT_CODE}
+}}
 """.strip()
 
 _APPLY_TCL = (
@@ -72,12 +76,24 @@ _APPLY_TCL = (
 _HELD_CONNECT = "klt_dont_touch_global_connect"
 _HELD_CONNECT_TCL = f"""
 proc {_HELD_CONNECT} {{}} {{
+    set block [ord::get_db_block]
+    set blocked {{}}
+    foreach rule [$block getGlobalConnects] {{
+        set net [$rule getNet]
+        if {{[$net isDoNotTouch]}} {{
+            lappend blocked [list net supply [$net getName]]
+        }}
+    }}
+    if {{[llength $blocked]}} {{ klt_dont_touch_reject [lsort -unique $blocked] }}
     set held {{}}
-    foreach inst [[ord::get_db_block] getInsts] {{
+    foreach inst [$block getInsts] {{
         if {{[$inst isDoNotTouch]}} {{ $inst setDoNotTouch 0; lappend held $inst }}
     }}
-    global_connect
-    foreach inst $held {{ $inst setDoNotTouch 1 }}
+    try {{
+        global_connect
+    }} finally {{
+        foreach inst $held {{ $inst setDoNotTouch 1 }}
+    }}
 }}
 """.strip()
 
@@ -103,28 +119,25 @@ class DontTouch:
 
     def stage_lines(self, stage: str, lines: list[str]) -> list[str]:
         """``stage``'s script with the protection spliced in; ``lines`` itself
-        when no name is listed."""
+        when no change is needed."""
         if not (self.instances or self.nets):
             return lines
         if stage == "floorplan":
-            return self._floorplan_lines(lines)
-        if stage == "route" and self.instances and "global_connect" in lines:
+            linked = 1 + next(
+                i for i, line in enumerate(lines) if line.startswith("link_design ")
+            )
+            lines = [
+                *lines[:linked],
+                *self._check_lines(),
+                *_APPLY_TCL,
+                *lines[linked:],
+            ]
+        elif stage != "route" or "global_connect" not in lines:
+            return lines
+        if "global_connect" in lines:
             held = [_HELD_CONNECT if x == "global_connect" else x for x in lines]
-            return [*_HELD_CONNECT_TCL.splitlines(), *held]
-        return lines
-
-    def _floorplan_lines(self, lines: list[str]) -> list[str]:
-        linked = 1 + next(
-            i for i, line in enumerate(lines) if line.startswith("link_design ")
-        )
-        saved = next(i for i, line in enumerate(lines) if line.startswith("write_db "))
-        return [
-            *lines[:linked],
-            *self._check_lines(),
-            *lines[linked:saved],
-            *_APPLY_TCL,
-            *lines[saved:],
-        ]
+            lines = [*_HELD_CONNECT_TCL.splitlines(), *held]
+        return [*_REJECT_TCL.splitlines(), *lines]
 
     def _check_lines(self) -> list[str]:
         def resolve(kind: str, find: str, every: str, names: tuple[str, ...]) -> str:
@@ -140,20 +153,18 @@ class DontTouch:
             resolve("instance", "findInst", "getInsts", self.instances),
             resolve("net", "findNet", "getNets", self.nets),
             "if {[llength $klt_dont_touch_bad]} {",
-            f'    puts "{_CHECK_BEGIN}"',
-            '    puts [join $klt_dont_touch_bad "\\n"]',
-            f'    puts "{_CHECK_END}"',
-            f"    exit {_CHECK_EXIT_CODE}",
+            "    klt_dont_touch_reject $klt_dont_touch_bad",
             "}",
         ]
 
 
-def validate_dont_touch(raw: Any) -> DontTouch:
+def validate_dont_touch(request: Mapping[str, Any]) -> DontTouch:
     """Shape-validate ``request.dont_touch``: ``{"instances": [...], "nets":
     [...]}``, either list optional. Whether a name exists is checked by the
     ``floorplan`` session, against the linked design."""
-    if raw is None:
+    if "dont_touch" not in request:
         return DontTouch()
+    raw = request["dont_touch"]
     if not isinstance(raw, dict):
         raise PlaceAndRouteError("request.dont_touch must be a JSON object")
     if unknown := sorted(set(raw) - set(_KINDS)):
@@ -173,10 +184,9 @@ def validate_dont_touch(raw: Any) -> DontTouch:
     return DontTouch(requested=True, **lists)
 
 
-def dont_touch_link_error(stdout: str) -> str | None:
-    """The request error for a session the name check stopped, naming every
-    unresolved name, or ``None`` when its block is absent or empty."""
-    block = extract_block(stdout, _CHECK_BEGIN, _CHECK_END)
+def dont_touch_request_error(stdout: str) -> str | None:
+    """Decode a rejected lookup or supply-rail conflict from the engine."""
+    block = extract_block(f"\n{stdout}\n", f"\n{_CHECK_BEGIN}\n", f"\n{_CHECK_END}\n")
     if block is None:
         return None
     problems = []
@@ -184,13 +194,22 @@ def dont_touch_link_error(stdout: str) -> str | None:
         parts = line.split("\t", 2)
         if len(parts) != 3:
             continue
-        kind, problem, name = parts
-        why = (
-            "is not in the linked design"
-            if problem == "missing"
-            else f"matches more than one {kind} once escapes are removed"
-        )
-        problems.append(f"request.dont_touch.{kind}s: {kind} '{name}' {why}")
+        kind, problem, encoded = parts
+        try:
+            name = bytes.fromhex(encoded).decode("utf-8")
+        except ValueError:
+            continue
+        reasons = {
+            "missing": "is not in the linked design",
+            "ambiguous": f"matches more than one {kind} once escapes are removed",
+            "supply": (
+                "is a supply rail targeted by global_connect. Remove it from dont_touch"
+            ),
+        }
+        if problem in reasons:
+            problems.append(
+                f"request.dont_touch.{kind}s: {kind} {name!r} {reasons[problem]}"
+            )
     return "; ".join(problems) or None
 
 
@@ -200,7 +219,7 @@ def dont_touch_hint(streams: str) -> str | None:
     if not _BLOCKED_RE.search(streams):
         return None
     return (
-        "a do-not-touch object is in the way: the stage needed to rewire, "
-        "buffer or add a diode to it; if request.dont_touch names it, see "
+        "the stage needed to modify or remove a do-not-touch object; "
+        "if request.dont_touch names it, see "
         "'Protecting instances and nets' in docs/cli/place-and-route.md"
     )

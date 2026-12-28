@@ -441,7 +441,7 @@ def _validate_request_level(
         route_pin_access=route_pin_access,
         route_detailed=route_detailed,
         macro_views=macro_views,
-        dont_touch=validate_dont_touch(request.get("dont_touch")),
+        dont_touch=validate_dont_touch(request),
     )
 
 
