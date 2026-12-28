@@ -120,6 +120,7 @@ def _worst_block(*rows: str) -> str:
 @pytest.mark.parametrize(
     ("value", "message"),
     [
+        (None, "constraints.report_paths[0].max_paths must be an integer"),
         (True, "constraints.report_paths[0].max_paths must be an integer"),
         (2.0, "constraints.report_paths[0].max_paths must be an integer"),
         ("3", "constraints.report_paths[0].max_paths must be an integer"),

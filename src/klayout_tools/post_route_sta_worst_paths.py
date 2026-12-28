@@ -93,11 +93,11 @@ _SIDES = (("setup", "max"), ("hold", "min"))
 
 def _validate_entry_extras(entry: dict[str, Any], field: str) -> dict[str, Any]:
     """``max_paths`` (issue #11198): optional integer in ``[1, MAX_PATHS]``
-    (``bool`` excluded, as for ``max_violating_endpoints``); omitted means
-    the one-record query."""
-    value = entry.get(MAX_PATHS_KEY)
-    if value is None:
+    (``bool`` excluded). Only an omitted key means the one-record query; an
+    explicit ``null`` is rejected, as that query can report other checks."""
+    if MAX_PATHS_KEY not in entry:
         return {}
+    value = entry[MAX_PATHS_KEY]
     label = f"{field}.{MAX_PATHS_KEY}"
     if not is_int(value):
         raise PostRouteStaError(f"{label} must be an integer")

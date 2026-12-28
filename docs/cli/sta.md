@@ -3208,7 +3208,8 @@ inverter into `ff3/D`. The second-worst endpoint is a row of its own, and the
 unbuffered net shows as `fanout: 5` on the launch stage.
 
 - **The bound.** `max_paths` is an integer from 1 to 100; anything else,
-  `true` included, is a request error naming the entry. Per side the engine
+  `true` and `null` included, is a request error naming the entry (omit the
+  key for the one-record query). Per side the engine
   is asked for up to N paths per path group and one per endpoint; the rows
   are then merged over the path groups, sorted worst first (engine order kept
   on ties), cut to one per endpoint and to N, so N bounds the whole

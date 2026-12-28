@@ -199,10 +199,12 @@ endpoint, every row with its own `stages` block; `from_registers` /
 `to_registers` are alternatives to the `from` / `to` pattern keys. Every
 `stages[]` row -- these and `report_path_stages`' -- gains `fanout`,
 `cap_pf` and `slew_ns`, `null` where the engine's column is blank. No
-`schema_version` bump: a request without the new keys is byte-identical, and
-an older `klt` ignores `max_paths` and the register keys as it ignores any
-unknown entry key, reporting the one-record query -- a reader that asked for
-`worst_paths` treats its absence as "not run". See
+`schema_version` bump: a request without the new keys generates byte-identical
+Tcl (`report_path_stages` excepted: its stage query now sorts by slack). A
+`klt` that has `report_paths` but predates #11198 validates the entry keys, so
+it rejects `max_paths`, `from_registers` and `to_registers` with the entry's
+unknown-key error: a client targeting such a version must omit them or handle
+that rejection. See
 [`docs/cli/sta.md`](cli/sta.md#worst-n-paths-of-a-selection-constraintsreport_pathsmax_paths-issue-11198)'s
 "Worst-N paths of a selection".
 
