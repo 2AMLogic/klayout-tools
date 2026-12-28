@@ -48,6 +48,7 @@ _CONFLICTS = (
     ("--cancel", "cancel"),
     ("--list-jobs", "list_jobs"),
     ("--attach", "attach_job_id"),
+    ("--attach-deck", "attach_decks"),
 )
 
 

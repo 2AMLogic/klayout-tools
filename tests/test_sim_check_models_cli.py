@@ -338,6 +338,7 @@ def test_cli_check_models_rejects_an_unknown_selected_code(
         ["--job-status", "job-1"],
         ["--cancel", "job-1"],
         ["--attach", "job-1"],
+        ["--attach-deck", "deck-1"],
     ],
 )
 def test_cli_check_models_cannot_be_combined_with_other_modes(

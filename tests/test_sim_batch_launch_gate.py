@@ -71,8 +71,8 @@ class _Fleet(_FakeRunner):
 
     Each job's first launch waits until every job's first launch is in
     flight, and is then refused for ``limit`` (``None``: it succeeds). Each
-    job's second launch stays in flight for ``hold_s``, or until ``release``
-    is set, and is refused again (``"refuse"``) or succeeds; the first of
+    job's second launch waits for the optional ``release`` event or barrier,
+    then is refused again (``"refuse"``) or succeeds after ``hold_s``; the first of
     those that succeed runs alone and the others wait until all are in
     flight. Every later launch succeeds at once. ``peak`` is, per attempt,
     the most launches in flight at one time before the first success (which
@@ -208,7 +208,7 @@ def test_without_a_refusal_launches_run_together(tmp_path):
 
 @pytest.mark.parametrize("limit", OTHER_LIMITS)
 def test_other_refusals_leave_launches_together(tmp_path, limit):
-    fleet = _Fleet(limit, "refuse", hold_s=0.1)
+    fleet = _Fleet(limit, "refuse", release=threading.Barrier(len(JOBS)))
     results, clocks = _launch_all(_config(tmp_path, **_ONE_RETRY), fleet)
 
     assert fleet.peak == {1: 4, 2: 4}

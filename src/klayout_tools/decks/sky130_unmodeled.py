@@ -455,30 +455,24 @@ _HV_WELL_UNMODELED_RULES: tuple[str, ...] = (
     "vpp.9",
 )
 
-UNMODELED_RULES: tuple[str, ...] = tuple(
-    # W11 periphery table, hvntm row 7. Neither open KLayout runset emits this id.
-    sorted(_CORE_UNMODELED_RULES + _HV_WELL_UNMODELED_RULES + ("hvntm.7",))
+#: Published W11 periphery rows (``docs/rules/periphery/periphery.csv`` at
+#: skywater-pdk ``9039be3779b9``, block ``(hvntm.-)``) that no open KLayout
+#: runset emits, so the native rule-id snapshot cannot vouch for them
+#: (issue #10997): row 6b (line 1355), p+_tap to hvntm spacing along the
+#: diff-butting edge; row 7 (line 1356), hvntm enclosure of ESD_nwell_tap
+#: inside hvi; row 10 (line 1358), hvntm must overlap hvi. The deck gives
+#: ``hvntm`` only ongrid/angle rules. ``tests/test_drc_sky130_hvntm_published_rows.py``
+#: holds the published row list these must complete.
+_PUBLISHED_ONLY_UNMODELED_RULES: tuple[str, ...] = (
+    "hvntm.6b",
+    "hvntm.7",
+    "hvntm.10",
 )
 
-
-def native_offgrid_aliases() -> dict[str, str]:
-    """Native ``sky130A.lydrc`` OFFGRID output ids -> implementing deck rule (#5254).
-
-    The deck cites the official ``x.1b``/``x.2*``/``x.3a`` rule id in
-    ``provenance.rule_id``, but the native ``.output()`` id is
-    ``<layer>_OFFGRID`` / ``<layer>_angle``, so the native-vs-deck coverage diff
-    (``tests/test_drc_sky130_unmodeled_vs_native.py``) needs this map to see the
-    rule as implemented. Derived from ``sky130_offgrid._OFFGRID_ROWS``, never
-    hand-listed.
-    """
-    # lazy: sky130_offgrid imports this module
-    from .sky130_offgrid import _OFFGRID_ROWS
-
-    return {
-        **{f"{stem}_OFFGRID": f"{stem}.ongrid.1" for stem, *_ in _OFFGRID_ROWS},
-        **{
-            f"{stem}_angle": f"{stem}.angle.1"
-            for stem, _layer, limit, _rid in _OFFGRID_ROWS
-            if limit is not None
-        },
-    }
+UNMODELED_RULES: tuple[str, ...] = tuple(
+    sorted(
+        _CORE_UNMODELED_RULES
+        + _HV_WELL_UNMODELED_RULES
+        + _PUBLISHED_ONLY_UNMODELED_RULES
+    )
+)

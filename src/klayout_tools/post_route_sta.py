@@ -268,6 +268,7 @@ from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, env_provenanc
 from . import _macros_blackbox as macro_blackbox
 from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
+from . import _sta_exceptions as _exceptions
 from . import _sta_generated_clocks as _generated
 from . import _sta_power_report as _power_report
 from . import _sta_reference_pin as _reference_pin
@@ -364,6 +365,10 @@ from ._sta_request_diag import timed_pins as _timed_pins
 from ._sta_request_diag import validate_full_lists as _validate_full_lists
 from ._sta_sdc_check import attach_sdc_drift, resolve_sdc_check
 from ._sta_sdf_request import validate_sdf_request
+from ._sta_spef_net_names import (  # noqa: F401 -- re-exported names
+    _spef_net_names,
+    _unescape_spef_name,
+)
 from ._sta_work_dir import resolve_work_dir
 from ._tcl import tcl_literal as _tcl_literal
 from .env_provenance_repo import output_root
@@ -467,21 +472,8 @@ _SETUP_VIOLATIONS_END = "===KLT_STA_SETUP_VIOLATIONS_END==="
 _HOLD_VIOLATIONS_BEGIN = "===KLT_STA_HOLD_VIOLATIONS_BEGIN==="
 _HOLD_VIOLATIONS_END = "===KLT_STA_HOLD_VIOLATIONS_END==="
 _SPEF_NET_CHECK_RE = re.compile(r"(\d+)\s+(\d+)\s+(\d+)\s+(\d+)")
-#: ``*D_NET <name> <total_cap>`` -- the SPEF net-declaration line every
-#: writer (including this repo's own ``extract.py::_write_spef``) emits one
-#: of per net. Used only to recover the *name set* a caller-supplied
-#: ``spef`` file declares, for the net-name-correlation sanity check below --
-#: never to parse capacitance/resistance values.
-_SPEF_D_NET_RE = re.compile(r"^\*D_NET\s+(\S+)", re.MULTILINE)
-#: Reverses ``extract_spef.py``'s ``_spef_name()`` escaping (backslash
-#: before every character outside ``[A-Za-z0-9_]``) -- see
-#: :func:`_unescape_spef_name`.
-_SPEF_ESCAPED_CHAR_RE = re.compile(r"\\(.)")
 #: Liberty cell/pin identifier for ``constraints.driving_cell`` (issue #3742).
 _LIBERTY_IDENT_RE = re.compile(r"[A-Za-z0-9_$.]+")
-#: A ``*NAME_MAP`` entry (``*12 data\[0\]``) and a ``*<n>`` index reference.
-_SPEF_NAME_MAP_ENTRY_RE = re.compile(r"^(\*\d+)\s+(\S+)", re.MULTILINE)
-_SPEF_HEADER_DIVIDER_RE = re.compile(r"^\*DIVIDER\s+(\S)", re.MULTILINE)
 
 #: Brackets the ``read_spef`` call itself, so every diagnostic OpenSTA's own
 #: SPEF *reader* emits while parsing the file lands in one delimited stdout
@@ -696,6 +688,7 @@ def run_sta(
         ),
         false_path_from=_validate_false_path_from(request["constraints"], clock_port),
         false_path_edges=_validate_false_path_edges(request["constraints"]),
+        false_paths=_exceptions.validate_false_paths(request["constraints"]),
         report_instances=_validate_report_instances(request["constraints"]),
         selected_paths=_selected.validate_report_paths(request["constraints"]),
     )
@@ -710,6 +703,7 @@ def run_sta(
     power_activity = _validate_power_activity(request["constraints"])
     clock_uncertainty = _validate_clock_uncertainty(request["constraints"])
     multicycle = _validate_multicycle_paths(request["constraints"])
+    path_delays = _exceptions.validate_path_delays(request["constraints"])
     timing_derate = _derate.validate_timing_derate(request["constraints"])
     sdc_path = resolve_sdc_check(request.get("sdc_check"), request_dir)
 
@@ -801,6 +795,7 @@ def run_sta(
         clock_uncertainty=clock_uncertainty,
         clock_transition=clock_transition,
         multicycle=multicycle,
+        path_delays=path_delays,
         timing_derate=timing_derate,
         output_dir=output_dir,
         input_path=input_path,
@@ -996,6 +991,7 @@ class _StaConstraints:
     max_violating_endpoints: int | None
     false_path_from: list[str] | None
     false_path_edges: list[dict[str, str]] | None
+    false_paths: list[dict[str, Any]] | None  # `constraints.false_paths` (#11551)
     report_instances: list[str] | None
     selected_paths: list[dict[str, Any]] | None  # `constraints.report_paths`
 
@@ -1038,6 +1034,7 @@ class _StaRunConfig:
     clock_uncertainty: dict[str, float | None] | None
     clock_transition: float | None
     multicycle: list[dict[str, Any]] | None
+    path_delays: list[dict[str, Any]] | None
     timing_derate: dict[str, float | None] | None
     output_dir: str
     input_path: str
@@ -1220,6 +1217,7 @@ def _dispatch_sta(
         "generated_clocks",
         "violating_endpoints",
         "derived_input_delays",
+        "path_delays",
     ):
         if field in corner_fields:
             response[field] = corner_fields[field]
@@ -1316,6 +1314,11 @@ def _run_corner_session(
     script_path = os.path.join(output_dir, f"sta_{script_tag}.tcl")
     metrics_path = os.path.join(output_dir, f"{script_tag}_metrics.json")
     mcp_lines = _multicycle_lines(run.multicycle)
+    # Issue #11551: both blocks after the parasitics and derived delays,
+    # ahead of the multicycle measurement.
+    exception_lines = _exceptions.session_lines(
+        constraints.false_paths, run.path_delays
+    )
     sdf_path: str | None = None
     if sdf_stem is not None:
         sdf_path = os.path.join(output_dir, f"{sdf_stem}.{corner}.sdf")
@@ -1381,6 +1384,7 @@ def _run_corner_session(
         clock_uncertainty=run.clock_uncertainty,
         clock_transition=run.clock_transition,
         multicycle_lines=mcp_lines,
+        exception_lines=exception_lines,
         timing_derate=run.timing_derate,
     )
     write_script(script_path, lines, label="sta", error_cls=PostRouteStaError)
@@ -1405,6 +1409,7 @@ def _run_corner_session(
         _reference_pin.check_errors(stdout, run.reference_objects)  # #11037
         _selected.check_selected_path_errors(stdout)
         _multicycle.check_multicycle_errors(stdout, run.multicycle)
+        _exceptions.check_errors(stdout, run.path_delays, constraints.false_paths)
         _derived.check(stdout)
         if completed.returncode != 0:
             raise PostRouteStaError(
@@ -1538,6 +1543,9 @@ def _run_corner_session(
         _multicycle.multicycle_session_fields(
             stdout, run.multicycle, lines, output_dir, script_tag, has_def
         )
+    )
+    corner_fields.update(
+        _exceptions.path_delay_corner_field(stdout, run.path_delays)  # issue #11551
     )
 
     resolution = {"corner": corner, "liberty_path": liberty_path, "pdk_info": pdk_info}
@@ -2763,6 +2771,7 @@ def _build_sta_session_lines(
     clock_uncertainty: dict[str, float | None] | None = None,
     clock_transition: float | None = None,
     multicycle_lines: list[str] | None = None,
+    exception_lines: list[str] | None = None,
     timing_derate: dict[str, float | None] | None = None,
     false_path_edges: list[dict[str, str]] | None = None,
 ) -> list[str]:
@@ -2807,7 +2816,8 @@ def _build_sta_session_lines(
     # Issue #6921: after the port check and I/O exceptions, before every report.
     parasitics = design.parasitic_lines(ports)
     delays = (input_delays, output_delay_ns, output_delays)
-    lines += _derived.session(multicycle_lines, parasitics, delays, clock_port)
+    session = _derived.session(multicycle_lines, parasitics, delays, clock_port)
+    lines += _exceptions.insert_exception_lines(session, exception_lines)
     lines += [
         "report_worst_slack_metric -setup",
         "report_worst_slack_metric -hold",
@@ -2836,81 +2846,6 @@ def _build_sta_session_lines(
         _generated.session_clock_ports(clock_extras)
     )
     return lines
-
-
-# --------------------------------------------------------------------------- #
-# SPEF net-name parsing
-# --------------------------------------------------------------------------- #
-
-
-def _unescape_spef_name(name: str) -> str:
-    """The exact inverse of ``extract_spef.py``'s ``_spef_name()``: strips
-    the backslash SPEF's own (IEEE 1481-1999) identifier grammar requires
-    before every *special* character (anything outside ``[A-Za-z0-9_]``),
-    e.g. ``a\\[10\\]`` -> ``a[10]``, ``u_sub\\/net`` -> ``u_sub/net``.
-
-    A SPEF-declared ``*D_NET`` name is written *escaped*
-    (:func:`extract_spef._spef_name`'s own docstring: "Reading tools strip
-    the backslashes back off, so the name an STA session matches against its
-    own netlist is the unescaped one"). :func:`_spef_net_names` must apply
-    this before a recovered name keys the Tcl array behind
-    :func:`_spef_net_check_lines`'s correlation check, or every name with a
-    SPEF-reserved character (bus-index brackets, hierarchical-path slashes,
-    ...) silently fails to correlate against the design's real, unescaped
-    net names (issue #1422: ~51% vs. a true ~99.5% structural agreement on
-    a real routed design, split exactly along "name contains `[`/`]`/`/`")."""
-    return _SPEF_ESCAPED_CHAR_RE.sub(r"\1", name)
-
-
-def _spef_net_names(spef_path: str) -> list[str]:
-    """Recover the net *name set* a caller-supplied ``spef`` file declares,
-    by scanning its own ``*D_NET <name> <total_cap>`` lines (the SPEF net-
-    declaration line every writer -- including this repo's own
-    ``extract.py::_write_spef`` -- emits one of per net), then un-escaping
-    each recovered name (:func:`_unescape_spef_name`) back to its real,
-    design-side spelling. Used only to feed :func:`_spef_net_check_lines`'s
-    correlation check; never to parse capacitance/resistance values. Raises
-    :class:`PostRouteStaError` if the file cannot be read."""
-    try:
-        with open(spef_path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError as exc:
-        raise PostRouteStaError(f"could not read spef '{spef_path}': {exc}") from exc
-    name_map = _spef_name_map(text)
-    divider_match = _SPEF_HEADER_DIVIDER_RE.search(text)
-    divider = divider_match.group(1) if divider_match else "/"
-    names: set[str] = set()
-    for raw in _SPEF_D_NET_RE.findall(text):
-        # A name-mapped SPEF (OpenROAD's ``write_spef``) declares nets as
-        # ``*D_NET *12 <cap>``; resolve the index through ``*NAME_MAP``
-        # (issue #3742). An unmapped ``*<n>`` is kept verbatim.
-        name = _unescape_spef_name(name_map.get(raw, raw))
-        if divider != "/":
-            # OpenSTA addresses hierarchy with ``/``; translate a header
-            # ``*DIVIDER`` of another character to it.
-            name = name.replace(divider, "/")
-        names.add(name)
-    return sorted(names)
-
-
-def _spef_name_map(text: str) -> dict[str, str]:
-    """``{"*12": "data\\[0\\]", ...}`` from the ``*NAME_MAP`` section (the
-    still-escaped spelling; the caller unescapes), ``{}`` when the SPEF has
-    none. The section is the run of ``*<n> <name>`` lines after the
-    ``*NAME_MAP`` header; it ends at the first other ``*`` section keyword."""
-    names: dict[str, str] = {}
-    in_map = False
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not in_map:
-            in_map = stripped == "*NAME_MAP"
-            continue
-        match = _SPEF_NAME_MAP_ENTRY_RE.match(stripped)
-        if match:
-            names[match.group(1)] = match.group(2)
-        elif stripped.startswith("*"):
-            break
-    return names
 
 
 # --------------------------------------------------------------------------- #

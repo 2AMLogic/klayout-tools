@@ -31,6 +31,7 @@ identical to what it documents.
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,8 +44,8 @@ from . import (
     sim_provenance,
 )
 from . import sim_staging as sim_staging
-from ._batch_common import apply_unrun_signal
 from ._provenance import sha256_file
+from .sim_batch_unrun_signal import apply_unrun_signal
 from .sim_corner_coverage import (
     _corner_process_sections as _corner_process_sections,
 )
@@ -182,12 +183,15 @@ def remote_entry_environment(
     artifacts_dir: str,
     checkpoint_path: str | None,
     request: dict[str, Any] | None = None,
+    worker_skips: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Build the remote or batch environment for the simulation report.
 
     ``apply_unrun_signal`` preserves the worker identity and adds resume
     details when corners were lost. It uses the retained checkpoint, when
     available, to point a later ``--resume`` at the missing corners.
+    ``worker_skips`` (issue #10998) names the code of each corner the worker
+    skipped itself; those raise the same signal.
     A declared PDK revision is compared with the workers' observed stamps
     in the sibling ``pdk_revision_comparison`` report field.
     """
@@ -199,6 +203,7 @@ def remote_entry_environment(
             corners_lost,
             artifacts_dir,
             checkpoint_path,
+            worker_skips=worker_skips,
         ),
         **sim_provenance.pdk_revision_comparison_environment(
             remote_environment, request

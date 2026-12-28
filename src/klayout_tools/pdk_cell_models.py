@@ -61,6 +61,7 @@ def resolve_cell_models_for_cell_library(
     *,
     variant: str | None = None,
     root: str | None = None,
+    root_label: str | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Resolve ordered behavioural-model sources for ``cell_library``.
 
@@ -82,7 +83,8 @@ def resolve_cell_models_for_cell_library(
     taken from a different install than synthesis used is exactly the
     quietly-wrong-verdict class issue #5782 closes. An explicit ``root``
     always wins: ``find_pdk`` disables the search for it, so the ambiguity
-    refusal never fires when one was pinned.
+    refusal never fires when one was pinned. ``root_label`` is passed to
+    :func:`find_pdk` to name a pinned ``root`` in its failed-search message.
 
     If no PDK install resolves, or its descriptor cannot be loaded, raises
     ``error_cls`` with the lookup error's message. Model resolution failures
@@ -100,7 +102,7 @@ def resolve_cell_models_for_cell_library(
       blackbox has no behaviour, so a view of nothing else is unusable).
     """
     try:
-        info = find_pdk(variant=variant, root=root)
+        info = find_pdk(variant=variant, root=root, root_label=root_label)
     except PdkNotFoundError as exc:
         raise error_cls(str(exc)) from exc
 
