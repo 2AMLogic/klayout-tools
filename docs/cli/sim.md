@@ -13790,13 +13790,30 @@ injection source active in each, and both complex result sets kept. An `ac`
   a non-empty `alter` array of `{target, value, field?}`. `target`/`value` obey
   the `analysis_steps[].alter` rules (top-level `V`/`I`/`R`/`C`/`L` name, finite
   number; no `.param`, `corners.supply_v` or waveform-source targets).
-  `field` is `"ac"` (default — the source's AC magnitude, `alter VINJ ac = 1`;
-  `V`/`I` only) or `"dc"` (`alter R3 = 2k`).
-- **Every pass must alter the same targets.** `alter` persists, so a pass that
-  omitted one would inherit its predecessor's value and depend on pass order;
-  such a request is refused. Passes run serially, in declaration order, inside
-  one corner job, each in a fresh plot (`setplot new`). No operating-point
-  reuse between passes is promised.
+  `field` is `"ac"` or `"dc"`:
+  - `"ac"`: the AC value, of a `V`/`I` source (its AC magnitude,
+    `alter VINJ ac = 1`) or of a resistor (its AC-only resistance,
+    `alter R1 ac = 2000`, which leaves the operating point alone). `C` and `L`
+    have none and are refused.
+  - `"dc"`: the value itself (`alter R3 = 2k`).
+  - `field` defaults to `"ac"` for a `V`/`I` source. **A resistor entry must
+    state it** -- an `R` entry that omits `field` is refused, because the
+    default would change only the AC value where the value itself is the more
+    likely intent.
+- **A resistor's two values are separate targets**, and its AC value sticks
+  once set: after `alter R1 ac = v`, `alter R1 = w` moves DC only (see "A
+  resistor's AC value" under `analysis_steps[]`).
+
+  ```json
+  {"name": "heavy", "alter": [{"target": "R1", "value": 2000, "field": "ac"}]}
+  ```
+
+- **Every pass must alter the same targets** (a target is a name *and* a
+  `field`). `alter` persists, so a pass that omitted one would inherit its
+  predecessor's value and depend on pass order; such a request is refused.
+  Passes run serially, in declaration order, inside one corner job, each in a
+  fresh plot (`setplot new`). No operating-point reuse between passes is
+  promised.
 - Refused before any engine launch: duplicate/malformed passes, a non-`ac`
   analysis, any `measurements[]` entry other than `tian` or a plain `expr`
   (see "DC operating-point scalar" below), `options.waveforms` / `--plot`, `engine: "xyce"`,
@@ -14269,7 +14286,8 @@ error, exit 1).
   - `analysis.args` is a single-line string with no `{...}` brace
     references (see "Failure classification" below).
 - **`alter`** maps a top-level source or passive element (`V`/`I`/`R`/`C`/`L`
-  name) to a finite number. The overrides are applied as `alter` commands
+  name, optionally suffixed `.ac` for a source or resistor, below) to a finite
+  number. The overrides are applied as `alter` commands
   before that step's solve, in declaration order.
   - A source the netlist declares with a `pwl(...)` waveform takes a PWL
     vector instead: `"alter": {"VEN": {"pwl": [t0, v0, t1, v1, ...]}}` (an
@@ -14283,15 +14301,21 @@ error, exit 1).
     earlier step's value unless it alters the element again. Without
     `reset` (below), steps share circuit **and** solver state (each solve
     starts from the previous one's solution).
-  - **`"<SRC>.ac": <number>`** sets a source's **AC magnitude** instead of its
-    DC value, emitted as `alter <SRC> ac = <number>` before that step's
-    analysis (e.g. `{"VDM.ac": 1, "VCM.ac": 0}` for a differential-drive vs.
-    common-mode-drive pair of `ac` steps). Plain `"<SRC>": n` keeps meaning
-    DC; `VDM` and `VDM.ac` may both appear in one step. Only `V`/`I` sources
-    take the suffix, the target must be an element of the netlist, and AC
-    overrides are cumulative like DC ones. The `corners.supply_v` and
-    transient-waveform refusals below protect the DC value and do not apply
-    to `.ac`.
+  - **`"<NAME>.ac": <number>`** sets an element's **AC value** instead of its
+    DC value, emitted as `alter <NAME> ac = <number>` before that step's
+    analysis. Plain `"<NAME>": n` keeps meaning DC, and both may appear in one
+    step. It takes a source or a resistor:
+    - `V`/`I` source: the **AC magnitude** (e.g. `{"VDM.ac": 1, "VCM.ac": 0}`
+      for a differential-drive vs. common-mode-drive pair of `ac` steps).
+    - `R` resistor: the **AC-only resistance** (e.g. `{"R1.ac": 2000}`). The
+      small-signal load changes and the operating point does not, so "same
+      bias, different AC load" needs no duplicated circuit. The netlist card
+      does not need an `ac=` of its own. See "A resistor's AC value" below.
+    - `C` and `L` are refused: ngspice gives them no `ac` parameter.
+
+    The target must be an element of the netlist, and AC overrides are
+    cumulative like DC ones. The `corners.supply_v` and transient-waveform
+    refusals below protect the DC value and do not apply to `.ac`.
   - Refused:
     - a hierarchical or device-parameter target, or any key suffix other
       than `.ac`;
@@ -14306,6 +14330,22 @@ error, exit 1).
       of that name), where `alter` also has no effect -- the same rule and
       the same lexical limits as the supply axis
       ([#2867](https://github.com/2AMLogic/klayout-tools/issues/2867)).
+- **A resistor's AC value**
+  ([#11994](https://github.com/2AMLogic/klayout-tools/issues/11994); behaviour
+  observed on ngspice-47):
+  - A resistor has no AC value of its own until the netlist card gives one
+    (`ac=`) or an `alter` sets one. Until then its AC resistance follows the
+    DC value.
+  - **Once it has one, it sticks.** A later plain `"R1": v` changes DC only;
+    AC stays at the last AC value. The same holds for a card that declares
+    `ac=`. Only `reset: true` returns both to the netlist.
+  - Temperature coefficients and `m=` scale the AC value as they do the DC
+    value.
+  - A behavioural resistor (`r='...'` reading `v()`, `i()`, `temper`, ...) is
+    not alterable, AC or DC: ngspice logs `no such device or model name` and
+    solves at the unaltered value, and klt neither refuses nor flags it
+    ([#12014](https://github.com/2AMLogic/klayout-tools/issues/12014)).
+    An expression over `.param`s alone is an ordinary resistor.
 - **`reset`** (optional boolean, default `false`;
   [#3103](https://github.com/2AMLogic/klayout-tools/issues/3103)): `true`
   starts the step from a freshly parsed circuit, so independent
