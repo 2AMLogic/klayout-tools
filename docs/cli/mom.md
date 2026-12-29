@@ -154,20 +154,18 @@ In an environment without pip (one made by uv), it prints
 `uv tool upgrade` or `uv tool install --reinstall` rebuilds a tool
 environment and can drop a package added that way. To record it as part of
 the tool, or to use `uvx` (whose environments are cached and disposable),
-pass the same requirement with `--with`:
+pass the same requirement with `--with`. Take both values from one
+`klt version --format json` report, so the two builds match: `<commit>` is its
+`git_commit` and `<reinstall_spec>` is its `reinstall_spec`.
 
 ```bash
-uv tool install --reinstall klayout-tools \
+uv tool install --reinstall "<reinstall_spec>" \
   --with "klt-mom-native @ git+https://github.com/2AMLogic/klayout-tools@<commit>#subdirectory=native/mom"
 
-uvx --from klayout-tools \
+uvx --from "<reinstall_spec>" \
   --with "klt-mom-native @ git+https://github.com/2AMLogic/klayout-tools@<commit>#subdirectory=native/mom" \
   klt mom --help
 ```
-
-`klt version --format json` reports `<commit>` as `git_commit`. These examples
-take the latest released `klayout-tools`; to keep a particular build, use its
-`reinstall_spec` from the same report in place of `klayout-tools`.
 
 To confirm the solver runs, save this as `plate.py`, run it with the same
 interpreter, then solve the two plates it writes:
