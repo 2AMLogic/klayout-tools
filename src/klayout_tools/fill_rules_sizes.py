@@ -12,16 +12,15 @@ Headless invariant: only ``klayout.db`` (``Region`` booleans) is used.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from math import ceil
 from typing import Any, NamedTuple
 
 from .fill import FillError
+from .fill_rules_enclosure import dbu_units
 from .fill_rules_file import FillRule
+from .fill_rules_global import GlobalLimits
 from .fill_rules_union import local_origin
 from .fill_windows import Limit, select
-
-#: With a ``top_up``, how many lattice origins per axis the smallest size is
-#: tried from: the shared one and shifts by equal fractions of its pitch.
-_ORIGINS = 2
 
 
 class _Dims(NamedTuple):
@@ -41,7 +40,8 @@ def select_sizes(
     limits: list[Limit],
     dbu: float,
     enclose: Callable[[list[Any]], list[Any]],
-    top_up: Limit | None = None,
+    global_limits: GlobalLimits | None = None,
+    manufacturing_grid_um: float | None = None,
 ) -> tuple[list[list[Any]], list[tuple[tuple[float, float], int]]]:
     """The fill of one rule inside ``free``: ``(split, used)``, the boxes of
     each fill layer in file order and ``(size, shape count)`` of each listed
@@ -52,39 +52,43 @@ def select_sizes(
     one listed size to the next. ``enclose`` returns the sites of one size
     that the rule may use.
 
-    ``top_up`` is a further minimum that only applies once ``limits`` have had
-    their turn: every size is tried again, under the same maximums, while it
-    is unmet. Every tile of both passes is counted in it. Passing one also
-    tries the smallest size from shifted origins (:func:`_passes`) and uses
-    the quicker inside test of :func:`_complement`; without one, sites are
-    found as they are for a ``--rules`` file.
+    With ``global_limits`` both passes obey the chip-wide maximum. After the local
+    goals have had their turn, the global minimum can request more tiles
+    under the same maximums. The preset tries the smallest size from shifted
+    origins (:func:`_passes`) and uses the inside test of :func:`_complement`.
     """
     free_box = free.bbox()
-    gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
+    grid, gap_x, gap_y = _grid_and_gaps(rule, dbu, manufacturing_grid_um)
     sizes = rule.fill_sizes_um
     # Validate every size even when no more fill is needed.
     dimensions = [_dims(rule, i, dbu, gap_x, gap_y) for i in range(len(sizes))]
     reserved = kdb.Region()
     split: list[list[Any]] = [[] for _ in rule.fill_layers]
     counts = [0] * len(sizes)
-    passes = list(_passes(dimensions, anchor, 1 if top_up is None else _ORIGINS))
-    # The extra passes of a ``top_up`` make the site tests the whole cost.
-    outside = None if top_up is None else _complement(kdb, free)
+    passes = list(
+        _passes(dimensions, anchor, grid, shifted=manufacturing_grid_um is not None)
+    )
+    outside = None if global_limits is None else _complement(kdb, free)
     if outside is not None:
         # Overlapping any one reserved box is overlapping their union.
         reserved.merged_semantics = False
     quick = () if outside is None else (outside,)
 
-    def take(goals: list[Limit]) -> None:
+    phases = (limits,) if global_limits is None else global_limits.passes(limits)
+    for goals in phases:
         floors = [limit for limit in goals if not limit.is_max]
         for index, origin in passes:
             if floors and not any(floor.unmet() for floor in floors):
-                return
+                break
             dims = dimensions[index]
+            if global_limits and global_limits.would_exceed_max(
+                2 * dims.width * dims.length
+            ):
+                continue
             sites = enclose(_candidates(kdb, free, reserved, dims, origin, *quick))
             picked = select(sites, goals)
             counts[index] += len(picked)
-            _split(split, picked, dims, anchor[0])
+            _split(split, picked, dims, origin[0])
             # Clip the expanded tiles to the free area's bounds in Python
             # integers before constructing KLayout boxes.
             for tile in picked:
@@ -97,38 +101,48 @@ def select_sizes(
                     )
                 )
 
-    take(limits)
-    if top_up is not None:
-        for tile in (box for boxes in split for box in boxes):
-            top_up.add(top_up.tiling.overlapped(tile))
-        # A window still short of its minimum has taken every site it can, so
-        # only windows that stopped there have any left.
-        spare = any(limit.reached() for limit in limits if not limit.is_max)
-        if top_up.unmet() and spare:
-            take([*limits, top_up])
     used = [(size, count) for size, count in zip(sizes, counts, strict=True) if count]
     return split, used
 
 
 def _passes(
-    dimensions: list[_Dims], anchor: tuple[int, int], origins: int
+    dimensions: list[_Dims], anchor: tuple[int, int], grid: int, *, shifted: bool
 ) -> Iterator[tuple[int, tuple[int, int]]]:
     """``(size index, lattice origin)`` in the order to try them: every size
     from ``anchor``, then the last listed (the smallest) from each shifted
     origin, to reach free space its one lattice steps over."""
+    x, y = (-(-v // grid) * grid for v in anchor)
     for index in range(len(dimensions)):
-        yield index, anchor
-    last = len(dimensions) - 1
-    for row in range(origins):
-        for col in range(origins):
-            if row or col:
-                yield (
-                    last,
-                    (
-                        anchor[0] + col * dimensions[last].pitch_x // origins,
-                        anchor[1] + row * dimensions[last].pitch_y // origins,
-                    ),
-                )
+        yield index, (x, y)
+    if shifted:
+        last = len(dimensions) - 1
+        # Round half a pitch down to a representable manufacturing-grid point.
+        dx = dimensions[last].pitch_x // (2 * grid) * grid
+        dy = dimensions[last].pitch_y // (2 * grid) * grid
+        yield last, (x + dx, y)
+        yield last, (x, y + dy)
+        yield last, (x + dx, y + dy)
+
+
+def _grid_and_gaps(
+    rule: FillRule, dbu: float, manufacturing_grid_um: float | None
+) -> tuple[int, int, int]:
+    """The lattice alignment and minimum gaps, in database units."""
+    if manufacturing_grid_um is None:
+        gx, gy = (round(v / dbu) for v in rule.fill_gap_um)
+        return 1, gx, gy
+
+    # For a grid of p/q DBU in lowest terms, its representable coordinates
+    # are multiples of p DBU. Both ends of every tile must lie on that grid.
+    grid = dbu_units(manufacturing_grid_um, dbu).numerator
+    for size in rule.fill_sizes_um:
+        if any(dbu_units(v, dbu) % grid for v in size):
+            raise FillError(
+                f"layer {rule.name}: fill size {size} um cannot be represented "
+                f"on the {manufacturing_grid_um} um manufacturing grid at dbu {dbu} um"
+            )
+    gx, gy = (ceil(dbu_units(v, dbu) / grid) * grid for v in rule.fill_gap_um)
+    return grid, gx, gy
 
 
 def _dims(rule: FillRule, index: int, dbu: float, gap_x: int, gap_y: int) -> _Dims:

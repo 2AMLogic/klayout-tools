@@ -180,6 +180,13 @@ class Tilings:
     def measuring(self) -> Tiling:
         return self._build(self.window_dbu, self.window_dbu)
 
+    @property
+    def whole(self) -> Tiling:
+        """One window covering the entire fill boundary."""
+        box = self.bounds.bbox()
+        side = max(box.right - box.left, box.top - box.bottom)
+        return self._build(side, side)
+
     def window_of(self, rule: FillRule, kind: str) -> tuple[float, float]:
         """The ``min`` or ``max`` window of ``rule`` in um, and its step: the
         entry's own, else ``--window`` stepping by its own size."""
@@ -236,6 +243,8 @@ class Limit:
         exempt: Sequence[bool],
         missed: str,
         others: Sequence[Area] | None = None,
+        *,
+        min_tolerance: Fraction | int = DENSITY_EPS,
     ) -> None:
         self.tiling = tiling
         self.missed = missed
@@ -244,7 +253,7 @@ class Limit:
         self.others = [0] * len(before) if others is None else others
         target = Fraction(str(density))
         if not self.is_max:
-            target -= DENSITY_EPS
+            target -= min_tolerance
         # Compare coverage * denominator with window area * numerator. This
         # keeps the integer fast path and the same exact threshold when later
         # fill changes a summed layer's coverage to a fractional area.

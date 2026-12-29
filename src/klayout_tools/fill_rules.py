@@ -83,7 +83,7 @@ from .fill import (
 )
 from .fill_rules_enclosure import _drawn_polygons
 from .fill_rules_file import FillRule, FillRules, load_fill_rules
-from .fill_rules_global import GlobalDensity, GlobalTopUp
+from .fill_rules_global import GlobalDensity, GlobalLimits
 from .fill_rules_layer import DENSITY_EPS as DENSITY_EPS
 from .fill_rules_layer import _fill_rule, _level_geometry, _Placement
 from .fill_rules_order import check_producers, fill_order
@@ -207,6 +207,7 @@ def _run(
     top: str | None,
     find_outline: Any = None,
     global_goals: dict[tuple[int, int], GlobalDensity] | None = None,
+    manufacturing_grid_um: float | None = None,
 ) -> dict[str, Any]:
     """Fill parsed ``rules`` and return the report, with ``source`` (which
     PDK or file they came from) among its keys.
@@ -242,14 +243,13 @@ def _run(
         destinations.setdefault(other.layer, []).extend(other.fill_layers)
     placed: dict[tuple[int, int], list[Any]] = {}
     placements: dict[tuple[int, int], _Placement] = {}
-    top_ups: dict[tuple[int, int], GlobalTopUp] = {}
+    limits_by_layer: dict[tuple[int, int], GlobalLimits] = {}
+    search = None if global_goals and boundary is not None else bounds.bbox()
 
     def geometry(
         lay: tuple[int, int], fill_layers: Sequence[tuple[int, int]]
     ) -> list[Any]:
-        return _level_geometry(
-            kdb, layout, top_cell, lay, fill_layers, bounds.bbox(), placed
-        )
+        return _level_geometry(kdb, layout, top_cell, lay, fill_layers, search, placed)
 
     def coverage(lay: tuple[int, int]) -> list[Any]:
         """A summed layer: its drawing and all the fill the file maps to it."""
@@ -257,10 +257,10 @@ def _run(
 
     def place(rule: FillRule) -> None:
         drawn = geometry(rule.layer, rule.fill_layers)
-        top_up = None
+        global_limits = None
         if goal := (global_goals or {}).get(rule.layer):
-            top_up = top_ups[rule.layer] = GlobalTopUp(
-                kdb, layout, top_cell, goal, drawn, bounds, outline
+            global_limits = limits_by_layer[rule.layer] = GlobalLimits(
+                kdb, layout, top_cell, goal, drawn, tilings.whole, search
             )
         placement = _fill_rule(
             kdb,
@@ -274,7 +274,8 @@ def _run(
             coverage,
             file_rules,
             placed,
-            None if top_up is None else top_up.limit,
+            global_limits,
+            manufacturing_grid_um,
         )
         placements[rule.layer] = placement
         placed.update(zip(rule.fill_layers, placement.split, strict=True))
@@ -308,8 +309,8 @@ def _run(
         _rule_entry(rule, placements[rule.layer], tilings, coverage) for rule in entries
     ]
     for rule, report in zip(entries, reports, strict=True):
-        if rule.layer in top_ups:
-            report["global_density"] = top_ups[rule.layer].report()
+        if rule.layer in limits_by_layer:
+            report["global_density"] = limits_by_layer[rule.layer].report()
     _write_fill(layout, top_cell, new_shapes, output_path)
 
     return {

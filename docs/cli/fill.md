@@ -102,8 +102,8 @@ From IHP-Open-PDK at commit `e73adb40`:
 
 | | Metal1-5 | TopMetal1-2 | Rules |
 |---|---|---|---|
-| fill to drawn metal, and to fill already there | 0.42 | 3.0 | `MFil.c`, `TM1Fil.c`, `TM2Fil.c` |
-| fill to fill | 0.6 | 3.0 | JSON `MFil_b` (the layout rules allow 0.42), `TM1Fil.b`, `TM2Fil.b` |
+| fill to drawn metal (datatype 0) | 0.42 | 3.0 | `MFil.c`, `TM1Fil.c`, `TM2Fil.c` |
+| fill to existing and newly placed filler (datatype 22) | 0.6 | 3.0 | JSON `MFil_b` (the layout rules allow 0.42), `TM1Fil.b`, `TM2Fil.b` |
 | fill rectangles `x, y`, in the order tried | 5x2, 2x5, 2x2, 1x1 | 5x10, 10x5, 5x5 | first: JSON `*_size_x`/`_y`; all within widths `MFil.a1`/`a2`, `TM*Fil.a`/`a1` |
 | to `TRANS` (26/0) | 1.0 | 4.9 | `MFil.d`, `TM1Fil.d`, `TM2Fil.d` |
 | global density, min / max | 0.35 / 0.60 | 0.25 / 0.70 | `M1.j`/`k`, `Mn.j`/`k`, `TM1.c`/`d`, `TM2.c`/`d` |
@@ -126,31 +126,40 @@ area; the cell outlines the standard cells carry on `189/4` do not count.
 
 ### Density
 
-The PDK judges `.j`/`.k`/`.c`/`.d` over the whole chip. The preset fills in two
-steps:
+With `--boundary prBoundary`, the global density numerator is the area of all
+drawing and filler in the selected top-cell hierarchy, minus slits. Metal
+outside the boundary counts. The denominator is the selected boundary's
+area. With `--extent`, both the measurement and the placement are confined
+to the requested rectangle.
 
-1. Each `--window` (default 100 um) is filled until it reaches the global
-   minimum, and never past the global maximum.
-2. If the whole boundary is still under the minimum, more fill goes wherever a
-   window's maximum still allows, until the global minimum is met or no site is
-   left. This step is why a window that cannot be filled (under
-   `NoMetFiller`, or in congested routing) need not fail the block.
+1. Each `--window` (default 100 um) aims for its layer's minimum density.
+   A tile must fit under both the window and whole-chip maximums.
+2. If the global minimum is still unmet, the preset adds fill in windows with
+   spare capacity under the same maximums. A blocked window can therefore
+   miss its own goal while the chip meets the global rule.
 
-To use narrow free space, the smallest rectangle is also tried on a lattice
-shifted by half its pitch in `x`, `y` and both.
+New filler vertices lie on the 5 nm manufacturing grid (PDK rule
+`geometry/3_1_offgrid.drc`). To reach narrow channels, the smallest rectangle
+is also tried at half-pitch offsets in x, y and both, aligned to that grid.
+All sites are checked for clearance before placement.
 
-Each layer of the report has the figure the global rule takes, drawing and
-fill minus slits over the fill boundary:
+Each layer reports its global density before and after fill.
 
 ```json
 "global_density": {"before": 0.093828, "after": 0.3503, "min": 0.35,
                    "max": 0.6, "min_reached": true, "max_exceeded": false}
 ```
 
-**`min_reached` and `max_exceeded` answer the PDK's global rule.** `misses`
-are per window: one under the global minimum or over the global maximum, which
-the deck does not flag by itself. Text output adds a `global:` line per layer,
-and `miss: <layer> global min|max` when a global limit is not met.
+`min_reached` and `max_exceeded` use the unrounded global density.
+With a `189/0` chip boundary these are the PDK deck's metal density limits.
+When using the `189/4` fallback or `--extent`, the deck can measure a
+different area. In the absence of `189/0` it takes `EdgeSeal.boundary`
+(`39/4`) or the full layout extent.
+
+`misses` lists windows outside the layer's limits, including a window whose
+goal the whole-chip maximum prevented it from reaching. Text output adds a
+`global:` line per layer and `miss: <layer> global min|max` for a missed
+global limit.
 
 The rest of the report is that of a [rules file](#json) run, with `"pdk"` set
 and no `rules` or `patterns` key.
@@ -166,8 +175,9 @@ and no `rules` or `patterns` key.
 - The PDK's local rule `MFil.h`/`k` (25%-75% over any 800 um window) is not
   checked as such. The default windows are stricter wherever they reach their
   goal; a window in `misses` is worth checking with the deck.
-- The boundary and the drawn geometry should be on the 5 nm manufacturing grid:
-  fill is placed from them.
+- The layout database unit must be able to represent the preset tile sizes
+  on the manufacturing grid. A coarser database unit can increase the gap
+  between new tiles to the next representable spacing.
 - Fill is not timing- or coupling-aware, and no slits are added to wide drawn
   metal (`Slt.*`).
 - Run time grows with the area and the number of layers: expect minutes for a

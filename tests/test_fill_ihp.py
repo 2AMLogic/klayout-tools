@@ -32,11 +32,11 @@ def _um(*values):
     return [round(v / DBU) for v in values]
 
 
-def _write(path, shapes, *, boundary=(189, 4), die=(0, 0, 60, 60)):
+def _write(path, shapes, *, boundary=(189, 4), die=(0, 0, 60, 60), dbu=DBU):
     """A ``TOP`` cell with its die area on ``boundary`` and ``shapes`` as
     ``{(layer, datatype): [box_um | DPolygon, ...]}``."""
     layout = kdb.Layout()
-    layout.dbu = DBU
+    layout.dbu = dbu
     top = layout.create_cell("TOP")
     if die is not None:
         top.shapes(layout.layer(*boundary)).insert(kdb.DBox(*die))
@@ -147,7 +147,7 @@ def test_spacing_to_drawn_metal_is_reached_but_not_passed(tmp_path, layer, spaci
     """A tight cap on the free area: the nearest tile sits exactly at the
     rule's distance, so the spacing assertion above is not vacuous."""
     wall = 30.0
-    die = (0, 0, wall + spacing * DBU + 12, 20)
+    die = (0, 0, wall + spacing * DBU + 24, 20)
     drawn = {(layer, 0): [(0, 0, wall, 20)]}
     # The wall fills the window well past the minimum, so ask for one window
     # per side of it.
@@ -240,6 +240,20 @@ def test_slits_do_not_count_towards_the_global_density(tmp_path):
     assert whole["after"] == pytest.approx(metal.area() / 60000**2, abs=1e-6)
 
 
+@pytest.mark.parametrize("blocked", [False, True])
+def test_chip_minimum_uses_unrounded_density(tmp_path, blocked):
+    # A 5 nm slit puts the chip less than a window's tolerance below 35%.
+    die = (0, 0, 200, 200)
+    shapes = {(8, 0): [(0, 0, 70, 200)], (8, 24): [(5, 5, 5.005, 5.005)]}
+    if blocked:
+        shapes[(160, 0)] = [die]
+    report, _out = _fill(tmp_path, shapes, die=die, window_um=200, layers=[(8, 0)])
+    entry = _entry(report, 8)
+    assert entry["global_density"]["before"] == 0.35
+    assert entry["global_density"]["min_reached"] == (not blocked)
+    assert entry["fill_shape_count"] == (0 if blocked else 1)
+
+
 def test_unreachable_global_minimum_is_reported(tmp_path, capsys):
     shapes = {(160, 0): [(0, 0, 60, 45)]}
     source = _write(tmp_path / "in.gds", shapes)
@@ -261,25 +275,125 @@ def test_unreachable_global_minimum_is_reported(tmp_path, capsys):
 
 
 def test_drawn_metal_over_the_global_maximum_is_reported(tmp_path):
-    report, _out = _fill(tmp_path, {(8, 0): [(0, 0, 45, 60)]}, layers=[(8, 0)])
+    report, _out = _fill(
+        tmp_path, {(8, 0): [(0, 0, 121, 100)]}, die=(0, 0, 200, 100), layers=[(8, 0)]
+    )
     entry = _entry(report, 8)
     assert entry["global_density"]["max_exceeded"] is True
     assert entry["fill_shape_count"] == 0
-    assert [m["missed"] for m in entry["misses"]] == ["max"]
+    assert [m["missed"] for m in entry["misses"]] == ["max", "min"]
 
 
-def test_small_tiles_reach_a_channel_the_shared_lattice_steps_over(tmp_path):
-    """The free channel at x 10.3..11.5 holds a 1 um tile only between the
-    lattice columns at 9.6 and 11.2 (pitch 1.6 um from the lower-left
-    pocket): the origin shifted by half a pitch puts one at 10.4."""
-    # NoMetFiller everywhere but a 2 um pocket at the origin and the channel.
-    closed = [(2, 0, 10.3, 20), (11.5, 0, 20, 20), (0, 2, 2, 20)]
-    _report, out = _fill(
-        tmp_path, {(160, 0): closed}, die=(0, 0, 20, 20), layers=[(10, 0)]
+@pytest.mark.parametrize("pdk", ["ihp-sg13g2", "ihp-sg13cmos5l"])
+def test_global_cap_stops_an_underfilled_window(tmp_path, pdk):
+    report, out = _fill(
+        tmp_path,
+        {(8, 0): [(0, 0, 90, 100)]},
+        pdk=pdk,
+        die=(0, 0, 200, 100),
+        layers=[(8, 0)],
     )
-    in_channel = [b for b in _shapes(out, 10, 22) if b.left >= 10300]
+    entry = _entry(report, 8)
+    metal = _region(out, 8, 0) + _region(out, 8, 22)
+    assert metal.area() / (200000 * 100000) == pytest.approx(0.6)
+    assert entry["global_density"]["after"] == 0.6
+    assert entry["global_density"]["max_exceeded"] is False
+    assert [(m["missed"], m["density_after"]) for m in entry["misses"]] == [
+        ("max", 0.9),
+        ("min", 0.3),
+    ]
+
+
+@pytest.mark.parametrize("pdk", ["ihp-sg13g2", "ihp-sg13cmos5l"])
+def test_global_density_counts_metal_outside_prboundary(tmp_path, pdk):
+    # Include a crossing box, plus filler and a slit wholly outside the chip.
+    shapes = {
+        (8, 0): [(90, 0, 130, 100)],
+        (8, 22): [(125, 0, 140, 100)],
+        (8, 24): [(125, 0, 130, 100)],
+    }
+    die = (0, 0, 100, 100)
+    source = _write(tmp_path / "in.gds", shapes, boundary=(189, 0), die=die)
+    output = tmp_path / "out.gds"
+    report = run_fill_ihp(source, pdk, str(output), [(8, 0)], boundary="prBoundary")
+    entry = _entry(report, 8)
+    out = _read(output)
+    fill = _region(out, 8, 22)
+    new_fill = fill - _region(_read(source), 8, 22)
+    assert not new_fill.is_empty()
+    assert (new_fill - _region(out, 189, 0)).is_empty()
+    metal = (_region(out, 8, 0) + fill) - _region(out, 8, 24)
+    assert metal.area() / (100000**2) == pytest.approx(0.6)
+    assert entry["global_density"]["before"] == 0.45
+    assert entry["global_density"]["after"] == 0.6
+    assert [m["missed"] for m in entry["misses"]] == ["min"]
+
+    # An explicit extent measures only its requested area.
+    report = run_fill_ihp(source, pdk, str(output), [(8, 0)], extent_um=die)
+    assert _entry(report, 8)["global_density"]["before"] == 0.1
+
+
+@pytest.mark.parametrize("dbu, grid_dbu", [(0.001, 5), (0.002, 5), (0.01, 1)])
+def test_sloped_blocker_keeps_new_tiles_on_the_manufacturing_grid(
+    tmp_path, dbu, grid_dbu
+):
+    vertices = [(0, 0), (1, 0), (2, 1), (2, 100), (0, 100)]
+    shoulder = kdb.DPolygon([kdb.DPoint(x, y) for x, y in vertices])
+    source = _write(
+        tmp_path / "in.gds", {(8, 0): [shoulder]}, die=(0, 0, 100, 100), dbu=dbu
+    )
+    output = tmp_path / "out.gds"
+    run_fill_ihp(source, "ihp-sg13g2", str(output), [(8, 0)], boundary="prBoundary")
+    out = _read(output)
+    tiles = _region(out, 8, 22)
+    assert not tiles.is_empty()
+    assert tiles.grid_check(grid_dbu, grid_dbu).is_empty()
+    assert tiles.separation_check(_region(out, 8, 0), round(0.42 / dbu)).is_empty()
+
+
+@pytest.mark.parametrize("datatype, spacing", [(0, 420), (22, 600)])
+def test_clearance_depends_on_existing_metal_datatype(tmp_path, datatype, spacing):
+    obstacle = (5.42, 0, 10.42, 2)
+    _report, out = _fill(tmp_path, {(8, datatype): [obstacle]}, layers=[(8, 0)])
+    old = kdb.Region(kdb.Box(*_um(*obstacle)))
+    new = _region(out, 8, 22) - old
+    assert not new.is_empty()
+    assert new.separation_check(old, spacing).is_empty()
+    if datatype == 0:
+        assert not new.separation_check(old, spacing + 1).is_empty()
+
+
+@pytest.mark.parametrize("dbu, channel_x", [(0.001, 10.4), (0.0625, 10.5)])
+def test_small_tiles_reach_a_channel_the_shared_lattice_steps_over(
+    tmp_path, dbu, channel_x
+):
+    """The 1 um tile fits in the channel only on a shifted lattice.
+
+    At 62.5 nm per DBU the 5 nm grid is representable every two DBU. The
+    0.6 um gap and half-pitch shift both need to land on that common grid.
+    """
+    closed = [(2, 0, 10.3, 20), (11.6, 0, 20, 20), (0, 2, 2, 20)]
+    source = _write(
+        tmp_path / "in.gds", {(160, 0): closed}, die=(0, 0, 20, 20), dbu=dbu
+    )
+    output = tmp_path / "out.gds"
+    run_fill_ihp(source, "ihp-sg13g2", str(output), [(10, 0)], boundary="prBoundary")
+    fill = _shapes(_read(output), 10, 22)
+    in_channel = [b for b in fill if b.left * dbu >= 10.3]
     assert in_channel
-    assert all((b.left, b.right) == (10400, 11400) for b in in_channel)
+    assert all(
+        (b.left * dbu, b.right * dbu) == (channel_x, channel_x + 1) for b in in_channel
+    )
+
+
+def test_refuses_unrepresentable_preset_tile_without_writing(tmp_path):
+    source = _write(tmp_path / "in.gds", {}, dbu=0.003)
+    output = tmp_path / "out.gds"
+    with pytest.raises(
+        FillError, match="cannot be represented on the 0.005 um manufacturing grid"
+    ):
+        run_fill_ihp(source, "ihp-sg13g2", str(output), [(8, 0)], boundary="prBoundary")
+    assert not output.exists()
 
 
 def test_complement_test_picks_the_same_sites():

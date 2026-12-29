@@ -44,6 +44,9 @@ _METAL_LAYERS = {
     "TopMetal2": 134,
 }
 
+# DRC geometry/3_1_offgrid.drc, rule 3.1: all filler vertices on a 5 nm grid.
+_MANUFACTURING_GRID_UM = 0.005
+
 # Datatypes on those layers (LAYERS): drawing 0, filler 22, nofill 23, slit 24.
 _DRAWING, _FILLER, _NOFILL, _SLIT = 0, 22, 23, 24
 
@@ -148,6 +151,7 @@ def _rule(name: str) -> dict[str, Any]:
         "fill_size_um": [list(size) for size in fill.sizes],
         "fill_gap_um": fill.gap,
         "exclude_layers": [
+            {"layer": [layer, _FILLER], "spacing_um": fill.gap},
             list(_NO_MET_FILLER),
             [layer, _NOFILL],
             [layer, _SLIT],
@@ -161,7 +165,7 @@ def _rule(name: str) -> dict[str, Any]:
 
 def ihp_rules(pdk: str) -> dict[str, Any]:
     """The preset of ``pdk`` as the content of a ``--rules`` file. The
-    whole-boundary top-up (:func:`run_fill_ihp`) is not part of the format."""
+    global limits and manufacturing grid are applied by :func:`run_fill_ihp`."""
     metals = _VARIANT_METALS.get(pdk)
     if metals is None:
         raise FillError(
@@ -207,10 +211,9 @@ def run_fill_ihp(
         "global_density": {"before": f, "after": f, "min": f, "max": f,
                            "min_reached": bool, "max_exceeded": bool}
 
-    the density a global rule takes: drawing and fill, minus slits, over the
-    fill boundary. ``misses`` are windows under the global minimum (the
-    per-window fill goal) or over the global maximum; only
-    ``global_density`` says whether the PDK's global rule is met.
+    Drawing and filler in the selected top cell, minus slits, are divided
+    by the chip boundary area. An explicit extent clips the numerator too.
+    ``misses`` lists windows outside the per-window limits.
 
     Raises :class:`~klayout_tools.fill.FillError` as ``run_fill_rules`` does,
     and for a layer the variant has no metal for.
@@ -237,6 +240,7 @@ def run_fill_ihp(
         top=top,
         find_outline=_outline,
         global_goals=goals,
+        manufacturing_grid_um=_MANUFACTURING_GRID_UM,
     )
     del report["patterns"]
     return report
