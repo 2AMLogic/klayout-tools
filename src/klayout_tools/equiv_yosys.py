@@ -48,6 +48,10 @@ _YOSYS_BINARY_ENV_VAR = "KLT_YOSYS_BINARY"
 
 OPAQUE_CUT_READY = "equiv_opaque_cut_ready"
 
+#: Aborts a proof at an instance of any module Yosys treats as a black box,
+#: however declared (#10911): ``=*`` includes boxed modules, ``*`` does not.
+INSTANCE_GUARD = "select -assert-none =* * %d %C * %i"
+
 #: Unlike ``netgen``/``netgen-lvs`` (issue #2373), there is no known
 #: distro-name collision for any of these three -- a single bare name each.
 _YOSYS_BINARY_NAMES: tuple[str, ...] = ("yosys",)
@@ -283,7 +287,7 @@ def _side_prep_lines(
         else:
             lines = _side_read_lines(side)
             # Module-qualified overrides defer elaboration until hierarchy (#9770).
-            lines += [f"hierarchy -check -top {side['top']}", "proc"]
+            lines += [f"hierarchy -check -top {side['top']}", "proc", INSTANCE_GUARD]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs

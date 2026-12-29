@@ -210,6 +210,31 @@ def test_a_verdict_other_than_equivalent_carries_the_disclosure_too(tmp_path):
     assert _disclosed(report) == [_where("gate", "u_m")]
 
 
+@needs_yosys
+def test_buffered_cut_stops_at_an_unselected_inline_blackbox(tmp_path):
+    spare = "mac u_spare (.clk(clk), .B(d), .Q());"
+    gold = _write(tmp_path / "gold.v", _MACRO + _self_feedback(_PLAIN))
+    gate = _write(tmp_path / "gate.v", _MACRO + _self_feedback(f"{_ONE} {spare}"))
+    liberty = _write(tmp_path / "cells.lib", _LIBERTY)
+    request = _write_request(
+        tmp_path / "eq.json",
+        {
+            "engine": "yosys-sequential",
+            "opaque_cut": "u_m",
+            "gold": {"top": "top", "sources": [gold]},
+            "gate": {"top": "top", "sources": [gate], "liberty": liberty},
+        },
+    )
+
+    report = equiv.run_equiv(request)
+
+    assert report["status"] == "inconclusive"
+    opaque = [d for d in report["diagnostics"] if d["code"] == "opaque_cell_unprovable"]
+    assert len(opaque) == 1
+    assert "'gate.u_spare'" in opaque[0]["message"]
+    assert _disclosed(report) == [_where("gate", "u_m")]
+
+
 #: Buffers on a design input and the clock into the macro, and on a macro
 #: output to a design output.
 _BUFFERS_ELSEWHERE = """\

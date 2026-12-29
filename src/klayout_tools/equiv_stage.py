@@ -48,7 +48,8 @@ _STAGE1_CLASSIFICATIONS = (STAGE1_ALL_PROVEN, STAGE1_UNPROVEN_CELLS)
 
 # Bump when a change to stage 1 invalidates proofs from the previous recipe.
 # Version 2 requires stable input files before committing the proof.
-_STAGE1_PROOF_VERSION = 2
+# Version 3 stops at blackbox instances the request did not declare (#10911).
+_STAGE1_PROOF_VERSION = 3
 
 
 def stage_record_path(output_dir: str, stage: int) -> str:
