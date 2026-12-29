@@ -4961,11 +4961,11 @@ before its first S3 write
   `gf180mcu`, `sg13g2`, `sg13cmos5l`), checked by `sim_batch.batch_pdk_key`
   ([#2727](https://github.com/2AMLogic/klayout-tools/issues/2727)). So
   `ihp-sg13cmos5l` is accepted on `batch` but still refused on `remote`.
-  **SG13CMOS5L on `batch` needs `models.pdk: "ihp-sg13cmos5l"`**: it runs on
-  a separate image profile, so it is not listed in the default image
-  pointer's variant inventory (the one a `--dry-run` reports). The family
-  name `sg13cmos5l` does not select that profile, and is refused wherever that
-  inventory is published, naming the value to use
+  **SG13CMOS5L on `batch` needs `models.pdk: "ihp-sg13cmos5l"`** to select
+  its separate image profile. The default image pointer's variant inventory
+  omits SG13CMOS5L. When that inventory is available, submission with the
+  family name `sg13cmos5l` is refused before any upload or launch and the
+  message recommends `ihp-sg13cmos5l`
   ([#11777](https://github.com/2AMLogic/klayout-tools/issues/11777)).
 
 ```
@@ -4980,8 +4980,8 @@ Both use the same variant → family reduction
   `models.pdk: "ihp-sg13g2"` → family `sg13g2`. The *variant* name is what
   keeps flowing off-host (`job.json`'s `pdk_variant`), because the executing
   box resolves the PDK locally exactly as the `local` backend does. That is
-  the family check only: on `batch`, once the pointer publishes an
-  inventory, the variant itself must be one the image ships
+  the family check only. On `batch` submission, if the selected image's
+  inventory is available, the variant itself must be one the image ships
   ([#3251](https://github.com/2AMLogic/klayout-tools/issues/3251)) -- a
   family's short name is not a variant, so `models.pdk: "sg13g2"` is refused
   where the image carries `ihp-sg13g2`, and the refusal lists what it does
@@ -14043,20 +14043,23 @@ them with the job
   batch-runner image ships
   ([#3251](https://github.com/2AMLogic/klayout-tools/issues/3251)), so it is
   the open_pdks directory name, `ihp-sg13g2` above. `sg13g2`, the PDK's short
-  name, is a published *family* and passes the family check, then is refused
-  before any upload or launch, naming what the image carries:
+  name, is a published *family* and passes the family check. When the
+  inventory is available, submission refuses that name before any upload
+  or launch and lists what the image carries.
 
   ```
   backend 'batch': PDK variant 'sg13g2' is not shipped by the fleet image the batch pointer publishes (it carries: gf180mcuC, gf180mcuD, ihp-sg13g2, sky130A) -- the request was not submitted and no instance was launched; use one of those variants as models.pdk
   ```
 
-  A `--dry-run` of the request is refused the same way, so it is also how
-  the carried variants are listed; a corner request's `--dry-run` report
-  carries them as `published_runner.images[].pdk_variants`, read from the
-  batch pointer's `pdk.variants` per image. See
-  [which variants an image ships](#gf180mcu-image-variants). That listing
-  describes the default image only: SG13CMOS5L is not in it, and needs
-  `models.pdk: "ihp-sg13cmos5l"` (a separate image profile).
+  To inspect the default image's published inventory, run
+  `--dry-run --format json` on a batch corner request with a variant the
+  default image carries, such as `ihp-sg13g2`. A valid pointer inventory
+  appears in `published_runner.images[].pdk_variants`.
+  With a variant missing from that inventory, a dry run can return
+  `status: "valid"` and omit `published_runner`. Use
+  `models.pdk: "ihp-sg13cmos5l"` for SG13CMOS5L, whose separate image profile
+  is outside the default inventory. See
+  [which variants an image ships](#gf180mcu-image-variants).
 - **Opt-in, boolean.** Absent or `false` is exactly the behaviour above
   (nothing model-related is uploaded). Any non-boolean value is an
   application error (exit `1`) on every backend. On `local`/`local-parallel`

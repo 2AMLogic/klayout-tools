@@ -259,13 +259,24 @@ def test_cmos5l_image_variant_passes_the_submit_gate(tmp_path, monkeypatch, poin
     assert (config.runner_images, calls) == ([], [])
 
 
-@pytest.mark.parametrize("pdk", ["sg13g2", "sky130B"])
-def test_other_refused_pdks_get_no_cmos5l_remedy(tmp_path, monkeypatch, pointer, pdk):
+@pytest.mark.parametrize(
+    ("pdk", "expected"),
+    [
+        ("sg13g2", "use one of those variants as models.pdk"),
+        ("sky130B", "unsupported PDK 'sky130B'"),
+        ("sg13cmos5l-custom", "use one of those variants as models.pdk"),
+    ],
+)
+def test_other_refused_pdks_get_no_cmos5l_remedy(
+    tmp_path, monkeypatch, pointer, pdk, expected
+):
     serve_pointer(monkeypatch, pointer)
     request = _batch_request(tmp_path, models={"pdk": pdk})
     with pytest.raises(SimError) as error:
         sb.resolve_batch_config(request, corner_count=3, timeout_s=30)
-    assert "ihp-sg13cmos5l" not in str(error.value)
+    message = str(error.value)
+    assert expected in message
+    assert "ihp-sg13cmos5l" not in message
 
 
 # Issue #11336: a read that outlasts its 5 s budget on a loaded client host
