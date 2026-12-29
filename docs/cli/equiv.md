@@ -396,13 +396,45 @@ register pairs along with the false ones, and an equivalent pair ends
    bit and every flip-flop or latch input bit (D, C, R, E, ...) of each pair
    becomes a case-equality assertion.
    One `sat -set-def-inputs -prove-asserts` run then proves them equal for
-   *every* state and input. Matching types turn equal inputs into equal next
-   states, so by induction the designs are equivalent from every
-   corresponding initial state -- the claim stage 1 makes, without the names.
+   *every* state and input, or, when that runs out of time, several runs over
+   parts of the circuit do ("Proving in groups" below). Matching types turn
+   equal inputs into equal next states, so by induction the designs are
+   equivalent from every corresponding initial state -- the claim stage 1
+   makes, without the names.
    The startup check covers the base case for each joined group. Equal
    inputs preserve the equality of initialized members. For an uninitialized
    group, substituting the shared value for unread Qs preserves every output
    and every cell input from the start.
+
+**Proving in groups (issue #12078).** One query over every compared bit
+reports nothing when a single cone is too hard, so it is only the first
+attempt. A *bit* here is one primary output bit, or one register pair with
+all its flip-flop input assertions.
+
+- **The first query** asks about the whole circuit. It gets the whole
+  remaining budget when nothing could be told apart by asking in parts (a
+  single bit, or every comparison a net against itself or between two nets
+  no logic drives), and half of it otherwise, as both its process timeout and
+  its `sat -timeout`.
+- **If it runs out of time** (killed, or the solver's own `-timeout`), the
+  bits are asked again in groups. Those needing no search go first, together;
+  the others are ordered by the depth of their logic and then by bit position,
+  and split into groups of at most half of them and at most 256 bits. Each
+  group's circuit holds only its assertions and the logic driving them.
+- **Sharing the budget.** Each query gets an equal share of what is left with
+  the groups still queued (a group that can still be halved gets at most half),
+  and at least a second while that much is left. A group that runs out of time
+  is halved and queued behind the others, down to a single bit.
+- **What counts.** A bit is proven only by a successful query that asserted
+  all of its comparisons; a killed, failed or never started query proves
+  nothing. The check is `proven` only when every bit is. A model found by any
+  query ends the search with `not_proven`, whatever else timed out. A Yosys
+  error on the first query ends the check; on a group it leaves that group
+  unproven and the others are still asked.
+
+Each group writes `equiv_seq_transition_group_<n>.json`, `.ys` and `.log`
+(`<n>` from 1) beside the first query's artifacts, which remain the ones
+`artifacts.transition_*` name.
 
 Soundness: the map is only a *hint* and the SAT proof is the evidence, so a
 wrong or incomplete hint can only fail to prove. A joined group is not a
@@ -1037,6 +1069,7 @@ already wrap their own port lists.
 | `transition_first` | boolean | For `"yosys-sequential"`, try the register-transition check before stage 1. Defaults to `false`. Ignored by the combinational engine. |
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
 | `opaque_cut` | string \| string[] \| omitted | Issue #10869. **`"yosys-sequential"` only** (the `"yosys"` engine refuses it, exit `1`). The *flattened* instance name of one instance of a declared blackbox: `u_sram`, or `u_a.u_sram` for a nested one (`u_a/u_sram` under `flatten_separator: "/"`) -- simple identifiers joined by `.` or `/`, no wildcards -- **or a non-empty list of such names** (issue #11639) cutting every instance it names, of one declared module or of several: `"opaque_cut": ["u_mem_a", "u_mem_b"]`. A list is read in name order, whatever order it spells them in; an empty list, a repeated name or an element that is not a valid name is refused (exit `1`), as is an explicit `null`, which is not read as omitted. Each named instance is cut out of the proof on both sides, so the logic *around* the macros is proven instead of the run stopping at them: each macro output becomes one shared, unconstrained input and each macro input is compared like a design output. Every named instance is validated against both elaborated sides before any proof is built (see "Proving around one macro or several"), and a path between two cut macros is refused unless it is a direct wire both sides draw from the same bit. It cannot be combined with `fsm_encoding` (exit `1`). Omit it for the behavior of issue #9652 (`"inconclusive"`). |
+| `opaque_cut_two_state_outputs` | boolean \| omitted | Issue #12039. **Needs `opaque_cut`** (so `"yosys-sequential"`). `true` states that no output of a cut macro is ever `z` or `x`, which lifts the refusals that rest on that possibility -- see "Assuming two-state macro outputs" below. Omitted or `false`, nothing changes. A non-boolean (`null` included), or `true` without `opaque_cut`, is exit `1`. |
 | `fsm_encoding` | string \| omitted | #10176. Path to an FSM **encoding map** — Yosys's `.fsm`/`.map` text that `synth -encfile` writes and `klt synthesize` reports as `fsm_encoding_path` — naming the recoding of every state machine synthesis detected. **`"yosys-sequential"` only:** `equiv_make` decodes the gate's re-encoded state registers back onto the gold's code through it (see "FSM encoding map" above); ignored (no effect) for the `"yosys"` engine. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). Validated when read: a malformed line, a pattern of the wrong width or a file naming no state machine is exit `1` naming the line; so is a file that cannot be read as UTF-8 text, naming the path. Its contents are covered by `provenance.input.aux_content_hash`, the stage fingerprint and `--check`. |
 | `reset` | object \| omitted | Issue #11563. `{"input": "<port name>", "active_level": 0 \| 1}` — the reset the stage-2 search starts from: an **input port of `gold`** (one bit wide; after `port_map`, so by its gold name) and the level that asserts it. The bounded search holds it active for three cycles while every clock input toggles, and proves the `induction_depth` cycles after them; the trace it reports begins with those cycles, and the replay reaches the reset state through the design's own reset logic. See "Starting stage 2 from a reset" above. **`"yosys-sequential"` only:** ignored (no effect) for the `"yosys"` engine, which has no register to reset. Validated for either engine: a value that is not such an object, or an `active_level` other than the integers `0` and `1`, is exit `1` naming `request.reset`; a name that is not a one-bit `input` port of the flattened `gold` module is exit `1` naming `request.reset.input`. A request without it is byte-identical to before the field existed. |
 | `yosys_binary` / `iverilog_binary` / `vvp_binary` | string \| omitted | Issue #2423. Explicit binary name or path for the corresponding tool, overriding `$KLT_YOSYS_BINARY`/`$KLT_IVERILOG_BINARY`/`$KLT_VVP_BINARY` and the bare name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. See "Engine" above. |
@@ -1174,7 +1207,7 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `yosys_binary` | string | Issue #2423. The absolute path of the `yosys` executable that produced this verdict, as resolved from `request.yosys_binary` / `$KLT_YOSYS_BINARY` / `yosys` on `$PATH` — see "Engine" above. Always present (both engines always invoke Yosys). A host-local path, so it is excluded from `klt equiv --check --rerun`'s drift diff — see "`--check` / `--rerun`" below. |
 | `sim_backend` | string | Echo of the effective counterexample-replay backend (`"iverilog"`, `"verilator"`, or `"both"`) — the request field, or `--sim-backend`, or the `"iverilog"` default. Always present; which backend actually produced a replay is never left implicit. See "Replay backend" above. |
 | `status` | string | `"equivalent"`, `"counterexample"` (proven non-equivalent **and** independently reproduced by simulation), or `"inconclusive"` (solver/process timeout, a solver-reported counterexample that simulation did *not* reproduce, or — under `sim_backend: "both"` — a disagreement between the two replay backends; **never** `"equivalent"`). See "Timeout and the inconclusive verdict" below, "Backend agreement policy" above, and "Counterexample shape" for the simulation-confirmation downgrade. |
-| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) and `flatten_separator` (issue #11118) **only when the request gave them** — a request that does not use them echoes exactly as before -- and, likewise only when the request gave it, `opaque_cut` (issue #10869): `{instance, module, ports, assumes_same_macro}`, the matched instance, the module **both** sides instantiate, its `ports` at the instance's parameter values as `{name: {direction, width}}` (the macro's own directions, as declared), and `assumes_same_macro: true`, the assumption the verdict rests on (see "Proving around one macro or several"). A list selection (issue #11639) echoes `{instances, assumes_same_macro}` instead: one `{instance, module, ports}` entry per named instance, in name order, and the same `assumes_same_macro: true`; a request that gives a string keeps the one-instance shape. A side whose `liberty` came from the request's `pdk` selector (issue #10194) echoes that resolved absolute path, indistinguishable from an explicit one. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
+| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) and `flatten_separator` (issue #11118) **only when the request gave them** — a request that does not use them echoes exactly as before -- and, likewise only when the request gave it, `opaque_cut` (issue #10869): `{instance, module, ports, assumes_same_macro}`, the matched instance, the module **both** sides instantiate, its `ports` at the instance's parameter values as `{name: {direction, width}}` (the macro's own directions, as declared), and `assumes_same_macro: true`, the assumption the verdict rests on (see "Proving around one macro or several"). A list selection (issue #11639) echoes `{instances, assumes_same_macro}` instead: one `{instance, module, ports}` entry per named instance, in name order, and the same `assumes_same_macro: true`; a request that gives a string keeps the one-instance shape. Only when the request set `opaque_cut_two_state_outputs: true` (issue #12039), either shape also carries `assumes_two_state_outputs: true`. A side whose `liberty` came from the request's `pdk` selector (issue #10194) echoes that resolved absolute path, indistinguishable from an explicit one. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
 | `fsm_encoding` | string | **Present only when the request gave `fsm_encoding`** (#10176): the resolved absolute path of the FSM encoding map the proof decoded (see "FSM encoding map" above). A request without one echoes exactly as before. |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
@@ -1265,7 +1298,7 @@ three artifact paths and `coverage.equiv_cells` and `coverage.registers` are
 | `artifacts.stage2_script_path` / `artifacts.stage2_log_path` | string \| null | The stage-2 (bounded counterexample search) `.ys` script and raw Yosys log, when stage 2 ran. Both are `null` if it was skipped. |
 | `artifacts.stage1_blacklist_path` | string \| null | The `equiv_make -blacklist` file stage 1's cut-point refinement loop wrote (issue #1353) — one internal wire name per line, the exact set of same-named `gold`/`gate` wires whose pairing was dropped. `null` when the run converged without refinement. Top-level ports are never listed here. |
 | `transition_check` | object \| null | **Issue #8185.** The register-transition check's record (shape below). Present whenever the check ran, including a transition-first attempt or a check after a stage-1 timeout. Otherwise `null`. |
-| `artifacts.transition_miter_path` / `artifacts.transition_script_path` / `artifacts.transition_log_path` | string \| null | The exact comparison circuit the check built (Yosys JSON), its `read_json` + `sat` `.ys` script and the raw Yosys log — each `null` when the check never wrote it (it did not run; or stopped at the analysis, at an unsupported map or at a comparison circuit that asserts nothing; or its budget ran out before that artifact, issue #10996). The analysis script, log and design export sit beside them as `equiv_seq_transition_analysis.*` and `equiv_seq_transition_design.json`; so does every duplicate proof's circuit, script and log, as `equiv_seq_transition_duplicate_<side>_<n>.*`, `<n>` counting that side's duplicate proofs from 1 (issue #11227). |
+| `artifacts.transition_miter_path` / `artifacts.transition_script_path` / `artifacts.transition_log_path` | string \| null | The exact comparison circuit the check built (Yosys JSON), its `read_json` + `sat` `.ys` script and the raw Yosys log — each `null` when the check never wrote it (it did not run; or stopped at the analysis, at an unsupported map or at a comparison circuit that asserts nothing; or its budget ran out before that artifact, issue #10996). The analysis script, log and design export sit beside them as `equiv_seq_transition_analysis.*` and `equiv_seq_transition_design.json`; so does every duplicate proof's circuit, script and log, as `equiv_seq_transition_duplicate_<side>_<n>.*`, `<n>` counting that side's duplicate proofs from 1 (issue #11227), and every group query's as `equiv_seq_transition_group_<n>.*` (issue #12078). |
 | `fsm_encoding` | string | **Issue #10176, present only for a map-based run** (see the main response table). |
 | `reset_check` | object \| null | **Issue #10176, present only for a map-based run:** the reset base case's record (shape below). `null` when it did not run — every run that did not reach a `"proven"` base case, i.e. anything but an `"equivalent"` verdict or one the base case itself turned `"inconclusive"`/kept with a warning. |
 | `artifacts.reset_design_path` / `artifacts.reset_script_path` / `artifacts.reset_log_path` | string \| null | **Issue #10176.** The base case's Yosys JSON export of the paired module, its `read_json` + `clk2fflogic` + `sat` runs' `.ys` script and the raw Yosys log — each `null` when the check stopped before writing it. The analysis script and log sit beside them as `equiv_seq_reset_analysis.*`, and for a synchronous reset (issue #10270) the search's as `equiv_seq_reset_search.*`. |
@@ -1345,6 +1378,8 @@ Present on every run that reached the check (see "Engine", the
   "registers": {"gold": 26, "gate": 26, "mapped": 26},
   "register_types": {"$_DFF_P_": 20, "$_DFF_PN0_": 5, "$_DFF_PN1_": 1},
   "compared": {"output_bits": 24, "register_input_bits": 58},
+  "proven": {"registers": 26, "output_bits": 24, "register_input_bits": 58},
+  "unproven": [],
   "mapping": [
     {"names": ["xycontroller.current_state[1]"], "type": "$_DFF_PN0_",
      "gold": [["xycontroller.current_state[1]"]], "gate": [["xycontroller.current_state[1]"]]}
@@ -1361,10 +1396,12 @@ Present on every run that reached the check (see "Engine", the
 | `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — the bounded search can establish a mismatch when stage 2 runs), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map -- the latter including a group of same-named registers that did not prove duplicates, or whose independent initial values could be observed, issue #11227 -- a flip-flop type, port or `init` mismatch (including a latch against a flip-flop), differing primary interfaces, a latch with a set or reset, a combinational loop through a latch (issue #12095), a memory cell left after the lowering under "Scope", or a formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, the stage budget spent on the check's own post-processing, an unreadable analysis, a Yosys error). When stage 1 completed with unproven cells, these other statuses fall through to stage 2. After a stage-1 timeout or an `all_proven` cut checkpoint, they yield `"inconclusive"`. |
 | `registers` | object \| null | `{"gold", "gate", "mapped"}` one-bit state counts once the map is established; `null` when the check stopped before mapping. Flip-flops and latches are both counted (latches since issue #12095), and "flip-flop" in these rows covers both. `gold` and `gate` are each side's true flip-flop count and `mapped` the number of pairs, so the three agree unless a duplicate proof joined flip-flops on a side (issue #11227): then `mapped` is below the larger count, as in `{"gold": 66, "gate": 65, "mapped": 65}`. |
 | `register_types` | object \| null | Flip-flop cell types over the mapped pairs with their counts -- one per pair, the type of every flip-flop in it (`null` as above). A latch of either polarity is listed as `$_DLATCH_`. |
-| `compared` | object \| null | How many primary output bits and flip-flop input bits the one SAT run proved equal (`null` as above). `register_input_bits` includes each latch pair's `D` and `E`. |
+| `compared` | object \| null | How many primary output bits and flip-flop input bits the comparison circuit asserts equal: what was asked, **not** what was proven (see `proven`). `null` as above, and also when the check stopped before building the circuit. `register_input_bits` includes each latch pair's `D` and `E`. |
+| `proven` | object \| null | **Additive (issue #12078).** `{"registers", "output_bits", "register_input_bits"}`: the register pairs with every flip-flop input assertion covered by a successful query, and the primary output bits and flip-flop input bits so covered. Equal to `registers.mapped` and `compared` on a `proven` check; partial, down to zeros, otherwise. `null` whenever `compared` is. |
+| `unproven` | array \| null | **Additive (issue #12078).** The labels no successful query covered, in circuit order: `out.<port>[<i>]`, `reg.<name>[<i>].<PORT>`, and `defined.<name>[<i>].<PORT>` for the not-`x` assertion of a map on stored registers. It includes `violations`. `[]` when proven; `null` whenever `compared` is. |
 | `mapping` | array \| null | One entry per register pair, the auditable correspondence the proof rests on (`null` as above): `names`, the stable RTL names (`name[index]`) identifying the pair on both sides; `type`, its cell type; `gold` and `gate`, one list per flip-flop on that side of the pair, each the stable names of that flip-flop's Q net. Both lists hold one flip-flop for a pair mapped one-to-one; a list of several names flip-flops a duplicate proof joined (issue #11227). |
 | `violations` | array \| null | `not_proven` only: the labels of the compared bits that differ in the solver's model — `out.<port>[<i>]` for a primary output bit, `reg.<name>[<i>].<PORT>` for a flip-flop or latch input (a latch's `E` is its active-high open condition). `[]` when proven, `null` otherwise. A register-input label with no `out.` label is a pair whose present outputs agree but whose next state differs. |
-| `reason` | string \| null | `not_proven`, `unsupported` and `inconclusive` only: the differing bits, the map's defect, or the timeout/error. `null` when proven. |
+| `reason` | string \| null | `not_proven`, `unsupported` and `inconclusive` only: the differing bits, the map's defect, or the timeout/error. An `inconclusive` proof that ran also states how many register pairs and bits were proven and names the first unproven labels (issue #12078). `null` when proven. |
 | `hierarchy_separator_normalised` | boolean | **Additive (issue #11218).** `true` only when the register map was built with every `/` of a stable name read as `.` because the exact names left no usable map -- a flattened gate netlist's `u_c/q` is the flattened gold's `u_c.q`. `false` on every other block, including those that stopped before a map. When `true`, the `mapping` names and the `reg.<name>` violation labels are the read, `.`-separated form, and the `equiv_transition_proven` message says so. The reading is the register map's alone: it does not change stage 1's matching or top-level port names. |
 | `elapsed_s` | number | **Additive (issue #8204).** Wall-clock seconds the check itself took on every path: all of its Yosys runs *and* the post-processing between them — the design JSON load, the register map, any duplicate-proof circuits and the comparison circuit, built and written — which are charged against the same `timeout_s` (issue #10996). The envelope also includes elapsed time from other stages that ran, including opaque-cut planning. Run-scoped bookkeeping: excluded from the `--rerun` diff like the envelope's `elapsed_s`. |
 
@@ -1495,7 +1532,9 @@ at `0`. If the check falls back, stage 1 can reuse its usual verified record.
     #9652) count too. With `opaque_cut` (issue #10869), so do the selected
     instance and a digest of the prepared design each side's proof reads, so
     editing an included header also discards a cut's record. That digest
-    ignores source directories.
+    ignores source directories. So does `opaque_cut_two_state_outputs`
+    (issue #12039): a record made without it is not adopted with it, nor the
+    reverse.
     The fingerprint also covers `port_map`, `engine`, `engine_version`,
     `induction_depth`, `sim_backend`, and `timeout_s`, and the request's
     `reset` when it names one (issue #11563): a record committed under
@@ -1727,7 +1766,10 @@ reproduce *from this request*".
     request's payload is unchanged; a dropped, added or renamed selection
     reports `drifted` naming `<side>.opaque_cut`. The cut is therefore
     verified both ways: cheap `--check` sees a changed selection without
-    running Yosys, and a full-mode re-run re-plans it.
+    running Yosys, and a full-mode re-run re-plans it. When the request or
+    the report carries the two-state assumption (issue #12039),
+    `gold.opaque_cut.assumes_two_state_outputs` and its `gate` counterpart
+    follow, and report `drifted` when only one side of the comparison has it.
   - **A map is never skipped** (#10176). Every run that read an
     `fsm_encoding` map recorded the digest, so a report without it was
     proved without the map, whenever it was written. A request that names
@@ -1819,7 +1861,8 @@ register-transition check (issue #8185), stage 2, and the reset base case
 for a map-based run (issue #10176). Runs that pin the elaborated RTLIL
 charge elaboration to stage 1. Both the reset and register-transition checks
 cover their Yosys runs (for the latter: the analysis, any duplicate proofs
-(issue #11227) and the proof) and the Python work for loading design JSON,
+(issue #11227) and the proof, including the group queries of issue #12078,
+which share this one budget) and the Python work for loading design JSON,
 planning the proof (the register map included), and writing proof inputs.
 Each check includes this time in its `elapsed_s`. The budget is checked as each of those phases ends — a running `json.load` cannot be
 interrupted, so one phase can overshoot it by its own length — and once it
@@ -1845,8 +1888,10 @@ Which proof stage timed out decides what happens next:
   may take up to 3x this budget for the sequential proof stages, plus
   the opaque-instance check or cut planning when applicable.
 - **The transition check times out.** If Yosys is killed or
-  post-processing exhausts the budget, the check emits the warning
-  `equiv_transition_inconclusive`. With `transition_first`, stage 1 follows
+  post-processing exhausts the budget, and the bits are not all proven in
+  groups (see "Proving in groups"), the check emits the warning
+  `equiv_transition_inconclusive`; `transition_check.proven` and `unproven`
+  say how far it got. With `transition_first`, stage 1 follows
   under its own budget. An `all_proven`
   cut ends `"inconclusive"`. If stage 1 left unproven cells, stage 2 runs.
 - **Stage 1 times out** (issue #8204). The report records `process_timeout`
@@ -2117,7 +2162,7 @@ and the instance; no proof is constructed, so none of them can end
   name, direction or width. The proof pairs these ports by name;
 - logic fed by a macro output could turn a released (`z`) or unknown value
   into a result that neither 0 nor 1 gives (see "What a macro output may be"
-  below);
+  below), unless the request states the outputs are two-state;
 - `port_map` names something that is not a top-level port. Without a cut
   `port_map` can rename any object; with one, renaming an instance could
   supply the name that is missing;
@@ -2137,7 +2182,9 @@ and the instance; no proof is constructed, so none of them can end
 
 The proof shares each macro output as an unconstrained 0 or 1. A real macro
 may also release it (`z`) or leave it unknown. So the planner follows each
-macro output, through logic and registers, and refuses the cut if it reaches:
+macro output, through logic and registers, and, unless the request sets
+[`opaque_cut_two_state_outputs`](#assuming-two-state-macro-outputs-opaque_cut_two_state_outputs-issue-12039),
+refuses the cut if it reaches:
 
 - a case equality (`===`, `!==`);
 - the condition of a procedural `if` or `case`;
@@ -2278,6 +2325,78 @@ proof does not support a cut, so a request that gives both is refused (exit
 `1`). The gate's request carries the map when synthesis recoded a state
 machine. Remove the field from the copy; the recoded registers then have no
 decode, so expect that proof to stay `"inconclusive"`.
+
+#### Assuming two-state macro outputs: `opaque_cut_two_state_outputs` (issue #12039)
+
+A clock-gate enable or an asynchronous control that depends on memory read data
+is common, and by default the cut refuses it (above), even for a netlist that
+only gained a buffer. A caller who knows the macro always drives its outputs can
+say so:
+
+```json
+{
+  "gold": {"sources": ["cpu.v"],      "top": "cpu", "blackbox_verilog": ["sram_stub.v"]},
+  "gate": {"sources": ["cpu_gate.v"], "top": "cpu", "blackbox_verilog": ["sram_stub.v"]},
+  "engine": "yosys-sequential",
+  "opaque_cut": "u_sram",
+  "opaque_cut_two_state_outputs": true
+}
+```
+
+**The assumption:** every output bit of every cut macro is always driven 0 or 1,
+never released (`z`) and never unknown (`x`). The proof cannot check it. An
+`"equivalent"` says nothing about a time at which a cut macro breaks it, such as
+read data before the first read of a memory that does not define it.
+
+**What `true` lifts.** Each of these refusals exists only because an output
+might be `z` or `x`:
+
+- a macro output reaching a case equality, a procedural `if` or `case`
+  condition, a variable bit-write index, a memory write or control, or a
+  flip-flop or latch control;
+- a macro output reaching its own input, or another cut macro's input, through
+  logic or registers;
+- the requirement that direct macro wiring (feedback, or macro to macro) join
+  the same output bit on both sides. Each macro input is a compared output, so
+  different wiring is compared like any other logic;
+- the refusal of direct macro wiring on a side that uses a `buf`, `bufif0`,
+  `bufif1` or one-input `and`/`or`/`xor` primitive.
+
+**The proof itself is unchanged.** It compares every design output, every macro
+input (its clock included) and every flip-flop's data, clock and control
+inputs, and `"equivalent"` still requires a `"proven"` register-transition
+check, the stage that sees clocks. An inverter inserted on a clock-gate enable,
+or an AND replaced by an OR, is not `"equivalent"`. As for any gated clock, the
+comparison is of Boolean functions: a glitch on a clock or reset is timing, and
+is not compared.
+
+**Everything else still refuses**: conflicting drivers; a macro input or design
+output fed through a tristate, undriven or `z` net, or through logic that can
+produce an `x` (an `x` constant, a divisor that can be zero, an out-of-range
+select, a RAM with an `if`-guarded write); a pin open or `x` on one side only;
+interface and parameter mismatches; `inout` ports; and SystemVerilog two-state
+types.
+
+**Latches.** The register-transition check models latches without a set or
+reset ("Latches in the register-transition check" above), so a latch-based clock
+gate can be proven under a cut. A macro output reaching its enable is a latch
+control, which this field lifts as it does a flip-flop's. A latch with a set or
+reset is still unsupported there, so a cut run that holds one is never
+`"equivalent"`.
+
+**In the report.** `gold.opaque_cut` and `gate.opaque_cut` carry
+`assumes_two_state_outputs: true` beside `assumes_same_macro` (at the same
+level in the list shape), and `--format text` says so on its `opaque_cut:` line:
+
+```text
+status: equivalent
+opaque_cut: instance=u_sram  module=sram_256x32  (verdict assumes both sides instantiate the same macro, and that its outputs are always 0 or 1)
+```
+
+The key is absent when the field is omitted or `false`. A Liberty buffer on
+direct macro wiring is still disclosed. The field is part of the `--resume`
+fingerprint and of `--check` / `--rerun`, so a verdict is not carried from a
+request with it to one without, or back.
 
 ## Concurrent runs and artifact locations (issue #11349)
 

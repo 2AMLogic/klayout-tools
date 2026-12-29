@@ -312,6 +312,7 @@ def resume_environment(
     checkpoint_retained: bool,
     repo_root: str | None,
     models_lib_reuse: dict[str, Any] | None = None,
+    retry_errored: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``environment.resume``: what a resumed sweep reused, and where from.
 
@@ -319,7 +320,9 @@ def resume_environment(
     requested -- see :func:`~klayout_tools.sim.run_sim`'s docstring.
     ``checkpoint_path`` is normalised like every other path this report
     echoes. ``models_lib_reuse`` (issue #10653) rides along only when a
-    ``batch`` resume has a worker-read ``models.lib`` to speak of.
+    ``batch`` resume has a worker-read ``models.lib`` to speak of, and
+    ``retry_errored`` (issue #11689) only when ``--retry-errored`` was asked
+    for.
     """
     if not resume:
         return {}
@@ -331,6 +334,7 @@ def resume_environment(
             ),
             "checkpoint_retained": checkpoint_retained,
             **({"models_lib_reuse": models_lib_reuse} if models_lib_reuse else {}),
+            **({"retry_errored": retry_errored} if retry_errored else {}),
         }
     }
 

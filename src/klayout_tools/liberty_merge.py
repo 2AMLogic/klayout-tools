@@ -47,6 +47,7 @@ from .liberty_merge_syntax import (
     _normalize_header,
     _scan_cells,
     _template_shape,
+    _token_key,
     _tokens,
     _unquote,
     inherited_table_axis,
@@ -111,8 +112,10 @@ def merge_liberty(paths: list[str]) -> str:
         return paths[0]
 
     texts = [_read(path) for path in paths]
-    # Earlier cache entries may have missed differences between repeated groups.
-    digest = hashlib.sha256(b"liberty-merge-v2\0")
+    # Earlier cache entries may have missed differences between repeated groups
+    # (v2), a duplicate cell declared with a comment or line continuation before
+    # its name, or a difference inside a quoted name or value (v3).
+    digest = hashlib.sha256(b"liberty-merge-v3\0")
     for text in texts:
         digest.update(hashlib.sha256(text.encode("utf-8")).digest())
     out_path = os.path.join(cache_dir(), f"merged-{digest.hexdigest()[:24]}.lib")
@@ -120,7 +123,7 @@ def merge_liberty(paths: list[str]) -> str:
         # Content-addressed: still validate nothing, inputs are unchanged.
         return out_path
 
-    header, extra_templates, bodies = _collect(paths, texts)
+    header, extra_templates, bodies = collect_members(paths, texts)
     head = header.rstrip()
     if extra_templates:
         head += "\n" + "\n".join(extra_templates)
@@ -129,16 +132,19 @@ def merge_liberty(paths: list[str]) -> str:
     return out_path
 
 
-def _collect(paths: list[str], texts: list[str]) -> tuple[str, list[str], list[str]]:
+def collect_members(
+    paths: list[str], texts: list[str], *, exact_templates: bool = False
+) -> tuple[str, list[str], list[str]]:
     """Validate headers/cell names across files; ``(header, extra header
     groups, bodies)``. The extras are the templates and voltage groups the
-    first header does not define."""
+    first header does not define. With ``exact_templates``, a template name
+    two files share must have one definition, direct index values included."""
     header = ""
     header_fields: dict[str, str] = {}
     first_path = paths[0]
     first_condition_count = 0
     seen: dict[str, str] = {}
-    templates: dict[str, tuple[str, str, str]] = {}  # name -> (norm, raw, path)
+    templates: dict[str, tuple[str, str, str]] = {}  # name -> (key, raw, path)
     ambiguous_axes: dict[str, set[str]] = {}
     extra: list[str] = []
     bodies: list[str] = []
@@ -170,7 +176,12 @@ def _collect(paths: list[str], texts: list[str]) -> tuple[str, list[str], list[s
             if mismatch:
                 raise LibertyMergeError(mismatch + context)
         _union_templates(
-            file_templates, path, first_path, templates, extra, ambiguous_axes
+            file_templates,
+            path,
+            first_path,
+            templates,
+            extra,
+            None if exact_templates else ambiguous_axes,
         )
         for cell in cells:
             if cell in seen:
@@ -200,19 +211,24 @@ def _union_templates(
     first_path: str,
     templates: dict[str, tuple[str, str, str]],
     extra: list[str],
-    ambiguous_axes: dict[str, set[str]],
+    ambiguous_axes: dict[str, set[str]] | None,
 ) -> None:
-    """Keep first definitions and record axes requiring local values in every member."""
+    """Keep first definitions and record axes requiring local values in every
+    member; ``ambiguous_axes=None`` refuses any differing definition instead."""
     for name, raw in file_templates:
-        tnorm = _normalize_header(raw)
+        key = _token_key(raw)
         known = templates.get(name)
         if known is None:
-            templates[name] = (tnorm, raw, path)
+            templates[name] = (key, raw, path)
             if path is not first_path:
                 extra.append(raw)
-        elif known[0] != tnorm:
+        elif known[0] != key:
             shape, axes = _template_shape(raw)
-            if not axes or (shape, axes) != _template_shape(known[1]):
+            if (
+                ambiguous_axes is None
+                or not axes
+                or (shape, axes) != _template_shape(known[1])
+            ):
                 raise LibertyMergeError(
                     f"Liberty template '{name}' differs between '{known[2]}' "
                     f"and '{path}' (cannot merge cell groups)"

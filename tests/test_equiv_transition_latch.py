@@ -8,16 +8,23 @@ runs the same against ``latch_map`` netlists.
 from __future__ import annotations
 
 import copy
+import json
 import shutil
+from pathlib import Path
 
 import pytest
 
+from klayout_tools import equiv
 from klayout_tools.equiv import run_equiv
+from klayout_tools.equiv_transition import ANALYSIS_SCRIPT
 from klayout_tools.equiv_transition_latch import input_kind, model_latches
 from klayout_tools.equiv_transition_map import plan
 from klayout_tools.equiv_transition_miter import LATCH_TYPE, build_miter
+from test_equiv_opaque_cut_two_state import _request as _cut_request
+from test_equiv_opaque_cut_two_state import _top as _cut_top
 from test_equiv_transition import _request
 from test_equiv_transition_first import _options
+from test_equiv_transition_groups import _run
 
 needs_yosys = pytest.mark.skipif(shutil.which("yosys") is None, reason="needs yosys")
 
@@ -404,3 +411,43 @@ def test_the_check_decides_a_latch_pair_stage_one_cannot(tmp_path):
     assert check["status"] == "proven"
     assert check["hierarchy_separator_normalised"] is True
     assert check["register_types"] == {"$_DFF_P_": 2, "$_DLATCH_": 1}
+
+
+def test_an_unfinished_latch_proof_names_latch_inputs(tmp_path):
+    """The partial-proof summary (issue #12078) words latches as the proven
+    message does."""
+
+    design = _document(_one_latch("$_DLATCH_P_"), _one_latch("$_DLATCH_P_"))
+
+    def run_yosys(script_path, timeout_s, binary="yosys"):
+        if Path(script_path).name != ANALYSIS_SCRIPT:
+            return equiv._YosysRunResult(True, None, "", "", timeout_s)
+        for line in Path(script_path).read_text().splitlines():
+            if line.startswith("write_json "):
+                Path(line[11:]).write_text(json.dumps(design))
+        return equiv._YosysRunResult(False, 0, "", "", 0.5)
+
+    outcome = _run(tmp_path, run_yosys)
+
+    assert outcome.status == "inconclusive"
+    assert "flip-flop and latch input bit(s); not proven" in outcome.block["reason"]
+
+
+@needs_yosys
+@pytest.mark.parametrize("enable, proven", [("q", True), ("~q", False)])
+def test_a_latch_clock_gate_reading_a_cut_macro(tmp_path, enable, proven):
+    """An opaque cut (issue #12039) over a latch whose data a macro drives."""
+
+    def top(data: str) -> str:
+        return _cut_top(
+            f"reg en_l; always @* if (!clk) en_l = {data}; "
+            "AND2X g0 (.A(clk), .B(en_l), .X(g)); "
+            "DFFX f0 (.CLK(g), .D(d), .Q(y)); DFFX f1 (.CLK(clk), .D(a), .Q(z));"
+        )
+
+    report = run_equiv(_cut_request(tmp_path, top("q"), top(enable)))
+
+    check = report["transition_check"]
+    assert check["register_types"] == {"$_DFF_P_": 2, "$_DLATCH_": 1}
+    assert (report["status"] == "equivalent") is proven
+    assert check["status"] == ("proven" if proven else "not_proven")
