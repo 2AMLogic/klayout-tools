@@ -359,14 +359,14 @@ def test_wait_for_capacity_refused_on_a_non_batch_backend(tmp_path, monkeypatch)
     assert runner.calls == []
 
 
-def test_wait_for_capacity_refused_with_attach(tmp_path, monkeypatch):
+def test_a_bad_wait_for_capacity_is_refused_with_attach(tmp_path, monkeypatch):
     runner = _FakeRunner()
     path = _setup(tmp_path, monkeypatch, runner)
 
-    with pytest.raises(sim.SimError, match="--attach"):
-        sim.run_sim(str(path), attach_job_id="klt-sim-x", capacity_wait_s=10)
+    with pytest.raises(sim.SimError, match="capacity_wait_s"):  # a good one: #12097
+        sim.run_sim(str(path), attach_job_id="klt-sim-x", capacity_wait_s=-1)
 
-    assert runner.calls == []
+    assert not [c for c in runner.calls if "cp" in c or "launch" in c]
 
 
 def test_cli_wait_for_capacity_with_job_status_is_a_usage_error(

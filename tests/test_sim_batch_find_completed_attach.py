@@ -22,6 +22,8 @@ from test_sim_batch_find_completed import (
     finished,  # noqa: F401 -- fixture
     store,  # noqa: F401 -- fixture
 )
+from test_sim_decks import TestBatchAsync as _DeckBatch
+from test_sim_decks import _FakeFleet, batch_deck_request, write_stub_engine
 
 
 def test_a_split_request_names_missing_shards(tmp_path, store):
@@ -155,6 +157,25 @@ def test_attach_ignores_wait_for_capacity_with_a_notice(tmp_path, store, finishe
     ]
     assert "--attach" in note["message"]
     assert store.writes() == []
+
+
+def test_a_deck_list_attach_ignores_wait_for_capacity_too(tmp_path, monkeypatch):
+    write_stub_engine(tmp_path)
+    decks = _DeckBatch()
+    decks.install(monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"}))
+    request = batch_deck_request(tmp_path)
+    submitted = decks.run(tmp_path, request, submit_only=True)
+
+    attached = decks.run(
+        tmp_path,
+        request,
+        attach_job_id=submitted["job_id"],
+        artifacts_dir=str(tmp_path / "attached"),
+        capacity_wait_s=60.0,
+    )
+
+    assert attached["status"] == "pass"
+    assert CAPACITY_WAIT_IGNORED_CODE in [d["code"] for d in attached["diagnostics"]]
 
 
 @pytest.mark.parametrize(
