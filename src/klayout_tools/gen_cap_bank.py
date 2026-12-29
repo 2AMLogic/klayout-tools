@@ -442,12 +442,6 @@ def _check_cap_parallel_supported(
     if bank is not None:
         _check_cap_bank_unit(family, params, bank)
         return
-    if params.get("sites"):
-        raise GenError(
-            "generator 'cap_array': params.sites is only supported on the "
-            "gf180mcuD separate-plate bank (connect='parallel', stack=1), "
-            f"not on PDK variant '{variant}'"
-        )
     unit_range = _PDK_CAP_PARALLEL_UNIT_RANGE_UM.get(family)
     if unit_range is None:
         raise GenError(

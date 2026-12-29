@@ -112,6 +112,7 @@
       "hvtr.ongrid.1",
       "li1.enclosing.licon1.1",
       "li1.enclosing_adjacent.licon1.1",
+      "licon.enclosed.npc.1",
       "licon.slot.separation.1",
       "licon.slot.separation.licon.1",
       "licon.slot_edge.space.1",
@@ -265,6 +266,7 @@
       "li1.ongrid.1": "x.1b",
       "li1.space.1": "li.3",
       "li1.width.1": "li.1",
+      "licon.enclosed.npc.1": "licon.15",
       "licon.slot.separation.1": "licon.2c",
       "licon.slot.separation.licon.1": "licon.2d",
       "licon.slot_edge.space.1": "licon.2b",
@@ -559,7 +561,6 @@
       "licon.13",
       "licon.13_a",
       "licon.14",
-      "licon.15",
       "licon.16",
       "licon.17",
       "licon.18",
@@ -936,6 +937,10 @@
       },
       {
         "id": "li1.enclosing_adjacent.licon1.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "licon.enclosed.npc.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1473,7 +1478,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:8c4ab05074e371839a6da2cf27cd78ab43511638f1451c0c3862630f4cdeea1f",
+      "content_hash": "sha256:35f4e081620dbf5416ec0cdc3982552344c33d7a28a6c2027a001d6ff79a99e8",
       "released": null
     },
     "input": {
