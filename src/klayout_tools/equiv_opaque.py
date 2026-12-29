@@ -23,6 +23,7 @@ from ._yosys_script import yosys_path_token
 from .equiv_artifacts import publish_cut_design
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
+from .equiv_opaque_buffers import assumed_wires, tag_liberty_reads
 from .equiv_opaque_check import (
     check_planned_instances,
     new_declaration_marker,
@@ -133,15 +134,22 @@ def stage1_failure_report(
 class CutPlan(dict[str, Any]):
     """One side's ``opaque_cut`` report echo (the mapping itself), carrying
     the validated design the proof consumes, its digest, the same design
-    before ``opt -noff`` and the selection key the fingerprint compares
-    (attributes, so that only the echo itself enters the report)."""
+    before ``opt -noff``, the selection key the fingerprint compares and the
+    diagnostics naming what the side's wiring assumed (attributes, so that
+    only the echo itself enters the report's ``gold``/``gate``)."""
 
     def __init__(
-        self, echo: dict[str, Any], design: str, sha256: str, stored: str | None = None
+        self,
+        echo: dict[str, Any],
+        design: str,
+        sha256: str,
+        stored: str | None = None,
+        assumptions: list[dict[str, str]] | None = None,
     ) -> None:
         super().__init__(echo)
         self.design, self.sha256, self.stored = design, sha256, stored
         self.selection = selection_key(echo)
+        self.assumptions = assumptions or []
 
 
 def opaque_cut_checks(
@@ -264,7 +272,7 @@ def _plan_in(
     for label, side in captured.items():
         budget.remaining(f"capturing {label} declarations")
         reads, logs[label] = capture_declarations(
-            _side_read_lines(side, marker=marker), work_dir, label
+            tag_liberty_reads(_side_read_lines(side, marker=marker)), work_dir, label
         )
         log_tokens.update(map(yosys_path_token, logs[label]))
         lines.extend(reads)
@@ -291,7 +299,7 @@ def _plan_in(
         refuse_two_state(_side_read_lines(side), logs[label], label)
     if port_map:
         check_port_map(port_map, originals, sides)
-    interfaces = _read_interfaces(paths, sides, names, logs, budget)
+    interfaces, assumed = _read_interfaces(paths, sides, names, logs, budget)
     _probe_interfaces(
         work_dir, names, captured, interfaces, logs, revision, budget, yosys_binary
     )
@@ -306,7 +314,7 @@ def _plan_in(
     )
     plan = cut_echo(shape, names, interfaces["gold"], ports)
     for label, side in sides.items():
-        cut = CutPlan(copy.deepcopy(plan), *ready[label])
+        cut = CutPlan(copy.deepcopy(plan), *ready[label], assumptions=assumed[label])
         side["opaque_cut"] = captured[label]["opaque_cut"] = cut
     revision.opaque_stop = check_planned_instances(
         sides, hierarchy, Path(work_dir) / _PLAN_NAME, output_dir, frozenset(names)
@@ -320,7 +328,7 @@ def _read_interfaces(
     names: list[str],
     logs: dict[str, list[Path]],
     budget: _PlanningBudget,
-) -> dict[str, dict[str, Interface]]:
+) -> tuple[dict[str, dict[str, Interface]], dict[str, list[dict[str, str]]]]:
     dumps = {}
     interfaces: dict[str, dict[str, Interface]] = {}
     for label, side in sides.items():
@@ -334,14 +342,19 @@ def _read_interfaces(
                 dump, side["top"], name, logs[label], checked
             )
     # A path between two cut macros is visible only across the selection.
-    wires = {}
+    wires, assumed = {}, {}
     for label, side in sides.items():
         budget.remaining(f"checking cross-instance wires on {label}")
         wires[label] = check_selection(dumps[label], side["top"], interfaces[label])
         if wires[label] or any(iface.feedback for iface in interfaces[label].values()):
             refuse_ambiguous_feedback(logs[label], label)
+        assumed[label] = assumed_wires(
+            dumps[label].modules[side["top"]],
+            {name: iface.ports for name, iface in interfaces[label].items()},
+            label,
+        )
     match_wires(wires["gold"], wires["gate"])
-    return interfaces
+    return interfaces, assumed
 
 
 def _expose_cut(
