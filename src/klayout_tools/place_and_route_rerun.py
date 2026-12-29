@@ -16,7 +16,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._report_verify import load_committed_report, strip_keys
+from ._report_verify import load_committed_report, strip_keys, strip_path_patterns
+from ._report_verify_exclude import LIST_ITEM
 from .evidence_canonicalize import rerun_result_for
 from .place_and_route_base import PlaceAndRouteError
 
@@ -44,7 +45,9 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs"})
 #: *everywhere* in this verb's response, the precondition
 #: :func:`normalize_path_fields`' recursion-by-key-name shares with
 #: :func:`strip_keys`: the ``{path, scope}`` envelopes (``netlist``,
-#: ``provenance.deck.path``, ``layer_map.path``), the artifacts
+#: ``provenance.deck.path``, ``layer_map.path``,
+#: ``macro_views.lef.path``/``.lib.path``/``timing_models[].lib.path``), the
+#: artifacts
 #: (``def_path``/``unrouted_def_path``/``gds_path``/``verilog_path``, at the
 #: top level, under ``power.placed``, and inside every ``corner_runs[]``
 #: entry), ``corner_runs[].output_dir``, ``macros[].lef``/``.lib``, and
@@ -67,8 +70,39 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "spef_path",
         "sdf_path",
         "library_limit_report_path",
+        "antenna_report_path",
     }
 )
+
+
+#: ``--backend batch``'s per-job values (issue #11718), dropped from both sides
+#: of a ``--rerun`` diff: what names or times one job, where the fleet placed
+#: it, and the submitting client's version (excluded as
+#: ``provenance.klt_version`` is; ``runner_compatibility_warning`` is prose
+#: restating it). The rest of the block stays compared, the runner's version
+#: and compatibility verdict included. Named by path, not by key, so a
+#: same-named field elsewhere in the report is still compared.
+_BATCH_REMOTE_KEYS = (
+    "job_id",
+    "elapsed_seconds",
+    "region",
+    "instance_type",
+    "lifecycle",
+    "spot",
+    "client_klt_version",
+    "runner_compatibility_warning",
+)
+
+#: :data:`_BATCH_REMOTE_KEYS` under both block shapes (single-unit and
+#: multi-corner ``fleet[]``), plus each corner's own ``job_id``.
+RERUN_BATCH_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    (*block, key)
+    for block in (
+        ("environment", "remote"),
+        ("environment", "remote", "fleet", LIST_ITEM),
+    )
+    for key in _BATCH_REMOTE_KEYS
+) | {("corner_runs", LIST_ITEM, "job_id")}
 
 
 def _basename_of_path(path: Any) -> Any:
@@ -134,12 +168,16 @@ def normalize_path_fields(value: Any, keys: frozenset[str]) -> Any:
 def canonicalize_place_and_route_report_for_rerun_diff(
     report: dict[str, Any],
 ) -> dict[str, Any]:
-    """``report`` with :data:`RERUN_BOOKKEEPING_KEYS` removed at every depth
-    and every :data:`RERUN_PATH_FIELD_KEYS` value reduced to its file name
+    """``report`` with :data:`RERUN_BOOKKEEPING_KEYS` removed at every depth,
+    :data:`RERUN_BATCH_PATHS` removed and every
+    :data:`RERUN_PATH_FIELD_KEYS` value reduced to its file name
     (issue #5863) -- the comparison view ``rerun_place_and_route_report``
     diffs, never what it embeds as ``fresh``."""
     comparison = normalize_path_fields(
-        strip_keys(report, RERUN_BOOKKEEPING_KEYS), RERUN_PATH_FIELD_KEYS
+        strip_path_patterns(
+            strip_keys(report, RERUN_BOOKKEEPING_KEYS), RERUN_BATCH_PATHS
+        ),
+        RERUN_PATH_FIELD_KEYS,
     )
     corners = comparison.get("corner_runs")
     units = [comparison]
@@ -179,7 +217,8 @@ def rerun_place_and_route_report(
     (``provenance.klt_version``/``klayout_version``/``pdk.version`` plus
     ``engine_version``; ``pdk.source``, *how* the PDK was resolved, rides in
     the shared set since issue #5863) and canonicalizing both sides first:
-    :data:`RERUN_BOOKKEEPING_KEYS` are stripped and every
+    :data:`RERUN_BOOKKEEPING_KEYS` and a batch run's
+    :data:`RERUN_BATCH_PATHS` are stripped and every
     :data:`RERUN_PATH_FIELD_KEYS` value is reduced to its file name, so a
     committed report whose output paths were scrubbed repo-relative or to
     `~/`-form (what ``env-provenance lint-envelope`` requires) still diffs

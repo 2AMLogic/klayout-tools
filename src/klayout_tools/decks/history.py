@@ -412,7 +412,7 @@ _NON_DISTANCE_CHECKS = frozenset(
         "comp_coverage",
         "tap_distance",
     }
-)
+) | {"edge_straddle", "no_overlap"}
 
 
 def deck_rules(name: str, rule_id: str | None = None) -> dict[str, Any]:
@@ -482,9 +482,9 @@ def deck_rules(name: str, rule_id: str | None = None) -> dict[str, Any]:
       static list as ``klt drc``'s ``coverage.unmodeled_rules``. Not narrowed
       by ``rule_id``.
     - ``marker_blind_layers`` -- ``["<layer>/<datatype>", ...]`` area-marker
-      layers (sky130: ``81/2`` ``areaid.ce``) the deck accepts but does not
-      model rule-switching for (issue #3815); ``[]`` for a deck declaring
-      none. Deck-static, so it is not narrowed by ``rule_id``.
+      layers with incomplete rule coverage. Sky130 reads ``areaid.ce`` (81/2)
+      for the ordinary mcon size check and ignores its five latch-up / ESD
+      markers. The list is deck-static, including when filtering by ``rule_id``.
     - ``layer_table`` -- every ``{"name", "layer", "datatype"}`` the deck
       names, sorted by ``(layer, datatype)``.
     - ``ambiguous_names`` -- ``[{"name", "pairs": [{"layer", "datatype"}]}]``
@@ -1080,8 +1080,8 @@ def _rule_pairs(rule: DrcRule) -> list[tuple[int, int]]:
     if rule.layer_selection:
         pairs.extend(CUT_SELECTION_LAYERS.get(rule.layer_selection, ()))
     for spec in (rule.region_spec, rule.net_spec):
-        if spec is not None:
-            pairs.extend(spec.layers())
+        for pair in spec.layers() if spec is not None else ():  # each listed once
+            pairs += [] if pair in pairs else [pair]
     return pairs
 
 

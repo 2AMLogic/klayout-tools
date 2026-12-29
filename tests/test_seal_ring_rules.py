@@ -21,6 +21,8 @@ _PASSIV = (9, 0)
 _ACTIV = (1, 0)
 _METAL1 = (8, 0)
 
+# Test for it with os.path, not Path: before Python 3.14 Path.exists() raises
+# PermissionError where /home/ubuntu exists but belongs to another user.
 _KIT_GDS = (
     Path(os.environ.get("IHP_SG13G2_PDK", "/home/ubuntu/share/pdk/ihp-sg13g2"))
     / "libs.tech/klayout/tech/drc/testing/testcases/unit/sealring.gds"
@@ -270,7 +272,7 @@ def test_every_rule_cites_source():
             assert table.not_checked_reason
 
 
-@pytest.mark.skipif(not _KIT_GDS.exists(), reason="IHP sg13g2 kit not installed")
+@pytest.mark.skipif(not os.path.exists(_KIT_GDS), reason="IHP sg13g2 kit not installed")
 def test_kit_sealring_testcase_flags_known_defects():
     report = run_seal_ring_check(str(_KIT_GDS), "sg13g2")
 

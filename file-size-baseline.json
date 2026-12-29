@@ -148,10 +148,6 @@
       "lines": 623
     },
     {
-      "path": "src/klayout_tools/_openroad_engine.py",
-      "lines": 627
-    },
-    {
       "path": "src/klayout_tools/_provenance.py",
       "lines": 964
     },
@@ -253,7 +249,7 @@
     },
     {
       "path": "src/klayout_tools/extract_resistance_graph.py",
-      "lines": 920
+      "lines": 906
     },
     {
       "path": "src/klayout_tools/extract_subcircuit.py",
@@ -322,10 +318,6 @@
     {
       "path": "src/klayout_tools/lvs_power.py",
       "lines": 724
-    },
-    {
-      "path": "src/klayout_tools/lvs_runset.py",
-      "lines": 613
     },
     {
       "path": "src/klayout_tools/macros.py",

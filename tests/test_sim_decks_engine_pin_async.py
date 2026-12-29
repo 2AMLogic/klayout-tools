@@ -121,7 +121,12 @@ def _cli(capsys, *argv: str, fmt: str = "json") -> tuple[int, Any, Any]:
     def payload(text: str) -> Any:
         if not text.strip():
             return None
-        return json.loads(text) if fmt == "json" else text
+        if fmt != "json":
+            return text
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:  # stderr advice beside a clean stdout
+            return text
 
     return code, payload(captured.out), payload(captured.err)
 
@@ -255,14 +260,14 @@ def test_a_matching_collected_version_passes_the_pin(
 def test_a_missing_or_mismatching_collected_version_fails_closed(
     tmp_path, monkeypatch, capsys, attach, reported, detail
 ):
-    """Issue #3625: a collected report is still compared, and one with no
-    version at all fails closed too."""
+    """Issue #3625: a collected report is still compared; no version
+    (#11029) or a mismatching one fails closed."""
     code, envelope, calls = _collect_pinned(
         tmp_path, monkeypatch, capsys, reported=reported, attach=attach
     )
 
-    assert code == 1
-    assert envelope["error"]["code"] == sim.ENGINE_VERSION_UNMET_CODE
+    expected = "engine_version_" + ("unmet" if reported else "unreported")
+    assert (code, envelope["error"]["code"]) == (1, expected)
     assert f"request requires ngspice {RUNNER_VERSION}" in envelope["error"]["message"]
     assert detail in envelope["error"]["message"]
     assert calls[-2:] == ["poll", "collect"]

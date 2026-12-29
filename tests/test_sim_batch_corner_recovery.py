@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -36,9 +37,13 @@ class WorkerFleet(_FakeRunner):
         self.root = root
         self.monkeypatch = monkeypatch
         self.backend = backend
+        self.worker_lock = threading.Lock()
         self.grades = {}
+        self.contracts = {}
+        self.inits = {}
         self.interrupt_at = None
         self.real_engine = False
+        self.keep_report = False
         self.default = fake_completed(
             _status("timeout", exit_code="124", concurrency="1")
         )
@@ -51,7 +56,12 @@ class WorkerFleet(_FakeRunner):
         if "cp" in argv:
             source, dest = argv[argv.index("cp") + 1 : argv.index("cp") + 3]
             if dest.startswith("s3:") and dest.endswith("/job.json"):
-                self.run_worker(job_id_of(dest), json.loads(Path(source).read_text()))
+                job = job_id_of(dest)
+                self.contracts[job] = Path(source).read_text()
+                self.run_worker(job, json.loads(self.contracts[job]))
+            if source.startswith("s3:") and source.endswith("/job.json"):
+                super().__call__(argv, timeout_s)
+                return fake_completed(self.contracts[job_id_of(source)])
             if source.startswith("s3:") and "/outputs/" in source:
                 shutil.copytree(
                     self.root / job_id_of(source) / "outputs", dest, dirs_exist_ok=True
@@ -61,7 +71,10 @@ class WorkerFleet(_FakeRunner):
     def run_worker(self, job_id, spec):
         outputs = self.root / job_id / "outputs"
         inputs = outputs.parent / "inputs"
-        with self.monkeypatch.context() as worker:
+        report = None
+        # Shards launch from threads, and these patches are process-wide: two
+        # overlapping workers would restore each other's fake and leave it set.
+        with self.worker_lock, self.monkeypatch.context() as worker:
             identity = next(
                 (
                     line.partition("=")[2]
@@ -75,13 +88,15 @@ class WorkerFleet(_FakeRunner):
             if not self.real_engine:
                 worker.setattr(sim, "_run_corner_with_retry", self.grade)
             with contextlib.suppress(WorkerKilled):
-                sim.run_sim(
+                report = sim.run_sim(
                     str(inputs / "request.json"),
                     backend=self.backend,
                     artifacts_dir=str(outputs / "artifacts"),
                 )
         outputs.mkdir(exist_ok=True, parents=True)
-        (outputs / "report.json").write_text("")
+        (outputs / "report.json").write_text(
+            json.dumps(report) if self.keep_report else ""
+        )
 
     def grade(self, *, point, artifacts_dir, keep_artifacts, netlist_path, **kwargs):
         temp = point.temperature_c
@@ -125,6 +140,7 @@ class WorkerFleet(_FakeRunner):
                 mismatch_seed=point.mc_seed["mismatch_seed"],
             )
         self.grades[point.corner_id] = result
+        self.inits[point.corner_id] = list(kwargs.get("ngspice_init") or ())
         return result, "47"
 
 

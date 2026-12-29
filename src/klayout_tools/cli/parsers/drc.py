@@ -115,7 +115,11 @@ def add_drc_parser(
         default=None,
         help=(
             "KLayout DRC-DSL script (.lydrc/.drc) for --engine klayout, "
-            "overriding --pdk/--pdk-root; with --check, the deck to re-hash"
+            "overriding --pdk/--pdk-root; with --check, the deck to re-hash. "
+            "A leading $PDK_ROOT/ or ${PDK_ROOT}/ (quote it) names a file of "
+            "the PDK install: it is placed against --pdk-root when given, else "
+            "against $PDK_ROOT and then the store install of the variant it "
+            "names. See docs/cli/drc.md, 'Engine' -> 'klayout'."
         ),
     )
     _add_pdk_args(
@@ -144,6 +148,30 @@ def add_drc_parser(
             "nothing and still reports a clean, empty report. Not needed "
             "for a self-contained deck (e.g. sky130A's sky130A.lydrc). "
             "See docs/cli/drc.md, 'Engine' -> 'klayout'."
+        ),
+    )
+    drc_parser.add_argument(
+        "--deck-define",
+        dest="deck_define",
+        action="append",
+        metavar="NAME=VALUE",
+        default=None,
+        help=(
+            "override a boolean constant the native deck hard-codes instead "
+            "of reading as a -rd global (--engine klayout or both; an error "
+            "under --engine curated). Repeatable -- pass once per name. "
+            "VALUE is true or false. klt launches a scratch copy of the deck "
+            "with that one NAME = true|false line rewritten; the installed "
+            "deck is not modified. Refused before any launch unless the deck "
+            "is a single file that assigns NAME exactly once as a lone "
+            "boolean constant -- sky130A's sky130A_mr.drc sets FEOL in both "
+            "branches of an if, so for it pass --deck-var feol=true instead. "
+            "provenance.deck keeps the installed deck's content_hash and "
+            "records the launched copy's hash and the exact change under "
+            "'defines'. Example: --pdk sky130A --deck-define FEOL=true runs "
+            "sky130A.lydrc's FEOL section, which ships disabled. Request "
+            "field: deck_defines. See docs/cli/drc.md, 'Engine' -> 'klayout' "
+            "-> 'Overriding a deck constant'."
         ),
     )
     drc_parser.add_argument(
@@ -186,6 +214,18 @@ def add_drc_parser(
         help=(
             "comma-separated rule categories the --negative-control "
             "fixture must additionally produce (requires --negative-control)."
+        ),
+    )
+    drc_parser.add_argument(
+        "--negative-control-top-var",
+        dest="negative_control_top_var",
+        metavar="NAME",
+        default=None,
+        help=(
+            "name of the --deck-var that holds the top cell (--engine "
+            "klayout/both only): the --negative-control run gets the "
+            "fixture's own top cell in that variable, all other deck vars "
+            "unchanged. See docs/cli/drc.md, 'Negative control'."
         ),
     )
     drc_parser.add_argument(
@@ -279,6 +319,22 @@ def add_drc_parser(
             "klayout_version/pdk.version (fields that legitimately vary "
             "between runs of identical inputs). Requires --check; a clean "
             "error (exit 1) otherwise"
+        ),
+    )
+    drc_parser.add_argument(
+        "--print-deck-hash",
+        dest="print_deck_hash",
+        action="store_true",
+        help=(
+            "print the deck this request resolves -- name, content_hash and "
+            "released, as `klt deck hash` reports for a built-in deck -- "
+            "instead of running DRC (issue #11421). The positional is the "
+            "request (a document, or a layout plus flags) exactly as a run "
+            "takes it; every other field is ignored and the layout is not "
+            "read. For --engine klayout this is how the PDK-native deck the "
+            "--pdk/--deck/--deck-file/--deck-var set selects is hashed. Not "
+            "with --check/--rerun/--list-rules/--list-rule-categories or "
+            "--engine both. See docs/cli/drc.md, 'Deck-pin assertion'"
         ),
     )
     # Issues #2768/#5444: the two listing input modes beside `file` and

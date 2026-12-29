@@ -335,16 +335,14 @@ UNMODELED_BEOL_RULES: dict[str, tuple[str, ...]] = {
         "ANT.16_iii_ANT.15_V5_MIMB",
         "ANT.8",
     ),
-    # `contact.rb`: contact space in a 4x4 or larger array (`CO.2b`), the
-    # butted-COMP implant overlap (`CO.5a`/`CO.5b`) and the COMP/Poly2
-    # context rules `CO.7`-`CO.11`.
+    # `contact.rb`: contact space in a 4x4 or larger array (`CO.2b`) and the
+    # COMP/Poly2 context rules `CO.8`-`CO.11`. `CO.7` is transcribed (#11308),
+    # as are the butted-COMP implant overlap `CO.5a`/`CO.5b` and the
+    # end-of-line `CO.6a`/`CO.6b` (#11309).
     "contact.rb": (
         "CO.10",
         "CO.11",
         "CO.2b",
-        "CO.5a",
-        "CO.5b",
-        "CO.7",
         "CO.8",
         "CO.9",
     ),

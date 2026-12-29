@@ -7,11 +7,17 @@ record was threaded through the submit (issue #9944), the way
 imports :mod:`sim_decks` at load time; :mod:`sim_decks` imports it lazily,
 inside the functions that use it, and :mod:`sim_decks_split` at load time.
 
+**What to submit.** :func:`sim_decks_split_plan.run_pending` selects jobs to
+collect and slices to submit.
+
 **One submit.** :func:`_prepare_decks_batch` resolves the launch config,
 assesses the deck ceiling and builds the job spec around
-:func:`sim_decks._deck_batch_command`. :func:`assess_deck_list` checks the
-planned slices for dry runs and batch-set preflight. :func:`_run_decks_batch` submits,
-launches and
+:func:`_deck_batch_command` -- the job's shell, kept here beside its only
+caller. Every slice of a split run goes through it too.
+:func:`assess_deck_list` checks the planned slices for dry runs and batch-set
+preflight, :func:`describe_deck_units` gives the assessment its unit
+description, and :func:`dry_run_fields` is what the dry-run report adds on top
+of that preflight. :func:`_run_decks_batch` submits, launches and
 collects the one job under the request's PDK policy (issue #9399), handing
 :func:`sim_decks_collect.collect` what :func:`sim_batch.launch_job` waited
 through for capacity, so the report carries the same ``capacity_wait``
@@ -28,20 +34,26 @@ from dataclasses import asdict, dataclass
 from typing import Any, cast
 
 from . import (
+    _provenance,
     remote_transport,
     sim_batch,
     sim_batch_async,
     sim_batch_plan,
     sim_batch_verified_input,
+    sim_deck_init_provenance,
     sim_decks,
+    sim_decks_pool_width,
     sim_decks_resume,
     sim_remote,
     sim_staging,
 )
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
+from .sim_batch_contract_jobspec import physical_cores_worker_flag
 from .sim_batch_knobs import dry_run_batch_fields
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 
 @dataclass
@@ -60,6 +72,40 @@ class ClientTimestamps:
 
     def add_to(self, report: dict[str, Any]) -> None:
         report["environment"]["remote"].update(asdict(self))
+
+
+def _deck_batch_command(
+    version_check: str, worker_request: dict[str, Any], model_names: list[str]
+) -> str:
+    """The batch job command for a deck-list request: the same preflight +
+    ``klt sim --backend local-parallel`` invocation the corner job builds --
+    worker count included (issue #10710) -- with ``--outdir`` pointed into
+    ``$EDA_OUTPUT_DIR`` **unconditionally** (unit streams are the result, not
+    an opt-in artifact) and the report redirected to ``report.json`` (stdout
+    is not a clean channel back -- see ``sim_batch._build_batch_job_spec``).
+    Includes the #5328 capture and the registry feature gate the corner job
+    carries (issue #9032). A request stating no ``options.max_workers`` asks
+    for ``--max-workers "$EDA_PHYSICAL_CORES"``, the pool ``sim.md``
+    documents for any ``batch`` job; one that states it is forwarded as is,
+    and the host and memory caps stay the worker's. The worker records its
+    pool in the job's output root, beside the report it may not live to
+    write."""
+    return (
+        sim_batch._job_stderr_capture_prefix()
+        + sim_batch.runner_preflight_script(
+            _provenance.klt_version(),
+            enforce=version_check == "enforce",
+            capture=sim_batch._worker_capture_command(worker_request, model_names),
+            required_features=tuple(sim_batch._request_features(worker_request)),
+        )
+        + sim_batch._deck_preflight_lines()
+        + f'{sim_decks_pool_width.POOL_RECORD_DIR_ENV}="$EDA_OUTPUT_DIR" '
+        + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
+        "--backend local-parallel --format json"
+        + physical_cores_worker_flag(worker_request.get("options"))
+        + f' --outdir "$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}"'
+        f' > "$EDA_OUTPUT_DIR/{sim_batch.BATCH_REPORT_FILENAME}"'
+    )
 
 
 def balanced_slices(
@@ -105,6 +151,7 @@ def assess_deck_list(
     *,
     check_runner: bool,
     for_launch: bool,
+    check_budget_ceiling: bool = True,
 ) -> tuple[sim_batch.BatchConfig, dict[str, Any]]:
     """Check every planned job and return the largest bound, as submit-only does."""
     config = sim_batch.resolve_batch_config(
@@ -113,19 +160,34 @@ def assess_deck_list(
         timeout_s=sim_batch_plan.deck_serial_worst_s(units),
         check_runner=check_runner,
         for_launch=for_launch,
+        check_budget_ceiling=check_budget_ceiling,
     )
     sim_batch._assess_deck_support(request, config)
+    sim_deck_init_provenance.from_config(request, config)
     slices = balanced_slices(config, units)
-    # The ceiling and memory policy are common to all slices. The greatest
-    # bound decides the result. A stated timeout gives every slice the same bound.
+    # Ceiling and memory policy are common to all slices. Match the receipt:
+    # take the first slice with the greatest job_bound_s. Adding startup slack
+    # can make different serial sums tie, and a stated timeout ties every slice.
     largest = (
         slices[0]
         if config.job_timeout_s is not None
-        else max(slices, key=sim_batch_plan.deck_serial_worst_s)
+        else max(
+            slices,
+            key=lambda chunk: sim_batch.default_batch_job_timeout_s(
+                1, sim_batch_plan.deck_serial_worst_s(chunk)
+            ),
+        )
     )
-    return config, sim_batch_plan.plan_deck_job(
-        config, largest, request=request, quiet=not check_runner, advisory_units=units
+    job_ceiling = sim_batch_plan.plan_deck_job(
+        config,
+        largest,
+        request=request,
+        quiet=not check_runner,
+        advisory_units=units,
+        advisory_slices=slices,
     )
+    config.announce_held()  # every deck refusal has passed
+    return config, job_ceiling
 
 
 def preflight_deck_member(
@@ -133,6 +195,7 @@ def preflight_deck_member(
     request_path: str,
     *,
     for_launch: bool,
+    check_budget_ceiling: bool,
     plan_out: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Check the image and each planned job for a deck-list ``--batch-set``
@@ -145,11 +208,45 @@ def preflight_deck_member(
         allow_worker_form=False,
     )
     config, largest = assess_deck_list(
-        request, units, check_runner=False, for_launch=for_launch
+        request,
+        units,
+        check_runner=False,
+        for_launch=for_launch,
+        check_budget_ceiling=check_budget_ceiling,
     )
     if plan_out is not None:
         plan_out.update(deck_plan(units, config, largest))
     return largest
+
+
+def describe_deck_units(
+    job_ceiling: dict[str, Any],
+    units: list[dict[str, Any]],
+    config: sim_batch.BatchConfig,
+) -> dict[str, Any]:
+    """A deck job's ceiling assessment that describes the units the job
+    holds (issue #11342). :func:`sim_batch_plan.plan_deck_job` assesses a
+    deck job as one unit whose timeout is the list's serial worst case, and
+    the policy is read off that -- the bound, the verdict,
+    ``recommended_hosts``, ``split`` / ``effective_hosts`` and the refusals
+    -- because the split planner takes ``unit_count`` and
+    ``max_units_per_job`` from the assessment while deck slicing is
+    :func:`balanced_slices`'. Those fields are kept as they are. Only the
+    description is replaced, with what :func:`sim_batch.assess_job_ceiling`
+    says of the real units at their largest ``timeout_s`` -- the corner
+    meaning: ``unit_count`` and ``job_unit_count`` are the decks in the job,
+    ``per_unit_timeout_s`` the largest ``timeout_s`` among them (never the
+    sum, which is no unit's timeout) and ``max_units_per_job`` the number of
+    such units that fit the ceiling. Under a stated ``batch.job_timeout_s``
+    the last is the unit count, or ``0`` over the ceiling, and
+    ``job_unit_count`` stays absent, as it does for a corner request."""
+    described = sim_batch.assess_job_ceiling(
+        unit_count=len(units),
+        per_unit_timeout_s=max(unit["timeout_s"] for unit in units),
+        config=config,
+    )
+    fields = ("unit_count", "job_unit_count", "per_unit_timeout_s", "max_units_per_job")
+    return job_ceiling | {key: described[key] for key in fields if key in described}
 
 
 def _job_input(item: sim_staging.StagedFile, expected: dict[str, str]) -> Any:
@@ -192,10 +289,11 @@ def _prepare_decks_batch(
         for_launch=True,
     )
     sim_batch._assess_deck_support(request, config)
+    sim_deck_init_provenance.from_config(request, config)
     job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
     expected = sim_decks_resume.tracked_source_digests()
     spec = sim_batch.BatchJobSpec(
-        cmd=sim_decks._deck_batch_command(
+        cmd=_deck_batch_command(
             config.runner_version_check,
             worker_request,
             [item.staged_name for item in files if item.label.startswith("model ")],
@@ -218,6 +316,20 @@ def _prepare_decks_batch(
     return config, spec, job_ceiling
 
 
+def prelaunch_diagnostics_field(
+    request: dict[str, Any], config: sim_batch.BatchConfig
+) -> dict[str, Any]:
+    """:func:`sim_batch_plan.prelaunch_diagnostics_field` for a deck list, whose
+    ``--dry-run`` report and ``--submit-only`` payload also carry the
+    init-recording gap finding (issue #11353), a warning under ``enforce``
+    too. Still empty when there is nothing to report."""
+    field = sim_batch_plan.prelaunch_diagnostics_field(config)
+    gap = sim_deck_init_provenance.from_config(request, config)
+    if gap is None:
+        return field
+    return {"diagnostics": [*field.get("diagnostics", []), gap]}
+
+
 def dry_run_fields(
     request: dict[str, Any],
     config: sim_batch.BatchConfig,
@@ -226,11 +338,11 @@ def dry_run_fields(
     """The top-level fields a deck-list ``--dry-run --backend batch`` report
     adds once its batch preflight resolved: the whole-job-ceiling assessment
     that preflight made, as ``--submit-only`` reports it (issue #10488), the
-    pre-launch ``warn`` feature diagnostic, when there is one (#9040), and the
-    ``batch`` object every dry run carries -- the resolved ``capacity``
-    (issue #10198) and an explicit launch limit, as the corner dry run
-    reports them."""
-    return sim_batch_plan.prelaunch_diagnostics_field(config) | {
+    pre-launch ``warn`` feature diagnostic, when there is one (#9040), the
+    deck-list init-recording gap likewise (issue #11353), and the ``batch``
+    object every dry run carries -- the resolved ``capacity`` (issue #10198)
+    and an explicit launch limit, as the corner dry run reports them."""
+    return prelaunch_diagnostics_field(request, config) | {
         "batch": dry_run_batch_fields(request.get("batch") or {}),
         "job_ceiling": job_ceiling,
     }
@@ -243,21 +355,37 @@ def _run_decks_batch(
     *,
     outdir: str,
     capacity_wait_flag: float | None = None,
+    attach_deck_ids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Submit one deck-list job and collect its report with the request's
     PDK policy (issue #9399). The report carries the launch's
-    ``capacity_wait`` (issue #9944)."""
-    from . import sim_decks_collect
+    ``capacity_wait`` (issue #9944). The submit receipt holds a digest of
+    every deck as uploaded, for a ``--resume`` to find the job by (issue
+    #10669); the job is not launched when the receipt cannot be written."""
+    from . import sim_decks_collect, sim_decks_inputs, sim_decks_jobs
 
     config, spec, job_ceiling = _prepare_decks_batch(
         request, files, worker_request, capacity_wait_flag=capacity_wait_flag
     )
     job_id = sim_batch.new_job_id()
     try:
-        timestamps = ClientTimestamps(client_submitted_at=sim_batch._utc_now())
-        sim_batch.submit_job(config, job_id, spec)
-        observed = sim_batch.launch_single_job(config, job_id)
+        timestamps = ClientTimestamps()
+        with sim_decks_inputs.upload_snapshot(spec) as (root, deck_inputs):
+            receipt = sim_decks_jobs.JobReceipt(
+                outdir, config, job_id, request, deck_inputs
+            )
+            enable_error_report()
+            timestamps.client_submitted_at = sim_batch._utc_now()
+            sim_batch.submit_job(
+                config,
+                job_id,
+                spec,
+                staged_inputs_root=root,
+                unit_count=len(worker_request[DECKS_FIELD]),
+            )
+        observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
         timestamps.client_launched_at = sim_batch._utc_now()
+        receipt.mark("launched")
         report = sim_decks_collect.collect(
             config,
             job_id,
@@ -265,12 +393,17 @@ def _run_decks_batch(
             outdir=outdir,
             timestamps=timestamps,
             prelaunch=config.feature_diagnostic,
+            prelaunch_minimum=config.engine_minimum_diagnostic,
+            prelaunch_init=sim_deck_init_provenance.from_config(request, config),
             policy=request,
             capacity_wait=observed,
         )
         report["environment"]["remote"]["job_ceiling"] = job_ceiling
+        sim_decks_jobs.settle_receipt(outdir, job_id, report)
         return report
     except sim_batch.BatchError as exc:
+        if isinstance(exc, BatchLaunchUnknown):
+            exc.deck_ids = attach_deck_ids
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
 
 
@@ -279,21 +412,38 @@ def _submit_decks_batch_only(
     files: list[sim_staging.StagedFile],
     worker_request: dict[str, Any],
     *,
-    artifacts_dir: str | None,
+    outdir: str,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for a deck list (issue #3958): upload and launch the
     one deck job and return its identity, ceiling assessment included (#8243).
     The payload carries the pre-launch ``warn`` feature diagnostic as a
     top-level ``diagnostics[]`` when there is one (issue #9032)."""
+    from . import sim_decks_inputs, sim_decks_jobs
+
+    job_id = sim_batch.new_job_id()
     try:
         config, spec, job_ceiling = _prepare_decks_batch(request, files, worker_request)
+        with sim_decks_inputs.upload_snapshot(spec) as (root, deck_inputs):
+            receipt = sim_decks_jobs.JobReceipt(
+                outdir, config, job_id, request, deck_inputs
+            )
+            enable_error_report()
+            payload = sim_batch_async.launch_prepared_job(
+                config=config,
+                spec=spec,
+                job_id=job_id,
+                unit_count=len(worker_request[DECKS_FIELD]),
+                job_ceiling=job_ceiling,
+                receipt_identity={
+                    "request_sha256": sim_batch_async.request_sha256(request),
+                    **sim_decks_jobs.job_fields(config, deck_inputs),
+                },
+                artifacts_dir=outdir,
+                submit_extra={"staged_inputs_root": root},
+                launch_extra={"on_phase": receipt.mark},
+                submit_token=submit_token,
+            )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    return sim_batch_async.launch_prepared_job(
-        request=request,
-        config=config,
-        spec=spec,
-        unit_count=len(worker_request[DECKS_FIELD]),
-        job_ceiling=job_ceiling,
-        artifacts_dir=artifacts_dir,
-    ) | sim_batch_plan.prelaunch_diagnostics_field(config)
+    return payload | prelaunch_diagnostics_field(request, config)

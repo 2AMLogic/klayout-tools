@@ -7,7 +7,9 @@ The ``--top`` cell (issue #7000), selectors for a ``--rules`` subset (issue
 and PDK variant the report resolved into ``provenance.pdk`` are all choices
 the *committed report itself* carries, replayed by
 :func:`klayout_tools.drc.rerun_drc_report` so the fresh run reproduces the
-original invocation instead of re-deriving a different one. Split out of
+original invocation instead of re-deriving a different one. It also resolves
+the recorded input ``file`` on this host before either engine runs
+(:func:`rerun_input_path`, issue #11361). Split out of
 :mod:`klayout_tools.drc` (joining :mod:`.drc_report_check`) so that module
 stays under its per-file size ceiling; imported function-level there, the
 same deferred-import relation ``drc`` already has with
@@ -19,6 +21,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._report_verify import get_path, resolve_committed_path
+from ._report_verify_hints import unplaced_repo_path_rerun_message
 from .drc import DrcError, parse_rule_selectors
 from .drc_portable import PORTABLE_PATHS_KEY, portable_report
 from .drc_report_check import drc_rerun_result, recorded_negative_control_kwargs
@@ -39,6 +42,59 @@ def recorded_native_deck_vars(committed: dict[str, Any]) -> dict[str, str] | Non
         if not isinstance(value, str) or "\x00" in name or "\x00" in value:
             raise DrcError("provenance.deck.options must contain string arguments")
     return options
+
+
+def recorded_deck_defines(committed: dict[str, Any]) -> dict[str, str] | None:
+    """The ``--deck-define`` overrides a committed native report ran with
+    (issue #11721), read back off ``provenance.deck.defines.changes`` as the
+    ``{name: to}`` mapping the rerun re-derives the deck from, or ``None``
+    for a report that ran the installed deck as it is.
+
+    A present but malformed block raises :class:`DrcError` rather than
+    replaying the run *without* its overrides, which would surface as drift
+    on rules the committed run never reached.
+    """
+    block = get_path(committed, ("provenance", "deck", "defines"))
+    if block is None:
+        return None
+    changes = block.get("changes") if isinstance(block, dict) else None
+    if (
+        not isinstance(changes, list)
+        or not changes
+        or not all(
+            isinstance(change, dict)
+            and isinstance(change.get("name"), str)
+            and change.get("to") in ("true", "false")
+            for change in changes
+        )
+    ):
+        raise DrcError(
+            "committed report's provenance.deck.defines.changes must be a "
+            "non-empty list of {name, from, to} records to replay the "
+            "recorded --deck-define overrides"
+        )
+    return {change["name"]: change["to"] for change in changes}
+
+
+def recorded_native_options(committed: dict[str, Any]) -> dict[str, Any]:
+    """The native deck options a rerun replays as recorded: the ``-rd`` globals
+    and the ``--deck-define`` overrides a committed report ran with, plus the
+    control's top-cell variable when the control ran with its own value of it
+    (issue #11765): ``negative_control.deck_vars`` holds that one variable.
+    """
+    options: dict[str, Any] = {
+        "deck_vars": recorded_native_deck_vars(committed),
+        "deck_defines": recorded_deck_defines(committed),
+    }
+    changed = get_path(committed, ("negative_control", "deck_vars"))
+    if changed is None:
+        return options
+    if not isinstance(changed, dict) or len(changed) != 1:
+        raise DrcError(
+            "committed report's 'negative_control.deck_vars' must hold exactly "
+            "the one top-cell variable to replay the recorded control"
+        )
+    return {**options, "negative_control_top_var": next(iter(changed))}
 
 
 def _recorded_rule_selectors(committed: dict[str, Any]) -> list[str] | None:
@@ -139,6 +195,32 @@ def shared_rerun_kwargs(
         "max_violations": _recorded_max_violations(committed),
         **recorded_negative_control_kwargs(committed, report_path),
     }
+
+
+def rerun_input_path(
+    committed: dict[str, Any], report_path: str, override: str | None = None
+) -> str:
+    """The committed report's own recorded ``file``, resolved on this host
+    for the fresh run (issue #11361), or :class:`DrcError`.
+
+    The error names what is actually missing. An echo that records no path
+    -- no ``file`` field, or ``scope: "external"``/``"absent"`` -- is the
+    report's "no ``file`` field to rerun". A ``scope: "repo"`` echo *with* a
+    path that resolved to nothing is another failure: the path joins to the
+    root discovered from the report's own directory, so it is the checkout
+    that is missing, and the error names the recorded path and says so
+    (:func:`~klayout_tools._report_verify_hints.unplaced_repo_path_rerun_message`).
+    ``override`` (the positional ``<file>``) is returned verbatim, as ever.
+    """
+    path = resolve_committed_path(
+        committed.get("file"), report_path=report_path, override=override
+    )
+    if path:
+        return path
+    raise DrcError(
+        unplaced_repo_path_rerun_message(committed.get("file"), report_path)
+        or f"committed report has no 'file' field to rerun: {report_path}"
+    )
 
 
 def recorded_waivers_file(

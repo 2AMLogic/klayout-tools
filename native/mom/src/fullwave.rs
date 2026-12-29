@@ -57,13 +57,22 @@
 //! Harrington, *Field Computation by Moment Methods*).
 //!
 //! Unlike the static Neumann formula (`peec.rs`'s `mutual_geom_um`),
-//! the retarded double integral has no simple closed form, so it is
-//! evaluated by the same **point-collocation** (Riemann-sum, segment
-//! midpoint-to-midpoint) approximation `solver.rs`'s own capacitance fill
-//! already uses for its off-diagonal terms -- "adequate for the MVP's
-//! 'produce a numeric result' acceptance bar... accuracy-vs-refinement is
-//! validated" (`solver.rs`'s own module docs), the same standard this module
-//! holds itself to (`tests::self_impedance_converges_under_segment_refinement`
+//! the retarded double integral has no simple closed form, so cells of
+//! **different** runs or conductors are evaluated by the same
+//! **point-collocation** (Riemann-sum, segment midpoint-to-midpoint)
+//! approximation `solver.rs`'s own capacitance fill already uses for its
+//! off-diagonal terms. Cells of **one** straight run are not: there the
+//! kernel varies as `1 / sqrt(a_eff^2 + s^2)` across a cell, and the
+//! midpoint rule puts `delta / a_eff` where the exact diagonal has
+//! `2 ln(2 delta / a_eff) - 2` -- seven times too much at `delta = 53 a_eff`
+//! -- and only 0.73 of the adjacent pair (`d = delta`), so the two-turn
+//! spiral of #11726 (1.13 um wire, 60 um cells) came out 5.8x too
+//! inductive. Those pairs
+//! instead carry the exact static double integral of the reduced kernel
+//! over the two cells (`collinear_pair_integral`), which is closed-form,
+//! under the retarded phase; a straight run is mesh-converged at cells of
+//! many radii, and accuracy-vs-refinement is validated
+//! (`tests::self_impedance_converges_under_segment_refinement`
 //! below and its Python-level counterpart in
 //! `tests/test_mom_fullwave_validation.py`).
 //!
@@ -94,13 +103,16 @@
 //! (volume-conserving centreline legs). The thin-wire reduced kernel
 //! regularises only cell pairs inside one leg; cells of different legs use
 //! their true centre-to-centre distance, like the static inter-leg mutuals.
+//! A leg's self term is therefore converged at cells far coarser than its
+//! radius; the mutuals between neighbouring turns are not, since they stay
+//! on the midpoint rule, so there the pitch rather than the radius sets the
+//! cell size (`tests::winding::spiral_inductance_converges_at_cells_above_its_radius`).
 //!
 //! The shunt capacitance stays the static Maxwell matrix of the drawn boxes
 //! (`solver.rs`); it is reported but never folded into the winding's `Z`, so
-//! the winding result is the *series* impedance only and is meaningful below
-//! its first self-resonance. A winding has no uniform-line `Z0`/`gamma`
-//! (`shared_axial_span` is `None`), and ports/S-parameters are rejected
-//! outright -- see `solve_full_wave_sweep`.
+//! the winding result is the *series* impedance only, meaningful below its
+//! first self-resonance: no uniform-line `Z0`/`gamma`, line quantities or
+//! de-embedding. Its terminal ports are served by `two_port.rs` (#10061).
 //!
 //! ## The canonical structure: a two-conductor transmission-line segment
 //!
@@ -214,16 +226,14 @@ const MU0_H_PER_M: f64 = 4.0 * std::f64::consts::PI * 1e-7;
 const C0_M_PER_S: f64 = 299_792_458.0;
 
 /// Upper bound on the *total* axial segment count across every conductor.
-/// The retarded-kernel fill is `O(n^2)` per frequency point (a dense sum
-/// over every segment pair, mirroring `solver.rs`'s dense potential-
-/// coefficient fill), recomputed independently for every entry in
-/// `frequencies_hz` -- unlike the panel/filament counts this mirrors
-/// (`geometry::MAX_PANELS`/`MAX_FILAMENTS`), there is no `O(n^2)` *memory*
-/// allocation risk here (the accumulation is a running sum, not a stored
-/// matrix), but an unbounded segment count times an unbounded frequency
-/// count is still an unbounded amount of CPU work; this cap keeps a single
-/// request's cost bounded and fails fast with a clear message (name the knob
-/// to change) rather than hanging.
+/// The retarded-kernel fill is `O(n^2)` per frequency point (a dense sum over
+/// every segment pair, mirroring `solver.rs`'s dense potential-coefficient fill),
+/// recomputed independently for every entry in `frequencies_hz` -- unlike the
+/// panel/filament counts this mirrors (`geometry::MAX_PANELS`/`MAX_FILAMENTS`), there
+/// is no `O(n^2)` *memory* allocation risk here (the accumulation is a running sum,
+/// not a stored matrix), but an unbounded segment count times an unbounded frequency
+/// count is still an unbounded amount of CPU work; this cap keeps a single request's
+/// cost bounded and fails fast with a clear message (name the knob) rather than hanging.
 const MAX_TOTAL_SEGMENTS: usize = 4000;
 
 fn retarded_phase(k_r: f64) -> Complex64 {
@@ -250,21 +260,21 @@ fn distance_um(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// #2730) -- whose legs differ in direction, length and cross-section -- share
 /// one fill with the straight bars: a straight bar is simply every cell
 /// carrying the same values.
-struct Cell {
+pub(crate) struct Cell {
     /// Which straight run of its conductor the cell belongs to (always 0 for
     /// a straight bar, the leg's traversal index for a winding): the
     /// thin-wire reduced kernel regularises only pairs inside one run.
-    run: usize,
-    center_um: [f64; 3],
-    direction: [f64; 3],
-    delta_um: f64,
-    a_eff_um: f64,
+    pub(crate) run: usize,
+    pub(crate) center_um: [f64; 3],
+    pub(crate) direction: [f64; 3],
+    pub(crate) delta_um: f64,
+    pub(crate) a_eff_um: f64,
 }
 
 /// One conductor's mesh: a straight equivalent wire (one run), or a series
 /// winding's legs in traversal order (one run per leg).
-struct ConductorMesh {
-    cells: Vec<Cell>,
+pub(crate) struct ConductorMesh {
+    pub(crate) cells: Vec<Cell>,
 }
 
 /// Append the cells of one straight run from `start_um` to `end_um`
@@ -312,7 +322,7 @@ fn mesh_run(
     Ok(())
 }
 
-fn build_mesh(
+pub(crate) fn build_mesh(
     layout: &FullWaveBarLayout,
     segment_size_um: f64,
 ) -> Result<Vec<ConductorMesh>, String> {
@@ -365,9 +375,25 @@ fn build_mesh(
     Ok(meshes)
 }
 
+/// The static double integral of the reduced thin-wire kernel
+/// `1 / sqrt(a^2 + s^2)` over two collinear cells of length `delta` on a
+/// wire of radius `a` whose centres are `d` apart (um, in the units of
+/// `delta^2 / R`). Closed-form and additive over a run's cells: summed over
+/// every pair it reproduces the whole-wire integral at any `delta`. The
+/// midpoint rule `delta^2 / sqrt(a^2 + d^2)` it replaces put `delta / a`
+/// on the diagonal, seven times the exact value at `delta = 53 a`, which is
+/// why a winding needed cells near its equivalent radius (#11726).
+fn collinear_pair_integral(a: f64, delta: f64, d: f64) -> f64 {
+    let r = |s: f64| (a * a + s * s).sqrt();
+    let asinh_a = |s: f64| (s / a).asinh();
+    let (dm, dp) = (d - delta, d + delta);
+    2.0 * r(d) - r(dm) - r(dp)
+        + (delta - d) * (asinh_a(d) - asinh_a(dm))
+        + dp * (asinh_a(dp) - asinh_a(d))
+}
+
 /// Retarded partial-impedance matrix (complex, ohms) between every conductor
-/// pair at one frequency, via the point-collocation Riemann sum described in
-/// this module's docs.
+/// pair at one frequency, via the fill described in this module's docs.
 ///
 /// The `dl . dl'` factor is evaluated per cell pair, so antiparallel legs of
 /// a winding subtract, perpendicular legs (including the two legs meeting at
@@ -398,12 +424,20 @@ fn impedance_matrix(
                     if dot == 0.0 {
                         continue;
                     }
-                    let r_um = if same_conductor && ci.run == cj.run {
-                        let dz = distance_um(ci.center_um, cj.center_um);
+                    let term = if same_conductor && ci.run == cj.run {
                         // Thin-wire reduced kernel inside one straight run
                         // (avoiding the `R = 0` self-singularity); the cells'
-                        // radii are equal within a run.
-                        (ci.a_eff_um * ci.a_eff_um + dz * dz).sqrt()
+                        // radii and lengths are equal within a run.
+                        let dz = distance_um(ci.center_um, cj.center_um);
+                        let r = (ci.a_eff_um * ci.a_eff_um + dz * dz).sqrt();
+                        let point = ci.delta_um * cj.delta_um / r;
+                        let static_term = collinear_pair_integral(ci.a_eff_um, ci.delta_um, dz);
+                        let phase = k_per_um * r;
+                        // The exact static double integral carries the cosine
+                        // (the inductance); the sine keeps the point value's
+                        // first-order phase, `k * delta^2`, which the integral
+                        // at the centre distance would underestimate.
+                        Complex64::new(static_term * phase.cos(), -point * phase.sin()) * dot
                     } else {
                         // Different conductors, or different legs of one
                         // winding: the true centre-to-centre distance, as the
@@ -416,10 +450,9 @@ fn impedance_matrix(
                                  geometry is not physical"
                             ));
                         }
-                        r
+                        retarded_phase(k_per_um * r) * (dot * ci.delta_um * cj.delta_um / r)
                     };
-                    sum +=
-                        retarded_phase(k_per_um * r_um) * (dot * ci.delta_um * cj.delta_um / r_um);
+                    sum += term;
                 }
             }
             z[p][q] = sum;
@@ -495,32 +528,24 @@ fn resolve_ports(
     }
 
     let mut resolved: Vec<ResolvedPort> = Vec::with_capacity(2);
-    for (i, port) in ports.iter().enumerate() {
-        let reference_impedance_ohm = port
-            .reference_impedance_ohm
-            .unwrap_or(crate::contract::DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM);
-        if !reference_impedance_ohm.is_finite() || reference_impedance_ohm <= 0.0 {
+    for (index, port) in ports.iter().enumerate() {
+        let number = index + 1;
+        let reference_impedance_ohm = port.reference_impedance(number)?;
+        let Some(position_um) = port.position_um.filter(|p| p.is_finite()) else {
             return Err(format!(
-                "port {i}'s reference_impedance_ohm must be positive and finite, got \
-                 {reference_impedance_ohm}"
-            ));
-        }
-        if !port.position_um.is_finite() {
-            return Err(format!(
-                "port {i}'s position_um must be finite, got {}",
+                "port {number}: position_um must be finite, got {:?}",
                 port.position_um
             ));
-        }
-        if port.position_um < axis_lo_um - 1e-6 || port.position_um > axis_hi_um + 1e-6 {
+        };
+        if position_um < axis_lo_um - 1e-6 || position_um > axis_hi_um + 1e-6 {
             return Err(format!(
-                "port {i}'s position_um ({:.6}) lies outside the modeled bar span \
+                "port {number}'s position_um ({position_um:.6}) lies outside the modeled bar span \
                  [{axis_lo_um:.6}, {axis_hi_um:.6}] um -- a port outside the modeled geometry \
-                 has nothing to de-embed against",
-                port.position_um
+                 has nothing to de-embed against"
             ));
         }
         resolved.push(ResolvedPort {
-            position_um: port.position_um,
+            position_um,
             reference_impedance_ohm,
         });
     }
@@ -587,7 +612,7 @@ fn abcd_inv(m: &[[Complex64; 2]; 2]) -> Result<[[Complex64; 2]; 2], String> {
 /// Convert a 2-port ABCD matrix to S-parameters at real reference impedances
 /// `z01`/`z02` (port 1 / port 2) -- the standard conversion (Pozar,
 /// *Microwave Engineering*, Table 4.2).
-fn abcd_to_s(m: &[[Complex64; 2]; 2], z01: f64, z02: f64) -> SParameters {
+pub(crate) fn abcd_to_s(m: &[[Complex64; 2]; 2], z01: f64, z02: f64) -> SParameters {
     let (a, b, c, d) = (m[0][0], m[0][1], m[1][0], m[1][1]);
     let (z01, z02) = (Complex64::new(z01, 0.0), Complex64::new(z02, 0.0));
     let sqrt_z01z02 = (z01 * z02).sqrt();
@@ -675,21 +700,22 @@ pub fn solve_full_wave_sweep(
         );
     }
 
-    let resolved_ports = if ports.is_empty() {
+    let lone_winding = meshes.len() == 1 && layout.conductors[0].winding().is_some();
+    let resolved_ports = if ports.is_empty() || lone_winding {
+        // A lone winding's ports are its two terminals: `two_port.rs` (#10061) attaches them.
         None
     } else {
         // A port position is an offset along one straight axial span, and the
         // de-embedding cascades uniform-line ABCD sections; neither has a
         // validated meaning on a bent path (issue #2730).
         if layout.conductors.iter().any(|c| c.winding().is_some()) {
-            return Err(
+            return Err(format!(
                 "ports/S-parameter extraction and de-embedding are not supported for a series \
-                 winding conductor -- a port position is an offset along one straight axial \
-                 span, and there is no validated path-port contract; request the winding's \
-                 frequency sweep without ports (see docs/cli/mom.md's \"Series windings in the \
-                 frequency sweep\")"
-                    .to_string(),
-            );
+                 winding beside other conductors ({}): a port position is an offset along one \
+                 straight axial span, and the two-port winding model takes one winding alone \
+                 (see docs/cli/mom.md's \"Two-port winding result\")",
+                meshes.len()
+            ));
         }
         if !two_conductor {
             return Err(format!(
@@ -782,6 +808,9 @@ pub fn solve_full_wave_sweep(
             attenuation_np_per_m: two_conductor_line.map(|(_, gamma)| gamma.re),
             phase_rad_per_m: two_conductor_line.map(|(_, gamma)| gamma.im),
             s_parameters,
+            substrate_impedance_real_ohm: None,
+            substrate_impedance_imag_ohm: None,
+            winding_two_port: None,
         });
     }
 
@@ -872,6 +901,49 @@ mod tests {
             z12.re.abs() < 1e-6 * z12.im.abs().max(1.0),
             "unexpectedly large real part at low frequency: {z12:?}"
         );
+    }
+
+    #[test]
+    fn two_wire_loop_inductance_matches_the_finite_wire_formula_at_coarse_cells() {
+        // The two-wire fixture's loop inductance against the finite-wire
+        // Neumann formula (the reduced-kernel distance `a` for the self
+        // terms), which is what the infinite-line `acosh` oracle of
+        // `two_wire_line_characteristic_impedance_matches_closed_form`
+        // cannot see: 2.1% lower for 500 um of line 40 um apart. Every self
+        // term is exact, so the residual is the go-return mutual's midpoint
+        // rule, second order in the cell size (#11726).
+        let go = bar_conductor("go", wire_box(500.0, 2.0, 2.0));
+        let ret = bar_conductor(
+            "return",
+            BoxRequest {
+                x0_um: 0.0,
+                y0_um: 40.0,
+                x1_um: 500.0,
+                y1_um: 42.0,
+                z0_um: 0.0,
+                z1_um: 2.0,
+            },
+        );
+        let layout = geometry::classify_full_wave_bars(&[go, ret]).unwrap();
+        let a_m = (4.0 / std::f64::consts::PI).sqrt() * 1e-6;
+        let expected_h = 2.0
+            * (static_mutual_inductance_h(500.0e-6, a_m)
+                - static_mutual_inductance_h(500.0e-6, 40.0e-6));
+        let omega = std::f64::consts::TAU * 1.0e3;
+        let prefactor = Complex64::new(
+            0.0,
+            omega * MU0_H_PER_M / (4.0 * std::f64::consts::PI) * 1e-6,
+        );
+        for (segment_size_um, bound) in [(40.0, 5.0e-3), (20.0, 1.0e-3), (5.0, 1.0e-4)] {
+            let meshes = build_mesh(&layout, segment_size_um).unwrap();
+            let z = impedance_matrix(&meshes, omega / C0_M_PER_S * 1e-6).unwrap();
+            let loop_h = ((z[0][0] + z[1][1] - 2.0 * z[0][1]) * prefactor).im / omega;
+            let rel = (loop_h - expected_h).abs() / expected_h;
+            assert!(
+                rel < bound,
+                "{segment_size_um} um cells: L={loop_h:e} H vs finite-wire {expected_h:e} H ({rel:e})"
+            );
+        }
     }
 
     // --- convergence under axial mesh refinement ----------------------------
@@ -1174,246 +1246,13 @@ mod tests {
         assert!(points[0].characteristic_impedance_real_ohm.is_some());
     }
 
-    // --- series windings (issue #2730) ----------------------------------------
-
-    fn flat_box(x0: f64, y0: f64, x1: f64, y1: f64) -> BoxRequest {
-        BoxRequest {
-            x0_um: x0,
-            y0_um: y0,
-            x1_um: x1,
-            y1_um: y1,
-            z0_um: 0.0,
-            z1_um: 2.0,
-        }
-    }
-
-    /// Open U, 2 um legs (centrelines (0,100) -> (0,0) -> (120,0) -> (120,100)).
-    fn u_winding() -> ConductorRequest {
-        ConductorRequest::from_boxes(
-            "u".to_string(),
-            vec![
-                flat_box(-1.0, 1.0, 1.0, 100.0),
-                flat_box(-1.0, -1.0, 121.0, 1.0),
-                flat_box(119.0, 1.0, 121.0, 100.0),
-            ],
-            Some(5.8e7),
-        )
-    }
-
-    /// Frequency-domain partial impedance matrix (ohms) for `conductors`.
-    fn z_ohm(
-        conductors: &[ConductorRequest],
-        segment_size_um: f64,
-        frequency_hz: f64,
-    ) -> Vec<Vec<Complex64>> {
-        let layout = geometry::classify_full_wave_bars(conductors).unwrap();
-        let meshes = build_mesh(&layout, segment_size_um).unwrap();
-        let omega = 2.0 * std::f64::consts::PI * frequency_hz;
-        let k_per_um = omega / C0_M_PER_S * 1e-6;
-        let prefactor = Complex64::new(
-            0.0,
-            omega * MU0_H_PER_M / (4.0 * std::f64::consts::PI) * 1e-6,
-        );
-        impedance_matrix(&meshes, k_per_um)
-            .unwrap()
-            .into_iter()
-            .map(|row| row.into_iter().map(|v| v * prefactor).collect())
-            .collect()
-    }
-
-    #[test]
-    fn winding_is_classified_as_a_path_not_a_straight_wire() {
-        let layout = geometry::classify_full_wave_bars(&[u_winding()]).unwrap();
-        assert_eq!(layout.conductors[0].winding().unwrap().segments.len(), 3);
-        assert!(layout.shared_axial_span.is_none());
-        let meshes = build_mesh(&layout, 10.0).unwrap();
-        // 100 + 120 + 100 um of centreline at 10 um cells.
-        assert_eq!(meshes[0].cells.len(), 10 + 12 + 10);
-        let runs: Vec<usize> = meshes[0].cells.iter().map(|c| c.run).collect();
-        assert_eq!(runs.first(), Some(&0));
-        assert_eq!(runs.last(), Some(&2));
-    }
-
-    #[test]
-    fn l_winding_equals_the_sum_of_its_perpendicular_legs() {
-        // Perpendicular legs couple by exactly zero, so the L path's impedance
-        // is the sum of its two legs' self impedances.
-        let l = ConductorRequest::from_boxes(
-            "l".to_string(),
-            vec![
-                flat_box(0.0, -1.0, 301.0, 1.0),
-                flat_box(299.0, 1.0, 301.0, 200.0),
-            ],
-            None,
-        );
-        let legs = [
-            bar_conductor("a", flat_box(0.0, -1.0, 300.0, 1.0)),
-            bar_conductor("b", flat_box(299.0, 0.0, 301.0, 200.0)),
-        ];
-        let f = 1.0e9;
-        let zw = z_ohm(&[l], 25.0, f)[0][0];
-        let zs = z_ohm(&legs, 25.0, f);
-        assert_eq!(zs[0][1], Complex64::new(0.0, 0.0));
-        let sum = zs[0][0] + zs[1][1];
-        assert!((zw - sum).norm() < 1e-9 * sum.norm(), "{zw:?} vs {sum:?}");
-    }
-
-    #[test]
-    fn u_winding_matches_the_signed_leg_reduction() {
-        // The antiparallel vertical legs must subtract: the winding's Z is
-        // sum_ij s_ij Z_ij over its three straight legs with the traversal
-        // signs (-y, +x, +y) of the canonical orientation.
-        let legs = [
-            bar_conductor("l1", flat_box(-1.0, 0.0, 1.0, 100.0)),
-            bar_conductor("l2", flat_box(0.0, -1.0, 120.0, 1.0)),
-            bar_conductor("l3", flat_box(119.0, 0.0, 121.0, 100.0)),
-        ];
-        let signs = [-1.0, 1.0, 1.0];
-        let f = 3.0e9;
-        let zs = z_ohm(&legs, 5.0, f);
-        let mut reduced = Complex64::new(0.0, 0.0);
-        for i in 0..3 {
-            for j in 0..3 {
-                reduced += zs[i][j] * (signs[i] * signs[j]);
-            }
-        }
-        let zw = z_ohm(&[u_winding()], 5.0, f)[0][0];
-        assert!(
-            (zw - reduced).norm() < 1e-9 * reduced.norm(),
-            "{zw:?} vs {reduced:?}"
-        );
-        // Antiparallel coupling is genuinely in the sum.
-        let uncoupled = zs[0][0] + zs[1][1] + zs[2][2];
-        assert!((zw - uncoupled).norm() > 1e-3 * uncoupled.norm());
-    }
-
-    #[test]
-    fn winding_low_frequency_limit_matches_the_static_series_inductance() {
-        use crate::geometry::discretize_bars;
-        use crate::peec::solve_inductance_matrix_nh;
-
-        let u = u_winding();
-        let layout = discretize_bars(std::slice::from_ref(&u), 0.5).unwrap();
-        let l_static_h = solve_inductance_matrix_nh(&layout, 1).unwrap()[0][0] * 1e-9;
-
-        // 1 kHz: k * length ~ 1e-8, deeply quasi-static. Cells of 0.5 um
-        // (< the 1.13 um equivalent radius) put the Riemann sum in its
-        // converged regime (see the refinement test).
-        let f = 1.0e3;
-        let omega = 2.0 * std::f64::consts::PI * f;
-        let l_dyn_h = z_ohm(std::slice::from_ref(&u), 0.5, f)[0][0].im / omega;
-        let rel = (l_dyn_h - l_static_h).abs() / l_static_h;
-
-        // The two kernels differ by a known, analytic convention: the
-        // retarded fill's reduced thin-wire kernel is a *surface-current*
-        // wire of the equal-area radius `a` (self term `ln(2l/a) - 1`), while
-        // PEEC's filament bundle is the *uniform-volume-current* square bar
-        // (`ln(2l/GMD) - 1`, `GMD = 0.44704916 * w` for a `w`-wide square --
-        // see `peec::tests::self_gmd_of_a_square_matches_its_published_value`).
-        // Inter-leg mutuals agree. Per leg the static value is therefore
-        // larger by `mu0/(2*pi) * l * ln(a / GMD)`.
-        let a_um = 2.0 / std::f64::consts::PI.sqrt();
-        let gmd_um = 0.447_049_16 * 2.0;
-        let total_length_um = 100.0 + 120.0 + 100.0;
-        let convention_h = 2.0e-13 * total_length_um * (a_um / gmd_um).ln();
-        let rel_corrected = (l_dyn_h + convention_h - l_static_h).abs() / l_static_h;
-        println!(
-            "U winding low-frequency L: static {l_static_h:e} H, full-wave {l_dyn_h:e} H \
-             (rel {rel:e}); corrected for the self-term convention (+{convention_h:e} H): \
-             rel {rel_corrected:e}"
-        );
-        assert!(
-            rel < 0.07,
-            "static {l_static_h:e} vs full-wave {l_dyn_h:e}, rel {rel:e}"
-        );
-        assert!(
-            rel_corrected < 0.01,
-            "convention-corrected rel {rel_corrected:e} (static {l_static_h:e}, full-wave \
-             {l_dyn_h:e}, offset {convention_h:e})"
-        );
-    }
-
-    #[test]
-    fn winding_impedance_converges_under_segment_refinement() {
-        let f = 5.0e9;
-        let u = [u_winding()];
-        // Cell sizes straddling the 1.13 um equivalent radius: the
-        // point-collocation self term converges only once cells are no
-        // coarser than a few radii.
-        let v: Vec<Complex64> = [4.0, 2.0, 1.0, 0.5]
-            .iter()
-            .map(|&d| z_ohm(&u, d, f)[0][0])
-            .collect();
-        let steps: Vec<f64> = v.windows(2).map(|w| (w[1] - w[0]).norm()).collect();
-        println!("U winding Z(5 GHz) by cell size 4/2/1/0.5 um: {v:?}; steps {steps:?}");
-        assert!(
-            steps[1] < steps[0] && steps[2] < steps[1],
-            "successive refinements should move the answer less each time: {steps:?}"
-        );
-        assert!(
-            steps[2] / v[3].norm() < 0.005,
-            "finest step {:e} of |Z|",
-            steps[2] / v[3].norm()
-        );
-    }
-
-    #[test]
-    fn winding_mutual_to_a_bar_follows_the_traversal_sign() {
-        // A +y bar beside the U's third leg (also +y in the canonical
-        // traversal): the coupling equals the signed-leg sum.
-        let make_bar = || bar_conductor("bar", flat_box(150.0, 0.0, 152.0, 100.0));
-        let legs = [
-            bar_conductor("l1", flat_box(-1.0, 0.0, 1.0, 100.0)),
-            bar_conductor("l2", flat_box(0.0, -1.0, 120.0, 1.0)),
-            bar_conductor("l3", flat_box(119.0, 0.0, 121.0, 100.0)),
-            make_bar(),
-        ];
-        let signs = [-1.0, 1.0, 1.0];
-        let f = 1.0e9;
-        let zs = z_ohm(&legs, 25.0, f);
-        let reduced: Complex64 = (0..3).map(|i| zs[i][3] * signs[i]).sum();
-        let zw = z_ohm(&[u_winding(), make_bar()], 25.0, f);
-        assert!((zw[0][1] - reduced).norm() < 1e-9 * reduced.norm());
-        assert!((zw[1][0] - zw[0][1]).norm() < 1e-12 * reduced.norm());
-    }
-
-    #[test]
-    fn winding_sweep_reports_the_matrix_but_no_line_quantities() {
-        let conductors = [u_winding()];
-        let (points, segments) =
-            solve_full_wave_sweep(&conductors, 1.0, &[1.0e9, 2.0e9], 25.0, &[vec![1.0]], &[])
-                .unwrap();
-        assert!(segments > 0);
-        assert_eq!(points.len(), 2);
-        assert!(points[0].impedance_matrix_imag_ohm[0][0] > 0.0);
-        assert!(points[0].characteristic_impedance_real_ohm.is_none());
-        assert!(points[0].s_parameters.is_none());
-    }
-
-    #[test]
-    fn winding_with_ports_is_rejected_with_a_clear_error() {
-        let ret = bar_conductor("ret", flat_box(0.0, 150.0, 120.0, 152.0));
-        let cap = vec![vec![1.0, -0.5], vec![-0.5, 1.0]];
-        let err = solve_full_wave_sweep(
-            &[u_winding(), ret],
-            1.0,
-            &[1.0e9],
-            25.0,
-            &cap,
-            &[port(0.0, 50.0), port(120.0, 50.0)],
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("series winding") && err.contains("not supported"),
-            "{err}"
-        );
-    }
+    mod winding;
 
     // --- ports and de-embedding (issue #894) --------------------------------
 
     fn port(position_um: f64, reference_impedance_ohm: f64) -> PortRequest {
         PortRequest {
-            position_um,
+            position_um: Some(position_um),
             reference_impedance_ohm: Some(reference_impedance_ohm),
         }
     }
@@ -1670,7 +1509,7 @@ mod tests {
         let err = solve_full_wave_sweep(&conductors, 1.0, &[1.0e9], 5.0, &capacitance, &ports)
             .unwrap_err();
         assert!(
-            err.contains("outside the modeled bar span"),
+            err.contains("port 2's position_um") && err.contains("outside the modeled bar span"),
             "unexpected error: {err}"
         );
     }

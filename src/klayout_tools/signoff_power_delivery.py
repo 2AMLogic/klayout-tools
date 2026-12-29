@@ -11,8 +11,10 @@ and place-and-route halves of the item's two branches
 (:func:`_pdn_branch_reason`, :func:`_lvs_reference_carries_supplies`), and
 rendering the item's final report entry (:func:`_build_power_delivery_item`,
 via :func:`_grade_power_delivery`). The supply-pairing test itself lives in
-:mod:`.signoff_power_delivery_supply_pairing` (issue #9563), as the
-substrate and tie-coverage readers live in theirs.
+:mod:`.signoff_power_delivery_supply_pairing` (issue #9563), the LEF-port
+location test in :mod:`.signoff_power_delivery_port_location` (issue
+#10897), as the substrate, tie-coverage and routed-DEF readers live in theirs
+(issues #5346, #6987, #11569).
 
 Every name here is private (`_`-prefixed) implementation detail -- none
 appears in ``signoff.py``'s ``__all__``. The single outward call site is
@@ -42,11 +44,13 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+from . import signoff_power_delivery_routed_def as _routed_def
 from ._jsonnum import is_finite_number, is_int
 from ._provenance import content_hash
 from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
 from .signoff_base import SignoffError, _read_json_source
 from .signoff_disclosed_evidence import _lookup_evidence
+from .signoff_power_delivery_port_location import _ports_touching_lef_rects
 from .signoff_power_delivery_substrate import (
     REASON_SUBSTRATE_ISOLATION_UNDECIDABLE,
     add_substrate_continuity,
@@ -54,9 +58,10 @@ from .signoff_power_delivery_substrate import (
     substrate_undecidable_gate,
 )
 from .signoff_power_delivery_supply_pairing import (
+    _REASON_LVS_SUPPLY_UNPROVEN,
+    _analog_branch_reason,
     _closed_over_tie_groups,
     _erc_spec_same_net_as,
-    _lvs_reference_carries_supplies,
 )
 from .signoff_power_delivery_tie_coverage import (
     _REASON_TIE_COVERAGE_INCOMPLETE,
@@ -72,6 +77,7 @@ from .signoff_unmet_reasons import (
     _REASON_CHECK_FAILED,
     _REASON_INVALID_EVIDENCE,
     _REASON_NO_EVIDENCE,
+    _REASON_NO_PDN,
     _REASON_STALE_EVIDENCE,
     _REASON_UNGRADEABLE_BY_BUILD,
     _REASON_UNVERIFIABLE_PROVENANCE,
@@ -174,6 +180,8 @@ from .signoff_unmet_reasons import (
 #:   reference-side net -- itself or any name in its declared
 #:   ``nets[].same_net_as`` tie group (issue #9563) -- so the supplies were
 #:   not part of the compare.
+#: - the pairing module's `_REASON_LVS_NET_CORRESPONDENCE_OMITTED` -- the
+#:   cited LVS report dropped its rows (issue #11147; documented at the constant).
 #: - :data:`_REASON_LVS_DID_NOT_PASS` -- the ERC half of the item *is*
 #:   complete (every declared supply resolved to its declared island count,
 #:   every declared tie was computed and found, no supply-side finding), and
@@ -187,13 +195,11 @@ from .signoff_unmet_reasons import (
 #:   :func:`_failed_lvs_verdict` for the full distinction). Fix: the LVS
 #:   defect (item 4 is blocked on it too) -- never the ERC spec, which
 #:   already asked and answered.
-_REASON_NO_PDN = "no_pdn"
 _REASON_NO_TAPCELL_MASTER = "no_tapcell_master"
 _REASON_SUPPLY_SPEC_INCOMPLETE = "supply_spec_incomplete"
 _REASON_SUPPLY_SPEC_DISCLOSED_UNEXPRESSIBLE = "supply_spec_disclosed_unexpressible"
 _REASON_SUPPLY_SPEC_DISCLOSED_TOOL_LIMITATION = "supply_spec_disclosed_tool_limitation"
 _REASON_SUPPLY_NOT_CONTINUOUS = "supply_not_continuous"
-_REASON_LVS_SUPPLY_UNPROVEN = "lvs_supply_unproven"
 _REASON_LVS_DID_NOT_PASS = "lvs_did_not_pass"
 #: Issue #4193: the cited set resolved cleanly but lacks the ``erc`` and/or
 #: the ``lvs`` part. Distinct from ``wrong_kind`` ("cite a different
@@ -230,7 +236,7 @@ _REASON_POWER_DELIVERY_PARTS_MISSING = "power_delivery_parts_missing"
 #: - :data:`_REASON_LEF_POWER_PIN_MISMATCH` -- the LEF pin exists but does
 #:   not agree with the GDS port: ``USE`` is not ``POWER``/``GROUND`` or
 #:   differs from the port's, its ``PORT`` is not drawn geometry, its GDS
-#:   layer differs, its ``PORT`` rectangles do not touch the
+#:   layer differs, its ``PORT`` geometry does not touch the
 #:   edge-accessible port, or the macro ``SIZE`` differs from the outline.
 _REASON_POWER_PORT_UNPROVEN = "power_port_unproven"
 _REASON_NO_EDGE_POWER_PORT = "no_edge_power_port"
@@ -690,42 +696,51 @@ def _pdn_branch_reason(
     par: dict[str, Any],
     lvs: dict[str, Any],
     supply_spec: dict[str, Any],
-) -> str | None:
+    erc: dict[str, Any],
+) -> tuple[str | None, dict[str, Any]]:
     """T1 item 11's **PDN branch** (issue #2025) -- the extra conditions a
-    cited `klt place-and-route` response brings with it. ``None`` when they
-    all hold; otherwise the ``reason`` that does not.
+    cited `klt place-and-route` response brings with it. ``(None, {})`` when
+    they all hold; otherwise the ``reason`` that does not and the ``detail``
+    naming it.
 
-    Three conditions, in the order a reader would debug them: the response
+    Four conditions, in the order a reader would debug them: the response
     itself must pass (a P&R run that errored proves nothing); it must report
     ``power.pdn: true`` (:data:`_REASON_NO_PDN`) with a
     ``power.tapcell_master`` named, or ``power.tapless: true`` for a library
-    documented tapless (:data:`_REASON_NO_TAPCELL_MASTER`); and every
+    documented tapless (:data:`_REASON_NO_TAPCELL_MASTER`); every
     ``power.straps[].layer`` it reports must be covered by the ERC spec's own
-    stackup (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
+    stackup, a ``--from-def`` part's by drawn GDS layer too
+    (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
     looked at the layers the supply is routed on says nothing about the grid
-    this response built). Finally the LVS half tightens: with a PDN in play
-    the same report's ``power_connectivity.status`` must be ``"match"``, and
+    this response built); and the LVS half tightens: with a PDN in play the
+    same report's ``power_connectivity.status`` must be ``"match"``, and
     ``"unchecked"`` does **not** satisfy item 11 even though it satisfies
     item 4.
+
+    A ``--from-def`` response (issue #11569) is first tied to the layout the
+    cited ``erc``/``lvs`` parts hashed, and last re-hashed, by
+    :mod:`.signoff_power_delivery_routed_def`.
     """
     from .signoff import _check_passed
 
     if not _check_passed("place-and-route", par["envelope"]):
-        return _REASON_CHECK_FAILED
+        return _REASON_CHECK_FAILED, {}
+    refusal = _routed_def.routed_def_correspondence_refusal(par, erc, lvs, supply_spec)
+    if refusal is not None:
+        return refusal
     power = par["envelope"].get("power") or {}
     if power.get("pdn") is not True:
-        return _REASON_NO_PDN
+        return _REASON_NO_PDN, {}
     if not power.get("tapcell_master") and power.get("tapless") is not True:
-        return _REASON_NO_TAPCELL_MASTER
-    strap_layers = _strap_layers(par["envelope"])
-    if not strap_layers or any(
-        layer not in supply_spec["stackup"] for layer in strap_layers
-    ):
-        return _REASON_SUPPLY_SPEC_INCOMPLETE
+        return _REASON_NO_TAPCELL_MASTER, {}
+    layers, stackup = _strap_layers(par["envelope"]), supply_spec["stackup"]
+    outside = _routed_def.stackup_refusal(par, layers, stackup)
+    if outside is not None:
+        return _REASON_SUPPLY_SPEC_INCOMPLETE, outside
     power_connectivity = lvs["envelope"].get("power_connectivity") or {}
     if power_connectivity.get("status") != "match":
-        return _REASON_LVS_SUPPLY_UNPROVEN
-    return None
+        return _REASON_LVS_SUPPLY_UNPROVEN, {}
+    return _routed_def.late_refusal(par, erc, supply_spec)
 
 
 #: The item-11 reason each of `klt erc`'s *disclosed* ``erc.missing_tie``
@@ -1199,18 +1214,6 @@ def _port_finding(
     return {"net": net, "reason": reason, "aspect": aspect, "message": message}
 
 
-def _rects_touch(a: list[float], b: dict[str, float]) -> bool:
-    """Whether LEF rectangle ``a`` (``[x0, y0, x1, y1]``) and box ``b``
-    (``{x0, y0, x1, y1}``) overlap or touch."""
-    tol = 1e-6
-    return not (
-        a[2] < b["x0"] - tol
-        or b["x1"] < a[0] - tol
-        or a[3] < b["y0"] - tol
-        or b["y1"] < a[1] - tol
-    )
-
-
 def _ports_on_allowed_layer(
     lef_layer: Any, ports: list[dict[str, Any]], allowed: list[str] | None
 ) -> list[dict[str, Any]]:
@@ -1238,32 +1241,6 @@ def _ports_on_lef_gds_layer(
         return ports
     label = f"{gds_layer[0]}/{gds_layer[1]}"
     return [port for port in ports if port.get("layer") == label]
-
-
-def _ports_touching_lef_rects(
-    lef_pin: dict[str, Any], ports: list[dict[str, Any]], outline: dict[str, Any]
-) -> list[dict[str, Any]]:
-    """The ports some LEF ``PORT`` rectangle (macro-local, origin at the
-    outline's lower-left) overlaps or touches."""
-    rects = [
-        rect
-        for rect in lef_pin.get("rects_um") or []
-        if isinstance(rect, list) and len(rect) == 4
-    ]
-    origin_x = outline.get("x0", 0.0)
-    origin_y = outline.get("y0", 0.0)
-    touching = []
-    for port in ports:
-        bbox = port.get("bbox_um") or {}
-        local = {
-            "x0": bbox.get("x0", 0.0) - origin_x,
-            "y0": bbox.get("y0", 0.0) - origin_y,
-            "x1": bbox.get("x1", 0.0) - origin_x,
-            "y1": bbox.get("y1", 0.0) - origin_y,
-        }
-        if any(_rects_touch(rect, local) for rect in rects):
-            touching.append(port)
-    return touching
 
 
 def _lef_pin_findings(
@@ -1315,7 +1292,7 @@ def _lef_pin_findings(
         (
             "location",
             lambda candidates: _ports_touching_lef_rects(lef_pin, candidates, outline),
-            f"LEF PIN {name} PORT rectangles do not touch the edge-accessible GDS port",
+            f"LEF PIN {name} PORT geometry does not touch the edge-accessible GDS port",
         ),
     )
     candidates = on_allowed
@@ -1552,17 +1529,6 @@ def _port_accessibility_verdict(
     )
 
 
-def _par_tapless_field(par: dict[str, Any] | None) -> dict[str, Any]:
-    """``{"tapless": True}`` when the cited ``place-and-route`` part states
-    ``power.tapless`` is ``true`` (issue #4199), else ``{}``; split out of
-    :func:`_grade_power_delivery` to keep its own complexity under the repo's
-    ratchet (issue #2094)."""
-    if par is None:
-        return {}
-    tapless = (par["envelope"].get("power") or {}).get("tapless") is True
-    return {"tapless": True} if tapless else {}
-
-
 @report_artifact_unavailable
 def _grade_power_delivery(
     specs: list[dict[str, Any]],
@@ -1623,9 +1589,10 @@ def _grade_power_delivery(
     (``"unchecked"`` does **not** satisfy item 11, unlike item 4, where it
     means "the question does not apply here"). Without one, the LVS half is
     that the reference carried the supply nets
-    (:func:`_lvs_reference_carries_supplies`) -- which a signal-only
-    ``gate-level-verilog`` reference cannot satisfy, so an RTL-flow digital
-    block cannot reach ``"met"`` by simply omitting its P&R citation.
+    (:func:`_analog_branch_reason`, which a report compacted with ``klt lvs
+    --omit-net-correspondence`` never satisfies: issue #11147) -- which a
+    signal-only ``gate-level-verilog`` reference cannot satisfy, so an RTL-flow
+    digital block cannot reach ``"met"`` by simply omitting its P&R citation.
 
     **A failing LVS citation blocks both branches, and the reason says which
     half is missing** (issue #2495). The ERC half is therefore resolved
@@ -1655,7 +1622,7 @@ def _grade_power_delivery(
     :data:`_REASON_SUPPLY_SPEC_DISCLOSED_UNEXPRESSIBLE`,
     :data:`_REASON_SUPPLY_SPEC_DISCLOSED_TOOL_LIMITATION`,
     :data:`_REASON_SUPPLY_NOT_CONTINUOUS`,
-    :data:`_REASON_LVS_SUPPLY_UNPROVEN`,
+    :data:`_REASON_LVS_SUPPLY_UNPROVEN`, :data:`_REASON_LVS_NET_CORRESPONDENCE_OMITTED`,
     :data:`_REASON_LVS_DID_NOT_PASS`,
     :data:`_REASON_POWER_DELIVERY_PARTS_MISSING`) are reserved for a cited set that
     resolved cleanly and still does not prove power delivery.
@@ -1721,16 +1688,13 @@ def _grade_power_delivery(
         return "unmet", reason, parts_citation, detail
 
     par = by_kind.get("place-and-route")
+    branch_detail: dict[str, Any] = {}
     if par is not None:
-        reason = _pdn_branch_reason(par, lvs, supply_spec)
-    elif _lvs_reference_carries_supplies(
-        lvs["envelope"], supply_spec["supply_nets"], supply_spec["same_net_as"]
-    ):
-        reason = None
+        reason, branch_detail = _pdn_branch_reason(par, lvs, supply_spec, erc)
     else:
-        reason = _REASON_LVS_SUPPLY_UNPROVEN
+        reason, branch_detail = _analog_branch_reason(lvs["envelope"], supply_spec)
     if reason is not None:
-        return "unmet", reason, parts_citation, {}
+        return "unmet", reason, parts_citation, branch_detail
 
     # Issue #2839: the port-accessibility half, graded only once everything
     # above is proven and only when the requirement is in force for this
@@ -1811,9 +1775,8 @@ def _grade_power_delivery(
         if disclosed_undeclared_tie_classes
         else {}
     )
-    # Issue #4199: present only when the cited P&R response states the
-    # library is tapless, so a `null` tapcell_master reads as by-design.
-    citation["power_delivery"].update(_par_tapless_field(par))
+    # Issues #4199/#11569: `tapless` and, for a `--from-def` part, its DEF/GDS.
+    citation["power_delivery"].update(_routed_def.pdn_part_citation_fields(par))
     # Issue #2839: present only when the port-accessibility half was graded,
     # so a block that does not opt in renders this citation exactly as before.
     citation["power_delivery"].update(

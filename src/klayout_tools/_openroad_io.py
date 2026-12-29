@@ -23,11 +23,49 @@ from collections.abc import Iterable
 from typing import Any, AnyStr
 
 from ._openroad_engine import OpenRoadResult, openroad_version
+from ._tcl import TCL_METACHARACTERS
 
 #: Bound on the stderr head quoted when OpenROAD rejects its invocation
 #: without a diagnostic (issue #9763).
 _STDERR_HEAD_LINES = 5
 _STDERR_TAIL_LINES = 3
+
+
+def script_stem(name: str) -> str:
+    """``name`` as a generated OpenROAD script may be named after it
+    (issue #11679).
+
+    OpenROAD splices its script argument into Tcl source, so a script whose
+    own file name holds a Tcl metacharacter never opens -- and the verbs
+    name scripts after identifiers a caller controls: ``pnr_<top>_<stage>.tcl``
+    after ``hdl_toplevel``, ``sta_<input stem>.tcl`` after the netlist. A
+    Yosys ``$paramod\\some_module\\N=8`` escaped identifier is such a top.
+    Each character of :data:`~klayout_tools._tcl.TCL_METACHARACTERS` is
+    percent-encoded (``$`` as ``%24``, ``\\`` as ``%5C``, a space as
+    ``%20``), the way corner names already are. ``%`` itself is encoded too
+    (``%25``), so two names never share a script (``a b`` and ``a%20b``); a
+    name holding none of these comes back byte-for-byte. Only *script* names
+    need this: metrics, SDF and other outputs keep the caller's spelling."""
+    return "".join(
+        f"%{ord(char):02X}" if char == "%" or char in TCL_METACHARACTERS else char
+        for char in name
+    )
+
+
+def stage_script_path(output_dir: str, hdl_toplevel: str, stage: str) -> str:
+    """``<output_dir>/pnr_<top>_<stage>.tcl`` with ``hdl_toplevel`` through
+    :func:`script_stem` -- the one spelling of a stage script's name, for
+    the writer (:mod:`klayout_tools.place_and_route`) and the reader that
+    tells whether a stage ran (:mod:`klayout_tools.place_and_route_search_outputs`)."""
+    return os.path.join(output_dir, f"pnr_{script_stem(hdl_toplevel)}_{stage}.tcl")
+
+
+#: One frame of the stack trace OpenROAD's crash handler prints for a run
+#: that dies on a signal -- ``<n># <symbol or 0x<address>> in <object>``,
+#: numbered from the innermost frame -- and the least number of them in a
+#: row that is read as the trace (issue #11572).
+_STACK_FRAME_RE = re.compile(r"^\s*\d+#\s")
+_CRASH_TRACE_MIN_FRAMES = 2
 
 #: The engine's splash line, ``OpenROAD <version>``, as every script
 #: invocation opens its stdout with (issue #10155). ``<version>`` is the
@@ -80,6 +118,12 @@ def format_engine_error(
     ``Error:`` line win, on either stream; with neither, the last three
     lines of stderr (or stdout) stand in for the diagnosis.
 
+    A run that died on a signal (a negative ``returncode``) is read first:
+    when either stream holds a stack trace, all of it is carried -- the last
+    three lines alone name no function of the crash (issue #11572) -- and
+    the stderr head is left out, as the trace already shows stderr. With no
+    trace to find, a signal death reads like any other undiagnosed exit.
+
     ``context`` is the caller's own noun for the run -- ``klt
     place-and-route`` passes ``'<stage>' stage``, ``klt sta`` passes ``"sta
     run"`` -- so the two verbs keep their exact pre-sharing wording.
@@ -94,15 +138,22 @@ def format_engine_error(
             elif stripped.startswith("Error:"):
                 bare_error_lines.append(stripped)
 
-    if bracket_lines:
+    tail_lines = (completed.stderr or completed.stdout or "").strip().splitlines()
+    trace = _crash_trace(completed) if completed.returncode < 0 else None
+    if trace is not None:
+        message = (
+            f"openroad {context} exited with code {completed.returncode}: "
+            + " ".join(trace)
+        )
+        message += _rejected_invocation_clauses(completed, quote_head=False)
+    elif bracket_lines:
         message = f"openroad {context} failed: {bracket_lines[0]}"
     elif bare_error_lines:
         message = f"openroad {context} failed: {bare_error_lines[-1]}"
     else:
-        tail_source = (completed.stderr or completed.stdout or "").strip().splitlines()
         tail = (
-            " ".join(tail_source[-_STDERR_TAIL_LINES:])
-            if tail_source
+            " ".join(tail_lines[-_STDERR_TAIL_LINES:])
+            if tail_lines
             else "no output captured"
         )
         message = f"openroad {context} exited with code {completed.returncode}: {tail}"
@@ -111,11 +162,35 @@ def format_engine_error(
     return message + "".join(f" -- {hint}" for hint in hints if hint is not None)
 
 
-def _rejected_invocation_clauses(completed: OpenRoadResult) -> str:
-    """The extra ``--`` clauses for a non-zero exit with no diagnostic."""
+def _crash_trace(completed: OpenRoadResult) -> list[str] | None:
+    """The stack trace in ``completed``'s output: every line from the first
+    run of at least :data:`_CRASH_TRACE_MIN_FRAMES` frame lines to the end
+    of stderr, else of stdout -- or ``None`` when neither holds one. A line
+    between frames is kept too: another thread may print through a trace,
+    and the frames after it are still the crash's."""
+    for stream in (completed.stderr or "", completed.stdout or ""):
+        lines = stream.strip().splitlines()
+        start: int | None = None
+        for index, line in enumerate([*lines, ""]):
+            if _STACK_FRAME_RE.match(line):
+                if start is None:
+                    start = index
+            elif start is not None:
+                if index - start >= _CRASH_TRACE_MIN_FRAMES:
+                    return lines[start:]
+                start = None
+    return None
+
+
+def _rejected_invocation_clauses(
+    completed: OpenRoadResult, *, quote_head: bool = True
+) -> str:
+    """The extra ``--`` clauses for a non-zero exit with no diagnostic: the
+    stderr head (unless ``quote_head`` is false, for a message that already
+    carries the whole of stderr's crash trace) and the engine version."""
     stderr_lines = (completed.stderr or "").strip().splitlines()
     clauses = ""
-    if len(stderr_lines) > _STDERR_TAIL_LINES:
+    if quote_head and len(stderr_lines) > _STDERR_TAIL_LINES:
         head = " | ".join(line.strip() for line in stderr_lines[:_STDERR_HEAD_LINES])
         clauses += f" -- first stderr lines: {head}"
     version = openroad_version()

@@ -63,11 +63,20 @@ def _print_coverage_gaps(coverage: dict) -> None:
             "(see coverage.unmodeled_rules_partial)"
         )
     # Issue #8663: the abbreviated list above can elide a whole family of
-    # checks, so each deck-declared note states that family in words.
+    # checks, so each deck-declared note states that family in words. A family
+    # without a published id (issue #10385) is named by its note alone.
     for note in coverage.get("unmodeled_notes") or []:
+        listed = ", ".join(note["rules"])
+        ids = f"rules: {listed}" if listed else "no rule id is published"
+        print(f"warning: {note['description']} ({ids}; see coverage.unmodeled_notes)")
+    unbound = coverage.get("unbound_variant_rules") or []
+    for description in dict.fromkeys(record["description"] for record in unbound):
+        rules = [
+            record["rule"] for record in unbound if record["description"] == description
+        ]
         print(
-            f"warning: {note['description']} "
-            f"(rules: {', '.join(note['rules'])}; see coverage.unmodeled_notes)"
+            f"warning: {description} "
+            f"(rules: {', '.join(rules)}; see coverage.unbound_variant_rules)"
         )
 
 

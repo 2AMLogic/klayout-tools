@@ -46,6 +46,7 @@ import pytest
 
 from helpers.artifact_envelope import env as _envelope
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
+from helpers.sdf_receipts import annotated_1ns as _receipt
 from helpers.subprocess_fakes import _stub_verilator_coverage
 from helpers.tool_probes import HAVE_ICARUS, SKIP_NO_COCOTB
 from klayout_tools import functional_verification as fv
@@ -1276,8 +1277,8 @@ def test_stubbed_run_reports_the_full_contract_shape(tmp_path, monkeypatch):
         "plusargs": [],  # default without testbench.plusargs (#6906)
         # Additive (issue #1002): `null` without `options.sdf` -- never mistakable.
         "sdf": None,
-        # Additive (issue #2998): `null` without `options.initial_state`.
-        "initial_state": None,
+        "initial_state": None,  # additive (#2998): null without initial_state
+        "runs": None,  # additive (#11696): null without testbench.runs
         "sources": [_envelope(None, "external")],  # additive (#5771)
     }
     results_xml = report.local_paths["results_xml"]
@@ -1562,9 +1563,9 @@ def test_stubbed_run_without_parameters_forwards_an_empty_mapping(
 
 
 def test_stubbed_run_forwards_defines_and_includes_to_build(tmp_path, monkeypatch):
-    """`options.defines`/`options.includes` reach `Runner.build()` verbatim --
-    the generic mechanism this issue adds in place of the "defines file
-    listed first in `sources`" preprocessing-order workaround."""
+    """`options.defines`/`options.includes` reach `Runner.build()` -- defines
+    as raw ``-D`` args (#11146) -- the generic mechanism in place of the
+    "defines file listed first in `sources`" preprocessing-order workaround."""
     _setup_inputs(tmp_path)
     include_dir = tmp_path / "cells"
     include_dir.mkdir()
@@ -1577,8 +1578,8 @@ def test_stubbed_run_forwards_defines_and_includes_to_build(tmp_path, monkeypatc
 
     run_functional_verification(request_path)
 
-    assert runner.build_kwargs["defines"] == {"FUNCTIONAL": "1"}
-    assert runner.build_kwargs["build_args"] == ["-DUSE_POWER_PINS"]
+    assert runner.build_kwargs["defines"] == {}
+    assert runner.build_kwargs["build_args"] == ["-DFUNCTIONAL=1", "-DUSE_POWER_PINS"]
     assert runner.build_kwargs["includes"] == [str(include_dir.resolve())]
 
 
@@ -2493,7 +2494,7 @@ def test_stubbed_sdf_generates_the_annotate_shim_with_an_absolute_path(
     text = shim.read_text()
     assert "module klt_sdf_annotate();" in text
     assert (
-        f'$sdf_annotate("{tmp_path / "route.sdf"}", '
+        f'$sdf_annotate("{shim.parent / "klt_sdf_snapshot.sdf"}", '
         "klt_sdf_dut_wrapper.klt_sdf_dut);" in text
     )
 
@@ -2534,20 +2535,6 @@ def test_stubbed_sdf_appends_the_required_build_args(tmp_path, monkeypatch):
     ]
 
 
-#: `environment.sdf` of a clean 1 ns annotation: nothing dropped, and (issue
-#: #7983) the SDF's `TIMESCALE` equal to the unit its delays were applied in.
-_ANNOTATED_1NS_RECEIPT = {
-    "file": _envelope(None, "external"),
-    "corner": "typ",
-    "entries": "all",
-    "annotated": True,
-    "partial": False,
-    "dropped": {},
-    "timescale": "1ns",
-    "time_unit": "1ns",
-}
-
-
 def test_stubbed_sdf_defaults_to_the_typ_corner(tmp_path, monkeypatch):
     request_path = _sdf_request(tmp_path)
     runner = _stub_runner(monkeypatch, _FakeRunner(_RESULTS_XML_WITH_SKIP))
@@ -2562,6 +2549,9 @@ def test_stubbed_sdf_defaults_to_the_typ_corner(tmp_path, monkeypatch):
         "annotated": True,
         "partial": False,
         "dropped": {},
+        # Issue #11383: no INTERCONNECT entry, so nothing to count.
+        "interconnect_delays": {"total": 0, "non_zero": 0, "unclassified": 0},
+        "model_path_delays_in_force": None,
         # Issue #7983: a header-only SDF states a unit but applies no delay.
         "timescale": "1ns",
         "time_unit": None,
@@ -3377,7 +3367,7 @@ def test_integration_real_icarus_sdf_annotation_changes_the_verdict(tmp_path):
     assert plain_report["status"] == "pass"
     assert plain_report["environment"]["sdf"] is None
     assert annotated_report["status"] == "fail"
-    assert annotated_report["environment"]["sdf"] == _ANNOTATED_1NS_RECEIPT
+    assert annotated_report["environment"]["sdf"] == _receipt(0, 0)
 
 
 @SKIP_NO_COCOTB
@@ -3823,7 +3813,7 @@ def test_integration_real_icarus_sdf_resolves_a_toplevel_port_interconnect(tmp_p
     # This is the assertion that would previously raise
     # FunctionalVerificationError instead of returning a report at all.
     assert annotated_report["status"] == "fail"
-    assert annotated_report["environment"]["sdf"] == _ANNOTATED_1NS_RECEIPT
+    assert annotated_report["environment"]["sdf"] == _receipt(3, 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -4368,7 +4358,7 @@ def test_integration_real_icarus_sdf_drops_a_zero_delay_alias_port_interconnect(
     assert plain_report["environment"]["sdf"] is None
     assert annotated_report["status"] == "fail"
     assert annotated_report["environment"]["sdf"] == {
-        **_ANNOTATED_1NS_RECEIPT,
+        **_receipt(2, 1),
         "partial": True,
         "dropped": {
             "zero_delay_alias_port_interconnect": {
@@ -4946,7 +4936,7 @@ def test_integration_real_icarus_sdf_drops_a_zero_delay_physical_only_interconne
     assert plain_report["environment"]["sdf"] is None
     assert annotated_report["status"] == "fail"
     assert annotated_report["environment"]["sdf"] == {
-        **_ANNOTATED_1NS_RECEIPT,
+        **_receipt(2, 1),
         "partial": True,
         "dropped": {
             "zero_delay_physical_only_interconnect": {
@@ -5113,7 +5103,7 @@ def test_integration_real_icarus_sdf_resolves_bus_port_output_fanout_sibling(tmp
     # FunctionalVerificationError ("Could not find intermodpath!" on the
     # sibling entry) instead of returning a report at all.
     assert annotated_report["status"] == "fail"
-    assert annotated_report["environment"]["sdf"] == _ANNOTATED_1NS_RECEIPT
+    assert annotated_report["environment"]["sdf"] == _receipt(2, 2)
 
 
 _BUS_PORT_FANOUT_INPUT_DUT_V = """\
@@ -6437,8 +6427,8 @@ def test_valueless_define_is_passed_as_build_arg_not_serialised(tmp_path):
         parameters={},
         log_path=str(tmp_path / "build.log"),
     )
-    assert captured["defines"] == {"MODE": "x"}
-    assert captured["build_args"] == ["-g2012", "-DFUNCTIONAL"]
+    assert captured["defines"] == {}
+    assert captured["build_args"] == ["-DMODE=x", "-g2012", "-DFUNCTIONAL"]
 
 
 def test_stubbed_run_paths_are_repo_relative_inside_the_repo(tmp_path, monkeypatch):

@@ -7,10 +7,61 @@ import errno
 import os
 import shutil
 import tempfile
-from collections.abc import Sequence
-from typing import NoReturn
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, NoReturn
 
 from ._broken_pipe import print_best_effort
+from ._jsonnum import is_finite_number, is_number
+
+#: Per-corner wall-clock budget when the request omits ``options.timeout_s``.
+DEFAULT_TIMEOUT_S = 120
+
+#: The strings of the requests read since :func:`keeping_request_strings`
+#: began, or ``None`` when nothing asks for them.
+_REQUEST_STRINGS: ContextVar[set[str] | None] = ContextVar(
+    "_REQUEST_STRINGS", default=None
+)
+
+
+@contextmanager
+def keeping_request_strings() -> Iterator[None]:
+    """Keep the strings of every request read meanwhile, for the error line
+    (issue #10770): see :func:`note_request`. Also usable as a decorator."""
+    token = _REQUEST_STRINGS.set(set())
+    try:
+        yield
+    finally:
+        _REQUEST_STRINGS.reset(token)
+
+
+def kept_request_strings() -> frozenset[str]:
+    """Every key and string value :func:`note_request` has kept."""
+    return frozenset(_REQUEST_STRINGS.get() or ())
+
+
+def note_request(document: Any) -> Any:
+    """Return ``document``, a request just read, keeping its strings.
+
+    They are taken here, from the one read, because the path cannot be read
+    twice: a pipe is empty the second time, a FIFO blocks, and a file may
+    have changed. Walked with a stack, so a deeply nested document that
+    decoded does not exhaust the interpreter's recursion here."""
+    kept = _REQUEST_STRINGS.get()
+    if kept is None:
+        return document
+    pending = [document]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, str):
+            kept.add(node)
+        elif isinstance(node, dict):
+            pending.extend(node)
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    return document
 
 
 class SimError(Exception):
@@ -28,20 +79,36 @@ class SimError(Exception):
     ``"batch_no_capacity"`` for a retryable batch-fleet capacity refusal.
     ``None`` (every other error today) emits no ``code`` field at all.
 
+    ``details`` (issue #10314) is an optional mapping of extra structured
+    evidence the CLI merges into the envelope's ``error`` object beside
+    ``code`` -- e.g. the ``diagnostics`` a selected pre-flight code emitted.
+    ``None`` adds nothing, so every other error envelope is unchanged.
+
     ``carried`` (issue #10741) names the caller's strings the message
     interpolates verbatim -- a request file's name, its ``engine`` -- for the
     CLI's ``--format text`` error line to show each of their control
     characters as an escape (``emit_error(..., carried=...)``). ``str(exc)``
     and the JSON envelope's ``error.message`` are the message as composed.
-    Empty for an error that names none.
+    Empty for an error that names none; the text line also fits whatever the
+    message holds of the request itself (:mod:`klayout_tools.cli.sim_error`).
+
+    ``details`` (issue #10833) is an optional mapping of further fields the
+    CLI emits under ``error`` beside ``code`` -- today the path of the deck
+    report an ``engine_version`` pin refused and klt kept. ``None``, like an
+    empty mapping, emits nothing.
     """
 
     def __init__(
-        self, *args: object, code: str | None = None, carried: Sequence[str] = ()
+        self,
+        *args: object,
+        code: str | None = None,
+        carried: Sequence[str] = (),
+        details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(*args)
         self.code = code
         self.carried = tuple(carried)
+        self.details = details
 
 
 class ShardDispatchClosed(SimError):
@@ -53,6 +120,17 @@ class OutputsLeftInPlace(SimError):
     they are still in the scratch directory they were collected into:
     :class:`~klayout_tools.sim_scratch.ScratchDirectory` does not remove
     it."""
+
+
+def refuse_missing(what: str, path: str) -> NoReturn:
+    """Raise the ``<what> not found: <path>`` error for a file a request named.
+
+    ``path`` is carried (issue #10770): it is the request's own string --
+    ``models.lib`` or a corner section's ``lib``, joined to the request's
+    directory or the PDK variant's, ``$VAR`` and ``~`` expanded -- and the
+    message names the resolved path, which the request file's own spelling
+    does not always contain."""
+    raise SimError(f"{what} not found: {path}", carried=(path,))
 
 
 def request_options(request: dict) -> dict:
@@ -70,6 +148,96 @@ def request_options(request: dict) -> dict:
         kind = type(options).__name__
         raise SimError(f"request.options must be an object (got {kind})")
     return options
+
+
+def refuse_non_finite(value: Any, field: str) -> None:
+    """Raise :class:`SimError` naming ``field`` when ``value`` is a number
+    that is not finite (issue #10405).
+
+    Python's ``json`` loader takes the ``NaN``, ``Infinity`` and ``-Infinity``
+    literals bare, and they pass :func:`~klayout_tools._jsonnum.is_number`.
+    Every comparison against ``nan`` is false, so a range rule written as
+    ``value <= 0`` let it through; the report then echoed the bare token,
+    which a strict JSON parser rejects, and a ``nan`` timeout left as an
+    uncaught ``ValueError``. An integer too large for a ``float`` is refused
+    with them, since it would otherwise escape later as an ``OverflowError``.
+
+    Callers keep their own type and range checks. Use
+    :func:`~klayout_tools._jsonnum.require_finite_number` for fields that
+    require a number and consume it as a float.
+    """
+    if is_number(value) and not is_finite_number(value):
+        raise SimError(f"{field} must be finite (got {value!r})")
+
+
+#: The ``request.remote`` fields that take a number: the hourly cost ceiling
+#: and the two SSH timeouts. ``remote.hosts`` is an integer with its own rule.
+REMOTE_NUMBER_FIELDS = ("max_hourly_cost_usd", "ssh_ready_timeout_s", "ssh_timeout_s")
+
+
+def refuse_non_finite_remote(request: dict) -> None:
+    """:func:`refuse_non_finite` for each number of the request's ``remote``
+    block, whichever backend runs the request.
+
+    A ``nan`` ``remote.max_hourly_cost_usd`` compares false against every
+    estimate, so the launch-time cost check never refused an instance, and a
+    ``nan`` ``remote.ssh_ready_timeout_s`` gave the SSH-readiness wait a
+    deadline it never reached. A ``remote`` that is not an object is left to
+    the rules that read it.
+    """
+    remote = request.get("remote")
+    if isinstance(remote, dict):
+        for key in REMOTE_NUMBER_FIELDS:
+            refuse_non_finite(remote.get(key), f"remote.{key}")
+
+
+def refuse_non_finite_preflight(request: dict) -> None:
+    """The finite checks the ``--batch-set`` preflight makes on each member:
+    ``remote``, as ``run_sim`` does, and a command list's two timeouts, since
+    the preflight does not plan the units whose planner checks them. Every
+    other shape and field is left to the planner's rules."""
+    refuse_non_finite_remote(request)
+    if "commands" not in request or "decks" in request:
+        return
+    refuse_non_finite(
+        request_options(request).get("timeout_s"), "request.options.timeout_s"
+    )
+    commands = request.get("commands")
+    if isinstance(commands, list):
+        for index, unit in enumerate(commands):
+            if isinstance(unit, dict):
+                field = f"request.commands[{index}].timeout_s"
+                refuse_non_finite(unit.get("timeout_s"), field)
+
+
+def lint_timeout_s(request: dict, op_lint: dict, default: float) -> Any:
+    """The operating-point lint's engine timeout: ``op_lint.timeout_s`` when
+    declared, else ``options.timeout_s``, else ``default``. The lint reads the
+    request on its own path, so the sweep's finite check does not reach it
+    (issue #10405); only the value that takes effect is judged."""
+    if "timeout_s" in op_lint:
+        value, field = op_lint["timeout_s"], "op_lint.timeout_s"
+    else:
+        options = request.get("options") or {}
+        value, field = options.get("timeout_s", default), "options.timeout_s"
+    refuse_non_finite(value, field)
+    return value
+
+
+def positive_seconds(value: Any, field: str, default: float | None = None) -> float:
+    """``value`` as a positive, finite number of seconds; ``default`` (when
+    one is given) for a ``None`` ``value``.
+
+    The one rule behind ``options.wall_clock_budget_s`` and the deck-list and
+    command-list timeouts, which each carried a copy of it that a ``nan`` or
+    ``inf`` passed (:func:`refuse_non_finite`).
+    """
+    if value is None and default is not None:
+        return float(default)
+    refuse_non_finite(value, field)
+    if not is_number(value) or value <= 0:
+        raise SimError(f"{field} must be a positive number of seconds")
+    return float(value)
 
 
 def _plain_directory(path: str) -> bool:

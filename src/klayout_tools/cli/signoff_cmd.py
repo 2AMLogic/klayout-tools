@@ -36,6 +36,8 @@
    :mod:`..signoff_report_diff` and :mod:`.signoff_diff_cmd`.
 7. **Which inventories bind a file** (``--bound-by PATH...``): the read-only
     reverse of the binding ``--attest`` records (#10832). See :mod:`..signoff_bound_by`.
+8. **Convert classic attestations to the record format** in place
+   (``--migrate-records``, issue #5947): :mod:`..signoff_attest_migrate`.
 
 The modes are mutually exclusive: ``--manifest``/``--fleet``/
 ``--describe-grader``/``--attest``/``--diff-reports``/``--bound-by`` each
@@ -60,14 +62,12 @@ commit*, purely on provisioning route, and again whenever an upstream release
 reworded the bundled checklist. Refused (exit 1) with the envelope-aggregation
 and ``--describe-grader`` modes, neither of which renders such a report.
 
-The second exclusion is reported, not silently dropped: the ``--check``
-response carries ``doc_drift`` (bool) and ``doc_drift_fields`` (the
-``{field, committed, fresh}`` entries excluded from the verdict), so a
-consumer can warn on "the yardstick was reworded" while still failing only
-on "the evidence moved". ``doc_drift`` never affects the exit code; a
-change to any item's ``status``/``reason``/``citation``/``tier`` still
-reports ``"drifted"`` and exits ``3``, including when it co-occurs with a
-prose change on the same item.
+The second exclusion is reported, not silently dropped: the ``--check`` response carries
+``doc_drift`` (bool) and ``doc_drift_fields`` (the ``{field, committed, fresh}`` entries
+excluded from the verdict), so a consumer can warn on "the yardstick was reworded" while
+still failing only on "the evidence moved". ``doc_drift`` never affects the exit code: a
+change to any item's ``status``/``reason``/``citation``/``tier`` still reports
+``"drifted"`` and exits ``3``, with or without a prose change on the same item.
 
 The two doc-parsing modes read ``design-evidence-tiers.md`` from
 ``--tiers-doc``, else ``$KLT_TIERS_DOC``, else the copy bundled inside the
@@ -112,11 +112,10 @@ Exit codes (see ``docs/cli/signoff.md`` for the full table):
         consistent, but at least one check failed. Tier-report mode: ran
         successfully, but at least one T1 item is ``"unmet"``
         (``tier: null``). Fleet mode: ran successfully, but at least one
-        block's tier is not ``"T1"``. Under ``--check``: ``status:
-        "drifted"`` -- at least one field outside ``build`` and the
-        checklist's own wording moved (the tier verdict itself does not
-        decide this mode's exit code; a report of a not-yet-T1 block that
-        still reproduces exactly is ``0``).
+        block's tier is not ``"T1"``. Under ``--check``: ``status: "drifted"``
+        -- a field outside ``build`` and the checklist's own wording moved (the
+        tier verdict does not decide it: a not-yet-T1 block that reproduces
+        exactly is ``0``).
     4 - envelope-aggregation mode only: refused -- two or more inputs'
         provenance blocks disagree (see docs/cli/signoff.md's "Provenance
         consistency" section) -- no pass/fail verdict is produced
@@ -146,6 +145,8 @@ from ..signoff_coverage_disclosure import drc_citation_lines, format_undisclosed
 from ..signoff_coverage_disclosure import format_coverage as _format_coverage
 from ..signoff_details import _pex_citation_lines
 from ..signoff_evidence_pin import INPUT_VERIFIED_NOTE_GLOSSES
+from ..signoff_fleet_reduction import drc_coverage_row_has_gap
+from ..signoff_foundry_cell import disclosed_exception_text
 from ..signoff_generator_batch import (
     GeneratorApprovalError,
     GeneratorExecution,
@@ -166,7 +167,8 @@ from .signoff_flags import (
     mode_flag_problem,
     pre_dispatch_problem,
 )
-from .signoff_repin_cmd import run_repin
+from .signoff_migrate_cmd import run_manifest_writer
+from .signoff_scorer_text import command_scorer_suffix, print_command_scorers
 from .signoff_tier_text import (
     _composed_suffix,
     _justified_gap_suffix,
@@ -211,11 +213,9 @@ def run(args: argparse.Namespace) -> int:
     problem = pre_dispatch_problem(args, manifest_source, fleet_source)
     if problem:
         return emit_error("signoff", problem, args.format)
-    if getattr(args, "repin", False):
-        # Checked before every other mode so `--repin --attest 9` refuses the
-        # combination rather than quietly running the attestation (issue
-        # #5527): a flag that writes to a manifest must never be ignored.
-        return run_repin(args, manifest_source)
+    # Modes that rewrite what the manifest cites come first (#5527, #5947).
+    if (code := run_manifest_writer(args, manifest_source)) is not None:
+        return code
     attest_result = maybe_run_attest(args, manifest_source, fleet_source)
     if attest_result is not None:
         return attest_result
@@ -473,7 +473,7 @@ def _print_text(result: dict) -> None:
         if reasons is not None:
             joined = ", ".join(reasons) if reasons else "unspecified"
             line += f" (nothing checked: {joined})"
-        print_report_line(line)
+        print_report_line(line + command_scorer_suffix(check["detail"]))
 
 
 def _print_input_verified(citation: dict) -> None:
@@ -560,13 +560,9 @@ def _print_regeneration(regeneration: Any) -> None:
 
 
 def _print_foundry_cell_exceptions(citation: dict) -> None:
-    for exception in citation.get("foundry_cell_exceptions") or []:
-        rules = ", ".join(
-            f"{rule}={count}" for rule, count in exception["rules"].items()
-        )
+    for exc in citation.get("foundry_cell_exceptions") or []:
         print_report_line(
-            f"        foundry-cell exception: {exception['cell']} "
-            f"({exception['cell_hash']}): {rules}"
+            f"        foundry-cell exception: {disclosed_exception_text(exc)}"
         )
 
 
@@ -722,6 +718,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             # Issues #9884, #10448: name the conflicting layout streams, or
             # the `klt sta` corners that failed timing.
             print_unmet_listings(item)
+        print_command_scorers(item)
 
     # Issue #5691: the per-spec-row table, when the manifest declared a
     # top-level `spec_rows` map (silent otherwise, like every disclosure).
@@ -804,7 +801,7 @@ def _print_fleet_report_text(result: dict, palette: Palette) -> None:
         # block to a fleet-wide listing. The JSON always carries every
         # `drc_coverage` row, gaps or not.
         for row in block.get("drc_coverage") or []:
-            if not row["layers_in_stream_without_rules"] and not row["rules_skipped"]:
+            if not drc_coverage_row_has_gap(row):
                 continue
             row_partition = f" [{row['partition']}]" if row["partition"] else ""
             print_report_line(

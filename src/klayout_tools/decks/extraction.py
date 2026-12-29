@@ -29,10 +29,11 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any
 
+from .._deck_refusal import InvalidLabelLayerError, refuse_unknown_label_roles
 from .._jsonnum import is_int
 from .extraction_inductor import InductorDevice
 from .extraction_resistor_well import (
@@ -40,21 +41,8 @@ from .extraction_resistor_well import (
     check_resistor_well,
     resistor_well_layers,
 )
+from .extraction_sub_metal import SubMetalLevel
 from .rules import RuleProvenance
-
-
-class InvalidLabelLayerError(Exception):
-    """Raised by :meth:`ExtractionDeck.with_label_layers` (and so by
-    :func:`~klayout_tools.decks.get_extraction_deck`) for a label-layer
-    override naming a role this deck has no label slot for, or carrying a
-    malformed ``(layer, datatype)`` pair (issue #2656).
-
-    ``extract.py`` turns this into an
-    :class:`~klayout_tools.extract.ExtractError` (a clean exit-1 message, not
-    a traceback), the same treatment it already gives
-    :class:`~klayout_tools.decks.UnknownExtractionDeckError` and
-    :class:`~klayout_tools.decks.InvalidDeckOptionError`.
-    """
 
 
 @dataclass(frozen=True)
@@ -601,44 +589,38 @@ class ExtractionDeck:
     optional text/label layers used to name nets/pins (``None`` where a
     level has no label layer in this curated deck); ``vias`` connects
     ``metals[i]`` to ``metals[i + 1]`` and has ``len(metals) - 1`` entries.
+    ``sub_metals`` (issue #11529) are optional conductor levels *below*
+    ``metals[0]``, each joined to ``poly``, the MOS source/drain regions, a
+    ``metals`` index or another level by its own cut layers -- a process
+    with separate gate and diffusion contacts. Empty by default.
 
     ``well_label`` is an optional text/label layer read directly off
-    ``nwell`` (for a PDK that labels the well/body pin on the well layer
-    itself, e.g. sky130's ``VPB``) -- distinct from ``metal_labels``, which
-    label metal-level pins/power straps.
+    ``nwell`` (where a PDK labels the well/body pin on the well itself, e.g.
+    sky130's ``VPB``) -- distinct from ``metal_labels``.
 
     Each of those three label fields is the deck's *curated default* for
-    "which GDS purpose carries net/pin name text", and a caller whose stream
-    wrote names on a different purpose of the same conductor can redirect it
-    per run without a deck change: see :meth:`with_label_layers` and
-    :attr:`label_layer_roles` (``klt extract --label-layer``, issue #2656).
+    "which GDS purpose carries net/pin name text"; a caller can redirect it
+    per run: :meth:`with_label_layers` (``--label-layer``, issue #2656).
 
     ``dummy`` is an optional marker layer declaring drawn-but-non-functional
     "dummy" devices (issue #295, extended to drawn resistors and bipolars in
     #462): matched-pair/array edge fill whose terminals are tied off to a
-    rail so the device contributes nothing to the circuit, yet must be
-    *drawn* on the real device layers next to the devices it protects. Any
-    MOS gate, drawn-resistor body, or bipolar unit lying under a shape on
-    this layer is dropped before device recognition (``extract.py``
-    subtracts it from the NMOS/PMOS gate regions, each drawn resistor's
-    candidate body, and each bipolar's base region alike), so the dummy
-    never appears in the extracted netlist and ``klt lvs`` no longer reports
-    a spurious ``device.unmatched`` for it -- while the dummy's remaining
-    geometry still extracts as ordinary interconnect (it ties to the rail as
-    drawn). ``None`` (the default) is fully backward-compatible: a deck that
-    declares no ``dummy`` layer extracts exactly as it did before the field
-    existed. Whether a given PDK draws a native dummy-marker layer is left
-    to the deck author to declare.
+    rail, yet must be *drawn* on the real device layers next to the devices
+    it protects. Any MOS gate, drawn-resistor body or bipolar unit under a
+    shape on this layer is dropped before device recognition (``extract.py``
+    subtracts it from the gate regions, each resistor's candidate body and
+    each bipolar's base alike), so the dummy never appears in the netlist
+    and ``klt lvs`` reports no spurious ``device.unmatched`` for it, while
+    its remaining geometry still extracts as ordinary interconnect. ``None``
+    (the default) is fully backward-compatible.
 
     ``poly_label`` is an optional text/label layer read directly off ``poly``
     (mirroring ``well_label``'s "label a pin on the drawn layer itself"
     pattern) so a gate/poly node can be named without a metal landing pad on
-    it -- a device gate that ``klt gen`` draws as bare poly (no contact/metal,
-    see ``gen.py``'s ``_mos_unit_layout``) still has no ``metals[]`` shape for
-    a ``metal_labels[]`` text to attach to, so a poly-level label layer is the
-    only way ``klt gen-compose``'s ``pins[]`` can promote such a port to a
-    named ``.SUBCKT`` pin (#210). ``None`` where a family's curated deck
-    declares no poly-label convention.
+    it: a bare-poly gate (``klt gen``'s ``_mos_unit_layout``, no contact or
+    metal) has no ``metals[]`` shape for a ``metal_labels[]`` text, so this is
+    the only way ``klt gen-compose``'s ``pins[]`` can promote such a port to a
+    named ``.SUBCKT`` pin (#210). ``None`` where no convention is declared.
 
     ``nfet_class``/``pfet_class`` name the extracted ``DeviceClassMOS4Transistor``
     device classes (``devices[].class`` in the JSON response). ``substrate_net``
@@ -801,6 +783,7 @@ class ExtractionDeck:
     poly_interconnect: tuple[int, int] | None = None
     metal_labels: tuple[tuple[int, int] | None, ...] = ()
     vias: tuple[tuple[int, int], ...] = ()
+    sub_metals: tuple[SubMetalLevel, ...] = field(default=(), kw_only=True)
     nfet_class: str = "nfet"
     pfet_class: str = "pfet"
     substrate_net: str = "vsubs"
@@ -923,19 +906,23 @@ class ExtractionDeck:
     @property
     def merge_layers(self) -> frozenset[tuple[int, int]]:
         """The ``(layer, datatype)`` pairs whose shapes actually *merge* two
-        nets together -- exactly ``metals`` plus ``vias``, this deck's
-        net-connectivity stack (issue #619).
+        nets together -- ``metals`` plus ``vias``, this deck's
+        net-connectivity stack (issue #619), plus every ``sub_metals``
+        conductor and cut layer.
 
-        This is a strict subset of :attr:`connectivity_layers`: a layer can
-        be *read* by extraction (e.g. a ``capacitors[].bottom_plate`` device-
-        recognition role) without ever being one of these merge levels -- see
+        A strict subset of :attr:`connectivity_layers`: a layer can be *read*
+        by extraction (e.g. a ``capacitors[].bottom_plate`` recognition role)
+        without ever being one of these merge levels -- see
         :attr:`device_recognition_only_layers` for exactly that gap, the one
         that let sky130's own met3/met4 (read as MiM-cap bottom plates, but
         not yet a ``metals`` level) hide a routing-connectivity gap from
-        ``ignored_layers`` before this deck's ``metals`` stack reached them
-        too.
+        ``ignored_layers`` before this deck's ``metals`` stack reached them.
         """
-        return frozenset(self.metals) | frozenset(self.vias)
+        return (
+            frozenset(self.metals)
+            | frozenset(self.vias)
+            | frozenset().union(*(level.layers for level in self.sub_metals))
+        )
 
     @property
     def device_recognition_layers(self) -> frozenset[tuple[int, int]]:
@@ -1178,9 +1165,10 @@ class ExtractionDeck:
         2-tuple of ints, raises :class:`InvalidLabelLayerError` rather than
         being silently ignored -- a typo'd role would otherwise read as "the
         override had no effect", indistinguishable from the zero-pin bug it
-        was passed to fix. ``None``/an empty mapping (the default everywhere)
-        returns ``self`` unchanged, so every call site that predates this
-        method is byte-identical.
+        was passed to fix. An unknown role's error retains its fields for text
+        rendering (issue #10875). ``None``/an empty mapping (the default
+        everywhere) returns ``self`` unchanged, so every call site that
+        predates this method is byte-identical.
 
         A ``metal<i>`` override for a level this deck declares no
         ``metal_labels`` entry for extends the tuple with ``None`` padding up
@@ -1190,14 +1178,8 @@ class ExtractionDeck:
         """
         if not overrides:
             return self
+        refuse_unknown_label_roles(overrides, self.label_layer_roles, deck_name)
         where = f"deck '{deck_name}'" if deck_name else "this deck"
-        roles = self.label_layer_roles
-        unknown = [role for role in overrides if role not in roles]
-        if unknown:
-            raise InvalidLabelLayerError(
-                f"{where} has no label-layer role(s) named "
-                f"{', '.join(sorted(unknown))} (available: {', '.join(roles)})"
-            )
         for role, layer in overrides.items():
             if layer is None:
                 continue
@@ -1940,9 +1922,8 @@ class CapacitorDevice:
     upstream PDK-LVS-deck source this entry's ``area_cap_f_um2`` (and, when
     set, ``perim_cap_f_um``) was transcribed from -- the device-recognition
     analogue of :class:`DrcRule.provenance` (see :class:`RuleProvenance`'s
-    own docstring). ``None`` (the default) means no structured provenance
-    has been backfilled yet -- the deck module's inline prose citation
-    remains the only record, as for every entry before this field existed.
+    own docstring). ``None`` (the default) means none has been backfilled
+    yet: the deck module's inline prose citation is then the only record.
     """
 
     name: str
@@ -1961,6 +1942,7 @@ class CapacitorDevice:
     flavour_option: str | None = None
     flavours: tuple[CapacitorFlavour, ...] = ()
     provenance: RuleProvenance | None = None
+    bottom_plate_shields_landing: bool = False  # see add_shielded_landing_deductions
 
 
 @dataclass(frozen=True)

@@ -21,7 +21,10 @@ fleet job when the backend is selected *explicitly* (``--backend batch`` or
   OpenROAD thread count and the fleet job metadata in ``environment``.
 * **No fallback, ever.** A failed upload, launch, poll or run raises
   :class:`~klayout_tools.place_and_route.PlaceAndRouteError` carrying the
-  existing ``batch_*`` ``error.code``; OpenROAD is never launched here.
+  existing ``batch_*`` ``error.code``; OpenROAD is never launched here. What
+  a failed job's runner had written is installed under
+  ``.klt/place-and-route/failed-<job_id>/`` and named in the error (issue
+  #11572, :mod:`klayout_tools.place_and_route_batch_failure`).
 
 Transport, packaging, the job spec, the preflight and the failure translation
 are :mod:`klayout_tools.place_and_route_batch`'s, called as they are.
@@ -48,10 +51,19 @@ from . import remote_transport, sim_batch
 from .place_and_route import PlaceAndRouteError
 
 
+def _refuse_search(request: dict[str, Any]) -> None:
+    if "utilization_search" in request:
+        raise PlaceAndRouteError(
+            "request.utilization_search is not supported with the batch backend "
+            "(its trials run serially on this host)"
+        )
+
+
 def single_unit_request(
     request: dict[str, Any], corner: str | None, request_dir: str | None = None
 ) -> dict[str, Any]:
     """Stage the single job, replacing a one-element rebuild list with its corner."""
+    _refuse_search(request)  # every submit and attach path builds its unit here
     selected = corner if "rebuild_corners" in request["pdk"] else None
     return _par_batch.unit_request(request, selected, request_dir)
 
@@ -235,6 +247,7 @@ def run_batch(
             "request.outputs.dir is not supported with the batch backend "
             "(the fleet copies artifacts back into .klt/place-and-route/)"
         )
+    _refuse_search(request)
     if resume:
         raise PlaceAndRouteError(
             "--resume is not supported with the batch backend (the fleet job "

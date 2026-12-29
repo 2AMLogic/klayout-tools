@@ -43,7 +43,12 @@ import pytest
 
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
-from helpers.subprocess_fakes import CLOCK_METRICS, fake_completed, patch_openroad_run
+from helpers.subprocess_fakes import (
+    CLOCK_METRICS,
+    fake_completed,
+    patch_openroad_run,
+    write_yosys_stats,
+)
 from klayout_tools import functional_verification as fv
 from klayout_tools import place_and_route
 from klayout_tools.eval import run_eval
@@ -223,7 +228,6 @@ def _make_pdk_install(
 # Stubbed Yosys (tests/test_synthesize.py's own pattern)
 # --------------------------------------------------------------------------- #
 
-_TEE_RE = re.compile(r"^tee -q -o (\S+) stat ")
 _ABC_TEE_RE = re.compile(r"^tee -q -o (\S+) abc ")
 _WRITE_VERILOG_RE = re.compile(r"^write_verilog -noattr (\S+)$")
 
@@ -243,20 +247,13 @@ _ABC_HELP_WITH_DONT_USE = """
 """
 
 
-def _script_output_paths(script_path: str) -> tuple[str, str]:
-    stats_path = None
-    netlist_path = None
+def _script_netlist_path(script_path: str) -> str:
     with open(script_path, encoding="utf-8") as handle:
         for line in handle:
-            line = line.rstrip("\n")
-            match = _TEE_RE.match(line)
+            match = _WRITE_VERILOG_RE.match(line.rstrip("\n"))
             if match:
-                stats_path = match.group(1)
-            match = _WRITE_VERILOG_RE.match(line)
-            if match:
-                netlist_path = match.group(1)
-    assert stats_path is not None and netlist_path is not None
-    return stats_path, netlist_path
+                return match.group(1)
+    raise AssertionError(f"no `write_verilog` line in {script_path}")
 
 
 def _fake_yosys_run(cmd, **kwargs) -> subprocess.CompletedProcess:
@@ -267,9 +264,8 @@ def _fake_yosys_run(cmd, **kwargs) -> subprocess.CompletedProcess:
     assert cmd[:2] == ["yosys", "-s"]
     if cmd[2].endswith("_memory_evidence.ys"):
         return fake_completed(returncode=0)  # Issue #2745 side run.
-    stats_path, netlist_path = _script_output_paths(cmd[2])
-    with open(stats_path, "w", encoding="utf-8") as handle:
-        json.dump({"modules": {"\\gcd": _GCD_MODULE_STATS}}, handle)
+    netlist_path = _script_netlist_path(cmd[2])
+    write_yosys_stats(cmd[2], {"modules": {"\\gcd": _GCD_MODULE_STATS}})
     with open(netlist_path, "w", encoding="utf-8") as handle:
         handle.write("// fake mapped netlist\n")
     for line in open(cmd[2], encoding="utf-8"):

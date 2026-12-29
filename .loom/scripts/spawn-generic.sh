@@ -65,6 +65,16 @@
 #                              spawn-claude.sh / spawn-codex.sh apply it
 #                              (issue #4233) — a runner-level re-exec covers
 #                              the whole tree with no double-apply.
+#   LOOM_AGENT_SCOPE / LOOM_AGENT_SCOPE_UNIT
+#                              Per-launch containment scope (issue #16272): the
+#                              CLI runs inside a transient `systemd-run --user
+#                              --scope` under loom-agents.slice, built by
+#                              lib/agent-scope.sh (the one helper
+#                              spawn-claude.sh and spawn-codex.sh use too).
+#                              `LOOM_AGENT_SCOPE=0` turns it off; with no
+#                              reachable systemd --user manager (macOS) the
+#                              launch falls back to a plain exec, with a
+#                              warning.
 #
 # Usage:
 #   -p "your prompt" / --prompt "your prompt"   Deliver a headless prompt.
@@ -230,7 +240,7 @@ if [[ "$HAS_PROMPT" == "true" && "$PROMPT" == /loom:* && -f "${_SCRIPT_DIR}/lib/
     _gen_ws="$(_resolve_generic_trusted_workspace)"
     _gen_role="$(loom_extract_prompt_role "$PROMPT")"
     _gen_req="$(loom_read_configured_prompt_profile "$_gen_ws" "$_gen_role")"
-    _gen_eff="$(loom_resolve_effective_prompt_profile "$_gen_req" "$RUNTIME_NAME" "${LOOM_MODEL:-}" "$PROMPT")"
+    _gen_eff="$(loom_resolve_effective_prompt_profile "$_gen_req" "$RUNTIME_NAME" "${LOOM_MODEL:-}" "$PROMPT" "$_gen_ws")"
     if [[ "$_gen_eff" == "minimal" || "$_gen_eff" == "freehand" ]]; then
         _gen_expanded="$(loom_expand_role_prompt "$PROMPT" "$_gen_ws" "$_gen_eff")"
         _gen_max_bytes="${LOOM_GENERIC_MAX_ARGV_PROMPT_BYTES:-100000}"
@@ -267,49 +277,75 @@ if [[ -n "${LOOM_GENERIC_NO_EXEC:-}" ]]; then
 fi
 
 # --- Runtime-missing failure (contract point 1) ---
-if ! command -v "$CLI_BIN" >/dev/null 2>&1; then
+if ! command -v -- "$CLI_BIN" >/dev/null 2>&1 && [[ "$CLI_BIN" != */* || ! -e "$CLI_BIN" ]]; then
     log_error "'$CLI_BIN' command not found in PATH."
     log_error "Tier-3 runtime '$RUNTIME_NAME' has no Loom-managed install step — install it yourself and retry."
     exit 127
+fi
+
+# --- Per-launch containment scope (issue #16272) ---
+# The CLI runs in a cgroup of its own (loom-agents.slice, loom-agent-*.scope,
+# MemoryMax + OOMPolicy=continue) the way spawn-claude.sh runs `claude` in
+# one, so a tier-3 run that outgrows its memory dies inside its own scope
+# instead of inside the daemon's cgroup (#16270). One shared helper, not a
+# copy of the Claude block. Placed after the test hook and the binary check
+# so neither creates a scope for a launch that never runs.
+LOOM_AGENT_SCOPE_WRAP=()
+# An adapter can isolate its CLI's home while the scope policy still reads
+# the caller's machine defaults and peak history.
+_scope_home="${LOOM_GENERIC_SCOPE_HOME-${HOME:-}}"
+_scope_workspace="${LOOM_GENERIC_SCOPE_WORKSPACE:-${LOOM_PROJECT_ROOT:-}}"
+unset LOOM_GENERIC_SCOPE_HOME LOOM_GENERIC_SCOPE_WORKSPACE
+if [[ -f "$_SCRIPT_DIR/lib/agent-scope.sh" ]]; then
+    # shellcheck source=./lib/agent-scope.sh
+    source "$_SCRIPT_DIR/lib/agent-scope.sh"
+    # Direct template callers have no manifest handoff. Prefer the Loom
+    # workspace, with WORKSPACE as a fallback for older callers.
+    if [[ -z "$_scope_workspace" ]]; then
+        _scope_workspace="$(LOOM_WORKSPACE="${LOOM_WORKSPACE:-${WORKSPACE:-}}" _resolve_generic_trusted_workspace)"
+    fi
+    HOME="$_scope_home" loom_agent_scope_wrap "spawn-generic($RUNTIME_NAME)" "$CLI_BIN" "$_scope_workspace"
+    loom_agent_scope_report "spawn-generic($RUNTIME_NAME)"
+    # The unit name is baked into the wrap; left in the environment it would
+    # make a nested spawn reuse, and collide with, this launch's unit.
+    unset LOOM_AGENT_SCOPE_UNIT
+else
+    log_warn "spawn-generic($RUNTIME_NAME): lib/agent-scope.sh not found; running with NO scope, so the CLI is not memory-contained (issue #16272)"
 fi
 
 # --- Dispatch ---
 # Interactive (no prompt): a plain pid-preserving exec, stdin untouched.
 if [[ "$HAS_PROMPT" != "true" ]]; then
     echo "# LOOM_CLI_START runtime=$RUNTIME_NAME" >&2
-    exec "$CLI_BIN" ${CLI_ARGS[@]+"${CLI_ARGS[@]}"}
+    exec ${LOOM_AGENT_SCOPE_WRAP[@]+"${LOOM_AGENT_SCOPE_WRAP[@]}"} "$CLI_BIN" ${CLI_ARGS[@]+"${CLI_ARGS[@]}"}
 fi
 
-# Headless run: neutralize stdin (a dispatched worker's stdin is a pipe
-# nobody writes to; see spawn-codex.sh's "Neutralize stdin" adapter-author
-# lesson in runtime-adapters.md). Captured as a child (not `exec`) so the
-# exit code can still be classified below.
-#
-# Deliberate tier-3 simplification: stdout and stderr are COMBINED (2>&1)
-# before being replayed on this script's stdout. A verified tier-2 adapter
-# must empirically check its stream split (spawn-codex.sh's "Check which
-# stream your runtime's metadata is on" lesson) because a caller pipes its
-# stdout; a tier-3 template has no verified split to preserve, so it makes
-# the conservative choice of never silently dropping half the runtime's
-# output rather than guessing which stream carries what.
+# A headless CLI gets EOF on stdin and a single non-terminal output pipe,
+# even when the caller is at a terminal. Stream both channels to the caller
+# so the launcher never holds the transcript outside the CLI's memory scope.
 set +e
 echo "# LOOM_CLI_START runtime=$RUNTIME_NAME" >&2
-_output="$("$CLI_BIN" ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} </dev/null 2>&1)"
-_exit_code=$?
+${LOOM_AGENT_SCOPE_WRAP[@]+"${LOOM_AGENT_SCOPE_WRAP[@]}"} "$CLI_BIN" ${CLI_ARGS[@]+"${CLI_ARGS[@]}"} </dev/null 2>&1 | cat
+_pipe_status=("${PIPESTATUS[@]}")
+_exit_code=${_pipe_status[0]}
 set -e
-printf '%s\n' "$_output"
+# A CLI that succeeded but whose output could not be delivered (cat failed,
+# e.g. ENOSPC or a closed pipe) must not report success: the caller would
+# accept an empty or truncated result. The CLI's own non-zero status wins.
+if [[ "$_exit_code" -eq 0 && "${_pipe_status[1]:-0}" -ne 0 ]]; then
+    log_warn "spawn-generic($RUNTIME_NAME): CLI exited 0 but its output could not be delivered (relay exit ${_pipe_status[1]})"
+    _exit_code=1
+fi
 
-# --- Error classification (contract point 3: generic-transient fallthrough
-# ONLY — a tier-3 runtime deliberately gets no bespoke pattern table). Passing
-# $RUNTIME_NAME as the provider is safe by construction: classify_error
-# matches no table for an unregistered provider and falls straight through to
-# the shared engine's exit-code-first ordering and generic transients. ---
+# Tier-3 runtimes have no provider pattern table. Their SUCCESS, TIMEOUT and
+# RECOVERABLE categories depend only on exit status (contract point 3).
 _classifier_lib="${_SCRIPT_DIR}/lib/classify-error.sh"
 if [[ -f "$_classifier_lib" ]]; then
     # shellcheck source=./lib/classify-error.sh
     source "$_classifier_lib"
-    _category="$(classify_error "$_output" "$_exit_code" "$RUNTIME_NAME")"
-    printf '# LOOM_TERMINAL_RESULT v=1 provider=%s account=unknown category=%s exit_code=%s\n' \
+    _category="$(classify_error "" "$_exit_code" "$RUNTIME_NAME")"
+    # A CLI can end mid-line and the caller can merge stderr into stdout.
+    printf '\n# LOOM_TERMINAL_RESULT v=1 provider=%s account=unknown category=%s exit_code=%s\n' \
         "$RUNTIME_NAME" "$_category" "$_exit_code" >&2
 fi
 

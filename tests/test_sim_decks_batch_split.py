@@ -48,7 +48,7 @@ class _MultiFleet(_FakeFleet):
 
 def _install(monkeypatch, fleet):
     install_fake_batch(monkeypatch, fleet)
-    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: True)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id, *, runner=None: True)
 
 
 def _request(tmp_path, count=5, **batch):
@@ -328,8 +328,8 @@ def test_attach_shard_map_repeats_max_workers(tmp_path, monkeypatch, legacy_map)
 
 def test_attach_collect_partial_lists_unfinished(tmp_path, monkeypatch):
     fleet, request = _submit_split(tmp_path, monkeypatch)
-    jobs = list(fleet.specs)
-    fleet.statuses[jobs[1]] = {"state": "running"}
+    second = next(j for j in fleet.specs if "d2" in _staged_ids(fleet.specs[j]))
+    fleet.statuses[second] = {"state": "running"}
     monkeypatch.setattr(
         sb, "_read_status", lambda config, job_id, runner: fleet.poll(config, job_id)
     )

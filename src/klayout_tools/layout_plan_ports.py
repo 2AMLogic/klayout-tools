@@ -21,6 +21,8 @@ from .layout_plan_flavors import (
 from .layout_plan_flavors import (
     apply_resistor_flavor as apply_resistor_flavor,
 )
+from .verified_compaction import compact_composition, lvs_reference
+from .verified_compaction_problem import CompactionInputs
 
 
 def device_owned_port_names(ports: list[dict[str, Any]], suffix: str) -> list[str]:
@@ -404,20 +406,45 @@ def compose_with_ports(
     request_dir: str | None,
     error: type[Exception],
     netlist: dict[str, Any],
+    *,
+    placement_only: bool = False,
+    compaction: CompactionInputs | None = None,
 ) -> dict[str, Any]:
     """``gen_compose.compose`` of ``compose_request`` with the circuit's own
     port list as the block's interface labels (#8617); a composition failure is
-    re-raised as ``error`` (the caller's own exception class)."""
-    try:
-        compose_trial = partial(compose, interface_labels=port_label_texts(digest))
-        baseline = compose_trial(compose_request, request_dir)
-        if baseline["unrouted_nets"]:
+    re-raised as ``error`` (the caller's own exception class).
+
+    A placement-only request (issue #11244) leaves every derived net
+    unrouted by design, so it skips :func:`retry_partial_route`: there is no
+    partial route to repair, and the verification it runs (LVS against an
+    unrouted layout) could only reject.
+
+    ``compaction`` (issue #11307, ``options.compact: true``) sends the request
+    through :func:`klayout_tools.verified_compaction.compact_composition`
+    instead: this path composes the baseline and every candidate alike."""
+    compose_trial = partial(compose, interface_labels=port_label_texts(digest))
+
+    def route(request: dict[str, Any], directory: str | None) -> dict[str, Any]:
+        baseline = compose_trial(request, directory)
+        if baseline["unrouted_nets"] and not placement_only:
             from .layout_plan_route_fallback import retry_partial_route
 
             return retry_partial_route(
-                compose_request, baseline, request_dir, netlist, compose_trial
+                request, baseline, directory, netlist, compose_trial
             )
         return baseline
+
+    try:
+        if compaction is None:
+            return route(compose_request, request_dir)
+        return compact_composition(
+            compose_request,
+            request_dir,
+            route,
+            inputs=compaction,
+            reference=lvs_reference(netlist, request_dir),
+            error=error,
+        )
     except GenComposeError as exc:
         raise error(f"composition failed: {exc}") from exc
 

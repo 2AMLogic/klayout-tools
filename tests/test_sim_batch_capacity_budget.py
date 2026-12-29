@@ -57,7 +57,7 @@ from test_sim_batch_capacity_retry import (
 #: refusal carries one (issue #10848); ``None`` when it does not.
 _REFUSAL_LINE = re.compile(
     r"^klt sim: shard (\d+) \((klt-sim-[0-9a-f]+)\): launch refused "
-    r"\[(\w+)\](?: \(([^)]*)\))? -- (.+); shard left submitted, not launched$"
+    r"\[(\w+)\](?: \(([^)]*)\))? -- (.+); shard left submitted, not launched, "
 )
 
 

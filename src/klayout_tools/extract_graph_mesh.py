@@ -1,4 +1,5 @@
-"""Mesh lines for one conductor polygon of the resistance graph (issue #10682).
+"""Mesh lines for one conductor polygon of the resistance graph (issues
+#10682, #10694).
 
 :func:`klayout_tools.extract_resistance_graph.build_resistance_graph` needs a
 cut line at every port and landing edge. Those lines alone leave the metal
@@ -10,6 +11,13 @@ side), and each further one is twice the last.
 A contact therefore costs a number of lines that grows with the logarithm of
 the shape's size.
 
+The same happens where a narrow wire opens into a wide shape with no contact
+at the junction: the mesh has lines only at the polygon's corners, so the wire
+meets one large piece. :func:`port_mesh_lines` also grades the mesh there,
+from the junctions :mod:`klayout_tools.extract_graph_junctions` finds: the
+first piece next to each corner of the junction is as wide as the narrower
+part, and a bend between parts of one width adds nothing.
+
 :func:`net_meshes` picks one grading for all the polygons of a net, so the
 result does not depend on the order they are visited in, and says when it is
 coarser than the one wanted (``spreading_mesh_reduced``).
@@ -17,22 +25,30 @@ coarser than the one wanted (``spreading_mesh_reduced``).
 Current only spreads where the metal is wider than the contact, so a port that
 crosses its whole conductor adds no line and a strip between full-width ports
 keeps its mesh.
+
+The builder's input check (:func:`validate_inputs`) and the resistances between
+neighbouring pieces of the mesh (:func:`in_plane_resistances`) live here too.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .resistor_mesh import decomposition_grid
+from ._time_budget import checked
+from .extract_graph_junctions import junction_sizes
+from .resistor_mesh import decomposition_grid, polygon_cut_coordinates
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+    from .extract_resistance_graph import LandingInput, PortInput, RoleInput
+
 #: Grading may add this many mesh cells to a net, divided by its terminal
-#: count: the pair matrix takes one solve per terminal, so the division bounds
-#: the added solve time.
+#: count. The division dates from one iterative solve per terminal (issue
+#: #10682); it stays, so graphs do not change now that one factorisation
+#: serves every terminal (issue #11174).
 SPREAD_CELLS = 32768
 
 #: The most cells grading may add however few terminals a net has.
@@ -113,6 +129,41 @@ def _graded_gap(
     return out
 
 
+def reference_mesh_cuts(
+    polygons: Sequence[kdb.Polygon],
+    patches: Iterable[kdb.Box],
+    extra: tuple[Iterable[int], Iterable[int]],
+    pitch: int,
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Grade the reference from conductor corners and electrode edges.
+
+    Sampling both sides of these edges also subdivides the metal *inside*
+    an equipotential electrode. The resistor to the adjoining metal then
+    spans only half the boundary cell, rather than half the whole electrode.
+    Return required cuts so the ordinary graph caps can refuse the reference
+    if it cannot resolve this mesh.
+    """
+    xs, ys = set(extra[0]), set(extra[1])
+    for polygon in checked(polygons):
+        px, py = polygon_cut_coordinates(polygon)
+        xs.update(px)
+        ys.update(py)
+    for patch in checked(patches):
+        xs.update((patch.left, patch.right))
+        ys.update((patch.bottom, patch.top))
+
+    def grade(coordinates: set[int]) -> tuple[int, ...]:
+        lines = sorted(coordinates)
+        if len(lines) < 2:
+            return tuple(lines)
+        axis = _Axis(lines)
+        for line in lines:
+            axis.add_contact(line, line, pitch)
+        return tuple(axis.graded(1, lines[-1] - lines[0]))
+
+    return grade(xs), grade(ys)
+
+
 def _add_port(x: _Axis, y: _Axis, box: kdb.Box, metal: kdb.Region) -> None:
     """Record how ``box`` meets ``metal``: as a contact current spreads from,
     or as one that crosses the whole conductor. One with area stays whole
@@ -162,17 +213,31 @@ def contact_factor(piece: kdb.Box, patch: kdb.Box) -> float | None:
     return None
 
 
-def scope_region(box: kdb.Box) -> kdb.Region | kdb.Edges | None:
-    """The shape a landing/patch box presents to ``rails_under_via``: a
-    region when it has area, an edge when it is a zero-width/height line, and
-    ``None`` for a point."""
-    import klayout.db as kdb
+class PieceIndex:
+    """One role's mesh pieces, looked up by the patch that reaches them.
 
-    if box.width() > 0 and box.height() > 0:
-        return kdb.Region(box)
-    if box.width() == 0 and box.height() == 0:
-        return None
-    return kdb.Edges(kdb.Edge(box.p1, box.p2))
+    KLayout's box tree answers which piece boxes overlap or touch a box, so a
+    port or landing costs the pieces around it rather than every piece of the
+    conductor (issue #11174). Pieces of one role never overlap, so a piece's
+    box identifies it."""
+
+    def __init__(self, boxes: Sequence[kdb.Box]) -> None:
+        import klayout.db as kdb
+
+        self._layout = kdb.Layout()
+        cell = self._layout.create_cell("PIECES")
+        self._shapes = cell.shapes(self._layout.layer())
+        for box in boxes:
+            self._shapes.insert(box)
+        self._position = {box: i for i, box in enumerate(boxes)}
+
+    def touching(self, box: kdb.Box) -> list[int]:
+        """The positions in ``boxes`` of those that overlap or touch ``box``
+        (a side or a corner is enough), in no particular order."""
+        import klayout.db as kdb
+
+        found = self._shapes.each_touching(kdb.Shapes.SBoxes, box)
+        return [self._position[shape.box] for shape in found]
 
 
 def polygon_sort_key(polygon: kdb.Polygon) -> tuple[int, int, int, int, float]:
@@ -215,7 +280,8 @@ def port_mesh_lines(
 ) -> PolygonMeshes:
     """The meshes for one merged polygon: the caller's ``extra`` lines, every
     edge of the port and landing ``patches``, and the graded lines around each
-    patch current spreads from."""
+    patch current spreads from and each junction of a narrow part into a wider
+    one."""
     import klayout.db as kdb
 
     bbox = polygon.bbox()
@@ -229,8 +295,11 @@ def port_mesh_lines(
         return same
     x, y = _Axis(xs), _Axis(ys)
     metal = kdb.Region(polygon)
-    for box in near:
+    for box in checked(near):
         _add_port(x, y, box, metal)
+    for jx, jy, size in junction_sizes(polygon, x.lines, y.lines, metal):
+        x.add_contact(jx, jx, size)
+        y.add_contact(jy, jy, size)
     if not x.sizes:
         return same
     # Two widths into a long wire the current is uniform again.
@@ -273,8 +342,9 @@ class NetMesh:
             "max_added_cells": self.budget,
         }
         message = (
-            "the mesh around contacts narrower than their conductor is coarser "
-            "than wanted, so resistances may read high"
+            "the mesh around contacts narrower than their conductor, and where "
+            "narrow wires open into wide metal, is coarser than wanted, so "
+            "resistances may read high"
         )
         return [("spreading_mesh_reduced", message, detail)]
 
@@ -311,3 +381,78 @@ def net_meshes(polygons: Sequence[PolygonMeshes], terminals: int) -> Iterator[Ne
         less = [m for m, p in zip(lines, polygons, strict=True) if m != p.wanted]
         ungraded = sum(mesh.scale is None for mesh in less)
         yield NetMesh(lines, len(less) - ungraded, ungraded, limits, budget)
+
+
+def validate_inputs(
+    roles: list[RoleInput], ports: list[PortInput], landings: list[LandingInput]
+) -> dict[str, int]:
+    """Role-name -> deck order, raising :class:`ValueError` on caller errors."""
+    role_order = {role.name: index for index, role in enumerate(roles)}
+    if len(role_order) != len(roles):
+        raise ValueError("role names must be unique")
+    for port in ports:
+        for role_name, _ in port.patches:
+            if role_name not in role_order:
+                raise ValueError(f"port {port.name!r}: unknown role {role_name!r}")
+    for landing in landings:
+        for role_name in (landing.lower_role, landing.upper_role):
+            if role_name not in role_order:
+                raise ValueError(f"landing: unknown role {role_name!r}")
+        if landing.cut_area_um2 <= 0:
+            raise ValueError("landing cut_area_um2 must be > 0")
+    return role_order
+
+
+def in_plane_resistances(
+    grids: Mapping[tuple[str, int], Mapping[tuple[int, int], Any]],
+    sheet: Mapping[str, float],
+    tied: set[str],
+) -> Iterator[tuple[str, str, float]]:
+    """``(node, node, ohm)`` for each pair of neighbouring pieces in the grid of
+    one ``(role, polygon)``: half a piece from each side. A ``tied`` piece sits
+    at its port's potential, so its own half adds nothing."""
+
+    def half(piece: Any, along: int, across: int) -> float:
+        return 0.0 if piece.node_id in tied else along / (2.0 * across)
+
+    for (role_name, _), grid in grids.items():
+        rs = sheet[role_name]
+        for (column, row), piece in checked(grid.items()):
+            right = grid.get((column + 1, row))
+            if right is not None:
+                h = piece.box.height()
+                squares = half(piece, piece.box.width(), h)
+                squares += half(right, right.box.width(), h)
+                yield piece.node_id, right.node_id, rs * squares
+            above = grid.get((column, row + 1))
+            if above is not None:
+                w = piece.box.width()
+                squares = half(piece, piece.box.height(), w)
+                squares += half(above, above.box.height(), w)
+                yield piece.node_id, above.node_id, rs * squares
+
+
+def boundary_sides(box: kdb.Box, region: kdb.Region) -> list[kdb.Box]:
+    """The sides of ``box`` (as zero-width boxes, longest first, ties
+    left/right/bottom/top) that lie entirely on ``region``'s outline.
+
+    A contact/via with such a side shared by all its roles attaches along it
+    (Stage 3.D4's end-edge ports, issue #2982); one with none is attached by
+    its full bounding box instead (issue #4061)."""
+    import klayout.db as kdb
+
+    outline = region.merged().edges()
+    sides = [
+        kdb.Box(box.left, box.bottom, box.left, box.top),
+        kdb.Box(box.right, box.bottom, box.right, box.top),
+        kdb.Box(box.left, box.bottom, box.right, box.bottom),
+        kdb.Box(box.left, box.top, box.right, box.top),
+    ]
+    on_outline = [
+        side
+        for side in sides
+        if (side.width() or side.height())
+        and (kdb.Edges(kdb.Edge(side.p1, side.p2)) & outline).length()
+        == max(side.width(), side.height())
+    ]
+    return sorted(on_outline, key=lambda side: -max(side.width(), side.height()))

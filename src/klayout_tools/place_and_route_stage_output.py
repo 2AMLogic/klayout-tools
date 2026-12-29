@@ -32,17 +32,21 @@ from .place_and_route_base import (
     _ANTENNA_VIOLATIONS_END,
     DETAILED_PLACEMENT_STAGES,
     PlaceAndRouteError,
+    RequestRejectedError,
 )
 from .place_and_route_clock import generated_clock_link_error
+from .place_and_route_dont_touch import dont_touch_hint, dont_touch_request_error
 from .place_and_route_hints import (
     antenna_repair_hint,
     grt_hint,
     null_unconstrained_fmax,
     pin_access_hint,
 )
+from .place_and_route_io_delays import io_delay_port_error
 from .place_and_route_multicycle import MulticycleConstraintError
 from .place_and_route_pins import slot_shortage_hint
 from .place_and_route_reports import parse_placement_routability
+from .place_and_route_tap_gap import TapGapRisk, tap_gap_details
 from .post_route_sta_multicycle import multicycle_request_error
 
 #: Matches `check_antennas`'s own stdout summary line, e.g.
@@ -70,22 +74,33 @@ def _check_multicycle_error(completed: OpenRoadResult) -> None:
 
 
 def _check_request_errors(completed: OpenRoadResult) -> None:
-    """The request errors a session's own script can stop it on before it
-    does any work: a rejected multicycle selector
-    (:func:`_check_multicycle_error`) and a ``constraints.generated_clocks``
-    entry whose source or pin named no -- or several -- linked objects (issue
-    #10034). Each surfaces as the request error it is, naming the entry,
-    ahead of the stage's generic engine-failure message."""
+    """Surface request rejections before formatting an engine failure:
+    multicycle selectors, generated-clock sources or pins, ``dont_touch``
+    lookups or supply-rail conflicts, and I/O delays naming unsuitable ports."""
     _check_multicycle_error(completed)
-    if completed.returncode and (
-        message := generated_clock_link_error(completed.stdout or "")
+    if not completed.returncode:
+        return
+    for message in (
+        generated_clock_link_error(completed.stdout or ""),
+        io_delay_port_error(completed.stdout or ""),
+        dont_touch_request_error(completed.stdout or ""),
     ):
-        with completed.diagnostics(PlaceAndRouteError):
-            raise PlaceAndRouteError(message)
+        if message:
+            with completed.diagnostics(RequestRejectedError):
+                raise RequestRejectedError(message)
 
 
-def _check_detailed_placement(stage: str, completed: OpenRoadResult) -> None:
-    """Reject the legalizer's final nonconvergence verdict on either stream."""
+def _check_detailed_placement(
+    stage: str, completed: OpenRoadResult, tap_gap_risk: TapGapRisk | None = None
+) -> None:
+    """Reject the legalizer's final nonconvergence verdict on either stream.
+
+    ``tap_gap_risk`` is the run's tap-gap pre-flight finding (issue #11402),
+    ``None`` when it flagged nothing: a nonconvergence then also carries
+    :func:`~klayout_tools.place_and_route_tap_gap.tap_gap_details` of it, so
+    the ``--format json`` envelope names the risk a ``--format text`` run
+    has already printed. Reported as detected, never as the cause.
+    """
     if stage not in DETAILED_PLACEMENT_STAGES:
         return
     for stream in (completed.stdout, completed.stderr):
@@ -95,6 +110,7 @@ def _check_detailed_placement(stage: str, completed: OpenRoadResult) -> None:
                 details={
                     "stage": stage,
                     "placement": {"remaining_violation_count": int(match[1])},
+                    **tap_gap_details(tap_gap_risk),
                 },
             )
 
@@ -164,6 +180,7 @@ def _engine_error_message(
             grt_hint(stage, streams, completed.stdout or ""),
             repair_hint,
             pin_access_hint(stage, streams, pin_access),
+            dont_touch_hint(streams),
         ),
     )
 
@@ -320,6 +337,9 @@ _POST_FLOORPLAN_FIELD_ORDER = (
     "hold_violation_count",
     "nominal_hold_slack_ns",
     "antenna_violation_count",
+    "antenna_violations",
+    "antenna_violation_entry_count",
+    "antenna_report_path",
     "route_drc_violation_count",
     "worst_setup_slack_ns",
     "worst_hold_slack_ns",
@@ -379,6 +399,7 @@ def _extract_stage_metrics(
     max_capacitance_violation_count_vs_library: int | None = None,
     library_limit_report_path: str | None = None,
     congestion: dict[str, Any] | None = None,
+    antenna: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Map one stage's raw OpenROAD ``-metrics`` JSON dump onto this
     contract's field names. See "Stage granularity and invocation shape"
@@ -395,6 +416,12 @@ def _extract_stage_metrics(
     reports an explicit ``0``, an explicit ``request.pdk.sweep_corners: []``
     reports ``corners: []`` (issue #1092), and that same corner breakdown
     brings ``library_limit_report_path`` along even when it is ``null``.
+    The four violation counts are ``None`` -- and so absent here, ``null`` at
+    top level -- when the captured stdout lacks a complete marker-delimited
+    report for them (issue #11363): never a fabricated ``0``.
+    ``antenna`` (issue #11119, ``"route"`` only) is
+    :func:`~klayout_tools.place_and_route_antenna.antenna_fields`' block,
+    copied whole so an unreadable report states ``null``.
     The max-transition/max-capacitance pair (issue #1709) and its
     library-only counterpart (issue #2357, before any
     ``request.constraints`` override) come from the corner sweep alone, so
@@ -432,6 +459,8 @@ def _extract_stage_metrics(
         if corners is not None:
             reported["corners"] = corners
             reported["library_limit_report_path"] = library_limit_report_path
+        # Issue #11119: route-stage-only; its `null`s are reported, not dropped.
+        reported.update(antenna or {})
         # Issue #2994: route-stage-only, absent elsewhere like the fields above.
         reported.update(_congestion_entry(congestion))
         entry.update(

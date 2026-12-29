@@ -15,6 +15,156 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim-reassess` re-grades an archived `klt sim` report offline after a
+  `.meas` `on_unreached` policy change** (#11395, additive — the `klt sim`
+  report's `schema_version` unchanged). A new verb takes the request that
+  produced a report, the saved report and `--on-unreached-null NAME` (repeatable)
+  for top-level `spice` cards, and re-grades each archived miss under
+  `on_unreached: "null"` by reading the corner's retained ngspice log
+  (`options.keep_artifacts`) with the runtime's own eligibility check; nothing
+  is simulated. The output is the source report with the confirmed misses
+  `not_reached`, every aggregate recomputed, and one additive top-level
+  `reassess` block (`schema_version` 1) naming the source by `content_hash`,
+  the applied policy and each candidate's outcome -- a candidate whose evidence
+  is missing or inconclusive keeps its archived grade with a `reason`. Exits
+  with `klt sim`'s own verdicts (`0`/`3`/`4`), `1` (a request that does not
+  correspond to the report, out-of-scope input) or `2` (usage). The source
+  report and its artifacts are never written, and `--report-out` creates a new
+  file and never replaces one. `klt sim` reports gain an additive
+  `environment.request_identity`, which `sim-reassess` compares with the
+  request it is given, and, for a `corners.process` bundle, an additive
+  `corners[].process_sections` and
+  `corners[].process_section_lib_sha256`. The netlist, model library, parameter file,
+  section library and subckt replacement contents must match too. See
+  [`docs/cli/sim-reassess.md`](docs/cli/sim-reassess.md).
+
+- **`klt sim --backend batch` warns before submitting a minimum
+  `engine_version` pin to a runner that may not know the form** (#11264,
+  additive — `schema_version` unchanged). A `">=MAJOR"` / `">=MAJOR.MINOR"`
+  pin (#11215) is forwarded unchanged, and a runner `klt` built before the
+  form rejects it as an invalid request after launch: the job is paid for, no
+  corner simulates, and the post-run check fails closed with
+  `engine_version_unreported`. The submit now reads the runner identities the batch
+  image pointer already published (no second read) and, under either
+  `batch.runner_version_check`, warns on stderr before any S3 write or
+  launch (under `--format json` the line is deferred until the report, as
+  every warning is; `--dry-run` shows the finding first), naming the published `klt` version, the support boundary and the
+  remedy; the same finding is a top-level `diagnostics[]` entry on the
+  `--dry-run` report, the `--submit-only` payload and the collected report:
+  `batch_runner_lacks_engine_version_minimum` (a candidate image runs a
+  released `klt` known to predate the form) or
+  `batch_runner_engine_version_minimum_unverified` (no published identity, an
+  unreadable version or a development build, whose version does not show its
+  ancestry), each listing the old or unknown
+  candidates under `images[]` with their `support` -- a current candidate
+  does not clear the request, since the fleet chooses the image. The form
+  first shipped in 0.10.14 (`first_supporting_release`), so released runners
+  through 0.10.13 warn. A retry that only
+  launches already-uploaded inputs warns before that launch, and a split deck
+  list describes every image its per-job pointer reads returned. Advisory only:
+  the submission proceeds, the existing refusals come first, and exact pins,
+  unpinned requests, `local` / `remote` runs and `--attach`, `--job-status`
+  and `--job-cancel` are unchanged.
+
+## 0.10.15 (2026-12-28)
+
+- **`klt pex` multi-top mode accepts `--resume`, `--submit-only` and
+  `--attach`** (#11583, additive — `schema_version` unchanged). Two or more
+  `--top` values no longer refuse the batch-recovery family with
+  `pex_multi_top_unsupported`; the two stated grounds had both gone stale. A
+  sharded leg's resume fingerprint already content-hashes every `.include`d
+  file (#8395) and the extracted leg's DUT `.include` names the *combined*
+  netlist, so a retained shard map or completion record written for one
+  `--top` list is refused for another's with `resume_fingerprint_mismatch`
+  and nothing of the first list's is reused; re-extracting the same layout
+  with the same list gives a byte-identical combined netlist, so `--resume`
+  accepts its own run. The schema-2 manifest already round-trips `top` as a
+  list in its `request` block and compares the combined netlist's hash, so a
+  bare `--attach` restores every top in order and an `--attach` with another
+  list is refused -- including a `--top` list typed on a bare `--attach`,
+  which was previously restored over (single-`--top` runs too). A multi-top
+  run now reads, hashes and simulates its own
+  `<outdir>/extracted-dut.combined.spice`, so a concurrent run publishing to the same
+  default `-o` cannot change what it simulates or resumes. `--dry-run
+  --resume` validates a multi-top request;
+  `--dry-run` with `--submit-only`/`--attach` keeps the dry run's own
+  refusal. The other multi-top refusals are unchanged.
+
+- **`klt extract --resistance-graph` names each terminal's convention and
+  splits every pair value into sheet and per-cut parts** (#11573, additive
+  -- `schema_version` unchanged; one default changes). Each
+  `parasitics.nets[].resistance_graph` gains `terminal_details[]`
+  (`{name, site, roles}` per terminal), `pair_sheet_resistance_ohm` /
+  `pair_cut_resistance_ohm` (the two parts of every `pair_resistance_ohm`
+  entry, which add up to it to rounding) and `selected_resistance_split_ohm`;
+  `klt pex --resistance-graph` echoes them under
+  `extraction.resistance_graph.nets[]`, and `parasitics.model` gains
+  `resistor_terminal` when the new convention applied. **Default change:**
+  a drawn resistor whose card value carries the compact model's end term
+  (the deck entries with `fixed_offset_ohm` / `end_term_ohm_um`: sky130
+  `res_high_po`, sg13g2 / sg13cmos5l `rsil` / `rppd` / `rhigh`) now has its
+  graph port at the contacted end -- the conductor its head's contact lands
+  on -- so the head poly and the contact are no longer added to the net
+  resistance on top of the model's term; before, every such net counted
+  them twice. Its inter-device net resistance drops accordingly (a sky130
+  `res_high_po` chain loses about `2 x poly_contact` plus the head poly per
+  link). Multi-cut heads use the full contacted pad, including one-sided
+  Metal1 contacts on SG13G2. With `--defer-resistor-fixed-offset`, the
+  report identifies the end correction as deferred to the consumer.
+  See `docs/cli/extract.md`, "Drawn-resistor terminal convention".
+
+- **`klt functional-verification` locates its outputs when the request's
+  directory is git-ignored** (#11483, additive — `schema_version` unchanged).
+  A request kept in a directory the repository excludes (a `scratch/` sweep
+  directory, or a `.git`-less copy of a checkout staged under an unrelated
+  repository) has every output envelope withheld as
+  `{"path": null, "scope": "external"}` (#9454, #9460), which left a JSON
+  consumer with no machine-readable path to the JUnit report it was asked to
+  publish. Each such envelope — `environment.results_xml`, `test_log`,
+  `build_log`, `coverage.info_path`, `initial_state.runs[].results_xml`,
+  generated SDF artifacts and each mutation `log_path` — now carries an
+  additive `request_dir_path`: the file's location relative to the request's
+  directory, never absolute and never naming anything above it. It is `null`
+  for `-o/--outdir` outside that directory, and absent whenever the handle is
+  kept, so every other report is byte-identical. The `klt: warning:` line of
+  #10993 names this verb's own layout for such a run
+  (`.klt/functional-verification/`, or `-o/--outdir`).
+
+## 0.10.14 (2026-12-27)
+
+- **`klt lvs` inherits the deck that extracted a pre-extracted
+  `layout.netlist`** (#11045, additive — `schema_version` unchanged). A new
+  request key `layout.extract_report` (pre-extracted shape only) names the
+  curated-deck `klt extract` report that wrote `layout.netlist` (a runset
+  engine report or a malformed deck hash is refused); once its `netlist_sha256`
+  is shown to be the netlist's digest, its `provenance.deck` is recorded
+  under `provenance.extraction_deck` (`{name, content_hash, report}`), beside
+  an unchanged `provenance.deck`. `klt lvs --check` compares that hash under
+  `provenance.extraction_deck.content_hash` and `--check --rerun` replays the
+  report. An `lvs` citation's `deck_drift` in `klt signoff` reads the
+  inherited deck — `current`/`stale` instead of a permanent `unverifiable` —
+  and, when `layout.deck` is also recorded, takes the worse state and reports
+  both entries under `deck_drift.decks`. Report-only: `status`, `reason` and
+  `tier` do not change. A request, report or citation without the key is
+  unchanged.
+
+- **`klt yield` count entries accept an integer `seed` up to `2^64 - 1`**
+  (#11110). The `seed` of an operating point in a count entry was typed
+  `integer | string` from its first release (0.10.8), but an integer above the
+  signed 64-bit maximum (`9223372036854775807`) -- where an unsigned 64-bit seed
+  derived from a hash often lands -- was refused with `invalid yield request
+  JSON: data did not match any variant of untagged enum Seed`. The whole range
+  `-2^63` to `2^64 - 1` is now accepted, and the report echoes the seed as that
+  exact integer, not a string or a rounded float. Negative and string seeds are
+  unchanged; a larger value is still refused as an integer and must be passed
+  as a string.
+
+## 0.10.13 (2026-12-26)
+
+## 0.10.12 (2026-12-25)
+
+## 0.10.11 (2026-12-24)
+
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`
   (#10170). The cross-check records native stability and the retained file
   manifest under `reports.native`. Native run 1 supplies the comparison and
@@ -973,6 +1123,12 @@ not `klt --version`, if you need to detect this kind of drift. See
   gains an additive `pad_sides_um` map (`"layer/datatype"` -> pad side
   certified) so a caller drawing the ladder itself draws exactly the checked
   footprint. `schema_version` is unchanged.
+- **`klt lvs` names the preparation stage if its KLayout worker exits early**
+  (#5630). The stderr diagnostic identifies layout resolution, FinFET bulk
+  join, layout flatten and FinFET combine, or reference read. The CLI exits 1
+  with empty stdout. With `--format json`, the stage is in `error.message`.
+  See `docs/cli/lvs.md` for the original routed ASAP7 crash and the measured
+  no-reproduction cases.
 - **`klt signoff --attest 2` inventories can pin the generator's input files**
   (#5724, 2026-11-17): an item-2 inventory may declare `inputs`, a non-empty
   list of repo-relative paths. Each becomes a hash-pinned `{"check": "present",

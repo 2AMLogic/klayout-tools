@@ -34,12 +34,18 @@ from typing import Any
 
 from ._provenance import explicit_deck_options
 from ._report_verify import get_path
-from .lvs import _label_layers_echo
 from .lvs_abstract_cells import _layout_abstraction_echo
+from .lvs_composite_reference import FIELD as VERILOG_FIELD
+from .lvs_composite_report import conversion_echo
 from .lvs_ignore_devices import ignore_devices_echo
+from .lvs_label_layers import _label_layers_echo
 from .lvs_options_echo import options_echo
 from .lvs_pin_options import PIN_OPTION_KEYS, parse_layout_pin_options
-from .lvs_replay import _reference_conversion_echo, _validate_omit_mismatches
+from .lvs_replay import (
+    _reference_conversion_echo,
+    _validate_omit_mismatches,
+    _validate_omit_net_correspondence,
+)
 from .lvs_run_options import _parse_lvs_run_options
 
 #: ``(section, key)`` request fields a collected report cannot be bound to,
@@ -91,13 +97,17 @@ def _staged_file(path: Any, root: str) -> Any:
 
 
 def _conversion(echoed: Any, root: str) -> dict[str, Any]:
-    """``reference_conversion`` with its pin-order files as real paths."""
+    """``reference_conversion`` with its input files as real paths."""
     if not isinstance(echoed, dict):
         return {}
-    files = echoed.get("pin_order_files")
-    if not isinstance(files, list):
-        return dict(echoed)
-    return {**echoed, "pin_order_files": [_staged_file(f, root) for f in files]}
+    return {
+        **echoed,
+        **{
+            key: [_staged_file(f, root) for f in echoed[key]]
+            for key in ("pin_order_files", VERILOG_FIELD)
+            if isinstance(echoed.get(key), list)
+        },
+    }
 
 
 def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
@@ -116,6 +126,7 @@ def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
         "label_layers": _label_layers_echo(opts.label_layers).get("label_layers"),
         "join_same_named_nets": True if opts.join_same_named_nets else None,
         "def_net_names": True if opts.def_net_names else None,
+        "hierarchical": True if opts.hierarchical else None,
         "ignore_devices_in_cells": ignore_devices_echo(
             opts.ignore_devices_in_cells, []
         ).get("ignore_devices_in_cells"),
@@ -126,17 +137,30 @@ def expected_echo(runner_request: dict[str, Any], root: str) -> dict[str, Any]:
         "mismatches_omitted": _validate_omit_mismatches(
             runner_request.get("omit_mismatches")
         ),
+        # Issue #11147: the response echo of the staged compaction request,
+        # bound the same way -- a collected report that was not compacted
+        # (or was compacted unrequested) does not answer the staged request.
+        "net_correspondence_omitted": _validate_omit_net_correspondence(
+            runner_request.get("omit_net_correspondence", False)
+        ),
     }
     files = [
         os.path.realpath(os.path.join(root, rel))
         for rel in reference.get("pin_order_files") or ()
     ]
-    conversion = _reference_conversion_echo(
+    echo = _reference_conversion_echo(
         reference.get("form", "plain-element"),
         reference,
         files,
         source_cards=opts.source_cards,
-    ).get("reference_conversion")
+    )
+    if reference.get(VERILOG_FIELD):
+        verilog = [
+            os.path.realpath(os.path.join(root, rel))
+            for rel in reference[VERILOG_FIELD]
+        ]
+        echo = conversion_echo(echo, reference, verilog, files)
+    conversion = echo.get("reference_conversion")
     return {
         "fields": fields,
         "reference_top": reference["top"],
@@ -157,6 +181,50 @@ def _differences(where: str, recorded: Any, expected: Mapping[str, Any]) -> list
     ]
 
 
+def net_correspondence_rows(report: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """The correspondence array with its required row fields, if well-formed."""
+    rows = report.get("net_correspondence")
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict)
+        and {"layout", "reference", "pin"} <= row.keys()
+        and isinstance(row["layout"], (str, type(None)))
+        and isinstance(row["reference"], (str, type(None)))
+        and isinstance(row["pin"], bool)
+        for row in rows
+    ):
+        return None
+    return rows
+
+
+def _correspondence_problems(report: dict[str, Any], omitted: bool) -> list[str]:
+    """Check the collected rows and count against the staged omission mode.
+
+    Batch supports only the klayout engine. Its matched-net tally counts every
+    pairing, while the report builder keeps one row per (circuit scope, layout
+    name, reference name), so the row count is at most that tally, and zero
+    only when the tally is. Upgraded legacy reports are held to the same.
+    """
+    rows = net_correspondence_rows(report)
+    if rows is None:
+        return ["net_correspondence must be an array of well-formed rows"]
+    count = report.get("net_correspondence_count")
+    if type(count) is not int or count < 0:
+        return [
+            f"net_correspondence_count is {count!r}, expected a nonnegative integer"
+        ]
+    if omitted and rows:
+        return ["net_correspondence must be empty when compaction was requested"]
+    if not omitted and count != len(rows):
+        return [f"net_correspondence_count is {count}, but there are {len(rows)} rows"]
+    matched = get_path(report, ("counts", "nets", "matched"))
+    if type(matched) is not int or count > matched or (matched > 0 and count == 0):
+        return [
+            f"net_correspondence_count is {count}, "
+            f"but counts.nets.matched is {matched!r}"
+        ]
+    return []
+
+
 def echo_problems(
     report: dict[str, Any], expected: Mapping[str, Any], root: str
 ) -> list[str]:
@@ -167,7 +235,11 @@ def echo_problems(
         f"{key} is {report.get(key)!r}, not the staged request's {value!r}"
         for key, value in expected["fields"].items()
         if report.get(key) != value
+        or (key == "net_correspondence_omitted" and report.get(key) is not value)
     ]
+    problems += _correspondence_problems(
+        report, expected["fields"]["net_correspondence_omitted"]
+    )
     # A reference reader may fold the case of names (`TOP` for `top`); the
     # comparer looks circuits up case-insensitively, so case is no difference.
     top = report.get("reference_top")
@@ -197,5 +269,6 @@ __all__ = [
     "UNBOUND_FIELDS",
     "echo_problems",
     "expected_echo",
+    "net_correspondence_rows",
     "unbound_fields",
 ]

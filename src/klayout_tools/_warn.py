@@ -28,7 +28,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from ._broken_pipe import print_diagnostic
+from ._broken_pipe import print_best_effort, print_diagnostic
 
 _deferred: list[str] | None = None
 _recorded: ContextVar[set[str] | None] = ContextVar(
@@ -38,7 +38,7 @@ _recorded: ContextVar[set[str] | None] = ContextVar(
 
 @contextmanager
 def record() -> Iterator[set[str]]:
-    """Collect warning lines announced by a run so its report can omit repeats."""
+    """Collect warning lines for one operation, which may include retries."""
     lines: set[str] = set()
     token = _recorded.set(lines)
     try:
@@ -47,12 +47,15 @@ def record() -> Iterator[set[str]]:
         _recorded.reset(token)
 
 
-def warn(message: str) -> None:
+def warn(message: str, *, once: bool = False) -> None:
     """Print one warning line to stderr -- or buffer it while a
     ``--format json`` invocation has the deferral armed (module docstring).
     ``message`` is the complete line, ``klt: warning:`` prefix included;
-    armed or not, its wording is untouched."""
+    armed or not, its wording is untouched. With ``once=True``, repeat calls
+    with the same message in the current :func:`record` scope are silent."""
     if (recorded := _recorded.get()) is not None:
+        if once and message in recorded:
+            return
         recorded.add(message)
     if _deferred is not None:
         _deferred.append(message)
@@ -60,22 +63,31 @@ def warn(message: str) -> None:
         print_diagnostic(message)
 
 
-def arm() -> None:
-    """Start buffering warnings for this invocation, dropping any state a
+def is_armed() -> bool:
+    """Whether this invocation defers warnings until it emits an envelope."""
+    return _deferred is not None
+
+
+def arm() -> list[str]:
+    """Return a fresh warning buffer for this invocation, dropping any state a
     previous invocation left behind (the same-process reset issue #6935's
     tests pin: every invocation starts from a clean buffer)."""
     global _deferred
     _deferred = []
+    return _deferred
 
 
 def flush() -> None:
     """Print any buffered warnings to stderr and disarm -- the
     report-producing outcome: the advisory is still delivered, and stderr
-    carries no envelope it could pollute. A no-op when not armed."""
+    carries no envelope it could pollute. A no-op when not armed.
+
+    The report follows at once, so a warning is never waited for and never
+    fails the run (issue #10881): one stderr cannot take now is dropped."""
     global _deferred
     if _deferred:
         for message in _deferred:
-            print_diagnostic(message)
+            print_best_effort(message)
     _deferred = None
 
 

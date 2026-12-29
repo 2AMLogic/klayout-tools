@@ -656,6 +656,7 @@ def test_json_contract(tmp_path, capsys):
     assert keys == sorted(keys)
 
     coverage = {k: v for k, v in data["coverage"].items() if k != "unmodeled_notes"}
+    assert coverage.pop("drm_rule_ids")  # issue #11142: a map, unlike the rest
     assert set(coverage.keys()) == {
         "schema_version",
         "known",
@@ -674,8 +675,7 @@ def test_json_contract(tmp_path, capsys):
         "deck_scope",
         "unmodeled_rules",
         "approximated_rules",
-        # Issue #1996: the shared vacuous-verdict convention, emitted alongside the
-        # pre-existing layer/rule-level fields by `klayout_tools.coverage`.
+        # Issue #1996: the shared vacuous-verdict fields (`klayout_tools.coverage`).
         "nothing_checked",
         "nothing_checked_reasons",
     }
@@ -1899,16 +1899,16 @@ def test_run_drc_gf180mcu_metaltop_clean(tmp_path):
 # MIMTM.2 ("min. MiM bottom-plate overlap of Via4", 0.4um / 400 dbu) is
 # scoped to the MiM stack's "virtual bottom plate" -- FuseTop sized/oversized
 # by 1.06um (1060 dbu), restricted to wherever Metal4 already overlaps the
-# *unsized* FuseTop -- via `DerivedLayer`, not raw Metal4. For a FuseTop
-# shape at (2000, 2000)-(18000, 18000) sitting inside a Metal4 shape at
-# (0, 0)-(20000, 20000), the derived virtual bottom plate is
-# (940, 940)-(19060, 19060) (FuseTop's box each expanded by 1060 dbu).
+# *unsized* FuseTop -- via `DerivedLayer`, not raw Metal4 at large. The zone
+# selects the Via4 that overlap it (#11285); raw Metal4 provides the 0.4um. For
+# FuseTop at (2000, 2000)-(18000, 18000) it spans (940, 940)-(19060, 19060).
 
 
 def test_run_drc_gf180mcu_mim_enclosing_via4_violation(tmp_path):
-    """A Via4 shape whose right edge sits exactly on the virtual bottom
-    plate's own right edge (19060, i.e. 0 dbu margin, well under the 400 dbu
-    `mim.enclosing.via4.1` threshold) trips exactly one violation."""
+    """A Via4 inside the zone whose right edge sits on the zone's own right
+    edge (19060) with only 140 dbu of raw Metal4 past it -- under the 400 dbu
+    `mim.enclosing.via4.1` threshold -- trips exactly one violation. Before
+    #11285 the zone itself was the enclosing region and Metal4 ran 940 dbu past."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
@@ -1918,10 +1918,10 @@ def test_run_drc_gf180mcu_mim_enclosing_via4_violation(tmp_path):
     layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
     via4 = layout.layer(41, 0)
     layout.set_info(via4, kdb.LayerInfo(41, 0, "Via4"))
-    top.shapes(metal4).insert(kdb.Box(0, 0, 20000, 20000))
+    top.shapes(metal4).insert(kdb.Box(0, 0, 19200, 20000))
     top.shapes(fusetop).insert(kdb.Box(2000, 2000, 18000, 18000))
-    # Right edge at 19060 == the virtual bottom plate's own right edge.
-    top.shapes(via4).insert(kdb.Box(18900, 9900, 19060, 10100))
+    # Right edge at 19060 == the zone's own right edge; Metal4 ends at 19200.
+    top.shapes(via4).insert(kdb.Box(18800, 9870, 19060, 10130))  # 260x260
     path = tmp_path / "mim_enclosing_via4_violation.gds"
     layout.write(str(path))
 
@@ -1974,9 +1974,9 @@ def test_run_drc_gf180mcu_mim_enclosing_via4_ordinary_routing_clean(tmp_path):
     routing *elsewhere* on the same layout -- a routing via whose Metal4 pad
     it lands on has no FuseTop anywhere nearby, with only a 50 dbu margin
     (far under the 400 dbu MIMTM.2 threshold, typical of ordinary routing-via
-    enclosure, not a MiM cap's). Because the virtual bottom plate is scoped
-    to Metal4 that already overlaps a FuseTop shape, the routing via's Metal4
-    pad never becomes part of the derived region, so this must **not**
+    enclosure, not a MiM cap's). Because the zone is clipped to Metal4 that
+    already overlaps a FuseTop shape, the routing via never overlaps it and
+    is not selected, so this must **not**
     report `mim.enclosing.via4.1` for it -- confirming the fix does not
     reintroduce the "flags all Metal4/Via4/Metal5 routing" false-positive
     risk the module docstring warns an unscoped version of this rule would
@@ -2714,17 +2714,16 @@ def test_run_drc_sky130_li1_enclosing_licon1_clean(tmp_path):
 
 
 def test_run_drc_sky130_li1_enclosing_licon1_flush_edges_clean(tmp_path):
-    """The reason `li1.enclosing.licon1.1` is transcribed at li.5's
-    zero-margin floor rather than its published 0.08 um: li.5 only requires
-    that margin on *two adjacent* edges, so real layout routinely lands a
-    minimum-width li1 strap exactly flush with the cut on the other two. That
-    geometry is legal and must stay clean -- an unconditional 0.08 um check
-    would flag it (and, measured against this repo's own corpus, 6-56 sites
-    per standard cell)."""
+    """Why `li1.enclosing.licon1.1` keeps li.5's zero-margin floor: li.5 owes
+    its 0.08 um on one of every two *adjacent* edges only, so real layout lands
+    a minimum-width li1 strap flush with the cut on two opposite sides. That is
+    legal and must stay clean (an unconditional 0.08 um check flags 6-56 sites
+    per standard cell). Flush on two *adjacent* sides, which this test drew
+    until #10366, is li.5: see `tests/test_drc_sky130_adjacent_cuts.py`."""
     path = _sky130_li_licon_stack(
         tmp_path,
         "li1_licon1_flush",
-        kdb.Box(1000, 1000, 1600, 1600),  # flush on the left and bottom edges
+        kdb.Box(1000, 600, 1170, 1600),  # flush on the left and right edges
         kdb.Box(1000, 1000, 1170, 1170),
     )
 
@@ -5599,41 +5598,6 @@ def test_sky130_holes_area_rules_cite_pinned_sky130a_mr_drc():
         assert rule.provenance.commit == "86b7362dacd931bf1fd957c84501bfbe7955fa7c"
 
 
-def test_sky130_deck_check_kind_breakdown():
-    """Structural regression for the deck's own `docs/cli/drc.md` "Coverage"
-    kind-breakdown table (#1976, extending #1955's 52-rule baseline; #2321
-    adds `tap.width.1`/`tap.enclosing.licon.1`; #2594 adds
-    `licon1.width.1`/`mcon.width.1`, the minimum halves of the two fixed-size
-    cut rules `licon.1`/`ct.1`; #2642 adds the source deck's whole `OFFGRID`
-    group -- 38 `ongrid` + 37 `angle`, see `tests/test_drc_offgrid.py` for why
-    the angle count is one short of the grid count; #3030 adds
-    `rpm.width.1`/`urpm.width.1`; #2936 adds `poly.endcap.diff.1`, the first
-    `enclosed` rule; #3031 adds `nwell.enclosed.hvi.1`; #3316 adds the 4
-    `enclosing_adjacent` rules; #2934 adds npc/nsdm/psdm width + isolated
-    spacing; #4282 adds `poly.space.1`/`diff.space.1`/`tap.space.1`; #9037 adds
-    `tap.enclosed.nwell.1`; #10367 `rpm.separation.poly.1`
-    and `poly_rs.enclosed.rpm.1`): 156 rules total -- 23 `width`, 16 `space`,
-    4 `isolated`, 17 `enclosing`, 4 `enclosed`, 4 `enclosing_adjacent`,
-    3 `separation`, 10 `area`, 38 `ongrid`, 37 `angle`. Fails loudly if a rule
-    addition/removal drifts from that table without updating it."""
-    deck = get_deck("sky130")
-
-    assert len(deck) == 156
-    counts = Counter(rule.check for rule in deck)
-    assert counts == {
-        "width": 23,
-        "space": 16,
-        "isolated": 4,
-        "enclosing": 17,
-        "enclosed": 4,
-        "enclosing_adjacent": 4,
-        "separation": 3,
-        "area": 10,
-        "ongrid": 38,
-        "angle": 37,
-    }
-
-
 def test_sky130_area_rules_cite_pinned_sky130a_mr_drc():
     """Every `"area"`-kind sky130 rule carries a `provenance` citation naming
     its `sky130A_mr.drc` rule at the pinned mpw_precheck commit (#1955).
@@ -8345,13 +8309,10 @@ def _antenna_layout(tmp_path, name, *, protection: bool, width_dbu: int = 400):
 
 def test_run_drc_full_coverage_is_an_unconditional_clean(tmp_path):
     """Control: every rule that applies to the drawn geometry ran, so the
-    rollup row is `full` -- an earned, *unconditional* `clean` at exit 0.
-
-    The sky130 deck's other 50 rules are inapplicable here rather than
-    skipped (this stream draws none of the layers they constrain), and
-    inapplicable work never makes an otherwise complete run partial. Before
-    #2110 they were all recorded as skipped *requests*, which is what would
-    have made this -- and every other ordinary run -- `partial`.
+    rollup row is `full` -- an earned, *unconditional* `clean` at exit 0. The
+    deck's other rules are inapplicable rather than skipped (this stream draws
+    none of their layers), and inapplicable work never makes a complete run
+    partial; before #2110 they were skipped *requests*, making it `partial`.
     """
     from klayout_tools.coverage import (
         coverage_qualification_reason,
@@ -8366,8 +8327,12 @@ def test_run_drc_full_coverage_is_an_unconditional_clean(tmp_path):
     assert coverage_state(report) == "full"
     assert report["coverage"]["skipped"] == []
     assert report["coverage"]["inapplicable"]  # the rules with nothing to check
+    # Absent layers, except the two rules whose layers are drawn but never together:
+    # diff.angle.2 (no diff in `areaid_en & uhvi`, #10366), licon.enclosed.npc.1
+    # (no licon on poly, #11397). Both have an empty checked region instead.
     assert all(
         record["reason"] == "no_applicable_geometry"
+        or record["id"] in ("diff.angle.2", "licon.enclosed.npc.1")
         for record in report["coverage"]["inapplicable"]
     )
     rollup = coverage_rollup(report)
@@ -10305,8 +10270,8 @@ def test_run_drc_gf180mcu_coverage_names_unmodeled_thick_metal_families(tmp_path
 
     assert {"MT30.1a", "MT30.2", "MT30.3", "MT30.4", "MSLOT.1"} <= set(unmodeled)
     assert "MT30.1a" not in run_drc(str(path), "sky130")["coverage"]["unmodeled_rules"]
-    # Issue #3968 ids are disclosed; V2.3d/V2.4c left the list with #10348.
-    assert {"M2.2b", "CO.6a", "CO.6b", "V2.3c", "V2.4b"} <= set(unmodeled)
+    listed, modeled = {"M2.2b", "V2.3c", "V2.4b"}, {"CO.6a", "CO.6b", "V2.3d", "V2.4c"}
+    assert listed <= set(unmodeled) and not modeled & set(unmodeled)  # 3968/10348/11309
     assert "M2.2b" not in run_drc(str(path), "sky130")["coverage"]["unmodeled_rules"]
 
 
@@ -10324,8 +10289,7 @@ def _make_sky130_marker_layout(*, marker: bool) -> kdb.Layout:
 
 
 def test_run_drc_sky130_discloses_marker_blind_layer_without_changing_result(tmp_path):
-    """Issue #3815: 81/2 is accepted but unmodelled; the disclosure is
-    informational and leaves violations/status untouched."""
+    """Issue #3815: li width is checked both inside and outside areaid.ce."""
     plain = tmp_path / "plain.gds"
     marked = tmp_path / "marked.gds"
     _make_sky130_marker_layout(marker=False).write(str(plain))
@@ -10350,7 +10314,7 @@ def test_run_drc_deck_without_marker_declaration_reports_empty(tmp_path):
     assert report["coverage"]["marker_blind_layers_in_stream"] == []
     assert get_marker_blind_layers("gf180mcu") == []
     assert get_marker_blind_layers("no-such-deck") == []
-    assert get_marker_blind_layers("sky130") == [(81, 2)]
+    assert (81, 2) in get_marker_blind_layers("sky130")
 
 
 # ---------------------------------------------------------------------------

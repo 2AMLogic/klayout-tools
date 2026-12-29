@@ -19,6 +19,7 @@ import pytest
 
 import lvs_tmp_repo
 import test_lvs_klayout_runset as base
+from helpers import lvs_runset_fixtures as fx
 from helpers.lvs_runset_fixtures import request as _request
 from klayout_tools import lvs, lvs_runset, lvs_runset_power
 from klayout_tools.cli import main
@@ -27,7 +28,9 @@ from klayout_tools.lvs_power import (
     _parse_power_connectivity,
     _stub_gate_level_power_connectivity,
 )
-from klayout_tools.signoff_power_delivery import _lvs_reference_carries_supplies
+from klayout_tools.signoff_power_delivery_supply_pairing import (
+    _lvs_reference_carries_supplies,
+)
 
 tmp_path = lvs_tmp_repo.tmp_path  # pytest collects the fixture by module-level name
 fake_klayout = base.fake_klayout  # pytest collects the fixture by module-level name
@@ -293,7 +296,7 @@ def test_unsupported_option_error_names_power_connectivity(tmp_path, fake_klayou
     assert str(refused.value) == (
         "options.combine_devices is not supported by engine 'klayout-runset' "
         "(supported: runset_timeout_s, klayout_binary, "
-        "abstract_cell_name_binding, power_connectivity)"
+        "abstract_cell_name_binding, power_connectivity, keep_extracted)"
     )
 
 
@@ -376,6 +379,37 @@ def test_report_committed_before_the_option_replays_without_drift(
     the current build would add as drift."""
     report = run_lvs(_two_domain_request(tmp_path, fake_klayout))
     assert "power_connectivity" not in report["options"]
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report))
+    result = rerun_lvs_report(str(committed))
+    assert result["status"] == "match", result
+    assert not result.get("drift"), result
+
+
+# --- Issue #11284: the same option on a gate-level Verilog reference --------
+
+
+def test_option_grades_a_gate_level_reference_and_replays(tmp_path, fake_klayout):
+    """The reference is Verilog, converted to signal-only stubs, and the walk
+    still grades the runset's extracted cells; the rerun reconstructs the
+    Verilog form beside the option."""
+    fake_klayout["extract"] = False
+    fake_klayout["netlist_options"]["configure_netlists"] = fx.shape_abstract_cell
+    report = run_lvs(
+        fx.gate_level_request(tmp_path, options={"power_connectivity": _EXPECTED_NETS})
+    )
+    assert report["status"] == "match"
+    assert _power(report)["status"] == "match"
+    assert report["options"] == {
+        "power_connectivity": {"expected_nets": {"vpwr": "VPWR"}}
+    }
+    assert report["power_connectivity"]["expected_nets"] == {"VPWR": "VPWR"}
+    replay = lvs._reconstruct_runset_request(report)
+    assert replay["reference"]["form"] == "gate-level-verilog"
+    assert replay["reference"]["pin_order_files"] == [
+        {"path": "cells.sp", "scope": "repo"}
+    ]
+    assert replay["options"] == report["options"]
     committed = tmp_path / "report.json"
     committed.write_text(json.dumps(report))
     result = rerun_lvs_report(str(committed))

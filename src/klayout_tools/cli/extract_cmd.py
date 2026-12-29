@@ -28,7 +28,8 @@ document" section for the schema.
 
 ``--check REPORT`` verifies the input, deck and netlist hashes. The positional
 layout and cheap-mode ``--netlist FILE`` override the recorded paths.
-``--check REPORT --rerun`` repeats the extraction and diffs verdict-bearing fields.
+``--check REPORT --rerun`` repeats the extraction and diffs verdict-bearing fields,
+replaying the recorded PDK unless ``--pdk``/``--pdk-root`` is given (issue #10892).
 """
 
 import argparse
@@ -48,9 +49,15 @@ from ..extract import (
     run_extract,
 )
 from ..extract_runset import DEFAULT_ENGINE, RUNSET_ENGINE, parse_device_params
-from ..extract_runset_flags import refuse_batch_for_runset_engine
+from ..extract_runset_flags import refuse_batch
 from . import _request_document as reqdoc
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
+from ._extract_flag_parsing import (
+    _parasitics_usage_error,
+    _parse_hierarchical_cells,
+    _parse_matched_groups,
+    _parse_resistance_paths,
+)
 from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request
 from ._parsing import (
     parse_deck_options,
@@ -60,7 +67,12 @@ from ._parsing import (
     parse_probes,
     parse_resistance_graph_caps,
 )
-from .extract_text import _print_text, emit_scoped_report
+from .extract_text import (
+    _print_text,
+    emit_extract_error,
+    emit_scoped_report,
+    render_deck_option_error,
+)
 from .output import (
     EXIT_USAGE_ERROR,
     emit_error,
@@ -130,89 +142,6 @@ def _parse_pin_source_cells(raw: str | None) -> frozenset[str] | None:
     return parse_pin_source_cells(raw, ExtractError)
 
 
-def _parse_hierarchical_cells(raw: str | None) -> tuple[str, ...]:
-    """Parse the ``--hierarchical-cells`` flag's comma-separated value (issue
-    #2722) into a tuple of cell names, ``()`` when the flag was omitted."""
-    if raw is None:
-        return ()
-    names = tuple(name.strip() for name in raw.split(",") if name.strip())
-    if not names:
-        raise ExtractError(
-            "--hierarchical-cells was given but contains no non-empty name "
-            f"(got {raw!r}) -- pass a comma-separated list of cell names, "
-            "e.g. --hierarchical-cells stage_a,stage_b"
-        )
-    return names
-
-
-def _parse_matched_groups(raw: list[str] | None) -> dict[str, tuple[str, ...]] | None:
-    """Parse the ``--matched-group`` flag's ``NAME=INST1,INST2[,...]``
-    entries (issue #1018, repeatable) into a ``dict``, or ``None`` when the
-    flag was never given.
-
-    Raises :class:`ExtractError` for a malformed entry (no ``=``, a blank
-    group name, or fewer than two non-empty instance names -- there is
-    nothing to compare with just one), or for a group name repeated across
-    two ``--matched-group`` flags -- a `dict` cannot represent that
-    ambiguity, so it is caught here rather than silently keeping only the
-    last occurrence (unlike ``--deck-option``'s intentional last-one-wins
-    convention for a single scalar value).
-    """
-    if raw is None:
-        return None
-    groups: dict[str, tuple[str, ...]] = {}
-    for entry in raw:
-        name, sep, instances_raw = entry.partition("=")
-        name = name.strip()
-        if not sep or not name:
-            raise ExtractError(
-                f"--matched-group entry {entry!r} is not NAME=INST1,INST2 -- "
-                "e.g. --matched-group mirror_leg=$1,$2"
-            )
-        if name in groups:
-            raise ExtractError(
-                f"--matched-group name {name!r} was given more than once -- "
-                "declare every member of a group in a single "
-                "--matched-group entry, e.g. "
-                f"--matched-group {name}=$1,$2,$3"
-            )
-        instances = tuple(
-            inst.strip() for inst in instances_raw.split(",") if inst.strip()
-        )
-        if len(instances) < 2:
-            raise ExtractError(
-                f"--matched-group {name!r} names {len(instances)} "
-                "instance(s) -- a matched group needs at least two, e.g. "
-                f"--matched-group {name}=$1,$2"
-            )
-        groups[name] = instances
-    return groups
-
-
-def _parse_resistance_paths(
-    raw: list[list[str]] | None,
-) -> list[tuple[int, str, str]] | None:
-    """Parse the repeatable ``--resistance-path NET_ID FROM TO`` triples
-    (issue #2765) into ``(net_id, from, to)`` tuples, or ``None`` when the
-    flag was never given. ``NET_ID`` must be an integer
-    ``parasitics.nets[].net_id``; ``FROM``/``TO`` are exact emitted node IDs
-    (``terminals[].leg_net``), passed through verbatim.
-    """
-    if raw is None:
-        return None
-    queries: list[tuple[int, str, str]] = []
-    for net_id_raw, source, target in raw:
-        try:
-            net_id = int(net_id_raw)
-        except ValueError:
-            raise ExtractError(
-                f"--resistance-path NET_ID must be an integer "
-                f"parasitics.nets[].net_id (got {net_id_raw!r})"
-            ) from None
-        queries.append((net_id, source, target))
-    return queries
-
-
 def _parse_def_net_connections(
     raw: str | None, *, spef_output: str | None
 ) -> dict[str, tuple[tuple[str, str], ...]] | None:
@@ -254,10 +183,8 @@ def _parse_def_pins(raw: str | None) -> frozenset[str] | None:
 def run(args: argparse.Namespace) -> int:
     if args.netlist is not None and (args.check is None or args.rerun):
         return emit_error("extract", "--netlist requires cheap --check", args.format)
-    # `file` or `--check` is required -- omitting both is a usage error
-    # (exit 2) enforced by `parser._require_one_input` before `run()` is ever
-    # called. `file` may accompany `--check` (issue #2699) as an explicit
-    # input override.
+    # `file` or `--check` is required (exit 2, enforced by `parser._require_one_input`);
+    # `file` may accompany `--check` (issue #2699) as an explicit input override.
     if args.check is not None:
         return _run_check(args)
 
@@ -268,29 +195,24 @@ def run(args: argparse.Namespace) -> int:
         # `--backend` > $KLT_EXTRACT_BACKEND > local (issue #4613). `batch`
         # never falls back to a local run: every batch failure is exit 1.
         if extract_batch.resolve_backend(getattr(args, "backend", None)) == "batch":
-            refuse_batch_for_runset_engine(getattr(args, "engine", DEFAULT_ENGINE))
+            refuse_batch(getattr(args, "engine", DEFAULT_ENGINE), args.deck_file)
             report = _run_batch(args)
             emit_success(report, args.format, _print_text)
             return EXIT_OK
-        # Issue #1867: the positional slot carries either a layout path or a
-        # request document; `_apply_request` normalizes the latter into the
-        # same namespace fields the argv form produces, so everything below
-        # sees exactly one shape and the two forms cannot drift.
+        # Issue #1867: the positional slot carries a layout path or a request
+        # document; `_apply_request` normalizes the latter into the same namespace
+        # fields the argv form produces, so everything below sees one shape.
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
-        # `--deck` names the *curated* deck; the runset engine is selected by
-        # `--deck-file` instead and refuses `--deck` by name (issue #5481).
-        if not args.deck and args.engine != RUNSET_ENGINE:
+        # A module, a runset or a coefficient file with layers can supply the deck.
+        if args.engine != RUNSET_ENGINE and not any(
+            (args.deck, args.deck_file, args.parasitics_file)
+        ):
             raise ExtractError("argument --deck is required")
-        if args.parasitic_variants and not args.parasitics:
-            # Usage error (exit 2), caught here rather than in `run_extract`
-            # so a request document gets the same exit code as argv.
-            return emit_error(
-                "extract",
-                "--parasitic-variant requires --parasitics",
-                args.format,
-                exit_code=EXIT_USAGE_ERROR,
-            )
+        if (usage := _parasitics_usage_error(args)) is not None:
+            # Usage errors (exit 2): a parasitic-only flag without the
+            # `--parasitics` switch that turns the pass on.
+            return emit_error("extract", usage, args.format, exit_code=EXIT_USAGE_ERROR)
         declared_pins = _parse_declared_pins(args.pins)
         def_pins = _parse_def_pins(args.def_pins)
         pin_source_cells = _parse_pin_source_cells(args.pin_source_cells)
@@ -310,11 +232,9 @@ def run(args: argparse.Namespace) -> int:
             args.deck,
             output=args.output,
             no_netlist=args.no_netlist,
-            # `--progress` (issue #3181): stage lines + heartbeat on stderr.
-            # Unset means "heartbeat only, and only when stderr is not a
-            # TTY": an agent or CI run gets liveness on a long extraction,
-            # while a short run keeps stderr clean (the error envelope lives
-            # there) and an interactive shell stays quiet.
+            # `--progress` (issue #3181): stage lines + heartbeat on stderr. Unset
+            # means "heartbeat when stderr is not a TTY": liveness for an agent or
+            # CI run, a clean stderr for a short run or an interactive shell.
             progress=(
                 args.progress
                 if args.progress is not None
@@ -324,13 +244,14 @@ def run(args: argparse.Namespace) -> int:
             pdk_variant=args.pdk,
             pdk_root=args.pdk_root,
             parasitics=args.parasitics,
+            # `--parasitics-file` (issue #11236): the JSON coefficient file
+            # whose tables replace the deck's. `None` when never given.
+            parasitics_file=args.parasitics_file,
             top_cell_pins_only=args.top_cell_pins,
             declared_pins=declared_pins,
-            # `--defer-resistor-fixed-offset` (issue #588) is the CLI half of
-            # the deferred-correction contract `docs/cli/lvs.md` describes:
-            # the flag is phrased as "defer" (opt in to omitting the
-            # correction), `run_extract`'s kwarg as "apply" (default `True`),
-            # so the CLI default stays today's always-applied behavior.
+            # `--defer-resistor-fixed-offset` (issue #588) is the CLI half of the
+            # deferred-correction contract `docs/cli/lvs.md` describes: the flag
+            # says "defer", `run_extract`'s kwarg "apply" (default `True`).
             apply_resistor_fixed_offset=not args.defer_resistor_fixed_offset,
             # `--omit-dead-metal` (issue #5545): drops `dead_metal[]`'s
             # per-cluster rows, keeps `dead_metal_summary`. `False` by default.
@@ -403,12 +324,12 @@ def run(args: argparse.Namespace) -> int:
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
             resistance_graph=args.resistance_graph,
-            # `--resistance-graph-r-cut` (issue #2983): per-cut via
-            # resistance for the graph; `None` when never given.
+            # The graph's via resistance (#2983), its build caps (#6964), its
+            # declared ports (#10675) and those ports' deck. `None` when not given.
             resistance_graph_r_cut_ohm=args.resistance_graph_r_cut,
-            # `--resistance-graph-max-*` (issue #6964): explicit build caps as
-            # `{builder keyword: value}`; `None` when never given.
             resistance_graph_caps=parse_resistance_graph_caps(args),
+            resistance_ports=args.resistance_ports,
+            resistance_subcircuit=args.resistance_subcircuit,
             # `--distributed-rc` (issue #977, Epic #709 Phase 2b): replaces
             # the star/Gamma-shunt R/C model with a distributed ladder for
             # every `--critical-net`-named net. `False` when the flag was
@@ -480,16 +401,7 @@ def run(args: argparse.Namespace) -> int:
             runset_timeout=args.runset_timeout,
         )
     except ExtractError as exc:
-        # `error.code` is only set for classified failures (#2761's FinFET geometry
-        # refusals); every other error keeps the two-field envelope byte-for-byte.
-        return emit_error(
-            "extract",
-            str(exc),
-            args.format,
-            code=getattr(exc, "code", None),
-            details=getattr(exc, "details", None),
-            carried=getattr(exc, "carried", ()),
-        )
+        return emit_extract_error(exc, args.format)
 
     if (rc := fail_on_unmodelled_exit(report, args)) is not None:  # issue #5388
         return rc
@@ -503,8 +415,12 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
     forwarded whole; the argv form forwards ``extract_batch.ARGV_FORWARDED``
     plus ``--deck-option`` and refuses any other flag, since the runner's
     request is built from exactly what is shipped."""
+    if getattr(args, "parasitics_file", None):
+        _refuse_batch_coefficient_file("--parasitics-file")
     if args.file is not None and looks_like_request_document(args.file):
         request, base_dir = load_request_arg(args.file)
+        if request.get("parasitics_file"):
+            _refuse_batch_coefficient_file("parasitics_file")
         reqdoc.check_schema(
             request, expected=REQUEST_SCHEMA, verb="extract", error_cls=ExtractError
         )
@@ -540,7 +456,7 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
     # The request document was not read when `run()` checked the argv engine,
     # so re-check the engine the request itself declares -- the one a
     # `--backend batch` run actually honours.
-    refuse_batch_for_runset_engine(request.get("engine", DEFAULT_ENGINE))
+    refuse_batch(request.get("engine", DEFAULT_ENGINE), request.get("deck_file"))
     if not request.get("deck"):
         raise ExtractError("argument --deck is required")
     return extract_batch.run_extract_batch(
@@ -554,6 +470,17 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _refuse_batch_coefficient_file(field: str) -> None:
+    """Issue #11236: the batch runner executes on another host, which the
+    coefficient file does not reach, so the flag (argv form) and the request
+    field are each refused by name rather than forwarded."""
+    raise ExtractError(
+        f"{field} cannot be used with --backend batch: the coefficient file "
+        "would have to reach the executing host. Run it locally "
+        "(--backend local)"
+    )
+
+
 def _run_check(args: argparse.Namespace) -> int:
     if getattr(args, "backend", None) == "batch":
         return emit_error(
@@ -564,13 +491,22 @@ def _run_check(args: argparse.Namespace) -> int:
         )
     try:
         if args.rerun:
-            result = rerun_extract_report(args.check, input_path=args.file)
+            result = rerun_extract_report(
+                args.check,
+                input_path=args.file,
+                pdk_variant=args.pdk,
+                pdk_root=args.pdk_root,
+            )
         else:
             result = check_extract_report(
                 args.check, input_path=args.file, netlist_path=args.netlist
             )
     except ExtractError as exc:
-        return emit_error("extract", str(exc), args.format)
+        # Not `emit_extract_error`: this envelope carries no `code`/`details`.
+        message = str(exc)
+        if args.format == "text":
+            message = render_deck_option_error(message, exc)
+        return emit_error("extract", message, args.format, carried=exc.carried)
 
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)

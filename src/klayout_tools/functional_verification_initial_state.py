@@ -40,6 +40,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
 from ._verilog_top import plusargs
 
 INITIAL_STATE_MODULE = "klt_initial_state"
@@ -47,18 +48,23 @@ SEED_PLUSARG = "klt_init_seed"
 
 
 def resolve_module_plusargs(
-    testbench: Any, error: type[Exception], *, reserve_seed: bool = True
+    testbench: Any,
+    error: type[Exception],
+    *,
+    reserve_seed: bool = True,
+    where: str = "request.testbench.plusargs",
 ) -> list[str]:
     """Validate caller plusargs. Cocotb always reserves the shim seed name.
     A Verilog bench reserves it only when the runner supplies a seed.
-    """
-    entries = plusargs(testbench.get("plusargs"), error)
+    ``where`` names the field -- a ``testbench.runs[i]`` entry is itself a
+    ``{"plusargs": [...]}`` object validated under its own name (#11696)."""
+    entries = plusargs(testbench.get("plusargs"), error, where=where)
     if not reserve_seed:
         return entries
     for index, entry in enumerate(entries):
         if entry[1:].split("=", 1)[0] == SEED_PLUSARG:
             raise error(
-                f"request.testbench.plusargs[{index}] uses the klt-reserved "
+                f"{where}[{index}] uses the klt-reserved "
                 f"name '{SEED_PLUSARG}' (options.initial_state's own plusarg) "
                 "-- choose another name"
             )
@@ -66,6 +72,25 @@ def resolve_module_plusargs(
 
 
 _SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
+
+
+def initial_state_runs(
+    run_specs: list[dict[str, Any]], tests: list[dict[str, Any]], repo_root: str | None
+) -> list[dict[str, Any]]:
+    """``environment.initial_state.runs``: one ``{seed, status, results_xml}``
+    per seeded run in request order, as on the cocotb path -- except that no
+    JUnit file exists on this backend, so the envelope is the absent one and
+    each seed's transcript (``test_<engine>_init_seed<n>.log``) is its
+    evidence."""
+    return [
+        {
+            "seed": spec["seed"],
+            "status": "pass" if entry["status"] == "passed" else "fail",
+            "results_xml": _hashed_path_envelope(None, repo_root=repo_root),
+        }
+        for spec, entry in zip(run_specs, tests, strict=True)
+        if spec["seed"] is not None
+    ]
 
 
 def _component(name: str) -> str:

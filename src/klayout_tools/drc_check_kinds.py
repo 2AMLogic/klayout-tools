@@ -5,6 +5,7 @@ Split out of :mod:`klayout_tools.drc` to satisfy the per-file size ratchet.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 # Check kinds that operate on a single region (no other_layer).
@@ -31,7 +32,8 @@ _MAX_BOUND_CHECKS = {"width"}
 # Check kinds that compare a region against another region (other_layer required).
 # "enclosing_adjacent" and "via_side_overlap" (issue #10348) are evaluated on
 # the cut's adjacent edges rather than by one `Region.*_check` call, both in
-# `drc_via_side_overlap`.
+# `drc_via_side_overlap`; "eol_overlap" (issue #11309) on the conductor's
+# line-end edges, in `drc_eol_overlap`.
 _TWO_LAYER_CHECKS = {
     "separation",
     "enclosing",
@@ -39,6 +41,7 @@ _TWO_LAYER_CHECKS = {
     "overlap",
     "enclosing_adjacent",
     "via_side_overlap",
+    "eol_overlap",
 }
 # Single-layer check kind (issue #812) whose native primitive
 # (`Region.with_area`) returns violating *polygons* directly (a `Region`),
@@ -46,6 +49,13 @@ _TWO_LAYER_CHECKS = {
 # `_run_area_check` rather than `_run_check`. See `DrcRule.area_min_dbu2`/
 # `area_max_dbu2`.
 _AREA_CHECKS = {"area"}
+# Two-layer check kind (issue #11665) that is a plain boolean rather than a
+# distance: every whole `other_layer` polygon sharing *area* with the checked
+# region is one violation (`Region.overlapping`; a boundary touch alone is
+# not). Reports polygons, not edge pairs -- `drc_no_overlap.run_no_overlap_check`. The
+# user is gf180mcu's `MIMTM.10` (`mim.no_overlap.via3.1`): no `Via3` on the MiM
+# virtual bottom plate, a `DerivedLayer` region. No threshold is read.
+_NO_OVERLAP_CHECKS = {"no_overlap"}
 # Single-layer check kind (issue #812) with no native `Region` primitive at
 # all -- computed via windowed area accounting, `_run_density_check`. See
 # `DrcRule.density_window_um`/`density_min`/`density_max`.
@@ -65,6 +75,31 @@ _BOUNDARY_CHECKS = _GRID_CHECKS | {"angle", "edge_orientation"}
 # distance primitive.
 _COMP_COVERAGE_CHECKS = {"comp_coverage"}
 _TAP_DISTANCE_CHECKS = {"tap_distance"}
+# Marker-selected poly-resistor statements (issue #11185): a region rule too,
+# evaluated by `drc_poly_res`; its `threshold_dbu` is a real distance.
+_POLY_RES_CHECKS = {"poly_res"}
+# Two-mask checks (issue #10984), run by `drc_two_mask.run_mask_rule`: they
+# resolve their own layers, and `threshold_dbu` is a spacing in all three.
+_MASK_CHECKS = {"same_mask_space", "diff_mask_space", "mask_split"}
+# Clipped-operand checks (issue #11358), run by `drc_operand.run_operand_rule`
+# on a boolean clip of two or three layers (`DrcRule.region_spec`). The
+# threshold is an enclosure or a spacing in all but `edge_straddle`, an edge
+# difference that reads no distance.
+OPERAND_ENCLOSED = "operand_enclosed"
+EDGE_STRADDLE = "edge_straddle"
+EDGE_LENGTH_SPACE = "edge_length_space"
+OPERAND_SEPARATION = "operand_separation"
+_OPERAND_CHECKS = {
+    OPERAND_ENCLOSED,
+    EDGE_STRADDLE,
+    EDGE_LENGTH_SPACE,
+    OPERAND_SEPARATION,
+}
+# Butted-diffusion enclosure (issue #11309), run by
+# `drc_butted_enclosed.run_butted_enclosed_rule` on a cut and the butted
+# part of an implant (`DrcRule.region_spec`, a `ButtedDiffusionSpec`). It too
+# resolves its own layers; `threshold_dbu` is the enclosure.
+BUTTED_ENCLOSED = "butted_enclosed"
 
 # Check kinds that do not read ``DrcRule.threshold_dbu`` as a distance:
 # ``--list-rules`` reports ``threshold_um: null`` for these rather than the
@@ -76,6 +111,8 @@ _NON_DISTANCE_CHECKS = (
     | _BOUNDARY_CHECKS
     | _COMP_COVERAGE_CHECKS
     | _TAP_DISTANCE_CHECKS
+    | _NO_OVERLAP_CHECKS
+    | {EDGE_STRADDLE}
 )
 
 
@@ -92,3 +129,77 @@ def rule_threshold_fields(rule: Any, nominal_dbu_um: float) -> dict[str, float |
         "threshold_um": _dbu_to_um(rule.threshold_dbu, nominal_dbu_um),
         "threshold_max_um": _dbu_to_um(rule.threshold_max_dbu, nominal_dbu_um),
     }
+
+
+def derived_layer_fields(
+    derived: Any, fmt: Callable[[tuple[int, int] | None], str | None]
+) -> dict[str, Any] | None:
+    """The ``derived_layer`` / ``other_derived_layer`` object of a
+    ``--list-rules`` entry (issues #345, #1110, #11308): ``None`` when the
+    rule does not carry one. ``subtract`` (#11308) appears only when set, the
+    way the two well-context stages do."""
+    if derived is None:
+        return None
+    fields: dict[str, Any] = {
+        "mode": derived.mode,
+        "base": fmt(derived.base),
+        "intersect_with": fmt(derived.intersect_with),
+        "sized_by_um": derived.sized_by_um,
+    }
+    for stage in ("context", "context2"):
+        mode = getattr(derived, stage)
+        if mode is not None:
+            fields[stage] = mode
+            stage_layers = getattr(derived, f"{stage}_layers")
+            fields[f"{stage}_layers"] = [fmt(c) for c in stage_layers]
+            fields[f"{stage}_sized_by_um"] = getattr(derived, f"{stage}_sized_by_um")
+    if derived.subtract:
+        fields["subtract"] = [fmt(s) for s in derived.subtract]
+    return fields
+
+
+def rule_entry(
+    rule: Any,
+    fmt_layer: Callable[[tuple[int, int] | None], str | None],
+    layer_name: Callable[[tuple[int, int] | None], str | None],
+    nominal_dbu_um: float,
+) -> dict[str, Any]:
+    """One ``rules[]`` entry of ``drc.list_deck_rules`` (issue #2768), moved
+    here from :mod:`klayout_tools.drc` for its size ratchet (#11309): the
+    rule's identity and operands, then every spec object it carries. Each
+    spec's field function returns ``{}`` for a rule without one, so no other
+    rule's entry changes when a spec is added. ``layer_selection`` appears
+    only when set. The spec modules are imported here, locally: some import
+    this module's constants, and ``drc_operand`` reads ``region_spec``.
+    """
+    from . import drc_operand
+    from .drc_butted_diffusion import butted_fields
+    from .drc_butted_enclosed import butted_enclosed_fields
+    from .drc_edge_band import edge_band_fields
+    from .drc_eol_overlap import eol_overlap_fields
+    from .drc_via_side_overlap import via_side_overlap_fields
+
+    entry: dict[str, Any] = {
+        "id": rule.id,
+        "description": rule.description,
+        "check": rule.check,
+        "layer": fmt_layer(rule.layer),
+        "layer_name": layer_name(rule.layer),
+        "other_layer": fmt_layer(rule.other_layer),
+        "other_layer_name": layer_name(rule.other_layer),
+        "derived_layer": derived_layer_fields(rule.derived_layer, fmt_layer),
+        "other_derived_layer": derived_layer_fields(
+            rule.other_derived_layer, fmt_layer
+        ),
+        "scope": rule.scope or None,
+        **rule_threshold_fields(rule, nominal_dbu_um),
+        **edge_band_fields(rule, nominal_dbu_um),
+        **butted_fields(rule),
+        **via_side_overlap_fields(rule, nominal_dbu_um),
+        **eol_overlap_fields(rule, nominal_dbu_um),
+        **butted_enclosed_fields(rule, fmt_layer),
+        **drc_operand.operand_fields(rule, nominal_dbu_um),
+    }
+    if rule.layer_selection:
+        entry["layer_selection"] = rule.layer_selection
+    return entry

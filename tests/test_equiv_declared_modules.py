@@ -143,10 +143,15 @@ def test_resolve_side_rejects_bad_declarations(tmp_path, field, value, message):
 def test_side_script_is_unchanged_without_declarations():
     side = {"top": "t", "sources": ["/a.v"], "liberty": None}
     assert _side_prep_lines("gold", side, {}) == [
-        "read_verilog /a.v",
+        "read_verilog -nowb /a.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "hierarchy -check -top t",
         "proc",
+        "memory_map -rom-only",
         "opt_clean",
+        # Issue #10919: cleared on modules and on cells before `flatten`.
+        "setattr -mod -unset keep_hierarchy",
+        "setattr -unset keep_hierarchy */*",
         "flatten",
         "opt_clean",
         "design -stash gold_design",
@@ -163,13 +168,14 @@ def test_side_script_reads_declarations_after_sources_before_hierarchy():
         "blackbox_liberty": ["/m.lib"],
     }
     lines = _side_prep_lines("gold", side, {})
-    assert lines[:4] == [
-        "read_verilog /a.v",
+    assert lines[:5] == [
+        "read_verilog -nowb /a.v",
+        "setattr -mod -unset whitebox =A:whitebox",
         "read_liberty -ignore_miss_func -ignore_redef /cells.lib",
-        "read_verilog -lib /bb.v",
+        "read_verilog -lib -nowb /bb.v",
         "read_liberty -lib /m.lib",
     ]
-    assert lines.index("hierarchy -check -top t") > 3
+    assert lines.index("hierarchy -check -top t") > 4
 
 
 def test_stage_fingerprint_follows_declarations(tmp_path):
@@ -185,6 +191,7 @@ def test_stage_fingerprint_follows_declarations(tmp_path):
             port_map=None,
             effective_timeout_s=1,
             engine="yosys-sequential",
+            engine_version="0.67",
             induction_depth=1,
             sim_backend="iverilog",
         )
@@ -285,7 +292,36 @@ def test_declared_macro_is_inconclusive_naming_the_opaque_cell(
 
     assert report["status"] == "inconclusive"
     assert report["counterexample"] is None
-    [diagnostic] = [
-        d for d in report["diagnostics"] if d["code"] == "opaque_cell_unprovable"
+    # Both sides instantiate the macro, so each is named (issue #10887).
+    opaque = [
+        d["message"]
+        for d in report["diagnostics"]
+        if d["code"] == "opaque_cell_unprovable"
     ]
-    assert "'sram_256x32'" in diagnostic["message"]
+    assert all("'sram_256x32'" in message for message in opaque)
+    assert "cell 'gold.u_sram'" in opaque[0]
+    assert "cell 'gate.u_sram'" in opaque[1]
+
+
+@needs_yosys
+def test_a_declared_but_uninstantiated_macro_still_resumes_from_the_record(tmp_path):
+    """The opaque-instance check (#10887) runs before the stage record is
+    read and, finding nothing, leaves the resume path as it was."""
+    _write(tmp_path / "bb.v", _BLACKBOX)
+    rtl = (
+        "module seq(input wire clk, input wire [3:0] d, output reg [3:0] y);\n"
+        "  always @(posedge clk) y <= d ^ 4'h3;\n"
+        "endmodule\n"
+    )
+    _write(tmp_path / "rtl.v", rtl)
+    side = {"sources": ["rtl.v"], "top": "seq", "blackbox_verilog": ["bb.v"]}
+    request = _write_request(
+        tmp_path / "eq.json", {"gold": side, "gate": side, "engine": "yosys-sequential"}
+    )
+    assert equiv.run_equiv(request)["status"] == "equivalent"
+
+    resumed = equiv.run_equiv(request, resume=True)
+
+    assert resumed["status"] == "equivalent"
+    assert resumed["resume"]["resumed_stage"] == 1
+    assert resumed["diagnostics"] == []

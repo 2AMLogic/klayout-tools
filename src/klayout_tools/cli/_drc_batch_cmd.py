@@ -3,13 +3,17 @@
 Kept out of ``cli/drc_cmd.py`` (under a file-size ceiling), which calls
 :func:`maybe_run` once before its local path. Both input forms are normalized
 by ``drc_cmd``'s own request-document loader, then turned back into one
-``klt.drc.request/1`` body field for field, so the runner executes exactly
-the request a local run would have minus the caller-side fields, and the
-request-document validation is shared rather than copied. The core is
-:mod:`klayout_tools.drc_batch`. ``portable_paths`` is one of those
-caller-side fields (issue #9007): the collected report is rewritten here,
-where the layout's repository exists, by the same ``_drc_portable.apply`` the
-local path uses.
+``klt.drc.request/1`` body for the runner, which executes exactly the
+request a local run would have minus the caller-side fields; the
+request-document validation is shared rather than copied. The one field not
+forwarded as the caller left it is an unstated ``timeout_s`` (issue #11420):
+the parser default is ``None``, never the local 300 s, so :func:`to_request`
+leaves it out and :mod:`klayout_tools.drc_batch` derives the ``klayout``
+engine's budget from ``--batch-timeout-s`` instead. ``portable_paths`` is one
+of those caller-side fields (issue #9007): the collected report is rewritten
+here, where the layout's repository exists, by the same ``_drc_portable.apply``
+the local path uses. ``omit_deck_output`` (issue #11117) is another, applied by
+``drc_cmd._emit_report``.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from typing import Any
 from .. import drc_batch
 from .._paths import looks_like_request_document
 from ..drc import REQUEST_SCHEMA, DrcError, load_request_arg
-from . import _drc_portable
+from . import _drc_deck_output, _drc_native, _drc_portable
 from .output import emit_error
 
 #: Batch-only flags and their parser defaults; set under ``--backend local``
@@ -74,6 +78,8 @@ def maybe_run(args: argparse.Namespace) -> int | None:
             args = drc_cmd._apply_request(
                 argparse.Namespace(**{**vars(args), "file": json.dumps(request)})
             )
+        _drc_deck_output.check_engine(args)  # before anything is submitted
+        _drc_native.check_define_engine(args)
         report = drc_batch.run_drc_batch(
             to_request(args, drc_cmd._REQUEST_FIELD_DESTS),
             os.getcwd(),
@@ -118,20 +124,20 @@ def to_request(args: argparse.Namespace, field_dests: dict[str, str]) -> dict[st
         value = getattr(args, dest, None)
         if value is None or value is False:
             continue
-        if field == "deck_vars":
-            value = _deck_var_map(value)
+        if field in ("deck_vars", "deck_defines"):
+            value = _pair_map(value, f"--{dest.replace('_', '-')}")
         elif field == "repeat":
             value = _repeat_int(value)
         request[field] = value
     return request
 
 
-def _deck_var_map(pairs: list[str]) -> dict[str, str]:
+def _pair_map(pairs: list[str], flag: str) -> dict[str, str]:
     mapping: dict[str, str] = {}
     for pair in pairs:
         name, sep, value = pair.partition("=")
         if not sep or not name:
-            raise DrcError(f"--deck-var must be NAME=VALUE (got {pair!r})")
+            raise DrcError(f"{flag} must be NAME=VALUE (got {pair!r})")
         mapping[name] = value
     return mapping
 

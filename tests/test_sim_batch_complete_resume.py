@@ -12,7 +12,7 @@ import json
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch_complete, sim_set
+from klayout_tools import sim, sim_batch_complete, sim_batch_shards, sim_set
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim import SimError
 from test_sim_batch import (
@@ -44,7 +44,6 @@ class _Fleet:
         self.transport = sb._run_subprocess
         self.uploads: list[list[tuple[int, int]]] = []
         self.lose: set[int] = set()
-        self.lost_jobs: set[str] = set()
         self.fail_status = False
         self.offline = False
         monkeypatch.setattr(sb, "_run_subprocess", self)
@@ -59,8 +58,6 @@ class _Fleet:
             self.uploads.append(
                 [(p.sample_index, p.mc_seed["rndseed"]) for p in points]
             )
-            if len(self.uploads) in self.lose:
-                self.lost_jobs.add(job)
             report = json.loads(_sim_report([p.corner_id for p in points]))
             for corner, point in zip(report["corners"], points, strict=True):
                 status = "fail" if self.fail_status else "pass"
@@ -74,11 +71,11 @@ class _Fleet:
                         dict(name="vout", value=1.0, margin=None, status=status)
                     ],
                 )
-            self.runner.outputs_by_job[job] = {"report.json": json.dumps(report)}
-        elif "cp" in argv and any(
-            job + "/outputs" in " ".join(argv) for job in self.lost_jobs
-        ):
-            return fake_completed("", returncode=1, stderr="NoSuchKey: lost outputs")
+            self.runner.outputs_by_job[job] = (
+                {}
+                if len(self.uploads) in self.lose
+                else {"report.json": json.dumps(report)}
+            )
         return self.transport(argv, timeout_s)
 
     def launches(self) -> int:
@@ -196,6 +193,23 @@ def test_completed_run_is_rereported_under_a_batch_host_default(
     assert second["environment"]["resume"]["resumed_corners"] == 30
     assert _seeds(second) == _seeds(first)
     assert "reused all 30 unit(s) of a completed run" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("first_resume", [False, True], ids=["fresh", "resumable"])
+def test_a_run_with_nothing_retained_names_its_own_request(
+    tmp_path, monkeypatch, first_resume
+):
+    """The record names the request that produced every corner (issue #11034):
+    a sharded run with no earlier map or checkpoint to reuse vouches for its
+    own request, whether or not it was invoked with ``--resume``. Only a
+    retained blocking map's reused corners leave the digest out."""
+    _, path, artifacts, _ = _complete_run(tmp_path, monkeypatch, resume=first_resume)
+
+    record = json.loads((artifacts / sim_batch_complete.COMPLETE_FILENAME).read_text())
+
+    with open(path) as handle:
+        request = json.load(handle)
+    assert record["request_sha256"] == sim_batch_shards.resume_request_sha256(request)
 
 
 def test_changed_seed_is_refused_before_any_submit(tmp_path, monkeypatch):

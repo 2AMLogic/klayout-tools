@@ -6,7 +6,6 @@ See ``_openroad_io.py`` for script and metrics file handling.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -19,10 +18,18 @@ from subprocess import Popen
 from typing import Any
 
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
+from ._openroad_launch import (
+    _BATCH_BACKEND_ENV,
+    _BATCH_REMEDY,
+    _install_or_batch_remedy,
+    _launch_failure_hint,
+    check_script_argument,
+)
 from ._openroad_logs import (
     _CONTAINER_ID_WAIT_S,
     _captured_text,
     _LiveLogs,
+    _log_error_context,
     _track_container_id,
 )
 from ._openroad_process import _communicate, _kill_openroad_run, _termination_signals
@@ -246,52 +253,12 @@ def _image_missing_hint(lowered: str, batch_host: bool) -> str | None:
 
 #: Lowercased Docker lines meaning the wrapper's image is missing locally and
 #: cannot be fetched (issue #4440).
-#: ``klayout_tools.sim.BACKEND_ENV``, duplicated to avoid importing ``sim``.
-_BATCH_BACKEND_ENV = "KLT_SIM_BACKEND"
-
 _IMAGE_MISSING_MARKERS = (
     "unable to find image",
     "pull access denied",
     "manifest unknown",
     "no such image",
 )
-
-_BATCH_REMEDY = (
-    "submit with '--backend batch' (one pdk.rebuild_corners unit per job, "
-    "see place_and_route_batch) instead of fixing local Docker"
-)
-
-
-def _install_or_batch_remedy(batch_host: bool, *, pull: bool = False) -> str:
-    if batch_host:
-        return (
-            "this host runs OpenROAD on the batch fleet, not locally; " + _BATCH_REMEDY
-        )
-    if pull:
-        return (
-            "pull the image or rebuild it with "
-            "scripts/install-openroad-docker.sh, then retry"
-        )
-    return (
-        "install the container runtime (scripts/install-openroad-docker.sh), then retry"
-    )
-
-
-def _launch_failure_hint(exc: OSError) -> str:
-    """A named cause for ``openroad`` failing to launch at all (issue #4440):
-    binary absent from ``PATH`` versus another launch error."""
-    batch_host = os.environ.get(_BATCH_BACKEND_ENV) == "batch"
-    if isinstance(exc, FileNotFoundError):
-        cause = "the 'openroad' binary is not on PATH"
-    elif isinstance(exc, PermissionError):
-        cause = "the 'openroad' binary is not executable by this user"
-    else:
-        return ""
-    return f" -- {cause}; {_install_or_batch_remedy(batch_host)}"
-
-
-def _log_error_context(message: str, record: dict[str, Any]) -> str:
-    return f"{message} -- openroad invocation: {json.dumps(record, sort_keys=True)}"
 
 
 def run_openroad(
@@ -306,7 +273,8 @@ def run_openroad(
     repo_root: RepoRoot = ANCHOR_CWD,
 ) -> OpenRoadResult:
     """See “Retained OpenROAD logs” in docs/cli/place-and-route.md for log streaming.
-    Keep partial logs; anchor on ``repo_root``; raise ``error_cls`` if launch fails."""
+    Keep partial logs; anchor on ``repo_root``; raise ``error_cls`` if launch fails
+    or the script path holds Tcl metacharacters (#11679)."""
     invocation_id = uuid.uuid4().hex
     script_hash = sha256_file(script_path)
     argv = [
@@ -343,6 +311,8 @@ def run_openroad(
     with _termination_signals() as arm_signals:
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         try:
+            # Refused here, inside the launch-failure path (issue #11679).
+            check_script_argument(script_path)
             proc = Popen(
                 argv,
                 start_new_session=True,
@@ -368,12 +338,15 @@ def run_openroad(
         except subprocess.TimeoutExpired as exc:
             expired = deadline is not None and time.monotonic() >= deadline
             stop(proc)
-            _, record = retain("timed_out", None, exc.stdout, exc.stderr)
+            data, record = retain("timed_out", None, exc.stdout, exc.stderr)
             message = f"openroad timed out: {exc}"
             if expired:
                 script = record["script_name"]
                 message = f"openroad {script} timed out after {timeout_s} seconds"
-            raise error_cls(_log_error_context(message, record)) from exc
+            error = error_cls(_log_error_context(message, record))
+            # What the engine printed before it was stopped (issue #11124).
+            error.__dict__["partial_stdout"] = _captured_text(data["stdout"])
+            raise error from exc
         except BaseException as exc:
             stop(proc)
             _, record = retain(
@@ -493,9 +466,9 @@ def count_violations(stdout: str, begin: str, end: str) -> int:
     stage's captured stdout -- OpenROAD has no ``*_metric`` proc for
     setup/hold *violation counts* (only the scalar WNS/TNS), so this is the
     documented ``report_*`` stdout-scrape fallback (contract spike section
-    5's build/wrap section). Returns ``0`` when the markers aren't found
-    (defensive; should not happen for a successful run) or when the report
-    found no violating paths."""
+    5's build/wrap section). Returns ``0`` when the markers aren't found or
+    the report found none: ``klt sta`` only (its endpoint checks need an
+    ``int``); place-and-route uses ``reported_violation_count`` (#11363)."""
     try:
         start_idx = stdout.index(begin) + len(begin)
         stop_idx = stdout.index(end, start_idx)

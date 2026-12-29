@@ -103,6 +103,15 @@
 # and so does a published lease that a bounded re-read cannot find in the
 # trusted listing under this sweep's own host, sweep and comment id (#16758).
 #
+# ## Native publisher (#17628)
+#
+# When the binary `loom_select_lease_bin` selected serves `lease publish`,
+# `publish` execs it unchanged and nothing below this header runs: the Rust
+# verb (loom-daemon/src/cli/lease_publish.rs) owns the whole decision under
+# this script's contract. The shell publisher that follows is the
+# compatibility path for a checkout with no compatible binary; the comment at
+# the exec names the condition for deleting it.
+#
 # ## Commands
 #
 #   sweep-lease-publish.sh publish <issue> [--host HOST] [--sweep-id ID]
@@ -155,6 +164,35 @@ if [[ -r "$_lease_lib" ]]; then
     source "$_lease_lib" && loom_select_lease_bin "$PWD" && loom_select_lease_read || true
 fi
 unset _lease_lib
+
+# --- Native publish (#17628) ------------------------------------------------
+# requires-daemon: lease optional   `lease publish --help` is probed on the selected binary; with no binary, or one predating the verb, the shell publisher below answers exactly as it did before the verb existed.
+# When the binary chosen above serves `lease publish`, this script is only
+# its name: the invocation is handed over unchanged and `exec` makes the
+# verb's exit status final, so a refused or failed publish never falls back
+# to a second POST. The Rust verb owns marker parsing, host resolution, forge
+# access and the publish decision (loom-daemon/src/cli/lease_publish.rs);
+# no shell publish logic runs after the exec. The binary is `$LOOM_DAEMON_BIN`
+# as exported by loom_select_lease_bin above; a tree without the locator
+# probes `loom-daemon` on PATH.
+#
+# RETIREMENT CONDITION for the shell publisher below (also recorded in
+# docs/design/loom-tools-cli-boundary.md §15.1.1): it may be deleted, leaving
+# the exec above as a plain stub, only when BOTH hold --
+#   1. REQUIRES_DAEMON (loom-daemon/src/install_compat.rs) is at least the
+#      first release that ships `lease publish`, so an install cannot pair
+#      this script with an older binary; and
+#   2. every supported install mode that receives sweep-lease-publish.sh
+#      also provisions a publish-capable loom-daemon or loom-tools (a
+#      version floor alone does not cover a host with neither).
+# Until then a checkout with no compatible binary keeps publishing through
+# `gh` alone (the single-origin write-scope fallback), and the behaviour the
+# fallback implements stays tested in test-sweep-lease-publish.sh.
+if [[ "${1:-}" == publish ]] \
+    && "${LOOM_DAEMON_BIN:-loom-daemon}" lease publish --help > /dev/null 2>&1; then
+    shift
+    exec "${LOOM_DAEMON_BIN:-loom-daemon}" lease publish "$@"
+fi
 
 LEASE_MARKER_PREFIX="<!-- loom:lease host="
 YIELD_MARKER_PREFIX="<!-- loom:lease-yield host="

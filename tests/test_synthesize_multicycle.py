@@ -1,5 +1,6 @@
 """Mapped-netlist multicycle analysis through synthesis and standalone STA."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -66,10 +67,24 @@ def test_synthesize_mapped_sta_preserves_literal_macro_paths(
         return runner(cmd, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", run_engine)
+    argv = ["synthesize", req_path, "--pdk-root", str(pdk_root), "--format", "json"]
+    run_tree = workspace
 
-    status = main(
-        ["synthesize", req_path, "--pdk-root", str(pdk_root), "--format", "json"]
-    )
+    if location == "request_dir":
+        # The default run directory sits under `workspace$RUN`, which OpenROAD
+        # would misread as a script path (issue #11679): refused, not launched.
+        assert main(argv) == 1
+        message = json.loads(capsys.readouterr().err)["error"]["message"]
+        assert "could not launch openroad: the script path" in message
+        assert "synthesize and place-and-route: request outputs.dir" in message
+        assert scripts == []
+        # The named remedy: a clean absolute `outputs.dir`, the request and its
+        # relative macro inputs left where they are.
+        run_tree = tmp_path / "out"
+        request["outputs"] = {"dir": str(run_tree)}
+        _write_json(Path(req_path), request)
+
+    status = main(argv)
     captured = capsys.readouterr()
     assert status == 0, captured.err
     (record,) = json.loads(captured.out)["constrained_timing"]["multicycle_paths"]
@@ -77,7 +92,7 @@ def test_synthesize_mapped_sta_preserves_literal_macro_paths(
     assert len(scripts) == 2
     assert all(files["lef"].name in script for script in scripts)
     assert all(files[f"lib:{_CORNER_TT}"].name in script for script in scripts)
-    (sta_request,) = workspace.rglob("constrained_sta_request.json")
+    (sta_request,) = run_tree.rglob("constrained_sta_request.json")
     status = main(
         ["sta", str(sta_request), "--pdk-root", str(pdk_root), "--format", "json"]
     )
@@ -89,6 +104,9 @@ def test_synthesize_mapped_sta_preserves_literal_macro_paths(
         {
             "cell": "sram_8x8",
             "lef": str(files["lef"]),
+            # `klt sta` alone pins the declared LEF by digest (issue #11038).
+            "lef_content_hash": "sha256:"
+            + hashlib.sha256(files["lef"].read_bytes()).hexdigest(),
             "gds": str(files["gds"]),
             "verilog_blackbox": str(files["bb"]),
             "lib": {_CORNER_TT: str(files[f"lib:{_CORNER_TT}"])},

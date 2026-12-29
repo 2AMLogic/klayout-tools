@@ -145,7 +145,7 @@ def _lost(corners):
     return [bool(c.get("diagnostics")) for c in corners]
 
 
-def test_a_refused_shard_is_recovered_by_one_retry_pass(tmp_path, monkeypatch):
+def test_a_refused_shard_is_recovered_by_one_retry_pass(tmp_path, monkeypatch, capsys):
     runner, sleeps, (corners, _, environment) = _fleet(
         tmp_path, monkeypatch, refusals=[_NO_CAPACITY], retries=1
     )
@@ -153,6 +153,8 @@ def test_a_refused_shard_is_recovered_by_one_retry_pass(tmp_path, monkeypatch):
     assert _lost(corners) == [False, False, False]
     assert len(corners) == 3
     assert all(entry is not None for entry in environment["fleet"])
+    assert capsys.readouterr().err.count("capacity retry pass 1 of 1") == 1
+    assert environment["capacity_retry_passes"] == {"0": 1, "1": 0, "2": 0}
     assert sleeps == [5.0]  # one backoff, the base interval
     assert len(runner.argvs_matching("launch")) == 4  # 1 refused + 3 launched
     # Nothing is left for ``--resume``.
@@ -183,6 +185,7 @@ def test_a_shard_refused_on_every_pass_is_lost_after_n_passes(tmp_path, monkeypa
     assert "batch_no_capacity" in diagnostic["message"]
     assert sleeps == [5.0, 10.0]  # exactly two extra passes, doubling
     assert environment["fleet"][0] is None
+    assert environment["capacity_retry_passes"] == {"0": 2, "1": 0}
     assert environment["unlaunched_shards"] == 1  # still resumable
 
 
@@ -191,6 +194,7 @@ def test_zero_retries_is_the_opt_out(tmp_path, monkeypatch):
         tmp_path, monkeypatch, hosts=2, refusals=[_NO_CAPACITY], retries=0
     )
     assert _lost(corners) == [True, False]
+    assert environment["capacity_retry_passes"] == {"0": 0, "1": 0}
     assert sleeps == []
     assert len(runner.argvs_matching("launch")) == 2
 
@@ -205,12 +209,13 @@ def test_an_unset_request_recovers_a_refused_shard_by_default(tmp_path, monkeypa
     assert sleeps == [5.0]
     assert len(runner.argvs_matching("launch")) == 4  # 1 refused + 3 launched
     assert not environment.get("unlaunched_shards")
-    # The report is that of a run that never lost the shard, and a run with
-    # no refusal makes no retry pass.
+    # A run that never lost the shard (bar job ids, #11576), with no retry pass.
     clean = tmp_path / "clean"
     clean.mkdir()
     _, clean_sleeps, (never_lost, _, _) = _fleet(clean, monkeypatch, retries=None)
-    assert corners == never_lost
+    assert [c | {"job_id": None} for c in corners] == [
+        c | {"job_id": None} for c in never_lost
+    ]
     assert clean_sleeps == []
 
 

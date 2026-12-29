@@ -5,7 +5,10 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/lvs.md`` for the full table):
     0 - LVS clean, layout matches reference (``status: "match"``), or under
-        --check, the committed report still holds (``status: "match"``)
+        --check, the committed report still holds (``status: "match"``) --
+        the *check's* verdict, which a reproducing ``mismatch`` report also
+        gets; that report's own verdict is echoed beside it as
+        ``report_status``/``report_error_count`` (issue #11112)
     1 - failed to run (bad request, unresolvable layout/reference input,
         unknown deck, unsupported engine, engine error) -- returned by
         ``emit_error`` as ``output.ERROR_EXIT_CODE``
@@ -56,6 +59,7 @@ from ..lvs_pin_order_check import parse_pin_order_file_overrides
 from ._lvs_batch_cmd import maybe_run as _maybe_run_batch
 from ._parsing import parse_deck_options
 from ._stdout_encoding import escaped
+from .extract_text import render_deck_option_error
 from .output import (
     emit_error,
     emit_success,
@@ -149,6 +153,16 @@ def run(args: argparse.Namespace) -> int:
                 "true, and --rerun replays the omission from that echo)",
                 args.format,
             )
+        if getattr(args, "omit_net_correspondence", False):
+            return emit_error(
+                "lvs",
+                "--omit-net-correspondence applies to a fresh run; --check "
+                "reads the committed report as-is (a report produced with "
+                "the flag already carries net_correspondence: [] and "
+                "net_correspondence_omitted: true, and --rerun replays the "
+                "omission from that echo)",
+                args.format,
+            )
         return _run_check(args)
 
     refusal = _fresh_run_refusal(args)
@@ -158,6 +172,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         report = run_lvs(
             args.request,
+            supervise=True,
             deck=args.deck,
             deck_file=args.deck_file,
             # Repeatable `--deck-var NAME=VALUE` (issue #3206), parsed by the
@@ -176,14 +191,28 @@ def run(args: argparse.Namespace) -> int:
             # `--omit-mismatches` (issue #5610), mirroring `klt erc
             # --omit-antenna-tables`.
             omit_mismatches=getattr(args, "omit_mismatches", False),
+            # `--omit-net-correspondence` (issue #11147), the passing
+            # case's compaction knob.
+            omit_net_correspondence=getattr(args, "omit_net_correspondence", False),
         )
         # Issue #5806: the caller's deck-pin assertion, before anything is
         # written or emitted -- a mismatch produces only the error envelope.
         assert_deck_hash(report, args.expect_deck_hash, LvsError)
     except LvsError as exc:
-        return emit_error("lvs", str(exc), args.format)
+        return emit_error("lvs", _error_message(exc, args.format), args.format)
 
     return emit_report(report, args)
+
+
+def _error_message(exc: LvsError, format: str) -> str:
+    """``str(exc)`` as the error line shows it. Under ``--format text`` the
+    renderer escapes the fields of a rejected deck option or unknown label
+    role (issue #10875). The KLayout worker sends the refusal separately
+    because pickle drops the cause chain. Netgen keeps the chain on ``exc``.
+    The JSON envelope receives the message as composed."""
+    if format == "text":
+        return render_deck_option_error(str(exc), exc.refusal or exc)
+    return str(exc)
 
 
 def emit_report(report: dict, args: argparse.Namespace) -> int:
@@ -296,7 +325,7 @@ def _run_check(args: argparse.Namespace) -> int:
                 skip_external_pin_order=getattr(args, "skip_external_pin_order", False),
             )
     except LvsError as exc:
-        return emit_error("lvs", str(exc), args.format)
+        return emit_error("lvs", _error_message(exc, args.format), args.format)
 
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)

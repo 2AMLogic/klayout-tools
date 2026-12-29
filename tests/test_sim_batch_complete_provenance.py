@@ -14,6 +14,7 @@ import json
 import pytest
 
 from klayout_tools import sim, sim_batch_complete, sim_batch_shards
+from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_history as history
 from test_sim_batch_complete_resume import (
     _complete_run,
@@ -56,7 +57,8 @@ def test_a_record_reuse_keeps_the_fleet_provenance_and_the_run_history(
 ):
     fleet, path, artifacts, completed = _completed_after_a_resume(tmp_path, monkeypatch)
     remote = completed["environment"]["remote"]
-    assert [entry.get("resumed") for entry in remote["fleet"]] == [True] * 5 + [None]
+    # The lost shard's replacement is a dispatch entry: launched, not re-attached.
+    assert [entry["resumed"] for entry in remote["fleet"]] == [True] * 5 + [False]
     history = _history(artifacts)
     assert history["closed"] is True and history["from_start"] is True
     assert history["observed_rounds"] == 2 and len(history["jobs"]) == 7
@@ -207,3 +209,59 @@ def test_a_record_reuse_is_no_round_and_an_open_history_still_outranks_it(tmp_pa
     )
     resumed = begin("open", carried)
     assert resumed.rounds == 5 and set(resumed.jobs) == {"j1", "j2"}
+
+
+def test_replaying_a_legacy_record_does_not_relabel_it(tmp_path, monkeypatch):
+    """A record that names no request is replayed on its fingerprint, which
+    omits ``retry_on_convergence_error``. The replaying request did not produce
+    its corners, so the record stays as written and the original request can
+    still read it."""
+    fleet, path, artifacts, first = _complete_run(tmp_path, monkeypatch)
+    record = artifacts / sim_batch_complete.COMPLETE_FILENAME
+    document = json.loads(record.read_text())
+    del document["request_sha256"]
+    record.write_text(json.dumps(document))
+    before = record.read_bytes()
+    original = open(path).read()
+    changed = json.loads(original)
+    changed.setdefault("options", {})["retry_on_convergence_error"] = {"reltol": 0.01}
+    fleet.uploads.clear()
+
+    for text in (json.dumps(changed), original):
+        open(path, "w").write(text)
+        again = sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+        assert _seeds(again) == _seeds(first)
+        assert record.read_bytes() == before
+
+    init = json.loads(original)
+    init.setdefault("options", {})["ngspice_init"] = ["set numdgt=8"]
+    open(path, "w").write(json.dumps(init))
+    with pytest.raises(sim.SimError) as exc:  # the fingerprint keys init lines
+        sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+    assert exc.value.code == "resume_fingerprint_mismatch"
+    assert record.read_bytes() == before
+    assert fleet.uploads == []
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["submit-only", "blocking"])
+def test_record_names_the_request_only_when_the_harvested_map_did(
+    tmp_path, monkeypatch, named
+):
+    """A `--submit-only` map records its request; a blocking run's does not, so
+    nothing ties the corners harvested from it to one."""
+    fleet = _Fleet(monkeypatch)
+    fleet.lose = {6}
+    path = _mc_request(tmp_path)
+    artifacts = tmp_path / "artifacts"
+    sim.run_sim(path, artifacts_dir=str(artifacts))
+    shard_map = artifacts / sb.BATCH_SHARDS_FILENAME
+    if named:
+        fields = sim_batch_shards.shard_map_request_fields(sim.load_request(path))
+        document = {**json.loads(shard_map.read_text()), **fields}
+        shard_map.write_text(json.dumps(document))
+
+    resumed = sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+
+    assert resumed["status"] == "pass"
+    record = json.loads((artifacts / sim_batch_complete.COMPLETE_FILENAME).read_text())
+    assert ("request_sha256" in record) is named

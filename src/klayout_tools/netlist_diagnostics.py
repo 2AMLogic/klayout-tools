@@ -16,11 +16,17 @@ a plausible-looking file in both failure cases: :func:`_check_no_unevaluated_exp
 that SPICE marker, so :func:`_check_no_symbol_lookup_failure` then reads
 stderr for the run as a whole. That report also fails a run whose only user
 of the symbol is an instance xschem leaves out of the netlist
-(``spice_ignore``); the function's docstring says why. Each raises
-:class:`NetlistError` with a machine-readable ``code``.
+(``spice_ignore``); the function's docstring says why.
+
+Two more content gates refuse a netlist that names ``klt netlist``'s temporary
+netlist directory (issue #10777); they live in
+:mod:`klayout_tools.netlist_dir_leak`.
 
 One gate reads the schematics instead, because the export carries no trace
-of the failure: :func:`check_no_empty_symbol_reference` (issue #10545).
+of the failure: :func:`check_no_empty_symbol_reference` (issue #10545). It
+takes the schematics from :mod:`klayout_tools.netlist_sources` and their
+records from :mod:`klayout_tools.netlist_schematic_records`, as every such
+gate of ``klt netlist`` does.
 
 Kept out of :mod:`klayout_tools.netlist` to hold that file at its size
 ceiling. :class:`NetlistError` is imported at top level from
@@ -30,14 +36,24 @@ import from ``.netlist`` existed only to dodge a cycle (issue #8678).
 
 from __future__ import annotations
 
-import os
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from typing import Any
 
+from .netlist_dir_leak import (
+    _check_no_netlist_dir_leak,
+    _check_no_netlist_dir_lookup,
+)
 from .netlist_export import NetlistError
 from .netlist_pdk import _pdk_env_note
+from .netlist_schematic_records import (
+    attributes_end,
+    line_number,
+    records,
+    shown,
+)
 from .netlist_search_path import search_path_note
+from .netlist_sources import schematics
 
 #: ``error.code`` of the ``--erc`` gate.
 ERC_FINDINGS_CODE = "erc_findings"
@@ -72,30 +88,6 @@ _UNRESOLVED_SYMBOL_RE = re.compile(rb"\bIS MISSING\b")
 _SYMBOL_LOOKUP_FAILURE_RE = re.compile(
     r"l_s_d\(\): (?:Symbol not found|unable to open file to read schematic): (.*)"
 )
-
-# xschem consumes this many braced strings before discarding the line's
-# tail. For unknown record types it reads strings up to the end of the line.
-_RECORD_STRINGS = {
-    **dict.fromkeys("#F[]", 0),
-    **dict.fromkeys("vEKGSVLPABN", 1),
-    **dict.fromkeys("CT", 2),
-}
-_RECORD_BREAK_RE = re.compile(r"[{\r\n]")
-_LINE_END_RE = re.compile(r"[\r\n]")
-_STRING_BREAK_RE = re.compile(r"\\\r*[^\r]|}")
-# load_ascii_string drops CR inside strings and copies to a C string.
-_EMPTY_REFERENCE_RE = re.compile(r"\{\r*(?:}|(?:\\\r*)?\x00)")
-#: A record's tag: the first character after the previous record that is not
-#: white space. ``C`` is an instance.
-_RECORD_TAG_RE = re.compile(r"\S")
-# An executable path with no shebang may be either a program or a static
-# sheet with execute permissions. Recognize a schematic's first data record
-# without requiring a particular extension or a version header.
-_SCHEMATIC_START_RE = re.compile(
-    r"\s*(?:[#F][^\r\n]*[\r\n]\s*)*(?:[vEKGSVCT]\s*\{|[LPABN]\s+[-+.0-9])"
-)
-#: The schematic xschem expanded for a subcircuit (``** sch_path: /abs/x.sch``).
-_SCH_PATH_RE = re.compile(rb"^\*\*[ \t]*sch_path:[ \t]*(.*?)[ \t]*\r?$", re.MULTILINE)
 #: How many findings the message and ``error.empty_symbol_references`` carry.
 _MAX_REPORTED_REFERENCES = 20
 
@@ -310,6 +302,9 @@ def content_gates(
     exported_pdk_env: dict[str, str] | None,
     stderr: str,
     search_path: list[dict[str, str]] | None = None,
+    *,
+    stdout: str,
+    work_dir: str,
 ) -> tuple[Callable[[bytes], list[dict[str, Any]]], Callable[[], None]]:
     """Return the gate for one delivered deck and the gate for the xschem run.
 
@@ -320,106 +315,30 @@ def content_gates(
     def check_content(data: bytes) -> list[dict[str, Any]]:
         warnings = _unevaluated_expr_warnings(data, version, allow_unevaluated_expr)
         _check_no_unresolved_symbol(data, rcfile, exported_pdk_env, search_path)
+        _check_no_netlist_dir_leak(data, work_dir)
         return warnings
 
     def check_run() -> None:
         _check_no_symbol_lookup_failure(stderr, rcfile, exported_pdk_env, search_path)
+        _check_no_netlist_dir_lookup(stdout, work_dir)
 
     return check_content, check_run
 
 
-def _line_end(text: str, pos: int) -> int:
-    end = _LINE_END_RE.search(text, pos)
-    return end.end() if end else len(text)
-
-
-def _string_end(text: str, brace: int) -> int:
-    """Offset past the first unescaped closing brace, or the end of input."""
-    pos = brace + 1
-    while special := _STRING_BREAK_RE.search(text, pos):
-        pos = special.end()
-        if special.group() == "}":
-            return pos
-    return len(text)
-
-
-def _record_end(text: str, pos: int, tag: str) -> int:
-    remaining = _RECORD_STRINGS.get(tag)
-    while remaining != 0:
-        field = _RECORD_BREAK_RE.search(text, pos)
-        if field is None:
-            return len(text)
-        if field.group() != "{":
-            return field.end()
-        pos = _string_end(text, field.start())
-        if remaining is not None:
-            remaining -= 1
-    return _line_end(text, pos)
-
-
-def _empty_instance_offsets(text: str) -> Iterator[tuple[int, int]]:
-    pos = embedded_depth = 0
-    while match := _RECORD_TAG_RE.search(text, pos):
-        tag, start = match.group(), match.start()
-        if tag != "C":
-            if tag == "[":
-                embedded_depth += 1
-            elif tag == "]":
-                embedded_depth = max(0, embedded_depth - 1)
-            pos = _record_end(text, start, tag)
-            continue
-
-        # load_inst takes the first braced string even on a later line.
-        brace = text.find("{", start + 1)
-        if brace < 0:
-            return
-        pos = _record_end(text, brace, tag)
-        if _EMPTY_REFERENCE_RE.match(text, brace):
-            if not embedded_depth:
-                yield start, pos
-            # load_inst returns as soon as the reference is empty. Its
-            # attributes can describe the finding, but cannot consume later
-            # records, even if they contain an unmatched opening brace.
-            pos = _line_end(text, _string_end(text, brace))
-
-
-def _empty_symbol_references(text: str) -> list[tuple[int, str]]:
+def _empty_symbol_references(
+    data: bytes, layer_count: int | None = None
+) -> list[tuple[int, str]]:
     """Line of each dropped sheet instance and up to 200 characters of its record."""
-    text = text.replace("\r\n", "\n")
     found: list[tuple[int, str]] = []
-    previous, line = 0, 1
-    for start, end in _empty_instance_offsets(text):
-        line += text.count("\n", previous, start) + text.count("\r", previous, start)
-        found.append((line, " ".join(text[start:end].split())[:200]))
-        previous = start
+    for record in records(data, layer_count):
+        reader = record.reader
+        if record.embedded or not reader.empty_reference:
+            continue
+        assert reader.reference_end is not None  # an empty reference closed
+        start = record.tag.start()
+        end = attributes_end(data, reader.reference_end)
+        found.append((line_number(data, start), shown(data, start, end)))
     return found
-
-
-def _schematic_texts(schematic: str, children: list[str]) -> Iterator[tuple[str, str]]:
-    """``(path, text)`` of each readable, distinct schematic source."""
-    seen: set[str] = set()
-    for path in [schematic, *children]:
-        try:
-            real = os.path.realpath(path)
-            if real in seen:
-                continue
-            with open(real, encoding="utf-8", errors="replace", newline="") as handle:
-                text = handle.read()
-        except (OSError, ValueError):  # ValueError: a NUL byte in the path
-            continue
-        seen.add(real)
-        # xschem's is_xschem_file identifies generator scripts by their
-        # shebang. An explicit gen(args) can also run a headerless shell
-        # script or a binary. The exported path has lost those arguments.
-        if text.startswith("#!"):
-            continue
-        if (
-            path != schematic
-            and os.access(real, os.X_OK)
-            and not _SCHEMATIC_START_RE.match(text)
-        ):
-            continue
-        yield path, text
 
 
 def check_no_empty_symbol_reference(
@@ -438,37 +357,39 @@ def check_no_empty_symbol_reference(
     So this reads the schematics: ``schematic``, and each one that the
     exported decks (``decks``, file names in ``work_dir``) name in a
     ``** sch_path:`` comment, which xschem writes above a subcircuit it
-    expands. Generator programs and unreadable paths are skipped. The decks
-    do not contain the schematic text that a generator emitted.
+    expands. They are collected by
+    :mod:`klayout_tools.netlist_sources`, as for every gate of ``klt
+    netlist``: generator programs and unreadable paths are
+    skipped, and the decks do not contain the schematic text that a
+    generator emitted.
     """
-    children: list[str] = []
-    for name in decks:
-        with open(os.path.join(work_dir, name), "rb") as handle:
-            children.extend(
-                os.fsdecode(raw) for raw in _SCH_PATH_RE.findall(handle.read())
-            )
+    require_named_symbol_references(schematics(schematic, work_dir, decks))
+
+
+def require_named_symbol_references(sheets: Iterable[tuple[str, bytes]]) -> None:
+    """Report instances xschem silently discards in the supplied sheet sources."""
     findings = [
         {"schematic": path, "line": line, "record": record}
-        for path, text in _schematic_texts(schematic, children)
-        for line, record in _empty_symbol_references(text)
+        for path, data in sheets
+        for line, record in _empty_symbol_references(data)
     ]
     if not findings:
         return
-    shown = findings[:_MAX_REPORTED_REFERENCES]
-    more = len(findings) - len(shown)
+    listed = findings[:_MAX_REPORTED_REFERENCES]
+    more = len(findings) - len(listed)
     raise NetlistError(
         f"empty symbol reference in {len(findings)} instance record(s): "
         + "; ".join(
             f"{found['schematic']} line {found['line']}: {found['record']!r}"
-            for found in shown
+            for found in listed
         )
         + (f"; ... and {more} more" if more else "")
         + ". xschem drops such an instance without reporting it, so its "
-        "device would be missing from the netlist and nothing was written. "
+        "device would be missing from the output and nothing was written. "
         "Name the symbol in the record, or remove the record.",
         code=EMPTY_SYMBOL_REFERENCE_CODE,
         details={
-            "empty_symbol_references": shown,
+            "empty_symbol_references": listed,
             "empty_symbol_reference_count": len(findings),
         },
     )

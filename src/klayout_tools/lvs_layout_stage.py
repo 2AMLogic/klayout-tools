@@ -27,6 +27,8 @@ from .lvs_combine import (
     _unmatched_combine_devices_per_circuit_warnings,
 )
 from .lvs_coverage import _implausible_dimensions
+from .lvs_crash_diagnostics import crash_stage
+from .lvs_extraction_deck import ExtractionDeck, read_extraction_deck
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
 from .lvs_flatten import resolved_keep, root_selected_circuit
@@ -92,8 +94,13 @@ class _LayoutStage(NamedTuple):
     #: netlist read without a `layout.deck` whose `X` cards a curated deck
     #: would recover (`[]` for every other request).
     deck_missing_warnings: list[dict[str, Any]]
+    extraction_deck: ExtractionDeck | None
+    #: Issue #11647: what ``options.resume_extract`` did -- ``{}`` when it
+    ## was not asked for.
+    checkpoint: dict[str, Any]
 
 
+@crash_stage("layout resolution")
 def _resolve_layout_stage(
     layout_spec: dict[str, Any],
     reference_spec: dict[str, Any],
@@ -109,7 +116,9 @@ def _resolve_layout_stage(
     Pure extraction from `run_lvs` (issue #5157): layout resolve, supply
     findings, per-circuit combine, FinFET bulk policy and the optional
     `flatten_layout`. Returns the locals later stages read; the warning lists
-    are created here and appended to later (collect-early/append-late)."""
+    are created here and appended to later (collect-early/append-late).
+    `extraction_deck` (issue #11045) is the deck of the `layout.extract_report`
+    a pre-extracted request names, bound to the resolved netlist, else `None`."""
     # Issue #9502: the handle the inline extraction keeps its
     # `LayoutToNetlist` in for the compare's `net.merged`/`net.split`
     # locations; there is no layout to read back for the `layout.netlist`
@@ -117,6 +126,7 @@ def _resolve_layout_stage(
     net_locations = None if "netlist" in layout_spec else LayoutNetLocations()
     ignored_device_cells: list[dict[str, Any]] = []
     deck_missing_warnings: list[dict[str, Any]] = []
+    checkpoint: dict[str, Any] = {}
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -154,7 +164,17 @@ def _resolve_layout_stage(
         ignored_device_cells_out=ignored_device_cells,
         apply_resistor_fixed_offset=opts.apply_resistor_fixed_offset,
         deck_missing_findings_out=deck_missing_warnings,
+        hierarchical=opts.hierarchical,
+        resume_extract=opts.resume_extract,
+        checkpoint_out=checkpoint,
     )
+    if checkpoint.get("resumed"):
+        # A retained netlist carries no drawn label and no extractor: as
+        # `layout.netlist`, the compare reads no locations back.
+        net_locations = None
+    if net_locations is not None:
+        net_locations.label_positions = layout_net_label_positions
+    extraction_deck = read_extraction_deck(opts.extract_report, layout_hash_source)
     ignored_warnings = ignore_devices_warnings(
         opts.ignore_devices_in_cells, ignored_device_cells
     )
@@ -365,6 +385,8 @@ def _resolve_layout_stage(
         ignored_device_cells,
         ignored_warnings,
         deck_missing_warnings,
+        extraction_deck,
+        checkpoint,
     )
 
 
@@ -378,10 +400,12 @@ def _apply_finfet_bulk_policy(
     the layout is FinFET and the policy is set."""
     if not (finfet_layout and finfet_bulk):
         return []
-    return apply_finfet_bulk_hierarchy(
-        select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
-        finfet_bulk,
-    )
+    with crash_stage("FinFET bulk join"):
+        return apply_finfet_bulk_hierarchy(
+            select_circuit(layout_netlist, layout_spec.get("top"), "layout"),
+            finfet_bulk,
+            deck_name=layout_spec["deck"],
+        )
 
 
 def _stack_normalise(

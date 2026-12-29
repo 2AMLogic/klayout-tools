@@ -32,6 +32,7 @@ from ._layout import (
     cells_in_hierarchy,
     load_layout,
 )
+from ._merged_region import merged_region
 from ._provenance import build_provenance, layout_geometry_digest
 from ._stats_density import MAX_DENSITY_WINDOWS, density_windows
 
@@ -161,17 +162,6 @@ def _accumulate(
     )
 
 
-def _merged_region(top_cell: Any, layer_index: int, kdb: Any) -> Any:
-    """Flattened, boolean-merged region of one layer under ``top_cell``.
-
-    ``Region`` over a shape iterator keeps only area-bearing shapes (boxes,
-    polygons, paths); texts are ignored.
-    """
-    if top_cell is None:
-        return kdb.Region()
-    return kdb.Region(top_cell.begin_shapes_rec(layer_index)).merged()
-
-
 def _density_report(
     layout: Any,
     top_cell: Any,
@@ -208,7 +198,7 @@ def _density_report(
             continue
         if n_windows == 0:
             continue
-        region = _merged_region(top_cell, layer_index, kdb)
+        region = merged_region(top_cell, layer_index)
         if window_layers is None and region.is_empty():
             continue
         entry: dict[str, Any] = {"layer": pair[0], "datatype": pair[1]}
@@ -409,7 +399,7 @@ def stats_report(
             flattened_polygon_count,
             flattened_vertex_count,
         ) = _accumulate(scope_cells, layer_index, weights)
-        merged_area_dbu2 = _merged_region(top_cell, layer_index, kdb).area()
+        merged_area_dbu2 = merged_region(top_cell, layer_index).area()
         total_area_dbu2 += area_dbu2
         total_merged_area_dbu2 += merged_area_dbu2
         total_polygon_count += polygon_count

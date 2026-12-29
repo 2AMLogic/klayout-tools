@@ -1,25 +1,26 @@
 """Connectivity and scope checks of a pre-placement repair export (#9773).
 
-Both netlists are OpenROAD ``write_verilog`` output, which is flat, so the
-existing gate-level reader parses them as written. Net names are never
-compared: the original hierarchy and the export name internal nets
-differently. A net is the set of pins and top-level ports it joins, including
-any constant value it carries. The repair may only split a net across buffers.
+Compare the flat mapped reference with OpenROAD's export by pin, port and
+constant, independent of internal net names. The repair may split a net
+across buffers. An assign propagates a driver only from right to left, so
+every driver must still reach the loads it reached before, inout ports
+included: their external driver may release the pad.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._verilog_netlist_parse import GateLevelModule, flat_gate_level_wiring
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_preplacement_library import Library
 from .verilog_cell_models import CONST_NETS
-from .verilog_netlist import VerilogNetlistError, parse_gate_level_verilog
+from .verilog_netlist import VerilogNetlistError
 
 #: ``(instance, pin)``, or ``("", name)`` for a top-level port bit.
 Endpoint = tuple[str, str]
@@ -32,9 +33,42 @@ class FlatNetlist:
     cells: dict[str, str]  # instance -> cell type
     pins: dict[str, dict[str, str]]  # instance -> {pin: net}
     ports: dict[str, str]  # top-level port bit -> net
+    directions: dict[str, str]  # top-level port bit -> declared direction
 
     # Only endpoints whose connected name differs from the Liberty member.
     sta_names: dict[Endpoint, str] = field(default_factory=dict)
+    # Directed wiring, before assignments merge the names above. An inout, or
+    # a pin of unknown direction, is both a driver and a load.
+    drives: dict[Endpoint, str] = field(default_factory=dict)
+    loads: dict[Endpoint, str] = field(default_factory=dict)
+    assigns: dict[str, str] = field(default_factory=dict)  # sink -> source
+
+    def reaching_drivers(
+        self, buffers: Mapping[str, tuple[str, str]] | None = None
+    ) -> dict[Endpoint, set[Endpoint]]:
+        """``{load: drivers}`` by directed assignments, seeing through each of
+        ``buffers``, ``{instance: (input pin, output pin)}``."""
+        buffers = buffers or {}
+        sinks: dict[str, list[str]] = defaultdict(list)
+        for sink, source in self.assigns.items():
+            sinks[source].append(sink)
+        for instance, (source, sink) in buffers.items():
+            sinks[self.loads[instance, source]].append(self.drives[instance, sink])
+        reached: dict[str, set[Endpoint]] = defaultdict(set)
+        for driver, net in self.drives.items():
+            if driver[0] in buffers:
+                continue
+            pending = [net]
+            while pending:
+                current = pending.pop()
+                if driver not in reached[current]:
+                    reached[current].add(driver)
+                    pending.extend(sinks.get(current, ()))
+        return {
+            load: reached.get(net, set())
+            for load, net in self.loads.items()
+            if load[0] not in buffers
+        }
 
     def sta_name(self, endpoint: Endpoint) -> str:
         instance, pin = endpoint
@@ -72,17 +106,37 @@ def _connected_pins(
             yield bit, library.grouped_pin_name(cell, bit), wire
 
 
+def _pin_drives(library: Library, cell: str, pin: str) -> bool:
+    return library.direction(cell, pin) in ("output", "inout")
+
+
+def _directed_wiring(
+    raw: GateLevelModule, port_bits: dict[str, str], library: Library
+) -> tuple[dict[Endpoint, str], dict[Endpoint, str]]:
+    """``(drives, loads)``: the net bit each endpoint drives and reads."""
+    # Seen from inside the module, an input port drives like a cell output.
+    inward = {"input": "output", "output": "input"}
+    ends: dict[Endpoint, tuple[str, str]] = {}
+    for port, bit in port_bits.items():
+        way = raw.port_directions.get(bit, "")
+        ends["", port] = (inward.get(way, way), bit)
+    for inst in raw.instances:
+        for pin, _, bit in _connected_pins(
+            inst.name, inst.cell, inst.connections, library
+        ):
+            ends[inst.name, pin] = (library.direction(inst.cell, pin), bit)
+    drives = {("", net): net for net in CONST_NETS}
+    drives.update({end: bit for end, (way, bit) in ends.items() if way != "input"})
+    loads = {end: bit for end, (way, bit) in ends.items() if way != "output"}
+    return drives, loads
+
+
 def read_flat_netlist(path: Path, library: Library) -> FlatNetlist:
     try:
-        modules = parse_gate_level_verilog(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        raw, module = flat_gate_level_wiring(text)
     except (OSError, UnicodeError, VerilogNetlistError) as exc:
         raise SynthesizeError(f"cannot read netlist '{path}': {exc}") from exc
-    if len(modules) != 1:
-        raise SynthesizeError(
-            f"netlist '{path}' has {len(modules)} modules; the repair export "
-            "must be one flat module"
-        )
-    module = modules[0]
     cells: dict[str, str] = {}
     pins: dict[str, dict[str, str]] = {}
     sta_names: dict[Endpoint, str] = {}
@@ -100,12 +154,16 @@ def read_flat_netlist(path: Path, library: Library) -> FlatNetlist:
             pins[name][member] = net
             if sta_pin != member:
                 sta_names[name, member] = sta_pin
+    port_bits = dict(zip(module["ports"], raw.ports, strict=True))
     aliases = module["port_aliases"]
     return FlatNetlist(
         cells,
         pins,
         {port: aliases.get(port, port) for port in module["ports"]},
+        {port: raw.port_directions.get(bit, "") for port, bit in port_bits.items()},
         sta_names,
+        *_directed_wiring(raw, port_bits, library),
+        raw.aliases,
     )
 
 
@@ -239,6 +297,14 @@ def _require_same_constants(
             )
 
 
+def _require_same_directions(before: FlatNetlist, after: FlatNetlist) -> None:
+    for port in sorted(before.directions.keys() & after.directions.keys()):
+        if before.directions[port] != after.directions[port]:
+            raise SynthesizeError(
+                f"preplacement repair changed the direction of port '{port}'"
+            )
+
+
 def _require_buffer_tree(
     tree: _Tree,
     after: FlatNetlist,
@@ -257,19 +323,40 @@ def _require_buffer_tree(
             "inserted buffers around "
             f"{_examples({tree.original})} are not one tree below a single net"
         )
-    drivers = [
+    # An output port is a load: only an instance output or an input (or inout)
+    # port drives a net.
+    drivers = {
         end
         for end in tree.original
-        if end[0] and library.is_output(after.cells[end[0]], end[1])
-    ]
+        if (
+            _pin_drives(library, after.cells[end[0]], end[1])
+            if end[0]
+            else after.directions.get(end[1]) in ("input", "inout")
+        )
+    }
     root = nets[roots[0]]
-    if (drivers and not set(drivers) <= root) or (
-        not drivers and not any(not end[0] for end in root)
-    ):
+    tie_off = roots[0] in CONST_NETS and any(not end[0] for end in root)
+    if not drivers <= root or not (drivers or tie_off):
         raise SynthesizeError(
             f"the driver of the net joining {_examples({tree.original})} "
             "is not at the root of its inserted buffers"
         )
+
+
+def _require_same_drivers(
+    before: FlatNetlist, after: FlatNetlist, added: list[str], library: Library
+) -> None:
+    """No load may lose a driver to a reversed or missing assignment."""
+    buffers = {
+        name: library.buffer_pins(after.cells[name]) or ("", "") for name in added
+    }
+    now = after.reaching_drivers(buffers)
+    for load, drivers in sorted(before.reaching_drivers().items()):
+        if lost := drivers - now.get(load, set()):
+            raise SynthesizeError(
+                f"preplacement repair left '{_name(load)}' undriven by "
+                f"'{_name(min(lost))}'"
+            )
 
 
 def _violating(
@@ -299,6 +386,7 @@ def _violating(
 class RepairDiff:
     summary: dict[str, Any]
     resizes: list[dict[str, str]]
+    opaque_resizes: list[dict[str, str]]  # no output function to compare
     sinks: list[str]
     original_sinks: list[str]
 
@@ -340,6 +428,7 @@ def check_repair(
     """Raise unless ``after`` is ``before`` plus buffers and resized drivers
     on the nets ``violations`` name; otherwise describe what changed."""
     added = _inserted(before, after, library)
+    _require_same_directions(before, after)
     original_nets = before.nets()
     trees, nets = _trees(after, added, library)
     _require_same_nets(original_nets, trees)
@@ -359,6 +448,7 @@ def check_repair(
             )
         buffered.add(tree.original)
     resizes, resized_nets = _driver_resizes(before, after, library, violating)
+    _require_same_drivers(before, after, added, library)
     repaired = buffered | resized_nets
 
     sinks = [
@@ -386,6 +476,11 @@ def check_repair(
             },
         },
         resizes=resizes,
+        opaque_resizes=[
+            resize
+            for resize in resizes
+            if not library.describes_outputs(resize["from"])
+        ],
         sinks=sorted(after.sta_name(end) for end in sinks),
         original_sinks=sorted(before.sta_name(end) for end in sinks),
     )

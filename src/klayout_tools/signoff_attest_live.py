@@ -3,13 +3,18 @@
 
 A check dict built by :mod:`.signoff_attest` carries only reproducible,
 host-independent facts, because the envelope -- and its content hash -- must
-be identical on every host. Four fields are therefore attached by the CLI to
+be identical on every host. Seven fields are therefore attached by the CLI to
 the *live* result only, after any ``--output`` write and after the ``--check``
 diff: ``output_tail`` (a failing command's captured output, issue #4698),
 ``duration_s`` (every launched command's observed wall time, issue #5817),
 ``reused`` (which ledger entry served a command that was not launched,
-issue #8481) and ``hint`` (this module). None is ever written to an ``-o``
-file, appears in a ``--check`` diff, or is produced by an attestation builder.
+issue #8481), ``launched_again`` (why ``--retry-failed`` repeated a command
+an earlier run had passed, issue #11132), ``warnings`` (what a launched or
+reused command printed, a passing one included, issue #10799),
+``batch_jobs`` (the fleet jobs the command's child ``klt`` processes
+published, issue #11686) and ``hint`` (this module). None is ever written to
+an ``-o`` file, appears in a ``--check`` diff, or is produced by an
+attestation builder.
 """
 
 from __future__ import annotations
@@ -18,9 +23,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .signoff_attest_command import (
+    attach_batch_jobs,
     attach_durations,
+    attach_launched_again,
     attach_output_tails,
     attach_reuse,
+    attach_warnings,
 )
 
 #: Advice for a failing ``command`` check that re-verifies a tier-verdict
@@ -92,11 +100,17 @@ def attach_live_fields(result: Mapping[str, Any], *, hints: bool = True) -> None
 
     Call after the envelope has been written and after any ``--check`` diff
     was built, never before. ``hints=False`` is ``--attest --check``'s form:
-    that mode mints nothing, so the circular-record advice does not apply and
-    only ``output_tail``, ``duration_s`` and ``reused`` are attached.
+    that mode mints nothing, so the circular-record advice does not apply
+    and only ``output_tail``, ``duration_s``, ``reused`` and ``warnings``
+    are attached (plus ``launched_again``, which ``--check`` never has: it
+    refuses ``--retry-failed``, and ``batch_jobs``, which a command that
+    published a fleet job carries in either mode).
     """
+    attach_batch_jobs(result)
     attach_durations(result)
     attach_output_tails(result)
     attach_reuse(result)
+    attach_launched_again(result)
+    attach_warnings(result)
     if hints:
         attach_record_check_hints(result)

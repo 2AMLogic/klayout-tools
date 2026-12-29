@@ -6,9 +6,10 @@ import math
 from collections.abc import Callable
 from typing import Any, TypeGuard
 
-from ._c_stdout import output_dbu_problem
 from ._jsonnum import is_int
+from ._oasis_span import OasisBounds, include_cell_extent
 from ._region_limits import BOOLEAN_COORD_MAX, BOOLEAN_COORD_MIN, BOOLEAN_SPAN_MAX
+from ._stream_dbu import stream_dbu_problem
 
 #: Prefix reserved for caller annotations. JSON has no comment syntax, so a
 #: request file checked into a repository (the motivating case: a known-bad DRC
@@ -182,7 +183,7 @@ def _erase_window_box(
 
 
 def _require_writable_dbu(
-    params: dict[str, Any], dbu_um: float, output_path: str
+    params: dict[str, Any], dbu_um: float, output_format: str
 ) -> None:
     """Refuse an explicit ``params.dbu_um`` the output's stream format cannot
     carry: one the GDS2 ``UNITS`` record cannot encode (issue #10312), or one
@@ -197,6 +198,43 @@ def _require_writable_dbu(
     """
     if params.get("dbu_um") is None:
         return
-    problem = output_dbu_problem(output_path, dbu_um)
+    problem = stream_dbu_problem(dbu_um, output_format)
     if problem:
         raise DrawError(f"params.dbu_um ({dbu_um!r}) {problem}")
+
+
+def _oasis_bounds(output_format: str, layout, top) -> OasisBounds | None:
+    """Seed cell-local span checks from the surviving base geometry."""
+    if output_format != "OASIS":
+        return None
+    top_bounds = OasisBounds(DrawError)
+    for cell in layout.each_cell():
+        bounds = top_bounds if cell == top else OasisBounds(DrawError)
+        include_cell_extent(bounds, layout, cell, f"base cell '{cell.name}'")
+    return top_bounds
+
+
+def _insert_shape(target, geom, array_spec, index, bounds, kdb) -> int:
+    """Check one shape's placed extent, then insert it; return the copy count.
+
+    Every refusal comes first: the int32 range of an array's instances, then
+    the OASIS span when ``bounds`` is set.
+    """
+    if array_spec is not None:
+        _require_array_within_int32(geom, array_spec, index)
+    (pitch_x, pitch_y), (count_x, count_y) = array_spec or ((0, 0), (1, 1))
+    if bounds is not None:
+        bounds.include_geometry(
+            geom.bbox(),
+            f"shape[{index}]",
+            (count_x - 1) * pitch_x,
+            (count_y - 1) * pitch_y,
+        )
+    if array_spec is None:
+        target.insert(geom)
+        return 1
+    for xi in range(count_x):
+        for yi in range(count_y):
+            offset = kdb.Vector(xi * pitch_x, yi * pitch_y)
+            target.insert(geom.moved(offset))
+    return count_x * count_y

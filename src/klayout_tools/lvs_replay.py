@@ -3,23 +3,30 @@ per the per-file size ratchet (issue #5610's compaction knob included).
 
 Each helper turns a committed report's own echo back into the request
 fields that reproduce it, so a rerun does not report the echo as drift.
-Portable conversion inputs are resolved on the verifying host.
+Reference conversion replay lives in :mod:`klayout_tools.lvs_reference_replay`.
+:func:`_run_reconstructed_lvs` is the run a reconstructed request goes to.
 """
 
 from __future__ import annotations
 
 import json
-import os
-from collections.abc import Callable, Mapping
-from typing import Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from ._provenance import INPUT_ROLE_LAYOUT
-from ._report_verify import get_path, resolve_committed_path, strip_path_patterns
+from ._report_verify import get_path, strip_path_patterns
+from .extract_label_scope import strip_dangling_label_override_warnings
 from .lvs_anonymous_handles import _ANONYMOUS_HANDLE, canonicalize_device_handles
 from .lvs_base import LvsError
-from .lvs_portable import explicit_pdk_root, portable_lvs_replay
-from .pdk import PdkNotFoundError, find_pdk
-from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
+from .lvs_reference_replay import (
+    _reference_conversion_replay as _reference_conversion_replay,
+)
+from .lvs_reference_replay import (
+    rerun_with_conversion_paths as rerun_with_conversion_paths,
+)
+
+if TYPE_CHECKING:
+    from .decks.user_deck import DeckPin
 
 
 def _validate_omit_mismatches(value: Any) -> bool:
@@ -40,6 +47,23 @@ def _validate_omit_mismatches(value: Any) -> bool:
     return value
 
 
+def _validate_omit_net_correspondence(value: Any) -> bool:
+    """Optional top-level ``request.omit_net_correspondence`` (issue #11147,
+    the request-document counterpart of ``klt lvs
+    --omit-net-correspondence``): blank the response's
+    ``net_correspondence[]`` to ``[]`` beside a
+    ``net_correspondence_omitted: true`` echo and a
+    ``net_correspondence_count`` of the rows dropped, keeping ``status``,
+    ``counts`` and the FinFET ``power_connectivity`` derivation, which are
+    all computed from the full list before the blanking (see
+    :func:`klayout_tools.lvs_report.assemble_lvs_report`). Callers read an
+    absent key as ``False``; any supplied non-boolean, ``null`` included, is
+    a clean :class:`LvsError`."""
+    if not isinstance(value, bool):
+        raise LvsError("request.omit_net_correspondence must be a boolean")
+    return value
+
+
 def _combine_devices_max_attempts_replay_options(
     echoed: dict[str, Any],
 ) -> dict[str, Any]:
@@ -50,6 +74,17 @@ def _combine_devices_max_attempts_replay_options(
     silently becoming a valid one."""
     key = "combine_devices_max_attempts"
     return {key: echoed[key]} if key in echoed else {}
+
+
+def _strict_top_level_pin_count_replay_options(
+    echoed: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Issue #2845: re-assert ``strict_top_level_pin_count`` only when it was
+    on (``false`` is the default). A helper keeps
+    :func:`_reconstruct_lvs_request` within its complexity baseline."""
+    # Issues #2845/#3650/#5125: each is re-asserted only when it was on.
+    keys = ("strict_top_level_pin_count", "compare_mos_flavour", "ignore_mos_bulk")
+    return {key: True for key in keys if echoed.get(key) is True}
 
 
 def _reference_conversion_echo(
@@ -94,124 +129,6 @@ def _reference_conversion_echo(
     return {"reference_conversion": echo}
 
 
-def _replay_gate_level_conversion(echoed: dict[str, Any]) -> dict[str, Any]:
-    """The ``request.reference`` keys that rebuild a ``gate-level-verilog``
-    report's ``reference_conversion`` echo (issue #4353)."""
-    spec: dict[str, Any] = {"form": "gate-level-verilog"}
-    for key in ("library", "pdk", "pdk_root"):
-        if echoed.get(key) is not None:
-            spec[key] = echoed[key]
-    if isinstance(echoed.get("pin_order_files"), list):
-        spec["pin_order_files"] = list(echoed["pin_order_files"])
-    return spec
-
-
-def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
-    """The ``request.reference`` keys that rebuild a committed report's
-    ``reference_conversion`` echo (issues #2673, #4353); ``{}`` for a report
-    without one (any other form, and any committed before the echo existed
-    -- those stay best-effort, as documented).
-
-    Issue #9183: the echoed ``source_cards`` policy is replayed too. Issue
-    #9362: so is ``device_bulk``. SG13G2 bindings replay on both SPICE forms."""
-    echoed = committed.get("reference_conversion")
-    if not isinstance(echoed, dict):
-        return {}
-    device_bulk = echoed.get("device_bulk")
-    spec: dict[str, Any]
-    if echoed.get("form") == "gate-level-verilog":
-        spec = _replay_gate_level_conversion(echoed)
-    else:
-        spice_options = {
-            key: dict(echoed[key])
-            for key in ("source_cards", "ideal_passives")
-            if isinstance(echoed.get(key), dict)
-        }
-        if echoed.get("form") == "subckt-call":
-            spec = {"form": "subckt-call"}
-            if echoed.get("deck") is not None:
-                spec["deck"] = echoed["deck"]
-            if isinstance(echoed.get("device_map"), dict):
-                spec["device_map"] = dict(echoed["device_map"])
-        elif echoed.get("form") == "plain-element" and (
-            spice_options or isinstance(device_bulk, dict)
-        ):
-            spec = {"form": "plain-element"}
-        else:
-            return {}
-        spec.update(spice_options)
-    if isinstance(device_bulk, dict):
-        spec["device_bulk"] = dict(device_bulk)
-    return spec
-
-
-def _resolve_conversion_path(
-    path: Any, field: str, report_path: str, pdk_root: str | None
-) -> Any:
-    if is_pdk_root_token(path) and pdk_root is not None:
-        return expand_pdk_root_token(path, pdk_root)
-    if isinstance(path, dict):
-        resolved = resolve_committed_path(path, report_path=report_path)
-        if resolved is None:
-            raise LvsError(
-                f"cannot resolve committed reference_conversion.{field}: {path}"
-            )
-        return resolved
-    return path
-
-
-def rerun_with_conversion_paths(
-    request: dict[str, Any],
-    committed: dict[str, Any],
-    report_path: str,
-    run: Callable[[dict[str, Any]], dict[str, Any]],
-) -> dict[str, Any]:
-    """Resolve portable gate-level conversion inputs and compare in the
-    report's path convention, anchored to the repository that holds the
-    report: the same walk, given the same artifacts directory, as the original
-    run's (issue #9514). The reconstructed request is private to this rerun."""
-    ref = request["reference"]
-    root = ref.get("pdk_root")
-    files = ref.get("pin_order_files", [])
-    paths = [root, *files]
-    if ref.get("form") != "gate-level-verilog" or not any(
-        isinstance(path, dict) or is_pdk_root_token(path) for path in paths
-    ):
-        return run(request)
-    pdk_root = None
-    variant = ref.get("pdk")
-    if any(is_pdk_root_token(path) for path in paths):
-        resolved_variant = variant or get_path(committed, ("provenance", "pdk", "name"))
-        try:
-            install = find_pdk(variant=resolved_variant, root=explicit_pdk_root(root))
-            pdk_root = install["root"]
-            ref["pdk"] = install["variant"]
-        except PdkNotFoundError as exc:
-            raise LvsError(str(exc)) from exc
-    if root is not None:
-        ref["pdk_root"] = _resolve_conversion_path(
-            root, "pdk_root", report_path, pdk_root
-        )
-    if files:
-        ref["pin_order_files"] = [
-            _resolve_conversion_path(
-                path, f"pin_order_files[{i}]", report_path, pdk_root
-            )
-            for i, path in enumerate(files)
-        ]
-    fresh = run(request)
-    if pdk_root is not None and variant is None:
-        # Keep the original request echo. The selected library variant is
-        # independently recorded and compared in provenance.pdk.name.
-        fresh["reference_conversion"]["pdk"] = variant
-    return portable_lvs_replay(
-        fresh,
-        committed,
-        request_dir=os.path.dirname(os.path.abspath(report_path)),
-        pdk_root=pdk_root,
-    )
-
-
 def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
     """``{"hints": {...}}`` rebuilding every echoed ``request.hints`` entry
     from the committed report -- ``constant_nets`` from
@@ -245,23 +162,24 @@ def _hints_replay(committed: dict[str, Any]) -> dict[str, Any]:
     return {"hints": hints} if hints else {}
 
 
-def _same_nets_echo(pairs) -> dict[str, Any]:
+def _same_nets_echo(pairs, declared=None) -> dict[str, Any]:
     """``{"same_nets_applied": [[layout_net, reference_net], ...]}`` for the
     ``hints.same_nets`` pairs a run declared (issue #8670), else ``{}``.
 
     Records what was *declared*, in declaration order, whether the comparer
-    confirmed each pair or refused it -- so the echo rides every non-error
-    status and ``--rerun`` can rebuild the compare the report describes.
-    Absent for no pairs, keeping every other report byte-identical. The
-    values are JSON lists, never the tuples ``_apply_hints`` returns.
+    confirmed each pair or refused it, so ``--rerun`` can rebuild the compare.
+    ``declared`` is the request's entries, one per pair: a position selector
+    (issue #11197) is recorded as written, since the net name alone would
+    rebind the first net of that name. Absent for no pairs, keeping every
+    other report byte-identical.
     """
     if not pairs:
         return {}
-    return {
-        "same_nets_applied": [
-            [layout_net, reference_net] for layout_net, reference_net in pairs
-        ]
-    }
+    applied = [[layout_net, reference_net] for layout_net, reference_net in pairs]
+    for echo, entry in zip(applied, declared or (), strict=bool(declared)):
+        if isinstance(entry[0], dict):
+            echo[0] = entry[0]
+    return {"same_nets_applied": applied}
 
 
 def _omit_mismatches_replay(committed: dict[str, Any]) -> dict[str, Any]:
@@ -281,6 +199,78 @@ def _omit_mismatches_replay(committed: dict[str, Any]) -> dict[str, Any]:
     :func:`_reconstruct_runset_request`, so a runset report replays the
     omission too instead of rerunning uncompacted."""
     return {"omit_mismatches": True} if committed.get("mismatches_omitted") else {}
+
+
+def _omit_net_correspondence_replay(committed: dict[str, Any]) -> dict[str, Any]:
+    """``{"omit_net_correspondence": True}`` when the committed report
+    echoed the ``--omit-net-correspondence`` compaction, else ``{}``
+    (issue #11147) -- the ``net_correspondence`` counterpart of
+    :func:`_omit_mismatches_replay`, read off the report's own
+    ``net_correspondence_omitted`` echo by both
+    :func:`~klayout_tools.lvs._reconstruct_lvs_request` and
+    :func:`~klayout_tools.lvs._reconstruct_runset_request`. ``true`` only:
+    a report predating the field carries no echo and replays uncompacted,
+    exactly as it was produced. Validate supplied metadata before replay:
+    Python's scalar equality makes numbers and booleans compare equal."""
+    omitted = committed.get("net_correspondence_omitted", False)
+    if not isinstance(omitted, bool):
+        raise LvsError("committed report net_correspondence_omitted must be a boolean")
+    count = committed.get("net_correspondence_count", 0)
+    if type(count) is not int or count < 0:
+        raise LvsError(
+            "committed report net_correspondence_count must be a nonnegative integer"
+        )
+    return {"omit_net_correspondence": True} if omitted else {}
+
+
+def _net_correspondence_rerun_excludes(
+    committed: Mapping[str, Any],
+) -> set[tuple[str, ...]]:
+    """Only a report predating both fields can omit them from the drift diff."""
+    fields = {"net_correspondence_omitted", "net_correspondence_count"}
+    if committed.keys() & fields:
+        return set()
+    return {(field,) for field in fields}
+
+
+def _run_reconstructed_lvs(
+    request: dict[str, Any], *, deck_pin: DeckPin | None = None
+) -> dict[str, Any]:
+    """:func:`run_lvs` on a :func:`~klayout_tools.lvs._reconstruct_lvs_request`
+    result, adding ``--rerun`` context to a reference-netlist parse failure
+    (issue #2250).
+
+    A report without a ``reference_conversion`` echo (committed before issues
+    #2673/#4353) reconstructs without ``reference.form``, so the reference is
+    re-read as the default ``"plain-element"`` SPICE. When the original
+    request used a non-default form (e.g. a
+    ``"gate-level-verilog"`` ``.v`` reference), that read fails with the
+    generic "could not parse reference netlist" error, which on its own does
+    not point at the cause. The original form is unknowable from the report
+    -- the reference's extension is only a hint -- so the added context says
+    it *may* have been non-default, and names cheap ``--check`` (without
+    ``--rerun``) as the workaround. The underlying message is kept verbatim
+    and chained via ``raise ... from``. Every other failure (layout, deck,
+    engine, or any other reference error) propagates unchanged. Lives here
+    rather than in ``lvs`` so that module stays under its size ratchet
+    (issue #11147); ``run_lvs`` itself is imported deferred, below.
+    """
+    # Deferred: `run_lvs` and the parse-error class live in ``lvs``, which
+    # imports this module.
+    from .lvs import _ReferenceNetlistParseError, run_lvs
+
+    try:
+        return run_lvs(json.dumps(request), supervise=True, _deck_pin=deck_pin)
+    except _ReferenceNetlistParseError as exc:
+        raise LvsError(
+            f"{exc}. Note: --rerun reconstructs the request from the committed "
+            "report, which never records reference.form, so the reference "
+            'netlist was re-read as the default "plain-element" SPICE form; the '
+            "original request may have used a non-default reference.form "
+            '(e.g. "gate-level-verilog" or "subckt-call"). If so, verify this '
+            "report with cheap mode instead: klt lvs --check <report> (without "
+            '--rerun) -- see docs/cli/lvs.md, "Full mode (--rerun)".'
+        ) from exc
 
 
 def _compare_timeout_replay_options(echoed: Mapping[str, Any]) -> dict[str, Any]:
@@ -391,8 +381,16 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
     and its diagnostic names. ``environment.remote`` (issue #10076, ``--backend
     batch``) is dropped: where the compare ran is not what it compared, and a
     local replay never produces it. Reapplying the view gives the same result.
+
+    The issue #11715 ``warnings[]`` entry for a ``label_layers`` override
+    whose conductor the layout never draws is dropped too: it postdates
+    every report that carries such an override, and whether it fires is
+    fixed by the layout digest, the ``label_layers`` echo and the deck,
+    which the diff still compares.
     """
-    report = strip_path_patterns(report, _TRANSPORT_PATHS)
+    report = strip_dangling_label_override_warnings(
+        strip_path_patterns(report, _TRANSPORT_PATHS)
+    )
     # A SPICE instance such as R$17 has the same reported name as an extraction counter.
     if get_path(report, ("provenance", "input", "role")) != INPUT_ROLE_LAYOUT:
         return report

@@ -50,10 +50,17 @@ CORPUS = (
 #: the native decks, on issue #10072 when the inductor definitions joined
 #: the deck identity, on issue #10367 when `decks/sky130_resistor.py`
 #: added rpm.3 and rpm.7, on issue #10389 when the edge-direction
-#: disclosures were added, and on issue #10417 when they extended to poly
-#: and met1 to met5.
+#: disclosures were added, on issue #10385 when the latch-up and ESD
+#: disclosures and five area markers joined the deck, and on issue #10417
+#: when the edge-direction disclosures extended to poly and met1 to met5.
+#: Issue #10366 adds li.5 / licon.7 / m1.5 and the diff/tap angle split,
+#: issue #11358 the clipped-operand resistor rules of
+#: `decks/sky130_resistor.py`, issue #10997 the published hvntm.6b and
+#: hvntm.10 disclosures, and issue #11397 its licon.15.
+#: Issue #11273 moved the parasitics table out of the primary deck module.
+#: Read the pin with `klt deck hash --deck sky130 --format json`.
 SKY130_DECK_HASH = (
-    "sha256:c1d55ff7437322b77c477e7abe3ebcdba8886412b518cf2115ddaca9eab8860c"
+    "sha256:35f4e081620dbf5416ec0cdc3982552344c33d7a28a6c2027a001d6ff79a99e8"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

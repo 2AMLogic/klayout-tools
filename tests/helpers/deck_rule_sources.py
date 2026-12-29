@@ -14,8 +14,10 @@ _SHARED = {
     "extraction",
     "extraction_inductor",
     "extraction_resistor_well",
+    "extraction_sub_metal",
     "finfet",
     "parasitics",
+    "user_deck",
 }
 
 # These siblings supply extraction, parasitics or coverage disclosures.
@@ -30,6 +32,7 @@ _NON_DRC = {
         "gf180mcu_unmodeled_beol",
         "gf180mcu_unmodeled_feol",
         "gf180mcu_untranscribed",
+        "variant_rules",
     },
     "sg13cmos5l": {"sg13cmos5l_unmodeled"},
     "sg13g2": {
@@ -38,7 +41,7 @@ _NON_DRC = {
         "sg13g2_unmodeled",
         "sg13g2_unmodeled_families",
     },
-    "sky130": {"sky130_lvt"},
+    "sky130": {"sky130_lvt", "sky130_parasitics"},
 }
 
 

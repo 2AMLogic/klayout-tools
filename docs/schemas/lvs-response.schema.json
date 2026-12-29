@@ -11,7 +11,8 @@
     "device_parameter_coverage",
     "mismatch_count", "error_count", "category_counts", "category_error_counts",
     "counts", "device_classes", "environment", "provenance", "mismatches",
-    "mismatches_omitted", "net_correspondence"
+    "mismatches_omitted", "net_correspondence", "net_correspondence_omitted",
+    "net_correspondence_count"
   ],
   "properties": {
     "schema_version": {"type": "integer", "const": 3},
@@ -76,10 +77,11 @@
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
     "reference_conversion": {
       "type": "object",
-      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog'. For 'plain-element', present when the report records source_cards, device_bulk, ideal_passives, or net_ties. `source_cards` records the applied policy with element letters normalised to upper case. `device_bulk` and `ideal_passives` echo the request maps as given. The klayout-runset engine accepts an open-only source_cards policy on either SPICE form (issue #9316). For SG13G2, it applies ideal_passives before net ties. `net_ties` records the node renames from hints.short_nets.nets on either SPICE form (issue #9731) and can appear alongside ideal_passives. --check --rerun replays the echoed settings and recomputes net_ties from the top-level hints.",
+      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog'. For 'plain-element', present when the report records source_cards, device_bulk, ideal_passives, or net_ties. `source_cards` records the applied policy with element letters normalised to upper case. `device_bulk` and `ideal_passives` echo the request maps as given. An ideal_passives entry may drop a card (issue #11087). --check --rerun re-applies that drop and recomputes its reference.ideal_passive_dropped warning. The klayout-runset engine accepts an open-only source_cards policy on either SPICE form (issue #9316) and stages gate-level-verilog as converted SPICE for the runset (issue #11284). For SG13G2, it applies ideal_passives (bindings and drops) before net ties. `net_ties` records the node renames from hints.short_nets.nets on either SPICE form (issue #9731) and can appear alongside ideal_passives. --check --rerun replays the echoed settings and recomputes net_ties from the top-level hints.",
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
+          "not": {"required": ["gate_level_verilog"]},
           "properties": {
             "form": {"const": "subckt-call"},
             "deck": {"type": ["string", "null"]},
@@ -105,7 +107,24 @@
           }
         },
         {
+          "description": "Issue #11156: a composite reference -- the SPICE netlist's own form and settings plus the gate-level Verilog it instantiates and the library that resolved it. --check --rerun replays all of them.",
+          "required": ["form", "gate_level_verilog", "library", "pdk", "pdk_root", "pin_order_files"],
+          "properties": {
+            "form": {"enum": ["plain-element", "subckt-call"]},
+            "gate_level_verilog": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/path_value"}},
+            "library": {"type": ["string", "array", "null"], "items": {"type": "string"}},
+            "pdk": {"type": ["string", "null"]},
+            "pdk_root": {"type": ["string", "null"]},
+            "pin_order_files": {"type": ["array", "null"], "items": {"$ref": "#/$defs/path_value"}},
+            "deck": {"type": ["string", "null"]},
+            "device_map": {"type": ["object", "null"]},
+            "source_cards": {"$ref": "#/$defs/source_card_policy"},
+            "device_bulk": {"$ref": "#/$defs/device_bulk"}
+          }
+        },
+        {
           "required": ["form"],
+          "not": {"required": ["gate_level_verilog"]},
           "anyOf": [
             {"required": ["source_cards"]},
             {"required": ["device_bulk"]},
@@ -125,10 +144,25 @@
     },
     "hints": {
       "type": "object",
-      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets: the request's own net groups, echoed verbatim. The echo --check --rerun replays -- it re-applies the groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
-      "required": ["short_nets"],
+      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets (issue #9731) and/or hints.layout_short_nets.nets (issue #11557): the request's own net groups, echoed verbatim. The echo --check --rerun replays -- it re-applies the short_nets groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back, and re-asserts the layout_short_nets groups as tap-device ties of the extracted layout, recomputing their hints.layout_short_nets_applied warnings. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
+      "anyOf": [
+        {"required": ["short_nets"]},
+        {"required": ["layout_short_nets"]}
+      ],
       "properties": {
         "short_nets": {
+          "type": "object",
+          "required": ["nets"],
+          "properties": {
+            "nets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {"type": "array", "minItems": 2, "items": {"type": "string", "minLength": 1}}
+            }
+          },
+          "additionalProperties": false
+        },
+        "layout_short_nets": {
           "type": "object",
           "required": ["nets"],
           "properties": {
@@ -156,10 +190,14 @@
     "same_nets_applied": {
       "type": "array",
       "minItems": 1,
-      "description": "Issue #8670. Present only when the request declared hints.same_nets pairs: the declared [layout_net, reference_net] pairs in declaration order, by resolved net name, whether the comparer confirmed or refused each one (a refusal is a hints.rejected entry in mismatches[]). Omitted when no pair was declared, and on the netgen and klayout-runset engines. Replayed by --check --rerun.",
+      "description": "Issue #8670. Present only when the request declared hints.same_nets pairs: the declared [layout_net, reference_net] pairs in declaration order, whether the comparer confirmed or refused each one (a refusal is a hints.rejected entry in mismatches[]). A net the request named is recorded by its resolved name; a layout position selector (issue #11197) is recorded as written, {\"net\", \"at_um\"}. Omitted when no pair was declared, and on the netgen and klayout-runset engines. Replayed by --check --rerun.",
       "items": {
         "type": "array",
-        "items": {"type": "string"},
+        "prefixItems": [
+          {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/net_position_selector"}]},
+          {"type": "string"}
+        ],
+        "items": false,
         "minItems": 2,
         "maxItems": 2
       }
@@ -247,7 +285,7 @@
     },
     "warnings": {
       "type": "array", "items": {"type": "string"},
-      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
+      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #11715: a non-null `layout.label_layers` override for a `metal<i>` role whose conductor (the deck's `metals[i]`) draws no shape anywhere under the selected top cell adds one entry naming the role, the override layer/datatype and the absent conductor -- the override reads no net name; quiet when the conductor is drawn (including only in sub-cells), when the role is overridden with null, or when no override is given. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
     },
     "pin_set_difference": {
       "type": "object",
@@ -276,12 +314,58 @@
     },
     "net_correspondence": {
       "type": "array",
-      "description": "Layout-to-reference net pairing; always [] for the netgen engine.",
+      "description": "Layout-to-reference net pairing; always [] for the netgen engine, and [] when net_correspondence_omitted is true (the rows were dropped, not absent).",
       "items": {"$ref": "#/$defs/net_correspondence_entry"}
+    },
+    "net_correspondence_omitted": {
+      "type": "boolean",
+      "description": "Issue #11147. Always present; true when this run was produced with --omit-net-correspondence / request.omit_net_correspondence, in which case net_correspondence is [] while net_correspondence_count says how many rows were dropped. status, counts and power_connectivity keep their full-run values either way. false otherwise: the list is complete."
+    },
+    "net_correspondence_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Issue #11147. Always present: the number of net_correspondence rows the compare produced -- len(net_correspondence) when net_correspondence_omitted is false, the number of dropped rows when it is true (0 for the netgen engine, which records none)."
+    },
+    "device_correspondence": {
+      "type": ["array", "null"],
+      "description": "Issue #10568. One row per device pair the klayout engine's comparer matched (len == counts.devices.matched, whatever the status), sorted by the reference device, then the layout device, each by (circuit, name, class). Null for the netgen and klayout-runset engines, which do not record it; [] means the klayout engine matched no device, or, on a status: inconclusive report carrying compare.timeout, that the compare ran out of options.compare_timeout_s before it recorded any pair (issue #10999). Absent from reports made before the field existed.",
+      "items": {"$ref": "#/$defs/device_correspondence_entry"}
+    },
+    "timing": {
+      "type": "object",
+      "description": "Issue #11432. Wall seconds of this run, klt extract's timing object: stages (exclusive seconds per named stage: extract_layout for layout.file, reference_conversion for a gate-level-verilog reference, reference_preparation, netlist_preparation, compare; {} on the klayout-runset engine, which names no stage), total_seconds and unattributed_seconds, so sum(stages) + unattributed_seconds is about total_seconds. For layout.file, extract_layout is the inline extraction's own timing object (its sub-stages) and extract_layout.total_seconds equals stages.extract_layout. Present whatever --progress said. A measurement, never evidence: it changes no verdict field and klt lvs --check --rerun excludes it. Absent from reports made before the field existed.",
+      "required": ["stages", "total_seconds", "unattributed_seconds"],
+      "properties": {
+        "stages": {"type": "object", "additionalProperties": {"type": "number"}},
+        "total_seconds": {"type": "number"},
+        "unattributed_seconds": {"type": "number"},
+        "extract_layout": {"$ref": "#/$defs/timing_object"}
+      },
+      "additionalProperties": true
     }
   },
   "additionalProperties": true,
   "$defs": {
+    "timing_object": {
+      "type": "object",
+      "required": ["stages", "total_seconds", "unattributed_seconds"],
+      "properties": {
+        "stages": {"type": "object", "additionalProperties": {"type": "number"}},
+        "total_seconds": {"type": "number"},
+        "unattributed_seconds": {"type": "number"}
+      },
+      "additionalProperties": true
+    },
+    "net_position_selector": {
+      "type": "object",
+      "description": "Issue #11197: the one layout net of this name with a drawn label at this point, in top-cell um.",
+      "required": ["net", "at_um"],
+      "additionalProperties": false,
+      "properties": {
+        "net": {"type": "string", "minLength": 1},
+        "at_um": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+      }
+    },
     "device_bulk": {
       "type": "object",
       "minProperties": 1,
@@ -291,22 +375,58 @@
     "ideal_passives": {
       "type": "object",
       "minProperties": 1,
-      "description": "SG13G2 circuit names mapped to instance bindings as supplied. Each binding replaces an ideal R or C scalar with native geometry. --check --rerun re-applies these bindings to the original reference.",
+      "description": "SG13G2 circuit names mapped to instance entries as supplied. An entry either binds an ideal R or C card to native w/l geometry, binds an ideal L to inductor or inductor3 (w, s, d, nr_r; issue #11087), or drops the card ({\"drop\": \"open\" | \"short\"}, issue #11087; each is one reference.ideal_passive_dropped warning). --check --rerun re-applies these entries to the original reference.",
       "additionalProperties": {
         "type": "object",
         "minProperties": 1,
         "additionalProperties": {
-          "type": "object",
-          "required": ["model", "w", "l"],
-          "properties": {
-            "model": {"type": "string", "minLength": 1},
-            "w": {"type": "string", "minLength": 1},
-            "l": {"type": "string", "minLength": 1},
-            "substrate": {"type": "string", "minLength": 1, "description": "Third terminal of a native SG13G2 poly resistor."},
-            "b": {"type": "string", "minLength": 1},
-            "ps": {"type": "string", "minLength": 1}
-          },
-          "additionalProperties": false
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["model", "w", "l"],
+              "properties": {
+                "model": {"type": "string", "minLength": 1},
+                "w": {"type": "string", "minLength": 1},
+                "l": {"type": "string", "minLength": 1},
+                "substrate": {"type": "string", "minLength": 1, "description": "Third terminal of a native SG13G2 poly resistor."},
+                "b": {"type": "string", "minLength": 1},
+                "ps": {"type": "string", "minLength": 1},
+                "m": {
+                  "description": "Issue #11559. The drawn multiplicity, replacing the card's own m (which otherwise carries through): the number of parallel PDK units the card stands for. A positive integer, as a JSON number or a decimal string. Refused for an L binding, whose reader ignores m.",
+                  "oneOf": [
+                    {"type": "integer", "minimum": 1},
+                    {"type": "string", "pattern": "^\\+?[0-9]*[1-9][0-9]*$"}
+                  ]
+                },
+                "top": {"type": "string", "minLength": 1, "description": "Issue #11559. A cap_cmim binding only: the card's node that the layout draws as the top plate (the reader's mim_top terminal, which does not swap with mim_btm), written first on the native card. Must name one of the card's two nodes. Refused for an R or L binding."}
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["model", "w", "s", "d", "nr_r", "substrate"],
+              "description": "An ideal L bound to inductor or inductor3 (issue #11087): the reader's w, s, d and nr_r replace the inductance.",
+              "properties": {
+                "model": {"type": "string", "minLength": 1, "description": "inductor or inductor3, in any case."},
+                "w": {"type": "string", "minLength": 1},
+                "s": {"type": "string", "minLength": 1},
+                "d": {"type": "string", "minLength": 1},
+                "nr_r": {"type": "string", "minLength": 1},
+                "substrate": {"type": "string", "minLength": 1, "description": "The inductor's substrate terminal."},
+                "tap": {"type": "string", "minLength": 1, "description": "inductor3's tap, written between the card's two nodes; required for inductor3, refused for inductor."}
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["drop"],
+              "description": "A value-only R, C or L card with no layout counterpart, removed from the reference (issue #11087).",
+              "properties": {
+                "drop": {"enum": ["open", "short"], "description": "open leaves the card's two nets distinct; short joins them in the circuit that owns the card, keeping a port or global name."}
+              },
+              "additionalProperties": false
+            }
+          ]
         }
       }
     },
@@ -391,7 +511,7 @@
     },
     "runset_provenance": {
       "type": "object",
-      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (issue #8560: the deck included, unmodified, behind klt's abstract-cell name-binding wrapper). An overlay run adds abstract_cell_name_binding. content_hash is always the foundry deck's own.",
+      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (the deck included, unmodified, behind klt's comparison wrapper: issue #8560's abstract-cell name-binding overlay, issue #11557's layout-tie overlay, or both). A name-binding run adds abstract_cell_name_binding. content_hash is always the foundry deck's own.",
       "properties": {
         "comparison_mode": {"enum": ["foundry_runset", "foundry_runset_plus_overlay"]},
         "abstract_cell_name_binding": {
@@ -502,6 +622,20 @@
         "engine_version": {"type": ["string", "null"]},
         "netgen_binary": {"oneOf": [{"$ref": "#/$defs/path_value"}, {"type": "null"}], "description": "Resolved netgen executable; null for the klayout engine."},
         "layout_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "reference_verilog": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Issue #11156. Present only for a composite reference (request.reference.gate_level_verilog): one record per Verilog file, in request order. klt lvs --check re-hashes each; reference_sha256 covers the SPICE netlist. `modules` maps each module the file declares (as named in SPICE) to its pins in the order an X card binds them.",
+          "items": {
+            "type": "object",
+            "required": ["path", "sha256", "modules"],
+            "properties": {
+              "path": {"$ref": "#/$defs/path_value"},
+              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "modules": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}}
+            }
+          }
+        },
         "layout_netlist_closure": {
           "type": "array",
           "minItems": 1,
@@ -597,6 +731,17 @@
             "options": {"type": "object"},
             "options_explicit": {"type": ["array", "object"]},
             "options_hash": {"type": "string"}
+          },
+          "additionalProperties": true
+        },
+        "extraction_deck": {
+          "type": "object",
+          "description": "Issue #11045. Present only when the request named layout.extract_report (pre-extracted layout.netlist): the deck that extracted the layout netlist, inherited from that klt extract report once its netlist_sha256 was shown to be the layout netlist's digest. name and content_hash are as the extract report records them; report is where it was read, as a {path, scope} object. provenance.deck stays the LVS-time deck (layout.deck) or null. klt lvs --check compares the hash under provenance.extraction_deck.content_hash and --check --rerun replays report.",
+          "required": ["name", "content_hash", "report"],
+          "properties": {
+            "name": {"type": "string"},
+            "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "report": {"$ref": "#/$defs/path_value"}
           },
           "additionalProperties": true
         },
@@ -878,7 +1023,8 @@
             },
             "additionalProperties": true
           }
-        }
+        },
+        "warning_absent_reason": {"type": "string", "description": "Issue #11267. Present only on an entry with \"secondary\" parameters that raises no device.geometry_not_compared warning (a mos entry): the prose that warning would have carried -- names those parameters as NOT verified, states what this run compared (never a parameter compare_parameters narrowed away), and says why mismatches[] carries no entry for them. Absent from a resistor/capacitor entry (it carries the warning) and from an entry with no \"secondary\" parameter. A gate that must reject unverified parameters reads not_compared: mismatches[] and category_counts do not name them."}
       },
       "additionalProperties": true
     },
@@ -938,7 +1084,7 @@
         },
         "details": {
           "type": ["object", "null"],
-          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.net_anchors_derived {method, pairs, pair_count, pairs_truncated, skipped_occupied_count, ambiguous_class_count, unmatched_class_count, rounds}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
+          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.net_anchors_derived {method, pairs, pair_count, pairs_truncated, skipped_occupied_count, ambiguous_class_count, unmatched_class_count, rounds}, topology.anonymous_net_names_ignored {layout_net_count, reference_net_count, shared_name_count}, compare.retry_inconclusive {reason}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
           "additionalProperties": true
         },
         "circuit": {"$ref": "#/$defs/name_pair"},
@@ -973,6 +1119,68 @@
             },
             "additionalProperties": true
           }
+        }
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_entry": {
+      "type": "object",
+      "required": ["reference", "layout"],
+      "properties": {
+        "reference": {"$ref": "#/$defs/device_correspondence_side"},
+        "layout": {"$ref": "#/$defs/device_correspondence_side"}
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_side": {
+      "type": "object",
+      "description": "One side of a matched pair: the device the comparer compared, and the input devices it stands for.",
+      "required": ["circuit", "class", "name", "members"],
+      "properties": {
+        "circuit": {"type": "string", "description": "Compared circuit the device is in: the top circuit after options.flatten_*, and one circuit per parameter set of a parametrized subckt, e.g. LEAF(W=2U)."},
+        "class": {"type": "string", "description": "Device class as compared."},
+        "name": {"type": "string", "description": "Name of the compared device, a fold's survivor under its own pre-fold name. Not backslash-escaped, unlike mismatches[].device."},
+        "members": {
+          "type": ["array", "null"],
+          "minItems": 1,
+          "description": "Input devices the compared one stands for, sorted by name: one unless a fold (options.combine_devices, options.combine_devices_per_circuit, a FinFET finger merge) combined several. Null when a fold may be behind the device and its membership could not be verified.",
+          "items": {"$ref": "#/$defs/device_correspondence_member"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_member": {
+      "type": "object",
+      "required": ["name", "class", "source", "placement"],
+      "properties": {
+        "name": {"type": "string", "description": "Name in the compared netlist before any fold; for an inline extraction, klt extract's devices[].name. Differs from source.device only by the instance prefix options.flatten_* adds, e.g. 1.1B."},
+        "class": {"type": "string", "description": "Device class as read or extracted; for an inline extraction, klt extract's devices[].class."},
+        "source": {
+          "type": "object",
+          "description": "The device in its own input, before flattening.",
+          "required": ["circuit", "device", "instance"],
+          "properties": {
+            "circuit": {"type": "string", "description": "The .subckt the card is in, or the extracted circuit."},
+            "device": {"type": "string", "description": "Device name in that circuit. A SPICE card's element letter is dropped, so M1 and R1 are both 1."},
+            "instance": {"type": ["string", "null"], "description": "Upper-cased card name in the netlist file, e.g. XM1, before any subckt-call conversion or m= expansion. Null for an extracted device, and when two source cards were converted to one name."}
+          },
+          "additionalProperties": true
+        },
+        "placement": {
+          "type": ["object", "null"],
+          "description": "Where the device is drawn. Null for a device read from a netlist: every reference device, and every layout device of a layout.netlist request.",
+          "required": ["cell", "instance_path", "x_um", "y_um"],
+          "properties": {
+            "cell": {"type": "string", "description": "Leaf cell the device is drawn in."},
+            "instance_path": {
+              "type": ["array", "null"],
+              "description": "klt extract's devices[].instance_path; [] is drawn directly in the top cell. Null for a device of a child circuit of a hierarchical (FinFET) extraction, which stands for every placement of its cell.",
+              "items": {"type": "object", "additionalProperties": true}
+            },
+            "x_um": {"type": "number", "description": "Extracted device position in top-cell micrometres; in the cell's own coordinates when instance_path is null."},
+            "y_um": {"type": "number"}
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true

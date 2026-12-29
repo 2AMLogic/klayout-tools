@@ -94,7 +94,7 @@ an agent needs instead:
 ## Status
 
 Early alpha — [released on PyPI](https://pypi.org/project/klayout-tools/)
-(the badge above always shows the current release); `main` has 74 verbs
+(the badge above always shows the current release); `main` has 78 verbs
 (see [`docs/cli/`](docs/cli/) for the set). The
 pattern is proven (see the kicad-tools [gallery](https://kicad-tools.org) of
 boards designed end-to-end by agents); this repo is where it meets silicon.
@@ -157,12 +157,12 @@ uv tool install git+https://github.com/2AMLogic/klayout-tools
 > from-source gap for their own Rust extensions; every other verb works
 > from the commands above alone.
 >
-> As of 2026-11-06 the prebuilt `klt-yield-native` 0.1.0 wheel (Linux
-> x86_64, macOS arm64) is on PyPI, so `[yield]` resolves for klayout-tools
-> 0.9.1 and later. Linux aarch64, Windows and Intel macOS have no wheel and
-> build from source. Without the `[yield]` extra, `klt yield` fails with
-> "the klt_yield_native extension is not installed"
-> ([`docs/releasing-native.md`](docs/releasing-native.md)).
+> This version requires `klt-yield-native>=0.2.0,<0.3`. The 0.1.0 wheel can
+> report a pass while ignoring count entries or per-corner sigma limits.
+> Upgrade with `pip install --upgrade 'klayout-tools[yield]'`. The
+> [release workflow](docs/releasing-native.md) builds wheels for Linux
+> x86_64 and macOS arm64. If a compatible wheel is unavailable, follow the
+> checkout instructions above.
 
 ### Container image (`klt` + the analog sim toolchain)
 
@@ -196,12 +196,15 @@ klt clip design.gds --cell SUBCELL -o subcell.gds  # write a bbox region or name
 klt cut design.gds -o cut.gds --remove-layer 68/20 --remove-box 10,0,11,5  # copy of a stream with selected shapes removed (a negative control)
 klt rescale design_0p0005.gds --dbu 0.001 -o design.gds  # copy of a stream at a coarser database unit, exactly (refuses a rescale that would round)
 klt inspect macro.gds --cell MACRO --flattened --layer 68/20 --shapes  # list a stream's shapes, labels and instances record by record, with transforms
+klt polygons design.gds --layer 68/20 --layer 68/44  # merged polygons of a layer as hull-plus-hole vertex lists, JSON out (the geometry behind klt stats merged_area_um2)
 klt stats design.gds --per-layer         # densities, bbox, polygon counts
 klt economy design.gds                   # utilization, whitespace map, bbox tightness, area-budget check
 klt pdk find --pdk sky130A               # locate an installed PDK, JSON out
 klt render design.gds                    # per-layer PNGs, headless
 klt sim request.json                     # SPICE PVT corner sweep (ngspice), JSON out
 klt size request.json                    # gm/Id sizing (single device or coupled diff-pair+mirror+tail), ngspice-scored
+klt sim-replay a.json b.json --tolerance 0  # two MC sim reports -> do they replay sample by sample (same seeds, same values)
+klt sim-reassess request.json report.json --on-unreached-null tsettle  # re-grade an archived sim report after a .meas on_unreached policy change, offline
 klt yield mc.json --limits spec.json     # MC sample set + spec limits -> yield estimate with CIs, Cpk, sample-size verdict (Rust core)
 klt yield-samples mc.json --negative-control bad.json --format json  # two MC sim reports -> yield sample set carrying a negative control
 klt yield-csv trials.csv --group-by metric --value result --format json  # per-draw MC CSV -> yield sample set (hash-citable)
@@ -213,7 +216,7 @@ klt layout-metrics design.gds            # normalized layout.json per block
 klt kb search bandgap                    # query the circuit-design knowledge base
 klt gen resistor_strip --pdk sky130A     # generate a parametrized cell (headless PCell)
 klt draw --params shapes.json -o out.gds # write a primitive stream (no rule checking)
-klt netlist block.sch -o block.spice     # xschem schematic -> SPICE netlist, headless (always -x, SIGKILL-bounded); --check gates a committed netlist against drift
+klt netlist block.sch -o block.spice     # xschem schematic -> SPICE netlist, headless (always -x, SIGKILL-bounded); --check gates a committed netlist against drift; --render out.svg draws the sheet, no display
 klt extract design.gds --deck sky130     # layout -> schematic-equivalent netlist
 klt pex design.gds request.json --deck sky130  # extracted (parasitic-annotated) netlist + schematic-vs-extracted delta report
 klt mom design.gds stackup.json          # quasi-static capacitance matrix (Method of Moments, Rust core)
@@ -253,7 +256,7 @@ klt version --format json                # which build is this: version, commit,
 Every verb is documented in [`docs/cli/`](docs/cli/) (`klt yield-campaign`
 shares the `yield.md` / `yield-sensitivity.md` pages). The latest release is
 the one on [PyPI](https://pypi.org/project/klayout-tools/) (the badge above
-shows its version); `main` has 74 verbs, and the from-source install above
+shows its version); `main` has 78 verbs, and the from-source install above
 tracks `main`, so it may be ahead of the release.
 
 ## Development
@@ -270,9 +273,9 @@ uv run --extra dev pytest           # tests
 npm run check:ci                    # lint + tests — the same gate CI runs
 ```
 
-`.github/workflows/ci.yml` runs `ruff check` plus `pytest` on Python
-3.10–3.13 for every pull request and every push to `main`, so a red check is
-the signal that a PR is not mergeable.
+`.github/workflows/ci.yml` runs `ruff check` plus `pytest` on Python 3.10 and
+3.12 for every pull request, and on 3.10–3.14 in the merge queue and once a
+day on `main`, so a red check is the signal that a PR is not mergeable.
 
 ## GitHub Action
 

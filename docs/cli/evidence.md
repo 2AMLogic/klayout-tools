@@ -43,7 +43,16 @@ Wrapper fields: `schema`, `recorded_at`, `block`, `scope`, `request_path`
 - **Honest snapshot** — if any corner lacks `artifacts.deck` (the report was
   run without `options.keep_artifacts`), `artifacts.netlist_snapshot` is
   `{"status": "unavailable", "reason": ...}`; the source netlist is never
-  substituted.
+  substituted. A report written with `klt sim --portable-paths`
+  ([#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)) names
+  its artifacts directory in `outdir` and writes `artifacts.deck` / `.log`
+  relative to it: the writer joins `outdir.path` onto the root of the
+  checkout containing `--request` (`scope: "repo"`; `--root` only when the
+  request is in no checkout), as the producer measured it, before opening
+  them. When the report withheld the
+  directory (`scope: "external"`), those paths cannot be placed, and the
+  snapshot is `unavailable` with a reason saying so. For a merged report,
+  an individual corner's `outdir` supplies the base for that corner.
 - **No leaks** — wrapper metadata (everything but `result`) is scanned with
   the `klt env-provenance` rules; a hit exits 1 with
   `error.code: "provenance_leak"` and writes nothing.
@@ -265,6 +274,13 @@ committed before this spelling, from a report with such handles in
 `layout_structural_id`, differs from today's output although the report did
 not change: regenerate it once when upgrading.
 
+For `lvs` and `extract`, the issue #11715 `warnings[]` entry for a
+`label_layers` override whose conductor the layout never draws is removed
+from both views: it postdates every report that carries such an override,
+and whether it fires is fixed by the layout digest, the `label_layers` echo
+and the deck, which stay in the comparison. Every other `warnings[]` entry
+is compared as before.
+
 Guarantees:
 
 - **Relationship with `--rerun` (one-directional).** If two canonical
@@ -274,7 +290,7 @@ Guarantees:
   the static exclusion set plus per-report normalization alone — so a
   whole-file diff of canonical views is the *stricter* check. The three
   exceptions are documented below: committed-only provenance, DRC's version
-  boundary, and the `lvs` caveat.
+  boundary, and the `lvs`/`equiv` caveat.
 - **One definition.** `src/klayout_tools/evidence_canonicalize.py` is the
   single place a kind is paired with its exclusion set and canonicalizer,
   and every verb's own `--rerun` assembles its payload through it — so a key
@@ -296,8 +312,9 @@ does not as `not_compared`, not drift — a downstream wrapper may splice in
 canonical view keeps the field on the report that carries it, so the two
 documents differ while `--rerun` reports `match`. In the other direction —
 a leaf the *fresh* report grew and the committed one never had — the same
-two canonical views differ and `--rerun` reports `drifted`; whole-file
-equality cannot express that directionality. Diffing two canonical views
+two canonical views differ and `--rerun` reports `drifted`, except for the
+handful of fields the `lvs`/`equiv` caveat below names; whole-file equality
+cannot express that directionality. Diffing two canonical views
 flags committed-only provenance that `--rerun` tolerates: compare documents
 that both came from `klt evidence canonicalize`, not a hand-edited report.
 
@@ -308,14 +325,16 @@ boundary `klt drc --check … --rerun` drops the flag from the fresh view
 each canonical view keeps its own report's flag, so the two canonical
 documents differ.
 
-**`lvs` caveat.** `klt lvs --check … --rerun` additionally tolerates fields
-the *committed* report never carried (issues #1952/#2692 — e.g. an `options`
-key a newer build added). That tolerance is a property of the *pair* of
-reports and cannot be expressed on one, so the canonical `lvs` view applies
-only the static exclusion set. Consequence: two canonical `lvs` views
-produced by the same build compare exactly, but across a build that added an
-`options` key `--rerun` tolerates the addition and a whole-file diff of two
-canonical views does not.
+**`lvs` and `equiv` caveat.** `klt lvs --check … --rerun` additionally
+tolerates fields the *committed* report never carried (issues #1952/#2692 —
+e.g. an `options` key a newer build added), and so does `klt equiv --check …
+--rerun` for the `coverage` block and `provenance.input.source_hashes` a
+report committed before #11252 lacks. That tolerance is a property of the
+*pair* of reports and cannot be expressed on one, so the canonical `lvs` and
+`equiv` views apply only the static exclusion set. Consequence: two
+canonical views produced by the same build compare exactly, but across a
+build that added such a key `--rerun` tolerates the addition and a
+whole-file diff of two canonical views does not.
 
 Not covered: `klt signoff --check` (one mode, its own two-stage strip) and
 `klt sim` / `klt pex` (no `--rerun` view to mirror).

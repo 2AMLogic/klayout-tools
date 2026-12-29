@@ -1,4 +1,4 @@
-"""One-read status reuse for the ``--resume`` harvest (issue #8441).
+"""Status and contract probes before a resumed fleet is planned.
 
 The harvest probes a shard's ``status.json`` to learn whether the job is
 terminal, then collects a terminal one through the attach machinery -- whose
@@ -12,9 +12,14 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
 from typing import Any
 
-from . import remote_transport, sim_batch
+from . import remote_transport, sim_batch, sim_batch_shard_map
+from ._broken_pipe import print_diagnostic
+from .sim_batch_launch_record import shard_launch_unconfirmed
+from .sim_batch_launch_seen import observed_state
+from .sim_batch_resume_map import _entry_index, observe_resume_state
 
 
 def reusing_status(
@@ -45,3 +50,62 @@ def reusing_status(
         return sim_batch._run_subprocess(argv, timeout_s)
 
     return run
+
+
+def _skip_notice(entry: dict[str, Any], reason: str) -> None:
+    """One stderr line for a shard the harvest leaves for the dispatch
+    (issue #7115): a silent skip is indistinguishable from no probe."""
+    print_diagnostic(
+        f"klt sim: notice: --resume did not harvest shard "
+        f"{_entry_index(entry)} (job {entry.get('job_id')}): {reason}"
+    )
+
+
+def _reattach_notice(job_id: str, exc: Exception) -> None:
+    """Report the job and cause of a failed re-attach."""
+    print_diagnostic(
+        f"klt sim: notice: --resume could not re-attach to shard job {job_id} ({exc})"
+    )
+
+
+def expired_interruption(config: sim_batch.BatchConfig, entry: dict[str, Any]) -> bool:
+    return config.interrupted_grace_s > 0 and bool(
+        entry.get(sim_batch_shard_map.INTERRUPTED_GRACE_EXPIRED)
+    )
+
+
+def terminal_resume_status(
+    config: sim_batch.BatchConfig,
+    entry: dict[str, Any],
+    probed: dict[str, str | None],
+    publish_map: Callable[[str], None],
+    replacement_jobs: set[str],
+    read_status: Callable[[sim_batch.BatchConfig, str], dict[str, Any] | None],
+) -> dict[str, Any] | None:
+    """Return a status to collect, or leave the outstanding job for dispatch."""
+    job_id = str(entry["job_id"])
+    recheck = expired_interruption(config, entry)
+    if recheck:
+        # Check the contract first so the subsequent status read can catch a
+        # fleet relaunch or completion before admitting a replacement.
+        sim_batch.require_recorded_job(config, job_id)
+    status = read_status(config, job_id)
+    state = observed_state(status)
+    observe_resume_state(entry, state, probed, publish_map)
+    if state in sim_batch.BATCH_TERMINAL_STATES:
+        return status
+    if recheck and state == "interrupted":
+        replacement_jobs.add(job_id)
+        _skip_notice(entry, "still interrupted after its grace; planning a replacement")
+    elif status is None:
+        # An unconfirmed paid launch is never replaced: dispatch waits for it.
+        if not (
+            recheck
+            or shard_launch_unconfirmed(entry)
+            or sim_batch_shard_map.given_up(entry, probed)
+        ):
+            sim_batch.require_recorded_job(config, job_id)
+        _skip_notice(entry, "status unreadable")
+    else:
+        _skip_notice(entry, f"remote state {state}")
+    return None

@@ -30,7 +30,11 @@ The OR joins some side-sharing polygons and leaves others apart -- a cut
 whose triggering corner marks the whole cut and whose adjacent side falls
 short of the minimum is two markers, the cut and the strip -- so
 ``drc._check_rule_on_cell`` records this rule's term without the strict
-merge every other polygon term gets.
+merge every other polygon term gets. gf180mcu's ``CO.6b`` (issue #11309) is
+the statement on a contact, written with ``.polygons(0.001.um)``: that
+argument enlarges each marker by one database unit, the strip reaches the
+cut and the OR makes one marker of them. :class:`ViaSideOverlapSpec` carries
+that enlargement; without it the via rules keep ``.polygons``.
 
 sky130's ``"enclosing_adjacent"`` (the ``via.5a`` family,
 :func:`_run_enclosing_adjacent_check`, #3316) is the special case with both
@@ -83,15 +87,27 @@ class ViaSideOverlapSpec:
     :attr:`~klayout_tools.decks.DrcRule.threshold_dbu` -- requires
     ``threshold_dbu`` on the cut edges adjacent to it.
 
+    ``marker_enlarge_um`` grows each marker polygon by that many micrometres
+    before the two terms are joined, a real distance rescaled against the
+    layout's own dbu like :attr:`~klayout_tools.decks.DerivedLayer.sized_by_um`.
+    gf180mcu's ``CO.6b`` writes the ``Vn.3d`` statement with
+    ``.polygons(0.001.um)``, which the runset applies as a one-database-unit
+    enlargement (issue #11309): a strip then reaches the cut it sits against
+    and the OR joins them into one marker where ``Vn.3d`` reports two.
+    ``0.0`` (the default, every via rule) keeps ``.polygons`` as it is.
+
     An invalid descriptor raises :class:`ValueError` at construction; how it
     combines with its rule is :func:`validate_via_side_overlap`'s to check.
     """
 
     trigger_dbu: int
+    marker_enlarge_um: float = 0.0
 
     def __post_init__(self) -> None:
         if self.trigger_dbu <= 0:
             raise ValueError("trigger_dbu must be positive")
+        if self.marker_enlarge_um < 0:
+            raise ValueError("marker_enlarge_um must not be negative")
 
 
 def validate_via_side_overlap(rule: Any) -> None:
@@ -99,7 +115,9 @@ def validate_via_side_overlap(rule: Any) -> None:
     ``via_side_overlap_spec`` cannot be applied. Same "fail loudly with the
     rule id" contract as ``drc._validate_derived_layer``, and likewise called
     before any layer-presence shortcut, so a bad declaration fails even on a
-    stream that lacks the rule's layers."""
+    stream that lacks the rule's layers. Also covers
+    ``opposite_pair_cut_dbu``, this module's other rule field."""
+    validate_opposite_pair(rule)
     spec = rule.via_side_overlap_spec
     if spec is None and rule.check != CHECK:
         return
@@ -125,21 +143,42 @@ def validate_via_side_overlap(rule: Any) -> None:
 
 def via_side_overlap_fields(rule: Any, nominal_dbu_um: float) -> dict[str, Any]:
     """``--list-rules`` JSON for ``rule.via_side_overlap_spec``: a
-    ``via_side_overlap`` object naming the trigger distance in um. Empty for
-    a rule without one, so no other rule's JSON changes."""
+    ``via_side_overlap`` object naming the trigger distance in um, plus the
+    marker enlargement when the spec sets one. Empty for a rule without one,
+    so no other rule's JSON changes."""
     spec = rule.via_side_overlap_spec
     if spec is None:
         return {}
-    return {CHECK: {"trigger_um": round(spec.trigger_dbu * nominal_dbu_um, 9)}}
+    fields: dict[str, Any] = {"trigger_um": round(spec.trigger_dbu * nominal_dbu_um, 9)}
+    if spec.marker_enlarge_um:
+        fields["marker_enlarge_um"] = spec.marker_enlarge_um
+    return {CHECK: fields}
+
+
+def validate_opposite_pair(rule: Any) -> None:
+    """Reject an ``opposite_pair_cut_dbu`` that cannot be applied, with the
+    same "fail loudly with the rule id" contract as
+    :func:`validate_via_side_overlap`."""
+    cut = rule.opposite_pair_cut_dbu
+    if cut is None:
+        return
+    from .drc import DrcError  # local: `drc` imports this module
+
+    if rule.check != "enclosing_adjacent" or cut <= 0:
+        raise DrcError(
+            f"rule '{rule.id}': opposite_pair_cut_dbu must be positive and is "
+            "only valid on 'enclosing_adjacent' checks"
+        )
 
 
 def _run_enclosing_adjacent_check(
-    region: Any, other_region: Any, d: int
+    region: Any, other_region: Any, rule: Any, dbu_scale: float
 ) -> tuple[Any, Any]:
     """``check="enclosing_adjacent"``: sky130's two-adjacent-edges enclosure
     rules (``via.5a``, ``m2.5``, ``via2.5``, ``via3.5``, #3316).
 
     Mirrors ``sky130A_mr.drc``: the cut edges whose enclosure is below ``d``
+    (``rule.threshold_dbu``, scaled by ``dbu_scale`` to the layout's unit)
     (``enclosing_check(...).second_edges``) are tested for a *corner* --
     two short edges meeting at an angle under 100 degrees -- and every cut
     touching such a corner is a violation. So a cut passes when its short
@@ -148,15 +187,36 @@ def _run_enclosing_adjacent_check(
     all yields no edge pair and is not reported here (the sibling
     ``enclosing`` rule already reports an escape).
 
+    With ``rule.opposite_pair_cut_dbu`` (the cut side) the verdict is ``sky130.lydrc``'s
+    ``licon.7`` instead: a cut passes only when the edge parts *not* short
+    still face each other across the cut somewhere (``projection``). The two
+    forms agree while each side's margin is constant. A conductor that steps
+    along a side separates them either way, so neither substitutes for the
+    other. Only cuts with a short edge are candidates: the source also reports
+    an off-size cut with ample margins, or none of this conductor under it,
+    which is the size rule's finding rather than an enclosure one. An off-size
+    cut with a short edge is reported as the source reports it, since sides
+    farther apart than the cut side never pair.
+
     Returns ``(empty EdgePairs, cuts)``: one polygon per offending cut
     (reported through ``run_drc``'s polygon-term path), not one entry per
     corner, which is the official deck's per-cut counting.
     """
     import klayout.db as kdb
 
+    d = round(rule.threshold_dbu * dbu_scale)
     short_edges = region.enclosing_check(
         other_region, d, metrics=kdb.Metrics.Projection
     ).second_edges()
+    if rule.opposite_pair_cut_dbu is not None:
+        # `width(cut + 1.dbu, projection)`: far enough to pair a cut's own
+        # opposite edges, too near to reach a legally spaced neighbour's.
+        clear_pairs = (other_region.edges() - short_edges).width_check(
+            round(rule.opposite_pair_cut_dbu * dbu_scale) + 1,
+            metrics=kdb.Metrics.Projection,
+        )
+        candidates = other_region.interacting(short_edges)
+        return kdb.EdgePairs(), candidates.not_interacting(clear_pairs.polygons())
     corners = short_edges.width_check(
         1, metrics=kdb.Metrics.Euclidian, ignore_angle=100
     )
@@ -199,10 +259,13 @@ def run_via_side_overlap(
     triggering = cut_edges.not_outside(facing.edges())
     inside = triggering.extended_in(tolerance)
     adjacent = cut_edges.interacting(inside).not_(triggering)
+    # `.polygons(0.001.um)`: the runset's argument is an enlargement in the
+    # layout's database units, which `polygons` without one does not apply.
+    enlarge = _foundry_dbu(spec.marker_enlarge_um, dbu)
     meeting = triggering.width_check(
         tolerance, ignore_angle=_MEETING_ANGLE_DEG
-    ).polygons()
+    ).polygons(enlarge)
     markers = adjacent.enclosed_check(
         conductor.edges(), minimum, metrics=kdb.Metrics.Projection
-    ).polygons()
+    ).polygons(enlarge)
     return kdb.EdgePairs(), markers | cut.interacting(meeting)

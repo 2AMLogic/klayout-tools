@@ -55,16 +55,21 @@ def test_check_hashes_published_bytes(tmp_path, capsys, monkeypatch, location):
 
 
 @pytest.mark.parametrize(
-    ("kind", "code", "explanation"),
+    ("kind", "code", "explanation", "override"),
     [
-        ("missing", 4, "missing.spice"),
-        ("external", 4, "--netlist"),
-        ("no-netlist", 0, "--no-netlist"),
-        ("legacy", 0, "no netlist_sha256"),
+        ("missing", 4, "missing.spice", None),
+        ("external", 4, "--netlist", None),
+        ("no-netlist", 0, "--no-netlist", None),
+        ("legacy", 0, "no netlist_sha256", None),
+        # A file the caller named is never left compared against nothing (#10849).
+        ("no-netlist", 4, "--no-netlist", "present"),
+        ("no-netlist", 4, "--no-netlist", "absent"),
+        ("legacy", 4, "no netlist_sha256", "present"),
+        ("legacy", 4, "no netlist_sha256", "absent"),
     ],
 )
 def test_unchecked_netlist_explained_in_both_formats(
-    tmp_path, capsys, kind, code, explanation
+    tmp_path, capsys, kind, code, explanation, override
 ):
     root = _repo(tmp_path / "checkout")
     gds = _layout(root)
@@ -79,6 +84,12 @@ def test_unchecked_netlist_explained_in_both_formats(
     args = ["extract", "--check", str(saved)]
     if kind == "missing":
         args += ["--netlist", str(root / "missing.spice")]
+    named = None
+    if override:
+        named = root / "published.spice"
+        if override == "present":
+            named.write_text("* published netlist\n")
+        args += ["--netlist", str(named)]
 
     assert main([*args, "--format", "json"]) == code
     result = json.loads(capsys.readouterr().out)
@@ -89,6 +100,8 @@ def test_unchecked_netlist_explained_in_both_formats(
     assert row["expected"] == report.get("netlist_sha256")
     assert row["actual"] is None and row["match"] is False
     assert explanation in row["reason"]
+    if named is not None:
+        assert f"no recorded digest to compare {named} against" in row["reason"]
     assert main([*args, "--format", "text"]) == code
     output = capsys.readouterr().out
     assert "[NOT CHECKED] netlist_sha256" in output
@@ -99,6 +112,114 @@ def test_unchecked_netlist_explained_in_both_formats(
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "drifted"
     assert result["checks"][2] == row
+
+
+_INPUT_HINT = "supply the layout as the positional <file> beside --check"
+
+
+@pytest.mark.parametrize("location", ["outside", "unplaced", "moved", "legacy"])
+def test_unlocatable_input_says_to_pass_the_layout(
+    tmp_path, capsys, monkeypatch, location
+):
+    """The input row names its override, as the netlist row does (issue #11243).
+
+    ``outside``: the layout sits in no checkout, so ``file`` is ``external``.
+    ``unplaced``: ``file`` is repo-scoped, but the report moved out of it.
+    ``moved`` and ``legacy``: the layout moved after the report was written.
+    """
+    root = tmp_path / "checkout"
+    if location == "outside":
+        root.mkdir()
+    else:
+        _repo(root)
+    gds = _layout(root)
+    saved = _commit_report(root, capsys, gds)
+    if location == "unplaced":
+        saved = saved.rename(tmp_path / "report.json")
+    report = json.loads(saved.read_text())
+    assert report["file"]["scope"] == ("external" if location == "outside" else "repo")
+    if location == "legacy":
+        report["file"] = report["file"]["path"]
+        saved.write_text(json.dumps(report))
+    if location in ("moved", "legacy"):
+        gds = str(Path(gds).rename(root / "relocated.gds"))
+    recorded = report["provenance"]["input"]["content_hash"]
+    monkeypatch.chdir(root if location == "legacy" else tmp_path)
+    args = ["extract", "--check", str(saved)]
+
+    assert main([*args, "--format", "json"]) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "unverifiable"
+    row = result["checks"][0]
+    assert row["field"] == "provenance.input.content_hash"
+    assert row["status"] == "unverifiable"
+    assert (row["expected"], row["actual"], row["match"]) == (recorded, None, False)
+    assert _INPUT_HINT in row["reason"]
+    assert main([*args, "--format", "text"]) == 4
+    assert (
+        "  [UNVERIFIABLE] provenance.input.content_hash\n"
+        f"      reason:   {row['reason']}\n"
+    ) in capsys.readouterr().out
+
+    args.append(gds)
+    if location in ("outside", "unplaced"):
+        netlist = root / "layout" / "digital" / "block.spice"
+        args += ["--netlist", str(netlist)]
+    assert main([*args, "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["checks"][0] == {
+        "field": "provenance.input.content_hash",
+        "expected": recorded,
+        "actual": recorded,
+        "match": True,
+    }
+    assert main([*args, "--format", "text"]) == 0
+    assert _INPUT_HINT not in capsys.readouterr().out
+
+
+def test_locatable_or_unrecorded_input_carries_no_hint(tmp_path, capsys, monkeypatch):
+    root = _repo(tmp_path / "checkout")
+    gds = _layout(root)
+    saved = _commit_report(root, capsys, gds)
+    monkeypatch.chdir(tmp_path)
+    args = ["extract", "--check", str(saved), "--format", "json"]
+
+    assert main(args) == 0
+    row = json.loads(capsys.readouterr().out)["checks"][0]
+    assert row["match"] is True and "reason" not in row
+    Path(gds).write_bytes(b"changed layout")
+    assert main(args) == 3
+    row = json.loads(capsys.readouterr().out)["checks"][0]
+    assert row["match"] is False and "reason" not in row
+
+    # A missing explicit input still counts as an override.
+    result = extract.check_extract_report(str(saved), input_path="missing.gds")
+    row = result["checks"][0]
+    assert row["status"] == "unverifiable" and "reason" not in row
+
+    # No recorded hash: no argument could complete the check, so no hint.
+    report = json.loads(saved.read_text())
+    del report["provenance"]["input"]["content_hash"]
+    report["file"] = {"path": None, "scope": "external"}
+    saved.write_text(json.dumps(report))
+    assert main(args) == 3
+    row = json.loads(capsys.readouterr().out)["checks"][0]
+    assert row["match"] is False and "reason" not in row
+
+
+def test_deck_drift_wins_over_an_uncompared_netlist_override(
+    tmp_path, capsys, monkeypatch
+):
+    root = _repo(tmp_path / "checkout")
+    saved = _commit_report(root, capsys, _layout(root), "--no-netlist")
+    monkeypatch.setattr(extract, "deck_content_hash", lambda name: "sha256:" + "0" * 64)
+    args = ["extract", "--check", str(saved), "--netlist", "published.spice"]
+
+    assert main([*args, "--format", "json"]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "drifted"
+    assert result["checks"][1]["match"] is False
+    assert main([*args, "--format", "text"]) == 3
+    assert "status: drifted" in capsys.readouterr().out
 
 
 def test_unreadable_netlist_preserves_the_recorded_digest(

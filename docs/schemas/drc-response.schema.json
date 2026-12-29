@@ -86,7 +86,7 @@
       },
       "if": {"required": ["engine"], "properties": {"engine": {"const": "klayout"}}},
       "then": {
-        "description": "Native-KLayout report: no `metrics`; `coverage` additionally lists the RDB `rule_categories`. `engine_deck_errors` appears only when --allow-deck-errors tolerated a failed deck run; `coverage_assertion` only when --expect-rule-categories(-file) was given; current producers include `deck_output` (issue #6613) on every native report as execution evidence. Older reports may omit it.",
+        "description": "Native-KLayout report: no `metrics`; `coverage` additionally lists the RDB `rule_categories`. `engine_deck_errors` appears only when --allow-deck-errors tolerated a failed deck run; `coverage_assertion` only when --expect-rule-categories(-file) was given; current producers include `deck_output` (issue #6613) on every native report as execution evidence, unless `--omit-deck-output` (issue #11117) left it out. Older reports may omit it.",
         "properties": {
           "coverage": {"required": ["rule_categories"]},
           "rule_selection": false,
@@ -311,6 +311,33 @@
         "polygon": {
           "type": ["array", "null"],
           "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+        },
+        "cycle_shapes": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Curated `mask_split` findings only (issue #10984): the shapes of one odd cycle, in cycle order, or the one shape holding a too-narrow notch.",
+          "items": {
+            "type": "object",
+            "required": ["bbox", "polygon"],
+            "properties": {
+              "bbox": {
+                "type": "object",
+                "required": ["left", "bottom", "right", "top"],
+                "properties": {
+                  "left": {"type": "integer"},
+                  "bottom": {"type": "integer"},
+                  "right": {"type": "integer"},
+                  "top": {"type": "integer"}
+                },
+                "additionalProperties": true
+              },
+              "polygon": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+              }
+            },
+            "additionalProperties": true
+          }
         }
       },
       "additionalProperties": true
@@ -324,6 +351,7 @@
         "layers_in_stream_without_rules": {"$ref": "#/$defs/strings"},
         "rules_checked": {"$ref": "#/$defs/strings"},
         "rules_skipped": {"$ref": "#/$defs/strings"},
+        "drm_rule_ids": {"description": "Curated engine only (issue #11142). Deck rule id to the official foundry rule id its provenance cites, for every id in rules_checked, rules_skipped and inapplicable. Ids without provenance are omitted. Informational: does not change `status`, the violations or the exit code.", "type": "object", "additionalProperties": {"type": "string"}},
         "implant_warnings": {
           "description": "SG13G2 selected cells with unimplanted source/drain active under the curated well checks.",
           "type": "array",
@@ -361,7 +389,42 @@
             },
             "additionalProperties": true
           }
+        },
+        "variant_rules": {
+          "description": "Curated engine only (issue #10758); present only when the resolved PDK variant rebound deck rules. One entry per rebound rule, sorted by rule id: the layer and threshold the run used and the official rule id the deck cites for it. Informational: does not change `status`, the violations or the exit code.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/variant_rule_record"}
+        },
+        "unbound_variant_rules": {
+          "description": "Curated engine only (issue #10794); present only when the deck has variant-dependent rules and the run rebound none of them, sorted by rule id. `reason` is `variant_unknown` when no PDK was resolved (`provenance.pdk` is null) or `variant_unbound` when the deck binds nothing for the resolved variant; each entry names the static layer and threshold its rule kept, and `description` is the deck's statement of what was therefore not checked (gf180mcu: the top-metal `MT.1`/`MT.2a` limits). Present whether or not the layer was drawn. Informational: does not change `status`, the violations or the exit code.",
+          "type": "array",
+          "items": {
+            "allOf": [
+              {"$ref": "#/$defs/variant_rule_record"},
+              {
+                "type": "object",
+                "required": ["reason", "description"],
+                "properties": {
+                  "reason": {"type": "string", "enum": ["variant_unknown", "variant_unbound"]},
+                  "description": {"type": "string"}
+                }
+              }
+            ]
+          }
         }
+      },
+      "additionalProperties": true
+    },
+    "variant_rule_record": {
+      "description": "A rule whose value depends on the PDK variant, as `variant_rules` (rebound) and `unbound_variant_rules` (left static) report it: `rule` is the deck's rule id, `layer` the `<layer>/<datatype>` it ran on, the `threshold_um` fields the value it ran with where the check has one, and `source_rule` the official rule id the deck cites for it.",
+      "type": "object",
+      "required": ["rule", "layer", "source_rule"],
+      "properties": {
+        "rule": {"type": "string"},
+        "layer": {"type": "string"},
+        "threshold_um": {"type": "number"},
+        "threshold_max_um": {"type": "number"},
+        "source_rule": {"type": ["string", "null"]}
       },
       "additionalProperties": true
     },
@@ -473,7 +536,7 @@
       "additionalProperties": false
     },
     "deck_output": {
-      "description": "The deck's own captured stdout, kept as additive execution evidence on every `--engine klayout` run that produced a report (issue #6613) -- citable, never a verdict change. `stdout` holds the whole log (work-dir paths scrubbed to a placeholder) or, past the 500-line cap, its tail; `line_count` counts the whole captured stdout, so `truncated: true` means `line_count - 500` lines were dropped. Excluded from the `--rerun` diff.",
+      "description": "The deck's own captured stdout, kept as additive execution evidence on every `--engine klayout` run that produced a report (issue #6613) -- citable, never a verdict change. Absent when the caller passed `--omit-deck-output` (issue #11117), since a log's timing and memory values differ between otherwise identical runs. `stdout` holds the whole log (work-dir paths scrubbed to a placeholder) or, past the 500-line cap, its tail; `line_count` counts the whole captured stdout, so `truncated: true` means `line_count - 500` lines were dropped. Excluded from the `--rerun` diff.",
       "type": "object",
       "required": ["stdout", "truncated", "line_count"],
       "properties": {
@@ -549,7 +612,18 @@
             "name": {"type": ["string", "null"]},
             "source": {"type": ["string", "null"]},
             "version": {"type": ["string", "null"]},
-            "ambiguous_sources": {"$ref": "#/$defs/strings"}
+            "ambiguous_sources": {"$ref": "#/$defs/strings"},
+            "install": {
+              "type": ["object", "null"],
+              "description": "Additive (issue #8007): what the nearest `.pdk-store.json` records about the install that supplied the tree, `{sha256, version, via, synced}` -- each the marker's own non-empty string, or `null` when the marker carries no usable one. `null` when there is no usable marker evidence (so an install without a marker reports its placing tool as unknown rather than implying one), and absent on a report committed before the field or whose `pdk` block was built without it. `sha256` and `version` identify the tree -- equal on every host that resolved the same install -- and `via` names what placed it; `synced` is host-local (issue #11286), so the object can differ across hosts at one pinned install. Path-free: only these four fields travel, never the marker's store key. `--check --rerun` and `klt evidence canonicalize --kind drc` exclude the whole object, so a replay on another host does not drift on it. The raw report shape is unchanged: the object is still emitted as before.",
+              "properties": {
+                "sha256": {"type": ["string", "null"], "description": "The recorded bundle digest (exactly 64 hex digits, case preserved), or `null` when the marker carries no usable one."},
+                "version": {"type": ["string", "null"], "description": "The marker's own version string, or `null`. `provenance.pdk.version` is unchanged by it."},
+                "via": {"type": ["string", "null"], "description": "What placed the tree, as the marker names it (e.g. `artifact-broker`), or `null`."},
+                "synced": {"type": ["string", "null"], "description": "The local PDK store's own sync or install timestamp, the marker's own string, or `null` when the marker carries none. Host-local (issue #11286): it records when *this* host received the tree, not which tree ran, so two hosts that resolved the same pinned install (`sha256`, `version`, `via`) with the same KLayout binary write reports that differ in this one value alone, and the difference never stabilises on a given host pair. It is not evidence about the run: `version` and `sha256` already pin the tree the deck ran against. Compare regenerated reports through the canonical view (`klt evidence canonicalize --kind drc REPORT`), never byte-for-byte; `klt drc --check REPORT --rerun` already excludes the whole `install` object."}
+              },
+              "additionalProperties": true
+            }
           },
           "additionalProperties": true
         },
@@ -561,6 +635,31 @@
             "content_hash": {"type": "string", "pattern": "^sha256:"},
             "released": {"type": "boolean"},
             "options": {"type": "object", "additionalProperties": {"type": "string"}},
+            "defines": {
+              "type": "object",
+              "description": "`--deck-define NAME=VALUE` (issue #11721): a boolean constant the native deck hard-codes was overridden in a scratch copy that `klayout -r` launched instead of the installed deck. `name` and `content_hash` stay the installed deck's; `source_content_hash` equals `content_hash`, `launched_content_hash` is the sha256 of the exact bytes launched, and each `changes[]` entry is one rewrite at its 1-based `line` (`from` the deck's literal, `to` the override). Absent without the flag and on every curated report.",
+              "required": ["source_content_hash", "launched_content_hash", "changes"],
+              "properties": {
+                "source_content_hash": {"type": "string", "pattern": "^sha256:"},
+                "launched_content_hash": {"type": "string", "pattern": "^sha256:"},
+                "changes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "from", "to", "line"],
+                    "properties": {
+                      "name": {"type": "string"},
+                      "from": {"type": "string", "enum": ["true", "false"]},
+                      "to": {"type": "string", "enum": ["true", "false"]},
+                      "line": {"type": "integer", "minimum": 1}
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
             "options_effective": {
               "type": "object",
               "description": "Settings observed in the gf180mcu native runset's startup log. Each property is present only when observed.",

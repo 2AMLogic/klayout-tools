@@ -3,23 +3,38 @@
 
 A verdict depends on every input *file* a side declares, not only its
 ``sources``: the ``liberty``, the ``liberty_fallback`` and the
-``blackbox_verilog`` / ``blackbox_liberty`` lists. ``content_hash`` is not
+``blackbox_verilog`` / ``blackbox_liberty`` lists, and -- on the request
+itself (issue #10176) -- the ``fsm_encoding`` map. ``content_hash`` is not
 widened to cover them -- every committed report re-hashes under it -- so
-they get a digest of their own, recorded beside it and compared by cheap-mode
-``--check`` (``docs/json-contract.md``).
+they get a digest of their own, recorded beside it and compared by
+cheap-mode ``--check`` (``docs/json-contract.md``).
 
 Split out of ``equiv_report`` to keep that module under the file-size
-ceiling. It imports nothing from ``equiv_report``; the report builder and the
-``--check`` body import it.
+ceiling. It imports nothing from ``equiv_report``; the report builder and
+the ``--check`` body import it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any
+import os
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+from typing import Any, TypeVar
 
-from ._provenance import combined_content_hash, content_hash
+from ._digest import content_hash_bytes, sha256_file
 from ._report_verify import get_path, hash_check
+from ._verilog_params import engine_liberty_target
+from .equiv_coverage import source_hashes_by_side
+from .equiv_errors import EquivError
+from .equiv_fsm_encoding import resolve_fsm_encoding
+from .equiv_snapshot import InputSnapshot
+
+_T = TypeVar("_T")
+#: Reads tried before a directory that keeps changing ends the run.
+REVISION_ATTEMPTS = 9
 
 _AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
 _AUX_HASH_KEY = "aux_content_hash"
@@ -30,9 +45,35 @@ _AUX_UNRECORDED_REASON = (
 )
 
 
+def _combined_digest(digests: Sequence[str | None]) -> str | None:
+    """One file's digest as its content hash, several as the order-independent
+    combined one (:func:`klayout_tools._provenance.combined_content_hash`'s
+    recipe, over digests already read); ``None`` if any file was unreadable."""
+    known = [digest for digest in digests if digest is not None]
+    if len(known) != len(digests):
+        return None
+    if len(known) == 1:
+        return f"sha256:{known[0]}"
+    return content_hash_bytes("".join(sorted(known)).encode())
+
+
+def _sources_hash(by_side: dict[str, Any]) -> str | None:
+    """``content_hash`` of the captured per-file ``source_hashes``."""
+    entries = by_side["gold"] + by_side["gate"]
+    return _combined_digest([entry["sha256"] for entry in entries])
+
+
+def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
+    """The ``provenance.input.content_hash`` a fresh run of this request
+    would record -- the one recipe :func:`_build_report` writes for both
+    engines and :func:`check_equiv_report` re-derives **without invoking
+    Yosys**, so a committed report can never drift from its own ``--check``."""
+    return _sources_hash(source_hashes_by_side(gold, gate))
+
+
 def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:
-    """The paths :data:`_AUX_FILE_KEYS` name on the two sides, gold's first --
-    every input file other than ``sources``; empty if the request has none."""
+    """The aux paths the two sides name, gold's first."""
+
     candidates: list[Any] = []
     for side in (gold, gate):
         for key in _AUX_FILE_KEYS:
@@ -41,43 +82,306 @@ def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:
     return [path for path in candidates if path]
 
 
-def _equiv_aux_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
+def _equiv_aux_hash(
+    gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
+) -> str | None:
     """The report's ``provenance.input.aux_content_hash``, or ``None`` when the
     request has no aux input file: one file is its own content hash, several
-    the combined digest."""
-    files = _equiv_aux_files(gold, gate)
-    if not files:
-        return None
-    return content_hash(files[0]) if len(files) == 1 else combined_content_hash(files)
+    the combined digest. The map digest comes from the captured bytes."""
+    digests = []
+    for path in _equiv_aux_files(gold, gate):
+        digest = sha256_file(path)
+        if digest is None:
+            return None
+        digests.append(digest)
+    if fsm_encoding_digest is not None:
+        digests.append(fsm_encoding_digest.removeprefix("sha256:"))
+    return _combined_digest(digests) if digests else None
 
 
 def _equiv_aux_provenance(
-    gold: dict[str, Any], gate: dict[str, Any]
+    gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
 ) -> dict[str, str | None]:
     """What :func:`klayout_tools.equiv_report._build_report` adds to
-    ``provenance.input``: the digest when a side declares an aux file (``null``
+    ``provenance.input``: the digest when the request has an aux file (``null``
     if one is unreadable), nothing -- not even the key -- when none does."""
-    if not _equiv_aux_files(gold, gate):
+    if fsm_encoding_digest is None and not _equiv_aux_files(gold, gate):
         return {}
-    return {_AUX_HASH_KEY: _equiv_aux_hash(gold, gate)}
+    return {_AUX_HASH_KEY: _equiv_aux_hash(gold, gate, fsm_encoding_digest)}
+
+
+def _equiv_input_provenance(
+    gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
+) -> dict[str, Any]:
+    """Every input hash ``provenance.input`` records, read in one go:
+    ``content_hash``, its per-file breakdown ``source_hashes`` (issue #11252)
+    and the aux digest. Each source is read once, and
+    ``content_hash`` is derived from the digests ``source_hashes`` records."""
+    by_side = source_hashes_by_side(gold, gate)
+    return {
+        "content_hash": _sources_hash(by_side),
+        "source_hashes": by_side,
+        **_equiv_aux_provenance(gold, gate, fsm_encoding_digest),
+    }
+
+
+def _link_paths(path: str) -> Iterator[Path]:
+    """Physical symlink paths traversed when opening a file."""
+    pending = [Path(path)]
+    seen: set[Path] = set()
+    while pending:
+        target = pending.pop()
+        for part in (target, *target.parents):
+            if part.is_symlink():
+                link = Path(os.path.realpath(part.parent)) / part.name
+                if link not in seen:
+                    seen.add(link)
+                    yield link
+                    pending.append(link.parent / link.readlink())
+
+
+def _link_states(path: str) -> tuple[int, ...]:
+    """Track links that could be retargeted while the file itself stays intact."""
+    states: list[int] = []
+    for link in _link_paths(path):
+        stat = link.lstat()
+        states.extend((stat.st_dev, stat.st_ino, stat.st_ctime_ns))
+    return tuple(states)
+
+
+def _file_state(path: str) -> tuple[int, ...]:
+    try:
+        stat = os.stat(path)
+        return (
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+            *_link_states(path),
+        )
+    except OSError as exc:
+        raise EquivError(f"could not verify equivalence input '{path}': {exc}") from exc
+
+
+def read_dependencies(
+    path: Path, context: str, tee_log_tokens: Set[str] = frozenset()
+) -> set[Path]:
+    """The files a Yosys run opened, from its ``-E`` make dependency rule."""
+    try:
+        rule = path.read_text(encoding="utf-8").rstrip("\n")
+    except (OSError, UnicodeError) as exc:
+        raise EquivError(
+            f"{context}: cannot read Yosys input dependencies: {exc}"
+        ) from exc
+    _, sep, prerequisites = rule.partition(": ")
+    if not sep or not prerequisites or "\n" in rule:
+        raise EquivError(f"{context}: malformed Yosys input dependencies")
+    # Yosys escapes spaces with a backslash. Quotes, dollars and colons are
+    # literal filename characters in its dependency output.
+    names = {
+        token.replace(r"\ ", " ")
+        for token in re.findall(r"(?:\\ |[^ ])+", prerequisites)
+    }
+    # Generated tee logs appear with their script quotes in the dependency rule.
+    return {Path(name).absolute() for name in names - tee_log_tokens}
+
+
+@dataclass(frozen=True)
+class DependencyRevision:
+    files: dict[str, tuple[int, ...]]
+    directories: dict[str, tuple[int, int, int]]
+
+
+def dependency_revision(
+    deps: Path, script_path: str, context: str, private_root: str | None
+) -> DependencyRevision:
+    """:func:`input_revision` of the inputs a Yosys run opened. A later read
+    must have this same dependency set and these same identities."""
+    paths = read_dependencies(deps, context) - {Path(script_path).absolute()}
+    return input_revision(paths, context, private_root)
+
+
+def input_revision(
+    paths: set[Path], context: str, private_root: str | None
+) -> DependencyRevision:
+    """What must hold still for two reads of ``paths`` to see the same inputs.
+
+    File change times catch edits and replacement even when bytes are restored.
+    Check the directory chain too: moving a directory away and back can
+    substitute every file underneath without modifying the original files.
+    """
+    files = {str(path): _file_state(str(path)) for path in paths}
+    try:
+        locations = paths | {path.resolve(strict=True) for path in paths}
+        locations.update(link for path in paths for link in _link_paths(str(path)))
+        # Declared inputs already live in a private, immutable mirror. Only
+        # paths that escape it need directory-change evidence on the live
+        # filesystem, including external targets reached through mirror links.
+        if private_root is not None:
+            root = Path(private_root)
+            locations = {path for path in locations if not path.is_relative_to(root)}
+        directories = {
+            parent.resolve(strict=True) for path in locations for parent in path.parents
+        }
+        # Include the physical ancestors of symlink targets as well.
+        directories.update(
+            ancestor
+            for directory in list(directories)
+            for ancestor in directory.parents
+        )
+        directory_states = {}
+        for directory in directories:
+            stat = directory.stat()
+            directory_states[str(directory)] = (
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_ctime_ns,
+            )
+    except (OSError, RuntimeError) as exc:
+        raise EquivError(
+            f"{context}: cannot verify dependency directories: {exc}"
+        ) from exc
+    return DependencyRevision(files, directory_states)
+
+
+def read_at_one_revision(
+    paths: Iterable[str | Path], private_root: str | None, read: Callable[[], _T]
+) -> _T:
+    """``read``'s result, repeated until ``paths`` and their directories held
+    still around it. A directory swapped away and back between two files of
+    one read leaves each file's own identity intact (#10887)."""
+    watched = {Path(path).absolute() for path in paths}
+    before = input_revision(watched, "equivalence inputs", private_root)
+    for _ in range(REVISION_ATTEMPTS):
+        result = read()
+        after = input_revision(watched, "equivalence inputs", private_root)
+        if after == before:
+            return result
+        if after.files != before.files:
+            break  # an input itself changed: no retry
+        before = after
+    raise EquivError(
+        "an equivalence input changed during the proof: the inputs could not be "
+        "read at one revision"
+    )
+
+
+def _engine_files(key: str, value: Any) -> list[str]:
+    """The files a side's ``key`` has Yosys open."""
+    files = value if isinstance(value, list) else [value]
+    if "liberty" in key:
+        return [engine_liberty_target(path) for path in files]
+    return files
+
+
+def _mirrored_side(side: dict[str, Any], snapshot: InputSnapshot) -> dict[str, Any]:
+    """``side`` with each input file replaced by its private copy."""
+    mirrored = dict(side)
+    for key in ("sources", *_AUX_FILE_KEYS):
+        value = side.get(key)
+        if value:
+            copies = [snapshot.path(path) for path in _engine_files(key, value)]
+            mirrored[key] = copies if isinstance(value, list) else copies[0]
+    return mirrored
+
+
+def _input_files(side: dict[str, Any]) -> list[str]:
+    return [
+        path
+        for key in ("sources", *_AUX_FILE_KEYS)
+        if side.get(key)
+        for path in _engine_files(key, side[key])
+    ]
+
+
+@dataclass(frozen=True)
+class ProofInputs:
+    """The input hashes, and the private copies they were taken from: ``gold``
+    and ``gate`` are the sides Yosys reads. The request's own files are
+    watched too, since a source can read one that was not declared."""
+
+    hashes: dict[str, Any]
+    file_states: dict[str, tuple[int, ...]]
+    gold: dict[str, Any]
+    gate: dict[str, Any]
+    snapshot: InputSnapshot
+
+    @classmethod
+    def capture(
+        cls,
+        gold: dict[str, Any],
+        gate: dict[str, Any],
+        encoding_digest: str | None = None,
+        scratch_dir: str | None = None,
+    ) -> ProofInputs:
+        paths = gold["sources"] + gate["sources"] + _equiv_aux_files(gold, gate)
+        states = {path: _file_state(path) for path in dict.fromkeys(paths)}
+        files = [os.path.abspath(p) for p in _input_files(gold) + _input_files(gate)]
+        snapshot = InputSnapshot(
+            files, scratch_dir, partial(read_at_one_revision, files, None)
+        )
+        copies = _mirrored_side(gold, snapshot), _mirrored_side(gate, snapshot)
+        try:
+            hashes = _equiv_input_provenance(*copies, encoding_digest)
+        except OSError as exc:
+            raise EquivError(f"could not hash equivalence inputs: {exc}") from exc
+        named = gold["sources"] + gate["sources"]
+        by_side = hashes["source_hashes"]
+        for path, entry in zip(named, by_side["gold"] + by_side["gate"], strict=True):
+            entry["path"] = path
+        return cls(hashes, states, *copies, snapshot)
+
+    def verified_hashes(self) -> dict[str, Any]:
+        for path, before in self.file_states.items():
+            if _file_state(path) != before:
+                name = self.snapshot.restore(path)
+                raise EquivError(f"equivalence input '{name}' changed during the proof")
+        return self.hashes
+
+    def restore_diagnostics(
+        self, diagnostics: list[dict[str, str]]
+    ) -> list[dict[str, str]]:
+        """``diagnostics`` naming the original files, not the private copies."""
+        return [
+            {**entry, "message": self.snapshot.restore(entry["message"])}
+            for entry in diagnostics
+        ]
 
 
 def _equiv_aux_check(
-    committed: dict[str, Any], gold: dict[str, Any], gate: dict[str, Any]
+    committed: dict[str, Any],
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    request: tuple[dict[str, Any], str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]] | None]:
     """The cheap-mode ``(checks, skipped)`` contribution of the aux digest.
 
-    A report carrying it is compared (``drifted`` once a file is gone,
-    ``actual: null``); one that predates it, against a request that declares an
-    aux file, gets a ``skipped`` entry -- partial verification, not drift; a
-    request with no aux file and a report without the field contributes
-    nothing."""
+    A report carrying it is compared (``drifted`` once a side's file is gone,
+    ``actual: null``; a deleted request-level map is a request error instead).
+    One without it, against a request that names a request-level file, is
+    ``drifted`` (``expected: null``): every run that read an ``fsm_encoding``
+    map recorded the digest, so this one proved without it. One that predates
+    it, against a request whose *sides* declare an aux file, gets a ``skipped``
+    entry -- partial verification, not drift. With no aux file and no field,
+    nothing is contributed. ``request`` is ``(document, directory)``."""
+    fsm_encoding_digest = None
+    if request is not None:
+        request_doc, request_dir = request
+        encoding = resolve_fsm_encoding(
+            request_doc, request_dir, request_doc.get("engine", "yosys")
+        )
+        if encoding is not None:
+            fsm_encoding_digest = encoding.digest
     committed_input = get_path(committed, ("provenance", "input"))
     if isinstance(committed_input, Mapping) and _AUX_HASH_KEY in committed_input:
-        actual = _equiv_aux_hash(gold, gate)
+        actual = _equiv_aux_hash(gold, gate, fsm_encoding_digest)
         return [
             hash_check(_AUX_HASH_FIELD, committed_input[_AUX_HASH_KEY], actual)
         ], None
+    if fsm_encoding_digest is not None:
+        actual = _equiv_aux_hash(gold, gate, fsm_encoding_digest)
+        return [hash_check(_AUX_HASH_FIELD, None, actual)], None
     if _equiv_aux_files(gold, gate):
         return [], [{"field": _AUX_HASH_FIELD, "reason": _AUX_UNRECORDED_REASON}]
     return [], None

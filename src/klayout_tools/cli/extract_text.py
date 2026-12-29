@@ -22,11 +22,50 @@ reached the terminal. The report is left as it was given.
 
 from __future__ import annotations
 
+from .._deck_refusal import RegistryRefusal
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
 from ..env_provenance import render_path_field
+from ..extract_base import ExtractError
 from ..extract_output_paths import scope_output_paths
+from ..extract_port_network import port_network_text
 from ._stdout_encoding import escaped
-from .output import emit_success
+from .output import emit_error, emit_success
+
+
+def render_deck_option_error(message: str, exc: BaseException | None) -> str:
+    """Render the registry's fields in the diagnostic appended by extract/pex.
+
+    The refusal is read off the ``__cause__`` chain, so a ``PexError`` that
+    re-raised the extraction failure renders too. In ``klt lvs``, Netgen
+    preserves the chain and the KLayout worker sends the refusal itself as
+    ``LvsError.refusal``. Both rejected ``--deck-option`` entries and unknown
+    ``--label-layer`` roles retain their fields (issues #10859, #10875).
+    Any other error, or one
+    whose message does not end in the refusal, is returned as it is.
+    """
+    while exc is not None and not isinstance(exc, RegistryRefusal):
+        exc = exc.__cause__
+    if exc is None or not exc.fields or not message.endswith(str(exc)):
+        return message
+    rendered = exc.prefix + "".join(
+        escaped(value) + suffix for value, suffix in exc.fields
+    )
+    return message.removesuffix(str(exc)) + rendered
+
+
+def emit_extract_error(exc: ExtractError, format: str) -> int:
+    """Emit the error envelope or the rendered extraction diagnostic."""
+    message = str(exc)
+    if format == "text":
+        message = render_deck_option_error(message, exc)
+    return emit_error(
+        "extract",
+        message,
+        format,
+        code=getattr(exc, "code", None),
+        details=getattr(exc, "details", None),
+        carried=getattr(exc, "carried", ()),
+    )
 
 
 def _print_resistance_paths(parasitics: dict) -> None:
@@ -124,13 +163,19 @@ def _print_substrate_spreading(block: dict | None) -> None:
 
 
 def _print_engine(report: dict) -> None:
-    """Additive (issue #5481): printed only by the ``klayout-runset`` engine,
-    whose report carries ``engine``. A curated-deck report has no such key, so
-    its text output is unchanged -- ``deck`` below names its deck instead."""
-    if not report.get("engine"):
+    """Additive (issue #5481): ``engine``/``deck_vars`` are printed only by
+    the ``klayout-runset`` engine, whose report carries ``engine``; a
+    curated-deck report has no such key, so its text output is unchanged --
+    ``deck`` below names its deck instead. ``deck_file`` is printed whenever
+    the report carries one: the runset's own path, or the deck module a
+    default-engine run was made with (issue #11060)."""
+    engine = report.get("engine")
+    if engine:
+        print(f"engine: {engine}")
+    if report.get("deck_file") is not None:
+        print(f"deck_file: {render_path_field(report.get('deck_file'))}")
+    if not engine:
         return
-    print(f"engine: {report['engine']}")
-    print(f"deck_file: {render_path_field(report.get('deck_file'))}")
     deck_vars = report.get("deck_vars")
     if deck_vars:
         rendered = ", ".join(f"{k}={v}" for k, v in sorted(deck_vars.items()))
@@ -326,6 +371,7 @@ def _print_text(report: dict) -> None:
 
     # Additive (issue #2245): a no-op unless --subcircuit was given.
     _print_subcircuit_text(report.get("subcircuit"))
+    _print_port_network_text(report.get("resistance_subcircuit"))
     # Additive (issue #2722): a no-op unless --hierarchical-cells was given.
     _print_hierarchy_text(report.get("hierarchy"))
 
@@ -431,6 +477,13 @@ def _print_subcircuit_text(subcircuit: dict | None) -> None:
             f"{excluded['capacitance_ff']} fF  "
             f"{excluded['resistance_ohm']} ohm"
         )
+
+
+def _print_port_network_text(block: dict | None) -> None:
+    """Render the `resistance_subcircuit` block (issue #10677); nothing when
+    `--resistance-subcircuit` was not given."""
+    if block is not None:
+        print("\n".join(["", *port_network_text(block)]))
 
 
 def emit_scoped_report(report: dict, layout: str, format: str) -> None:

@@ -1,0 +1,273 @@
+"""Each ``klt equiv`` source digest names the bytes Yosys read (issue #11252),
+and the coverage beside it names only what the pair shares.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import equiv, equiv_coverage, equiv_sequential
+from klayout_tools._digest import sha256_file
+from klayout_tools._verilog_params import yosys_filename
+from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv_aux import read_at_one_revision
+from klayout_tools.equiv_errors import EquivError
+from klayout_tools.equiv_snapshot import InputSnapshot
+
+needs_yosys = pytest.mark.skipif(
+    shutil.which("yosys") is None, reason="yosys is not installed on this machine"
+)
+ENGINES = ["yosys", "yosys-sequential"]
+BUFFER = "module top(input a, output y); assign y = a; endmodule\n"
+INVERTER = BUFFER.replace("= a", "= ~a")
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _request(tmp_path: Path, engine: str, gold: str, gate: str) -> str:
+    request = {
+        "engine": engine,
+        "gold": {"top": "top", "sources": [gold]},
+        "gate": {"top": "top", "sources": [gate]},
+    }
+    return str(_write(tmp_path / "r.json", json.dumps(request)))
+
+
+def _gate_digest(report: dict) -> str:
+    return report["provenance"]["input"]["source_hashes"]["gate"][0]["sha256"]
+
+
+@pytest.mark.parametrize(
+    ("path", "argument"),
+    [
+        ("/a/b.v", "/a/b.v"),
+        ("/a/lane[0].v", r"/a/lane\[0].v"),
+        ("/a/x*?.v", r"/a/x\*\?.v"),
+        ("/a/back\\slash.v", r"/a/back\\slash.v"),
+        ("/a b/c[1].v", r'"/a b/c\[1].v"'),
+        ("/a;b#c.v", '"/a;b#c.v"'),
+    ],
+)
+def test_yosys_filename_is_literal(path, argument):
+    assert yosys_filename(path) == argument
+
+
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("named", "decoy"),
+    [
+        ("lane[0].v", "lane0.v"),
+        ("lane[[:digit:]].v", "lane1.v"),
+        ("lane?.v", "lane1.v"),
+        ("my lanes/a*.v", "my lanes/ab.v"),
+        (r"lane\0.v", "lane0.v"),
+    ],
+)
+def test_pattern_characters_in_a_source_name_are_read_literally(
+    tmp_path, engine, named, decoy
+):
+    _write(tmp_path / "gold.v", BUFFER)
+    _write(tmp_path / named, INVERTER)
+    if not (tmp_path / decoy).exists():
+        _write(tmp_path / decoy, BUFFER)
+    request = _request(tmp_path, engine, "gold.v", named)
+
+    report = run_equiv(request)
+
+    assert report["status"] == "counterexample"
+    assert _gate_digest(report) == sha256_file(str(tmp_path / named))
+
+
+@needs_yosys
+@pytest.mark.parametrize(
+    ("engine", "driver"),
+    [("yosys", equiv), ("yosys-sequential", equiv_sequential)],
+)
+def test_directory_swapped_and_restored_cannot_change_what_is_proved(
+    tmp_path, monkeypatch, engine, driver
+):
+    _write(tmp_path / "gold.v", BUFFER)
+    design = _write(tmp_path / "build" / "design.v", INVERTER)
+    _write(tmp_path / "other" / "design.v", BUFFER)
+    request = _request(tmp_path, engine, "gold.v", "build/design.v")
+    launch = driver._run_yosys_subprocess
+
+    def swapped(*args):
+        (tmp_path / "build").rename(tmp_path / "parked")
+        (tmp_path / "other").rename(tmp_path / "build")
+        try:
+            return launch(*args)
+        finally:
+            (tmp_path / "build").rename(tmp_path / "other")
+            (tmp_path / "parked").rename(tmp_path / "build")
+
+    monkeypatch.setattr(driver, "_run_yosys_subprocess", swapped)
+    report = run_equiv(request)
+
+    assert report["status"] == "counterexample"
+    assert _gate_digest(report) == sha256_file(str(design))
+
+
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+def test_relative_reads_resolve_and_the_private_copy_is_removed(tmp_path, engine):
+    _write(tmp_path / "rtl" / "near.vh", "`define NEAR a\n")
+    _write(tmp_path / "inc" / "up.vh", "`define UP b\n")
+    _write(tmp_path / "rtl" / "rom" / "bits.hex", "1\n0\n")
+    rtl = """\
+`include "near.vh"
+`include "../inc/up.vh"
+module top(input a, input b, output y);
+  reg rom [0:1];
+  initial $readmemh("rom/bits.hex", rom);
+  assign y = rom[`NEAR] ^ `UP;
+endmodule
+"""
+    _write(tmp_path / "rtl" / "gold.v", rtl)
+    _write(tmp_path / "rtl" / "gate.v", rtl)
+    request = _request(tmp_path, engine, "rtl/gold.v", "rtl/gate.v")
+
+    report = run_equiv(request)
+
+    assert report["status"] == "equivalent"
+    assert list(tmp_path.glob(".klt/equiv/runs/*/klt-equiv-inputs-*")) == []
+    script = Path(report["artifacts"]["script_path"]).read_text(encoding="utf-8")
+    assert f"read_verilog -nowb {tmp_path / 'rtl' / 'gold.v'}\n" in script
+    assert "klt-equiv-inputs-" not in json.dumps(report)
+    committed = _write(tmp_path / "report.json", json.dumps(report))
+    assert check_equiv_report(str(committed), request)["status"] == "match"
+
+
+def test_an_input_edited_during_a_guarded_read_is_not_retried(tmp_path):
+    source = _write(tmp_path / "top.v", BUFFER)
+    reads = []
+
+    def read():
+        reads.append(source.write_text(BUFFER + "\n"))
+
+    with pytest.raises(EquivError, match="read at one revision"):
+        read_at_one_revision([source], None, read)
+    assert len(reads) == 1
+
+
+def test_mirror_links_to_undeclared_neighbours_are_relative(tmp_path):
+    source = _write(tmp_path / "rtl" / "top.v", BUFFER)
+    neighbour = _write(tmp_path / "rtl" / "near.vh", "")
+
+    snapshot = InputSnapshot([str(source)], str(tmp_path))
+
+    link = Path(snapshot.path(str(neighbour)))
+    assert not os.path.isabs(os.readlink(link))
+    assert link.resolve() == neighbour.resolve()
+    assert not Path(snapshot.path(str(source))).is_symlink()
+
+
+@needs_yosys
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("dependency", ["header", "memory"])
+def test_sources_can_read_dependencies_above_several_parents(
+    tmp_path, engine, dependency
+):
+    rtl = Path("ip/block/rtl")
+    if dependency == "header":
+        data = _write(tmp_path / "cfg.vh", "`define VALUE a\n")
+        gate = '`include "../../../cfg.vh"\n' + BUFFER.replace("= a", "= `VALUE")
+        changed = "`define VALUE ~a\n"
+    else:
+        data = _write(tmp_path / "data.hex", "0\n1\n")
+        gate = BUFFER.replace(
+            "assign y = a;",
+            'reg rom [0:1]; initial $readmemh("../../../data.hex", rom); '
+            "assign y = rom[a];",
+        )
+        changed = "1\n0\n"
+    _write(tmp_path / rtl / "gold.v", BUFFER)
+    _write(tmp_path / rtl / "gate.v", gate)
+    request = _request(tmp_path, engine, str(rtl / "gold.v"), str(rtl / "gate.v"))
+
+    assert run_equiv(request)["status"] == "equivalent"
+    _write(data, changed)
+    assert run_equiv(request)["status"] == "counterexample"
+
+
+def test_unnameable_source_is_refused_before_a_verdict(tmp_path):
+    _write(tmp_path / "gold.v", BUFFER)
+    _write(tmp_path / 'say"cheese.v', BUFFER)
+    request = _request(tmp_path, "yosys", "gold.v", 'say"cheese.v')
+
+    with pytest.raises(equiv.EquivError, match="literal file name"):
+        run_equiv(request)
+
+
+# --------------------------------------------------------------------------- #
+# Coverage names what the pair shares
+# --------------------------------------------------------------------------- #
+
+
+@needs_yosys
+def test_gold_output_the_gate_only_keeps_as_a_wire_is_not_covered(tmp_path):
+    _write(
+        tmp_path / "gold.v",
+        "module top(input a, output y, output z);\n"
+        "  assign z = ~a;\n  assign y = z;\nendmodule\n",
+    )
+    _write(
+        tmp_path / "gate.v",
+        "module top(input a, output y);\n"
+        "  (* keep *) wire z;\n  assign z = ~a;\n  assign y = z;\nendmodule\n",
+    )
+    request = _request(tmp_path, "yosys-sequential", "gold.v", "gate.v")
+
+    report = run_equiv(request)
+
+    assert report["status"] == "equivalent"
+    assert report["coverage"]["output_bits"] == {
+        "count": 1,
+        "ports": [{"name": "y", "width": 1}],
+    }
+
+
+def test_shared_output_of_two_widths_gives_no_output_bits(tmp_path):
+    netlist = _write(
+        tmp_path / "netlist.v",
+        "module gold(y);\n  output [3:0] y;\nendmodule\n"
+        "module gate(y);\n  output [1:0] y;\nendmodule\n",
+    )
+
+    assert equiv_coverage.output_bits(str(netlist)) is None
+
+
+@needs_yosys
+def test_register_with_a_negative_range_is_compared(tmp_path):
+    def flop(name: str) -> str:
+        return (
+            "module top(input clk, input [3:0] d, output [1:0] y, output [1:0] z);\n"
+            f"  reg [-1:-4] {name};\n"
+            f"  always @(posedge clk) {name} <= d;\n"
+            f"  assign y = {name}[-1:-2];\n  assign z = {name}[-3:-4];\n"
+            "endmodule\n"
+        )
+
+    _write(tmp_path / "gold.v", flop("r"))
+    _write(tmp_path / "gate.v", flop("s"))
+    request = _request(tmp_path, "yosys-sequential", "gold.v", "gate.v")
+
+    report = run_equiv(request)
+
+    assert report["status"] == "equivalent"
+    assert report["coverage"]["registers"] == {
+        "gold": 1,
+        "gate": 1,
+        "compared": 1,
+        "names": ["r"],
+    }

@@ -297,45 +297,44 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
         lambda request: sim_twoport.has_noise_request(request.get("analysis")),
     ),
     "mismatch_params": ((0, 9, 3), sim_mismatch_scale.wire_uses_scanned_cards),
+    "filesource_data": ((0, 10, 15), lambda r: bool(r.get("_staged_data_files"))),
     # No entry for `options.measurement_cases` (issue #5731): the expansion is
-    # resolved client-side -- `sim_measurement_template.expand_request` runs
-    # in `load_request` (which `run_sim` calls, passing the loaded request
-    # through to `_prepare_sim_request`) before any
-    # dispatch -- so the forwarded request
+    # resolved client-side -- `sim_measurement_template.expand_request` runs in
+    # `load_request` (which `run_sim` calls, passing the loaded request through
+    # to `_prepare_sim_request`) before any dispatch -- so the forwarded request
     # document carries only the expanded plain `measurements[]` (the option
     # key itself is dropped). An older runner sees an ordinary request.
 }
 
-#: Registry features a runner must be *known* to support (issue #2924):
-#: refuse missing or unreadable versions even under ``warn``. Otherwise an old
-#: worker could omit a metric or simulate undriven stimulus lines (#2977).
-#: ``dual_injection`` is mandatory because an older runner would ignore
-#: ``analysis.passes`` and run a single AC pass or drop ``tian`` (#3161).
-#: ``complex_vectors`` is mandatory because an older runner would return no
-#: sidecar (#3337). ``twoport`` is mandatory because an older runner would
-#: reject the unknown analysis kind or run a plain AC (#3338).
-#: ``twoport_noise`` is mandatory because an older runner would reject
-#: ``analysis.noise`` or omit ``nf_db`` (#3339). ``corners.params`` is
-#: mandatory because an older runner ignores the axis, running one corner per
-#: process x temperature with ``status: pass`` (#4235). ``post_commands`` is
-#: mandatory because an older runner ignores the field, composing the deck
-#: without ``linearize``/``fft`` and evaluating ``expr`` measurements against
-#: the transient plot with ``status: pass`` (#6080).
-#: Older runners drop mismatch_params and run at nominal sigma even when the
-#: report echoes the requested scale, invalidating the negative control (#5486).
-#: The #5645 five (``corners.options``, ``options.nodeset``,
-#: ``options.initial_conditions``, ``analysis_overrides``,
-#: ``analysis.op_check``) are mandatory because each one's post-run
-#: ``*_unsupported_worker`` echo check already hard-fails the whole request
-#: -- mandatory membership mirrors that severity, moving the identical
-#: refusal from after the grid ran to before anything is launched.
-#: ``lossless supply_v corner_id spelling`` (#5870) hard-fails on a post-run
-#: ``supply_precision_unsupported_worker`` echo. Its unreleased registry version
-#: is ``None``, so only that echo applies until a release pins the pre-launch gate.
-#: ``exclusive_bounds`` stops older workers from passing equality at a strict bound.
+#: Registry features a runner must be *known* to support (issue #2924): refuse missing
+#: or unreadable versions even under ``warn``. Otherwise an old worker could omit a
+#: metric or simulate undriven stimulus lines (#2977). ``dual_injection`` is mandatory
+#: because an older runner would ignore ``analysis.passes`` and run a single AC pass or
+#: drop ``tian`` (#3161). ``complex_vectors`` is mandatory because an older runner
+#: would return no sidecar (#3337). ``twoport`` is mandatory because an older runner
+#: would reject the unknown analysis kind or run a plain AC (#3338). ``twoport_noise``
+#: is mandatory because an older runner would reject ``analysis.noise`` or omit
+#: ``nf_db`` (#3339). ``corners.params`` is mandatory because an older runner ignores
+#: the axis, running one corner per process x temperature with ``status: pass``
+#: (#4235). ``post_commands`` is mandatory because an older runner ignores the field,
+#: composing the deck without ``linearize``/``fft`` and evaluating ``expr``
+#: measurements against the transient plot with ``status: pass`` (#6080). Older runners
+#: drop mismatch_params and run at nominal sigma even when the report echoes the
+#: requested scale, invalidating the negative control (#5486). The #5645 five
+#: (``corners.options``, ``options.nodeset``, ``options.initial_conditions``,
+#: ``analysis_overrides``, ``analysis.op_check``) are mandatory because each one's
+#: post-run ``*_unsupported_worker`` echo check already hard-fails the whole request --
+#: mandatory membership mirrors that severity, moving the identical refusal from after
+#: the grid ran to before anything is launched. ``lossless supply_v corner_id
+#: spelling`` (#5870) hard-fails on a post-run ``supply_precision_unsupported_worker``
+#: echo. Its unreleased registry version is ``None``, so only that echo applies until a
+#: release pins the pre-launch gate. ``exclusive_bounds`` stops older workers from
+#: passing equality at a strict bound; ``filesource_data`` (#11656) stops them
+#: launching without the staged data linked.
 _MANDATORY_RUNNER_FEATURES = frozenset(
     {
         "mismatch_params",
+        "filesource_data",
         "_regrade",
         "transfer",
         "snm",
@@ -401,11 +400,14 @@ def _uses_option(name: str) -> Any:
     return lambda request: bool((request.get("options") or {}).get(name))
 
 
-#: Detectors for the :data:`REQUEST_FEATURE_MIN_RUNNER_VERSION` entries that
-#: name a released version (issue #2901), keyed by the registry key's name
-#: before its `` (`` note. A ``None`` (unreleased) entry has no detector on
-#: purpose: it is never turned into "every runner is too old" -- the feature
-#: it describes is already gated by ``analysis_steps`` above.
+def _uses_deck_option(name: str) -> Any:
+    """The option is set on a deck list: the deck-list-scoped rows (#9024)."""
+    return lambda request: bool(request.get("decks")) and _uses_option(name)(request)
+
+
+#: Detectors of the released :data:`REQUEST_FEATURE_MIN_RUNNER_VERSION` rows
+#: (issue #2901), keyed by the key's name before its `` (`` note. An unreleased
+#: (``None``) row has none, so it never means "every runner is too old".
 _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
     "measurements[].expr": _uses_measurement_expr,
     "corners.process[].sections[]": _uses_process_section_objects,
@@ -416,10 +418,8 @@ _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
         "temperature_param" in (request.get("corners") or {})
     ),
     "options.ngspice_init": _uses_option("ngspice_init"),
-    # Deck-list-scoped (issue #9024): a use only when the request is a deck list too.
-    "decks[] options.ngspice_init": lambda request: (
-        bool(request.get("decks")) and _uses_option("ngspice_init")(request)
-    ),
+    "decks[] options.ngspice_init": _uses_deck_option("ngspice_init"),
+    "decks[] options.threads_per_worker": _uses_deck_option("threads_per_worker"),
     "options.ngspice_options": _uses_option("ngspice_options"),
     "options.osdi_preload": _uses_option("osdi_preload"),
     "options.stage_model_inputs": _uses_option("stage_model_inputs"),

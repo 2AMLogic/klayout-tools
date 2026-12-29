@@ -350,6 +350,7 @@ jobs:
             scripts/install-fastcap.sh scripts/_install_common.sh
             scripts/patches/fastcap-2.0-modern-toolchain.patch
             src/klayout_tools/_native.py src/klayout_tools/mom.py src/klayout_tools/mom_spec.py
+            src/klayout_tools/mom_winding.py src/klayout_tools/mom_touchstone.py src/klayout_tools/cli/mom_cmd.py
             src/klayout_tools/yield_analysis.py src/klayout_tools/yield_base.py
             src/klayout_tools/yield_csv_control.py src/klayout_tools/yield_readers.py
             src/klayout_tools/yield_counts.py
@@ -362,9 +363,12 @@ jobs:
             tests/conftest.py tests/helpers/fastcap_oracle.py tests/corpus/statime/
             tests/test_mom.py tests/test_mom_validation.py tests/test_mom_ports_validation.py
             tests/test_mom_layered.py tests/test_mom_layered_spec.py tests/test_mom_layered_native.py
+            tests/test_mom_layered_eddy.py
             tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py
             tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
             tests/test_mom_pypeec_cross_validation.py tests/test_mom_polygon_winding.py
+            tests/test_mom_winding_two_port.py tests/test_mom_python_contract.py tests/helpers/mom_winding_fixtures.py
+            examples/em/spiral_two_port/results.json
             tests/test_gen_spiral_inductor_mom.py tests/test_gen_spiral_inductor.py
             tests/test_gen_spiral_inductor_symmetric.py
             tests/test_gen_spiral_inductor_symmetric_recognition.py
@@ -447,13 +451,15 @@ jobs:
             test_paths: >-
               tests/test_mom.py tests/test_mom_validation.py
               tests/test_mom_layered.py tests/test_mom_layered_spec.py tests/test_mom_layered_native.py
+              tests/test_mom_layered_eddy.py
               tests/test_mom_ports_validation.py
               tests/test_mom_peec_validation.py
               tests/test_mom_fullwave_validation.py
               tests/test_mom_polygon_winding.py
               tests/test_gen_spiral_inductor_mom.py
+              tests/test_mom_winding_two_port.py tests/test_mom_python_contract.py
             extension_module: klt_mom_native
-            no_skip_message: "klt_mom_native did not install -- tests/test_mom.py would have skipped"
+            no_skip_message: "klt_mom_native did not install -- tests/test_mom.py and tests/test_mom_winding_two_port.py would have skipped"
           - crate: yield
             job_name: Native engines (Rust) — yield statistics
             dir: native/yield
@@ -1211,15 +1217,26 @@ jobs:
         run: npm --prefix site test
 
   test:
-    name: Tests (Python ${{ matrix.python-version }})
+    # `Tests (Python 3.12, shard 1/4)`, or `Tests (Python 3.12)` when unsharded.
+    name: Tests (Python ${{ matrix.python-version }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     needs: main-coverage
     if: "!cancelled() && needs.main-coverage.outputs.covered != 'true'"
-    # GitHub-hosted (free on a public repo). These heavy legs ran on
-    # Blacksmith autoscaled runners from 2026-09-24 (#2214) until the
-    # 2026-09-30 org-wide Blacksmith outage; the operator then moved every
-    # public repo to hosted (2AMLogic/2am D5, retiring Blacksmith). Same
-    # runner for same-repo and fork PRs, so there is no fork gate any more.
-    runs-on: ubuntu-24.04
+    # GitHub-hosted (free on a public repo) unless two repository variables say
+    # otherwise. `CI_OVERFLOW` is the maintainers' switch: unset means every job
+    # is hosted; `on` lets jobs go to a self-hosted pool while `CI_OVERFLOW_STATE`
+    # is `aws`, which a controller sets when hosted jobs are queueing;
+    # `trial:<branch>` sends only that branch's pull requests. Delete it to go back.
+    # A fork's pull request always runs hosted. So does a merge group, unless
+    # `CI_OVERFLOW_MERGE_GROUPS` is `on`: the pool's machines can be reclaimed
+    # mid-job, and one lost job drops the pull request from the queue.
+    # tests/test_ci_overflow.py checks every case.
+    runs-on: >-
+      ${{ (github.event_name == 'push'
+      || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'merge_group' && vars.CI_OVERFLOW_MERGE_GROUPS == 'on'))
+      && ((vars.CI_OVERFLOW == 'on' && vars.CI_OVERFLOW_STATE == 'aws')
+      || (github.event_name == 'pull_request' && vars.CI_OVERFLOW == format('trial:{0}', github.head_ref)))
+      && fromJSON('["self-hosted", "ci-spot-public"]') || 'ubuntu-24.04' }}
     # Explicit bound (issue #1009) so a stuck runner or hung step fails
     # outright instead of silently riding the platform default of 360
     # minutes. Sized 2026-11-17 (issue #6061) from fresh measurements:
@@ -1247,9 +1264,59 @@ jobs:
         # including setup (run 46760128847). The 3.14 job with file-level
         # xdist took 21 minutes in the next merge group (run 46760189277).
         # Add a leg when the package commits to supporting another interpreter.
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        #
+        # The legs depend on the event (#9369, #11405):
+        #   pull_request  3.10 and 3.12, two shards each. 3.11, 3.13 and 3.14
+        #                 run in the merge group.
+        #   merge_group   all five versions, sharded. 3.12 also collects
+        #                 coverage, which makes it the slowest version, so it
+        #                 gets four shards and the others two.
+        #   push (uncovered), schedule  all five versions, unsharded. The daily
+        #                 run is the one that still sees interactions between
+        #                 tests in different shards (CI principles rule 10).
+        # A shard is a subset of the test files (tests/_sharding.py): the
+        # shards of one version run every file exactly once.
+        # tests/test_ci_test_sharding.py checks these lists.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+          {"python-version": "3.10", "shard": 1, "shards": 2},
+          {"python-version": "3.10", "shard": 2, "shards": 2},
+          {"python-version": "3.12", "shard": 1, "shards": 2},
+          {"python-version": "3.12", "shard": 2, "shards": 2}
+          ]' || github.event_name == 'merge_group' && '[
+          {"python-version": "3.10", "shard": 1, "shards": 2},
+          {"python-version": "3.10", "shard": 2, "shards": 2},
+          {"python-version": "3.11", "shard": 1, "shards": 2},
+          {"python-version": "3.11", "shard": 2, "shards": 2},
+          {"python-version": "3.12", "shard": 1, "shards": 4},
+          {"python-version": "3.12", "shard": 2, "shards": 4},
+          {"python-version": "3.12", "shard": 3, "shards": 4},
+          {"python-version": "3.12", "shard": 4, "shards": 4},
+          {"python-version": "3.13", "shard": 1, "shards": 2},
+          {"python-version": "3.13", "shard": 2, "shards": 2},
+          {"python-version": "3.14", "shard": 1, "shards": 2},
+          {"python-version": "3.14", "shard": 2, "shards": 2}
+          ]' || '[
+          {"python-version": "3.10", "shard": 1, "shards": 1},
+          {"python-version": "3.11", "shard": 1, "shards": 1},
+          {"python-version": "3.12", "shard": 1, "shards": 1},
+          {"python-version": "3.13", "shard": 1, "shards": 1},
+          {"python-version": "3.14", "shard": 1, "shards": 1}
+          ]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Add the hosted-image packages this runner lacks
+        # Only on the overflow pool: its image is plain Ubuntu 24.04 with build
+        # tools. These are on GitHub's image and are used here: tclsh, 7z, and
+        # the libraries the cached Yosys was linked against.
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 5
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          scripts/ci-apt-install.sh tcl tk libreadline8t64 libffi8 zlib1g libicu74 \
+            p7zip-full xz-utils file time m4 python-is-python3
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -1727,18 +1794,29 @@ jobs:
         # pinning/echo tests (issue #423 AC #4) -- including that two runs of
         # the same seeded request reproduce identical `tests[]` content.
         #
-        # Coverage (issue #3223): COV_ARGS is non-empty on the 3.12 leg only
-        # (one leg, to respect the wall-clock budget), and only on merge_group
-        # and push-to-main runs -- not on pull_request (issue #8489: --cov made
-        # this the slowest leg of every PR push). It adds --cov and a JSON
-        # report that the three steps below publish and gate. A PR run writes
-        # no coverage.json, so those steps skip, and a floor breach surfaces in
-        # the merge queue (the group is ejected), not on the PR. Config lives
-        # in pyproject.toml's [tool.coverage.*]; see
-        # docs/guides/test-coverage.md.
+        # Coverage (issue #3223): COV_ARGS is non-empty on the 3.12 legs only,
+        # and never on pull_request (issue #8489: --cov made this the slowest
+        # leg of every PR push), so a floor breach surfaces in the merge queue,
+        # not on the PR. A leg writes only its own shard's data; the
+        # `test-coverage` job combines the shards, reports and applies the
+        # floors (#11405). Config lives in pyproject.toml's
+        # [tool.coverage.*]; see docs/guides/test-coverage.md.
+        #
+        # KLT_TEST_SHARD selects this leg's test files (tests/_sharding.py).
         #
         # scripts/ci-pytest-memory.sh prints the runner's peak memory after
         # pytest's own output and exits with pytest's status (issue #10648).
+        # It also ends pytest at CI_PYTEST_DEADLINE (issue #11632): three
+        # jobs lost their hosted runner 51, 76 and 88 minutes in, mid-pytest,
+        # with no log. A deadline below the job's 90 minutes makes the next
+        # stall an ordinary red step that names the tests still running and
+        # the memory, disk and load. Sized from the passing `pytest` step
+        # durations of 2026-12-11..28: 11.9-32.5 min on every sharded leg
+        # (pull requests and merge groups) get 45 min; 21.1-65.1 min unsharded
+        # (push and schedule, 3.12 with coverage) get 80. Setup before pytest
+        # is about 1 min warm and ~26 min cold (#6061), so with a cold cache
+        # an unsharded leg that would reach 80 min is ended by the job's own
+        # timeout first; every other leg meets its deadline first.
         run: |
           read -r -a pytest_args <<< "$COV_ARGS $XDIST_ARGS"
           scripts/ci-pytest-memory.sh \
@@ -1747,7 +1825,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
           PDK: sky130A
-          COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=json:coverage.json --cov-report=term' || '' }}
+          COV_ARGS: ${{ matrix.python-version == '3.12' && github.event_name != 'pull_request' && '--cov --cov-report=' || '' }}
+          KLT_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+          # Seconds pytest may run: sharded legs, or unsharded push/schedule.
+          CI_PYTEST_DEADLINE: ${{ matrix.shards > 1 && 2700 || 4800 }}
+          # The figures reach the log this often while pytest runs, so the
+          # log carries them up to its last line if the runner is then lost.
+          CI_MEMORY_EVERY: 300
           # The 3.14 pilot keeps each file's module-scoped fixtures on one worker.
           # Use that scheduling on the other four Python versions as well.
           XDIST_ARGS: -n auto --dist=loadfile --durations=50
@@ -1766,7 +1850,9 @@ jobs:
         # The real frontend must run on the provisioned sv2v/Yosys/sky130
         # worker. Include the CLI evidence for the unpacked-array case
         # (#4277) alongside the netlist reproducibility cases (#5956).
-        if: matrix.python-version == '3.12'
+        # Shard 1 only, so it runs once per CI run: it names its own files and
+        # does not read KLT_TEST_SHARD.
+        if: matrix.python-version == '3.12' && matrix.shard == 1
         run: |
           set -o pipefail
           sv2v --version
@@ -1783,68 +1869,202 @@ jobs:
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
           PDK: sky130A
 
-      - name: Coverage job summary (report-only)
-        # `!cancelled()` so a red pytest still publishes what was measured;
-        # hashFiles guards the legs that did not collect coverage.
-        if: ${{ !cancelled() && matrix.python-version == '3.12' && hashFiles('coverage.json') != '' }}
-        run: python3 scripts/coverage_summary.py coverage.json >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Coverage floor (ratchet)
-        # Issue #3312. Fails when a module's line/branch coverage drops below
-        # its floor in coverage-baseline.json. Only on the leg that measures
-        # coverage, and only when pytest passed (a red run's coverage is
-        # partial and would double-report). Re-seed from completed main runs:
-        # docs/guides/test-coverage.md.
-        if: ${{ success() && matrix.python-version == '3.12' && hashFiles('coverage.json') != '' }}
-        run: python3 scripts/check_coverage_baseline.py coverage.json
-
-      - name: Upload coverage report
-        if: ${{ !cancelled() && matrix.python-version == '3.12' && hashFiles('coverage.json') != '' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: coverage-report
-          path: coverage.json
-          retention-days: 30
-
       - name: klt kb validate
         # Belt-and-suspenders alongside tests/test_kb.py (which calls the same
         # kb.validate_entries() implementation): runs the actual shipped
         # `klt kb validate` entry point so a malformed kb/ entry breaks the
         # build the same way a real user invocation would surface it.
+        # Once per Python version, not once per shard.
+        if: matrix.shard == 1
         run: uv run --frozen --extra dev klt kb validate --format json
+
+      - name: Stage this shard's coverage data
+        # Upload after all validation passed. Move the data out of the checkout
+        # and to a name upload-artifact does not treat as hidden.
+        if: matrix.python-version == '3.12' && github.event_name != 'pull_request'
+        run: mv .coverage "$RUNNER_TEMP/coverage-shard-${{ matrix.shard }}-of-${{ matrix.shards }}.data"
+
+      - name: Upload this shard's coverage data
+        if: matrix.python-version == '3.12' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/coverage-shard-${{ matrix.shard }}-of-${{ matrix.shards }}.data
+          if-no-files-found: error
+          # A full re-run uploads the same name again.
+          overwrite: true
+          retention-days: 7
+
+  test-coverage:
+    name: Tests (coverage)
+    # Combines the 3.12 shards' coverage data and applies the floors (#11405).
+    # Run even after a test failure so this job reports it. PRs collect no
+    # coverage (#8489), and a covered push already passed its merge group.
+    needs: [main-coverage, test]
+    if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && github.event_name != 'pull_request'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require a successful test matrix
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          if [ "$TEST_RESULT" != success ]; then
+            echo "::error::The test matrix reported '$TEST_RESULT'. Every shard must pass before combining coverage."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          # The 3.12 test leg saves this key on main.
+          save-cache: false
+          # The version that measured: branch analysis depends on it.
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --locked --extra dev --extra functional-verification
+
+      - name: Download every shard's coverage data
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-data-shard-*
+          path: ${{ runner.temp }}/coverage-shards
+          merge-multiple: true
+
+      - name: Combine the shards
+        # Fails unless shards 1..N are all there; see the script.
+        run: |
+          uv run --frozen --extra dev --extra functional-verification \
+            python scripts/ci_combine_coverage.py "$RUNNER_TEMP/coverage-shards" --json coverage.json
+
+      - name: Coverage job summary (report-only)
+        run: python3 scripts/coverage_summary.py coverage.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Coverage floor (ratchet)
+        # Issue #3312. Fails when a module's line/branch coverage drops below
+        # its floor in coverage-baseline.json. Re-seed from completed main
+        # runs: docs/guides/test-coverage.md.
+        run: python3 scripts/check_coverage_baseline.py coverage.json
+
+      - name: Upload coverage report
+        # Also when the ratchet failed: that is when the report is wanted.
+        if: ${{ !cancelled() && hashFiles('coverage.json') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: coverage.json
+          overwrite: true
+          retention-days: 30
 
   test-gate:
     name: Tests (gate)
-    # The one stable check the `main` ruleset is meant to require in place of
-    # the five per-version `Tests (Python x.y)` contexts (#9367, PR 1). Once
-    # the operator swaps the ruleset, the `test` matrix can change shape
-    # (#9369) without leaving PRs pending on a check name that no longer
-    # exists.
+    # The one stable check the `main` ruleset requires for the whole suite
+    # (#9367), so the `test` matrix can change shape without leaving PRs
+    # pending on a check name that no longer exists.
     #
     # `if: always()` with no `covered` test, unlike every other job that
     # `needs:` the probe: this check must REPORT on every event, including a
     # covered push, because GitHub holds a merge group for a required check
-    # that never reports. scripts/ci-test-gate.sh is the verdict, fail-closed:
-    # it passes only when every test leg succeeded, or when a probe that
-    # itself succeeded reported covered=true and the legs were skipped. A
-    # failed, cancelled or uncovered-skipped matrix fails it (CI principles
-    # rules 6 and 7).
-    needs: [main-coverage, test]
+    # that never reports. The step's `run:` script is the verdict, fail-closed:
+    # it passes only when every test leg and the coverage job succeeded (a PR
+    # has no coverage job), or when a successful push probe reported
+    # covered=true and both were skipped. Anything failed, cancelled or skipped
+    # without that cover fails it (CI principles rules 6 and 7).
+    #
+    # No checkout (issue #11671). The verdict reads the five `needs`/event
+    # inputs and no repository data, so the verdict IS the step's `run:`
+    # script rather than a file the job would have to fetch first, and this
+    # job fetches nothing. It used to check out only to run
+    # scripts/ci-test-gate.sh, which put a fetch between the legs and their
+    # verdict: PR #11499's CI run 52233942202 (attempt 1, 2026-12-28) had all
+    # four Python shards and Lint green and still lost this required check
+    # when the shallow fetch never returned. #11566's two-minute checkout
+    # bound did its job -- it failed the step as a named `failure` at
+    # 07:30:28 UTC instead of a `cancelled` job -- but the verdict step was
+    # still `skipped`, so only a rerun could report. A bound names that
+    # failure; having no fetch removes it. tests/test_ci_test_gate.py runs
+    # this exact `run:` text from an empty directory and fails if any `uses:`
+    # step ever returns to this job.
+    needs: [main-coverage, test, test-coverage]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
       - name: Did every Tests (Python) leg pass?
         # GATES -- do not add continue-on-error, and do not pipe the script.
         env:
           MAIN_COVERAGE_RESULT: ${{ needs.main-coverage.result }}
           COVERED: ${{ needs.main-coverage.outputs.covered }}
           TEST_RESULT: ${{ needs.test.result }}
-        run: scripts/ci-test-gate.sh
+          COVERAGE_RESULT: ${{ needs.test-coverage.result }}
+          EVENT_NAME: ${{ github.event_name }}
+        # The pass/fail rule behind this job (issue #9367). Inputs, from the
+        # `env:` above:
+        #   MAIN_COVERAGE_RESULT   needs.main-coverage.result
+        #   COVERED                needs.main-coverage.outputs.covered
+        #                          ('' when the probe job never answered)
+        #   TEST_RESULT            needs.test.result -- a matrix job's
+        #                          aggregate, so `success` means EVERY version
+        #                          and shard succeeded
+        #   COVERAGE_RESULT        needs.test-coverage.result -- the job that
+        #                          combines the 3.12 shards' coverage and
+        #                          applies the floors
+        #   EVENT_NAME             github.event_name
+        #
+        # Pass -- an allow-list; nothing else passes:
+        #   1. TEST_RESULT and COVERAGE_RESULT are both success.
+        #   2. EVENT_NAME is pull_request, TEST_RESULT is success and
+        #      COVERAGE_RESULT is skipped: a PR run collects no coverage (#8489).
+        #   3. On push, MAIN_COVERAGE_RESULT is success, COVERED is true, and
+        #      TEST_RESULT and COVERAGE_RESULT are both skipped: the probe
+        #      verified that the pushed commit already passed its merge group (#8483).
+        # Fail (exit 1): every other combination -- a failed, cancelled or
+        #      uncovered-skipped job, and a `covered=true` from a probe job
+        #      that did not succeed. CI principles rules 6 and 7: a check that
+        #      did not run must not read as a check that passed.
+        # A red probe does not by itself fail the gate when the suite ran and
+        #      passed: `test` runs on a red probe (its `if:` is `!cancelled()`),
+        #      so that commit is verified, and the probe's own red job is what
+        #      surfaces the probe.
+        # Exit: 0 pass, 1 gate failed, 2 input missing. Stdlib bash only.
+        run: |
+          set -eu
+
+          for input in MAIN_COVERAGE_RESULT TEST_RESULT COVERAGE_RESULT EVENT_NAME; do
+            if [ -z "${!input:-}" ]; then
+              echo "::error::Tests (gate): ${input} is unset, so the verdict cannot be read. Failing closed."
+              exit 2
+            fi
+          done
+
+          probe="$MAIN_COVERAGE_RESULT"
+          covered="${COVERED:-}"
+          suite="$TEST_RESULT"
+          floors="$COVERAGE_RESULT"
+          state="event=${EVENT_NAME}, probe=${probe}, covered='${covered}', test='${suite}', coverage='${floors}'"
+
+          if [ "$suite" = success ] && [ "$floors" = success ]; then
+            echo "Tests (gate): ok -- every Tests (Python) leg and the coverage job succeeded (${state})."
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = pull_request ] && [ "$suite" = success ] && [ "$floors" = skipped ]; then
+            echo "Tests (gate): ok -- every Tests (Python) leg succeeded; a PR run collects no coverage (${state})."
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = push ] && [ "$probe" = success ] && [ "$covered" = true ] &&
+             [ "$suite" = skipped ] && [ "$floors" = skipped ]; then
+            echo "::notice::Tests (gate): the Tests (Python) legs were skipped because this commit already passed its merge group (#8483); the Merge-group coverage probe job names the covering run."
+            exit 0
+          fi
+
+          echo "::error::Tests (gate): FAILED -- this run did not verify the tree (${state}). Required: every Tests (Python) leg and Tests (coverage) succeeded (a PR run has no coverage job), or a successful push probe reported covered=true and they were skipped. Re-run in place with: gh run rerun --failed <run-id> (do not cancel the run)."
+          exit 1
 
   test-numerical:
     name: Tests (numpy cross-check)
@@ -2520,6 +2740,43 @@ jobs:
     # over four runs on a shared 8-vCPU dispatch worker (2026-12-22): far
     # inside the 900 s row, which is left alone.
     #
+    # Issue #10166: the job also runs, as a whole file, the native ``DF.9``
+    # regression of the tap-pad module,
+    #   tests/test_gen_tap_pads_native.py
+    # Both of its tests gate on the same binary and the same ``gf180mcuD``
+    # install as the cross-check files (a whole file: every test in it gates
+    # on that tier and nothing else). The generators size their tap pads to the
+    # PDK's minimum COMP area, a rule the curated deck does not transcribe, so
+    # this deck is the only thing that can report an undersized pad. The 5
+    # tests took 34-40 s of pytest on a shared dispatch worker under load
+    # (KLayout 0.30.12, deck ``threads=2``, 2026-12-21): inside the 900 s
+    # row, which is left alone.
+    #
+    # Issue #11258: the job also runs, by node id, the native cross-check of
+    # the moscap `DF.1c` module,
+    #   tests/test_drc_gf180mcu_moscap.py::test_df1c_matches_native_deck
+    # which runs the golden moscap fixtures through the foundry `DF.1c`
+    # (`comp.and(mos_cap_mk).width(1.um, euclidian)`) next to the curated
+    # deck's `comp.width.moscap.1`, and is parametrized over `violate` and
+    # `clean`. No workflow named the module, so the node was collected and
+    # skipped on every leg: the same gap #8443 closed for the native-deck
+    # files. It gates on the same binary (the same 0.30.9 floor) and on the
+    # `gf180mcuA` family main script where the entries above read
+    # `gf180mcuD`. That takes no new provisioning: the enable step puts up
+    # all four variants (gf180mcuA..D, see the GF180MCU_LIBS note in `env`),
+    # `tech/drc/gf180mcu.drc` sits in the `common` payload their libs.tech
+    # share, and the runset reads no libs.ref library -- the node passed
+    # against a scratch store holding only this job's two libraries. A node
+    # id rather than the whole file: the module's other tests need no PDK
+    # and run in the `test` matrix. The 2 tests took 15-18 s of pytest on a
+    # shared dispatch worker under load (KLayout 0.30.12, 2026-12-25). On
+    # the node's first CI run (PR #11276, run 51855302205, GitHub-hosted
+    # ubuntu-24.04, warm .deb/PDK/uv caches) the job took 504 s and its
+    # pytest step 458 s: 343 passed, 0 skipped, in 457 s of pytest, where
+    # main's six previous merge-group runs passed 341 in 495-661 s -- the
+    # pair sits inside the runner-to-runner spread, and far inside the 900 s
+    # row, which is left alone.
+    #
     # Issue #9466: why this job's KLayout is 0.30.12 and not the apt 0.28.16.
     # The unsalicided-resistor module's `W`-net assertion is version-dependent
     # for `npolyf_u` and `nplus_u`. The deck binds their bulk terminal to its
@@ -2600,7 +2857,14 @@ jobs:
     # .deb/uv caches): 336 s total (329 s active step-sum) -- 298 s of it
     # the pytest step (312 passed, 0 skipped, KLayout 0.28.16), 12 s the
     # offline .deb install, 6 s the cold ciel fetch + unpack.
-    runs-on: ubuntu-24.04
+    # Hosted, or the overflow pool: see the `test` job.
+    runs-on: >-
+      ${{ (github.event_name == 'push'
+      || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'merge_group' && vars.CI_OVERFLOW_MERGE_GROUPS == 'on'))
+      && ((vars.CI_OVERFLOW == 'on' && vars.CI_OVERFLOW_STATE == 'aws')
+      || (github.event_name == 'pull_request' && vars.CI_OVERFLOW == format('trial:{0}', github.head_ref)))
+      && fromJSON('["self-hosted", "ci-spot-public"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       # The same pins .github/actions/setup-sky130a-pdk/action.yml carries
@@ -2636,6 +2900,18 @@ jobs:
       KLAYOUT_DEB_SHA256: 23480767fec91bc9a15e075a9bd6906ba85cd7fdda8b4040dde4ffc95c26a742
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Add the hosted-image packages this runner lacks
+        # Only on the overflow pool: its image is plain Ubuntu 24.04 with build
+        # tools. These are on GitHub's image and are used here: tclsh, 7z, and
+        # the libraries the cached Yosys was linked against.
+        if: runner.environment == 'self-hosted'
+        timeout-minutes: 5
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          scripts/ci-apt-install.sh tcl tk libreadline8t64 libffi8 zlib1g libicu74 \
+            p7zip-full xz-utils file time m4 python-is-python3
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -2891,7 +3167,9 @@ jobs:
         # `nplus_u` and `pplus_u` (#9439). And so does the installed-runset
         # check of the gf180mcu rule-id snapshot (#10208), which skips when
         # the pinned runset is missing -- the guard below turns that skip
-        # red like any other.
+        # red like any other. And so does the tap pads' own `DF.9` regression,
+        # as a whole file (#10166). The moscap `DF.1c` cross-check runs by
+        # node id (#11258) because its module's other tests need no PDK.
         shell: bash
         timeout-minutes: 15
         run: |
@@ -2908,6 +3186,8 @@ jobs:
             tests/test_gf180mcu_ppolyf_dw_lvs.py::test_well_connectivity_agrees_with_native_runset \
             tests/test_extract_gf180mcu_unsalicided_resistors.py::test_r_and_w_match_the_native_deck \
             tests/test_drc_gf180mcu_unmodeled_vs_native.py::test_installed_runset_matches_the_snapshot \
+            tests/test_gen_tap_pads_native.py \
+            tests/test_drc_gf180mcu_moscap.py::test_df1c_matches_native_deck \
             -v -rs -o addopts= \
             | tee pytest-native-extraction-cross-check.log
 
@@ -2964,6 +3244,7 @@ jobs:
       - native-extraction-cross-check
       - site
       - test
+      - test-coverage
       - test-numerical
       - action-smoke-test
       - artifact-determinism

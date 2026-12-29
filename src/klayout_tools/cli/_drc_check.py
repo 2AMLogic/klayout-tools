@@ -18,6 +18,7 @@ import argparse
 
 from .. import pdk as pdk_module
 from ..drc import DrcError, check_drc_report, rerun_drc_report
+from ..pdk_root_token import place_pdk_root_token
 from .output import (
     emit_error,
     emit_success,
@@ -32,76 +33,89 @@ EXIT_MATCH = 0
 EXIT_DRIFTED = 3
 
 
+# (argparse destination, boolean switch, error message), in diagnostic order.
+_CHECK_CONFLICTS = (
+    (
+        "keep_deck_artifacts",
+        False,
+        "--keep-deck-artifacts cannot be combined with --check",
+    ),
+    (
+        "omit_deck_output",
+        True,
+        "--omit-deck-output cannot be combined with --check: --check emits "
+        "no run report, and verifies a committed report with or without "
+        "deck_output",
+    ),
+    (
+        "max_violations",
+        False,
+        "--max-violations cannot be combined with --check: --check --rerun "
+        "replays the committed report's own recorded violation cap",
+    ),
+    (
+        "output",
+        False,
+        "-o/--output cannot be combined with --check: --check emits no "
+        "run report to write",
+    ),
+    (
+        "portable_paths",
+        True,
+        "--portable-paths cannot be combined with --check: --check emits "
+        "no run report to rewrite, and verifies a committed report as "
+        "recorded",
+    ),
+    (
+        "waivers",
+        False,
+        "--waivers cannot be combined with --check: --check --rerun "
+        "replays the committed report's own recorded waivers file",
+    ),
+    (
+        "tile",
+        False,
+        "--tile cannot be combined with --check: --check --rerun replays "
+        "the committed report's own recorded tile",
+    ),
+    (
+        "expect_deck_hash",
+        False,
+        "--expect-deck-hash cannot be combined with --check: --check "
+        "verifies the committed report's own recorded deck hash",
+    ),
+    (
+        "rules",
+        False,
+        "--rules cannot be combined with --check: --check --rerun replays "
+        "the committed report's own recorded rule selection",
+    ),
+    (
+        "deck_define",
+        False,
+        "--deck-define cannot be combined with --check: --check --rerun "
+        "replays the committed report's own recorded overrides "
+        "(provenance.deck.defines)",
+    ),
+)
+
+
 def _reject_conflicting_args(args: argparse.Namespace) -> int | None:
     """Reject fresh-run options that conflict with verifying a saved report."""
-    if args.keep_deck_artifacts is not None:
-        return emit_error(
-            "drc", "--keep-deck-artifacts cannot be combined with --check", args.format
-        )
-    if args.max_violations is not None:
-        return emit_error(
-            "drc",
-            "--max-violations cannot be combined with --check: --check --rerun "
-            "replays the committed report's own recorded violation cap",
-            args.format,
-        )
-    if args.output is not None:
-        # Issue #4393: --check emits a verification result, not a run report.
-        return emit_error(
-            "drc",
-            "-o/--output cannot be combined with --check: --check emits no "
-            "run report to write",
-            args.format,
-        )
-    if args.portable_paths:
-        # Issue #8986: the same reasoning as -o/--output -- there is no run
-        # report whose paths to rewrite. --check verifies a committed report
-        # as recorded, portable or not, without the flag.
-        return emit_error(
-            "drc",
-            "--portable-paths cannot be combined with --check: --check emits "
-            "no run report to rewrite, and verifies a committed report as "
-            "recorded",
-            args.format,
-        )
-    if args.waivers is not None:
-        # Issue #3483: like --rules, the waivers a report was run with are
-        # recorded in its provenance and replayed by `--check --rerun`.
-        return emit_error(
-            "drc",
-            "--waivers cannot be combined with --check: --check --rerun "
-            "replays the committed report's own recorded waivers file",
-            args.format,
-        )
-    if args.tile is not None:
-        # Issue #4226: the abutment context a report was run with is
-        # recorded in its `tile` echo and replayed by `--check --rerun`.
-        return emit_error(
-            "drc",
-            "--tile cannot be combined with --check: --check --rerun replays "
-            "the committed report's own recorded tile",
-            args.format,
-        )
-    if args.expect_deck_hash is not None:
-        # Issue #5806: a fresh-run assertion; --check re-verifies the
-        # committed report's own recorded deck hash instead.
-        return emit_error(
-            "drc",
-            "--expect-deck-hash cannot be combined with --check: --check "
-            "verifies the committed report's own recorded deck hash",
-            args.format,
-        )
-    if args.rules is not None:
-        # Issue #2768: `--check` verifies a committed report as it was run;
-        # `--rerun` replays that report's own recorded `rule_selection`, so a
-        # second, argv-supplied selection would be ambiguous.
-        return emit_error(
-            "drc",
-            "--rules cannot be combined with --check: --check --rerun replays "
-            "the committed report's own recorded rule selection",
-            args.format,
-        )
+    for dest, is_switch, message in _CHECK_CONFLICTS:
+        value = getattr(args, dest, None)
+        if value is not None and (not is_switch or value):
+            return emit_error("drc", message, args.format)
     return None
+
+
+def _deck_override(args: argparse.Namespace) -> str | None:
+    """``--deck-file`` as the deck to verify against: a ``$PDK_ROOT/`` token
+    is placed as it is for a run -- against ``--pdk-root`` alone when given,
+    else the host's own roots (issue #11018)."""
+    if args.deck_file is None:
+        return None
+    return place_pdk_root_token(args.deck_file, args.pdk_root)
 
 
 def run_check(args: argparse.Namespace) -> int:
@@ -120,7 +134,7 @@ def run_check(args: argparse.Namespace) -> int:
             result = rerun_drc_report(
                 args.check,
                 input_path=args.file,
-                deck_path=args.deck_file,
+                deck_path=_deck_override(args),
                 pdk_variant=args.pdk,
                 pdk_root=args.pdk_root,
             )
@@ -128,7 +142,7 @@ def run_check(args: argparse.Namespace) -> int:
             result = check_drc_report(
                 args.check,
                 input_path=args.file,
-                deck_path=args.deck_file,
+                deck_path=_deck_override(args),
                 pdk_root=args.pdk_root,
             )
     except DrcError as exc:

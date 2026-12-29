@@ -44,7 +44,7 @@ from .pdk_families import pdk_variant_family
 from .sim_corner_point import CornerPoint
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
-from .sim_mismatch_declarations import library_sections
+from .sim_mismatch_declarations import corner_sections
 
 REQUEST_KEY = "mismatch_sensitivity"
 
@@ -251,6 +251,7 @@ def prepare(
     measurements_spec: list[dict[str, Any]],
     library_context: tuple[Any, ...],
     repo_root: str | None,
+    pdk_root: str | None = None,
 ) -> tuple[str, list[CornerPoint], Plan | None]:
     """Apply ``request.mismatch_sensitivity``: returns ``(netlist_to_dispatch,
     corner_points, plan)`` -- all three unchanged/``None`` when the block is
@@ -258,7 +259,8 @@ def prepare(
 
     ``library_context`` is :func:`sim_mismatch_declarations.gate_context`'s
     ``(points, models.lib ref, resolve)``, so a wrapper is read from exactly
-    the ``.lib`` sections this run's decks select."""
+    the ``.lib`` sections this run's decks select. ``pdk_root`` is what the
+    corners expand a body ``$PDK_ROOT`` include with."""
     from . import env_provenance
 
     spec = request.get(REQUEST_KEY)
@@ -272,7 +274,7 @@ def prepare(
         explicit_points=explicit_points,
     )
     measurement, unit, rows = _validate(spec, measurements_spec)
-    points, models_lib_ref, resolve = library_context
+    points, models_lib_ref, resolve, param_file_ref = library_context
     roots = sim_staging.host_resolved_roots(request)
     try:
         closure = sim_subckt_override.read_closure(netlist_path, roots)
@@ -281,11 +283,10 @@ def prepare(
             name: rewrite.split_instance(hit[3])[1].lower()
             for name, hit in located.items()
         }
-        sources: list[tuple[str, str | None]] = [
-            *library_sections(points, resolve(models_lib_ref), resolve),
-            (netlist_path, None),
-        ]
-        definitions = model.read_wrappers(sources, set(devices.values()))
+        decks = corner_sections(points, resolve(models_lib_ref), resolve)
+        definitions = model.read_wrappers(
+            netlist_path, resolve(param_file_ref), decks, set(devices.values())
+        )
         for name, device in devices.items():
             if device not in definitions:
                 raise SimError(
@@ -305,14 +306,11 @@ def prepare(
         )
         copies = sim_subckt_override.write_closure_copies(
             netlist_path,
-            closure,
             edits,
             work_dir=sim_subckt_override.scratch_dir(),
-            roots=roots,
             top_name="netlist.mismatch-sensitivity.cir",
+            pdk_root=pdk_root or sim_staging.client_pdk_root(),
         )
-        for origin, copy in copies.items():
-            rewrite.absolutize_lib_refs(copy, origin)
     except (sim_subckt_override.OverrideError, model.ModelError) as exc:
         raise SimError(f"{_WHERE}: {exc}") from exc
     probes = []
@@ -339,7 +337,7 @@ def prepare(
         cards=cards,
         bases=bases,
     )
-    return copies[closure[0][0]], expanded, plan
+    return copies[netlist_path], expanded, plan
 
 
 def attach(

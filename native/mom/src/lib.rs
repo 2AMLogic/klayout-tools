@@ -22,6 +22,7 @@ mod geometry;
 pub mod layered;
 mod peec;
 mod solver;
+mod two_port;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -43,7 +44,14 @@ use contract::{
 fn solve_mom_json(request_json: &str) -> PyResult<String> {
     let request: MomRequest = serde_json::from_str(request_json)
         .map_err(|e| PyValueError::new_err(format!("invalid mom request JSON: {e}")))?;
+    let response = solve(request).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&response)
+        .map_err(|e| PyValueError::new_err(format!("failed to serialise mom response: {e}")))
+}
 
+/// The whole `klt mom` solve on a parsed request: the Rust tests' entry
+/// point, so a test exercises the pipeline the Python layer calls.
+fn solve(request: MomRequest) -> Result<MomResponse, String> {
     let medium = request
         .dielectric_stack
         .as_ref()
@@ -53,21 +61,15 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
             medium.validate_conductors(&request.conductors)?;
             Ok::<_, String>(medium)
         })
-        .transpose()
-        .map_err(PyValueError::new_err)?;
+        .transpose()?;
     if request.shunt_only && medium.is_none() {
-        return Err(PyValueError::new_err(
-            "shunt_only requires a dielectric_stack",
-        ));
+        return Err("shunt_only requires a dielectric_stack".to_string());
     }
     if request.shunt_only && !request.ports.is_empty() {
-        return Err(PyValueError::new_err(
-            "shunt_only is incompatible with full-wave ports",
-        ));
+        return Err("shunt_only is incompatible with full-wave ports".to_string());
     }
     let panel_size_um = request.panel_size_um.unwrap_or(DEFAULT_PANEL_SIZE_UM);
-    let panels =
-        geometry::discretize(&request.conductors, panel_size_um).map_err(PyValueError::new_err)?;
+    let panels = geometry::discretize(&request.conductors, panel_size_um)?;
 
     let conductor_count = request.conductors.len();
     let homogeneous = || {
@@ -76,12 +78,10 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
             conductor_count,
             request.background_permittivity,
         )
-        .map_err(PyValueError::new_err)
     };
     let (capacitance_matrix_ff, shunt_sweep) = if let Some(medium) = &medium {
         let (cap, sweep) =
-            solver::shunt::solve(medium, &panels, conductor_count, &request.frequencies_hz)
-                .map_err(PyValueError::new_err)?;
+            solver::shunt::solve(medium, &panels, conductor_count, &request.frequencies_hz)?;
         (cap, Some(sweep))
     } else {
         (homogeneous()?, None)
@@ -89,13 +89,10 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
 
     let (inductance_matrix_nh, resistance_ohm, filament_count) = if request.compute_inductance {
         let filament_size_um = request.filament_size_um.unwrap_or(DEFAULT_FILAMENT_SIZE_UM);
-        let bar_layout = geometry::discretize_bars(&request.conductors, filament_size_um)
-            .map_err(PyValueError::new_err)?;
-        let inductance_matrix_nh = peec::solve_inductance_matrix_nh(&bar_layout, conductor_count)
-            .map_err(PyValueError::new_err)?;
+        let bar_layout = geometry::discretize_bars(&request.conductors, filament_size_um)?;
+        let inductance_matrix_nh = peec::solve_inductance_matrix_nh(&bar_layout, conductor_count)?;
         let resistance_ohm =
-            peec::resistance_ohm(&bar_layout, &request.conductors, conductor_count)
-                .map_err(PyValueError::new_err)?;
+            peec::resistance_ohm(&bar_layout, &request.conductors, conductor_count)?;
         (
             Some(inductance_matrix_nh),
             Some(resistance_ohm),
@@ -106,42 +103,64 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
     };
 
     if !request.ports.is_empty() && request.frequencies_hz.is_empty() {
-        return Err(PyValueError::new_err(
+        return Err(
             "ports requires a non-empty frequencies_hz -- S-parameters are only defined at a \
-             swept frequency",
-        ));
+             swept frequency"
+                .to_string(),
+        );
     }
 
-    let (full_wave_sweep, full_wave_segment_count) =
-        if !request.frequencies_hz.is_empty() && !request.shunt_only {
-            let segment_size_um = request.segment_size_um.unwrap_or(DEFAULT_SEGMENT_SIZE_UM);
-            // The retarded model needs its own homogeneous C. A real projection
-            // of the layered shunt at the first frequency is not that model.
-            let full_wave_cap = if medium.is_some() {
-                Some(homogeneous()?)
-            } else {
-                None
-            };
-            let (points, segment_count) = fullwave::solve_full_wave_sweep(
-                &request.conductors,
-                request.background_permittivity,
-                &request.frequencies_hz,
-                segment_size_um,
-                full_wave_cap.as_ref().unwrap_or(&capacitance_matrix_ff),
-                &request.ports,
-            )
-            .map_err(PyValueError::new_err)?;
-            (Some(points), Some(segment_count))
+    let mut winding_two_port_summary = None;
+    let (full_wave_sweep, full_wave_segment_count) = if !request.frequencies_hz.is_empty()
+        && !request.shunt_only
+    {
+        let segment_size_um = request.segment_size_um.unwrap_or(DEFAULT_SEGMENT_SIZE_UM);
+        // The retarded model needs its own homogeneous C. A real projection
+        // of the layered shunt at the first frequency is not that model.
+        let full_wave_cap = if medium.is_some() {
+            Some(homogeneous()?)
         } else {
-            (None, None)
+            None
         };
+        let (mut points, segment_count) = fullwave::solve_full_wave_sweep(
+            &request.conductors,
+            request.background_permittivity,
+            &request.frequencies_hz,
+            segment_size_um,
+            full_wave_cap.as_ref().unwrap_or(&capacitance_matrix_ff),
+            &request.ports,
+        )?;
+        // The stack's eddy-current correction rides on every point.
+        if let Some(medium) = &medium {
+            layered::eddy::attach_sweep(&mut points, medium, &request.conductors, segment_size_um)?;
+        }
+        // Ports on a lone series winding: the two-port winding model, on top
+        // of both results above and the layered shunt (issue #10061).
+        winding_two_port_summary = two_port::attach(
+            &mut points,
+            &request.conductors,
+            &request.ports,
+            medium.as_ref(),
+            shunt_sweep.as_deref().unwrap_or(&[]),
+        )?;
+        (Some(points), Some(segment_count))
+    } else {
+        (None, None)
+    };
 
     let conductors: Vec<String> = request.conductors.into_iter().map(|c| c.name).collect();
     let mut warnings = solver::physicality_warnings(&capacitance_matrix_ff, &conductors);
     warnings.extend(solver::discretisation_warnings(&panels, &conductors));
     if let Some(medium) = &medium {
         warnings.extend(medium.ground_gap_warnings(&panels, &conductors));
-        warnings.push("dielectric_stack drives quasi-static capacitance and shunt admittance. PEEC and full-wave outputs exclude substrate effects.".into());
+        warnings.push(
+            "dielectric_stack drives quasi-static capacitance, shunt admittance and the \
+             substrate eddy-current correction (full_wave_sweep[].substrate_impedance_*). \
+             Static inductance_matrix_nh/resistance_ohm and the full-wave impedance matrix \
+             themselves exclude substrate effects: add the correction for the layered series \
+             impedance"
+                .into(),
+        );
     }
 
     let response = MomResponse {
@@ -156,10 +175,9 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
         filament_count,
         full_wave_sweep,
         full_wave_segment_count,
+        winding_two_port_summary,
     };
-
-    serde_json::to_string(&response)
-        .map_err(|e| PyValueError::new_err(format!("failed to serialise mom response: {e}")))
+    Ok(response)
 }
 
 /// The `klt_mom_native` Python extension module.

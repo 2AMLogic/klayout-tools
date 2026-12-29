@@ -217,14 +217,16 @@ extend beyond gate" / source-drain overhang, 0.24 µm minimum), `PL.4_LV`
 `PL.5b_LV` (field Poly2 to unrelated/related COMP spacing, 0.10 µm minimum
 each), `CO.7` (COMP contact to Poly2-on-COMP spacing, 0.15 µm minimum), and
 `DF.12` (COMP not covered by Nplus/Pplus is forbidden — a coverage rule, not
-a distance). All six rule ids are DRM rules this repo's curated `gf180mcu`
-deck (`klayout_tools/decks/gf180mcu.py`) does not transcribe at all — see
-[`klt drc`](drc.md)'s "Coverage" section, which lists exactly which
-`PL.*`/`DF.*`/`CO.*` rule ids from the DRM's "7.5 Comp", "7.7 Poly2", and
-"7.12 Contact" chapters *are* modeled (`PL.1`, `PL.3a`; `DF.1a`, `DF.3a`,
-`DF.4d`; `CO.1`-`CO.4`, `CO.6`) — so `klt drc --deck gf180mcu` reporting
-`status: "clean"` never exercised any of the six, and `mos_array`'s gf180mcu
-geometry was never actually margined against them.
+a distance). All six rule ids were, at the time, DRM rules this repo's
+curated `gf180mcu` deck (`klayout_tools/decks/gf180mcu.py`) did not
+transcribe — see [`klt drc`](drc.md)'s "Coverage" section, which lists
+exactly which `PL.*`/`DF.*`/`CO.*` rule ids from the DRM's "7.5 Comp", "7.7
+Poly2", and "7.12 Contact" chapters *are* modeled (`PL.1`, `PL.3a`; `DF.1a`,
+`DF.3a`, `DF.4d`; `CO.1`-`CO.4`, `CO.6`, `CO.7`) — so `klt drc --deck
+gf180mcu` reporting `status: "clean"` never exercised any of the six, and
+`mos_array`'s gf180mcu geometry was never actually margined against them.
+`DF.12` (`comp.coverage.1`, #3587) and `CO.7` (`contact.separation.poly2.1`,
+#11308) are checked by the curated deck now.
 
 **What #1577 changed.** `mos_array`'s (and, since they compose the same
 unit-device drawing, `diff_pair`'s/`esd_device`'s) gf180mcu geometry now
@@ -232,7 +234,8 @@ draws: a gate-pad clearance off the diffusion edge sized past
 `PL.5a_LV`/`PL.5b_LV` (mirroring `sg13g2`'s own #1450 fix); a symmetric
 bottom-edge gate endcap sized past `PL.4_LV`/`DF.6_LV` (the top edge already
 cleared both via the #461 landing pad — only the bottom edge sat flush);
-an extra S/D-contact-to-gate clearance floor sized past `CO.7`; a
+an extra S/D-contact-to-gate clearance floor sized past `CO.7` (now itself
+checked by the curated deck's `contact.separation.poly2.1`, #11308); a
 source/drain implant (`Nplus`/`Pplus`, selected by `flavor`) fully covering
 every drawn unit device's `Comp` body, closing `DF.12`'s unconditional
 coverage requirement; and (for `voltage_flavor: "medium_voltage"`) a wider
@@ -244,7 +247,8 @@ reproduction cited above), not re-derived from a live signoff-deck run —
 place). `klt drc --deck gf180mcu` — this repo's own curated, partial-subset
 deck — stays clean, which was already true before this fix; that check
 alone cannot confirm or deny signoff-deck cleanliness either way, since it
-never transcribed any of the six rules to begin with.
+transcribed none of the six rules at the time (it checks `DF.12` and `CO.7`
+now, and the generated devices clear both).
 
 **What #1580 changed (guard/tap/collector-ring `Comp` coverage).** #1577's
 source/drain implant only covers each unit device's own drawn `active` body
@@ -696,8 +700,10 @@ not yet bound from above.
 A `rows` x `cols` grid of identical unit MOS-like devices (active/diffusion
 strip + poly gate(s) + contact + local-metal source/drain pads), with
 `dummy` extra unit-device columns flanking each side for etch/gradient
-matching. On sky130 (issue #491), gf180mcu (issue #2599) and sg13g2 (issue
-#2590), each dummy column's gate footprint is also covered by the curated
+matching, and `dummy_rows` extra rows below and above (see "Dummy ring, and
+dummies as LVS devices" below). On sky130 (issue #491), gf180mcu (issue #2599)
+and sg13g2 (issue #2590), each dummy unit's gate footprint is also covered by
+default by the curated
 `dummy` marker layer `klayout_tools.decks.sky130`/
 `klayout_tools.decks.gf180mcu`/`klayout_tools.decks.sg13g2` declares, so
 `klt extract`'s dummy-device suppression (see "Dummy devices:
@@ -705,7 +711,7 @@ the `dummy` marker layer" in `docs/cli/extract.md`) drops it from the
 extracted netlist instead of reporting it as a spurious unmatched device
 under `klt lvs`. Those are all three families `mos_array` runs on
 (sg13cmos5l is deferred — see "PDK-family support" above), so every
-`mos_array` dummy column is suppressed this way.
+`mos_array` dummy is suppressed this way unless `dummy_marker` is `false`.
 Dummy units report no ports by default, so their pads float and `klt extract`
 lists them under `dead_metal`; set `dummy_ports: true` (issue #2904) to report
 them as `D<k>_S`/`D<k>_D`/`D<k>_G` and tie them off through `klt gen-compose`.
@@ -736,7 +742,17 @@ reports `U<i>_G` on the `metal` role, symmetric with `U<i>_S`/`U<i>_D`. That
 is what makes a gate reachable by [`klt gen-compose`](gen-compose.md)'s
 router — a `connectivity[]` net naming a *bare-poly* gate port is rejected as
 unroutable (no via in the metals stack lands on poly), so without it a gate
-still has to be contacted by hand. (With the strapped `finger_topology:
+still has to be contacted by hand. **sky130 note (issue #11397):** whoever
+lands that contact draws its `npc` cap too. sky130's `licon.15` asks `0.1` µm
+of `npc` `(95, 20)` around every `licon` on `poly`, and the curated deck
+enforces it as `licon.enclosed.npc.1`; the generator draws the cap around
+every poly contact *it* draws — the `gate_contact` stack of `mos_array`,
+`diff_pair` and `esd_device`, and every `res_array` end contact, whatever the
+flavour — but a bare-poly landing pad
+carries none, so a cut landed on it by hand is reported unless the lander
+grows `npc` `0.1` µm past the cut as well (and keeps `npc.1`/`npc.2`: at
+least `0.27` µm wide, and nearer shapes merged). `gate_contact: true` is the
+way to leave that to the generator. (With the strapped `finger_topology:
 "parallel"` shape below, the contact and pad land on the shared gate comb
 instead of on a per-finger landing pad, already a full `0.4` µm clear of the
 drain rail's metal; `gate_contacts`, described below, decides how many.)
@@ -1015,16 +1031,24 @@ same-block self-net — no `gen-compose`-level change was needed for this
 ring around a *separately*-generated block is an explicit non-goal, tracked
 as a future follow-up if still needed).
 
-**Tap pads on gf180mcu (issue #3648).** gf180mcu's default deck enforces
-`DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate tap), so
-on that family a `mos_array` or `diff_pair` with `add_guard_ring: false` still
-draws tap pads: 0.42 µm square tap/metal pads with one contact and the tap
-implant each (Nplus inside the pfet well, Pplus for nfet), in the band a ring
-would occupy (`ring_padding_um` outside the footprint). They sit at the
-footprint's top and bottom corners, plus evenly spaced interior pads on any
-side longer than 20 µm, so the band stays open where routes leave the block.
-The pads add no ports; `bbox_um` grows to enclose them (the pad band,
-`ring_padding_um` + 0.42 µm, at the top and bottom). A footprint
+**Tap pads on gf180mcu (issues #3648, #10166).** gf180mcu's default deck
+enforces `DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate
+tap), so on that family a `mos_array` or `diff_pair` with `add_guard_ring:
+false` still draws tap pads: 0.45 µm square tap/metal pads with one contact
+and the tap implant each (Nplus inside the pfet well, Pplus for nfet), in the
+band a ring would occupy (`ring_padding_um` outside the footprint). The pad
+has its own size, not the 0.42 µm width of the ring band it stands in for:
+0.45 µm is the smallest 0.005 µm-grid square that clears the PDK runset's
+`DF.9` minimum COMP area of 0.2025 µm²
+(`comp.not(otp_mk).with_area(nil, 0.2025.um)`); a 0.42 µm pad is
+0.1764 µm² and draws one `DF.9` marker per pad. The curated deck does not
+transcribe `DF.9`, so `klt drc --deck gf180mcu` stays `clean` on an
+undersized pad — only the PDK's own deck (`--engine klayout`) reports it.
+The pads sit at the footprint's top and bottom corners, plus evenly spaced
+interior pads on any side longer than 20 µm, so the band stays open where
+routes leave the block. Each is reported as a `TAP_PAD<k>` port (see
+`add_guard_ring` above); `bbox_um` grows to enclose them (the pad band,
+`ring_padding_um` + 0.45 µm, at the top and bottom). A footprint
 deeper than about 17 µm from every side is out of reach of perimeter pads, as
 it is of the ring, and still reports `comp.tap_distance.*`. With
 `add_guard_ring: true` the ring is the tap and no pads are drawn. sky130 and
@@ -1141,7 +1165,9 @@ with their `.drc.json` reports checked in alongside).
 | `rows`/`cols`  | int    | `2`/`2`            | Array shape. Must each be `>= 1`. |
 | `topology`     | string | `"common_centroid"`| `"array"` or `"common_centroid"` — see above. |
 | `dummy`        | int    | `1`                | Dummy unit-device columns added on each side. Must be `>= 0`. |
-| `dummy_ports`  | bool   | `false`            | Also report each dummy unit's terminals (issue #2904) as `D<k>_S`/`D<k>_D`/`D<k>_G` (`finger_topology: "series"` with `fingers > 1`: `D<k>_S<n>`/`D<k>_D<n>`/`D<k>_G<n>`, matching the real units' naming), appended after every real-unit port. `k` counts dummies row by row, left to right (`D0` is row 0's leftmost dummy). Same layers, positions and directions as a real unit's ports, so `klt gen-compose` `connectivity[]` can tie dummy gates and S/D to a rail instead of leaving them floating (which `klt extract` reports as `dead_metal`). `false` (the default) leaves `ports[]` byte-for-byte unchanged. |
+| `dummy_rows`   | int    | `0`                | Dummy unit-device rows added below and above the array (issue #11783), each spanning the real and dummy columns, so `(rows + 2*dummy_rows) x (cols + 2*dummy)` units are drawn. Must be `>= 0`. `0` (the default) is byte-for-byte unchanged. |
+| `dummy_marker` | bool   | `true`             | Cover each dummy unit's gate with the PDK's dummy-device marker, so `klt extract` drops it. `false` (issue #11783) leaves the marker off, so every dummy extracts as an ordinary device; `device_count` still counts `rows x cols` only. |
+| `dummy_ports`  | bool   | `false`            | Also report each dummy unit's terminals (issue #2904) as `D<k>_S`/`D<k>_D`/`D<k>_G` (`finger_topology: "series"` with `fingers > 1`: `D<k>_S<n>`/`D<k>_D<n>`/`D<k>_G<n>`, matching the real units' naming), appended after every real-unit port. `k` counts dummies row by row from the bottom, left to right (`D0` is the leftmost dummy of the lowest row that has one: the bottom-left unit of the lowest dummy row when `dummy_rows > 0`, else row 0's leftmost dummy). Same layers, positions and directions as a real unit's ports, so `klt gen-compose` `connectivity[]` can tie dummy gates and S/D to a rail instead of leaving them floating (which `klt extract` reports as `dead_metal`). `false` (the default) leaves `ports[]` byte-for-byte unchanged. |
 | `flavor`       | string | `"nfet"`           | Device flavor: `"nfet"` (no well drawn) or `"pfet"` (unit devices enclosed in a well on PDK families that check one, plus a `WELL_TAP` well-tie tap-pad port on `sg13cmos5l` — see above). Must be `"nfet"` or `"pfet"`. |
 | `voltage_flavor` | string | `""`             | Optional medium-voltage/thick-oxide device-class marker: `""` (default, no marker drawn) or a name the resolved PDK family's voltage-flavour table recognises — `"medium_voltage"` on `gf180mcu` (its `Dualgate` layer), `"hv"` on `ihp-sg13g2`/`ihp-sg13cmos5l` (their shared `ThickGateOx` layer), or `"hvi"`/`"lvt"`/`"native"`/`"nvt"` on `sky130`. An unrecognised name on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names; only a family with no table at all falls back to `drc_hints.notes`. |
 | `gate_contact` | bool   | `false`            | Draw a contact + local-metal pad on each gate landing pad and report `U<i>_G` on the `metal` role instead of `poly` — see above. Grows the unit device by `0.4` µm to keep the gate metal clear of the S/D pads. |
@@ -1155,6 +1181,38 @@ with their `.drc.json` reports checked in alongside).
 | `pitch_x_um`/`pitch_y_um` | double | `0.0`      | Override the column/row pitch (µm) between adjacent unit devices (issue #3299). Must be `>= 0`. `0.0` (the default) means no override — byte-for-byte identical geometry to every request that predates these params. The default pitch is already the legal minimum (unit extent + the fixed `0.4` µm same-layer spacing), so an override can only *widen* it: a value below that minimum is **clamped up** to it, never emitted as DRC-violating geometry. When either is set, `drc_hints.pitch` reports `col_pitch_um`/`row_pitch_um` (effective), `min_col_pitch_um`/`min_row_pitch_um` and `pitch_x_clamped`/`pitch_y_clamped`, and a clamp adds a `warnings` entry. Composes with `interior_channel_um`: the channel is added on top of the effective pitch. |
 | `share_sd` | boolean | `false` | Abut horizontally adjacent unit devices so each pair shares one contacted S/D segment (issue #3551, Phase 2 of #3299): column pitch drops from `unit extent + 0.4` µm to `unit extent − one contact region`, and unit *c*'s drain segment **is** unit *c+1*'s source segment (identical drawn coordinates). **This changes electrical topology** — each row extracts as a series chain with `cols + 1` S/D nets instead of `2 × cols`. `U<i>_D`/`U<i+1>_S` stay reported, at the same position; `drc_hints.shared_sd_nodes` lists each shared pair. Dummy columns stay isolated at the normal pitch. Requires `topology: "array"` and `fingers: 1`, and is exclusive with `pitch_x_um`/`interior_channel_um`; any other combination is rejected with `GenError`. `false` (the default) is byte-for-byte identical to every request that predates it. |
 | `mirror` | boolean | `false` | Mirror every odd real column about its vertical axis (issue #3552, Phase 3 of #3299) so facing terminals alternate S\|S / D\|D; the pitch and device count are unchanged. `U<i>_S`/`U<i>_D` ports follow the flipped geometry (a mirrored unit has D on its left, S on its right, with `direction_deg` swapped), and `drc_hints.mirror` reports `mirrored_columns` and each unit's `terminal_sides`. With `share_sd`, `drc_hints.shared_sd_nodes` lists the abutted pairs as `U0_D`/`U1_D`, `U1_S`/`U2_S`, … instead of `D`/`S`. Dummy columns stay unmirrored; columns only (no row mirroring). **Unrelated to `diff_pair`'s `params.mirror`** (current-mirror device labels). Requires `topology: "array"`, `fingers: 1` and no `mos_cap`; `common_centroid` is rejected with `GenError`. `false` (the default) is byte-for-byte identical to every request that predates it. |
+
+#### Dummy ring, and dummies as LVS devices (issue #11783)
+
+`dummy` alone flanks each real row. Add `dummy_rows` to close the ring:
+`{"rows": 4, "cols": 4, "dummy": 1, "dummy_rows": 1}` draws 6 x 6 = 36 units,
+corners included. The well, the guard ring, the tap pads and every device
+mark are sized around the dummy rows too. Each dummy row repeats a real row's
+x positions: under `share_sd` the units over the real columns abut and share
+S/D segments as the real ones do (the dummy columns, corners included, stay
+isolated), and under `mirror` they are flipped like their column. A shared
+node between two dummy units is one node: `drc_hints.shared_sd_nodes` lists
+the real units' pairs only.
+
+By default the dummies carry the PDK's dummy-device marker and `klt extract`
+drops them. Set `dummy_marker: false` to keep them as devices, so a schematic
+can list each one and [`klt lvs`](lvs.md) checks that all are present and
+tied as intended. For the request above with `w_um`/`l_um` of 5, on sky130:
+
+| `dummy_marker`   | Extracted devices | `dummy_devices_dropped` | `device_count` |
+|------------------|-------------------|-------------------------|----------------|
+| `true` (default) | 16                | 20                      | 16             |
+| `false`          | 36                | 0                       | 16             |
+
+**With the marker off, extraction sees more devices than `device_count`
+reports.** `device_count` and `drc_hints.matched_group_id` keep meaning the
+real `rows x cols` array.
+
+The generator does not route the dummies. Set `dummy_ports: true` and tie each
+`D<k>_S`/`D<k>_D`/`D<k>_G` to its rail (for example through `klt
+gen-compose` `connectivity[]`; `gate_contact: true` puts the gates on the
+same metal as S/D), then list each dummy in the reference netlist with those
+nets — `VSS VSS VSS VSS` for an NMOS dummy tied off to the substrate rail.
 
 #### Tighter than the generator allows: draw your own primitives
 
@@ -1381,7 +1439,12 @@ NPC`, so without it Magic sees no resistor at all (an independent Magic
 cover the whole unit, end heads included, at `0.2`/`0.11`/`0.095` µm
 enclosure (`rpm.3`, `rpm.4`, and the 0.095 µm with which `sky130A.tech`'s
 own `cifoutput` grows NPC around the resistor), so adjacent units' masks
-abut and merge. The contacted end heads themselves are drawn **2.16 µm**
+abut and merge. Every flavour's end contacts are also capped with `npc`
+(issue #11397, sky130 `licon.15`): `0.1` µm around each cut, so a plain
+`res_generic_po` cell — which draws no whole-unit `npc` box — passes the
+curated `licon.enclosed.npc.1` too, and a precision flavour's caps merge
+into its whole-unit box. Other families draw no `npc` layer and are
+unchanged. The contacted end heads themselves are drawn **2.16 µm**
 long along the current-flow axis (issue #5704): `sky130A.tech`'s DRC
 demands `extend xpc/a xhrpoly,uhrpoly 2160` — "poly contact extends poly
 resistor by < 2.16um" (`licon.1c + li.5`, one violation per short head,
@@ -1489,8 +1552,10 @@ drawn with:
 `f6eeac7d`, KLayout 0.30.12, run 2026-12-21, `--deck-var threads=2`) the
 default `generic` cell (width omitted; six units; also at `rows` 3), the folded
 `length_um: 10`, `width_um: 0.8`, `num: 4`, `rows: 2`, `dummy: 0` cell report
-no `PRES.*`, `PP.9` or `SB.*` violation. A `width_um` below `0.8` on `generic` is **not** refused or widened: the unit is
-drawn as requested, `warnings[]` names `PRES.1`, and the deck reports `PRES.1`
+no `PRES.*`, `PP.9` or `SB.*` violation; the curated deck checks the `PRES.*`
+rules itself since issue #11191 and reports none on the same cells (see
+[`klt drc`](drc.md)). A `width_um` below `0.8` on `generic` is **not** refused or widened: the unit is
+drawn as requested, `warnings[]` names `PRES.1`, and both decks report `PRES.1`
 once per unit.
 
 **gf180mcu high-sheet flavours — the native `HRES` stack (issue #10214).**
@@ -1536,8 +1601,10 @@ folded rows, where rounding the two facing edges can turn a nominal `0.4` µm
 clearance into `0.399` µm. Bars that abut form a single polygon for this check.
 The 16-unit fold above has fourteen markers at `spacing_um: 0.395` and none
 at `0.4`. The warning leaves the drawn geometry unchanged.
-`HRES.12b`'s `20` µm spacing between
-`RES_MK` marks larger than 15000 µm² is not modelled.
+The curated deck checks the same `HRES.*` rules since issue #11185, so it
+reports `HRES.2` below `1` µm too (see [`klt drc`](drc.md)). The generator
+does not model `HRES.12b`'s `20` µm spacing between `RES_MK` marks larger than
+15000 µm².
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
 | -------- | ------------------- | ------- | -------------------- |
@@ -1766,7 +1833,8 @@ see the `met5` discussion above) rather than sourced from this flavour table.
 
 ### `cap_array` (MiM capacitor array, issue #1117)
 
-A row of `num` matched unit MiM (Metal-Insulator-Metal) capacitor cells, each
+A row of `num` matched unit MiM (Metal-Insulator-Metal) capacitor cells (or,
+for a `connect: "parallel"` bank, a `sites` grid of them), each
 a top-plate-metal-over-bottom-plate-metal stack (sky130's `capm` top-plate
 mark over a `met3` bottom-plate conductor; sg13g2's `MIM` top-plate mark over
 a `Metal5` bottom-plate conductor, issue #1455; gf180mcu's `FuseTop` top
@@ -1857,9 +1925,10 @@ drawn geometry at one of the PDK's other two MiM densities).
 Neither `rows` folding (`res_array`'s own boustrophedon fold, issue #415) nor
 `dummy` padding elements are implemented yet — both are natural `res_array`-
 parity follow-ups, not correctness gaps for a first `cap_array` `num`-only
-generator (two-dimensional placement exists only as the gf180mcuD parallel
-bank's `sites`, below). There is also no `flavor` param (`res_array`'s own #463) — sky130's
-second MiM stack (`capm2`/`met4`) is only drawn by the opt-in `stack: 2` below,
+generator (two-dimensional placement exists for `connect: "parallel"` banks
+only, through `sites` on sky130 and gf180mcuD, below). There is also no `flavor`
+param (`res_array`'s own #463) — sky130's second MiM stack (`capm2`/`met4`) is
+drawn alone with `level: 2` or over the first with `stack: 2`, both below,
 and sg13g2's RF variant (`rfcmim`) is out of this generator's initial scope;
 otherwise every family's drawn output classifies as its base flavour
 (`sky130_fd_pr__model__cap_mim`/`cap_cmim`/`cap_mim_2f0_m4m5_noshield`), never
@@ -1870,14 +1939,15 @@ three are the identical drawn geometry, selected at extraction time with
 
 | `params` field | Type   | Default | Description |
 | -------------- | ------ | ------- | ----------- |
-| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. |
-| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. |
-| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above. The gf180mcuD parallel bank needs at least 1.34 µm for its Metal5 routing. `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
+| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Minimum 0.42 µm, 1.06 µm for the gf180mcuD parallel bank, or 1.2 µm with `level: 2`. |
+| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Minimum 0.42 µm, 1.06 µm for the gf180mcuD parallel bank, or 1.2 µm with `level: 2`. |
+| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above. Independent `level: 2` units are widened to 1.2 µm (see `level: 2` below). The gf180mcuD parallel bank needs at least 1.34 µm for its Metal5 routing. `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
 | `num`          | int    | `4`     | Number of matched unit capacitors. Must be `>= 1`. With `sites` (gf180mcuD bank below, #8882) it defaults to the number of sites, and an explicit value must equal that count. |
 | `connect`      | string | `"independent"` | `"independent"` draws `num` separate capacitors (the output described above, unchanged). `"parallel"` draws one capacitor of `num × C_unit` — see below (#3022). |
 | `stack` | int | `1` | `1` draws one MiM level (unchanged). `2` (sky130 only, requires `connect: "parallel"`) stacks the `capm2`/met4 level over the `capm`/met3 one — see below (#3332). Other values and other families are rejected with a `GenError`. |
-| `top_via_pitch_um` | double | `0.0` | `connect: "parallel"` only: pitch (µm) of the top-plate via grid over each unit. `0.0` uses the PDK default. The default and minimum pitch are 0.44 µm on sky130 and 0.76 µm on gf180mcuD. |
-| `sites` | array\<array\<int\\>\\> | `[]` | `connect: "parallel"` on PDK variant `gf180mcuD` only (#8882): the units' grid positions as `[column, row]` pairs of non-negative integers, one unit per site at the pitch described under "gf180mcuD: separate-plate bank and `sites`" below. The bounding grid can contain up to 4,096 positions including vacancies. `[]` (the default) places `num` units in a row. Rejected with a `GenError`: a malformed or negative pair, a duplicate site, a `num` that disagrees with the site count, or `sites` with `connect: "independent"`, with `stack: 2`, or on any other PDK. |
+| `level` | int | `1` | Which MiM level is drawn. `1` is the PDK's base MiM (unchanged). `2` (sky130 only) draws the upper `capm2`/met4 level alone — see below (#11775). Rejected with a `GenError`: other values, `2` on another PDK family, or `level` given together with `stack: 2` (an explicit `1` included). |
+| `top_via_pitch_um` | double | `0.0` | `connect: "parallel"` only: pitch (µm) of the top-plate via grid over each unit. `0.0` uses the PDK default. The default and minimum pitch are 0.44 µm on sky130 (1.6 µm with `level: 2`) and 0.76 µm on gf180mcuD. |
+| `sites` | array\<array\<int\\>\\> | `[]` | `connect: "parallel"` with `stack: 1`, on sky130 (#11775) and on PDK variant `gf180mcuD` (#8882): the units' grid positions as `[column, row]` pairs of non-negative integers, one unit per site at a pitch of the unit's bottom-plate extent plus the effective spacing on each axis. The bounding grid can contain up to 4,096 positions including vacancies. `[]` (the default) places `num` units in a row. Rejected with a `GenError`: a malformed or negative pair, a duplicate site, a `num` that disagrees with the site count, or `sites` with `connect: "independent"`, with `stack: 2`, or on any other PDK. |
 
 #### Landing a terminal on another routing level (#5556)
 
@@ -1892,7 +1962,8 @@ while every sibling analog generator (`mos_array`, `diff_pair`, `res_array`,
 | `gf180mcu` | Metal4 `46/0` | Metal5 `81/0` |
 | `sg13g2` | Metal5 `67/0` | TopMetal1 `126/0` |
 
-(On sky130, `connect: "parallel"` reports the same two levels as `C_BOT`/`C_TOP`;
+(On sky130, `level: 2` moves both up one: met4 `71/20` for `C<i>_BOT` and met5
+`72/20` for `C<i>_TOP`. `connect: "parallel"` reports the same two levels as `C_BOT`/`C_TOP`;
 `stack: 2` reports met5 `72/20` for `C_OUTER` and met4 `71/20` for `C_MID`.
 The gf180mcuD separate-plate bank reports Metal5 `81/0` for **both**
 `C_BOT` and `C_TOP` — see "gf180mcuD: separate-plate bank and `sites`"
@@ -2018,6 +2089,45 @@ request is rejected with a `GenError` when `plate_w_um`/`plate_h_um` is outside
 the characterised 2–30 µm unit range. `gf180mcuD` draws the separate-plate bank
 of the next section instead of a shared plate; every other PDK is rejected. A
 stacked two-level MiM is the separate `stack: 2` option below.
+
+On **sky130**, `sites` places the units in two dimensions (#11775), at either
+`level`. A 2 × 2 bank has four times the unit capacitance:
+
+```sh
+klt gen cap_array --pdk sky130A \
+  --params '{"connect":"parallel","sites":[[0,0],[1,0],[0,1],[1,1]]}' -o bank.gds
+```
+
+The shared bottom plate spans the grid's bounding box and one top-plate-metal
+rectangle spans every via grid, so the report keeps the same two ports: `C_BOT`
+on the plate's west edge and `C_TOP` north of the bank. A position left vacant
+inside the grid holds no unit but is still covered by the bottom plate (and, between
+units, by the top metal), so it is noted in `drc_hints.notes` and is not listed
+in `navigable_regions`. The top metal also crosses the gaps between units over
+the bottom plate: a small parasitic between the same two nets, not included in
+`expected`. `sites` with `stack: 2` is rejected.
+
+#### `level: 2` — the upper MiM level alone (#11775)
+
+On sky130, `level: 2` draws the upper MiM capacitor without the lower one:
+`capm2` `97/44` over a `met4` bottom plate, `via4` and `met5`, with no `capm`
+or `met3` shapes. `klt extract` reports
+`sky130_fd_pr__model__cap_mim_m4` devices only, and `expected` (parallel mode)
+is computed from that device. Both `connect` modes and `sites` work as on
+level 1, with each terminal one metal level up (bottom met4, top met5). The
+differences follow from the upper level's coarser rules:
+
+- the `via4` is a fixed 0.8 µm cut, so each plate side must be at least 1.2 µm
+  (`cap2m.4`), the landing metal is at least 1.6 µm wide, and the parallel
+  via grid's default and minimum pitch is 1.6 µm;
+- `independent` units have one met4 bottom plate each, which the PDK's
+  `cap2m.2b_a` requires to be 1.2 µm apart. A smaller `spacing_um` (the
+  default included) is widened to 1.2 µm and noted. A parallel bank shares one
+  plate and is not widened;
+- `drc_hints.foreign_clearance_um` is 1.6 µm, `met5`'s own spacing rule.
+
+`cap2m.2b_a` is not in the curated `klt drc --deck sky130` deck; a clean
+curated run alone does not show it is met in geometry drawn around this block.
 
 #### gf180mcuD: separate-plate bank and `sites` (#8882)
 
@@ -2516,6 +2626,8 @@ taller to host the gate tracks, and the report carries exactly one
 `Q1_S`/`Q1_D`/`Q1_G`, `Q2_S`/`Q2_D`/`Q2_G` triple (`M1_*`/`M2_*` with
 `mirror`), emitted device 1 first, each port sitting on its strap rail and
 reporting the strap metal (`metal2`, met1 on sky130) as its layer.
+Each rail extends 0.06 µm beyond its outermost `mcon` along the track to
+satisfy `m1.5`. The left trunk margin includes this extension.
 `device_count` stays `2 * splits`; the guard ring's `TAP_*` ports are
 unaffected. The cell grows to fit the strap (the core widens by the trunk
 margins, the rows grow by the gate-pad growth, and the automatically-sized
@@ -2532,8 +2644,7 @@ device-level names, so a caller's port list shape does not change with the
 split count.
 
 *Narrow devices (issue #8610).* At `w_um >= 2.35` µm the four S/D strap
-tracks sit centred inside the S/D pads' height — the placement every
-previously-supported width keeps unchanged. Below `2.35` µm the four tracks
+tracks sit centred inside the S/D pads' height. Below `2.35` µm the four tracks
 move into a 2.12 µm *channel* under each row's pads (row 0's at the bottom of
 the core, row 1's in the inter-row band, clear of row 0's gate rails), and
 every S/D pad grows an li1 stub down to its own rail, which carries that net's
@@ -2956,7 +3067,9 @@ layer stack (see below).
 **sky130** draws the `areaid.diode` (81/23) recognition mark over the
 junction. **`areaid.ed` (81/19) is never drawn**: the extraction deck treats
 it as an exclusion, so an ESD-flagged diode would not extract as `diode_*`.
-Ports are `ANODE`/`CATHODE` on `li1`.
+Ports are `ANODE`/`CATHODE` on `li1`. If a tap contact is closer than
+0.12 µm to the strip end, the generator widens the tap to 0.41 µm around
+the contact column to meet `licon.7` on its left and right.
 
 **gf180mcu** draws the `diode_mk` (115/5) mark over the junction and one
 `Dualgate` (55/0) box over the whole cell, which is what makes it the 6V
@@ -3054,18 +3167,26 @@ last leg, centred half a width from its end. Every landing requires at least
 `2 × (2 × 2 array half-side + enclosure)`; a narrower request is rejected
 before anything is written, naming the binding rule. The landing's four
 margins are equal, so a two-adjacent-edges rule binds like a plain one: on
-sky130 `met1`/`met2.enclosing_adjacent.via.1`, `met2.enclosing_adjacent.via2.1`
-and `met3.enclosing_adjacent.via3.1` (0.085–0.09 µm) set the minimum width
-at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm; sg13g2 and sg13cmos5l
-declare no such rule on these vias. gf180mcu's curated deck declares none
-either, but the native runset's `Vn.3d`/`Vn.4c` demand 0.06 µm beside any cut
-side the metal overlaps by under 0.04 µm, so on gf180mcu every side of every
-landing -- the underpass's and the leads' far ends included -- gets at least
-0.04 µm: the minimum width is 0.86 µm and a 3 × 3 array starts at 1.38 µm
-(#10298). The winding is
-**one closed outline** with every vertex on the manufacturing grid and every
-edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
-width differs from an axis leg's by at most one grid step. That is the
+sky130 `met1.enclosing_adjacent.mcon.1`, `met1`/`met2.enclosing_adjacent.via.1`,
+`met2.enclosing_adjacent.via2.1` and `met3.enclosing_adjacent.via3.1`
+(0.06–0.09 µm) set the minimum width at winding levels 2, 3, 4 and 5 to
+0.66, 0.65, 0.78 and 0.79 µm. Regenerating a sky130 level-2 (`met1`)
+spiral changes its GDS even above the new 0.66 µm minimum. The `li1`
+underpass landing uses the larger enclosure, and at 1.0 µm winding width
+its `mcon` array changes from 3 × 3 to 2 × 2. Previously generated spirals
+can fail `m1.5` when rechecked with the updated deck. sg13g2 and sg13cmos5l
+declare no adjacent-edge enclosure rule on these vias.
+
+On gf180mcu, `Vn.3d`/`Vn.4c` require 0.06 µm on the adjacent sides of a
+via cut whenever the metal overlaps one side by less than 0.04 µm. The
+generator leaves at least 0.04 µm on every side, including at the underpass
+and the leads' far ends. The minimum width is 0.86 µm, and a 3 × 3 array
+starts at 1.38 µm (#10298).
+
+The winding is **one closed outline** with every vertex on the manufacturing
+grid and every edge on a multiple of 45°. A 45° leg's sides are lines
+`x ± y = c`, so its width differs from an axis leg's by at most one grid
+step. That is the
 single constant-width trace [`klt mom`](mom.md#windings-with-45-degree-segments-polygon-outlines)
 reads as drawn (see the worked example below). Off-grid dimensions are
 rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
@@ -3090,6 +3211,31 @@ traces.
 `width_um` wide, facing `270°`. To connect one in a schematic-driven flow,
 label the terminal metal (`met5` for `PLUS`, `met4` for `MINUS` on sky130)
 and run `klt extract`.
+
+**Patterned ground shield.** Set `"shield": true` on either topology or shape
+to add an isolated shield on metal level 1 (sky130 `li1`, Metal1 elsewhere).
+The underpass must resolve to level 2 or higher. The last entry in `ports`
+is `SHIELD`, on the centre finger at the bottom edge, facing 270°. Route
+that port to ground externally. The generator draws no shield vias or labels.
+
+Slots open toward all four sides to interrupt circulating eddy currents.
+The fingers run perpendicular to the nearest side of the bounding square.
+Four stepped diagonal spines join them at the centre, leaving one connected
+conductor with no enclosed loops. The winding estimates and `klt mom`
+describe only the signal metal. Shield capacitance, substrate loss and Q
+are outside the model. The pattern follows the principle described by
+C. P. Yue and S. S. Wong, *IEEE JSSC*, 1998. [Paper](https://doi.org/10.1109/4.668989)
+
+Finger width is the greater of the bottom-metal minimum width and
+`outer_diameter_um / 128`, rounded up to an even number of grid steps.
+Slot width is the greater of the finger width and the bottom-metal minimum
+spacing, rounded up to the grid. The shield fits inside the winding box.
+Its side and centre round down to grid, and each finger extends at least
+one width beyond its last joint. A diameter too small for this pattern
+is rejected. The layer grid comes from the deck, including the 5 nm Metal1
+grid in the pinned IHP runsets.
+[sg13g2 grid rule](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/5cccb161f7492697cfa52eb14dc03beb00bdca9e/ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc),
+[sg13cmos5l grid rule](https://github.com/IHP-GmbH/ihp-sg13cmos5l/blob/607e18d4bd9214a52575c194b4181ef449f9252f/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc)
 
 **Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
 `recognition_marker=true` draws the `inductor2` device shapes of the
@@ -3163,6 +3309,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the top metal of the resolved variant's own stack (gf180mcuA 3 metals, gf180mcuB 4, gf180mcuC/D 5). A level the stack lacks is rejected naming the variant and stack, as is a winding on gf180mcuA's thick 30K Metal3. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
 | `recognition_marker` | bool | `false` | Draw the family's `inductor2` recognition shapes and `MINUS` landing (sky130, gf180mcu, sg13g2, sg13cmos5l). Requires the top-metal pair of the recognition table above. |
+| `shield` | bool | `false` | Draw a slotted ground shield on the bottom metal and append its `SHIELD` port. Requires an underpass above level 1. |
 
 The `inductor` object (present only for this generator):
 
@@ -3241,10 +3388,11 @@ DRC-clean and a valid layout) but carries a warning naming what to change:
   widens it by up to `√2 × grid`; the solver allows 1 %. Octagonal windings
   at least `√2 × grid / 0.01` wide always pass (0.71 µm on the 5 nm sky130
   and gf180mcu grids, 0.15 µm on IHP's 1 nm grid); below that it depends on
-  the width (on a sky130 `met1` winding, `width_um` 0.63 µm draws 0.6364 µm
-  diagonals and fails, 0.64 µm passes),
-  and the warning names the next width that passes. Square windings have no
-  45° legs.
+  the width (on the 5 nm grid, 0.63 µm draws 0.6364 µm diagonals and fails,
+  0.64 µm passes), and the warning names the next width that passes. The via
+  landing requires at least 0.65 µm on sky130 and 0.86 µm on gf180mcu.
+  Every width on their 5 nm grid from 0.65 µm up is inside the tolerance.
+  Square windings have no 45° legs.
 - **One polygon.** `recognition_marker: true` draws the `MINUS` pad on the
   winding metal as a second shape, which the solver refuses; solve the same
   request without the marker.
@@ -3863,15 +4011,35 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
-### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: minimum `l` and `w`
 
-`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
-hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
-lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
-`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
-no file and prints nothing (issue #10532). klt sets no time limit on a vendor
-draw, so the call does not return. On that revision the library's other 29
-cells return a layout or an error with their defaults.
+`klt gen --pdk-pcell` refuses `gf180mcu_klayoutapi/diode_dw2ps` and
+`gf180mcu_klayoutapi/diode_pw2dw` below a minimum size, with an application
+error (exit `1`) and no file written. The vendor's draw never returns there:
+it sizes a contact array as `l` or `w` minus fixed enclosures and truncates
+the count toward zero, so below the minimum the count is negative, which
+KLayout reads as a very large one. On open_pdks `gf180mcuD` revision
+`f6eeac7`, a request at the defaults `--list-pdk-pcells` lists (`l=0.36` µm,
+`w=0.22` µm) used to stay inside the vendor's draw routine at full CPU,
+writing no file and printing nothing (issue #10532). klt sets no time limit
+on a vendor draw, so it refuses the request before the draw starts:
+
+| Cell | `volt` | Refused when |
+| --- | --- | --- |
+| `diode_dw2ps` | unset or `3.3V` | `l` ≤ 0.66 µm or `w` ≤ 1.60 µm |
+| `diode_dw2ps` | `5/6V` | `l` ≤ 0.74 µm or `w` ≤ 1.68 µm |
+| `diode_pw2dw` | unset or `3.3V` | `w` ≤ 0.60 µm (`l` has no limit) |
+| `diode_pw2dw` | `5/6V` | `w` ≤ 0.68 µm (`l` has no limit) |
+
+A parameter the request omits counts at the vendor's declared default. A
+request with no `--params` is therefore refused for both cells, `{"l":5}` is
+refused for both, `{"w":5}` is refused for `diode_dw2ps`, and `{"w":5}` still
+draws `diode_pw2dw`. The error names `l` and `w`, the value used for each and
+the limit that was missed:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/diode_dw2ps': the vendor's draw does not return for this size: l=0.36 um (vendor default), w=0.22 um (vendor default). It needs l > 0.66 um and w > 1.6 um with volt unset. At or below a limit the vendor's contact count goes negative and KLayout never comes back (issue #10532). Pass a larger size, e.g. --params '{\"l\":5,\"w\":5}'. A size above the limits is drawn, but is not necessarily a usable or DRC-clean diode" } }
+```
 
 Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
 
@@ -3882,8 +4050,13 @@ $ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
     --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
 ```
 
-Each exits `0` in about a second. The smallest `l` and `w` that work are not
-known for either cell, so run any smaller size under a time limit of your own.
+Each exits `0` in about a second. A size above the limits is drawn, but is
+not necessarily a usable or a DRC-clean diode: just above a limit the
+vendor's own contact columns overlap, and klt does not check the result. The
+limits are klt's knowledge about this vendor code as shipped in open_pdks
+`f6eeac7`, not a rule of the PDK. Of the library's other 29 cells, only
+`nfet` and `pfet` have a [length
+check](#non-positive-gate-length-on-gf180mcu-nfet-and-pfet-with-a-guard-ring).
 
 ### Phase 1 scope: packages that import with no extra compat layer
 
@@ -4069,7 +4242,14 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default. The names are the vendor's as well, and one pair is easy to
+  vendor default. klt refuses three kinds of request on the vendor's behalf,
+  all for gf180mcu draws that may never return: a [diode size below the
+  measured limits](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w), a
+  [negative array or finger count](#negative-counts-on-gf180mcu-cells), and a
+  [non-positive gate length on a guard-ring
+  FET](#non-positive-gate-length-on-gf180mcu-nfet-and-pfet-with-a-guard-ring).
+  The diode and gate-length checks read an omitted parameter at that default.
+  The names are the vendor's as well, and one pair is easy to
   misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
   `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
   The descriptions are the ones to follow: `ppolyf_u_high_Rs_resistor` with
@@ -4196,6 +4376,51 @@ $ klt gen --list-pdk-pcells --pdk ihp-sg13g2 --format json
 # Instantiate one of them.
 $ klt gen --pdk-pcell SG13_native_pcell_lib/Via --params '{"w": 1.5}' \
     --pdk ihp-sg13g2 -o output/via.gds --format json
+```
+
+### Non-positive gate length on gf180mcu `nfet` and `pfet` with a guard ring
+
+`klt gen --pdk-pcell` refuses `gf180mcu_klayoutapi/nfet` and
+`gf180mcu_klayoutapi/pfet` with an application error (exit `1`) when the
+request has `bulk` set to `"Guard Ring"`, no `volt`, and `l` ≤ 0 — before the
+vendor's draw starts and with no file written (issue #10768). The error names
+`l` and its value:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/nfet': params.l=-2 um must be positive with bulk 'Guard Ring' and volt unset -- the vendor raises l to its minimum only when volt is set, and without that a non-positive l can turn its guard-ring contact count negative, which KLayout reads as a very large one, so the draw never returns (issue #10768). Pass a positive l, or set volt" } }
+```
+
+The vendor cell raises `l` to the cell's minimum only when `volt` names one
+of its choices. With `volt` unset a non-positive `l` reaches the draw as
+given, and the guard ring's horizontal contact count is derived from `l`. On
+open_pdks `gf180mcuD` revision `f6eeac7`, a guard-ring `nfet` requested with
+`l` = -2 µm and no `volt` stayed inside the vendor's draw routine at full
+CPU, writing no file and printing nothing. Where that starts depends on the
+other parameters (`nf` = 1 from `l` = -1.8 µm down, `nf` = 5 already at
+`l` = -1 µm), so klt refuses every `l` ≤ 0 in this configuration; `l` = 0
+and `l` = -1 at the default `nf` used to draw a file, which is not a device
+either. klt sets no time limit on a vendor draw.
+
+This length check lets these requests through:
+
+| Request | Why |
+| --- | --- |
+| `l` > 0, or `l` omitted (the vendor's default is 0.28 µm) | a positive length |
+| any `l` with `volt` set (`"3.3V"`, `"5V"` or `"6V"`) | the vendor raises `l` to the cell's minimum before drawing |
+| any `l` with `bulk` `"Bulk Tie"` or `"None"`, or `bulk` omitted | the vendor draws no guard ring |
+
+Apart from the [minimum diode
+sizes](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w), klt checks no
+length or width on any other gf180mcu cell or in any other PCell library.
+
+```bash
+# Refused: exit 1, no file.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":-2}' -o n.gds --format json
+
+# Drawn: a positive length.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":1}' -o n.gds --format json
 ```
 
 ## Text format

@@ -20,36 +20,22 @@ import os
 from typing import Any
 
 from ._openroad_engine import run_openroad
-from ._openroad_io import write_script
+from ._openroad_io import script_stem, write_script
 from ._sta_multicycle import (
     MCP_BEGIN,
     MCP_END,
     MULTICYCLE_FIELD,
     without_script_lines,
 )
-from ._sta_path_selectors import selection_request_error, selector_fields
+from ._sta_path_selectors import selector_fields
 from ._sta_request_diag import extract_block as _extract_block
+from ._sta_selection_errors import no_timed_path_error as _no_timed_path_error
+from ._sta_selection_errors import selection_request_error
 from .post_route_sta_errors import PostRouteStaError
 
 # --------------------------------------------------------------------------- #
 # Stdout parsing
 # --------------------------------------------------------------------------- #
-
-
-def _endpoint_text(entry: dict[str, Any], side: str) -> str:
-    """One endpoint's selection as requested: ``from 'ff_fb'`` or, for a
-    port selector, ``from_port 'clk_in'``, with ``from_edge 'fall'`` after it
-    when the edge is qualified (#10036)."""
-    return " ".join(
-        f"{key} {value!r}" for key, value in selector_fields(entry, side).items()
-    )
-
-
-def _selector_text(entry: dict[str, Any]) -> str:
-    selection = _endpoint_text(entry, "from")
-    if entry["through"] is not None:
-        selection += f" through {entry['through']!r}"
-    return f"{selection} {_endpoint_text(entry, 'to')}"
 
 
 def multicycle_request_error(stdout: str) -> str | None:
@@ -59,12 +45,7 @@ def multicycle_request_error(stdout: str) -> str | None:
 
 
 def no_timed_path_error(entry: dict[str, Any]) -> str:
-    return (
-        f"constraints.multicycle_paths[{entry['index']}] rejected: the "
-        f"selection ({_selector_text(entry)}) matches existing objects but "
-        "no timed path runs through it -- an exception must select at "
-        "least one timed path"
-    )
+    return _no_timed_path_error("constraints.multicycle_paths", entry)
 
 
 def parse_multicycle_measurements(
@@ -295,7 +276,8 @@ def multicycle_corner_field(
     without: dict[int, dict[str, Any]] = {}
     for entry in entries:
         index = entry["index"]
-        script_path = os.path.join(output_dir, f"sta_{script_tag}__mcp{index}.tcl")
+        script_name = f"sta_{script_stem(script_tag)}__mcp{index}.tcl"
+        script_path = os.path.join(output_dir, script_name)
         metrics_path = os.path.join(
             output_dir, f"{script_tag}__mcp{index}_metrics.json"
         )

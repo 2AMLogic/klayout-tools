@@ -18,7 +18,11 @@ from collections.abc import Callable, Mapping
 from functools import cache
 from typing import Any, NoReturn, get_args, get_origin, get_type_hints
 
-from .signoff_base import EnvelopeVersionSkewError, SignoffError
+from .signoff_base import (
+    RECORDS_ENVELOPE_KIND,
+    EnvelopeVersionSkewError,
+    SignoffError,
+)
 from .signoff_envelopes import _ENVELOPE_SHAPES, _SCALAR_CHECKS, _UNION_ORIGINS
 from .signoff_sta_geometry import sta_timing_shape
 from .signoff_unmet_reasons import (
@@ -308,7 +312,11 @@ def _is_place_and_route_shape(envelope: Mapping[str, Any]) -> bool:
     # own `worst_setup_slack_ns`/`corners` timing, whose corner set is the
     # PDK's full shipped list rather than a declared one -- see ``signoff.py``'s
     # "Digital-flow evidence" section on why `klt sta`, not this, is item 5's
-    # timing evidence.
+    # timing evidence. The `--from-def` merge-only response (issues #7721,
+    # #11569) carries the same pair -- `stage_reached: "merge"` and a `power`
+    # block *measured* from the supplied DEF -- so it classifies here too,
+    # and item 11's own gates (`signoff_power_delivery_routed_def`) tell the
+    # two forms apart by its `from_def` block.
     return isinstance(envelope.get("stage_reached"), str) and isinstance(
         envelope.get("power"), dict
     )
@@ -415,6 +423,8 @@ def _self_declared_kind(envelope: Mapping[str, Any]) -> str | None:
         return "error"
     if envelope.get("kind") in ("generic", "model-run"):
         return envelope["kind"]
+    if envelope.get("kind") == RECORDS_ENVELOPE_KIND:
+        return "generic"  # record format (issue #5945)
     return None
 
 

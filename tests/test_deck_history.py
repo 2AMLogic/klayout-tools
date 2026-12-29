@@ -1230,14 +1230,14 @@ def test_deck_rules_gf180mcu_lists_unmodeled_thick_metal_families_apart_from_rul
 
 
 def test_deck_rules_gf180mcu_lists_wide_metal_and_eol_ids_apart_from_rules():
-    """Issue #3968: Mn.2b wide-metal and the narrow-line end-of-line ids."""
+    """Issue #3968: Mn.2b wide-metal and the via narrow-line end-of-line ids."""
     report = history.deck_rules("gf180mcu")
     unmodeled = report["unmodeled_rules"]
-    expected = {"CO.6a", "CO.6b"}
-    expected |= {f"M{n}.2b" for n in range(1, 6)}
+    expected = {f"M{n}.2b" for n in range(1, 6)}  # CO.6a/CO.6b left with #11309
     expected |= {f"V{n}.{r}" for n in range(1, 5) for r in ("3c", "4b")}
     assert expected <= set(unmodeled)
     assert not {f"V{n}.{r}" for n in range(1, 5) for r in ("3d", "4c")} & set(unmodeled)
+    assert not {"CO.5a", "CO.5b", "CO.6a", "CO.6b"} & set(unmodeled)
     # Stack-keyed: the 6LM-only Via5 ids are not disclosed for this 5LM deck.
     assert not any(rule.startswith("V5.") for rule in unmodeled)
     assert unmodeled == sorted(set(unmodeled))
@@ -1253,8 +1253,8 @@ def test_deck_info_reports_unmodeled_rules_per_deck(_history_table):
 
 
 def test_deck_rules_reports_marker_blind_layers():
-    """Issue #3815: deck-static, discoverable pre-layout, not narrowed by rule."""
-    assert history.deck_rules("sky130")["marker_blind_layers"] == ["81/2"]
-    one = history.deck_rules("sky130", rule_id="poly.width.1")
-    assert one["marker_blind_layers"] == ["81/2"]
+    """Issues #3815, #10385: deck-static, pre-layout, not narrowed by rule."""
+    blind = ["81/2", "81/6", "81/7", "81/8", "81/14", "81/19"]
+    for rule_id in (None, "poly.width.1"):
+        assert history.deck_rules("sky130", rule_id)["marker_blind_layers"] == blind
     assert history.deck_rules("gf180mcu")["marker_blind_layers"] == []

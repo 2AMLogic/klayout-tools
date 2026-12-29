@@ -15,11 +15,9 @@ extract-specific:
    ``request.json`` -- a ``klt.extract.request/1`` document the runner executes
    verbatim. The layout and every input-file field (``def_pins``,
    ``def_net_connections``, ``net_names_from_lvs``, ``abstract_cell_lef``)
-   must be tracked files under the root. A caller-supplied ``pdk_root`` and
-   subcircuit slicing (``subcircuit``, ``subcircuit_output``) require the
-   local backend. ``spef`` is accepted: the runner writes
-   it to a fixed name beside the netlist and the client writes it to the
-   caller's path.
+   must be tracked files under the root. ``pdk_root``, ``subcircuit*`` and
+   ``resistance_subcircuit`` need the local backend; ``spef`` is accepted and
+   written to a fixed name beside the netlist, then to the caller's path.
 2. **What runs.** ``klt extract request.json`` on the runner, wrapped in
    ``timeout`` for the request's extract timeout (``--timeout-s``), with
    ``progress`` forced on and ``KLT_EXTRACT_BACKEND=local`` so the runner
@@ -90,7 +88,12 @@ BATCH_JOB_TOOL = "klayout"
 _INPUT_FILE_FIELDS = ("def_net_connections", "def_pins", "net_names_from_lvs")
 _INPUT_FILE_LIST_FIELDS = ("abstract_cell_lef",)
 #: Request fields that require the local backend.
-_LOCAL_ONLY_FIELDS = ("pdk_root", "subcircuit", "subcircuit_output")
+_LOCAL_ONLY_FIELDS = (
+    "pdk_root",
+    "subcircuit",
+    "subcircuit_output",
+    "resistance_subcircuit",
+)
 #: Argv-form flags the batch backend forwards. Anything else set on the argv
 #: form is refused: put it in a request document, which is forwarded whole.
 ARGV_FORWARDED = ("file", "deck", "top", "pdk", "parasitics", "no_netlist")
@@ -134,15 +137,15 @@ def _checked_layout(request: dict[str, Any], base_dir: str) -> str:
     if refused:
         raise ExtractError(
             f"{', '.join(refused)} cannot apply to --backend batch: the runner "
-            "uses its own PDK and does not return a subcircuit deck. "
+            "uses its own PDK and returns no extra deck. "
             "Omit the listed fields or use --backend local"
         )
     layout = request.get("file")
     if not isinstance(layout, str) or not layout:
         raise ExtractError("--backend batch requires an input layout file")
     layout = _abs(layout, base_dir)
-    if not os.path.isfile(layout):
-        raise ExtractError(f"layout file not found: {layout}", carried=(layout,))
+    error = functools.partial(ExtractError, carried=(layout,))
+    _batch_tree.require_layout(layout, error)
     return layout
 
 
@@ -440,10 +443,9 @@ def run_extract_batch(
         # Issues #9595/#9639: scope it, any LEF an abstracted cell names and
         # a `subcircuit` deck an already-collected runner report carries (a
         # request cannot ask for one, #9676) to the `{path, scope}` a local
-        # run emits -- on this host, against the checkout containing the input
-        # layout, so the shape and the no-absolute-path guarantee do not
-        # depend on the runner's version (an envelope the runner already built
-        # passes through unchanged).
+        # run emits, against the checkout containing the input layout, so the
+        # shape and the no-absolute-path guarantee do not depend on the
+        # runner's version (an envelope the runner already built passes through).
         report = scope_batch_report(report, _abs(request["file"], base_dir))
         # The report documents `netlist_sha256: string | null`; a runner report
         # that omits the digest must still carry the key. `setdefault`, so a

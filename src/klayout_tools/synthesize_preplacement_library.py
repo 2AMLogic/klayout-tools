@@ -1,8 +1,9 @@
-"""Liberty pin metadata and bus member names for pre-placement verification."""
+"""Pin metadata and bus member names for pre-placement verification."""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .liberty_parse import Group, LibertyParseError, bus_bit_indices, parse_liberty
@@ -78,9 +79,18 @@ def _read_bus(
 
 
 class Library:
-    """Pin directions and output functions of the request's Liberty cells."""
+    """Pin directions and output functions of the request's Liberty cells.
 
-    def __init__(self, paths: list[str]) -> None:
+    ``declared`` gives ``{cell: {port: direction}}`` for the macros that only a
+    Verilog declaration describes; Liberty wins where both name a pin.
+    """
+
+    def __init__(
+        self,
+        paths: list[str],
+        declared: Mapping[str, Mapping[str, str]] | None = None,
+    ) -> None:
+        self._declared = declared or {}
         self._cells: dict[str, tuple[Group, Group]] = {}
         self._pin_data: dict[str, _CellPins] = {}
         for path in paths:
@@ -114,6 +124,14 @@ class Library:
         """``{pin: (direction, function)}``; empty for a cell no Liberty names."""
         return self._cell_pins(cell).pins
 
+    def direction(self, cell: str, pin: str) -> str:
+        """Liberty's, else the macro declaration's; empty when neither says."""
+        if info := self.pins(cell).get(pin):
+            return info[0]
+        # A declared bus is compared bit by bit, as ``port#bit``.
+        ports = self._declared.get(cell, {})
+        return ports.get(pin) or ports.get(pin.rpartition("#")[0], "")
+
     def bus_pins(self, cell: str, bus: str) -> tuple[str, ...] | None:
         """Names in connection order, or ``None`` for an undeclared bus."""
         return self._cell_pins(cell).buses.get(bus)
@@ -143,6 +161,16 @@ class Library:
         if pins[outputs[0]][1].strip("()") != inputs[0]:
             return None
         return inputs[0], outputs[0]
+
+    def describes_outputs(self, cell: str) -> bool:
+        """Whether Liberty gives every output of ``cell`` a function. Without
+        one (a hard macro) equal pins say nothing about what it computes."""
+        functions = [
+            function
+            for kind, function in self.pins(cell).values()
+            if kind in ("output", "inout")
+        ]
+        return bool(functions) and all(functions)
 
     def same_function(self, old: str, new: str) -> bool:
         """Whether ``new`` has ``old``'s pins, directions and output functions."""

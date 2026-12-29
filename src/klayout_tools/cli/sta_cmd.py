@@ -235,11 +235,21 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     for port, entry in (fields.get("port_paths") or {}).items():
         for side in ("setup", "hold"):
             _print_path_record(f"{indent}port_paths[{port}].{side}", entry[side])
+    for entry in fields.get("derived_input_delays") or ():
+        print(
+            f"{indent}derived_input_delays[{entry['port']}]: after "
+            f"{entry['after_port']} + {entry['delay_ns']} ns "
+            f"(clock {entry['clock']}) min_ns={entry['min_ns']} "
+            f"max_ns={entry['max_ns']}"
+        )
     _print_instance_paths(fields, indent=indent)
     _print_selected_paths(fields, indent=indent)
+    _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
+    _print_path_classes(fields.get("path_classes"), indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
+    _print_power_breakdown(fields.get("power_breakdown_mw"), indent=indent)
     basis = fields.get("power_basis")
     if basis is not None:
         print(
@@ -252,6 +262,22 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     sdf = fields.get("sdf")
     if sdf is not None:
         print(f"{indent}sdf: {_render_input_path(sdf)} ({sdf['content_hash']})")
+
+
+def _print_power_breakdown(block: dict | None, *, indent: str) -> None:
+    """Issue #11113: the total's internal / switching / leakage terms (mW),
+    then one line per cell group when the by-group split is available."""
+    if block is None:
+        return
+    rows = [("power_breakdown_mw", block)] + [
+        (f"  {group}", terms) for group, terms in (block["by_group"] or {}).items()
+    ]
+    for label, terms in rows:
+        values = " ".join(
+            f"{key}={terms[key]}"
+            for key in ("internal", "switching", "leakage", "total")
+        )
+        print(f"{indent}{label}: {values}")
 
 
 def _print_clock_propagation(block: dict | None, *, indent: str) -> None:
@@ -289,26 +315,102 @@ def _print_instance_paths(fields: dict, *, indent: str) -> None:
 
 def _print_selected_paths(fields: dict, *, indent: str) -> None:
     """Issue #10679: per `constraints.report_paths` entry, the selection as
-    requested and its two records, rendered like the records above."""
+    requested and its two records, rendered like the records above. Issue
+    #11198: a bounded entry's `worst_paths` rows follow, one line each worst
+    first; the `stages` blocks stay JSON-only, like `report_path_stages`'."""
     for entry in fields.get("selected_paths") or ():
         label = f"{indent}selected_paths[{entry['index']}]"
         selection = " ".join(
             f"{key}={value}"
             for key, value in entry.items()
-            if key not in ("index", "setup", "hold") and value is not None
+            if key not in ("index", "setup", "hold", "worst_paths")
+            and value is not None
         )
         print(f"{label}: {selection}")
         for side in ("setup", "hold"):
             _print_path_record(f"{label}.{side}", entry[side])
+        block = entry.get("worst_paths")
+        if block is None:
+            continue
+        if block["status"] != "ok":
+            print(f"{label}.worst_paths: {block['status']} ({block['reason']})")
+            continue
+        for side in ("setup", "hold"):
+            for index, row in enumerate(block[side]):
+                print(
+                    f"{label}.worst_paths.{side}[{index}]: {row['check_type']} "
+                    f"{row['startpoint']} -> {row['endpoint']} "
+                    f"slack_ns={row['slack_ns']}"
+                )
+
+
+def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:
+    """Issue #10955: one line per register-to-register path, worst first, or
+    the block's status and reason when the query did not run. Nothing is
+    printed for a request without ``report_reg_to_reg``, and a side with no
+    such path prints no line."""
+    if not block:
+        return
+    if block["status"] != "ok":
+        print(f"{indent}reg_to_reg: {block['status']} ({block['reason']})")
+        return
+    for side in ("setup", "hold"):
+        for index, row in enumerate(block[side]):
+            print(
+                f"{indent}reg_to_reg.{side}[{index}]: {row['check_type']} "
+                f"{row['startpoint']} -> {row['endpoint']} "
+                f"slack_ns={row['slack_ns']}"
+            )
+
+
+def _print_path_classes(block: dict | None, *, indent: str) -> None:
+    """Issue #11747: one line per class and side -- reachable, timed and
+    violating endpoint counts, then the worst path when there is one. An
+    ``inconsistent`` block prints its status and reason above its counts, an
+    ``unavailable`` one prints only that line, and nothing is printed for a
+    request without ``report_path_classes``."""
+    if not block:
+        return
+    if block["status"] != "ok":
+        print(f"{indent}path_classes: {block['status']} ({block['reason']})")
+        if block["status"] == "unavailable":
+            return
+    for name, sides in block.items():
+        if name in ("status", "reason"):
+            continue
+        for side, counts in sides.items():
+            summary = " ".join(
+                f"{key.removesuffix('_endpoints')}={value}"
+                for key, value in counts.items()
+                if key != "worst_path"
+            )
+            worst = counts["worst_path"]
+            if worst:
+                summary += (
+                    f" worst={worst['check_type']} {worst['startpoint']} -> "
+                    f"{worst['endpoint']} slack_ns={worst['slack_ns']}"
+                )
+            print(f"{indent}path_classes.{name}.{side}: {summary}")
+
+
+#: The completeness records in print order; a report written before the
+#: third existed (issue #11277) carries the first two only.
+_COMPLETENESS_KEYS = (
+    "unconstrained_endpoints",
+    "unclocked_registers",
+    "unconstrained_inputs",
+)
 
 
 def _print_constraint_completeness(block: dict | None, *, indent: str) -> None:
     """Issue #2780: one summary line plus a sample line per check that found
     offending pins. A check that could not run prints its status
-    (``unavailable``) in place of a count -- never ``0``."""
+    (``unavailable``) in place of a count -- never ``0``. The
+    ``unconstrained_inputs`` sample (issue #11277) names each port with the
+    bound(s) it lacks, e.g. ``rst_n (max)``."""
     if not block:
         return
-    keys = ("unconstrained_endpoints", "unclocked_registers")
+    keys = [key for key in _COMPLETENESS_KEYS if key in block]
     summary = ", ".join(
         f"{key}="
         + str(
@@ -321,9 +423,16 @@ def _print_constraint_completeness(block: dict | None, *, indent: str) -> None:
     print(f"{indent}constraint_completeness: {block['status']} ({summary})")
     for key in keys:
         check = block[key]
-        if check["sample"]:
-            more = f" ... ({check['count']} total)" if check["truncated"] else ""
-            print(f"{indent}  {key} (sample): {', '.join(check['sample'])}{more}")
+        if not check["sample"]:
+            continue
+        more = f" ... ({check['count']} total)" if check["truncated"] else ""
+        sample = check["sample"]
+        names = (
+            ", ".join(f"{row['port']} ({','.join(row['bounds'])})" for row in sample)
+            if key == "unconstrained_inputs"
+            else ", ".join(sample)
+        )
+        print(f"{indent}  {key} (sample): {names}{more}")
 
 
 def _print_liberty_warnings(block: dict | None, *, indent: str) -> None:

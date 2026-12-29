@@ -1,14 +1,22 @@
 """Leaf helpers for the ``"yosys-sequential"`` engine's stage-2 trace: the
-flattened-netlist port parser, the multi-cycle ``sat -seq`` table parser, the
-multi-cycle counterexample builder, and the multi-cycle simulation testbench
-and replay helpers (#8734). Split out of ``equiv_sequential.py`` so that
-module and ``equiv_counterexample.py`` no longer import each other; every
-name is re-exported from :mod:`klayout_tools.equiv_sequential`.
+multi-cycle ``sat -seq`` table parser, the multi-cycle counterexample
+builder, and the multi-cycle simulation testbench and replay helpers
+(#8734). The flattened-netlist port parser lives in
+:mod:`klayout_tools.equiv_seq_ports` (#10930), which this module re-imports
+under the names that predate the split, as does the clock-port parser its
+testbench's drive order reads (#10948). The Verilog-identifier spelling
+helper both engines' testbenches share lives in the leaf
+:mod:`klayout_tools.equiv_replay_testbench` (#11562), re-imported here under
+its historical name. Split out of ``equiv_sequential.py``
+so that module and ``equiv_counterexample.py`` no longer import each other;
+every name this module exported before the split is re-exported from
+:mod:`klayout_tools.equiv_sequential`.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from typing import Any
 
 from .equiv_errors import EquivError
@@ -16,6 +24,18 @@ from .equiv_replay import (
     DEFAULT_SIM_BACKEND,
     diverging_names,
     run_counterexample_confirmation,
+)
+from .equiv_replay_testbench import (  # noqa: F401  (re-exported)
+    _SIMPLE_IDENT_RE,
+    _verilog_ident,
+)
+from .equiv_seq_ports import (  # noqa: F401  (re-exported)
+    _MODULE_END_RE,
+    _MODULE_START_RE,
+    _PORT_DECL_RE,
+    _clock_inputs,
+    _parse_module_port_decls,
+    _parse_module_ports,
 )
 from .equiv_yosys import _decode_bin
 
@@ -26,113 +46,6 @@ from .equiv_yosys import _decode_bin
 _SEQ_TIME_HEADER_RE = re.compile(r"Time Signal Name.*Bin\s*$")
 
 _SEQ_SIM_DISPLAY_RE = re.compile(r"^EQUIV_SIM_CYCLE (\d+) (gold|gate) (\S+) ([01xz]+)$")
-
-#: Parses one `write_verilog -noattr`-emitted port declaration line, e.g.
-#: `  input clk;`, `  output [3:0] sum;` or -- for a Verilog *escaped*
-#: identifier -- `  output \q.x ;` (issue #1999). An escaped identifier is
-#: terminated by whitespace, not by the next non-identifier character, so
-#: Yosys emits a space between the name and the `;`; the `\s*` before the
-#: `;` is what lets such a port be recognised at all. Without it the port
-#: is silently invisible to `_parse_module_ports`, and `_run_sequential`'s
-#: cut-point refinement then mistakes a top-level port for an internal wire
-#: and blacklists away the very obligation that defines equivalence.
-_PORT_DECL_RE = re.compile(
-    r"^\s*(input|output|inout)\s+(?:\[[^\]]+\]\s+)?(\S+?)\s*;\s*$"
-)
-_MODULE_START_RE = re.compile(r"^\s*module\s+(\S+)\s*\(")
-_MODULE_END_RE = re.compile(r"^\s*endmodule\s*$")
-
-#: The first and last line of a `function` or `task` written inside a module.
-#: Its arguments are declared with the same `input`/`output` lines as the
-#: module's ports, and `write_verilog` renders every `$pmux` cell as such a
-#: function with arguments `a`, `b` and `s` (issue #10173). Both words are
-#: Verilog keywords, so no other line of a module body starts with one.
-_SUBROUTINE_START_RE = re.compile(r"^\s*(?:function|task)\b")
-_SUBROUTINE_END_RE = re.compile(r"^\s*end(?:function|task)\b")
-
-#: A Verilog-2005 *simple* identifier: no escape needed when emitting it
-#: into generated source. Anything else (a flattened hierarchical name
-#: `q.x`, a bit-blasted `q[0]`, a path-shaped `top/u1/z`) must be written as
-#: a whitespace-terminated escaped identifier -- see `_verilog_ident`.
-_SIMPLE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]*$")
-
-
-def _parse_module_ports(netlist_path: str, module_name: str) -> dict[str, str]:
-    """Parse ``module_name``'s ``input``/``output``/``inout`` port
-    declarations out of the flattened Verilog ``write_verilog -noattr``
-    already wrote to ``netlist_path`` (see
-    :func:`_write_sequential_stage1_script`) -- ``{port_name: direction}``.
-
-    Gold and gate share identical port names by construction (``equiv_make``
-    can only match wires with identical names -- a request whose gold/gate
-    ports differ needs ``port_map``, exactly as the combinational engine
-    already requires), so parsing the ``gold`` module block alone gives the
-    complete, correct port list for both sides. ``inout`` ports are recorded
-    but treated the same as ``output`` everywhere else in this module (rare
-    at the gate-level netlists this engine targets; not specially modelled).
-
-    Only the module's own declarations count. The argument declarations of
-    a ``function`` or ``task`` inside it are skipped (issue #10173): read as
-    ports they are passed to stage 2's ``sat -show``, which fails on a name
-    the miter does not have, and they hide a same-named internal wire from
-    stage 1's cut-point refinement.
-
-    Port names are returned with Yosys's leading ``\\`` escape stripped --
-    the same spelling :func:`_parse_unproven_equiv_signals` produces, which
-    is what makes ``_run_sequential``'s "is this unproven signal a top-level
-    port?" test comparable at all (issue #1999), and the same spelling
-    ``sat -show``'s own signal table is parsed back into by
-    :func:`_parse_multicycle_signal_table`. Use :func:`_verilog_ident` when
-    emitting one of these names back into generated Verilog.
-    """
-    try:
-        with open(netlist_path, encoding="utf-8") as handle:
-            text = handle.read()
-    except OSError as exc:
-        raise EquivError(
-            f"could not read generated netlist '{netlist_path}': {exc}"
-        ) from exc
-
-    ports: dict[str, str] = {}
-    in_module = False
-    in_subroutine = False
-    for line in text.splitlines():
-        if not in_module:
-            match = _MODULE_START_RE.match(line)
-            if match and match.group(1) == module_name:
-                in_module = True
-            continue
-        if _MODULE_END_RE.match(line):
-            break
-        if in_subroutine:
-            in_subroutine = not _SUBROUTINE_END_RE.match(line)
-            continue
-        if _SUBROUTINE_START_RE.match(line):
-            in_subroutine = True
-            continue
-        match = _PORT_DECL_RE.match(line)
-        if match:
-            direction, name = match.groups()
-            ports.setdefault(name.lstrip("\\"), direction)
-    return ports
-
-
-def _verilog_ident(name: str) -> str:
-    """Render ``name`` -- a port name as
-    :func:`_parse_module_ports`/:func:`_parse_multicycle_signal_table`
-    return it, i.e. already stripped of Yosys's leading ``\\`` -- as a
-    legal Verilog identifier for emission into generated source.
-
-    Simple identifiers pass through verbatim, so every testbench this
-    module already generated is byte-for-byte unchanged. A name that is not
-    a simple identifier (a flattened hierarchical output ``q.x``, a
-    bit-blasted ``q[0]``) becomes a Verilog *escaped* identifier: a leading
-    ``\\`` and a **trailing space**, which is the escape's terminator and
-    therefore part of the token, not decoration (issue #1999).
-    """
-    if _SIMPLE_IDENT_RE.match(name):
-        return name
-    return f"\\{name} "
 
 
 def _parse_multicycle_signal_table(stdout: str) -> dict[str, dict[str, str]]:
@@ -167,7 +80,7 @@ def _parse_multicycle_signal_table(stdout: str) -> dict[str, dict[str, str]]:
         if len(parts) < 4:
             break
         time_label = parts[0]
-        name = parts[1].lstrip("\\")
+        name = parts[1].removeprefix("\\")
         bin_str = parts[-1]
         cycles.setdefault(time_label, {})[name] = bin_str
     return cycles
@@ -261,8 +174,87 @@ def _build_sequential_counterexample(
     }
 
 
+def _testbench_net_widths(
+    counterexample: dict[str, Any],
+    ports: dict[str, str],
+    port_widths: dict[str, int] | None,
+) -> dict[str, int]:
+    """``{port_name: width}`` for every port in ``ports``, the width its
+    confirmation-testbench net is declared at: the width ``counterexample``
+    records for it, else -- for a port no replayed cycle has an entry for
+    -- the width ``port_widths`` declares it at, else one bit (issue
+    #10930).
+
+    A net used to be one bit wide whatever its port, so the replay drove
+    bit 0 of a multi-bit input and displayed bit 0 of a multi-bit output: a
+    solver counterexample that diverged above bit 0 never reproduced and was
+    downgraded to ``"inconclusive"``.
+    """
+    widths = {name: 1 for name in ports} | dict(port_widths or {})
+    for cycle in counterexample["cycles"]:
+        for entries in (cycle["inputs"], cycle["gold_outputs"], cycle["gate_outputs"]):
+            for name, entry in entries.items():
+                widths[name] = entry["width"]
+    return widths
+
+
+def _declared_port_widths(netlist_path: str) -> dict[str, int]:
+    """``{port_name: width}`` as the flattened netlist declares ``gold``'s
+    ports, for the testbench nets no replayed cycle has an entry for.
+
+    ``{}`` when the netlist cannot be read: the replay compiles that same
+    netlist next and reports the failure itself, and without the widths
+    only a net without an entry is affected, which then stays one bit wide
+    as every net used to.
+    """
+    try:
+        decls = _parse_module_port_decls(netlist_path, "gold")
+    except EquivError:
+        return {}
+    return {name: width for name, (_direction, width) in decls.items()}
+
+
+def _tb_net_decl(keyword: str, width: int, *nets: str, init: str | None = None) -> str:
+    """One declaration line of the confirmation testbench,
+    ``keyword [msb:0] net, net;``, with the range only on a multi-bit net and
+    ``= init`` only when an initial value is given."""
+    range_text = "" if width == 1 else f"[{width - 1}:0] "
+    init_text = "" if init is None else f" = {init}"
+    return f"  {keyword} {range_text}{', '.join(nets)}{init_text};"
+
+
+def _tb_clock_init(cycles: list[dict[str, Any]], name: str) -> str | None:
+    """The initial value of clock ``name``'s ``reg``: the level its first
+    replayed step records, so that the first step is no clock edge (see
+    :func:`_build_sequential_testbench`). ``None`` when no step records
+    the clock."""
+    for cycle in cycles:
+        entry = cycle["inputs"].get(name)
+        if entry is not None:
+            return f"{entry['width']}'b{entry['bin']}"
+    return None
+
+
+def _tb_drive_lines(names: list[str], cycle: dict[str, Any]) -> list[str]:
+    """The blocking assignments that drive the inputs ``names`` to the
+    values ``cycle`` records, each at its recorded width; an input the
+    cycle has no entry for is left holding its value."""
+    lines: list[str] = []
+    for name in names:
+        entry = cycle["inputs"].get(name)
+        if entry is None:
+            continue
+        width = entry["width"]
+        literal = f"1'b{entry['bin']}" if width == 1 else f"{width}'b{entry['bin']}"
+        lines.append(f"    {_verilog_ident(name)} = {literal};")
+    return lines
+
+
 def _build_sequential_testbench(
-    counterexample: dict[str, Any], ports: dict[str, str]
+    counterexample: dict[str, Any],
+    ports: dict[str, str],
+    port_widths: dict[str, int] | None = None,
+    clock_inputs: Collection[str] = frozenset(),
 ) -> str:
     """Generate a multi-cycle Verilog testbench that replays
     ``counterexample``'s entire captured cycle-by-cycle input sequence (not
@@ -271,22 +263,45 @@ def _build_sequential_testbench(
     both modules' output values after each cycle -- the sequential
     generalisation of :func:`build_testbench`.
 
-    Every recorded input value is driven directly, cycle by cycle
-    (including any clock signal -- the real, still-``posedge``-clocked
-    gold/gate modules fire on the replayed transitions exactly as a real
-    testbench's clock generator would, since the solver's own ``-seq``
-    trace already encodes a self-consistent clock waveform); real Verilog
-    simulation semantics (undriven registers start at ``x``, not sat's own
-    ``-set-init-zero`` assumption) are why
-    :func:`_confirm_sequential_counterexample` checks for the reported
-    divergence reproducing *somewhere* in the trace rather than at the
-    identical cycle index -- see that function's own docstring.
+    **Drive order (issue #10948).** The solver's ``clk2fflogic`` model
+    holds, at step ``t``, the state an edge between step ``t - 1`` and
+    step ``t`` produced, loading the register input as it was at step
+    ``t - 1``: the data of the *preceding* step. Each replayed step thus
+    drives its inputs in two phases, ``#1`` apart: the clock inputs
+    (``clock_inputs``, see :func:`_clock_inputs``) take the step's level, so
+    that an edge fires while every other input still holds the preceding
+    step's value; then the remaining inputs -- data, and an asynchronous
+    set, reset or load, which acts at once and so belongs after the edge --
+    take the step's value, and the outputs are displayed.
 
-    Port names that are not simple Verilog identifiers (a flattened
-    hierarchical ``q.x``, a bit-blasted ``q[0]``) are emitted through
-    :func:`_verilog_ident` so the generated testbench still compiles; the
-    ``$display`` *text* keeps the plain, unescaped spelling, since that is
-    what :data:`_SEQ_SIM_DISPLAY_RE` parses back out (issue #1999).
+    A clock ``reg`` is declared at the level its first step records (see
+    :func:`_tb_clock_init``), so that step is no edge: the solver's model
+    makes a first-step edge load nothing, as every register starts at zero,
+    where a replayed one would load whatever the inputs start at. Driving
+    a step's clock and data in one time step, as before #10948, let the
+    edge sample either step's data, by the simulator's ordering of the
+    register's ``always`` block against the logic feeding it: a genuine
+    counterexample then did not reproduce, or the two replay backends
+    disagreed. With no clock inputs -- no ``always`` block is sensitive to
+    an edge of an input port, as for a gated clock -- a step is driven
+    together, as before.
+
+    Undriven registers start at ``x``, not at ``-set-init-zero``'s zero,
+    which is why :func:`_confirm_sequential_counterexample` counts a
+    divergence wherever in the trace it reproduces.
+
+    Every net is declared at its port's full width (issue #10930): the width
+    ``counterexample`` records for the port, else the width ``port_widths``
+    declares it at in the flattened netlist, else one bit. See
+    :func:`_testbench_net_widths` for why anything narrower hides a
+    counterexample.
+
+    Port names that are not simple, non-reserved Verilog identifiers (a
+    flattened hierarchical ``q.x``, a bit-blasted ``q[0]``, a reserved word
+    such as ``reg``) are emitted through :func:`_verilog_ident` so the
+    generated testbench still compiles; the ``$display`` *text* keeps the
+    plain, unescaped spelling, since that is what
+    :data:`_SEQ_SIM_DISPLAY_RE` parses back out (issues #1999, #11562).
     """
     input_names = sorted(
         name for name, direction in ports.items() if direction == "input"
@@ -294,16 +309,26 @@ def _build_sequential_testbench(
     output_names = sorted(
         name for name, direction in ports.items() if direction != "input"
     )
+    clock_names = [name for name in input_names if name in clock_inputs]
+    data_names = [name for name in input_names if name not in clock_inputs]
 
     def _tb_net(prefix: str, name: str) -> str:
         """The testbench-local net carrying ``prefix``'s copy of ``name``."""
         return _verilog_ident(f"{prefix}_{name}")
 
+    widths = _testbench_net_widths(counterexample, ports, port_widths)
+
     lines = ["module equiv_tb;"]
+    cycles = counterexample["cycles"]
     for name in input_names:
-        lines.append(f"  reg {_verilog_ident(name)};")
+        init = _tb_clock_init(cycles, name) if name in clock_inputs else None
+        lines.append(_tb_net_decl("reg", widths[name], _verilog_ident(name), init=init))
     for name in output_names:
-        lines.append(f"  wire {_tb_net('gold', name)}, {_tb_net('gate', name)};")
+        lines.append(
+            _tb_net_decl(
+                "wire", widths[name], _tb_net("gold", name), _tb_net("gate", name)
+            )
+        )
 
     def _conns(prefix: str) -> str:
         conns = [
@@ -317,16 +342,11 @@ def _build_sequential_testbench(
     lines.append(f"  gold u_gold ({_conns('gold')});")
     lines.append(f"  gate u_gate ({_conns('gate')});")
     lines.append("  initial begin")
-    for cycle in counterexample["cycles"]:
-        for name in input_names:
-            entry = cycle["inputs"].get(name)
-            if entry is None:
-                continue
-            width = entry["width"]
-            if width == 1:
-                lines.append(f"    {_verilog_ident(name)} = 1'b{entry['bin']};")
-            else:
-                lines.append(f"    {_verilog_ident(name)} = {width}'b{entry['bin']};")
+    for cycle in cycles:
+        if clock_names:
+            lines += _tb_drive_lines(clock_names, cycle)
+            lines.append("    #1;")
+        lines += _tb_drive_lines(data_names, cycle)
         lines.append("    #1;")
         time_value = cycle["time"]
         for name in output_names:
@@ -367,6 +387,13 @@ def _confirm_sequential_counterexample(
     (issue #2423) are threaded down to :func:`run_replay_backend` the same
     way.
 
+    **Drive order (issue #10948).** The testbench
+    (:func:`_build_sequential_testbench`) replays each step in two phases:
+    the clock inputs first, so that an edge fires while the other inputs
+    still hold the preceding step's values -- the data the solver's own
+    ``clk2fflogic`` model loads at that edge -- and then the remaining
+    inputs, before the outputs are displayed.
+
     **Confirmed if the reported divergence reproduces anywhere in the
     trace, not necessarily at the identical cycle index.** A real Verilog
     simulation's registers start at ``x`` (undefined) per standard Verilog
@@ -404,12 +431,16 @@ def _confirm_sequential_counterexample(
         }
         return fields, by_time
 
+    port_widths = _declared_port_widths(netlist_path)
+    clock_inputs = _clock_inputs(netlist_path)
     run_counterexample_confirmation(
         counterexample=counterexample,
         netlist_path=netlist_path,
         output_dir=output_dir,
         diagnostics=diagnostics,
-        tb_source=_build_sequential_testbench(counterexample, ports),
+        tb_source=_build_sequential_testbench(
+            counterexample, ports, port_widths, clock_inputs
+        ),
         sequential=True,
         parse_outputs=_summary,
         sim_backend=sim_backend,

@@ -1,0 +1,24 @@
+[package]
+name = "substrate_eddy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "klayout-tools reproducibility-seam driver (not part of geode-fem upstream -- see examples/em/substrate_eddy/compare.py in the klayout-tools repo): edge-element FEM oracle for klt mom's substrate eddy-current correction (klayout-tools issue #10060)."
+
+[[bin]]
+name = "substrate_eddy"
+path = "src/main.rs"
+
+[dependencies]
+geode-core = { path = "../../crates/geode-core", features = ["testing"] }
+# `Backend` bound for the driven solve's generic `B`.
+burn = { workspace = true }
+# `c64` for the reaction / impedance arithmetic.
+faer = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

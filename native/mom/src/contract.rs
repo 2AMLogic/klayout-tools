@@ -146,13 +146,32 @@ pub struct PortRequest {
     /// measured along the full-wave solve's shared current-flow axis (the
     /// same axis `classify_full_wave_bars` resolves). Must lie within
     /// `[axis_lo_um, axis_hi_um]` of the modeled bar span -- a port outside
-    /// the modeled geometry has nothing to de-embed against.
-    pub position_um: f64,
+    /// the modeled geometry has nothing to de-embed against. Required for a
+    /// transmission line's ports; absent for the two terminal ports of a
+    /// lone series winding, whose reference planes are its two terminals
+    /// (`two_port.rs`, issue #10061).
+    #[serde(default)]
+    pub position_um: Option<f64>,
     /// Port reference impedance, ohms (real, positive). Omit to use
     /// `DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM` (50 ohms, the standard RF
     /// convention).
     #[serde(default)]
     pub reference_impedance_ohm: Option<f64>,
+}
+
+impl PortRequest {
+    /// Resolve the reference impedance in ohms. Diagnostics use the RF port number.
+    pub(crate) fn reference_impedance(&self, number: usize) -> Result<f64, String> {
+        let z0 = self
+            .reference_impedance_ohm
+            .unwrap_or(DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM);
+        if !z0.is_finite() || z0 <= 0.0 {
+            return Err(format!(
+                "port {number}'s reference_impedance_ohm must be positive and finite, got {z0}"
+            ));
+        }
+        Ok(z0)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,6 +324,12 @@ pub struct MomResponse {
     /// frequency). `Some` only when `full_wave_sweep` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_wave_segment_count: Option<usize>,
+    /// What the sweep bracketed of the two-port winding model (issue #10061):
+    /// its port-Q peak and self-resonant frequency, or `null` for either
+    /// when the sweep does not bracket it. Present only when the request's
+    /// `ports` address a lone series winding. See `two_port.rs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winding_two_port_summary: Option<crate::two_port::WindingTwoPortSummary>,
 }
 
 /// Layered Maxwell C* in fF and Y = j omega C* in siemens, in conductor order.
@@ -360,6 +385,28 @@ pub struct FullWavePoint {
     /// "Ports and de-embedding" module docs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub s_parameters: Option<SParameters>,
+    /// Substrate eddy-current correction to the real part of the same
+    /// matrix, ohms (issue #10060): what the induced currents of a
+    /// conductive layer, or the image current of a ground plane, add to
+    /// conductor `j`'s partial self impedance (`j == k`) or to the partial
+    /// mutual impedance between conductors `j` and `k`. Add it to
+    /// `impedance_matrix_real_ohm` for the layered series impedance; the
+    /// substrate-induced series resistance of a closed loop is the signed
+    /// sum of its entries. `Some` at every point only when the request
+    /// carried a `dielectric_stack` (all zeros if it has no ground plane
+    /// and no conductive layer); omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substrate_impedance_real_ohm: Option<Vec<Vec<f64>>>,
+    /// Imaginary part of the substrate correction, ohms. Divided by
+    /// `2 pi frequency_hz` it is the inductance shift in henries (negative
+    /// over a ground plane: the image current reduces the flux).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substrate_impedance_imag_ohm: Option<Vec<Vec<f64>>>,
+    /// The two-port winding model at this frequency (issue #10061): present
+    /// only when the request's `ports` address a lone series winding, next
+    /// to the `s_parameters` it produces. See `two_port.rs`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winding_two_port: Option<crate::two_port::WindingTwoPort>,
 }
 
 /// One frequency point's de-embedded 2-port S-parameters (issue #894). Each

@@ -204,6 +204,12 @@ held constant, pin the **version**, not just the hash:
 If `klt deck resolve` exits 1 (the hash is unreleased, a dev-edited deck, or
 predates the table), no release can reproduce it — re-review and re-pin the
 coverage disclosure against the new deck rather than guessing a version.
+A recording that came from an unreleased build (`provenance.klt_version` is
+`X.Y.Z.devN+g<sha>`) still names its producing build: its
+`provenance.klt_reinstall_spec` re-obtains that build, the deck that
+produced the hash included, straight from the commit
+([`version.md`](version.md#reproducing-a-recorded-pin-issue-3985);
+[`lvs.md`](lvs.md#a-verdict-that-flipped-after-a-toolchain-bump-issue-10304)).
 Releases note every change to a built-in deck's hash in `CHANGELOG.md` with
 the literal phrase `deck hash changes` (search for it).
 
@@ -310,10 +316,10 @@ The example uses a placeholder hash and shows selected device classes.
         "diode_pd2nw_06v0"
       ],
       "provides": ["curated_drc", "extraction"],
-      "enforced_rule_count": 136,
+      "enforced_rule_count": 182,
       "released": false,
       "release": null,
-      "unmodeled_rules": ["CO.6a", "MSLOT.1", "MT.2b", "MT30.1a"]
+      "unmodeled_rules": ["CO.9", "MSLOT.1", "MT.2b", "MT30.1a"]
     }
   ]
 }
@@ -363,10 +369,16 @@ The example uses a placeholder hash and shows selected device classes.
   `coverage.unmodeled_rules`; `[]` for a deck that declares none. Sky130
   qualifies the legacy MiM checks `capm.3`–`capm.5` with `(sky130A.lydrc)`
   because their met2/via2 definitions differ from the transcribed met3/via3
-  checks in `sky130A_mr.drc`. For gf180mcu
+  checks in `sky130A_mr.drc`. It also lists the published W11 `hvntm` rows
+  `hvntm.6b`, `hvntm.7` and `hvntm.10`, which neither open KLayout runset
+  emits (issue #10997). The list is not an exhaustive inventory of the
+  published rule tables. For gf180mcu
   this is the thick-MetalTop `MT30.*`, `MT.2b`/`MT.3`/`MT.4` and `MSLOT.*`
-  families, plus the Metal1–5 wide-metal `M1.2b`–`M5.2b` and the narrow-line
-  end-of-line `CO.6a`/`CO.6b`/`Vn.3c`/`Vn.4b` ids (issue #3968) (the example above is abbreviated; the conditional via side overlap `Vn.3d`/`Vn.4c` is enforced since issue #10348). A clean `klt drc` result covers only the
+  families, plus the Metal1–5 wide-metal `M1.2b`–`M5.2b` and the via
+  narrow-line end-of-line `Vn.3c`/`Vn.4b` ids (issue #3968) (the example
+  above is abbreviated; the conditional via side overlap `Vn.3d`/`Vn.4c` is
+  enforced since issue #10348 and the contact `CO.5a`/`CO.5b`/`CO.6a`/`CO.6b`
+  since issue #11309). A clean `klt drc` result covers only the
   modeled rules, not full native-runset coverage. Additive and optional for
   consumers.
 
@@ -469,7 +481,7 @@ uses `sha256:...` for this build's deck hash.
 - **Rules a deck never transcribed are not listed here.** gf180mcu's `ESD.*` /
   `GR.*` / `EF.*` rules (scopes `ESD`, `GR`, `EF`; issues #3792, #4316) appear
   when transcribed; the
-  upstream ids it does not transcribe (`ESD.3a`, `GR.1`, ...) are reported by
+  upstream ids it does not transcribe (`ESD.3b`, `GR.1`, ...) are reported by
   `klt drc` in `coverage.unmodeled_rules`, which is informational and does not
   change `status` (see [`drc.md`](drc.md)).
 - `layers` — the drawn layer name(s) the rule reads, in `layer`/`other_layer`
@@ -481,15 +493,21 @@ uses `sha256:...` for this build's deck hash.
   `null` when the deck publishes none (the `layers` entry is then the raw
   `"<layer>/<datatype>"` string). Additive: `layers` is unchanged, so no
   `schema_version` bump.
-- `marker_blind_layers` (top-level) — `["<layer>/<datatype>", ...]` area-marker
-  layers (sky130: `81/2`, `areaid.ce`) the deck accepts but does **not** model
-  rule-switching for (issue #3815), so a result identical with and without the
-  marker is not mistaken for marker-aware behaviour. Deck-static (not narrowed
-  by `--rule`); `[]` for a deck that declares none. `klt drc` reports the subset
-  present in a stream as `coverage.marker_blind_layers_in_stream`. Additive: no
-  `schema_version` bump.
+- `marker_blind_layers` (top-level) lists area-marker pairs with incomplete
+  rule coverage. In sky130, the five latch-up and ESD markers (`81/6`, `81/7`,
+  `81/8`, `81/14`, `81/19`) affect no curated rule. The core marker
+  `areaid.ce` (`81/2`) limits the ordinary mcon size check (`mcon.width.1`)
+  to contacts outside the core. Other core-specific rules remain unmodeled.
+  The list covers the whole deck even with `--rule` and is empty for a deck
+  that declares none. `klt drc` reports the pairs present in scope in
+  `coverage.marker_blind_layers_in_stream` (issues #3815, #10385).
 - `layer_table` (top-level) — every `{"name", "layer", "datatype"}` the deck
   names, sorted by `(layer, datatype)`; pinned by the report's `content_hash`.
+  sky130 names its latch-up / ESD area markers as the published layer table
+  does (issue #10385): `areaid.sf` 81/6, `areaid.sl` 81/7, `areaid.sr` 81/8,
+  `areaid.ld` 81/14, `areaid.ed` 81/19. Look one up by its numeric pair: the
+  published table also spells the seal-ring row (81/1, not named here)
+  `areaid.sl`.
 - `ambiguous_names` (top-level) — `[{"name", "pairs": [{"layer", "datatype"}]}]`
   for each name the deck gives to more than one pair (those pairs also appear
   individually in `layer_table`); `[]` when every name is unique.

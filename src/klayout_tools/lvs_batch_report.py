@@ -25,14 +25,35 @@ from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path
 from .env_provenance_repo import find_checkout_root
 from .env_provenance_walk import common_repo_root
-from .lvs_batch_echo import echo_problems
+from .lvs_batch_echo import echo_problems, net_correspondence_rows
 from .lvs_batch_job import _NO_FALLBACK, LvsBatchError
+from .lvs_composite_report import (
+    bind_composite_to_caller,
+    staged_composite_problems,
+)
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .pdk_root_token import PDK_ROOT_TOKEN
 
 #: ``error.code`` for a collected report whose input digests are not those of
 #: the bytes the job was given.
 BATCH_REPORT_INPUT_MISMATCH_CODE = "batch_report_input_mismatch"
+
+
+def pinned_members(pinned: Mapping[str, Any]) -> list[str]:
+    """Every staged member ``pinned`` (:func:`klayout_tools.lvs_batch_job.
+    pinned_inputs`) names: the layout, the reference, each composite Verilog
+    file, each pin-order library and each file those pull in."""
+    return [
+        pinned["layout"],
+        pinned["reference"],
+        *pinned["verilog"],
+        *pinned["pin_order_files"],
+        *(
+            member
+            for members in pinned["pin_order_includes"].values()
+            for member in members
+        ),
+    ]
 
 
 def staged_digests(
@@ -268,6 +289,31 @@ def _pin_order_problems(
     return problems
 
 
+def upgrade_legacy_report(
+    report: dict[str, Any], pinned: dict[str, Any]
+) -> dict[str, Any]:
+    """``report`` with the response fields of issue #11147 filled in when the
+    runner predates them. The fleet admits any build of the client's
+    major/minor, and such a runner writes the full list with neither field,
+    which answers a staged request that did not ask for compaction.
+
+    Returned unchanged, so :func:`verify_staged_inputs` refuses it, when
+    compaction was staged, when the report carries either field, or when
+    ``net_correspondence`` is not a list of rows."""
+    if pinned["request_echo"]["fields"]["net_correspondence_omitted"]:
+        return report
+    if report.keys() & {"net_correspondence_omitted", "net_correspondence_count"}:
+        return report
+    rows = net_correspondence_rows(report)
+    if rows is None:
+        return report
+    return {
+        **report,
+        "net_correspondence_omitted": False,
+        "net_correspondence_count": len(rows),
+    }
+
+
 def verify_staged_inputs(
     report: dict[str, Any],
     pinned: dict[str, Any],
@@ -301,6 +347,7 @@ def verify_staged_inputs(
     problems = [
         *_input_problems(report, pinned, staged),
         *_deck_problems(report, pinned),
+        *staged_composite_problems(report, pinned, staged),
         *_request_problems(report, pinned, root),
         *_pin_order_problems(report, pinned, staged, root),
     ]
@@ -374,6 +421,7 @@ def bind_to_caller(
                 conversion["pin_order_files"], None, repo_root
             ),
         }
+    bind_composite_to_caller(bound, reference, repo_root)
     provenance = report.get("provenance")
     if isinstance(provenance, dict) and isinstance(
         provenance.get("pin_order_sources"), list
@@ -390,6 +438,8 @@ def bind_to_caller(
 __all__ = [
     "BATCH_REPORT_INPUT_MISMATCH_CODE",
     "bind_to_caller",
+    "pinned_members",
     "staged_digests",
+    "upgrade_legacy_report",
     "verify_staged_inputs",
 ]

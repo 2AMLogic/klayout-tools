@@ -280,6 +280,17 @@ export interface Layout {
   pdk?: string;
   /** The layout file used, relative to the block dir. Omitted when `no_artifacts`. */
   layout_file?: string;
+  /**
+   * Size in bytes of the staged `layout_file` (issue #11073). NOT part of
+   * the `klt layout-metrics` contract -- like `em_export_file` below, it is
+   * measured at build time by `loadLayouts.ts` from
+   * `blocks/<slug>/output/<layout_file>`, the exact file
+   * `copy-renders.mjs` stages. `DetailPage.tsx` loads the inline workbench
+   * on arrival only at or below `INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES`;
+   * above it, and whenever this field is omitted (stream size unknown),
+   * the stream is fetched only on the visitor's click.
+   */
+  layout_file_bytes?: number;
   /** From `klt layers` — number of distinct (layer, datatype) pairs. */
   layer_count?: number;
   /** From `klt cells` — total cell count in the hierarchy. */

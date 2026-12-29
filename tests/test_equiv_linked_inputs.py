@@ -27,9 +27,13 @@ from pathlib import Path
 import pytest
 
 from klayout_tools.cli import main
-from klayout_tools.equiv import run_equiv
+from klayout_tools.equiv import EquivError, run_equiv
+from klayout_tools.equiv_paths import validate_engine_paths
 from klayout_tools.equiv_report import _resolve_side
 from klayout_tools.equiv_yosys import _side_prep_lines
+
+#: Issue #10929: every side strips `whitebox` again right after its reads.
+_STRIP_WHITEBOX = "setattr -mod -unset whitebox =A:whitebox"
 
 _MINI_LIBERTY = """\
 library (mini) {
@@ -113,11 +117,12 @@ def test_side_script_names_link_free_path_for_liberty_inputs(tmp_path, target_di
 
     lines = _side_prep_lines("gate", side, {})
 
-    assert lines[:6] == [
+    assert lines[:7] == [
         f"read_liberty -ignore_miss_func {real_pdk / 'cells.lib'}",
-        f"read_verilog {request_dir / 'gate.v'}",
+        f"read_verilog -nowb {request_dir / 'gate.v'}",
+        _STRIP_WHITEBOX,
         f"read_liberty -ignore_miss_func -ignore_redef {real_pdk / 'cells.lib'}",
-        f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}",
+        f"read_verilog -lib -nowb {request_dir / 'pdk' / 'bb.v'}",
         f"read_liberty -lib {real_pdk / 'cells.lib'}",
         f"read_liberty -lib {real_pdk / 'macro.lib'}",
     ]
@@ -137,11 +142,12 @@ def test_side_script_quotes_linked_liberty_target(tmp_path, target_dir):
 
     lines = _side_prep_lines("gate", side, {})
 
-    assert lines[:6] == [
+    assert lines[:7] == [
         f'read_liberty -ignore_miss_func "{real_pdk / "cells.lib"}"',
-        f"read_verilog {request_dir / 'gate.v'}",
+        f"read_verilog -nowb {request_dir / 'gate.v'}",
+        _STRIP_WHITEBOX,
         f'read_liberty -ignore_miss_func -ignore_redef "{real_pdk / "cells.lib"}"',
-        f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}",
+        f"read_verilog -lib -nowb {request_dir / 'pdk' / 'bb.v'}",
         f'read_liberty -lib "{real_pdk / "cells.lib"}"',
         f'read_liberty -lib "{real_pdk / "macro.lib"}"',
     ]
@@ -157,12 +163,13 @@ def test_side_script_keeps_link_for_unsupported_liberty_target(tmp_path, target_
 
     lines = _side_prep_lines("gate", side, {})
 
-    assert lines[:6] == [
+    assert lines[:7] == [
         f"read_liberty -ignore_miss_func {request_dir / 'cells.lib'}",
-        f"read_verilog {request_dir / 'gate.v'}",
+        f"read_verilog -nowb {request_dir / 'gate.v'}",
+        _STRIP_WHITEBOX,
         "read_liberty -ignore_miss_func -ignore_redef "
         f"{request_dir / 'pdk' / 'cells.lib'}",
-        f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}",
+        f"read_verilog -lib -nowb {request_dir / 'pdk' / 'bb.v'}",
         f"read_liberty -lib {request_dir / 'cells.lib'}",
         f"read_liberty -lib {request_dir / 'pdk' / 'macro.lib'}",
     ]
@@ -176,8 +183,8 @@ def test_side_script_keeps_verilog_inputs_as_given(tmp_path):
 
     lines = _side_prep_lines("gate", side, {})
 
-    assert f"read_verilog {request_dir / 'gate.v'}" in lines
-    assert f"read_verilog -lib {request_dir / 'pdk' / 'bb.v'}" in lines
+    assert f"read_verilog -nowb {request_dir / 'gate.v'}" in lines
+    assert f"read_verilog -lib -nowb {request_dir / 'pdk' / 'bb.v'}" in lines
     assert str(request_dir.parent / "real" / "pdk" / "gate.v") not in "\n".join(lines)
 
 
@@ -271,10 +278,32 @@ def test_cli_linked_liberty_with_non_utf8_target(
         assert report["diagnostics"][0]["code"] == "opaque_cell_unprovable"
 
 
+@pytest.mark.skipif(shutil.which("yosys") is None, reason="yosys is not installed")
+@pytest.mark.parametrize("field", ["liberty", "liberty_fallback", "blackbox_liberty"])
+def test_liberty_alias_with_pattern_characters_uses_its_plain_target(tmp_path, field):
+    request_dir, real_pdk = _stage_linked_request(tmp_path)
+    for alias in ("PDK[1]", "PDK1"):
+        (request_dir / alias).symlink_to(real_pdk, target_is_directory=True)
+    request = _write_liberty_request(request_dir, field, "a & b")
+    doc = json.loads(request.read_text())
+    alias_path = "PDK[1]/cells.lib"
+    doc["gate"][field] = [alias_path] if field == "blackbox_liberty" else alias_path
+    request.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = run_equiv(str(request))
+
+    assert report["gate"] == _resolve_side(doc["gate"], str(request_dir), "gate")
+    log = Path(report["artifacts"]["log_path"]).read_text(encoding="utf-8")
+    assert f"Executing Liberty frontend: {real_pdk / 'cells.lib'}\n" in log
+    if field == "blackbox_liberty":
+        assert report["diagnostics"][0]["code"] == "opaque_cell_unprovable"
+    else:
+        assert report["status"] == "equivalent"
+
+
 @pytest.mark.parametrize("liberty_dir_name", ["pdk", 'pdk"v1'])
-def test_side_script_liberty_without_link_is_unchanged(tmp_path, liberty_dir_name):
-    """A liberty path with no link in it produces the same ``read_liberty``
-    lines as before."""
+def test_side_script_validates_an_unlinked_liberty(tmp_path, liberty_dir_name):
+    """A literal, unlinked Liberty name reaches the script as given."""
     request_dir = tmp_path.resolve() / "request"
     liberty_dir = request_dir / liberty_dir_name
     liberty_dir.mkdir(parents=True)
@@ -291,12 +320,18 @@ def test_side_script_liberty_without_link_is_unchanged(tmp_path, liberty_dir_nam
     }
     side = _resolve_side(spec, str(request_dir), "gate")
 
+    if '"' in liberty_dir_name:
+        with pytest.raises(EquivError, match="request.gate.liberty"):
+            validate_engine_paths(str(request_dir), {}, side)
+        return
+
     lines = _side_prep_lines("gate", side, {})
 
-    assert lines[:5] == [
+    assert lines[:6] == [
         f"read_liberty -ignore_miss_func {liberty_dir / 'cells.lib'}",
-        f"read_verilog {request_dir / 'gate.v'}",
+        f"read_verilog -nowb {request_dir / 'gate.v'}",
+        _STRIP_WHITEBOX,
         f"read_liberty -ignore_miss_func -ignore_redef {liberty_dir / 'cells.lib'}",
-        f"read_verilog -lib {request_dir / 'bb.v'}",
+        f"read_verilog -lib -nowb {request_dir / 'bb.v'}",
         f"read_liberty -lib {liberty_dir / 'macro.lib'}",
     ]

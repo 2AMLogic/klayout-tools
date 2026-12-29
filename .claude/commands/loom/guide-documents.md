@@ -1117,24 +1117,23 @@ update_work_log() {
   # shape, plus an entry-count escape hatch WORK_PLAN has no equivalent of,
   # since a "diff" is binary for WORK_PLAN but WORK_LOG has a natural
   # "how much is pending" signal):
-  #   - `workLogMinEntries` (default 5): once the pending delta
-  #     reaches this size, write IMMEDIATELY, debounce window or not — this
-  #     is the "no starvation" guarantee for a large accumulated delta from
-  #     the acceptance criteria: a burst of activity must never sit
-  #     unrecorded for a full debounce window just because it arrived early
-  #     in the window.
-  #   - `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 1800 = 30 min, roughly one
-  #     Guide tick at the documented 15-30 minute cadence): below the
+  #   - `workLogMinEntries` (default 1000): once the pending delta
+  #     reaches this size, write IMMEDIATELY, debounce window or not. The
+  #     default is a backstop for an extraordinary burst, not a routine
+  #     trigger: at the earlier default of 5 a busy repo reached it within
+  #     a tick or two, so the window below rarely applied (69 docs PRs in
+  #     7 days on Loom's own repo, 30% of its merges). No entry is lost by
+  #     waiting: the lookback is WORK_LOG_LOOKBACK_DAYS (30 days).
+  #   - `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 86400 = 24h, so about one
+  #     docs PR per repo per day): below the
   #     min-entries threshold, a pending delta waits until at least this
   #     long has elapsed since WORK_LOG.md was last actually WRITTEN by a
   #     merged docs-maintenance PR, via `last_work_log_write_epoch()`
   #     (defined above) — the same forge-history anchor strategy as
   #     `last_work_plan_write_epoch()`, so nothing gitignored resets on a
-  #     fresh checkout. Deliberately shorter than
-  #     `LOOM_WORK_PLAN_DEBOUNCE_SECS`'s 3600s default: WORK_LOG entries are
-  #     individually small and cheap to batch, but a merge/close event
-  #     going unrecorded for a full hour is a worse staleness trade than for
-  #     WORK_PLAN's backlog snapshot, which is stale-tolerant by nature.
+  #     fresh checkout. The same length as
+  #     `LOOM_WORK_PLAN_DEBOUNCE_SECS`'s default, so both files normally
+  #     publish in one PR. The forge holds the live state meanwhile.
   # `LOOM_WORK_LOG_DEBOUNCE_NOW` is a test seam only (mirrors
   # `LOOM_WORK_PLAN_DEBOUNCE_NOW`) — never set it in normal operation.
   #
@@ -1144,12 +1143,12 @@ update_work_log() {
   # `poolPressureMaxDeferSecs` config-read pattern (#6141) below in Step 4b.
   # Precedence env var > config > default: `LOOM_WORK_LOG_DEBOUNCE_SECS`, if
   # set, always wins (preserves the existing test seam); otherwise the config
-  # value is used if present; otherwise the 1800s default. A fleet operator
+  # value is used if present; otherwise the 86400s default. A fleet operator
   # scaling dispatcher count up can widen this per-repo without hand-exporting
   # env vars into every host's role-runner environment.
   local debounce_secs min_entries
-  debounce_secs="${LOOM_WORK_LOG_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workLogDebounceSecs // 1800' .loom/config.json 2>/dev/null)}"
-  [ -n "$debounce_secs" ] || debounce_secs=1800
+  debounce_secs="${LOOM_WORK_LOG_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workLogDebounceSecs // 86400' .loom/config.json 2>/dev/null)}"
+  [ -n "$debounce_secs" ] || debounce_secs=86400
   min_entries="${LOOM_WORK_LOG_MIN_ENTRIES:-}"
   if [ -z "$min_entries" ]; then
     min_entries="$(jq -Rrs '
@@ -1179,7 +1178,7 @@ update_work_log() {
         end
     ' .loom/config.json 2>/dev/null)" || min_entries=""
     if ! [ "$min_entries" -gt 0 ] 2>/dev/null; then
-      min_entries=5
+      min_entries=1000
     fi
   fi
 
@@ -1245,13 +1244,14 @@ update_work_log() {
 
 Set `guide.docsMaintenance.workLogMinEntries` in `.loom/config.json` to a
 positive JSON integer that the shell can compare. An absent or invalid setting
-falls back to 5. A nonempty `LOOM_WORK_LOG_MIN_ENTRIES` still takes precedence.
+falls back to 1000. A nonempty `LOOM_WORK_LOG_MIN_ENTRIES` still takes precedence.
 
 For example, loom-ui could set `workLogMinEntries` to 12 and
 `workLogDebounceSecs` to 7200. Thirty minutes after a known Guide merge that
 touched WORK_LOG, six pending records would wait, and 12 would be eligible.
 A smaller delta becomes eligible two hours after that merge, on the next
-eligible Guide pass. WORK_PLAN keeps its independent publication window.
+eligible Guide pass. WORK_PLAN keeps its own window, except that a changed plan
+also publishes with any WORK_LOG write (see "WORK_PLAN debounce" in Step 3).
 
 **Entry format** (grouped by date, newest first):
 
@@ -1458,10 +1458,11 @@ defined in Step 2 above — reused verbatim here, via
 `last_work_plan_write_epoch()` below, so the two "is this a docs-maintenance
 PR" checks can never diverge) **AND** whose changed-files list includes
 `WORK_PLAN.md`. `update_work_plan()` only writes a rewritten body once at
-least `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 3600 = 1h, spanning 2-4 Guide
-ticks at the documented 15-30 minute cadence) have elapsed since that write;
-otherwise it skips this tick's rewrite exactly as if `new_body` had matched
-`old_body`.
+least `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 86400 = 24h) have elapsed since
+that write, or when this tick has already written `WORK_LOG.md` in the docs
+worktree. In that second case a docs PR is being filed anyway, so including the
+plan costs no extra PR and keeps the two clocks aligned. Otherwise it
+skips this tick's rewrite exactly as if `new_body` had matched `old_body`.
 
 **#5929 BUG, DO NOT REINTRODUCE:** an earlier version of this anchor
 (`last_docs_pr_merged_epoch()`) looked at the merge time of ANY
@@ -1615,6 +1616,28 @@ approved_hold_suffix() {
   printf '%s' "${out:- *(held)*}"
 }
 
+# #17930: the draft suffix an Approved / Operator Attention PR row carries
+# AFTER approved_hold_suffix(). Reads ONE PR object (needs `.isDraft`) on
+# stdin. Empty output unless the PR is a draft — a non-draft row is
+# byte-identical to what it always was, and a missing flag is not a draft.
+# A draft gets ` *(draft: not queued)*` because the Champion queue
+# (`loom-daemon pr-queue --role champion`, pr_planning.rs `ordered_queue()`)
+# drops drafts, so an unmarked draft row under a blurb that queues every
+# unmarked PR was false. Reads the forge's own draft flag only — never the
+# title or other prose — and empty input (the PR is not in the fetch) yields
+# nothing: jq 1.6 exits 0 on zero-byte input under `-e`, so the presence
+# check is the shell's, not jq's (#14575). No clock reads: output depends on
+# the PR object alone (#6993).
+# Called by BOTH render_plan_body() and verify_plan_provenance() — one
+# definition, so the gate cannot drift from the render (#14785 pattern).
+approved_draft_suffix() {
+  local pr
+  pr="$(cat)"
+  [[ "$pr" =~ [^[:space:]] ]] || return 0
+  printf '%s' "$pr" | jq -e '.isDraft == true' >/dev/null 2>&1 || return 0
+  printf ' *(draft: not queued)*'
+}
+
 # Render the plan body EXACTLY as it will be written between the markers —
 # headings, blurbs, blank lines and all. `render_plan_body` is the single
 # source of truth for that region's shape.
@@ -1763,26 +1786,36 @@ render_plan_body() {
   # Champion auto-merge, so its row — under Approved AND Operator Attention —
   # carries approved_hold_suffix() (` *(held)*` / ` *(held: <reason>)*`, the
   # reason from the PR's live park record). The suffixes are computed once per
-  # held PR into `hold_sfx_json` ({"<number>": "<suffix>"}; unheld PRs have no
-  # entry, so their rows are unchanged) and both lists below stay jq pipelines
-  # over the one `$approved_json`. verify_plan_provenance() calls the same helper.
-  local hold_sfx_json='{}' hp_json hp_sfx
-  while IFS= read -r hp_json; do
-    [ -n "$hp_json" ] || continue
-    hp_sfx="$(approved_hold_suffix <<<"$hp_json")"
-    hold_sfx_json="$(jq -c --arg n "$(jq -r '.number' <<<"$hp_json")" --arg s "$hp_sfx" '. + {($n): $s}' <<<"$hold_sfx_json")"
-  done <<<"$(printf '%s' "$approved_json" | jq -c '.[] | select([(.labels // [])[].name] | index("loom:operator") or index("loom:blocked"))')"
+  # marked PR into `row_sfx_json` ({"<number>": "<suffix>"}; an unmarked PR has
+  # no entry, so its row is unchanged) and both lists below stay jq pipelines
+  # over the one `$approved_json`. verify_plan_provenance() calls the same helpers.
+  #
+  # #17930: a draft is not queued either (the Champion queue drops drafts), so
+  # a draft row carries approved_draft_suffix() (` *(draft: not queued)*`)
+  # AFTER the hold marker: held, with its reason if any, then draft. The loop
+  # therefore visits every held OR draft PR and `row_sfx_json` holds each
+  # one's complete row suffix; a PR that is neither has no entry and its row
+  # is byte-identical to before. Operator Attention still lists held PRs only
+  # (the `held` select reads labels alone), so a draft without a hold never
+  # lands there; a held draft's row picks up the draft marker by the same
+  # lookup, so both sections show the same two facts.
+  local row_sfx_json='{}' mk_json mk_sfx
+  while IFS= read -r mk_json; do
+    [ -n "$mk_json" ] || continue
+    mk_sfx="$(approved_hold_suffix <<<"$mk_json")$(approved_draft_suffix <<<"$mk_json")"
+    row_sfx_json="$(jq -c --arg n "$(jq -r '.number' <<<"$mk_json")" --arg s "$mk_sfx" '. + {($n): $s}' <<<"$row_sfx_json")"
+  done <<<"$(printf '%s' "$approved_json" | jq -c '.[] | select(([(.labels // [])[].name] | index("loom:operator") or index("loom:blocked")) or .isDraft == true)')"
   approved=$(printf '%s' "$approved_json" | \
-    jq -r --argjson sfx "$hold_sfx_json" '.[] | ([(.closingIssuesReferences // [])[].number] | sort) as $closes | "- **#\(.number)**: \(.title)" + (if ($closes | length) > 0 then " — closes " + ($closes | map("#" + tostring) | join(", ")) else "" end) + ($sfx[(.number | tostring)] // "")')
+    jq -r --argjson sfx "$row_sfx_json" '.[] | ([(.closingIssuesReferences // [])[].number] | sort) as $closes | "- **#\(.number)**: \(.title)" + (if ($closes | length) > 0 then " — closes " + ($closes | map("#" + tostring) | join(", ")) else "" end) + ($sfx[(.number | tostring)] // "")')
   held=$(printf '%s' "$approved_json" | jq -r '.[] | select([(.labels // [])[].name] | index("loom:operator") or index("loom:blocked")) | "- **#\(.number)**: \(.title)"')
   # #15325: the held rows keep the plain jq derivation above (a standalone,
   # self-contained filter); each row then gains the same suffix its Approved
-  # row carries, looked up by PR number in `hold_sfx_json`.
+  # row carries, looked up by PR number in `row_sfx_json`.
   local held_row held_n held_out=""
   while IFS= read -r held_row; do
     [ -n "$held_row" ] || continue
     held_n="${held_row#- **#}"; held_n="${held_n%%\**}"
-    held_out+="${held_row}$(jq -r --arg n "$held_n" '.[$n] // ""' <<<"$hold_sfx_json")"$'\n'
+    held_out+="${held_row}$(jq -r --arg n "$held_n" '.[$n] // ""' <<<"$row_sfx_json")"$'\n'
   done <<<"$held"
   held="${held_out%$'\n'}"
   # #14785: the linked-issue set now comes from the full inventory via
@@ -1872,7 +1905,7 @@ render_plan_body() {
   echo
   section "PRs Awaiting Review" "PRs waiting on Judge (\`loom:review-requested\`)." "$review"
   echo
-  section "Approved (Awaiting Merge)" "PRs that passed review (\`loom:pr\`); unmarked PRs are queued for Champion auto-merge, PRs marked \`*(held …)*\` are not (the hold decides)." "$approved"
+  section "Approved (Awaiting Merge)" "PRs that passed review (\`loom:pr\`); unmarked PRs are queued for Champion auto-merge, PRs marked \`*(held …)*\` are not (the hold decides), and PRs marked \`*(draft: not queued)*\` are drafts the Champion queue skips." "$approved"
   echo
   section "Proposed" "Issues carrying \`loom:curated\`." "$curated"
   echo
@@ -2014,13 +2047,21 @@ update_work_plan() {
   # same config-read pattern and env > config > default precedence as
   # `update_work_log()`'s `workLogDebounceSecs` above (see its #6327 note).
   local debounce_secs last_merged_epoch now_epoch elapsed
-  debounce_secs="${LOOM_WORK_PLAN_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workPlanDebounceSecs // 3600' .loom/config.json 2>/dev/null)}"
-  [ -n "$debounce_secs" ] || debounce_secs=3600
+  debounce_secs="${LOOM_WORK_PLAN_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workPlanDebounceSecs // 86400' .loom/config.json 2>/dev/null)}"
+  [ -n "$debounce_secs" ] || debounce_secs=86400
   last_merged_epoch="$(last_work_plan_write_epoch)"
   now_epoch="${LOOM_WORK_PLAN_DEBOUNCE_NOW:-$(date -u +%s)}"
   elapsed=$(( now_epoch - last_merged_epoch ))
 
-  if [ "$last_merged_epoch" -gt 0 ] && [ "$elapsed" -lt "$debounce_secs" ]; then
+  # A tick that already wrote WORK_LOG.md (Step 2) files a docs PR regardless,
+  # so the plan rides along instead of needing its own PR later. Read from the
+  # worktree, not a shell variable: Steps 2 and 3 may be separate shells.
+  # Exit 1 means "differs"; any other failure is a git error, not a pending write.
+  local work_log_pending=0
+  git -C "$DOCS_WT" diff --quiet HEAD -- WORK_LOG.md 2>/dev/null
+  [ "$?" -eq 1 ] && work_log_pending=1
+
+  if [ "$work_log_pending" -eq 0 ] && [ "$last_merged_epoch" -gt 0 ] && [ "$elapsed" -lt "$debounce_secs" ]; then
     record_work_plan_receipt "debounced (elapsed ${elapsed}s < window ${debounce_secs}s)"
     echo "WORK_PLAN.md differs, but only ${elapsed}s since WORK_PLAN.md was last written by a merged docs-maintenance PR (< ${debounce_secs}s debounce) — suppressing this tick's rewrite."
     return 1
@@ -2061,8 +2102,10 @@ update_work_plan() {
 # unrelated titles. Zero bullets passes; a failed lookup fails closed.
 #
 # SUFFIX LOCKSTEP: Approved rows append ` — closes #A, #B` for the PR's
-# sorted closing refs, then the approved_hold_suffix() hold marker (#15325;
-# Operator Attention rows are title + that marker alone). "Issues with Open PRs (Not Dispatchable)" rows
+# sorted closing refs, then the approved_hold_suffix() hold marker (#15325),
+# then the approved_draft_suffix() draft marker (#17930). Operator Attention
+# rows are title + those two markers alone, and only for a genuinely held
+# PR — a draft marker on its own never earns a row there. "Issues with Open PRs (Not Dispatchable)" rows
 # (#14785) append the open_pr_annotation() suffix, verified against a fresh
 # inventory read through the SAME helper the render used. Other sections may
 # append one section tag (` *(curated)*` / ` *(architect)*` / ` *(hermit)*`)
@@ -2070,7 +2113,7 @@ update_work_plan() {
 # can be title text.
 # Keep these rules paired with the render in test-guide-work-plan-provenance.sh.
 verify_plan_provenance() {
-  local body="$1" line num rest got tag ok bad=0 approved=0 openpr=0 opatt=0 approved_json="" openpr_inv="" ann refs hsfx
+  local body="$1" line num rest got tag ok bad=0 approved=0 openpr=0 opatt=0 approved_json="" openpr_inv="" ann refs hsfx dsfx
   while IFS= read -r line; do
     case "$line" in
       '## Approved (Awaiting Merge)') approved=1; openpr=0; opatt=0; continue ;;
@@ -2106,9 +2149,11 @@ verify_plan_provenance() {
     if [ "$approved" -eq 1 ] || [ "$opatt" -eq 1 ]; then
       # Fetch once on the first Approved / Operator Attention row, even a
       # plain one: omitting every ref must fail just as changing a single
-      # number does. `body` rides along for approved_hold_suffix() (#15325).
+      # number does. `body` rides along for approved_hold_suffix() (#15325)
+      # and `isDraft` for approved_draft_suffix() (#17930) — the inventory
+      # fetch already carries it; this is the same flag from the same forge.
       if [ -z "$approved_json" ]; then
-        approved_json=$("$GH_READ" pr list --label "loom:pr" --state open --limit 200 --json number,labels,body,closingIssuesReferences \
+        approved_json=$("$GH_READ" pr list --label "loom:pr" --state open --limit 200 --json number,labels,body,isDraft,closingIssuesReferences \
           --jq '[.[] | select(any(.labels[]?.name; . == "loom:frozen") | not)]') || return 1
       fi
       # jq 1.6 exits 0 on zero-byte or whitespace-only input without consuming
@@ -2127,12 +2172,16 @@ verify_plan_provenance() {
       # Operator Attention section carries the suffix but never the closes
       # list (held rows stay `title` + suffix).
       hsfx="$(jq -c --argjson n "$num" '.[] | select(.number == $n)' <<<"$approved_json" | approved_hold_suffix)" || return 1
+      # #17930: likewise the draft marker, from the same object's `isDraft`.
+      # The emptiness test below stays the HOLD's alone: a draft marker
+      # without a hold is not an Operator Attention row.
+      dsfx="$(jq -c --argjson n "$num" '.[] | select(.number == $n)' <<<"$approved_json" | approved_draft_suffix)" || return 1
       if [ "$opatt" -eq 1 ]; then
-        if [ -z "$hsfx" ] || [ "$rest" != "$got$hsfx" ]; then
+        if [ -z "$hsfx" ] || [ "$rest" != "$got$hsfx$dsfx" ]; then
           echo "provenance: #$num Operator Attention row does not match a held approval in $GUIDE_REPO" >&2; bad=1
         fi
-      elif [ "$rest" != "$got${refs:+ — closes $refs}$hsfx" ]; then
-        echo "provenance: #$num Approved title, closing refs or hold suffix differ from $GUIDE_REPO" >&2; bad=1
+      elif [ "$rest" != "$got${refs:+ — closes $refs}$hsfx$dsfx" ]; then
+        echo "provenance: #$num Approved title, closing refs, hold suffix or draft marker differ from $GUIDE_REPO" >&2; bad=1
       fi
       continue
     fi
@@ -2526,8 +2575,9 @@ green by the tick that opened it. The repo that installs the integrity check
   requires `render_plan_body`'s output and the committed marker region to be
   comparable byte-for-byte (see the #5413 bug note in Step 3)
 - **A WORK_PLAN diff must also survive `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default
-  1h) since WORK_PLAN.md was last actually WRITTEN by a merged docs-maintenance
-  PR before it is written again** (#5890, refined by #5929 to anchor on a PR
+  24h) since WORK_PLAN.md was last actually WRITTEN by a merged docs-maintenance
+  PR before it is written again, unless this tick is already publishing
+  WORK_LOG.md** (#5890, refined by #5929 to anchor on a PR
   that touched WORK_PLAN.md specifically, not any docs-maintenance PR
   regardless of content) — otherwise a rapidly bouncing
   `loom:building`/`loom:issue` transition on any issue (Builder-claim ->
@@ -2564,12 +2614,11 @@ green by the tick that opened it. The repo that installs the integrity check
   finds one** (#6133) — WORK_LOG is append-only/event-driven (unlike
   WORK_PLAN's periodic full-regenerate), so the gate combines two knobs
   instead of pure elapsed time: a delta writes IMMEDIATELY once it reaches
-  `LOOM_WORK_LOG_MIN_ENTRIES` (default 5 combined new-PR-plus-closed-issue
-  entries — the "no starvation" guarantee for a large accumulated delta),
-  and otherwise waits for `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 1800 = 30
-  min — shorter than WORK_PLAN's 3600s default because an unrecorded
-  merge/close event is a worse staleness trade than WORK_PLAN's
-  stale-tolerant backlog snapshot) since WORK_LOG.md was last actually
+  `LOOM_WORK_LOG_MIN_ENTRIES` (default 1000 combined new-PR-plus-closed-issue
+  entries — a backstop for an extraordinary burst, not a routine trigger),
+  and otherwise waits for `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 86400 = 24h,
+  the same as WORK_PLAN's, for about one docs PR per repo per day) since
+  WORK_LOG.md was last actually
   WRITTEN by a merged docs-maintenance PR, anchored via
   `last_work_log_write_epoch()` the same way `last_work_plan_write_epoch()`
   anchors WORK_PLAN's clock (filtered to merges whose changed files include

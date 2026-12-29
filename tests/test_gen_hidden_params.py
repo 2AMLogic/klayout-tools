@@ -26,6 +26,8 @@ _HIDDEN_PARAM_CASES = [
     # A shared plumbing declaration from ``gen_pcells/_common_params.py``.
     ("res_array", "contact_layer"),
     ("mos_array", "voltage_flavor_ring_margin_um"),
+    # The family-resolved side of a ring-less array's tap pads (#10166).
+    ("mos_array", "tap_pad_um"),
     # The per-family geometry floor that leaked into ``--list`` via #1455.
     ("cap_array", "cap_top_via_metal_min_w_um"),
     # The gf180mcuD separate-plate bank's landing-metal floors (#8882).
@@ -37,6 +39,8 @@ _HIDDEN_PARAM_CASES = [
     ("res_array", "res_head_len_um"),  # #5704
     ("res_array", "res_poly_heads_only"),  # #2679
     ("res_array", "res_poly_min_space_um"),  # #8651
+    # The npc cap of its poly end contacts (#11397).
+    ("res_array", "npc_layer"),
 ]
 
 

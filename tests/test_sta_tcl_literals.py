@@ -8,6 +8,7 @@ import pytest
 
 from klayout_tools import place_and_route_script, place_and_route_sta, post_route_sta
 from klayout_tools._openroad_engine import write_sdf_line
+from klayout_tools._openroad_io import script_stem
 from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.post_route_sta import run_sta
 from test_place_and_route import (
@@ -184,6 +185,25 @@ def test_sta_clock_lines_quote_clock_port():
     ]
 
 
+def test_sta_clock_uncertainty_quotes_every_clock_name():
+    """Issue #10934: each secondary, virtual and generated clock reaches
+    `set_clock_uncertainty`'s `[get_clocks]` as one literal Tcl word."""
+    extras = {
+        "clocks": [{"port": "aux$x[0]", "period_ns": 4.0}],
+        "virtual_clocks": [{"name": "ext[1]", "period_ns": 8.0}],
+        "generated_clocks": [{"name": "div"}],
+    }
+
+    assert post_route_sta._clock_uncertainty_lines(
+        "clk", {"setup_ns": 0.1}, extras
+    ) == [
+        "set_clock_uncertainty -setup 0.1 [get_clocks clk]",
+        "set_clock_uncertainty -setup 0.1 [get_clocks aux\\$x\\[0\\]]",
+        "set_clock_uncertainty -setup 0.1 [get_clocks ext\\[1\\]]",
+        "set_clock_uncertainty -setup 0.1 [get_clocks div]",
+    ]
+
+
 def test_sta_read_paths_are_literal_words():
     """Issue #5708 audit: the `read_lef`/`read_def`/`read_liberty`/`read_spef`
     arguments are paths rooted at the request's own directories, so they are
@@ -252,7 +272,14 @@ def test_stubbed_paramod_toplevel_reaches_link_design_literal(tmp_path, monkeypa
     and every generated path that embeds the name (`read_verilog` netlist is
     ordinary, but `write_db`'s checkpoint filename is
     `{hdl_toplevel}_{stage}.odb`) must be quoted the same way -- Tcl would
-    otherwise substitute `$paramod` before OpenROAD saw it."""
+    otherwise substitute `$paramod` before OpenROAD saw it."
+
+    The stage script itself is named after the top with its Tcl
+    metacharacters percent-encoded (issue #11679): OpenROAD splices its
+    script argument into Tcl source, so a `pnr_$paramod\\...tcl` name would
+    be refused before launch. The netlist, checkpoints and DEF keep the
+    caller's spelling: they are only ever quoted paths inside the script.
+    """
     paramod_top = r"$paramod\some_module\N=s32'00000000000000000000000000000010"
     paramod_tcl = r"\$paramod\\some_module\\N=s32'00000000000000000000000000000010"
 
@@ -265,7 +292,9 @@ def test_stubbed_paramod_toplevel_reaches_link_design_literal(tmp_path, monkeypa
     assert report["stage_reached"] == "route"
     assert Path(report["def_path"]).is_file()
     assert Path(report["verilog_path"]).is_file()
-    floorplan_script = _stage_script(request_path, "floorplan", paramod_top)
+    stem = paramod_top.replace("$", "%24").replace("\\", "%5C")
+    assert script_stem(paramod_top) == stem
+    floorplan_script = _stage_script(request_path, "floorplan", stem)
     lines = _script_lines(floorplan_script)
     link_design_line = f"link_design {paramod_tcl}"
     assert link_design_line in lines

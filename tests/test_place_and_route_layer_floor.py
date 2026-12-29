@@ -13,7 +13,7 @@ import json
 import pytest
 
 from klayout_tools import place_and_route
-from klayout_tools.place_and_route_layers import (
+from klayout_tools.place_and_route_layer_floor import (
     layer_floor_warnings,
     preflight_layer_floor,
 )
@@ -47,6 +47,7 @@ def _library(low, high, cell_library=_SKY130):
         ("gf180mcu_fd_sc_mcu9t5v0", "Metal1", "Metal4", "Metal2", "Metal4"),
         ("gf180mcu_fd_sc_mcu7t5v0", "Metal1", "Metal5", "Metal2", "Metal5"),
         ("sg13g2_stdcell", "Metal1", "TopMetal2", "Metal2", "TopMetal2"),
+        ("sg13cmos5l_stdcell", "Metal1", "TopMetal1", "Metal2", "TopMetal1"),
         ("asap7sc7p5t_rvt", "M1", "M7", "M2", "M7"),
         ("asap7sc7p5t_28_R", "M1", "M1", "M2", "M7"),
     ],
@@ -77,6 +78,7 @@ def test_range_below_the_minimum_names_layer_range_and_correction(
         ("gf180mcu_fd_sc_mcu9t5v0", None),
         ("gf180mcu_fd_sc_mcu7t5v0", None),
         ("sg13g2_stdcell", None),
+        ("sg13cmos5l_stdcell", None),
         ("asap7sc7p5t_rvt", _validate_library(None, "asap7sc7p5t_rvt")),
         # No opinion: unknown library, foreign layer names, reversed range.
         ("acme_fd_sc_hd", None),

@@ -399,8 +399,8 @@ def find_absolute_path_fields(
     ``field`` is a dotted path (``provenance.input.path``,
     ``macros.0.lef``); a top-level bare string payload reports ``<root>``.
 
-    Remote-worker observations are skipped (issue #5133); see
-    :mod:`klayout_tools.env_provenance_walk`.
+    Remote-worker observations (issue #5133) and whole relative paths (issue
+    #10968) are skipped; see :mod:`klayout_tools.env_provenance_walk`.
     """
     prefixes = tuple(allow_prefixes)
     findings: list[dict[str, Any]] = []
@@ -568,18 +568,18 @@ def render_path_field(entry: Mapping[str, Any] | str | None) -> str:
     """Human-readable rendering of one :func:`repo_relative_path` entry.
 
     Shared by :func:`render_text_lines` and any ``--format text`` renderer
-    of a normalised ``{path, scope}`` field (issue #1261): ``"repo"`` renders
-    the repo-relative path, ``"external"`` ``<outside repo>`` (never the
-    absolute path), anything else ``<unresolved>``; a bare ``str`` (a
-    request's own string echo) renders verbatim (issue #5666) so a schema
-    slip degrades to a less-informative line, never a traceback.
+    of a normalised ``{path, scope}`` field (issue #1261): ``"repo"`` and
+    ``"request"`` (issue #10945) render their relative path, ``"external"``
+    ``<outside repo>`` (never the absolute path), anything else ``<unresolved>``;
+    a bare ``str`` (a request's own string echo) renders verbatim (issue #5666)
+    so a schema slip degrades to a less-informative line, never a traceback.
     """
     if isinstance(entry, str):
         return entry
     if not entry:
         return "<unresolved>"
     scope = entry.get("scope")
-    if scope == "repo":
+    if scope in ("repo", "request"):
         return str(entry.get("path"))
     if scope == "external":
         return "<outside repo>"
