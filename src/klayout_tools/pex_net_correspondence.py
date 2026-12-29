@@ -15,6 +15,7 @@ Only a unique match with complete coverage receives parasitics.
 
 from __future__ import annotations
 
+import math
 import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -150,6 +151,20 @@ def _contact_landings(
     return landings
 
 
+def _islands_anchor_frame(source: Any, covered: Any) -> bool:
+    """Whether these complete source islands fix the scale and translation."""
+    if covered.count() == source.count():
+        return True  # the whole nonempty mask
+    # A shrunken subset cannot span the full bounds. At unit scale, spanning
+    # both axes also rules out translation.
+    if covered.bbox() != source.bbox():
+        return False
+    # An enlarged subset cannot contain an island as small as the smallest
+    # source island. Compare twice the area to keep half-DBU² triangles exact.
+    smallest = min(p.area2() for p in source.each())
+    return any(p.area2() == smallest for p in covered.each())
+
+
 def _coordinates_agree(
     lvs: Any,
     circuit: Any,
@@ -162,15 +177,18 @@ def _coordinates_agree(
     import klayout.db as kdb
 
     layout = cell.layout()
-    # A runset DBU override can rescale even the saved circuit boundary while
-    # the LVS file still advertises the input DBU. Some circuits omit whole
-    # source islands, so either the boundary or a whole mask must anchor them.
-    boundary = circuit.boundary.bbox().to_itype(layout.dbu)
-    if (boundary & cell.bbox()) != boundary:
+    # The text LVS database rounds its DBU to 12 significant digits.
+    if not math.isclose(lvs.internal_layout().dbu, layout.dbu, rel_tol=1e-11):
         return False
+    # A runset DBU override can rescale coordinates even when the saved DBU
+    # agrees. Conversely a derived device shape can extend the circuit bbox.
+    boundary = circuit.boundary.bbox().to_itype(layout.dbu)
+    layers = roles.keys() | landings.keys()
+    if not layers:
+        return (boundary & cell.bbox()) == boundary
     anchored = boundary == cell.bbox()
     nets = list(circuit.each_net())
-    for layer in roles.keys() | landings.keys():
+    for layer in layers:
         info = lvs.layer_info(layer)
         pair = (
             (info.layer, info.datatype)
@@ -184,11 +202,11 @@ def _coordinates_agree(
         if stream_layer is None:
             return False
         source = kdb.Region(cell.begin_shapes_rec(stream_layer)).merged()
-        if (source ^ region).is_empty():
-            anchored = True
-        elif not (source.overlapping(region) ^ region).is_empty():
+        covered = source.overlapping(region)
+        if covered.is_empty() or not (covered ^ region).is_empty():
             return False
-    return anchored or not (roles or landings)
+        anchored = anchored or _islands_anchor_frame(source, covered)
+    return anchored
 
 
 def build_probes(
