@@ -11,6 +11,30 @@ from .cmos_row_rules import LayerRules, ResolvedRules
 Box = tuple[int, int, int, int]
 
 
+def inside_box(rect: Box, bounds: Box) -> bool:
+    """Whether ``rect`` lies within ``bounds``, edges included."""
+    return (
+        bounds[0] <= rect[0]
+        and bounds[1] <= rect[1]
+        and rect[2] <= bounds[2]
+        and rect[3] <= bounds[3]
+    )
+
+
+def square_box(x: int, y: int, side: int) -> Box:
+    """The square of ``side`` centred on a point."""
+    half = side // 2
+    return (x - half, y - half, x - half + side, y - half + side)
+
+
+def strip_box(a: int, b: int, fixed: int, side: int, horizontal: bool) -> Box:
+    """The wire rectangle between coordinates ``a`` and ``b`` at ``fixed``."""
+    half = side // 2
+    if horizontal:
+        return (a - half, fixed - half, b + side - half, fixed + side - half)
+    return (fixed - half, a - half, fixed + side - half, b + side - half)
+
+
 @dataclass(frozen=True)
 class Obstacle:
     role: str
@@ -80,6 +104,11 @@ def _crosses(rect: Box, lo: tuple[int, int], hi: tuple[int, int]) -> bool:
     return lo[0] < rect[2] and rect[0] < hi[0] and lo[1] < rect[3] and rect[1] < hi[1]
 
 
+def _transposed(box: Box) -> Box:
+    """``box`` with its X and Y axes exchanged."""
+    return (box[1], box[0], box[3], box[2])
+
+
 def facing_gaps(boxes: Sequence[Box], gap: int) -> list[tuple[Box, Box]]:
     """Pairs of the union's slices that face each other closer than ``gap``.
 
@@ -92,7 +121,7 @@ def facing_gaps(boxes: Sequence[Box], gap: int) -> list[tuple[Box, Box]]:
     """
     found: list[tuple[Box, Box]] = []
     for swap in (False, True):
-        shaped = [(b[1], b[0], b[3], b[2]) for b in boxes] if swap else list(boxes)
+        shaped = [_transposed(b) for b in boxes] if swap else list(boxes)
         slices = list(_horizontal_spans(shaped))
         for i, a in enumerate(slices):
             for b in slices[i + 1 :]:
@@ -110,11 +139,8 @@ def facing_gaps(boxes: Sequence[Box], gap: int) -> list[tuple[Box, Box]]:
                 )
                 if any(_crosses(s, (left[2], low), (right[0], high)) for s in slices):
                     continue
-                pair = (left, right)
                 found.append(
-                    tuple((s[1], s[0], s[3], s[2]) for s in pair)  # type: ignore[misc]
-                    if swap
-                    else pair
+                    (_transposed(left), _transposed(right)) if swap else (left, right)
                 )
     return found
 

@@ -10,4 +10,4 @@
   family (`m1.6` / `m2.6`, `M1.3` / `M2.3`), so `klt.cmos_row.grid/1` cites
   `M1.3` and `M2.3` for gf180mcu as literals. The six in-tree rows and the
   sky130 TG mux route; the gf180mcu TG mux is reported `unroutable` (see the
-  contract's Routing section).
+  contract's Routing section; tracked in #11933).

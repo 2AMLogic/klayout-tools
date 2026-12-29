@@ -508,7 +508,10 @@ Of the rows in `tests/cmos_row_geometry_support.py`, the six in-tree rows and
 the sky130 transmission-gate mux route. On gf180mcu that mux does not: its
 `SB`, `A` and `Y` nets compete for the two M2 crossings of the gate band
 (the gate pads leave no M1 crossing), and the router reports the last
-failing net as `unroutable` within its attempts. That is a known gap.
+failing net as `unroutable` within its attempts. A joint route exists, so
+this is a gap in the search, not an infeasible row: a negotiated-congestion
+search is tracked in
+[#11933](https://github.com/2AMLogic/klayout-tools/issues/11933).
 
 ## Errors and reusable fixtures
 

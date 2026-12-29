@@ -8,7 +8,9 @@ net's terminals inside the cell, on sky130 or gf180mcu.
 ``klayout.db`` layout for DRC and extraction. It is a library call: no CLI
 verb and no DRC run. The handoffs are specified in
 docs/design/cmos-row-contract.md; the grid and the rules are
-:mod:`klayout_tools.cmos_row_grid` and :mod:`klayout_tools.cmos_row_rules`.
+:mod:`klayout_tools.cmos_row_grid` and :mod:`klayout_tools.cmos_row_rules`,
+each net's graph is :mod:`klayout_tools.cmos_row_route_graph` and the
+document and its drawing are :mod:`klayout_tools.cmos_row_routing`.
 
 Model
 -----
@@ -53,122 +55,65 @@ from __future__ import annotations
 
 import heapq
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import Any
 
 from .cmos_row import RowError
-from .cmos_row_clearance import Box as _Box
-from .cmos_row_clearance import facing_gaps, union_area
-from .cmos_row_frame import Shape
-from .cmos_row_geometry import GEOMETRY, row_layout
-from .cmos_row_grid import (
-    RowGridModel,
-    _Access,
-    _inside,
-    _square,
-    _strip,
-    build_row_grid,
-    row_grid_model,
+from .cmos_row_clearance import Box, facing_gaps, union_area
+from .cmos_row_geometry import GEOMETRY
+from .cmos_row_grid import RowGridModel, build_row_grid, row_grid_model
+from .cmos_row_route_graph import (
+    EdgeKey,
+    Graph,
+    History,
+    Terminal,
+    build_graph,
+    components,
+    draw,
+    edge_boxes,
+    edge_key,
+)
+from .cmos_row_routing import (
+    SCHEMA_VERSION,
+    Port,
+    RowRouting,
+    Via,
+    Wire,
+    routed_layout,
+    routing_shapes,
+    wire_box,
+    write_row_routing,
 )
 from .cmos_row_rules import ROW_RULE_FAMILIES
-from .decks import get_layer_names
 
-if TYPE_CHECKING:
-    import klayout.db as kdb
+__all__ = [
+    "DEFAULT_MAX_NODES",
+    "SCHEMA_VERSION",
+    "Port",
+    "RowRouting",
+    "Via",
+    "Wire",
+    "route_row",
+    "routed_layout",
+    "routing_shapes",
+    "wire_box",
+    "write_row_routing",
+]
 
-SCHEMA_VERSION = "klt.cmos_row.routing/1"
 DEFAULT_MAX_NODES = 100_000
 _METALS = ("m1", "m2")
-_Point = tuple[str, int, int]
-
-
-class Wire(TypedDict):
-    """A straight wire between two points on one metal, ``width_dbu`` wide."""
-
-    net: str
-    layer: str
-    start_dbu: list[int]
-    end_dbu: list[int]
-    width_dbu: int
-
-
-class Via(TypedDict):
-    """One cut and the landing pads the two metals give it."""
-
-    net: str
-    lower_layer: str
-    cut_layer: str
-    upper_layer: str
-    cut_box_dbu: list[int]
-    lower_box_dbu: list[int]
-    upper_box_dbu: list[int]
-
-
-class Port(TypedDict):
-    """An achieved boundary port; this stage places none."""
-
-    name: str
-    layer: str
-    edge: str
-    x_dbu: int
-    y_dbu: int
-
-
-class RowRouting(TypedDict):
-    """The ``klt.cmos_row.routing/1`` document."""
-
-    schema_version: Literal["klt.cmos_row.routing/1"]
-    wires: list[Wire]
-    vias: list[Via]
-    ports: list[Port]
-
-
-@dataclass(frozen=True)
-class _Terminal:
-    """One distinct access box of the net being routed."""
-
-    label: str
-    role: str
-    nodes: frozenset[int]
-
-
-@dataclass(frozen=True)
-class _Stub:
-    """A wire path from a track node to a pad's centre, through a bend or not."""
-
-    node: int
-    bend: _Point | None
-    cost: int
-
-
-@dataclass
-class _Graph:
-    """The net's grid, a vertex per pad and bend, and every edge. ``stubs``
-    names the edges that reach a pad."""
-
-    points: dict[int, _Point]
-    edges: dict[int, list[tuple[int, int]]]
-    stubs: set[tuple[int, int]]
 
 
 class _Failure(Exception):
     """A net the current net order could not route, with the evidence and
     the edges the nets before it drew."""
 
-    def __init__(self, net: str, message: str, used: Mapping[str, list] = {}):
+    def __init__(
+        self, net: str, message: str, used: dict[str, list[EdgeKey]] | None = None
+    ):
         super().__init__(message)
         self.net = net
         self.message = message
-        self.used = used
-
-
-_EdgeKey = tuple[_Point, _Point]
-_History = dict[tuple[str, _EdgeKey], int]
-
-
-def _key(points: Mapping[int, _Point], a: int, b: int) -> _EdgeKey:
-    first, second = points[a], points[b]
-    return (first, second) if first <= second else (second, first)
+        self.used = used or {}
 
 
 class _Budget:
@@ -214,80 +159,15 @@ def _handoff(geometry: object) -> tuple[str, float, list[int], list, list]:
     )
 
 
-def _label(entry: Mapping) -> str:
-    """The terminal an access entry names."""
-    where = (
-        f"the {entry['role']} terminal"
-        if "role" in entry
-        else (
-            f"the {entry['device_id']}.{entry.get('terminal')} terminal"
-            if "device_id" in entry
-            else "the terminal"
-        )
-    )
-    return f"{where} at {list(entry['box_dbu'])}"
-
-
-def _touching(a: _Box, b: _Box) -> bool:
-    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
-
-
-def _apart(a: _Box, b: _Box, gap: int) -> bool:
-    """Required edge-to-edge clearance on at least one axis."""
-    return (
-        a[2] + gap <= b[0]
-        or b[2] + gap <= a[0]
-        or a[3] + gap <= b[1]
-        or b[3] + gap <= a[1]
-    )
-
-
-def _components(boxes: Iterable[_Box]) -> list[list[_Box]]:
-    """Groups of boxes that overlap or touch, in order of their first box."""
-    parts: list[list[_Box]] = []
-    for box in boxes:
-        hits = [
-            i for i, part in enumerate(parts) if any(_touching(box, b) for b in part)
-        ]
-        if hits:
-            merged = parts[hits[0]] + [box]
-            for i in reversed(hits[1:]):
-                merged += parts.pop(i)
-            parts[hits[0]] = merged
-        else:
-            parts.append([box])
-    return parts
-
-
-def _length(a: _Point, b: _Point) -> int:
-    return abs(a[1] - b[1]) + abs(a[2] - b[2])
-
-
-def _wire_rect(a: _Point, b: _Point, width: int) -> _Box:
-    """The rectangle of the straight wire between two points on one axis."""
-    if a[2] == b[2]:
-        return _strip(*sorted((a[1], b[1])), a[2], width, True)
-    return _strip(*sorted((a[2], b[2])), a[1], width, False)
-
-
-def _centre(entry: _Access) -> _Point:
-    """The pad's centre on its layer."""
-    return (
-        entry.role,
-        (entry.box[0] + entry.box[2]) // 2,
-        (entry.box[1] + entry.box[3]) // 2,
-    )
-
-
 def _own_metal(
     model: RowGridModel,
     access: Sequence[Mapping],
     obstacles: Sequence[Mapping],
     net: str,
-) -> dict[str, list[_Box]]:
+) -> dict[str, list[list[Box]]]:
     """The net's metal from the geometry on each routing layer, merged."""
     return {
-        role: _components(
+        role: components(
             tuple(entry["box_dbu"])
             for entry in (*access, *obstacles)
             if entry.get("layer") == model.names[role] and entry.get("net") == net
@@ -296,200 +176,8 @@ def _own_metal(
     }
 
 
-def _stubs(
-    model: RowGridModel, node_of: Mapping[_Point, int], entry: _Access
-) -> list[_Stub]:
-    """The legal wire paths from a track node beside ``entry``'s pad to the
-    pad's centre.
-
-    A path is one wire along a track through the pad's centre line, or two:
-    along the pad's centre line itself to a track, then along that track
-    to the node for at most one pitch. The pad's centre must be on the
-    manufacturing grid. A node already inside the pad needs no stub.
-    """
-    role, cx, cy = _centre(entry)
-    centre = (role, cx, cy)
-    pitch, width = model.rules.pitch, model.rules.layers[role].width
-    x0, y0, x1, y1 = entry.box
-    metal = model.blocking.metals[role]
-
-    def legal(a: _Point, b: _Point) -> bool:
-        rect = _wire_rect(a, b, width)
-        return _inside(rect, model.bounds) and metal.clears(rect, width)
-
-    def protrudes(a: _Point, b: _Point) -> bool:
-        """Whether the wire runs beside the pad rather than inside it."""
-        rect = _wire_rect(a, b, width)
-        inside = (
-            (y0 <= rect[1] and rect[3] <= y1)
-            if a[1] == b[1]
-            else (x0 <= rect[0] and rect[2] <= x1)
-        )
-        return (
-            not inside
-            and _touching(rect, entry.box)
-            and (
-                rect[3] > y0 and rect[1] < y1
-                if a[1] == b[1]
-                else rect[2] > x0 and rect[0] < x1
-            )
-        )
-
-    out: list[_Stub] = []
-    for x in model.xs:
-        for y in model.ys:
-            if (x, y) == (cx, cy) or (x0 < x < x1 and y0 < y < y1):
-                continue
-            node = node_of.get((role, x, y))
-            if node is None:
-                continue
-            point = (role, x, y)
-            for bend in ((role, x, cy), (role, cx, y)):
-                legs = [
-                    leg for leg in ((centre, bend), (bend, point)) if leg[0] != leg[1]
-                ]
-                if not legs or not all(legal(*leg) for leg in legs):
-                    continue
-                straight = len(legs) == 1
-                if not straight and _length(bend, point) > pitch:
-                    continue
-                cost = _length(centre, point) + (0 if straight else pitch)
-                if any(protrudes(*leg) for leg in legs):
-                    cost += pitch
-                out.append(_Stub(node, None if straight else bend, cost))
-                if straight:
-                    break
-    return out
-
-
-def _landing(model: RowGridModel, entry: _Access) -> _Box | None:
-    """The M2 landing pad of a via under ``entry``'s M1 pad centre, where
-    the cut and both pads are legal and inside the cell; else None."""
-    role, cx, cy = _centre(entry)
-    if role != "m1":
-        return None
-    layers = model.rules.layers
-    pads = {r: _square(cx, cy, layers[r].pad) for r in _METALS}
-    if not all(_inside(pad, model.bounds) for pad in pads.values()):
-        return None
-    if not model.blocking.cut_clear(_square(cx, cy, model.rules.via)):
-        return None
-    if not all(
-        model.blocking.metals[r].clears(pads[r], layers[r].pad) for r in _METALS
-    ):
-        return None
-    return pads["m2"]
-
-
-def _sites(model: RowGridModel) -> dict[str, list[_Box]]:
-    """The M2 landing pads of every terminal of the row but the net being
-    routed: the via sites those terminals will want under themselves."""
-    sites: dict[str, list[_Box]] = {role: [] for role in _METALS}
-    step = model.rules.grid_step
-    for entry in model.entries:
-        if entry.net == model.net or entry.role != "m1":
-            continue
-        centre = _centre(entry)
-        if centre[1] % step or centre[2] % step:
-            continue
-        for role in _METALS:
-            pad = _square(centre[1], centre[2], model.rules.layers[role].pad)
-            if _inside(pad, model.bounds):
-                sites[role].append(pad)
-    return sites
-
-
-def _graph(
-    model: RowGridModel,
-    grid: Mapping,
-    access: Sequence[Mapping],
-    obstacles: Sequence[Mapping],
-    history: Mapping[tuple[str, _EdgeKey], int],
-) -> tuple[_Graph, list[_Terminal]]:
-    """The net's grid with, per terminal, a pad vertex reached by stubs on
-    its own layer and by a via under the pad's centre with M2 stubs, and
-    the terminals."""
-    roles = {name: role for role, name in model.names.items()}
-    points: dict[int, _Point] = {
-        node["id"]: (roles[node["layer"]], node["x_dbu"], node["y_dbu"])
-        for node in grid["nodes"]
-    }
-    edges: dict[int, list[tuple[int, int]]] = {index: [] for index in points}
-    reaches: set[tuple[int, int]] = set()
-    sites = _sites(model)
-
-    def link(a: int, b: int, cost: int, reach: bool = False) -> None:
-        """Join two vertices; a shape within the spacing rule of another
-        net's via site costs a pitch more, so the search keeps off them."""
-        for role, box in _edge_boxes(model, points, a, b):
-            if role in sites and any(
-                not _apart(box, site, model.rules.layers[role].space)
-                for site in sites[role]
-            ):
-                cost += grid["pitch_dbu"]
-                break
-        cost += grid["pitch_dbu"] * history.get((model.net, _key(points, a, b)), 0)
-        edges[a].append((b, cost))
-        edges[b].append((a, cost))
-        if reach:
-            reaches.add((min(a, b), max(a, b)))
-
-    def attach(vertex: int, role: str, box: _Box) -> bool:
-        """Stub edges from ``vertex``, a pad centre on ``role`` covering
-        ``box``, to the track nodes beside it; whether any exists."""
-        stubs = _stubs(model, node_of, _Access(model.net or "", role, box))
-        for stub in stubs:
-            if stub.bend is None:
-                link(vertex, stub.node, stub.cost, True)
-                continue
-            bend = len(points)
-            points[bend] = stub.bend
-            edges[bend] = []
-            to_bend = _length(points[stub.node], stub.bend)
-            link(stub.node, bend, to_bend, True)
-            link(bend, vertex, stub.cost - to_bend, True)
-        return bool(stubs)
-
-    for edge in grid["wire_edges"]:
-        link(edge["a"], edge["b"], _length(points[edge["a"]], points[edge["b"]]))
-    for edge in grid["via_edges"]:
-        link(edge["lower"], edge["upper"], grid["pitch_dbu"])
-    node_of = {point: index for index, point in points.items()}
-
-    terminals: dict[tuple[str, _Box], _Terminal] = {}
-    pads: dict[tuple[str, _Box], int] = {}
-    for entry, reached, raw in zip(model.entries, grid["access"], access, strict=True):
-        if entry.net != model.net:
-            continue
-        key = (entry.role, entry.box)
-        nodes = set(reached["nodes"])
-        if key not in pads:
-            centre = _centre(entry)
-            pads[key] = pad = len(points)
-            points[pad] = centre
-            edges[pad] = []
-            linked = attach(pad, entry.role, entry.box)
-            landing = _landing(model, entry)
-            if landing is not None:
-                up = len(points)
-                points[up] = ("m2", centre[1], centre[2])
-                edges[up] = []
-                link(pad, up, grid["pitch_dbu"], True)
-                linked = attach(up, "m2", landing) or linked
-            if linked:
-                nodes.add(pad)
-        else:
-            nodes.add(pads[key])
-        label = _label(raw)
-        if key in terminals:
-            terminals[key] = _Terminal(label, entry.role, terminals[key].nodes | nodes)
-        else:
-            terminals[key] = _Terminal(label, entry.role, frozenset(nodes))
-    return _Graph(points, edges, reaches), list(terminals.values())
-
-
 def _search(
-    graph: _Graph,
+    graph: Graph,
     sources: Iterable[int],
     targets: frozenset[int],
     budget: _Budget,
@@ -519,24 +207,6 @@ def _search(
     return None, previous, len(done)
 
 
-def _edge_boxes(
-    model: RowGridModel, points: Mapping[int, _Point], a: int, b: int
-) -> list[tuple[str, _Box]]:
-    """The rectangles one used edge draws, by routing layer role."""
-    first, second = points[a], points[b]
-    if first[0] == second[0]:
-        return [
-            (first[0], _wire_rect(first, second, model.rules.layers[first[0]].width))
-        ]
-    layers = model.rules.layers
-    x, y = first[1:]
-    return [
-        ("m1", _square(x, y, layers["m1"].pad)),
-        ("m2", _square(x, y, layers["m2"].pad)),
-        ("via", _square(x, y, model.rules.via)),
-    ]
-
-
 def _path(previous: Mapping[int, int], hit: int, tree: set[int]) -> list[int]:
     """The nodes of a found path from ``hit`` back to the tree."""
     nodes = [hit]
@@ -547,9 +217,9 @@ def _path(previous: Mapping[int, int], hit: int, tree: set[int]) -> list[int]:
 
 def _culprits(
     model: RowGridModel,
-    graph: _Graph,
-    path: Mapping[tuple[int, int], list[tuple[str, _Box]]],
-    metal: Mapping[str, list[_Box]],
+    graph: Graph,
+    path: Mapping[tuple[int, int], list[tuple[str, Box]]],
+    metal: Mapping[str, list[Box]],
 ) -> list[tuple[int, int]]:
     """The path's edges behind a spacing gap in ``metal``: a landing pad or
     a wire running along the side of the net's metal, which no joining wire
@@ -580,19 +250,19 @@ def _culprits(
     return sorted(set(found))
 
 
-def _drop(graph: _Graph, a: int, b: int) -> None:
+def _drop(graph: Graph, a: int, b: int) -> None:
     graph.edges[a] = [e for e in graph.edges[a] if e[0] != b]
     graph.edges[b] = [e for e in graph.edges[b] if e[0] != a]
 
 
 def _join(
-    graph: _Graph,
-    terminals: Sequence[_Terminal],
+    graph: Graph,
+    terminals: Sequence[Terminal],
     budget: _Budget,
     net: str,
     model: RowGridModel,
-    own: Mapping[str, list[list[_Box]]],
-) -> dict[tuple[int, int], list[tuple[str, _Box]]]:
+    own: Mapping[str, list[list[Box]]],
+) -> dict[tuple[int, int], list[tuple[str, Box]]]:
     """The edges of a tree over the graph that joins every terminal, with
     the rectangles each draws.
 
@@ -612,7 +282,7 @@ def _join(
             )
     tree = {min(terminals[0].nodes)}
     reached = {0}
-    used: dict[tuple[int, int], list[tuple[str, _Box]]] = {}
+    used: dict[tuple[int, int], list[tuple[str, Box]]] = {}
     while len(reached) < len(terminals):
         targets = frozenset().union(
             *(t.nodes for i, t in enumerate(terminals) if i not in reached)
@@ -628,7 +298,7 @@ def _join(
                 )
             nodes = _path(previous, hit, tree)
             path = {
-                edge: _edge_boxes(model, graph.points, *edge)
+                edge: edge_boxes(model, graph.points, *edge)
                 for edge in zip(nodes, nodes[1:], strict=False)
             }
             drawn = [b for boxes in used.values() for b in boxes]
@@ -649,72 +319,11 @@ def _join(
     return used
 
 
-def _merge(intervals: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Intervals joined where they overlap or touch."""
-    out: list[tuple[int, int]] = []
-    for lo, hi in sorted(intervals):
-        if out and lo <= out[-1][1]:
-            out[-1] = (out[-1][0], max(hi, out[-1][1]))
-        else:
-            out.append((lo, hi))
-    return out
-
-
-def _draw(
-    model: RowGridModel,
-    graph: _Graph,
-    used: Mapping[tuple[int, int], list[tuple[str, _Box]]],
-    net: str,
-) -> tuple[list[Wire], list[Via], list[tuple[str, _Box]]]:
-    """The used edges as merged wires and vias, and every rectangle drawn."""
-    runs: dict[tuple[str, bool, int], list[tuple[int, int]]] = {}
-    vias: list[Via] = []
-    boxes: list[tuple[str, _Box]] = []
-    for (a, b), drawn in sorted(used.items()):
-        (role_a, xa, ya), (role_b, xb, yb) = graph.points[a], graph.points[b]
-        boxes += drawn
-        if role_a == role_b:
-            horizontal = ya == yb
-            fixed = ya if horizontal else xa
-            lo, hi = sorted((xa, xb) if horizontal else (ya, yb))
-            runs.setdefault((role_a, horizontal, fixed), []).append((lo, hi))
-            continue
-        lower, upper, cut = drawn
-        vias.append(
-            Via(
-                net=net,
-                lower_layer=model.names["m1"],
-                cut_layer=model.names["via"],
-                upper_layer=model.names["m2"],
-                cut_box_dbu=list(cut[1]),
-                lower_box_dbu=list(lower[1]),
-                upper_box_dbu=list(upper[1]),
-            )
-        )
-    wires: list[Wire] = []
-    for role, horizontal, fixed in sorted(runs):
-        width = model.rules.layers[role].width
-        for lo, hi in _merge(runs[(role, horizontal, fixed)]):
-            start, end = (
-                ([lo, fixed], [hi, fixed]) if horizontal else ([fixed, lo], [fixed, hi])
-            )
-            wires.append(
-                Wire(
-                    net=net,
-                    layer=model.names[role],
-                    start_dbu=start,
-                    end_dbu=end,
-                    width_dbu=width,
-                )
-            )
-    return wires, vias, boxes
-
-
 def _check(
     model: RowGridModel,
     net: str,
-    drawn: Sequence[tuple[str, _Box]],
-    own: Mapping[str, list[_Box]],
+    drawn: Sequence[tuple[str, Box]],
+    own: Mapping[str, list[list[Box]]],
 ) -> None:
     """The net's metal on each layer, drawn and from the geometry, keeps the
     spacing rule wherever it does not merge, and every merged shape meets
@@ -731,7 +340,7 @@ def _check(
                 f"two routed {name} shapes at {list(a)} and {list(b)} are "
                 f"closer than the {layer.space} DBU spacing without joining",
             )
-        for part in _components(metal):
+        for part in components(metal):
             area = union_area(part)
             if area < layer.area:
                 raise _Failure(
@@ -742,24 +351,24 @@ def _check(
 
 
 def _route(
-    base: Mapping,
+    base: Mapping[str, Any],
     obstacles: Sequence[Mapping],
     access: Sequence[Mapping],
     order: Sequence[str],
     budget: _Budget,
-    history: _History,
+    history: History,
 ) -> tuple[list[Wire], list[Via]]:
     """Route every net in ``order``, each on a grid that blocks the metal the
     nets before it drew and prices its own edges by ``history``."""
     wires: list[Wire] = []
     vias: list[Via] = []
     drawn: list[dict] = []
-    used: dict[str, list[_EdgeKey]] = {}
+    used: dict[str, list[EdgeKey]] = {}
     for net in order:
         claimed = [*obstacles, *drawn]
         model = row_grid_model(**base, obstacles=claimed, net=net)
         grid = build_row_grid(**base, obstacles=claimed, net=net)
-        graph, terminals = _graph(model, grid, access, obstacles, history)
+        graph, terminals = build_graph(model, grid, access, history)
         if len(terminals) < 2:
             continue
         own = _own_metal(model, access, obstacles, net)
@@ -768,8 +377,8 @@ def _route(
         except _Failure as failure:
             failure.used = used
             raise
-        used[net] = sorted(_key(graph.points, a, b) for a, b in edges)
-        net_wires, net_vias, boxes = _draw(model, graph, edges, net)
+        used[net] = sorted(edge_key(graph.points, a, b) for a, b in edges)
+        net_wires, net_vias, boxes = draw(model, graph, edges, net)
         _check(model, net, boxes, own)
         wires += net_wires
         vias += net_vias
@@ -806,7 +415,7 @@ def route_row(
         raise RowError("unsupported_pdk", f"No row routing rules for {pdk!r}")
     if type(max_nodes) is not int or max_nodes < 0:
         raise RowError("invalid_limit", "max_nodes must be a non-negative int")
-    base = dict(
+    base: dict[str, Any] = dict(
         pdk=pdk,
         variant=family.variants[0] if variant is None else variant,
         dbu_um=dbu_um,
@@ -820,7 +429,7 @@ def route_row(
         }
     )
     budget = _Budget(max_nodes)
-    history: _History = {}
+    history: History = {}
     order = nets
     attempts = 0
     for _ in range(3 * len(nets) + 1):
@@ -846,71 +455,3 @@ def route_row(
         f"No net order routed every net within {attempts} attempts; the last "
         f"failure was {last}",
     )
-
-
-def _pairs(pdk: str) -> dict[str, list[int]]:
-    """Layer name to ``[layer, datatype]`` for the two routing metals and cut."""
-    family = ROW_RULE_FAMILIES[pdk]
-    names = get_layer_names(pdk)
-    return {
-        names[pair]: list(pair)
-        for pair in (family.metals[0].layer, family.metals[1].layer, family.via_layer)
-    }
-
-
-def wire_box(wire: Mapping) -> list[int]:
-    """The rectangle a ``wires`` entry draws."""
-    (x0, y0), (x1, y1), width = wire["start_dbu"], wire["end_dbu"], wire["width_dbu"]
-    if y0 == y1:
-        return list(_strip(min(x0, x1), max(x0, x1), y0, width, True))
-    return list(_strip(min(y0, y1), max(y0, y1), x0, width, False))
-
-
-def routing_shapes(routing: Mapping, pdk: str) -> list[Shape]:
-    """Every routed rectangle as a ``klt.cmos_row.geometry/1`` shape: the
-    wires (``route``), each via's cut (``via``) and its landing pads."""
-    shapes = [
-        Shape(
-            layer=wire["layer"], box_dbu=wire_box(wire), net=wire["net"], role="route"
-        )
-        for wire in routing["wires"]
-    ]
-    for via in routing["vias"]:
-        shapes.append(
-            Shape(
-                layer=via["cut_layer"],
-                box_dbu=list(via["cut_box_dbu"]),
-                net=via["net"],
-                role="via",
-            )
-        )
-        for layer, key in (
-            ("lower_layer", "lower_box_dbu"),
-            ("upper_layer", "upper_box_dbu"),
-        ):
-            shapes.append(
-                Shape(
-                    layer=via[layer], box_dbu=list(via[key]), net=via["net"], role="pad"
-                )
-            )
-    return shapes
-
-
-def routed_layout(geometry: Mapping, routing: Mapping) -> kdb.Layout:
-    """The completed document with ``routing`` as a ``klayout.db`` layout."""
-    import klayout.db as kdb
-
-    layout = row_layout(geometry)
-    top = layout.top_cell()
-    pairs = _pairs(geometry["pdk"])
-    for shape in routing_shapes(routing, geometry["pdk"]):
-        top.shapes(layout.layer(*pairs[shape["layer"]])).insert(
-            kdb.Box(*shape["box_dbu"])
-        )
-    return layout
-
-
-def write_row_routing(geometry: Mapping, routing: Mapping, path) -> str:
-    """Write :func:`routed_layout` of the two documents to ``path``; return it."""
-    routed_layout(geometry, routing).write(str(path))
-    return str(path)

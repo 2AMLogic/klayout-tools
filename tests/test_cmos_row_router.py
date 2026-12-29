@@ -289,7 +289,7 @@ def test_single_terminal_nets_draw_nothing():
     strict=True,
     reason="On gf180mcu the TG mux's SB, A and Y nets compete for the two "
     "M2 crossings of the gate band; the router reports them unroutable "
-    "within its net-order budget (#11300 follow-up).",
+    "within its net-order budget. Negotiated search is tracked in #11933.",
 )
 def test_gf180mcu_tg_mux_routes():
     row, plan = tg_mux("gf180mcu")

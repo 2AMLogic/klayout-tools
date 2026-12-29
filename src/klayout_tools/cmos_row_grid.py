@@ -43,7 +43,13 @@ from typing import TypedDict
 
 from .cmos_row import RowError
 from .cmos_row_clearance import Box as _Box
-from .cmos_row_clearance import Obstacle, RowClearance
+from .cmos_row_clearance import (
+    Obstacle,
+    RowClearance,
+    inside_box,
+    square_box,
+    strip_box,
+)
 from .cmos_row_rules import (
     ROW_RULE_FAMILIES,
     ResolvedRules,
@@ -107,7 +113,7 @@ class RowGrid(TypedDict):
 
 
 @dataclass(frozen=True)
-class _Access:
+class Access:
     net: str
     role: str
     box: _Box
@@ -129,7 +135,7 @@ class RowGridModel:
     names: dict[str, str]
     bounds: _Box
     blocking: RowClearance
-    entries: list[_Access]
+    entries: list[Access]
     xs: list[int]
     ys: list[int]
 
@@ -178,14 +184,14 @@ def _owner(raw: object, label: str) -> str | None:
 
 def _access(
     entries: Sequence[Mapping], roles: dict[str, str], bounds: _Box
-) -> list[_Access]:
+) -> list[Access]:
     out = []
     for index, entry in enumerate(entries):
         label = f"access[{index}]"
         if not isinstance(entry, Mapping):
             raise RowError("invalid_geometry", f"{label} must be an object")
         out.append(
-            _Access(
+            Access(
                 net=_name(entry.get("net"), f"{label}.net"),
                 role=_role(entry.get("layer"), roles, f"{label}.layer", ("m1", "m2")),
                 box=_box(entry.get("box_dbu"), f"{label}.box_dbu", bounds),
@@ -249,28 +255,6 @@ def _axis(
     return sorted(kept + [c for c in uniform if all(abs(c - k) >= pitch for k in kept)])
 
 
-def _inside(rect: _Box, bounds: _Box) -> bool:
-    return (
-        bounds[0] <= rect[0]
-        and bounds[1] <= rect[1]
-        and rect[2] <= bounds[2]
-        and rect[3] <= bounds[3]
-    )
-
-
-def _square(x: int, y: int, side: int) -> _Box:
-    half = side // 2
-    return (x - half, y - half, x - half + side, y - half + side)
-
-
-def _strip(a: int, b: int, fixed: int, side: int, horizontal: bool) -> _Box:
-    """The wire rectangle between coordinates ``a`` and ``b`` at ``fixed``."""
-    half = side // 2
-    if horizontal:
-        return (a - half, fixed - half, b + side - half, fixed + side - half)
-    return (fixed - half, a - half, fixed + side - half, b + side - half)
-
-
 _NodeIndex = dict[tuple[str, int, int], int]
 
 
@@ -286,7 +270,7 @@ def _nodes(
         layer = rules.layers[role]
         for y in ys:
             for x in xs:
-                square = _square(x, y, layer.width)
+                square = square_box(x, y, layer.width)
                 if blocking.metals[role].clears(square, layer.width):
                     node_id[(role, x, y)] = len(node_id)
     return node_id
@@ -312,7 +296,7 @@ def _wire_edges(
                         ends = ((role, outer, a), (role, outer, b))
                     if ends[0] not in node_id or ends[1] not in node_id:
                         continue
-                    rect = _strip(a, b, outer, layer.width, horizontal)
+                    rect = strip_box(a, b, outer, layer.width, horizontal)
                     if blocking.metals[role].clears(rect, layer.width):
                         wires.append(WireEdge(a=node_id[ends[0]], b=node_id[ends[1]]))
     return sorted(wires, key=lambda edge: (edge["a"], edge["b"]))
@@ -332,13 +316,14 @@ def _via_edges(
         for x in xs:
             if ("m1", x, y) not in node_id or ("m2", x, y) not in node_id:
                 continue
-            if not blocking.cut_clear(_square(x, y, rules.via)):
+            if not blocking.cut_clear(square_box(x, y, rules.via)):
                 continue
             pads = [
-                (role, _square(x, y, layer.pad)) for role, layer in rules.layers.items()
+                (role, square_box(x, y, layer.pad))
+                for role, layer in rules.layers.items()
             ]
             if all(
-                _inside(pad, bounds)
+                inside_box(pad, bounds)
                 and blocking.metals[role].clears(pad, rules.layers[role].pad)
                 for role, pad in pads
             ):
