@@ -853,7 +853,9 @@ corner, klt expands `$PDK_ROOT` in the body’s include paths with the selected
 install root and passes the same `PDK_ROOT` to the child process. This also
 applies to a store selected by discovery. Corner requests and `--op-lint` accept the pin.
 `decks`/`commands` requests, `--batch-set` and `--job-status`
-refuse it. A nonexistent `DIR` fails with the usual PDK-not-found error.
+refuse it. A nonexistent `DIR` fails with the usual PDK-not-found error. A
+`decks` request still pins `$PDK_ROOT` from its own `models.pdk` (see
+[Pre-composed decks](#pre-composed-decks-decks-requests)).
 
 **Pinning the PDK revision (`models.pdk_version`, issue #4046).** The
 request's `models` block may carry an optional `models.pdk_version` string,
@@ -7212,6 +7214,19 @@ cannot be combined with `--resume`.
   `deck_sha256` stay byte-for-byte as submitted. An absolute path under the
   *submitting* host's `$PDK_ROOT` is not rewritten (the deck is never
   modified) and is refused with a message naming this spelling.
+
+  **What `$PDK_ROOT` stands for**
+  ([#11826](https://github.com/2AMLogic/klayout-tools/issues/11826)). The
+  host that runs the units resolves `models.pdk` (with `models.pdk_root`,
+  when set) as a corner request does: this host for `local` and
+  `local-parallel`, the worker for `remote` and `batch`. When it resolves to
+  an install, that install's root is `$PDK_ROOT` for the whole run, whether
+  the variable was unset or named another store: in the directives klt
+  expands, in the files `--resume` hashes, and in ngspice's environment (so a
+  `.control` block reads the same root). Without `models.pdk`, or when it
+  resolves to no install on that host, the environment is left as it is; a
+  deck that needs no PDK file runs either way. `models.pdk_root` alone does
+  not pin `$PDK_ROOT` here. klt's own process environment is not changed.
 
   For example, on a runner with `gf180mcuD` installed, a corner request
   resolves `models.lib` relative to the variant selected by `models.pdk`.
