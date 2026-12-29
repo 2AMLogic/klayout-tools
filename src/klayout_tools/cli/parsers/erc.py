@@ -126,6 +126,24 @@ def add_erc_parser(
         ),
     )
     erc_parser.add_argument(
+        "--antenna-only",
+        action="store_true",
+        help=(
+            "report the antenna half only, the mirror of --findings-only "
+            "(issue #12120): no tie extraction, substrate pass or "
+            "net-connectivity findings, and no other erc_findings rule "
+            "(erc.floating_gate, keepouts, rail_bindings) either. gates[] and "
+            "the antenna coverage are identical to a full run; nets[] and "
+            "devices[] still shape the graph and the supply-net exemption. "
+            "status and the exit code report the antenna verdict alone, so a "
+            "tie or net defect does not change them. The skipped work is "
+            "listed in erc_coverage.skipped (reason 'antenna_only'), "
+            "erc_status is 'not_checked', the report carries antenna_only: "
+            "true, and klt signoff does not count it as a passing erc run. "
+            "Mutually exclusive with --findings-only (exit 1)."
+        ),
+    )
+    erc_parser.add_argument(
         "--omit-antenna-tables",
         action="store_true",
         help=(
@@ -196,7 +214,8 @@ def add_erc_parser(
             "with status 'valid', or 1 with the usual field-path error. "
             "Mutually exclusive with 'file' and --check; the layout-only "
             "flags (--output, --top, --pdk, --deck, --findings-only, "
-            "--omit-antenna-tables, --compact, --rerun, --progress) are rejected"
+            "--antenna-only, --omit-antenna-tables, --compact, --rerun, "
+            "--progress) are rejected"
         ),
     )
     erc_parser.add_argument(
@@ -204,7 +223,8 @@ def add_erc_parser(
         action="store_true",
         help=(
             "full mode for --check (issue #3060): re-run ERC from REPORT's "
-            "echoed file/spec/pdk/findings_only (and provenance.deck) and "
+            "echoed file/spec/pdk/findings_only/antenna_only (and "
+            "provenance.deck) and "
             "diff verdict-bearing fields against the committed report, "
             "excluding provenance.klt_version/klayout_version/pdk.version. "
             "--top is not echoed in the report, so it is not replayed. "

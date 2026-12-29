@@ -110,6 +110,13 @@ from .erc_disclosure import (
 )
 from .erc_findings import _bbox_dict, _finding
 from .erc_keepouts import KeepoutOutcome, evaluate_keepouts, parse_keepouts
+from .erc_modes import (
+    FindingsInputs,
+    antenna_only_coverage,
+    check_report_modes,
+    findings_inputs,
+    net_connectivity_work,
+)
 from .erc_progress import narrated, staged
 from .erc_provenance import build_erc_provenance
 from .erc_same_net_groups import same_net_groups
@@ -378,13 +385,6 @@ from .extract_progress import stage, stage_count
 SCHEMA_VERSION = 2
 
 
-#: ``erc_coverage.inapplicable[].reason`` (issue #3745) for a ``nets[]`` entry
-#: declared ``extractor_global``: named by the extractor, not label text, so
-#: ``erc.net_connectivity`` cannot resolve it. Additive; leaves
-#: ``erc_status`` untouched like every other ``inapplicable`` entry.
-REASON_EXTRACTOR_GLOBAL_NET = "extractor_global_net"
-
-
 def _spec_declared_layers(
     stackup: list[dict[str, Any]],
     vias: list[dict[str, Any]],
@@ -509,29 +509,6 @@ def _undeclared_stream_layers(
     if deck is not None:
         undeclared = (undeclared & _deck_conductor_layers(deck)) | (undeclared & texted)
     return [f"{layer}/{datatype}" for layer, datatype in sorted(undeclared)]
-
-
-def _net_connectivity_work(
-    nets_decl: list[dict[str, Any]],
-) -> tuple[list[str], list[dict[str, str]]]:
-    """Split declared nets into ``erc.net_connectivity`` checked ids and
-    inapplicable entries (issue #3745).
-
-    An `extractor_global` net is never label-resolved, so
-    `erc.net_connectivity` cannot grade it: disclosed as inapplicable
-    (never silent). Like every other inapplicable entry it leaves
-    `erc_status` alone -- it is work this run was told it cannot do, not
-    requested work that failed to run.
-    """
-    checked: list[str] = []
-    inapplicable: list[dict[str, str]] = []
-    for decl in nets_decl:
-        identity = work_id("erc.net_connectivity", decl["name"])
-        if decl["extractor_global"]:
-            inapplicable.append({"id": identity, "reason": REASON_EXTRACTOR_GLOBAL_NET})
-        else:
-            checked.append(identity)
-    return checked, inapplicable
 
 
 def _connectivity_coverage(
@@ -714,7 +691,7 @@ def _connectivity_coverage(
     checked_by_assertion: list[str] = []
     checked_by_well_assertion: list[str] = []
 
-    net_checked, net_inapplicable = _net_connectivity_work(nets_decl)
+    net_checked, net_inapplicable = net_connectivity_work(nets_decl)
     checked.extend(net_checked)
     inapplicable.extend(net_inapplicable)
     if not nets_decl:
@@ -2070,6 +2047,7 @@ def run_erc(
     findings_only: bool = False,
     omit_antenna_tables: bool = False,
     compact: bool = False,
+    antenna_only: bool = False,
 ) -> dict[str, Any]:
     """Run ``klt erc``'s connectivity-model extraction, antenna-ratio
     check, and core ERC finding checks end to end.
@@ -2219,6 +2197,10 @@ def run_erc(
     :class:`ErcError` rather than silently returning an ungraded antenna
     half to a caller who asked for one.
 
+    ``antenna_only`` (optional, default ``False``, issue #12120) is the mirror:
+    it runs no connectivity rule (``erc_coverage`` lists that work as skipped,
+    see :mod:`~klayout_tools.erc_modes`) and excludes ``findings_only``.
+
     ``omit_antenna_tables`` (optional, default ``False``, issue #3011) is
     valid with ``findings_only``, with a ``pdk`` (issue #10216), or without
     one when no level is graded -- a spec ``antenna_limits`` entry grading
@@ -2264,20 +2246,9 @@ def run_erc(
     below the supported floor (issue #10842: the per-net geometry a layout run reads is
     0.30 API), or a layout in which no net carries any geometry on the declared gate
     role at all."""
-    if compact and not findings_only:
-        raise ErcError(
-            "--compact summarises the per-gate antenna scaffolding a "
-            "--findings-only run leaves null; without --findings-only that "
-            "scaffolding carries real verdicts, so pass --compact together "
-            "with --findings-only"
-        )
-    if findings_only and pdk is not None:
-        raise ErcError(
-            "--findings-only skips the per-gate antenna accumulation "
-            f"entirely, so --pdk {pdk!r} would have nothing to grade -- "
-            "pass --findings-only for the erc_findings-only read, or --pdk "
-            "for the antenna verdict, but not both"
-        )
+    check_report_modes(
+        findings_only=findings_only, antenna_only=antenna_only, compact=compact, pdk=pdk
+    )
     pdk_limits = _resolve_antenna_limits(pdk)
     deck_obj = _resolve_deck(deck)
 
@@ -2401,17 +2372,22 @@ def run_erc(
 
     # ERC finding checks (issue #861, Phase 1c) -- see this module's
     # docstring, "ERC finding checks", for what each rule detects.
-    keepout_outcome = evaluate_keepouts(layout, top_cell, role_layers, keepouts)
-    erc_findings = list(keepout_outcome.findings)
     floating = list(zip(gates, gate_regions, gate_floating, strict=True))
+    # (issue #12120) `--antenna-only` hands this half nothing to grade.
+    declared = FindingsInputs(floating, fg_allowed, ties, keepouts, rail_bindings)
+    graded = findings_inputs(antenna_only, declared)
+    keepout_outcome = evaluate_keepouts(layout, top_cell, role_layers, graded.keepouts)
+    erc_findings = list(keepout_outcome.findings)
     excused, fg_echo = excuse_floating_gates(
-        floating, fg_allowed, dbu, _bbox_dict, file
+        graded.floating, graded.floating_allowed, dbu, _bbox_dict, file
     )
-    erc_findings.extend(_floating_gate_findings(floating, gate_role, excused))
+    erc_findings.extend(_floating_gate_findings(graded.floating, gate_role, excused))
     # The same pass returns `nets[]` (issue #2497, see `_declared_net_entry`),
     # `provenance.net_exclusions` (issue #2524) and `same_net_groups` (#11204).
     connectivity_findings, declared_nets, net_exclusions, groups = (
-        _net_connectivity_findings(l2n, circuit, layer_index, nets_decl, vias)
+        ([], [], [], [])
+        if antenna_only
+        else _net_connectivity_findings(l2n, circuit, layer_index, nets_decl, vias)
     )
     erc_findings.extend(connectivity_findings)
 
@@ -2427,7 +2403,7 @@ def run_erc(
             deck=deck,
             deck_obj=deck_obj,
             spec=spec,
-            ties=ties,
+            ties=graded.ties,
             nets_decl=nets_decl,
             erc_findings=erc_findings,
         )
@@ -2436,7 +2412,7 @@ def run_erc(
     # opt-in through the spec's `rail_bindings`; an empty outcome, touching
     # nothing, for every spec that declares none.
     supply_outcome = run_supply_domain(
-        layout, top_cell, deck, l2n, stackup, rail_bindings
+        layout, top_cell, deck, l2n, stackup, graded.rail_bindings
     )
     erc_findings.extend(supply_outcome.findings)
     # Issue #2234: non-degenerate ties whose tap region rests on a caller
@@ -2529,28 +2505,41 @@ def run_erc(
     # an input to the `erc_status` roll-up below (nor to the `status` one
     # above), emits no finding, and so cannot move `status`/`erc_status`. See
     # `_undeclared_stream_layers`.
-    erc_coverage = _connectivity_coverage(
-        gates,
-        nets_decl,
-        tie_layers,
-        degenerate_ties,
-        asserted_ties,
-        ties_disclosure,
-        well_asserted_ties,
-        _undeclared_stream_layers(
-            layout,
-            top_cell,
-            _spec_declared_layers(stackup, vias, ties, devices),
-            deck_obj,
-        ),
-        well_assertion_coverage,
-        well_selection_coverage,
-        compact,
-        excused,
-        substrate_outcome,
-        keepout_outcome,
-        supply_outcome,
-        tap_class_coverage,
+    undeclared_layers = _undeclared_stream_layers(
+        layout,
+        top_cell,
+        _spec_declared_layers(stackup, vias, ties, devices),
+        deck_obj,
+    )
+    erc_coverage = (
+        antenna_only_coverage(
+            gate_count=len(gates),
+            nets_decl=nets_decl,
+            ties=ties,
+            ties_disclosure=ties_disclosure,
+            keepouts=keepouts,
+            rail_bindings=rail_bindings,
+            undeclared_stream_layers=undeclared_layers,
+        )
+        if antenna_only
+        else _connectivity_coverage(
+            gates,
+            nets_decl,
+            tie_layers,
+            degenerate_ties,
+            asserted_ties,
+            ties_disclosure,
+            well_asserted_ties,
+            undeclared_layers,
+            well_assertion_coverage,
+            well_selection_coverage,
+            compact,
+            excused,
+            substrate_outcome,
+            keepout_outcome,
+            supply_outcome,
+            tap_class_coverage,
+        )
     )
     erc_status = _status_from_coverage(erc_coverage, failed=bool(erc_finding_count))
 
@@ -2561,7 +2550,7 @@ def run_erc(
         spec_path=spec_path,
         devices_applied=devices_applied,
         net_exclusions=net_exclusions,
-        fg_allowed=fg_allowed,
+        fg_allowed=graded.floating_allowed,
         fg_echo=fg_echo,
         label_layers=label_layers,
         substrate_outcome=substrate_outcome,
@@ -2600,6 +2589,8 @@ def run_erc(
         # must be able to tell "this run declined to measure it" from a
         # malformed report, without inferring it from `coverage.skipped`.
         "findings_only": findings_only,
+        # (issue #12120) Present only when used.
+        **({"antenna_only": True} if antenna_only else {}),
         "gate_role": gate_role,
         "gate_count": len(gates),
         # (issue #10423) What that count is a count of: extracted nets, and the
