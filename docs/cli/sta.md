@@ -174,6 +174,7 @@ primary clock’s ideal slew during analysis.
 | `constraints.report_paths` | array\<object\> \| omitted | Additive field (issue #10679). List of `{from, to, through?}` selections whose **own** worst setup and hold path is reported as `selected_paths`: the path between two named ends, even when other paths are worse at both. Takes the selector keys of `constraints.multicycle_paths` below — per side exactly one of `from` / `from_port` (resp. `to` / `to_port`), optional `through`, `from_edge`, `to_edge` — and no `setup` / `hold`: it is read-only, declares no exception and adds no engine session. A malformed entry, an unknown key, a selector that matches nothing and an unclocked register are request errors naming `constraints.report_paths[<i>]`; a selection with no timed path is reported as `no_paths`. Omitted or `[]` emits nothing. See "Selected path queries" below. Issue #11198: an entry may add `max_paths` (1 to 100) for its N worst paths per side, each with a stage table, and name `from_registers` / `to_registers` instead of a pattern: every clocked register that is not a hard macro (an instance of a `request.macros` cell). See "Worst-N paths of a selection" below. |
 | `constraints.report_path_stages` | boolean \| omitted | Additive field (issue #5783). `true` makes each `worst_setup_path` / `worst_hold_path` record also carry a `stages` block — that one path's own per-stage `{pin, cell, incr_ns, path_ns}` table (launch-to-capture order), so a failing path can be split for retiming from the committed record instead of endpoints-and-a-total; since issue #11198 every stage also carries `fanout`, `cap_pf` and `slew_ns`. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response. Omitted or `false` emits no Tcl and leaves the response byte-identical. Any non-boolean value is a request error. See "Per-stage delay breakdown" below. |
 | `constraints.report_reg_to_reg` | boolean \| omitted | Additive field (issue #10955). `true` adds `reg_to_reg` to the single-corner response and to every `corners[]` entry: per path group, the worst setup-side and hold-side path among the paths that **start and end at a register**. A hard macro counts when its Liberty has a clocked output arc; a path into a macro with only setup/hold arcs, or into a clock gate, is not reported. This is the figure `worst_slack_ns` and `worst_paths_by_group` mix with port paths, so it is the one to read when port budgets are assumed rather than known. A path an input port launches or an output port captures is never a row of its own, but time borrowed through a transparent latch carries a port's input delay into the latch's row. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response, and is measured in the same session as every other path record: after `read_spef`, with the request's exceptions applied. Omitted or `false` adds no Tcl and leaves the timing results unchanged. The request digest includes an explicit `false`. A supplied value that is not a boolean, `null` included, is a request error. See "Register-to-register paths" below. |
+| `constraints.report_path_classes` | boolean \| omitted | Additive field (issue #11747). `true` adds `path_classes` to the single-corner response and to every `corners[]` entry: per side, for each of four path classes -- register-to-register, input port to register data, input port to a recovery/removal pin, register to output port -- and for everything outside them, the endpoints structurally reachable, the endpoints timed, the violating endpoint count and the worst path. It is how a response whose input paths fail still shows that register-to-register hold was timed and passed, and how one where everything passes shows that each class was timed at all. A class with fewer timed than reachable endpoints is one a `false_path_*` cut or an unconstrained port left untimed. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response, and is measured in the same session as every other path record: after `read_spef`, with the request's exceptions applied. Omitted or `false` adds no Tcl and leaves the timing results unchanged. The request digest includes an explicit `false`. A supplied value that is not a boolean, `null` included, is a request error. The block enumerates every timed path end of the session, so it costs engine time on a large design. See "Path classes" below. |
 | `constraints.max_violating_endpoints` | integer \| omitted | Additive field (issue #7418). Positive integer capping each side of the `violating_endpoints` response field — the bounded list of violating endpoints (startpoint, endpoint, slack, path group) that `setup_violation_count` / `hold_violation_count` only count, so a consumer can characterise the *rest* of the violators (shared startpoint, clock-domain class) instead of scraping the retained engine log. The engine is asked for cap+1 rows per path group so `*_truncated` needs no second query. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response. Omitted emits no Tcl and leaves the response byte-identical. A boolean, float, zero or negative value is a request error. See "Response: `violating_endpoints`" below. |
 | `constraints.false_path_from` | list of strings \| omitted | Additive field (issue #2968). Literal **input** port names (one scalar port or one bus bit such as `cfg[3]`) excluded from timing with `set_false_path -from [get_ports <port>]`, emitted after the I/O-delay lines in every analysed corner. Use it for quasi-static configuration inputs whose paths are not real datapaths and would otherwise dominate WNS/TNS and the `worst_*_path` records. Same key rules as the per-port delay maps: no wildcards, whole buses or Tcl. Entries must be unique non-empty strings; the clock port, unknown, ambiguous and output-only names are request errors (`constraints.false_path_from rejected: ...`). `inout` ports are allowed. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_path_from`. To cut only one edge of a port — the clock port included — use `false_path_edges` below. See "Timing exceptions" below. |
 | `constraints.false_path_edges` | array\<{port, edge}\> \| omitted | Additive field (issue #10036). List of `{"port": "<name>", "edge": "rise" \| "fall"}` entries, each cutting only the paths that **one edge** of that top-level port launches: `set_false_path -rise_from` / `-fall_from` on the checked literal port object, in request order, after the `false_path_from` cuts in every analyzed corner. Use it for a clock-as-data sampler captured by a clock whose edge coincides with one polarity of the sampled clock: the coincident sample is a functional don't-care that violates by construction, and a plain `false_path_from` on the port would also cut the real opposite-edge check. Same literal-port rules as `false_path_from` (one scalar port or bus bit, no wildcards or Tcl; unknown, ambiguous and output-only names are request errors, `constraints.false_path_edges rejected: ...`) and **the clock port is allowed** — one cut edge leaves the other timed. `edge` must be the string `rise` or `fall`; a port may appear once per edge (both edges cut equals a plain `false_path_from` on it); a repeated port+edge pair, an unknown key or a missing key is a request error (exit 1) naming the entry index. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_path_edges`; an older `klt` silently ignores the field (`constraints` keys are not checked), so confirm the cut through that echo. It is `from`-only: `-rise_to`/`-fall_to` exist on `multicycle_paths` (`to_edge`). |
@@ -366,7 +367,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `fmax_mhz` | number \| null | OpenROAD's `timing__fmax` in Hz, converted to MHz and rounded to four decimals. For each clock, OpenSTA takes the largest `period − path slack` among eligible same-clock, same-edge, single-cycle setup-side paths, including port paths. OpenROAD reports the highest reciprocal across clocks with a usable period. If none qualify, it tries an unconstrained combinational delay estimate. An absent metric yields null. |
 | `setup_violation_count` / `hold_violation_count` | integer | Number of **violating endpoints** (one `report_check_types -violators -format end` row per failing endpoint per path group — not every enumerated timing path), counted over the **same timing-check families** the WNS/TNS fields above measure: setup side = data setup (`-max_delay`, incl. output-delay checks) + asynchronous **recovery** + inferred **clock-gating setup**; hold side = data hold (`-min_delay`) + asynchronous **removal** + inferred **clock-gating hold** (issue #2741). See "Violation counts: check families" below. |
 | `worst_setup_path` / `worst_hold_path` | object | Additive fields (issue #2740), present on every response and every `corners[]` entry. Identity of the worst setup-side / hold-side path end in this session: `{status, check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns, consistent_with_aggregate, reason}`. `check_type` is one of `setup`, `hold`, `recovery`, `removal`, `clock_gating_setup`, `clock_gating_hold`, `output_setup`, `output_hold`, `latch_setup`, `latch_hold`, or `unknown`, so async recovery/removal is never reported as data setup/hold. `status` is `"ok"`, `"no_paths"`, `"unavailable"` or `"inconsistent"`. Identity fields are `null` unless a path was found. See "Per-port I/O delays and worst-path identity" below. |
-| `*.startpoint_register_net` / `*.endpoint_register_net` | string \| null | Additive fields (issue #10689), present on every path record: `worst_setup_path`, `worst_hold_path`, and each record in `worst_paths_by_group`, `violating_endpoints`, `port_paths`, `instance_paths` and `selected_paths`. The name of the net on the output of the register that `startpoint` / `endpoint` is a pin of. `null` for a port, a cell that is not a register, and a register where no single output net applies. It is a net name, which is not always the RTL register's name. See "Which register a path starts or ends at" below. |
+| `*.startpoint_register_net` / `*.endpoint_register_net` | string \| null | Additive fields (issue #10689), present on every path record: `worst_setup_path`, `worst_hold_path`, and each record in `worst_paths_by_group`, `violating_endpoints`, `port_paths`, `instance_paths`, `selected_paths` and each `path_classes` `worst_path`. The name of the net on the output of the register that `startpoint` / `endpoint` is a pin of. `null` for a port, a cell that is not a register, and a register where no single output net applies. It is a net name, which is not always the RTL register's name. See "Which register a path starts or ends at" below. |
 | `worst_*_path.stages` | object \| omitted | Additive field (issue #5783), present inside each `worst_setup_path` / `worst_hold_path` record only when `constraints.report_path_stages` is `true` — on the single-corner response and on every `corners[]` entry. `{status, reason, stages}`: that record's own path resolved to a per-stage `{pin, cell, incr_ns, path_ns, fanout, cap_pf, slew_ns}` list (the last three since issue #11198), or `stages: null` with a stated `reason` when the breakdown is not available. Never fabricated. The same block is on every `selected_paths[].worst_paths` row. See "Per-stage delay breakdown" below. |
 | `worst_paths_by_group` | object | Additive field (issue #5424), present on the single-corner response and on every `corners[]` entry. Every per-path-group worst path the session found, unreduced: `{status, reason, setup, hold}`, each side a list of `{check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns}` sorted worst-slack-first (engine order kept on ties). `status` is `"ok"` (a side with no constrained path is an empty list) or `"unavailable"` with both lists empty and the same `reason` the `worst_*_path` records carry. This is where a **data-setup** WNS is read when an asynchronous recovery check determines `worst_slack_ns`. See "Response: `worst_paths_by_group`" below. |
 | `violating_endpoints` | object \| omitted | Additive field (issue #7418), present only when `constraints.max_violating_endpoints` is given — on the single-corner response and on every `corners[]` entry. The bounded list of violating endpoints per side: `{status, reason, setup, hold, setup_truncated, hold_truncated}`, each side at most N rows of `{check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns, path_group}` worst-slack-first, unique per endpoint per path group — the same population the violation counts measure, so untruncated the list length equals `setup_violation_count` / `hold_violation_count` (a disagreement is `status: "inconsistent"` with a `reason`, never a silently short list). `*_truncated` is `true` iff more violating endpoints exist than were listed. See "Response: `violating_endpoints`" below. |
@@ -375,6 +376,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `selected_paths` | array \| omitted | Additive field (issue #10679), present only when non-empty `constraints.report_paths` is given — on the single-corner response and on every `corners[]` entry. One record per request entry, in request order: `{index, from, through, to, setup, hold}`, the selector keys spelled as requested (`from_port`, `from_edge`, `from_registers`, ... where the entry used them) and `setup`/`hold` path records of the `worst_*_path` shape (`consistent_with_aggregate` always `null`). An entry with `max_paths` (issue #11198) also carries `max_paths` and `worst_paths`, `{status, reason, setup, hold}`, each side up to N rows worst first, every row a `worst_*_path`-shaped record with its own `stages` block. See "Selected path queries" and "Worst-N paths of a selection" below. |
 | `derived_input_delays` | array \| omitted | Additive field (issue #10952), present only when an `input_delays` entry names an `after_port` — on the single-corner response and on every `corners[]` entry. One `{port, after_port, delay_ns, clock, min_ns, max_ns}` record per derived entry, in request order, with the `-min`/`-max` delays that corner's session applied (ns), so the values differ where the corners' arrivals do. See "Derived input delays" below. |
 | `reg_to_reg` | object \| omitted | Additive field (issue #10955), present only when `constraints.report_reg_to_reg` is `true` — on the single-corner response and on every `corners[]` entry. The shape of `worst_paths_by_group`: `{status, reason, setup, hold}`, each side a list of the same `{check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns}` rows sorted worst-slack-first (engine order kept on ties), over the paths that start and end at a register. A hard macro counts when its Liberty has a clocked output arc; a path into a macro with only setup/hold arcs, or into a clock gate, is not reported. `status` is `"ok"` — the query ran, and a side on which it found no path is an empty list — or `"unavailable"` with both lists empty and a `reason`. A path an input port launches or an output port captures is never a row of its own (latch time borrowing aside). See "Register-to-register paths" below. |
+| `path_classes` | object \| omitted | Additive field (issue #11747), present only when `constraints.report_path_classes` is `true` -- on the single-corner response and on every `corners[]` entry. `{status, reason, reg_to_reg, input_to_reg, input_to_async, reg_to_output, outside_classes}`; each of the five is `{setup, hold}`, and each side carries `reachable_endpoints` (the four classes only), `timed_endpoints`, `violating_endpoints` and `worst_path` -- the same `{check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns}` row as `worst_paths_by_group`, or `null` when the side timed nothing. `outside_classes` is every timed path the four classes do not describe: an input-to-output path, a clock port used as data, or a path into a macro or clock gate that `all_registers` omits. `status` is `"ok"`, `"inconsistent"` with a `reason` when the engine's own figures disagree (the counts are still reported), or `"unavailable"` with a `reason` and every count `null` -- never a zero -- when the query failed or its rows are missing or malformed. A class with no member is zeros under `"ok"`, which is how it differs from a failed query. The classes can overlap; the counts do not sum to `setup_violation_count` / `hold_violation_count`. See "Path classes" below. |
 | `false_path_from` | array \| omitted | Additive field (issue #2968), present only when `constraints.false_path_from` is given: the exclusion list that was applied, in request order. On a multi-corner response it is hoisted to the top level (it is the same for every corner), not repeated in `corners[]`. |
 | `false_path_edges` | array \| omitted | Additive field (issue #10036), present only when `constraints.false_path_edges` is given: the edge cuts that were applied, `[{port, edge}]` in request order, hoisted like `false_path_from`. |
 | `io_delay_reference_pins` | array \| omitted | Additive field (issue #11037), present only when an `input_delays`/`output_delays` entry names a `reference_pin`: which entries used which pin, one `{side, port, clock, reference_pin, object}` per such entry — `input_delays` first, then `output_delays`, each in request order — hoisted to the top level like `false_path_from` (the reference is the same in every corner; each corner's session applies its own clock arrival). Older versions of `klt` reject `reference_pin` as an unknown I/O delay entry key. Use this echo to confirm which reference the session applied. |
@@ -3670,6 +3672,219 @@ output arc and a setup arc on its input.
   reg_to_reg.hold[1]: hold ff2/Q -> u_mac/D slack_ns=0.2202
   ```
 
+### Path classes: `constraints.report_path_classes` (issue #11747)
+
+`setup_violation_count`, `hold_violation_count` and the two `worst_*_path`
+records reduce over every constrained path. When the input paths fail -- or
+are only budgeted conditionally -- the response cannot say how the paths
+between registers did, and when everything passes it cannot say that each
+kind of path was timed at all. Ask for the split:
+
+```json
+"constraints": { "...": "...", "report_path_classes": true }
+```
+
+Each corner then carries `path_classes`. Measured at `tt_025C_1v80` on
+`tests/fixtures/sta_path_classes/classes.v`, a 2 ns clock with 0.1 ns of
+input and output delay and a 0.5 ns arrival on the reset:
+
+```json
+"path_classes": {
+  "status": "ok",
+  "reason": null,
+  "reg_to_reg": {
+    "setup": { "reachable_endpoints": 1, "timed_endpoints": 1,
+      "violating_endpoints": 0,
+      "worst_path": { "check_type": "setup", "engine_check_role": "setup",
+        "startpoint": "ff_a/Q", "endpoint": "ff_b/D",
+        "startpoint_register_net": "n1", "endpoint_register_net": "q",
+        "slack_ns": 1.54098 } },
+    "hold": { "reachable_endpoints": 1, "timed_endpoints": 1,
+      "violating_endpoints": 0,
+      "worst_path": { "check_type": "hold", "engine_check_role": "hold",
+        "startpoint": "ff_a/Q", "endpoint": "ff_b/D",
+        "startpoint_register_net": "n1", "endpoint_register_net": "q",
+        "slack_ns": 0.38927 } }
+  },
+  "input_to_reg": {
+    "setup": { "reachable_endpoints": 1, "timed_endpoints": 1,
+      "violating_endpoints": 0,
+      "worst_path": { "check_type": "setup", "engine_check_role": "setup",
+        "startpoint": "d_in", "endpoint": "ff_a/D",
+        "startpoint_register_net": null, "endpoint_register_net": "n1",
+        "slack_ns": 1.79875 } },
+    "hold": { "...": "..." }
+  },
+  "input_to_async": {
+    "setup": { "...": "worst_path is recovery rst_n -> ff_b/RESET_B at 1.72827" },
+    "hold": { "...": "..." }
+  },
+  "reg_to_output": {
+    "setup": { "...": "worst_path is output_setup ff_b/Q -> q at 1.58789" },
+    "hold": { "...": "..." }
+  },
+  "outside_classes": {
+    "setup": { "timed_endpoints": 0, "violating_endpoints": 0, "worst_path": null },
+    "hold": { "timed_endpoints": 0, "violating_endpoints": 0, "worst_path": null }
+  }
+}
+```
+
+With a 1.9 ns arrival on `d_in` instead, `input_to_reg.setup` reads
+`violating_endpoints: 1` with a worst path at `-0.00125` ns, the session's
+`worst_setup_path`, while `reg_to_reg.hold` still reads `1` timed, `0`
+violating and a worst path at `0.38927` ns: the input class failed and
+register-to-register hold was timed and passed.
+
+- **The classes.** Membership is by *launch kind x capture kind*, in the
+  engine's own objects:
+
+  | Class | Launches from (`-from`) | Captures at |
+  |---|---|---|
+  | `reg_to_reg` | `[all_registers -output]` | `[all_registers -data]` |
+  | `input_to_reg` | `[all_inputs -no_clocks]` | the data pins minus the async ones |
+  | `input_to_async` | `[all_inputs -no_clocks]` | `[all_registers -async]` |
+  | `reg_to_output` | `[all_registers -output]` | `[all_outputs]` |
+
+  Each launch kind is queried on its own, and every path end goes to the
+  class of its launch kind and endpoint. Every other clock source -- a clock
+  port, or a generated clock's source pin that is not a register output --
+  is a third launch kind, for paths that use the clock as data.
+
+  `reg_to_reg` is the population of the `reg_to_reg` block (#10955), so
+  the same rules hold: a hard macro counts as a register when its Liberty
+  has a clocked output arc, and a latch is a register (its data pin is an
+  `input_to_reg` capture under `latch_setup`, its output a `reg_to_reg`
+  launch). Where the edge cases land:
+
+  - An asynchronous reset that a **register** launches is a `reg_to_reg`
+    row with `check_type: "recovery"` / `"removal"`. One that an **input
+    port** launches is `input_to_async`. A port-launched data path is
+    `input_to_reg`; the two input classes never share an endpoint.
+  - An `inout` port is in `all_inputs` and `all_outputs`, so it launches
+    the two input classes and captures `reg_to_output`.
+  - An input-to-output path (a port launching and an output port
+    capturing) is in no class: it is `outside_classes`.
+  - A clock used as data (a clock sampled by a register, or driving logic
+    to an output), from a clock port or from a generated clock's source pin,
+    is in neither input class, which start from `all_inputs -no_clocks`: it
+    is `outside_classes`. The registers that clock drives stay in the
+    register classes. A generated clock declared on a register output stays
+    a register launch.
+  - A path into a macro with only setup/hold arcs, into the enable of an
+    integrated clock gate, or into the data input of a gating cell (the
+    inferred `clock_gating_setup` / `clock_gating_hold` checks) is in no
+    class: it is `outside_classes`. Name those instances in
+    [`constraints.report_instances`](#per-instance-path-queries-constraintsreport_instances-issue-5754)
+    to read the worst path into each.
+
+- **What is counted.** Per side (`setup` is `-path_delay max`, `hold` is
+  `min`):
+
+  - `reachable_endpoints` -- the endpoints of the class that combinational
+    logic can reach from its startpoints, before any timing: the engine's
+    structural `get_fanout` walk intersected with the class's endpoint
+    set. The walk would end at a pin with an inferred clock-gating check
+    (any gate the clock feeds, an OR into a register's data pin included),
+    so those checks are switched off for the walk alone and restored before
+    any timing. The same figure on both sides. A cut path, an undelayed input, an
+    unclocked register and an output port with no `output_delay` all leave
+    an endpoint reachable.
+  - `timed_endpoints` -- the endpoints of the class the session produced a
+    path end for on that side, distinct endpoints. `timed < reachable` is
+    the signal of a cut: with `false_path_from: ["d_in"]` on the fixture
+    above, `input_to_reg` reads `reachable_endpoints: 1`,
+    `timed_endpoints: 0` and `worst_path: null` on both sides, and nothing
+    else moves. [`constraint_completeness`](#constraint-completeness-issue-2780)
+    says which unconstrained pin is responsible.
+  - `violating_endpoints` -- the timed endpoints whose slack is negative
+    on that side.
+  - `worst_path` -- the minimum-slack path end of the class on that side,
+    the `worst_paths_by_group` row, or `null` when the side timed nothing.
+    It is labelled by its own `check_type`, so a `removal` row cannot hide
+    a `hold` figure: filter by `check_type` to read one family.
+
+  A class with no member in the design -- no asynchronous control port,
+  say -- is four zeros and a `null` worst path under `status: "ok"`. That
+  is an empty result, not a failed query: the engine refuses an empty
+  `-from`/`-to`, and a design with no register or no input port asks
+  nothing and reports zero.
+- **`outside_classes`.** Every path the session timed that the four
+  classes do not describe, as `timed_endpoints`, `violating_endpoints` and
+  `worst_path` per side -- the same row shape, no `reachable_endpoints`
+  (it has no endpoint set of its own to count against). It is what
+  keeps a failure the classes cannot see from being dropped silently: on
+  a design whose only failing paths are a register output into a macro
+  with only a setup arc, and the inferred clock-gating checks on a gating
+  AND, the four classes read zero and `outside_classes` reads `3` timed
+  with `1` violating per side, its `worst_path` the session's own
+  `worst_setup_path` (measured live). It is measured per launch kind,
+  before a worse class-shaped path to the same endpoint can hide it: an
+  output launched by both an input port and a register counts in
+  `reg_to_output` for the register path and in `outside_classes` for the
+  input path, each with its own slack and violation.
+- **Overlap and the corner totals.** The classes are complete for their
+  launch kind, so an endpoint launched from both a port and a register
+  (a register's data pin fed by a mux of an input and a register output)
+  counts in both `input_to_reg` and `reg_to_reg`, and an endpoint can be in
+  a class and in `outside_classes` at once. **The class counts therefore do
+  not sum to `setup_violation_count` / `hold_violation_count`.** The
+  endpoints in at least one class or in `outside_classes` are every timed
+  endpoint of the session, the population the two corner totals count. The
+  corner totals count one row per endpoint per path group and the class
+  counts are distinct endpoints, so an endpoint captured by two clocks is
+  one here. The engine's own figures are cross-checked against each other --
+  a class timing more endpoints than the walk finds reachable, the
+  per-launch queries and an unqualified query not timing the same endpoints,
+  or the unqualified query finding a violation at an endpoint where none of
+  them does (a path no query follows, such as data passing through a
+  transparent latch) -- and a disagreement is `status: "inconsistent"` with a `reason` naming
+  the figure; the counts are still the engine's and still reported.
+  On a latch design a class `worst_path` can read better than the session's
+  worst path to the same endpoint, since time borrowed through a
+  transparent latch is not in it; this is flagged only when it hides a
+  violation.
+- **Unavailable, never zero.** `status: "unavailable"` with a `reason`
+  means the query failed (an engine error inside the block) or its rows
+  are missing, malformed or incomplete (a slack that is not finite in
+  nanoseconds, or a violating count its worst path's slack contradicts,
+  included); every count is then `null`, never
+  `0`, and nothing is partially reported. That is the one way a class
+  reads `null`; a class with no member reads `0`.
+- **Same session.** The queries run beside every other path record, after
+  `read_spef` and after the request's `multicycle_paths` and
+  `false_path_*` exceptions, so every figure is the one that session
+  measured: a routed DEF's `reg_to_reg` worst path moves with its SPEF, a
+  2x setup multicycle on a register-to-register path adds exactly one
+  clock period to that class's `worst_path` and leaves its `hold` side
+  where it was, and a `false_path_from` port shows as reachable but not
+  timed (all measured live).
+- **Omitted or false.** Both generate the same Tcl and timing results.
+  The response omits `path_classes` because the query did not run. An
+  explicit `false` changes `provenance.request_sha256` because the digest
+  covers the entire request (issue #11143).
+- **Cost.** Output is bounded (ten count rows and at most ten path rows
+  per session) but the block enumerates every timed path end of the
+  session, per side once per launch kind (input ports, registers, clock
+  sources) and once unqualified, so a large design pays for it in engine
+  time. Leave it off unless the split
+  is wanted.
+- **Text output.** One line per class and side -- the counts, then the
+  worst path when there is one -- or the status and reason:
+
+  ```
+  path_classes.reg_to_reg.setup: reachable=1 timed=1 violating=0 worst=setup ff_a/Q -> ff_b/D slack_ns=1.54098
+  path_classes.reg_to_reg.hold: reachable=1 timed=1 violating=0 worst=hold ff_a/Q -> ff_b/D slack_ns=0.38927
+  path_classes.input_to_reg.setup: reachable=1 timed=1 violating=0 worst=setup d_in -> ff_a/D slack_ns=1.79875
+  path_classes.input_to_reg.hold: reachable=1 timed=1 violating=0 worst=hold d_in -> ff_a/D slack_ns=0.12772
+  path_classes.input_to_async.setup: reachable=1 timed=1 violating=0 worst=recovery rst_n -> ff_b/RESET_B slack_ns=1.72827
+  path_classes.input_to_async.hold: reachable=1 timed=1 violating=0 worst=removal rst_n -> ff_b/RESET_B slack_ns=0.20441
+  path_classes.reg_to_output.setup: reachable=1 timed=1 violating=0 worst=output_setup ff_b/Q -> q slack_ns=1.58789
+  path_classes.reg_to_output.hold: reachable=1 timed=1 violating=0 worst=output_hold ff_b/Q -> q slack_ns=0.37213
+  path_classes.outside_classes.setup: timed=0 violating=0
+  path_classes.outside_classes.hold: timed=0 violating=0
+  ```
+
 ### What this is not
 
 - **Not a general path query.** `report_ports` returns one worst setup and one
@@ -3687,6 +3902,10 @@ output arc and a setup arc on its input.
   per group per side, never a top-N list, and a row names neither its
   path group nor its clock edges. Paths into a macro with only setup/hold
   arcs, or into a clock gate, are not among them.
+- **Not a top-N list per class.** `path_classes` (issue #11747) gives each
+  of its four classes and the complement a count of reachable, timed and
+  violating endpoints and its one worst path per side, never a top-N list
+  per class; `report_paths` with `max_paths` is the top-N of a selection.
 - **Not a completeness proof.** A port left out of a map with no scalar
   default stays unconstrained, and a `min_ns`-only entry leaves the setup
   side unconstrained. Neither produces a path record, so a clean
