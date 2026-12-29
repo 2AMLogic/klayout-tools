@@ -82,7 +82,8 @@ def apply_unrun_signal(
     """Issue #5364 wiring for ``run_sim``: when ``unrun`` corners never ran
     (only a ``batch`` run synthesizes them), pick the retained resume state
     (the shard map in ``artifacts_dir``, else ``checkpoint_path``; ``None``
-    when no checkpoint was retained), add the :func:`with_unrun_signal`
+    when no checkpoint was retained; the completion record when no checkpoint
+    file was ever written), add the :func:`with_unrun_signal`
     fields and print the ``--resume`` hint to stderr once. Returns
     ``environment`` unchanged when nothing applies.
 
@@ -94,9 +95,14 @@ def apply_unrun_signal(
     if not unrun and not worker_skips:
         return environment
     from .sim_batch import BATCH_SHARDS_FILENAME  # circular at import time
+    from .sim_batch_complete import record_path
 
     manifest = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
     state = manifest if os.path.exists(manifest) else checkpoint_path
+    # With no corner to checkpoint, only an older completion record holds them.
+    record = record_path(artifacts_dir)
+    if state == checkpoint_path and state and not os.path.exists(state):
+        state = record if os.path.exists(record) else state
     total = unrun + len(worker_skips)
     environment, hint = with_unrun_signal(environment, total, state)
     if hint:

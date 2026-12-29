@@ -5453,6 +5453,13 @@ status or a throttled `head-object`. In that case the client keeps a
 `launched` shard's job ID and reports the shard lost for this run. The next
 `--resume` tries the same job again.
 
+If every corner of a shard reports `timeout_budget_unreachable`, raise
+`options.timeout_s` and rerun with `--resume` in the same output directory.
+For a shard that reports `budget_exceeded` throughout, raise or remove
+`options.wall_clock_budget_s`. Resume keeps the finished corners and submits
+the skipped corners in new jobs. Keeping the same limit reports the same
+whole-shard skips without launching another job.
+
 A client stopped mid-run (terminal timeout, session end) therefore leaves a
 durable record of which jobs were never launched; the end-of-run stderr line
 names the map and how many shards are `submitted` but not launched. A re-run
@@ -5623,10 +5630,24 @@ because the checkpoint does not record the limits it ran under.
 
 A corner the worker skipped (`budget_exceeded`, `orphaned`,
 `timeout_budget_unreachable`) keeps either sweep open, sharded or not: no
-record is written, the shard map stays, and `--resume` submits only the skipped
+record is created, the shard map stays, and `--resume` submits only the skipped
 corners
 ([#10998](https://github.com/2AMLogic/klayout-tools/issues/10998); see
-"Worker-skipped corners are resumable too" above).
+"Worker-skipped corners are resumable too" above). A single job that orphaned
+every corner it ran is not re-attached, since its report cannot change.
+
+Earlier versions could save a skipped corner as finished in this record.
+`--resume` judges each such skip by the limits submitted to the latest job that
+ran the corner, named by the record's `environment.remote` or run history. If
+neither names it, the run is refused with `resume_fingerprint_mismatch` before anything
+is submitted; delete the record and rerun with `--resume` to run the skipped
+corners. A single-job retry that is skipped again updates the record with its
+own reports, job and run history, so later runs judge the newer limits. A retry
+split over several jobs leaves a shard map instead: the map decides the units it
+lists and the record still decides the rest. A retry from the record counts as a
+new round in `environment.remote.run`. That history is `partial` when the record
+kept none, or when a limit changes again after a retry has left a shard map
+([#10610](https://github.com/2AMLogic/klayout-tools/issues/10610)).
 
 A checkpoint from an earlier version that omits the request identity is
 reused, but leaves no completion record, so the next resume runs the sweep
