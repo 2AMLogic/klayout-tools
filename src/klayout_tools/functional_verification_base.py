@@ -199,10 +199,13 @@ def _unbuffered_test_kwargs(
     separate buffer: a test's unflushed ``print`` output written out mid-line
     leaves the next ``vvp`` line glued to the partial one. So Python is
     unbuffered too; a ``PYTHONUNBUFFERED`` in ``extra_env`` (``request.env``)
-    wins. Other engines get ``extra_env`` as given and no ``test_args``.
+    replaces that default (cocotb then applies the caller's own environment
+    over ``extra_env``). Other engines get ``extra_env`` as given and no
+    ``test_args``.
 
-    A line a test leaves open on purpose (``print(end="")``) is now in the
-    file at once; the SDF annotate shim ends it before ``$sdf_annotate``.
+    A line a writer leaves open (``print(end="")``) is now in the file at
+    once, so the SDF scan reads ``klt``'s own diagnostics behind it
+    (``functional_verification_sdf_diagnostics._own_diagnostic_head_re``).
     """
     env = dict(extra_env or {})
     if engine != "icarus":

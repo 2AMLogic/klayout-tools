@@ -24,6 +24,7 @@ import os
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from ._digest import sha256_file_required
@@ -478,20 +479,19 @@ def verify_sdf_diagnostics(
     the shared refusal on any actionable diagnostic, with that accounting as ``details``
     (issue #5854) and the #5769 attribution suffix from the context stashed in ``sdf``.
 
-    Icarus exits 0 even when annotation fails, so every transcript is scanned: the build
-    log and ``test_logs``, one per seed; benign drops are counted from the first test
-    log only, actionable diagnostics from every one. The dropped-class sources are
-    disjoint: the scan counts diagnostic *lines* Icarus emitted, ``pre_dropped_counts``
-    the SDF *entries* removed before the run (issue #2285), for which Icarus emits
-    nothing. Two classes are not the scan's alone (:func:`_reconcile_sdf_dropped`): its
-    ``iopath_cond_unsupported`` count *replaces* the recorded one (issue #9917), and
-    ``timingcheck`` is the SDF's section count, never below the scan's (issue #10257).
+    Icarus exits 0 even when annotation fails, so the build log and every ``test_logs``
+    (one per seed) are scanned; benign drops are counted from the first test log only.
+    The scan counts Icarus's diagnostic lines, ``pre_dropped_counts`` the SDF entries
+    removed before the run (issue #2285), which Icarus never reports. Two classes are
+    not the scan's alone (:func:`_reconcile_sdf_dropped`): the recorded count replaces
+    ``iopath_cond_unsupported`` (#9917), ``timingcheck`` has an SDF floor (#10257).
     """
     if sdf is None:
         return {}
-    diagnostics, scanned = _scan_sdf_diagnostics(build_log, *test_logs[:1])
+    scan = partial(_scan_sdf_diagnostics, annotate_paths=sdf.get("annotate_paths", ()))
+    diagnostics, scanned = scan(build_log, *test_logs[:1])
     for test_log in test_logs[1:]:
-        diagnostics.extend(_scan_sdf_diagnostics(test_log)[0])
+        diagnostics.extend(scan(test_log)[0])
     merged = _reconcile_sdf_dropped(sdf, pre_dropped_counts, scanned)
     if diagnostics:
         raise _sdf_refusal_error(

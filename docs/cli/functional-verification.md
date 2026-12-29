@@ -1388,9 +1388,11 @@ as if it were annotated.
 ```
 
 Only the simulator's own line counts: a whole transcript line equal to
-`VPI error: Could not insert intermodpath!`. A test's own output that quotes
-the string inside a longer line is ordinary output and does not fail the
-run; a missing detail line still fails it. When Icarus prints both lines,
+`VPI error: Could not insert intermodpath!`, or one that ends with it and has
+Icarus's `port1` detail line directly below (the record written after output
+that left its line open). A test's own output that quotes the string is
+ordinary output and does not fail the run; a missing detail line under a
+whole head line still fails it. When Icarus prints both lines,
 each is one diagnostic, and the message quotes the `<file>:<line>:` ones
 first: they are what finds the entry in a large SDF, where thousands of pins
 share a bare port name.
@@ -1405,7 +1407,9 @@ coverage. Ordinary runs without SDF do not acquire this requirement.
 An `SDF`-marked line counts only when it is **well-formed** — shaped
 `SDF WARNING:`/`SDF ERROR:` followed by Icarus's own `<file>:<line>:`
 locator. A marker-bearing line without that shape is a *corrupted* line, not
-a diagnostic, and is ignored.
+a diagnostic, and is ignored. A diagnostic whose `<file>` is one `klt` gave
+`$sdf_annotate`, or the annotation module `klt` generates, is the exception:
+it counts wherever it sits in a line.
 
 **Icarus transcripts are written unbuffered, so lines stay whole (issue
 #11810).** `vvp`'s stdout, its stderr and, on the cocotb path, cocotb's
@@ -1420,9 +1424,13 @@ external tool such as `stdbuf`, or anything from the caller. The cost is a
 write call per print, which only a bench printing a very large volume will
 notice.
 
-A bench can also leave a line open on purpose (`$write`, `print(end="")`). The
-annotation module `klt` generates therefore prints an empty line just before
-it calls `$sdf_annotate`, so the first diagnostic starts on a line of its own.
+Other writers can still leave a line open in front of a diagnostic: `$write`,
+`print(end="")`, or a helper process the testbench starts, whose `print` writes
+its text and newline separately. Icarus writes the `SDF ...: <file>:<line>:`
+head in one call, so the gate reads `klt`'s own diagnostics from that head
+(from the last one, if a line holds several). `klt` adds no output of its own
+to the transcript, so a bench's `pass_marker`/`fail_marker` text is not split
+by an annotation that reports nothing.
 
 The well-formed rule above stays as a guard against a line corrupted some
 other way. It does not by itself make a split line safe to ignore: a failure
@@ -3141,9 +3149,12 @@ The bench reads `os.environ["EXPECTED_SUM"]`; the report's
 verbatim, so keep credentials out of `env`.
 
 On `engine: "icarus"` the test process also sees `PYTHONUNBUFFERED=1`, which
-`klt` sets so transcript lines stay whole (issue #11810). It is a default:
-set the variable in `env` to override it. It is not echoed in
-`environment.env`.
+`klt` sets so each Python print reaches the transcript as it is made (issue
+#11810). This implicit default gives way to a value in `env`, or to a
+`PYTHONUNBUFFERED` already in the environment `klt` runs in. When both of
+those are set, cocotb applies the caller's environment over `env`.
+`environment.env` echoes only the request's `env`, so the default is not
+listed there, and an echoed value is not necessarily the one the bench read.
 
 ### External toolchains: `requires_tools`
 

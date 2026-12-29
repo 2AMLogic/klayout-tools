@@ -11,6 +11,10 @@ Every Icarus run is now given ``vvp -i``, and a cocotb run
 without depending on path lengths: a bench line longer than any stdio buffer
 leaves its tail buffered on the old code, and the record written next lands in
 front of that tail.
+
+A writer can still leave a line open in front of a diagnostic (``$write``,
+``print(end="")``, a helper process). The SDF scan reads ``klt``'s own
+diagnostics behind it, and ``klt`` adds no output of its own to the transcript.
 """
 
 from __future__ import annotations
@@ -24,7 +28,6 @@ import pytest
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
 from helpers.tool_probes import SKIP_NO_COCOTB, SKIP_NO_ICARUS
 from klayout_tools import functional_verification as fv
-from klayout_tools import functional_verification_sdf as fvs
 from klayout_tools import functional_verification_verilog_top as fvt
 from klayout_tools.functional_verification import (
     FunctionalVerificationError,
@@ -111,6 +114,64 @@ def test_verilog_bench_runs_vvp_unbuffered(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
+# A diagnostic behind a line another writer left open
+# --------------------------------------------------------------------------- #
+
+_OWN_SDF = "/runs/a b/klt_sdf_safe.sdf"
+_OWN_ERROR = f"SDF ERROR: {_OWN_SDF}:7: Unable to match ModPath B -> Z in tb.u_buf"
+_OWN_BENIGN = f"SDF WARNING: {_OWN_SDF}:3: TIMINGCHECK not supported."
+_PORT1 = "port1 = Y, port1_has_index = 0, port1_bit_index = 0"
+_PORT2 = "port2 = A, port2_has_index = 0, port2_bit_index = 0"
+
+
+def _scan_own(tmp_path, text):
+    log = _write(tmp_path / "test.log", text)
+    return fv._scan_sdf_diagnostics(log, annotate_paths=[_OWN_SDF])
+
+
+@pytest.mark.parametrize("before", ["progress 249", "5.00ns INFO     cocotb "])
+def test_scan_reads_an_own_diagnostic_behind_an_open_line(tmp_path, before):
+    text = f"{before}{_OWN_ERROR}\n{before}{_OWN_BENIGN}\n"
+
+    assert _scan_own(tmp_path, text) == ([_OWN_ERROR], {"timingcheck": 1})
+
+
+def test_scan_reads_the_last_own_diagnostic_on_a_line(tmp_path):
+    """The simulator's write is the one that ends the line: a bench quoting an
+    exempt warning without a newline does not exempt the error behind it."""
+    assert _scan_own(tmp_path, f"{_OWN_BENIGN}{_OWN_ERROR}\n") == ([_OWN_ERROR], {})
+
+
+def test_scan_reads_an_annotation_call_warning_split_after_its_head(tmp_path):
+    """Icarus writes this one in two calls, head first."""
+    head = "SDF WARNING: /runs/a b/klt_sdf_annotate.v:7:"
+
+    text = f'progress{head} \nUnable to open SDF file "x". Skipping this annotation.\n'
+
+    assert _scan_own(tmp_path, text) == ([head], {})
+
+
+def test_scan_ignores_quoted_text_naming_another_file(tmp_path):
+    text = "saw SDF ERROR: route.sdf:7: Unable to match ModPath B -> Z\n"
+
+    assert _scan_own(tmp_path, text) == ([], {})
+
+
+def test_scan_reads_a_record_behind_unterminated_output(tmp_path):
+    text = f"progress {_VPI_HEAD}\n\t{_PORT1}\n\t{_PORT2}\n"
+
+    assert _scan_own(tmp_path, text) == (
+        [f"{_VPI_HEAD} ({_PORT1}; {_PORT2})"],
+        {},
+    )
+
+
+@pytest.mark.parametrize("following", ["", "PASS\n", f"\t{_PORT2}\n"])
+def test_scan_ignores_a_quoted_head_without_the_port1_line(tmp_path, following):
+    assert _scan_own(tmp_path, f"saw {_VPI_HEAD}\n{following}") == ([], {})
+
+
+# --------------------------------------------------------------------------- #
 # Real simulator
 # --------------------------------------------------------------------------- #
 
@@ -123,6 +184,7 @@ module tb;
           .out5(o5), .out6(o6), .out7(o7), .out8(o8));
   initial begin
     $display("%s", {{{long}{{"a"}}}});
+    {before}
     $sdf_annotate("{sdf}", dut);
     #15 $display("PASS");
     $finish;
@@ -131,12 +193,12 @@ endmodule
 """
 
 
-def _run_rejecting_bench(tmp_path):
-    """A real run of a bench that calls ``$sdf_annotate`` itself on a design
-    with four rejected ``INTERCONNECT`` entries."""
+def _run_rejecting_bench(tmp_path, before=""):
+    """A real run of a bench that calls ``$sdf_annotate`` itself, after
+    ``before``, on a design with four rejected ``INTERCONNECT`` entries."""
     _write(tmp_path / "dut.v", _DUT_V)
     sdf = _write(tmp_path / "route.sdf", _sdf_text())
-    bench = _BENCH_V.format(long=_LONG, sdf=sdf)
+    bench = _BENCH_V.format(long=_LONG, before=before, sdf=sdf)
     _write(tmp_path / "tb.v", bench)
     request = {
         "engine": "icarus",
@@ -164,6 +226,15 @@ def test_real_icarus_verilog_bench_keeps_every_diagnostic_whole(tmp_path):
     actionable, _ = fv._scan_sdf_diagnostics(report.local_paths["test_log"])
     assert sum(d.startswith(_VPI_HEAD) for d in actionable) == 4
     assert len(actionable) == 8
+
+
+@SKIP_NO_ICARUS
+def test_real_icarus_rejection_after_an_unterminated_write_counts(tmp_path):
+    report = _run_rejecting_bench(tmp_path, before='$write("progress ");')
+
+    assert f"progress {_VPI_HEAD}" in _transcript(report)
+    actionable, _ = fv._scan_sdf_diagnostics(report.local_paths["test_log"])
+    assert sum(d.startswith(_VPI_HEAD) for d in actionable) == 4
 
 
 _STREAMS_V = """\
@@ -223,19 +294,6 @@ def test_real_icarus_cocotb_run_keeps_both_writers_in_order(tmp_path, monkeypatc
 # --------------------------------------------------------------------------- #
 # The SDF gate, behind unterminated output
 # --------------------------------------------------------------------------- #
-
-
-def test_sdf_shim_ends_an_open_line_before_annotating(tmp_path):
-    shim = tmp_path / "klt_sdf_annotate.v"
-
-    fvs._write_sdf_annotate_shim(
-        str(shim), sdf_paths=["/a.sdf", "/b.sdf"], scope="tb.dut"
-    )
-
-    assert (
-        'initial begin\n    $display("");\n    $sdf_annotate("/a.sdf", tb.dut);\n'
-        '    $sdf_annotate("/b.sdf", tb.dut);\n  end\n'
-    ) in shim.read_text()
 
 
 #: `klt_buf` has no pin `B`: one ordinary `SDF ERROR:` line and nothing else,
@@ -303,24 +361,89 @@ def test_real_icarus_sdf_gate_refuses_behind_an_unterminated_print(
     )
 
 
-@SKIP_NO_ICARUS
-def test_real_icarus_sdf_gate_refuses_behind_an_unterminated_write(tmp_path):
+def _edge_bench_request(tmp_path, bench, sdf_text, **markers):
+    """A Verilog-bench request running ``bench`` on the `edge_top` netlist."""
     _stage_edge(tmp_path)
-    _write(tmp_path / "route.sdf", _UNMATCHED_IOPATH_SDF)
-    _write(tmp_path / "tb.v", _PARTIAL_WRITE_V)
+    _write(tmp_path / "route.sdf", sdf_text)
+    _write(tmp_path / "tb.v", bench)
     request = {
         "engine": "icarus",
         # The bench first: its `timescale carries to the two files after it.
         "sources": ["tb.v", "edge_top.v", "cells.v"],
         "hdl_toplevel": "edge_top",
-        "testbench": {
-            "verilog_top": "tb",
-            "dut_instance": "tb.dut",
-            "pass_marker": "PASS",
-        },
+        "testbench": {"verilog_top": "tb", "dut_instance": "tb.dut", **markers},
         "options": {"sdf": {"file": "route.sdf"}},
     }
+    return _write(tmp_path / "request.json", json.dumps(request))
+
+
+@SKIP_NO_ICARUS
+def test_real_icarus_sdf_gate_refuses_behind_an_unterminated_write(tmp_path):
+    _assert_sdf_gate_refuses(
+        tmp_path,
+        _edge_bench_request(
+            tmp_path, _PARTIAL_WRITE_V, _UNMATCHED_IOPATH_SDF, pass_marker="PASS"
+        ),
+    )
+
+
+#: A helper's ``print`` writes its text and its newline separately; here the
+#: annotation is certain to fall between the two.
+_HELPER_TB = """\
+import os
+
+import cocotb
+from cocotb.triggers import Timer
+
+
+@cocotb.test()
+async def test_helper_output(dut):
+    os.system("printf 'progress 249'")
+    await Timer(1, unit="ns")
+"""
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+def test_real_icarus_sdf_gate_refuses_behind_a_helper_process_line(tmp_path):
+    _stage_edge(tmp_path, testbench=_HELPER_TB)
+    _write(tmp_path / "route.sdf", _UNMATCHED_IOPATH_SDF)
 
     _assert_sdf_gate_refuses(
-        tmp_path, _write(tmp_path / "request.json", json.dumps(request))
+        tmp_path, _edge_request(tmp_path, "request.json", {"file": "route.sdf"})
     )
+
+
+_FAILING_CHECK_V = """\
+`timescale 1ns/1ns
+module tb;
+  reg a = 0, b = 0, s = 0;
+  wire y, m, w;
+  edge_top dut(.a(a), .b(b), .s(s), .y(y), .m(m), .w(w));
+  initial begin
+    $write("self check: ");
+    #5 $display("FAIL");
+    $display("DONE");
+    $finish;
+  end
+endmodule
+"""
+
+
+@SKIP_NO_ICARUS
+def test_real_icarus_silent_annotation_keeps_a_bench_marker_whole(tmp_path):
+    """An annotation with nothing to report adds nothing between the two
+    halves of ``fail_marker``."""
+    request = _edge_bench_request(
+        tmp_path,
+        _FAILING_CHECK_V,
+        _UNMATCHED_IOPATH_SDF.replace("IOPATH B Z", "IOPATH A Z"),
+        pass_marker="DONE",
+        fail_marker="self check: FAIL",
+    )
+
+    report = run_functional_verification(request)
+
+    assert report["environment"]["sdf"]["annotated"] is True
+    assert "self check: FAIL" in _transcript(report)
+    assert report["status"] == "fail"
