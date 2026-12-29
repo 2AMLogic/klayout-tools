@@ -83,11 +83,10 @@ def _reference() -> str:
     return "\n".join([f".SUBCKT chain {' '.join(_PORTS)}", *devices, ".ENDS", ""])
 
 
-def _chain_reports(tmp_path: Path) -> tuple[dict, dict]:
-    """The inline ``layout.file`` report and the report for the netlist kept
-    from that same extraction."""
+def _chain_request(tmp_path: Path) -> dict:
+    """The inline ``layout.file`` request, with its input files written."""
     (tmp_path / "ref.spice").write_text(_reference())
-    request = {
+    return {
         "layout": {
             "file": _inverter_chain_gds(tmp_path / "chain.gds"),
             "deck": "sky130",
@@ -103,6 +102,12 @@ def _chain_reports(tmp_path: Path) -> tuple[dict, dict]:
             "keep_extracted": True,
         },
     }
+
+
+def _chain_reports(tmp_path: Path) -> tuple[dict, dict]:
+    """The inline ``layout.file`` report and the report for the netlist kept
+    from that same extraction."""
+    request = _chain_request(tmp_path)
     (tmp_path / "inline.json").write_text(json.dumps(request))
     inline = run_lvs(str(tmp_path / "inline.json"))
 
@@ -123,6 +128,27 @@ def test_inline_extraction_anchors_nets_that_share_a_name(tmp_path):
     assert block["pair_count"] == kept["derived_net_anchors"]["pair_count"] == 2
     # Both internal nets keep the name the extraction gave them.
     assert block["pairs"] == [["A,Y", "N1"], ["A,Y", "N2"]]
+
+
+@pytest.mark.parametrize(
+    ("reference_net", "status"), [("N1", "match"), ("N2", "mismatch")]
+)
+def test_a_position_selector_occupies_the_one_net_it_picks(
+    tmp_path, reference_net, status
+):
+    """``at_um`` picks the first internal wire, ``N1``'s counterpart, out of
+    the two named ``A,Y``. No derived anchor may re-pair that wire, so a hint
+    tying it to ``N2`` stays refused; the other ``A,Y`` net is not occupied by
+    a hint that agrees with the structure."""
+    request = _chain_request(tmp_path)
+    selector = {"net": "A,Y", "at_um": [0.905, 1.19]}
+    request["hints"] = {"same_nets": [[selector, reference_net]]}
+
+    report = run_lvs(json.dumps(request))
+
+    assert report["status"] == status, report["mismatches"]
+    pairs = report["derived_net_anchors"]["pairs"]
+    assert pairs == ([["A,Y", "N2"]] if status == "match" else [])
 
 
 def _chain_netlist(
@@ -153,13 +179,18 @@ def test_an_anchored_pin_does_not_occupy_the_nets_sharing_its_name():
     layout, layout_circuit = _chain_netlist(("Y", "Y"), "Y")
     reference, reference_circuit = _chain_netlist(("N1", "N2"), "Y")
     comparer = kdb.NetlistComparer()
+    # The pins' own nets, fetched anew: the anchor skips them by net.
+    pinned = [
+        (circuit.net_by_name("IN"), list(circuit.each_net())[-1])
+        for circuit in (layout_circuit, reference_circuit)
+    ]
 
     derived = apply_derived_net_anchors(
         comparer,
         layout_circuit,
         reference_circuit,
         hints={},
-        occupied=[("IN", "IN"), ("Y", "Y")],
+        occupied=list(zip(*pinned, strict=True)),
         check=lambda: None,
     )
 

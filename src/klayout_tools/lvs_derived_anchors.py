@@ -41,7 +41,7 @@ refinement cannot break, one with members on a single side is unmatched (the
 defect's own neighbourhood), and both are left to KLayout: unmatched is a
 finding only if the comparer says so (issue #9194). Each pair is asserted
 with ``NetlistComparer.same_nets(..., must_match=True)`` after the request's
-own declarations and anchors, and skips an endpoint either already names, so
+own declarations and anchors, and skips a net any of those already paired, so
 a hand-written pair stays the authority on its nets. KLayout decides the
 verdict: a refused assertion is reported as ``hints.rejected`` carrying
 ``details.derived_net_anchor``.
@@ -62,7 +62,6 @@ the asserted pairs of the pass that supplied the verdict, kept apart from
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -72,6 +71,7 @@ from .lvs_base import (
     DERIVED_NET_ANCHOR_METHOD,
     LvsError,
 )
+from .lvs_comparer_setup import _net_key
 from .lvs_mismatch import _has_interchangeable_terminals, _mismatch
 
 _DERIVED_PAIR_SAMPLE_LIMIT = 20
@@ -387,40 +387,36 @@ def apply_derived_net_anchors(
     reference_circuit: Any,
     *,
     hints: Mapping[str, Any],
-    occupied: Sequence[tuple[str, str]],
+    occupied: Sequence[tuple[Any, Any]],
     check: Callable[[], None],
 ) -> _DerivedAnchors:
     """Derive the anchor pairs and assert each on ``comparer`` (issue #9146).
 
-    ``occupied`` are the ``(layout net, reference net)`` endpoints the
-    request already spoke for -- its ``hints.same_nets`` declarations,
-    ``hints.constant_nets`` bindings and top-level pin anchors. A candidate
-    reusing one on either side is skipped: the caller's own declaration is
-    the authority on that net. Returns what was asserted, for the report.
+    ``occupied`` are the ``(layout net, reference net)`` objects already
+    paired for the request -- by ``hints.same_nets``, ``hints.constant_nets``
+    and the top-level pin anchors. A candidate reusing either net is skipped:
+    the caller's own declaration is the authority on it. Returns what was
+    asserted, for the report.
 
     ``check`` (issue #9163) is the pass's deadline checkpoint, a no-op when
     the request sets no ``options.compare_timeout_s``. The derivation
     observes it between its phases, and it raises ``CompareTimeout`` there
     once the budget is spent, before anything is asserted."""
     candidates = _derive(layout_circuit, reference_circuit, hints, check=check)
-    taken = {name for pair in occupied for name in pair}
-    # A layout name that several nets carry picks none of them out (issue
-    # #12048): such a candidate is judged by its reference net's name alone.
-    carried = Counter(net.expanded_name() for net in layout_circuit.each_net())
+    taken = [{_net_key(pair[side]) for pair in occupied} for side in (0, 1)]
     pairs: list[tuple[str, str]] = []
     skipped = 0
     for layout_net, reference_net in sorted(
         candidates.pairs,
         key=lambda pair: (pair[1].expanded_name(), pair[0].expanded_name()),
     ):
-        names = (layout_net.expanded_name(), reference_net.expanded_name())
-        if taken.isdisjoint(names[1:] if carried[names[0]] > 1 else names):
-            comparer.same_nets(
-                layout_circuit, reference_circuit, layout_net, reference_net, True
-            )
-            pairs.append(names)
-        else:
+        if _net_key(layout_net) in taken[0] or _net_key(reference_net) in taken[1]:
             skipped += 1
+            continue
+        comparer.same_nets(
+            layout_circuit, reference_circuit, layout_net, reference_net, True
+        )
+        pairs.append((layout_net.expanded_name(), reference_net.expanded_name()))
     return _DerivedAnchors(
         DERIVED_NET_ANCHOR_METHOD,
         pairs,

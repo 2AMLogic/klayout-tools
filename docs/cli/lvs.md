@@ -2691,9 +2691,9 @@ holding several nets on either side is a symmetry the refinement cannot
 break and is left to KLayout; so is a class holding nets on one side only.
 The anchors are applied after `hints.same_nets`, `hints.constant_nets` and
 the top-level pin anchors and skip any pair whose endpoint one of them
-already names: the caller's declaration stays the authority on its nets. A
-layout name that several nets share names none of them, so such a pair is
-skipped only for its reference net.
+already pairs: the caller's declaration stays the authority on its nets. The
+skip is by net, not by name: a `hints.same_nets` position selector occupies
+the one net it picks, and other nets sharing that name stay eligible.
 KLayout still decides `status`. A derived pair the comparer refuses is
 reported as `hints.rejected` with `details.derived_net_anchor` naming the
 method (see "`hints.rejected`" below). A fresh request never needs an intact
