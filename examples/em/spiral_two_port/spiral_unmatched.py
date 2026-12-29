@@ -26,8 +26,8 @@ MU0_OVER_4PI = 1.0e-7
 #: Equal-area-circle radius of the square section (`klt mom`'s wire).
 RADIUS_UM = math.sqrt(WIDTH_UM * WIDTH_UM / math.pi)
 
-#: The winding's end terminals, um, and the reference planes' heights.
-PORT_1, PORT_2 = (0.0, 0.0), (-30.0, -30.0)
+#: The centreline endpoints in drawing order, um, and the reference plane heights.
+START, END = (0.0, 0.0), (-30.0, -30.0)
 HEIGHT_UM = 4.0
 FOOT_UM = 3.0
 
@@ -49,15 +49,15 @@ def winding() -> list[tuple[tuple[float, float, float], tuple[float, float, floa
 
 
 def _closure(stack: str):
-    """The filaments that take the current from port 2 back to port 1: down
-    the port-2 sheet, along the strap (wafer only; the ground plane of the
-    other stack is the image) and up the port-1 sheet."""
-    down = ((*PORT_2, FOOT_UM), (*PORT_2, 0.0))
-    up = ((*PORT_1, 0.0), (*PORT_1, FOOT_UM))
+    """Close the centreline used in `winding`: down from its end, along the
+    strap (wafer only) and up to its start. Reversing the entire loop gives
+    the same inductance."""
+    down = ((*END, FOOT_UM), (*END, 0.0))
+    up = ((*START, 0.0), (*START, FOOT_UM))
     if stack == "grounded_oxide":
         return [down, up]
-    corner = (PORT_1[0], PORT_2[1], 0.0)
-    return [down, ((*PORT_2, 0.0), corner), (corner, (*PORT_1, 0.0)), up]
+    corner = (START[0], END[1], 0.0)
+    return [down, ((*END, 0.0), corner), (corner, (*START, 0.0)), up]
 
 
 def _image(segment):

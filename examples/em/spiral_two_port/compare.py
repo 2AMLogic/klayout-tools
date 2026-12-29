@@ -148,6 +148,7 @@ def run_fem_preset(name: str, binary: Path, work: Path) -> dict[str, Any]:
         argv += [f"--{key.replace('_', '-')}", str(value)]
     mesh = fem_mesh.build(fem_mesh.parser().parse_args(argv))
     mesh_path.write_text(json.dumps(mesh))
+    port1_um = mesh["port1_um"]
     width = mesh["port_width_um"]
     del mesh
 
@@ -224,6 +225,7 @@ def run_fem_preset(name: str, binary: Path, work: Path) -> dict[str, Any]:
         "driver_sha256": driver_sha256(),
         "mesh_sha256": mesh_source_sha256(),
         "geode_fem_commit": GEODE_FEM_COMMIT,
+        "port1_um": port1_um,
         "mesh": stats,
         "points": points,
     }

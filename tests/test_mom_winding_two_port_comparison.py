@@ -10,6 +10,7 @@ recorded values, error estimates and findings cannot drift from them. See
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import math
 import runpy
@@ -59,6 +60,72 @@ def test_recorded_fem_runs_match_the_committed_sources(compare, recorded):
         assert run["mesh_sha256"] == compare["mesh_source_sha256"](), name
 
 
+def test_every_fem_run_drives_the_same_terminal_as_klt_mom(recorded):
+    for name, run in recorded["fem"].items():
+        assert run["port1_um"] == [-30.0, -30.0], name
+
+
+@pytest.mark.parametrize("port", [None, [0.0, 0.0]])
+def test_replay_refuses_a_missing_or_reversed_fem_port(compare, recorded, port):
+    results = copy.deepcopy(recorded)
+    run = results["fem"]["wafer/medium"]
+    if port is None:
+        del run["port1_um"]
+    else:
+        run["port1_um"] = port
+    with pytest.raises(ValueError, match="wafer/medium.*must drive port 1"):
+        compare["cross_check"](results)
+
+
+def test_fem_drives_the_outer_sheet_and_shorts_the_inner_one(compare):
+    """Pass a small Cartesian mesh through the same boundary export as gmsh."""
+    np = pytest.importorskip("numpy")
+    import fem_mesh
+
+    args = fem_mesh.parser().parse_args(
+        ["--stack", "grounded_oxide", "--out", "unused"]
+    )
+    domain = fem_mesh._Domain(args)
+    # One brick between each pair of consecutive wall coordinates. Omit the
+    # conductor volume and split every remaining brick into six tetrahedra.
+    axes = []
+    for axis, center in enumerate((domain.cx, domain.cy)):
+        walls = {center - domain.half, center + domain.half}
+        for box in domain.boxes:
+            walls.update((box[axis], box[axis + 2]))
+        axes.append(sorted(walls))
+    axes.append([0.0, fem_mesh.Z0_UM, fem_mesh.Z1_UM, domain.top])
+    nodes = np.array(list(itertools.product(*axes)))
+    ids = np.arange(len(nodes)).reshape(tuple(map(len, axes)))
+    steps = np.eye(3, dtype=int)
+    # Walk from a brick's lower to upper corner, one axis step at a time.
+    paths = [
+        np.vstack(([0, 0, 0], steps[list(order)].cumsum(axis=0)))
+        for order in itertools.permutations(range(3))
+    ]
+    tets = []
+    for cell in np.ndindex(*(n - 1 for n in ids.shape)):
+        x, y, z = nodes[ids[cell]]
+        if z == fem_mesh.Z0_UM and any(
+            x0 <= x < x1 and y0 <= y < y1 for x0, y0, x1, y1 in domain.boxes
+        ):
+            continue
+        tets.extend(ids[tuple((cell + path).T)] for path in paths)
+    faces = fem_mesh._faces(nodes, np.array(tets), domain)
+
+    # Independently identify both whole sheets on the exported triangles.
+    def triangles(vertices, axis, fixed, center):
+        c = nodes[np.asarray(vertices)]
+        on_foot = (c[:, :, axis] == fixed) & (abs(c[:, :, 1 - axis] - center) <= 1)
+        on_sheet = (on_foot & (c[:, :, 2] >= 0) & (c[:, :, 2] <= 3)).all(axis=1)
+        return on_sheet.sum()
+
+    driven, pec = faces["port_faces"], faces["pec_faces"]
+    assert len(driven) == triangles(driven, 1, -30, -30) == 2
+    assert triangles(pec, 1, -30, -30) == 0
+    assert triangles(pec, 0, 0, 0) == 2
+
+
 def test_recorded_solves_are_converged_and_checked(recorded):
     checks = 0
     for name, run in recorded["fem"].items():
@@ -96,11 +163,9 @@ def test_the_differences_beyond_the_error_are_the_reported_findings(recorded):
         for key, row in recorded["cross_check"][stack]["quantities"].items()
         if row["exceeds_estimate"]
     }
-    both = ("q_peak_frequency_hz", "srf_hz")
+    both = ("q_peak", "q_peak_frequency_hz", "srf_hz")
     assert found == {
         *((stack, key) for stack in ("grounded_oxide", "wafer") for key in both),
-        # Over the ground plane the Q difference is within the estimate.
-        ("wafer", "q_peak"),
         # The return strap and ports, which `klt mom` does not have.
         ("wafer", "l_1ghz_h"),
     }
@@ -112,7 +177,10 @@ def test_the_named_causes_account_for_what_they_are_said_to(recorded):
         # Distributing the shunt closes the SRF gap (#11946) ...
         srf = check["quantities"]["srf_hz"]["relative_difference"]
         line = check["line_diagnostic"]["srf_hz"]["relative_difference"]
-        assert abs(line) < 0.025 < 0.08 < srf
+        # Both shipped SRFs are over 8% low. The diagnostic moves across
+        # the FEM reference and removes more than half that discrepancy.
+        assert srf > 0.08
+        assert -srf / 2 < line < 0
         # ... and then only the current's crowding brings Q back (#12006).
         q = check["line_diagnostic"]["q_peak"]
         fem = check["quantities"]["q_peak"]["fem"]
@@ -248,8 +316,7 @@ def test_the_wafer_conductance_is_solved_at_each_runs_panel_size(compare, record
             continue
         source = preset["conductance_from"]
         anchor = compare["MOM_ANCHOR_RUNS"][source]
-        # The 2.5 um panel step holds the 5 um conductance.
-        assert anchor["panel_size_um"] == max(preset["panel_size_um"], 5.0), name
+        assert anchor["panel_size_um"] == preset["panel_size_um"], name
         # ... and the recorded samples used it: `G / f^2` is within its range.
         solved = [
             a["shunt_admittance_s"][0] / a["frequency_hz"] ** 2
@@ -258,6 +325,28 @@ def test_the_wafer_conductance_is_solved_at_each_runs_panel_size(compare, record
         for point in recorded["mom"][name]["points"]:
             used = point["shunt_admittance_s"][0] / point["frequency_hz"] ** 2
             assert min(solved) * (1 - 1e-9) <= used <= max(solved) * (1 + 1e-9), name
+
+
+def test_wafer_panel_refinement_against_a_direct_solve(recorded):
+    mom = recorded["mom"]
+    check, composed = mom["wafer/direct_panel_fine"], mom["wafer/panel_fine"]
+    assert check["preset"]["panel_size_um"] == composed["preset"]["panel_size_um"]
+    assert (
+        check["preset"]["segment_size_um"]
+        == composed["preset"]["series_segment_size_um"]
+    )
+    (direct,) = check["points"]
+    point = next(
+        p for p in composed["points"] if p["frequency_hz"] == direct["frequency_hz"]
+    )
+    # At this anchor the conductance is the full solver's wafer result.
+    assert point["shunt_admittance_s"][0] == pytest.approx(
+        direct["shunt_admittance_s"][0], rel=1e-9
+    )
+    # The direct solve also refines the substrate mesh from 15 to 7.5 um.
+    assert complex(*point["z_ohm"]) == pytest.approx(
+        complex(*direct["z_ohm"]), rel=4e-4
+    )
 
 
 def test_a_changed_anchor_invalidates_its_composed_runs(compare, recorded, tmp_path):

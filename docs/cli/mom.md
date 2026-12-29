@@ -1119,19 +1119,17 @@ the `examples/em/substrate_eddy` wafer: finite S-parameters, an interior Q
 maximum and a first reactance crossing, each bracketed; the refusals; the
 Touchstone comments); numbers in `docs/design/mom-validation.md`.
 
-**Accuracy against a full-wave FEM.** On the two-turn benchmark spiral
-(660 µm of 2 x 2 µm wire, over a ground plane and over the wafer) geode-fem
-puts the SRF about 10% above this result, because the shunt is lumped
-([#11946](https://github.com/2AMLogic/klayout-tools/issues/11946)). The Q
-peak is 3 to 6% above the FEM's, and its frequency differs by 5 to 8%. That Q
-agreement is partly chance: `R_dc` omits how the current crowds round the
-conductor (about 1.25 to 1.3 times the loss), which offsets the lumped shunt
-([#12006](https://github.com/2AMLogic/klayout-tools/issues/12006)). These
-values use 3.75 µm cells and 5 µm panels; coarse panels move the SRF by
-several percent. The recorded FEM runs drive the opposite terminal to
-`klt mom`'s port 1, so these differences are provisional (about 1% on the
-ground-plane meshes re-run so far). See
-[the comparison](../design/mom-validation.md#the-independent-solver-comparison-of-the-two-port-result).
+**Accuracy against a full-wave FEM.** Both solvers drive the two-turn benchmark
+spiral at (-30, -30) µm and ground its (0, 0) µm terminal. On the recorded
+mesh study, `klt mom` puts the self-resonant frequency 8.4% below geode-fem
+over the ground plane and 8.2% below it over the conductive wafer. Distributing
+the shunt along the path reduces this difference. The Q peak is 7.3% high over
+the ground plane and 2.6% high over the wafer. Its frequency is respectively
+8.1% low and 4.1% high. The lumped shunt and the omission of conductor
+current crowding partly offset one another in Q.
+See the [comparison and numerical error estimates](../design/mom-validation.md#the-independent-solver-comparison-of-the-two-port-result),
+the [shunt finding](https://github.com/2AMLogic/klayout-tools/issues/11946)
+and the [loss finding](https://github.com/2AMLogic/klayout-tools/issues/12006).
 
 ### Worked example: two-wire transmission line
 

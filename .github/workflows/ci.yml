@@ -2156,7 +2156,9 @@ jobs:
         run: |
           set -o pipefail
           uv run --frozen --extra dev --group numerical pytest \
-            tests/test_ir_solver_numpy_crosscheck.py -vv --capture=tee-sys \
+            tests/test_ir_solver_numpy_crosscheck.py \
+            tests/test_mom_winding_two_port_comparison.py::test_fem_drives_the_outer_sheet_and_shorts_the_inner_one \
+            -vv --capture=tee-sys \
             | tee /tmp/numpy-crosscheck-pytest.log
 
       - name: Assert the cross-check suite actually ran (no silent skip)

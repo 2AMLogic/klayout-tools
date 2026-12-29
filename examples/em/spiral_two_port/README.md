@@ -48,9 +48,9 @@ winding over a ground plane, where both solvers represent the return path,
 and over the wafer above. `comparison.json` records every frequency sample of
 both solvers, the error estimates and the differences. The results, the
 quantities that cannot be matched and the findings are in the validation
-guide's "The independent solver comparison of the two-port result". The
-recorded FEM runs drive the winding's (0, 0) terminal, which is `klt mom`'s
-port 2, so the FEM differences are provisional until they are re-run.
+guide's "The independent solver comparison of the two-port result". Both solvers
+drive port 1 at (-30, -30) µm and short port 2 at (0, 0) µm. Each FEM run
+records the driven sheet's centre in `port1_um`.
 
 ```bash
 # Replay the recorded samples (no solver needed).

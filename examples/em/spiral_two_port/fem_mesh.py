@@ -12,9 +12,9 @@ its walls carry the surface impedance. Two stacks:
   `klt mom` does not have: a perfectly conducting strap on the wafer surface
   joins the two port feet.
 
-In both, port 1 is a sheet from the reference surface `z = 0` up to the
-winding's start terminal, and port 2 is grounded by a perfectly conducting
-sheet under the end terminal.
+Both stacks drive the sheet under the lexicographically smaller terminal
+(port 1 in `klt mom`) and short the sheet under the other terminal (port 2).
+Each sheet spans the gap from the reference surface at `z = 0` to the winding.
 
 gmsh is needed to build a mesh, not to replay the recorded results:
 
@@ -29,9 +29,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests"))
@@ -54,25 +55,26 @@ def footprint() -> list[tuple[float, float, float, float]]:
     return list(_tiled_spiral_boxes())
 
 
-def port_feet() -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """`(x, y_lo, y_hi)` of the port-1 sheet and `(y, x_lo, x_hi)` of the
-    port-2 sheet: the two end faces of the winding."""
-    boxes = footprint()
-    first, last = boxes[0], boxes[-1]
-    return (first[0], first[1], first[3]), (last[1], last[0], last[2])
+class _Sheet(NamedTuple):
+    """Opposite XY ends of a terminal foot, ordered from low to high."""
 
+    lo: tuple[float, float]
+    hi: tuple[float, float]
 
-def strap_rectangles(width_um: float) -> list[tuple[float, float, float, float]]:
-    """The L-shaped ground strap on the wafer surface, as two rectangles
-    that do not overlap: down from the port-1 foot, then across to the port-2
-    foot. It only crosses legs at right angles."""
-    (x1, *_), (y2, x_lo, x_hi) = port_feet()
-    half = width_um / 2.0
-    top = port_feet()[0][2]
-    return [
-        (x1 - half, y2 + half, x1 + half, top),
-        (x_lo, y2 - half, x1 + half, y2 + half),
-    ]
+    @property
+    def center_um(self) -> tuple[float, float]:
+        return ((self.lo[0] + self.hi[0]) / 2, (self.lo[1] + self.hi[1]) / 2)
+
+    @property
+    def width_um(self) -> float:
+        return math.dist(self.lo, self.hi)
+
+    def faces(self, corners):
+        """Triangles wholly within this axis-aligned vertical sheet."""
+        import numpy as np
+
+        lower, upper = np.array((*self.lo, 0.0)), np.array((*self.hi, Z0_UM))
+        return ((corners >= lower - 1e-6) & (corners <= upper + 1e-6)).all(axis=(1, 2))
 
 
 class _Domain:
@@ -85,8 +87,20 @@ class _Domain:
         self.half, self.top = args.box_half_um, args.box_top_um
         self.wafer = args.stack == "wafer"
         self.floor = -WAFER_UM if self.wafer else 0.0
-        self.port1, self.port2 = port_feet()
-        self.strap = strap_rectangles(args.strap_width_um) if self.wafer else []
+        first, last = self.boxes[0], self.boxes[-1]
+        start = _Sheet((first[0], first[1]), (first[0], first[3]))
+        end = _Sheet((last[0], last[1]), (last[2], last[1]))
+        self.sheets = (start, end)  # drawing order for gmsh
+        self.driven, self.shorted = sorted(self.sheets, key=lambda s: s.center_um)
+        self.strap = []
+        if self.wafer:
+            # Down from the drawing's start, then across to its end.
+            half = args.strap_width_um / 2
+            x, y = start.lo[0], end.lo[1]
+            self.strap = [
+                (x - half, y + half, x + half, start.hi[1]),
+                (end.lo[0], y - half, x + half, y + half),
+            ]
 
 
 def _geometry(occ, domain: _Domain) -> None:
@@ -113,24 +127,9 @@ def _geometry(occ, domain: _Domain) -> None:
     if domain.wafer:
         below = occ.addBox(x, y, domain.floor, 2 * half, 2 * half, WAFER_UM)
         volumes.append((3, below))
-    (p1_x, p1_lo, p1_hi), (p2_y, p2_lo, p2_hi) = domain.port1, domain.port2
     sheets = [
-        sheet(
-            [
-                (p1_x, p1_lo, 0),
-                (p1_x, p1_hi, 0),
-                (p1_x, p1_hi, Z0_UM),
-                (p1_x, p1_lo, Z0_UM),
-            ]
-        ),
-        sheet(
-            [
-                (p2_lo, p2_y, 0),
-                (p2_hi, p2_y, 0),
-                (p2_hi, p2_y, Z0_UM),
-                (p2_lo, p2_y, Z0_UM),
-            ]
-        ),
+        sheet([(*s.lo, 0), (*s.hi, 0), (*s.hi, Z0_UM), (*s.lo, Z0_UM)])
+        for s in domain.sheets
     ]
     sheets += [
         sheet([(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0)])
@@ -150,12 +149,8 @@ def _distance(box, x: float, y: float, z: float) -> float:
 def _cell_size(args: argparse.Namespace, domain: _Domain):
     """`h` on the winding, the ports and the strap, growing linearly with the
     distance from them."""
-    (p1_x, p1_lo, p1_hi), (p2_y, p2_lo, p2_hi) = domain.port1, domain.port2
     fine = [(x0, y0, Z0_UM, x1, y1, Z1_UM) for x0, y0, x1, y1 in domain.boxes]
-    fine += [
-        (p1_x, p1_lo, 0.0, p1_x, p1_hi, Z0_UM),
-        (p2_lo, p2_y, 0.0, p2_hi, p2_y, Z0_UM),
-    ]
+    fine += [(*s.lo, 0.0, *s.hi, Z0_UM) for s in domain.sheets]
     strap = [(x0, y0, 0.0, x1, y1, 0.0) for x0, y0, x1, y1 in domain.strap]
     h, slope = args.h_um, args.slope
 
@@ -209,10 +204,6 @@ def _faces(nodes, tets, domain: _Domain) -> dict[str, Any]:
     def on(axis: int, value: float):
         return (np.abs(corners[:, :, axis] - value) < tol).all(axis=1)
 
-    def inside(axis: int, lo: float, hi: float):
-        c = corners[:, :, axis]
-        return ((c > lo - tol) & (c < hi + tol)).all(axis=1)
-
     cx, cy, half = domain.cx, domain.cy, domain.half
     walls = (
         on(0, cx - half)
@@ -222,11 +213,10 @@ def _faces(nodes, tets, domain: _Domain) -> dict[str, Any]:
         | on(2, domain.floor)
         | on(2, domain.top)
     )
-    (p1_x, p1_lo, p1_hi), (p2_y, p2_lo, p2_hi) = domain.port1, domain.port2
     picked = {
         "winding": (count == 1) & ~walls,
-        "port1": on(0, p1_x) & inside(1, p1_lo, p1_hi) & inside(2, 0.0, Z0_UM),
-        "port2": on(1, p2_y) & inside(0, p2_lo, p2_hi) & inside(2, 0.0, Z0_UM),
+        "driven": domain.driven.faces(corners),
+        "shorted": domain.shorted.faces(corners),
         "strap": np.zeros(len(faces), dtype=bool),
     }
     for x0, y0, x1, y1 in domain.strap:
@@ -241,8 +231,8 @@ def _faces(nodes, tets, domain: _Domain) -> dict[str, Any]:
     )
     expected = {
         "winding": legs - 2 * (len(domain.boxes) - 1) * WIDTH_UM * THICKNESS_UM,
-        "port1": (p1_hi - p1_lo) * Z0_UM,
-        "port2": (p2_hi - p2_lo) * Z0_UM,
+        "driven": domain.driven.width_um * Z0_UM,
+        "shorted": domain.shorted.width_um * Z0_UM,
         "strap": sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in domain.strap),
     }
     for name, value in expected.items():
@@ -250,10 +240,10 @@ def _faces(nodes, tets, domain: _Domain) -> dict[str, Any]:
         assert abs(found - value) < 1e-6 * max(value, 1.0), (
             f"{name}: meshed area {found} um^2, expected {value}"
         )
-    pec = ((count == 1) & walls) | picked["port2"] | picked["strap"]
+    pec = ((count == 1) & walls) | picked["shorted"] | picked["strap"]
     return {
         "conductor_faces": faces[picked["winding"]].tolist(),
-        "port_faces": faces[picked["port1"]].tolist(),
+        "port_faces": faces[picked["driven"]].tolist(),
         "pec_faces": faces[pec].tolist(),
     }
 
@@ -276,14 +266,14 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     gmsh.finalize()
 
     in_wafer = nodes[tets][:, :, 2].mean(axis=1) < 0.0
-    _, p1_lo, p1_hi = domain.port1
     return {
         "nodes": nodes.tolist(),
         "tets": tets.tolist(),
         "eps_r": np.where(in_wafer, WAFER_EPS, OXIDE_EPS).tolist(),
         "sigma_s_per_m": np.where(in_wafer, WAFER_SIGMA_S_PER_M, 0.0).tolist(),
         **_faces(nodes, tets, domain),
-        "port_width_um": p1_hi - p1_lo,
+        "port1_um": list(domain.driven.center_um),
+        "port_width_um": domain.driven.width_um,
         "port_length_um": Z0_UM,
     }
 

@@ -1559,22 +1559,15 @@ Two stacks are compared:
 | Geometry | The fixture's boxes: 660 um of 2 x 2 um path at z = 3..5 um |
 | Materials | er = 3.9 above z = 0; wafer 750 um, er = 11.9, `1e4 S/m`, perfect ground at its back |
 | Reference planes | The winding's two end faces (FEM: a sheet from z = 0 up to each terminal) |
-| Driven port | **Not matched.** `klt mom` drives port 1, the lexicographically smaller terminal at (-30, -30) um; the recorded FEM runs drive the terminal at (0, 0) through one 50 ohm lumped port sheet |
-| Termination | The other terminal grounded (FEM: its sheet is a perfect conductor) |
+| Driven port | Port 1 at (-30, -30) µm, the lexicographically smaller terminal. The FEM drives its 50 ohm lumped port sheet. |
+| Termination | Port 2 at (0, 0) µm grounded. In the FEM its sheet is a perfect conductor. |
 | Conductor loss | `5.8e7 S/m` DC resistance per length, no frequency dependence in the material (FEM: a surface resistance of 35 mohm/sq on the conductor walls, the same value for a uniform current) |
 | Frequencies | One rule places both solvers' samples: 11 frequencies from 1 to 60 GHz, refined until the Q-peak neighbours are within 12 % and the SRF bracket within 2 % |
 | Extraction | One function: Q = Im Z / Re Z, its peak from a parabola in `ln f`; the SRF from `Im(1/Z)` across the first `Im Z` sign change |
 
-The FEM runs mesh the conductor as a cavity and drive one lumped port with
-the other terminal a PEC short. `Z` is that port's input impedance; no
-two-port matrix is solved.
-
-**The recorded FEM runs drive the wrong end, so the FEM differences below are
-provisional.** The spiral is asymmetric and the two driving-point impedances
-differ. Re-running the ground-plane `coarse`, `medium` and `box_small` meshes
-with the driven and shorted sheets exchanged lowers the Q peak by about 1.0 %,
-its frequency by 1.1 to 1.2 % and the SRF by 1.0 to 1.2 %, and leaves `L` at
-1 GHz unchanged. The finer meshes, and every wafer mesh, have not been re-run.
+The FEM meshes the conductor as a cavity and records the input impedance at
+the driven sheet. Each run stores its driven terminal coordinates in
+`port1_um`. The replay checks these coordinates before combining runs.
 
 **What cannot be matched.** `spiral_unmatched.py` estimates each from a
 Neumann filament sum or a 2-D (TEM) solution of the cross-section, neither of
@@ -1585,7 +1578,7 @@ which uses either solver.
 | Port sheets and, over the wafer, the return strap: conductors `klt mom` lacks | +1.8 pH | +33 pH | Raises the FEM's `L`; the SRF falls by about half the relative change |
 | Thin equal-area wire against the square section, `L` | 8.9 pH | 5.9 pH | Raises `klt mom`'s `L` by this much |
 | Current distribution round the section. `klt mom` holds `R_dc`; the FEM solves where the current flows, which crowds it toward the ground plane and the corners once `wL` passes `R` | loss x 1.29 | loss x 1.23 | Lowers the FEM's Q by up to this factor on the conductor's share of `Re Z` |
-| Strap width, 2 um to 6 um (FEM) | — | Q -0.018, Q-peak +0.18 GHz, SRF +0.20 GHz, `L` -9.5 pH | Measured on the medium mesh |
+| Strap width, 2 um to 6 um (FEM) | — | Q -0.017, Q-peak +0.18 GHz, SRF +0.22 GHz, `L` -9.4 pH | Measured on the medium mesh |
 | Perfectly conducting box in place of open space | in the estimate | in the estimate | The box sweep below |
 
 Skin depth inside the conductor is modelled by neither.
@@ -1604,10 +1597,12 @@ uv run --extra dev --with gmsh==5.0.0 --with numpy --with scipy --with mkl \
     --geode-fem-dir ~/GitHub/geode-fem
 ```
 
-The recorded runs used gmsh 5.0.0, numpy 2.5, scipy 1.18 and MKL 2026.3 on
-one CPU core. geode-fem assembles the system; MKL PARDISO factorises it
-(`fem_solve.py`), and each stack's medium run also records geode-fem's own
-direct solve at 30 GHz, which agrees to better than 1e-7.
+The FEM runs used gmsh 5.0.0, numpy 2.5.5, scipy 1.18.1 and MKL 2026.3.
+geode-fem assembled the system and MKL PARDISO factorised it at each
+frequency. On both medium meshes, geode-fem's own direct solve at 30 GHz
+agreed with the PARDISO impedance to within 9e-12 relative.
+The recorded `klt mom` implementation is the one at `a11ebe69`, before
+the substrate integration change in [#11969](https://github.com/2AMLogic/klayout-tools/pull/11969).
 
 **Results.** "Estimate" is the sum of the numerical error terms below, and it
 is the tolerance: a larger difference is a finding. The last two columns are
@@ -1617,14 +1612,14 @@ along the path as a transmission line shorted at port 2, without and with
 
 | Stack | Quantity | FEM | `klt mom` | FEM - `klt mom` | Estimate | Exceeds | Line | Line, loss factor |
 | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: |
-| Ground plane | Q peak | 10.75 | 11.38 | -0.63 (-5.9 %) | 0.71 | no | 13.14 | 10.23 |
-| Ground plane | Q-peak frequency, GHz | 32.92 | 30.28 | +2.64 (+8.0 %) | 1.2 | **yes** | 34.05 | 34.16 |
-| Ground plane | SRF, GHz | 58.51 | 53.04 | +5.47 (+9.3 %) | 0.38 | **yes** | 58.81 | 58.8 |
-| Ground plane | `Im Z / w` at 1 GHz, nH | 0.2586 | 0.2594 | -0.00083 (-0.3 %) | 0.0026 | no | 0.2594 | 0.2593 |
-| Wafer | Q peak | 5.485 | 5.639 | -0.153 (-2.8 %) | 0.075 | **yes** | 5.802 | 5.246 |
-| Wafer | Q-peak frequency, GHz | 9.374 | 9.828 | -0.455 (-4.8 %) | 0.12 | **yes** | 10.54 | 11.62 |
-| Wafer | SRF, GHz | 40.77 | 37.06 | +3.71 (+9.1 %) | 0.41 | **yes** | 41.53 | 41.5 |
-| Wafer | `Im Z / w` at 1 GHz, nH | 0.6343 | 0.6046 | +0.0298 (+4.7 %) | 0.0022 | **yes** | 0.6045 | 0.6044 |
+| Ground plane | Q peak | 10.6 | 11.38 | -0.778 (-7.3 %) | 0.534 | **yes** | 13.14 | 10.23 |
+| Ground plane | Q-peak frequency, GHz | 32.95 | 30.28 | +2.67 (+8.1 %) | 1.5 | **yes** | 34.05 | 34.16 |
+| Ground plane | SRF, GHz | 57.88 | 53.04 | +4.84 (+8.4 %) | 0.352 | **yes** | 58.81 | 58.8 |
+| Ground plane | `Im Z / w` at 1 GHz, nH | 0.2585 | 0.2594 | -0.00084 (-0.3 %) | 0.00258 | no | 0.2594 | 0.2593 |
+| Wafer | Q peak | 5.498 | 5.639 | -0.141 (-2.6 %) | 0.0766 | **yes** | 5.802 | 5.246 |
+| Wafer | Q-peak frequency, GHz | 9.44 | 9.828 | -0.389 (-4.1 %) | 0.123 | **yes** | 10.54 | 11.62 |
+| Wafer | SRF, GHz | 40.35 | 37.06 | +3.29 (+8.2 %) | 0.395 | **yes** | 41.53 | 41.5 |
+| Wafer | `Im Z / w` at 1 GHz, nH | 0.6343 | 0.6046 | +0.0297 (+4.7 %) | 0.00221 | **yes** | 0.6045 | 0.6044 |
 
 **Error estimates.** FEM: the three finest meshes, summed as the geometric
 series their last two steps start when those shrink (the whole correction is
@@ -1638,28 +1633,30 @@ passes through the extrapolation and the box or panel correction.
 
 | Stack | Quantity | FEM mesh | FEM box | FEM sampling | mom segment | mom panel | mom substrate | mom sampling |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Ground plane | Q peak | 0.51 | 0.01 | 0.14 | 0.019 | 0.014 | — | 0.012 |
-| Ground plane | Q-peak frequency, GHz | 0.35 | 0.037 | 0.48 | 0.042 | 0.033 | — | 0.28 |
-| Ground plane | SRF, GHz | 0.18 | 0.047 | 0.00067 | 0.084 | 0.066 | — | 0.0019 |
-| Ground plane | `Im Z / w` at 1 GHz, nH | 0.0017 | 4.2e-05 | 0 | 0.00082 | 4.9e-07 | — | 0 |
-| Wafer | Q peak | 0.023 | 0.0043 | 0.00037 | 0.0014 | 0.0012 | 0.044 | 1.5e-05 |
-| Wafer | Q-peak frequency, GHz | 0.034 | 0.0012 | 0.017 | 0.0004 | 0.005 | 0.056 | 0.0061 |
-| Wafer | SRF, GHz | 0.33 | 0.0043 | 0.0012 | 0.0055 | 0.049 | 0.01 | 0.00037 |
-| Wafer | `Im Z / w` at 1 GHz, nH | 0.0018 | 0.00028 | 0 | 0.00016 | 5e-07 | 3.5e-06 | 0 |
+| Ground plane | Q peak | 0.47 | 0.0062 | 0.013 | 0.019 | 0.014 | — | 0.012 |
+| Ground plane | Q-peak frequency, GHz | 0.74 | 0.023 | 0.38 | 0.042 | 0.033 | — | 0.28 |
+| Ground plane | SRF, GHz | 0.18 | 0.022 | 0.00036 | 0.084 | 0.066 | — | 0.0019 |
+| Ground plane | `Im Z / w` at 1 GHz, nH | 0.0017 | 4.3e-05 | 0 | 0.00082 | 4.9e-07 | — | 0 |
+| Wafer | Q peak | 0.023 | 0.0051 | 0.0014 | 0.0014 | 0.0012 | 0.044 | 1.5e-05 |
+| Wafer | Q-peak frequency, GHz | 0.033 | 0.006 | 0.016 | 0.0004 | 0.0051 | 0.056 | 0.0061 |
+| Wafer | SRF, GHz | 0.31 | 0.015 | 0.00089 | 0.0055 | 0.049 | 0.01 | 0.00037 |
+| Wafer | `Im Z / w` at 1 GHz, nH | 0.0018 | 0.00027 | 0 | 0.00016 | 5e-07 | 3.5e-06 | 0 |
 
 Over the wafer the substrate correction costs most of a minute per
 frequency, so it is solved at 12 (30 um cells) or 8 (15 um) anchor
 frequencies and interpolated, and the model is recomposed from `klt mom`'s
-own reported parts at each sample. The shunt conductance comes from
-`shunt_only` solves over the wafer at each run's own panel size (20 um panels
-give 7.08 uS at 9 GHz where 5 um panels give 5.25 uS). No 2.5 um conductance
-solve is recorded: the wafer's 2.5 um panel step holds the 5 um value, so its
-panel term leaves out the conductance's last step. Moving from the 20 um to
-the 5 um conductance shifts the wafer Q peak by about 0.001 and its frequency
-by about 9 MHz, well inside the estimates of 0.075 and 120 MHz. Each composed run
-records a digest of the anchor samples it used and is refused once they
-change. Seven direct solves between the anchors
-differ from the interpolation by at most 5e-05 of `|Zs|`.
+own reported parts at each sample. Each composed run records the digests of
+its anchors so that replay detects stale samples. Seven direct solves between
+the anchors differ from the interpolated substrate impedance by at most
+5.5e-5 of `|Zs|`.
+
+The wafer shunt conductance comes from the full solve at the preset mesh and
+from `shunt_only` solves at 5 and 2.5 µm on the finer meshes. At 9 GHz those
+two panel sizes give 5.253 and 5.227 µS. A direct two-port solve with 7.5 µm
+cells and 2.5 µm panels gives `6.2062 + j34.9545` Ω at 9 GHz. The recomposed
+`panel_fine` sample, which uses 15 µm cells for its substrate term, gives
+`6.2181 + j34.9510` Ω, a 0.035 % difference in complex impedance. The record
+includes the direct sample as `wafer/direct_panel_fine`.
 
 **Sensitivities.** FEM mesh levels refine the cell on the conductor from 1.6
 to 0.52 um; box half-width and ceiling run over 200, 300 and 450 um.
@@ -1668,23 +1665,23 @@ panels) and "fine" is 3.75 um cells with 5 um panels.
 
 | Stack | Run | Q peak | at, GHz | SRF, GHz | `L` at 1 GHz, nH |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Ground plane | FEM `coarse` | 8.296 | 30.48 | 56.28 | 0.2329 |
-| Ground plane | FEM `medium` | 9.226 | 31.78 | 57.47 | 0.2451 |
-| Ground plane | FEM `fine` | 9.858 | 32.26 | 58.03 | 0.2538 |
-| Ground plane | FEM `finer` | 10.225 | 32.53 | 58.28 | 0.2569 |
-| Ground plane | FEM `box_small` | 9.233 | 31.78 | 57.46 | 0.2451 |
-| Ground plane | FEM `box_large` | 9.236 | 31.82 | 57.51 | 0.2451 |
+| Ground plane | FEM `coarse` | 8.211 | 30.14 | 55.60 | 0.2329 |
+| Ground plane | FEM `medium` | 9.136 | 31.39 | 56.87 | 0.2451 |
+| Ground plane | FEM `fine` | 9.764 | 31.86 | 57.44 | 0.2538 |
+| Ground plane | FEM `finer` | 10.121 | 32.19 | 57.68 | 0.2569 |
+| Ground plane | FEM `box_small` | 9.146 | 31.41 | 56.88 | 0.2451 |
+| Ground plane | FEM `box_large` | 9.142 | 31.42 | 56.89 | 0.2451 |
 | Ground plane | `klt mom` `preset_mesh` | 9.322 | 31.57 | 55.40 | 0.2036 |
 | Ground plane | `klt mom` `segment_step` | 11.343 | 30.29 | 53.06 | 0.2586 |
 | Ground plane | `klt mom` `fine` | 11.362 | 30.24 | 52.97 | 0.2594 |
 | Ground plane | `klt mom` `panel_fine` | 11.357 | 30.32 | 53.12 | 0.2586 |
-| Wafer | FEM `coarse` | 5.136 | 9.26 | 38.20 | 0.5931 |
-| Wafer | FEM `medium` | 5.299 | 9.30 | 39.51 | 0.6131 |
-| Wafer | FEM `fine` | 5.423 | 9.34 | 40.13 | 0.6279 |
-| Wafer | FEM `finer` | 5.466 | 9.37 | 40.44 | 0.6323 |
-| Wafer | FEM `box_small` | 5.319 | 9.27 | 39.50 | 0.6117 |
-| Wafer | FEM `box_large` | 5.294 | 9.30 | 39.50 | 0.6134 |
-| Wafer | FEM `strap_wide` | 5.281 | 9.48 | 39.71 | 0.6036 |
+| Wafer | FEM `coarse` | 5.146 | 9.31 | 37.66 | 0.5931 |
+| Wafer | FEM `medium` | 5.311 | 9.37 | 39.10 | 0.6131 |
+| Wafer | FEM `fine` | 5.436 | 9.41 | 39.74 | 0.6279 |
+| Wafer | FEM `finer` | 5.480 | 9.45 | 40.06 | 0.6323 |
+| Wafer | FEM `box_small` | 5.331 | 9.34 | 39.07 | 0.6117 |
+| Wafer | FEM `box_large` | 5.306 | 9.37 | 39.08 | 0.6134 |
+| Wafer | FEM `strap_wide` | 5.294 | 9.56 | 39.31 | 0.6036 |
 | Wafer | `klt mom` `preset_mesh` | 5.500 | 9.48 | 34.30 | 0.6024 |
 | Wafer | `klt mom` `segment_step` | 5.639 | 9.82 | 37.01 | 0.6047 |
 | Wafer | `klt mom` `substrate_step` | 5.593 | 9.77 | 37.03 | 0.6046 |
@@ -1695,19 +1692,18 @@ panels) and "fine" is 3.75 um cells with 5 um panels.
 
 - **SRF: the lumped shunt
   ([#11946](https://github.com/2AMLogic/klayout-tools/issues/11946)).**
-  `klt mom` is 9 % low on both stacks. Its own `Zs` and `Y` spread along the
-  path as a line are within 0.5 % (ground plane) and 1.9 % (wafer) of the
-  FEM.
+  The model's SRF is 8.4 % low over the ground plane and 8.2 % low over the
+  wafer. Distributing the same `Zs` and `Y` along the path puts the line
+  diagnostic 1.6 % and 2.9 % above the respective FEM values.
 - **Q peak: two errors that partly cancel
   ([#12006](https://github.com/2AMLogic/klayout-tools/issues/12006)).** The
-  shipped value is 6 % (ground plane) and 3 % (wafer) high. Over the ground
-  plane that is within the estimate, most of which is the FEM's mesh and
-  sampling error, so only the wafer difference is resolved. Distributing the shunt alone would raise it to 13.1 and 5.80, 22 %
-  and 6 % above the FEM, because `klt mom` holds `R_dc` while the FEM's
-  current crowds. With the loss factor as well the line gives 10.2 and 5.25,
-  within 5 %. Fixing #11946 without the conductor loss would make Q worse.
+  shipped Q peak is 7.3 % high over the ground plane and 2.6 % high over the
+  wafer. Both differences exceed the combined numerical estimates.
+  Distributing the shunt alone raises Q to 13.14 and 5.80, respectively
+  24 % and 5.5 % above the FEM. Applying the estimated conductor loss factors
+  as well gives 10.23 and 5.25, both within 5 % of the FEM.
 - **Q-peak frequency.** Over the ground plane `klt mom` is 8 % low, and the
-  line diagnostic moves it the right way. Over the wafer it is 5 % high,
+  line diagnostic moves it toward the FEM. Over the wafer it is 4 % high,
   which neither diagnostic explains (both move it higher). Its cause is not
   isolated; it is recorded in #12006.
 - **`L` at 1 GHz** agrees over the ground plane. Over the wafer the FEM is

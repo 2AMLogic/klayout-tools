@@ -91,11 +91,10 @@ def _direct(segment: float, panel: float) -> dict[str, Any]:
 
 
 #: The run holding `klt mom`'s wafer shunt conductance for each panel size.
-#: No 2.5 um solve is recorded, so that panel step holds the 5 um conductance.
 _CONDUCTANCE_FROM = {
     20.0: "wafer/anchor_seg30",
     5.0: "wafer/shunt_panel5",
-    2.5: "wafer/shunt_panel5",
+    2.5: "wafer/shunt_panel2p5",
 }
 
 
@@ -133,15 +132,24 @@ MOM_ANCHOR_RUNS: dict[str, dict[str, Any]] = {
 }
 # A `shunt_only` solve over the wafer: no series kernel, so it runs at the
 # reference runs' own panel size.
-MOM_ANCHOR_RUNS[_CONDUCTANCE_FROM[5.0]] = {
-    "segment_size_um": 60.0,
-    "panel_size_um": 5.0,
-    "shunt_only": True,
-    "frequencies_hz": ANCHOR_FINE_HZ,
-}
+for panel in (5.0, 2.5):
+    MOM_ANCHOR_RUNS[_CONDUCTANCE_FROM[panel]] = {
+        "segment_size_um": 60.0,
+        "panel_size_um": panel,
+        "shunt_only": True,
+        "frequencies_hz": ANCHOR_FINE_HZ,
+    }
 MOM_ANCHOR_RUNS["wafer/between_seg30"] = {
     **MOM_ANCHOR_RUNS["wafer/anchor_seg30"],
     "frequencies_hz": BETWEEN_HZ,
+}
+
+# A whole-model solve at the panel-refinement run's series and panel sizes.
+# This also refines the substrate mesh from the composed run's 15 um to 7.5 um.
+MOM_ANCHOR_RUNS["wafer/direct_panel_fine"] = {
+    "segment_size_um": 7.5,
+    "panel_size_um": 2.5,
+    "frequencies_hz": [9e9],
 }
 
 MOM_RUNS: dict[str, dict[str, Any]] = {

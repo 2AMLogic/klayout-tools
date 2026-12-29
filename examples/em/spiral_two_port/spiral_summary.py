@@ -255,6 +255,9 @@ def check_comparable(results: dict[str, Any]) -> None:
         for name, run in results.get(side, {}).items():
             if run.get("preset") != presets.get(name):
                 raise ValueError(f"{side} run {name!r} does not match its preset")
+    for name, run in results.get("fem", {}).items():
+        if run.get("port1_um") != [-30.0, -30.0]:
+            raise ValueError(f"FEM run {name!r} must drive port 1 at (-30, -30) um")
     if stale := stale_runs(results):
         raise ValueError(f"not computed from the recorded anchors: {sorted(stale)}")
     sources = {
