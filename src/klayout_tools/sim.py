@@ -1366,7 +1366,7 @@ def run_sim(
       or graded -- to the selected backend. Same arguments minus the
       corner-only ``budget_s``/``plot_dir``/``fail_fast_probe``/
       ``fail_on_diagnostic``/``pdk_root``/``timeout_s``, ``hosts`` greater
-      than 1, and ``resume`` on ``remote`` or with ``require_pdk_match``:
+      than 1, and ``resume`` on ``remote``:
       all refused by name. See
       :func:`klayout_tools.sim_decks.run_deck_request` and the guide's
       "Pre-composed decks (`decks` requests)" for the deck report's shape.
@@ -1714,7 +1714,7 @@ def _dispatch_deck_request(
         resume = attach_job_id is None and bool(
             sim_errors.request_options(request).get("resume")
         )
-    sim_decks_resume.refuse(request, resume, resolved_backend)
+    sim_decks_resume.refuse(resume, resolved_backend)
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
