@@ -83,7 +83,12 @@ from .fill import (
 )
 from .fill_rules_enclosure import _drawn_polygons
 from .fill_rules_file import FillRule, FillRules, load_fill_rules
-from .fill_rules_global import GlobalDensity, GlobalLimits
+from .fill_rules_global import (
+    GlobalDensity,
+    GlobalLimits,
+    require_area,
+    without_slits,
+)
 from .fill_rules_layer import DENSITY_EPS as DENSITY_EPS
 from .fill_rules_layer import _fill_rule, _level_geometry, _Placement
 from .fill_rules_order import check_producers, fill_order
@@ -215,7 +220,9 @@ def _run(
     A built-in preset also passes ``find_outline``, where its process draws
     ``--boundary prBoundary``, and ``global_goals``, per drawing layer the
     whole-boundary densities the layer is topped up to and reports as
-    ``global_density`` (:mod:`fill_rules_global`).
+    ``global_density`` (:mod:`fill_rules_global`). Every density of such a
+    layer, the windows' included, is measured with its slits cut out, and a
+    boundary with no area is refused.
     """
     entries, patterns = _chosen(rules, layers)
     check_producers(rules.layers, entries)
@@ -225,6 +232,7 @@ def _run(
     layout, kdb, dbu, top_cell, bounds = _load_scene(
         layout_path, top, boundary, extent_um, find_outline
     )
+    require_area(global_goals, bounds, dbu)
     # The boundary as drawn: merging sloped shapes into ``bounds`` rounds them.
     outline = (
         _drawn_polygons(kdb, layout, top_cell, PR_BOUNDARY)
@@ -259,8 +267,9 @@ def _run(
         drawn = geometry(rule.layer, rule.fill_layers)
         global_limits = None
         if goal := (global_goals or {}).get(rule.layer):
+            drawn = without_slits(kdb, layout, top_cell, goal, drawn, search)
             global_limits = limits_by_layer[rule.layer] = GlobalLimits(
-                kdb, layout, top_cell, goal, drawn, tilings.whole, search
+                kdb, goal, drawn, tilings.whole, search
             )
         placement = _fill_rule(
             kdb,

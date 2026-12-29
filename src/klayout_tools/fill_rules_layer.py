@@ -75,7 +75,8 @@ def _fill_rule(
     Each listed size is selected in the free area, clear of the earlier sizes,
     then shared out.
 
-    ``drawn`` is the entry's :func:`_level_geometry` before its fill, and
+    ``drawn`` is the entry's :func:`_level_geometry` before its fill (less
+    slits for a preset, as only densities are read from it), and
     ``coverage`` that of any drawing layer a sum names. ``file_rules``
     includes all entries and pattern levels. ``placed`` groups the new boxes
     placed so far by fill layer, for spacing and enclosure checks.

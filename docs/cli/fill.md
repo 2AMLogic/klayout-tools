@@ -126,11 +126,13 @@ area; the cell outlines the standard cells carry on `189/4` do not count.
 
 ### Density
 
-With `--boundary prBoundary`, the global density numerator is the area of all
-drawing and filler in the selected top-cell hierarchy, minus slits. Metal
-outside the boundary counts. The denominator is the selected boundary's
-area. With `--extent`, both the measurement and the placement are confined
-to the requested rectangle.
+Every density a preset enforces or reports, per window and global, counts
+drawing and filler minus the layer's `slit` shapes. With
+`--boundary prBoundary`, the global density numerator is that metal across the
+selected top-cell hierarchy. Metal outside the boundary counts. The
+denominator is the selected boundary's area. With `--extent`, both the
+measurement and the placement are confined to the requested rectangle. A
+boundary that has no area on the layout's database grid is refused.
 
 1. Each `--window` (default 100 um) aims for its layer's minimum density.
    A tile must fit under both the window and whole-chip maximums.

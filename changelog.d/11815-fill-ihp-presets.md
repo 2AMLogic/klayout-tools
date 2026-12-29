@@ -2,7 +2,8 @@
   `schema_version` unchanged). Built-in metal fill presets for IHP-Open-PDK:
   every routing metal is filled on datatype 22 with its own spacing, fill
   sizes, gap, keep-outs (`NoMetFiller`, `nofill`, `slit`, `IND`, `TRANS`) and
-  density limits, with no rules file or value flags. A layer still under the
+  density limits, with no rules file or value flags. Densities count drawing
+  and filler minus slits. A layer still under the
   PDK's global minimum after window-by-window filling is topped up where the
   window maximums allow, and each layer reports `global_density`
   (`min_reached`, `max_exceeded`). `Activ` / `GatPoly` fill is not added, and

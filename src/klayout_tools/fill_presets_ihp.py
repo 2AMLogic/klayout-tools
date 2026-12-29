@@ -211,9 +211,10 @@ def run_fill_ihp(
         "global_density": {"before": f, "after": f, "min": f, "max": f,
                            "min_reached": bool, "max_exceeded": bool}
 
-    Drawing and filler in the selected top cell, minus slits, are divided
-    by the chip boundary area. An explicit extent clips the numerator too.
-    ``misses`` lists windows outside the per-window limits.
+    Every density is of drawing and filler in the selected top cell, minus
+    slits. The global one divides it by the chip boundary area, and an
+    explicit extent clips the numerator too. ``misses`` lists windows outside
+    the per-window limits.
 
     Raises :class:`~klayout_tools.fill.FillError` as ``run_fill_rules`` does,
     and for a layer the variant has no metal for.
