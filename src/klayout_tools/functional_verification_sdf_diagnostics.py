@@ -97,6 +97,25 @@ def _own_diagnostic_head_re(annotate_paths: Sequence[str]) -> re.Pattern[str]:
     return re.compile(rf"SDF (?:WARNING|ERROR): (?:{'|'.join(files)}):\d+:")
 
 
+def _diagnostic_on(line: str, own_head: re.Pattern[str]) -> str | None:
+    """The diagnostic the marker-bearing stripped ``line`` carries, or ``None``
+    when it carries no trustworthy one.
+    """
+    own = list(own_head.finditer(line))
+    if own:
+        return line[own[-1].start() :]
+    if not SDF_DIAGNOSTIC_LINE_RE.match(line):
+        # Marker present, Icarus's own shape absent: a stdout splice, not a
+        # diagnostic (issue #1136). Untrustworthy in both directions, so it
+        # is counted in neither.
+        return None
+    if SDF_SPLICED_LOG_HEADER_RE.search(line):
+        # Well-formed head, but a cocotb log header is embedded in it: the
+        # same splice landing after the locator (issue #2996).
+        return None
+    return line
+
+
 def _vpi_intermodpath_record(lines: list[str], head: int) -> str:
     """The actionable diagnostic for the ``VPI error: Could not insert
     intermodpath!`` line at ``lines[head]``: that line, then in parentheses
@@ -243,29 +262,19 @@ def _scan_sdf_diagnostics(
                 continue
             if not any(marker in stripped for marker in SDF_DIAGNOSTIC_MARKERS):
                 continue
-            own = list(own_head.finditer(stripped))
-            if own:
-                stripped = stripped[own[-1].start() :]
-            elif not SDF_DIAGNOSTIC_LINE_RE.match(stripped):
-                # Marker present, Icarus's own shape absent: a stdout splice,
-                # not a diagnostic (issue #1136). Untrustworthy in both
-                # directions, so it is counted in neither.
-                continue
-            elif SDF_SPLICED_LOG_HEADER_RE.search(stripped):
-                # Well-formed head, but a cocotb log header is embedded in
-                # it: the same splice landing after the locator (issue
-                # #2996). Dropped from both buckets, as above.
+            diagnostic = _diagnostic_on(stripped, own_head)
+            if diagnostic is None:
                 continue
             benign_class = next(
                 (
                     klass
                     for marker, klass in SDF_BENIGN_DIAGNOSTIC_CLASSES.items()
-                    if marker in stripped
+                    if marker in diagnostic
                 ),
                 None,
             )
             if benign_class is not None:
                 dropped[benign_class] = dropped.get(benign_class, 0) + 1
                 continue
-            actionable.append(stripped)
+            actionable.append(diagnostic)
     return actionable, dropped
