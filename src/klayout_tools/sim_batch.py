@@ -1222,6 +1222,7 @@ def launch_job(
                 on_phase("allocated")
             return tally.observed(allocated)
         except BatchError as exc:
+            sim_batch_observer.report_launch_error(job_id, exc.code)
             remaining = wait.remaining_s(exc, attempts)  # raises to end the launch
             if on_refusal is not None:
                 on_refusal(exc, attempts)
@@ -3007,13 +3008,12 @@ class _BatchFleetRun:
         self, shard_config: BatchConfig, index: int | None
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"history": self.capacity_history}
-        # A shard queued at the launch gate leaves it once the client is interrupted.
         kwargs["abort"] = partial(_client_interrupted, self.abort)
-        # Sleep and refusal hooks only matter when a refusal is waited out.
+        # The shard watch owns refusals even with no wait between launches.
+        if index is not None:
+            kwargs["on_refusal"] = lambda exc, _n: self.watch.refused(index, exc)
         if shard_config.capacity_wait_s > 0:
             kwargs["sleep"] = self.abortable_sleep
-            if index is not None:
-                kwargs["on_refusal"] = lambda exc, _n: self.watch.refused(index, exc)
         return kwargs
 
     def _run_job(
