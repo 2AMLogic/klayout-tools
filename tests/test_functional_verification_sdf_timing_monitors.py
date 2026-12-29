@@ -377,22 +377,32 @@ def test_unresolvable_instance_or_pin_gets_no_monitor(tmp_path: Path) -> None:
     assert _monitor_text([first, second], "/log").count("always") == 0
 
 
+@pytest.mark.parametrize(
+    ("declared_name", "sdf_name", "spelling"),
+    [
+        (r"\_647_", r"\_647_", r"\_647_ "),
+        # Brackets inside an escaped identifier are part of its name (#11880).
+        (r"\ff[0]", r"ff\[0\]", r"\ff[0] "),
+    ],
+)
 def test_escaped_instance_names_resolve_to_their_verilog_spelling(
-    tmp_path: Path,
+    tmp_path: Path, declared_name: str, sdf_name: str, spelling: str
 ) -> None:
-    escaped_top = _write(tmp_path / "escaped_top.v", _TOP.replace("u1(", "\\_647_ ("))
+    escaped_top = _write(
+        tmp_path / "escaped_top.v", _TOP.replace("u1(", f"{declared_name} (")
+    )
     _stage(tmp_path)
     (resolved,) = _resolve(
         tmp_path,
         _SDF
         % (
             "1ns",
-            '(CELL (CELLTYPE "dfxr") (INSTANCE \\_647_ )\n'
+            f'(CELL (CELLTYPE "dfxr") (INSTANCE {sdf_name} )\n'
             "    (TIMINGCHECK (HOLD (posedge D) (posedge CLK) (0.5))))\n",
         ),
         [str(tmp_path / "dfxr.v"), escaped_top],
     )
-    assert resolved.refs == ("\\_647_ .D", "\\_647_ .CLK")
+    assert resolved.refs == (f"{spelling}.D", f"{spelling}.CLK")
 
 
 @pytest.mark.parametrize(

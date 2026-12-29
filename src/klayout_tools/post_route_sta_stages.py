@@ -176,6 +176,10 @@ def _worst_path_stage_lines(report_path_stages: bool) -> list[str]:
     ]
 
 
+#: How a stage table is laid out: the full format at the resolution the
+#: consistency gates need, and the ``-fields`` columns.
+STAGE_REPORT_FORMAT = f"-format full -digits 6 -fields {{{STAGE_FIELDS}}}"
+
 #: The ``report_checks`` options every stage table is printed with (issue
 #: #5783's query, and issue #11198's per-path one): the side and bound the
 #: caller prefixes, the full format at the resolution the consistency gates
@@ -185,8 +189,7 @@ def _worst_path_stage_lines(report_path_stages: bool) -> list[str]:
 #: worst one, which is the path the record reports.
 STAGE_REPORT_CHECKS = (
     "-path_delay $klt_stage_side -group_path_count 1 -endpoint_path_count 1 "
-    "-sort_by_slack -format full -digits 6 "
-    f"-fields {{{STAGE_FIELDS}}}"
+    f"-sort_by_slack {STAGE_REPORT_FORMAT}"
 )
 
 

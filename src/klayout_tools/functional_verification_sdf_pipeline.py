@@ -129,10 +129,9 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "back-annotation only), so every non-INTERCONNECT delay entry -- on a real "
         "write_sdf output, the IOPATH module-path delays -- was removed from the SDF "
         "text before annotation and counted here. This drop is requested, not derived "
-        "from an Icarus limitation: on a timing-clean design (positive setup/hold "
-        "slack at the SDF's own corner) IOPATH annotation on the sky130 specify-branch "
-        "models kills the design in Icarus even at a 10x-relaxed clock period, while "
-        "INTERCONNECT-only annotation simulates correctly (issue #2364). The cell "
+        "from an Icarus limitation (issue #2364). It also removes the clock tree's "
+        "insertion delay, so it does not show a failure under 'all' to be an "
+        "annotation fault; see environment.sdf.input_race (issue #11859). The cell "
         "models' own specify path delays then stay in force unless options.build_args "
         "carries -gno-specify; model_path_delays_in_force says which (issue #11383). "
         "A run that did not select the mode never carries this class"
@@ -248,7 +247,7 @@ class _PreparedSdf:
 def _capture_sdf(sdf: dict[str, Any], output_dir: str) -> str:
     """Pin the caller's bytes before any validation or transformation reads them."""
     source = sdf["file"]
-    snapshot = os.path.join(output_dir, "klt_sdf_snapshot.sdf")
+    snapshot = sdf["snapshot"] = os.path.join(output_dir, "klt_sdf_snapshot.sdf")
     try:
         os.makedirs(output_dir, exist_ok=True)
         shutil.copyfile(source, snapshot)

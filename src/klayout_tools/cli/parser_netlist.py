@@ -153,6 +153,16 @@ def add_netlist_parser(
         ),
     )
     netlist_parser.add_argument(
+        "--black-box",
+        action="append",
+        metavar="NAME",
+        help=(
+            "keep calls to NAME and omit its definition from the exported deck. "
+            "Repeat for each externally supplied subcircuit. Each name must "
+            "match a call (case-insensitive). Works with --check. Local -o only"
+        ),
+    )
+    netlist_parser.add_argument(
         "--subckt",
         metavar="NAME",
         default=None,

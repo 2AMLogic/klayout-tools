@@ -41,7 +41,7 @@ That ``cni`` compat layer is *not* a third-party PyPI package klt would need
 to vendor -- it ships **inside the PDK itself**, at
 ``libs.tech/klayout/python/pycell4klayout-api/source/python/cni``, just one
 level deeper than the ``sys.path`` entry :func:`_load_libraries` adds for
-every other package. :data:`_VENDOR_COMPAT_SHIMS` below names that extra
+every other package. :data:`_VENDOR_COMPAT_SHIMS` names that extra
 directory per affected package name (never PDK-wide, so this never touches
 sky130A's unrelated ``gdsfactory`` gap) so it is added to ``sys.path`` before
 the import is attempted, and separately flags a ``tkinter``-presence crash
@@ -65,22 +65,25 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import dataclass
+from pathlib import Path
 from threading import RLock
 from typing import Any
 
 from ._layout import write_layout
 from ._pdk_pcell_registration import (
+    VendorImportConflict,
+    bind_compat_shim,
     diagnosed_reason,
     libraries_for_technology,
     live_libraries,
     load_package,
     observe_package_imports,
     preloaded_libraries,
+    vendor_stdout_to_stderr,
 )
+from ._pdk_pcell_shims import _VENDOR_COMPAT_SHIMS, _VendorCompatShim
 from .gen import GenError
 from .pdk import (
-    _PCELL_SHIM_ROOTS,
     PdkNotFoundError,
     _pcell_lib_dir_for_assets,
     _pcell_packages_in,
@@ -94,67 +97,6 @@ from .pdk_pcell_variant import produce_pdk_pcell, with_post_draw
 #: JSON shapes -- see docs/json-contract.md.
 SCHEMA_VERSION = 1
 
-
-@dataclass(frozen=True)
-class _VendorCompatShim:
-    """A PDK-bundled compat layer one specific vendor PyCell *package* needs
-    (issue #1630) -- as opposed to a genuine third-party PyPI dependency klt
-    has no relationship to (sky130A's ``gdsfactory``/``kfactory``).
-
-    Keyed by *package name* in :data:`_VENDOR_COMPAT_SHIMS`, never applied
-    PDK-wide: this must only ever affect the package(s) that actually need
-    it (ihp-sg13g2's ``sg13g2_pycell_lib``), never sky130A's unrelated
-    ``cells`` package or any other PDK's packages.
-    """
-
-    #: Path segments, relative to the PDK's PyCell ``lib_dir``, of the
-    #: directory to add to ``sys.path`` before importing the package --
-    #: ihp-sg13g2 nests its ``cni`` compat layer one level deeper
-    #: (``pycell4klayout-api/source/python/cni``) than the packages
-    #: :func:`_load_libraries` already knows how to reach.
-    sys_path_hint: tuple[str, ...]
-
-    #: Path segments, relative to ``lib_dir``, of the shim's own top-level
-    #: vendored directory (``pycell4klayout-api``) -- checked for the
-    #: uninitialized-git-submodule signature :func:`_find_empty_vendor_subdir`
-    #: already detects, distinct from ``package``'s own directory.
-    shim_root: tuple[str, ...]
-
-    #: The top-level module name this shim provides (``"cni"``) -- used both
-    #: to recognise "this *is* the shim's own module failing to import" (as
-    #: opposed to some unrelated missing dependency of the same package) and
-    #: to name it in diagnostic text.
-    provides_module: str
-
-    #: Whether a ``tkinter``-presence crash is known to occur inside this
-    #: shim's PCell instantiation path (verified against ihp-sg13g2's
-    #: ``pycell4klayout-api``, see the module docstring) and must be worked
-    #: around immediately before instantiating any PCell from the package.
-    needs_tkinter_workaround: bool
-
-    #: Where to obtain the shim when the install lacks it (issue #4236): named
-    #: in the unavailable reason. Release tarballs omit git submodules, so the
-    #: fix is to populate ``shim_root`` from the PDK's own pinned submodule.
-    source_hint: str = ""
-
-
-#: Packages (by name, as returned by :func:`klayout_tools.pdk._pcell_packages_in`)
-#: known to need a PDK-bundled compat shim beyond what :func:`_load_libraries`
-#: puts on ``sys.path`` by default. See :class:`_VendorCompatShim`.
-_VENDOR_COMPAT_SHIMS: dict[str, _VendorCompatShim] = {
-    "sg13g2_pycell_lib": _VendorCompatShim(
-        sys_path_hint=("pycell4klayout-api", "source", "python"),
-        shim_root=_PCELL_SHIM_ROOTS["sg13g2_pycell_lib"],
-        provides_module="cni",
-        needs_tkinter_workaround=True,
-        source_hint=(
-            "https://github.com/IHP-GmbH/pycell4klayout-api, at the revision "
-            "the PDK release pins (clone IHP-Open-PDK at the same tag with "
-            "`git clone --recurse-submodules`, or run `git submodule update "
-            "--init` for that path)"
-        ),
-    ),
-}
 
 #: Only a directory's first load reveals which package registered each library.
 _LOAD_MEMO: dict[str, tuple[list[tuple[str, Any]], list[dict[str, Any]]]] = {}
@@ -465,9 +407,10 @@ def _render(unavailable: list[dict[str, Any]]) -> str:
     return "; ".join(f"{item['package']} ({item['reason']})" for item in unavailable)
 
 
+@vendor_stdout_to_stderr()  # takes the stream lock before _LOAD_LOCK
 def _load_libraries(
     lib_dir: str,
-    technology: str = "",
+    variant: str = "",
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Import every PyCell package under ``lib_dir`` and report what registered.
 
@@ -489,7 +432,7 @@ def _load_libraries(
         if memo_key not in _LOAD_MEMO:
             _LOAD_MEMO[memo_key] = _scan_libraries(memo_key, kdb)
         loaded, unavailable = _LOAD_MEMO[memo_key]
-        return libraries_for_technology(loaded, technology, kdb), unavailable.copy()
+        return libraries_for_technology(loaded, variant, kdb), unavailable.copy()
 
 
 def _scan_libraries(
@@ -507,17 +450,18 @@ def _scan_libraries(
     preloaded = preloaded_libraries(lib_dir, kdb)
     with observe_package_imports(lib_dir, kdb) as imported_ids:
         for package in packages:
-            # Reuse the autoloaded handles and construct missing libraries.
-            existing = [
-                handle
-                for handle in preloaded.get(package, ())
-                if not handle._destroyed()
-            ]
-            loaded.extend((package, handle) for handle in existing)
             package_dir = os.path.join(lib_dir, package)
-            _apply_sys_path_hint(lib_dir, package)
-            before = live_libraries(kdb)
             try:
+                # First: a refused shim also rules out autoloaded libraries.
+                _apply_sys_path_hint(lib_dir, package)
+                # Reuse the autoloaded handles and construct missing libraries.
+                existing = [
+                    handle
+                    for handle in preloaded.get(package, ())
+                    if not handle._destroyed()
+                ]
+                loaded.extend((package, handle) for handle in existing)
+                before = live_libraries(kdb)
                 failure = load_package(package, lib_dir, kdb, imported_ids, existing)
             except Exception as exc:  # vendor import failed
                 unavailable.append(
@@ -539,8 +483,9 @@ def _scan_libraries(
 
 
 def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
-    """Add ``package``'s known compat-shim directory (if any) to ``sys.path``
-    before it is imported (issue #1630).
+    """Put ``package``'s known compat-shim directory (if any) first on
+    ``sys.path`` before it is imported (issue #1630), and bind the shim to it
+    (:func:`bind_compat_shim`). A refused shim leaves ``sys.path`` as it was.
 
     A no-op for every package with no :data:`_VENDOR_COMPAT_SHIMS` entry --
     in particular sky130A's ``cells``, whose missing ``gdsfactory`` is a
@@ -558,8 +503,15 @@ def _apply_sys_path_hint(lib_dir: str, package: str) -> None:
     if shim is None:
         return
     hint_path = os.path.join(lib_dir, *shim.sys_path_hint)
-    if hint_path not in sys.path:
-        sys.path.insert(0, hint_path)
+    before = sys.path.copy()
+    if hint_path in sys.path:
+        sys.path.remove(hint_path)
+    sys.path.insert(0, hint_path)
+    try:
+        bind_compat_shim(shim.provides_module, Path(hint_path))
+    except VendorImportConflict:
+        sys.path[:] = before
+        raise
 
 
 def _unavailable_entry(
@@ -740,6 +692,7 @@ def _describe_library(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@vendor_stdout_to_stderr()
 def _describe_loaded(
     loaded: list[dict[str, Any]], unavailable: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:

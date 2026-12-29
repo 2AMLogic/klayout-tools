@@ -115,6 +115,7 @@ def _extraction_preflight(
                 parasitics_nets=None,
                 parasitic_variants=options.parasitic_variants,
                 parasitics_top_cell_only=False,
+                parasitics_exclude_mom_cap_metal=False,
                 resistance_graph=options.resistance_graph,
                 resistance_graph_r_cut_ohm=options.resistance_graph_r_cut_ohm,
                 resistance_graph_caps=options.resistance_graph_caps,

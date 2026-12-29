@@ -27,7 +27,10 @@ from typing import Any
 from . import sdf_syntax
 from ._text import read_text
 from ._verilog_text import split_top_level, strip_verilog_comments
-from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_base import (
+    FunctionalVerificationError,
+    _with_root_before_annotator,
+)
 from .functional_verification_hdl_units import (
     _ModuleTimeUnits,
     _verilog_time_units,
@@ -277,10 +280,12 @@ def _declare_timing_checks(sdf_paths: Sequence[str], corner: str) -> list[_Decla
 
 
 def _instance_component(component: str) -> tuple[str, str]:
-    """The identifier for lookup and its Verilog reference spelling."""
+    """The identifier for lookup and its Verilog reference spelling. A name
+    the SDF escapes is referenced as an escaped identifier, escaped brackets
+    included: ``ff\\[0\\]`` is the one instance ``\\ff[0] `` (issue #11880),
+    and a bare ``ff[0]`` would index an ``ff``."""
     plain = re.sub(r"\\(.)", r"\1", component)
-    escaped = "\\" in component and not re.search(r"\\[\[\]]", component)
-    return plain, f"\\{plain} " if escaped else plain
+    return plain, f"\\{plain} " if "\\" in component else plain
 
 
 def _port_declarations(items: list[str]) -> dict[str, _PortShape]:
@@ -454,4 +459,5 @@ def prepare_timing_checks(
     with open(module_path, "w", encoding="utf-8") as handle:
         handle.write(_monitor_text(checks, log_path))
     sdf["timing_checks_plan"] = (checks, log_path)
-    return [*sources, module_path], [*build_args, "-s", TIMING_CHECKS_MODULE]
+    build_args = _with_root_before_annotator(build_args, TIMING_CHECKS_MODULE)
+    return [*sources, module_path], build_args
