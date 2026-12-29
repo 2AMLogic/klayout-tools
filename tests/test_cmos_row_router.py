@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from itertools import combinations
 
 import klayout.db as kdb
 import pytest
@@ -99,6 +100,23 @@ def reach(loaded, top, table, cut, seed_layer, seed_box):
             return found
 
 
+def shorted(reached, metals):
+    """Every pair of nets, of all pairs, whose conductors share metal."""
+    return [
+        (a, b)
+        for a, b in combinations(sorted(reached), 2)
+        if not all((reached[a][m] & reached[b][m]).is_empty() for m in metals)
+    ]
+
+
+def test_a_short_between_the_first_and_last_net_is_reported():
+    """The two nets need not be neighbours in name order."""
+    reached = {net: {"m1": kdb.Region(), "m2": kdb.Region()} for net in "ABY"}
+    reached["A"]["m2"] += single([0, 0, 10, 10])
+    reached["Y"]["m2"] += single([5, 5, 15, 15])
+    assert shorted(reached, ("m1", "m2")) == [("A", "Y")]
+
+
 @pytest.mark.parametrize("key", ROUTABLE)
 def test_every_net_is_one_conductor_and_nets_stay_apart(key, tmp_path):
     """Each net with two or more distinct terminals is one connected metal
@@ -128,17 +146,14 @@ def test_every_net_is_one_conductor_and_nets_stay_apart(key, tmp_path):
             continue
         for box in boxes:
             assert (reached[net][m1] & single(box)).count(), (net, box)
-    names = sorted(nets)
-    for a, b in zip(names, names[1:], strict=False):
-        for metal in metals:
-            assert (reached[a][metal] & reached[b][metal]).is_empty(), (a, b)
+    assert shorted(reached, metals) == []
     for wire in routing["wires"]:
         i = metals.index(wire["layer"])
         assert wire["width_dbu"] == dbu(FAMILIES[pdk]["width"][i])
         x0, y0, x1, y1 = wire["start_dbu"] + wire["end_dbu"]
         assert x0 == x1 or y0 == y1
         assert all(v % 5 == 0 for v in wire_box(wire))
-    assert {v["net"] for v in routing["vias"]} <= set(names)
+    assert {v["net"] for v in routing["vias"]} <= set(nets)
 
 
 @pytest.mark.parametrize(
