@@ -39,6 +39,9 @@ _CONTENT_GROUPS = (
     "regex",
 )
 _DECLARATION = "extract_devices"
+# What makes a double-quoted literal other than its own text: interpolation
+# (`#{x}`, `#$x`, `#@x`) or an escape.
+COMPUTED_RE = re.compile(r"""\\|#[{$@]""")
 
 
 def ruby_code(text: str) -> str:

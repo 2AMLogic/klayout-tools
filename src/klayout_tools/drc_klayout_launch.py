@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -33,6 +34,11 @@ from .drc_klayout_abort import (
 )
 from .drc_klayout_artifacts import run_with_raw_logs
 from .pdk_native_drc import gf180_main_path
+
+
+def _cleanup_klayout_drc_work_dir(work_dir: str) -> None:
+    """Remove a native run's scratch directory (report, input, derived deck)."""
+    shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def deck_input(

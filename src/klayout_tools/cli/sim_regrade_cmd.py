@@ -25,6 +25,7 @@ import argparse
 from ..output_lock import OutputLockError
 from ..sim_errors import SimError, keeping_request_strings
 from ..sim_regrade_run import run_regrade
+from . import _sim_portable
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_error import emit_sim_error
 from .sim_report_out import _write_report_out
@@ -140,7 +141,8 @@ def run(args: argparse.Namespace) -> int:
         # The validated selection preview: no dispatch, no companion record.
         from .sim_dry_run_text import print_dry_run_text
 
-        emit_success(record, args.format, print_dry_run_text)
+        preview = _sim_portable.apply(record, args)  # like any dry run
+        emit_success(preview, args.format, print_dry_run_text)
         return EXIT_PASS
     # The durable copy is <regrade dir>/regrade.json (written by run_regrade
     # beside the re-run's artifacts); an explicit --report-out adds another.

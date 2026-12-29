@@ -49,6 +49,7 @@ from . import place_and_route_macro_models as _macro_models
 from . import place_and_route_macro_pg_pins as _pg_pins
 from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
+from . import place_and_route_open_inputs as _open_inputs  # issue #11674
 from . import place_and_route_power_supplies as _power_supplies
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
@@ -56,7 +57,7 @@ from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_split_cuts as _split_cuts  # issue #9239
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
-from ._openroad_io import read_metrics, write_script
+from ._openroad_io import read_metrics, stage_script_path, write_script
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
@@ -827,11 +828,9 @@ def _run_single_corner(
     resume: bool = False,
 ) -> dict[str, Any]:
     """One full floorplan-through-``target_stage`` flow for an already-loaded
-    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once,
-    or once per ``pdk.rebuild_corners`` entry).
-
-    The caller owns the output lock. Each rebuild corner gets its own
-    ``output_subdir`` and ``corner_override``.
+    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once, or
+    once per ``pdk.rebuild_corners`` entry). The caller owns the output lock;
+    each rebuild corner gets its own ``output_subdir`` and ``corner_override``.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #6764/#9510: every envelope anchors on the request's checkout, not the cwd.
@@ -893,6 +892,7 @@ def _run_single_corner(
         cell_library, requested_corner, variant=pdk_variant, root=pdk_root
     )
     tech_lef, cell_lef = _resolve_lef(cell_library, pdk_info, interconnect_corner)
+    _open_inputs.reject_open_inputs(netlist_path, hdl_toplevel, cell_lef, macros)
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
@@ -969,7 +969,7 @@ def _run_single_corner(
 
     for stage in stages_to_run:
         clocks = clocks.timed_after(stages)  # issue #10681
-        script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
+        script_path = stage_script_path(output_dir, hdl_toplevel, stage)
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
         next_checkpoint = os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")
 
