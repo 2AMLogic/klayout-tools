@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.$]*")
-_LIBRARY_NAME_RE = re.compile(r"\blibrary\s*\([^)]*\)")
 _CELL_NAME_RE = re.compile(r"\(\s*\"?([^\")\s]+)\"?\s*\)")
 _LEXEME_RE = re.compile(r'"(?:[^"\\]|\\.)*"|[(){}:;,]|[^\s(){}:;,"]+')
 #: Characters that may open a quoted string or a comment (both skipped).
@@ -57,12 +56,17 @@ def _skip_string_or_comment(text: str, i: int) -> int | None:
     comment opening at ``i``, or ``None`` when neither does; an unterminated
     one runs to the end of ``text``."""
     if text[i] == '"':
-        close = i + 1
-        n = len(text)
-        while close < n and text[close] != '"':
-            close += 2 if text[close] == "\\" else 1
-        return close + 1
+        return _string_end(text, i)
     return _skip_comment(text, i)
+
+
+def _string_end(text: str, i: int) -> int:
+    """Index just past the quoted string opening at ``i``."""
+    close = i + 1
+    n = len(text)
+    while close < n and text[close] != '"':
+        close += 2 if text[close] == "\\" else 1
+    return close + 1
 
 
 def _next_significant(text: str, start: int) -> tuple[int, str]:
@@ -144,27 +148,34 @@ def _tokens(text: str):
 
 
 def _normalize_header(header: str) -> str:
-    """Header text with comments, whitespace and the library name ignored. A
-    line continuation is whitespace, quoted strings included, as the strict
-    reader takes it."""
+    """Header text with comments dropped and whitespace collapsed; a line
+    continuation is whitespace, as the strict reader takes it. Quoted strings
+    are names and values, so their contents are kept (:func:`_literal`)."""
     parts: list[str] = []
-    i, n = 0, len(header)
-    while i < n:
-        ch = header[i]
-        if ch == '"' and (close := _skip_string_or_comment(header, i)) is not None:
-            parts.append(header[i:close].replace("\\\n", " "))
-            i = close
-        elif header.startswith("\\\n", i):
+    end = 0
+    while True:
+        start, char = _next_significant(header, end)
+        if not char:
+            return "".join(parts)
+        if parts and start > end:
             parts.append(" ")
-            i += 2
-        elif ch == "/" and (stop := _skip_comment(header, i)) is not None:
-            i = stop
-            parts.append(" ")
+        if char == '"':
+            end = _string_end(header, start)
+            parts.append(_literal(header[start:end]))
         else:
-            parts.append(ch)
-            i += 1
-    text = _LIBRARY_NAME_RE.sub("library ()", "".join(parts), count=1)
-    return " ".join(text.split())
+            end = start + 1
+            parts.append(char)
+
+
+def _literal(quoted: str) -> str:
+    """A quoted string as it is compared: as the strict reader reads it (a line
+    continuation is a space), except that the spacing of a comma-separated
+    numeric list, such as an ``index_N`` vector, is immaterial."""
+    text = quoted.replace("\\\n", " ")
+    values = [value.strip() for value in text[1:-1].split(",")]
+    if all(_NUMBER.fullmatch(value) for value in values):
+        return '"' + ", ".join(values) + '"'
+    return text
 
 
 def _token_key(text: str) -> str:

@@ -13,7 +13,6 @@ the test rather than an accident of the host.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -21,13 +20,16 @@ from pathlib import Path
 import pytest
 
 from helpers.liberty_check_fixtures import go_offline
+from helpers.liberty_merge_fixtures import INV as _INV
+from helpers.liberty_merge_fixtures import NAND as _NAND
+from helpers.liberty_merge_fixtures import cells as _cells
+from helpers.liberty_merge_fixtures import edit as _edit
+from helpers.liberty_merge_fixtures import merge as _merge
+from helpers.liberty_merge_fixtures import sha as _sha
+from helpers.liberty_merge_fixtures import write as _write
 from klayout_tools import liberty_merge
 from klayout_tools.cli import main
 from klayout_tools.liberty_parse import parse_liberty
-
-_DATA = Path(__file__).parent / "data" / "liberty_merge"
-_INV = (_DATA / "inv_demo.lib").read_text(encoding="utf-8")
-_NAND = (_DATA / "nand2_demo.lib").read_text(encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)
@@ -42,34 +44,6 @@ def libs(tmp_path):
     return _write(tmp_path, "inv_demo.lib", _INV), _write(
         tmp_path, "nand2_demo.lib", _NAND
     )
-
-
-def _write(tmp_path: Path, name: str, text: str) -> Path:
-    path = tmp_path / name
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _merge(capsys, *paths: Path, output: Path, fmt: str = "json"):
-    code = main(
-        ["liberty", "merge", *map(str, paths), "-o", str(output), "--format", fmt]
-    )
-    out, err = capsys.readouterr()
-    return code, out, err
-
-
-def _edit(text: str, old: str, new: str, *, count: int = 1) -> str:
-    assert old in text
-    return text.replace(old, new, count)
-
-
-def _cells(path: Path) -> dict:
-    library = parse_liberty(str(path), strict=True)
-    return {cell.args[0]: cell for cell in library.children("cell")}
 
 
 def test_two_characterization_outputs_merge_into_one_library(tmp_path, capsys, libs):

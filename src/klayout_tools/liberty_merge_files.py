@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import uuid
 from typing import Any
 
@@ -97,13 +98,14 @@ def merge_liberty_files(paths: list[str], output: str) -> dict[str, Any]:
         raise LibertyMergeError(
             "the merged text does not reproduce the input cells; nothing was written"
         )
-    _require_unique_templates(result)
-    _write(output, merged)
+    _require_same_templates(paths, libraries, result)
+    data = merged.encode("utf-8")
+    _write(output, data)
     return {
         "schema_version": SCHEMA_VERSION,
         "status": "merged",
         "output": output,
-        "output_sha256": hashlib.sha256(merged.encode("utf-8")).hexdigest(),
+        "output_sha256": hashlib.sha256(data).hexdigest(),
         "library": name,
         "cell_count": len(names),
         "cells": names,
@@ -160,9 +162,12 @@ def _read_input(path: str) -> tuple[str, str]:
 
 
 def _require_self_contained(path: str, text: str) -> None:
-    """Refuse ``include_file``, wherever it appears outside comments and
-    strings: the included text is neither compared nor carried into the output."""
-    if any(text[start:end] == "include_file" for _, start, end in _tokens(text)):
+    """Refuse an ``include_file (...)`` statement: the included text is neither
+    compared nor carried into the output. The word alone is an ordinary name."""
+    if any(
+        text[start:end] == "include_file" and _next_significant(text, end)[1] == "("
+        for _, start, end in _tokens(text)
+    ):
         raise LibertyMergeError(
             f"'{path}' uses include_file, which a standalone output cannot carry; "
             "replace the directive with the included text"
@@ -191,21 +196,34 @@ def _require_unique_cells(paths: list[str], libraries: list[Group]) -> None:
             seen[name] = path
 
 
-def _require_unique_templates(merged: Group) -> None:
-    """The shared engine emits each template name it finds once, so a second
-    definition in the reader's view means its text scan did not see that two
-    declarations share a name, and never compared them."""
-    seen: set[tuple[str, ...]] = set()
+def _require_same_templates(
+    paths: list[str], libraries: list[Group], merged: Group
+) -> None:
+    """By the reader's view, the output must define every input's templates,
+    each once. The shared engine emits each name its text scan finds once: a
+    second definition means two declarations of one name were never compared,
+    and a missing one would leave its tables' references dangling."""
+    emitted: set[tuple[str, ...]] = set()
     for group in merged.groups:
         if group.kind not in _TEMPLATE_KINDS:
             continue
         name = (group.kind, *group.args)
-        if name in seen:
+        if name in emitted:
             raise LibertyMergeError(
                 f"the merged library would define template '{', '.join(group.args)}' "
                 "more than once; give it one spelling in every input"
             )
-        seen.add(name)
+        emitted.add(name)
+    for path, library in zip(paths, libraries, strict=True):
+        for group in library.groups:
+            if group.kind not in _TEMPLATE_KINDS:
+                continue
+            if (group.kind, *group.args) not in emitted:
+                raise LibertyMergeError(
+                    "the merged library would not define template "
+                    f"'{', '.join(group.args)}' of '{path}'; give it one spelling "
+                    "in every input"
+                )
 
 
 def _require_one_library(path: str, text: str) -> None:
@@ -307,17 +325,34 @@ def _without_comment_attributes(inner: str) -> str:
     return "".join(kept)
 
 
-def _write(output: str, text: str) -> None:
-    """Replace ``output`` atomically; the new file gets the umask's mode."""
+def _write(output: str, data: bytes) -> None:
+    """Replace ``output`` atomically. A replaced file keeps its permission bits,
+    set before any content goes in; a new one gets the umask's mode."""
     directory = os.path.dirname(os.path.abspath(output))
     staged = os.path.join(directory, f".klt-liberty-merge-{uuid.uuid4().hex}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
         os.makedirs(directory, exist_ok=True)
-        with open(staged, "x", encoding="utf-8") as handle:
-            handle.write(text)
+        mode = _permissions(output)
+        # Created with ``mode``, so never broader than it, even for a moment.
+        descriptor = os.open(staged, flags, 0o666 if mode is None else mode)
+        with os.fdopen(descriptor, "wb") as handle:
+            if mode is not None:
+                os.chmod(staged, mode)  # the umask may have cleared bits
+            handle.write(data)
         os.replace(staged, output)
     except OSError as exc:
         raise LibertyMergeError(f"cannot write '{output}': {exc}") from exc
     finally:
         if os.path.exists(staged):
             os.unlink(staged)
+
+
+def _permissions(output: str) -> int | None:
+    """Permission bits of the file at ``output``, or ``None`` when there is no
+    regular file there to replace."""
+    try:
+        info = os.stat(output)
+    except FileNotFoundError:
+        return None
+    return stat.S_IMODE(info.st_mode) & 0o777 if stat.S_ISREG(info.st_mode) else None

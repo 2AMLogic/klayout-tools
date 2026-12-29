@@ -387,11 +387,11 @@ klt liberty merge inv_demo.lib nand2_demo.lib -o combined.lib
 
 - `FILE FILE...` -- two or more libraries of one corner and one grid. They
   are only read. Each must be UTF-8 and self-contained: a byte that does not
-  decode, or an `include_file` directive, is refused.
+  decode, or an `include_file (...)` statement, is refused.
 - `-o` / `--output` -- where to write. The library is named after the file
   stem (the convention `klt liberty check` enforces). Missing parent
-  directories are created and an existing file is replaced, but the output may
-  not be one of the inputs.
+  directories are created and an existing file is replaced, keeping its
+  permission bits, but the output may not be one of the inputs.
 
 It reads nothing but the files it is given and launches no process.
 
@@ -409,13 +409,17 @@ two differences.
   allowances apply unchanged: a single default operating condition may differ
   in *name* only, and an `input_voltage` / `output_voltage` group some inputs
   lack is carried from the ones that declare it.
+- **Quoted names and values** are compared as written, spacing included, here
+  and in the descriptor form. Only a quoted, comma-separated list of numbers
+  may differ in spacing.
 - **Table templates** are unioned by name. Unlike the descriptor form, a name
   two inputs share must have an **identical definition, index values
-  included**, even when every table carries its own axes. Comments, line
-  continuations and the spacing between tokens are ignored; the tokens,
-  quoted index strings included, are otherwise compared as text.
-  A template whose spelling hides that two inputs share its name (a trailing
-  comma in its argument list, say) is refused rather than written twice.
+  included**, even when every table carries its own axes. Outside quoted
+  strings, comments, line continuations and the spacing between tokens are
+  ignored; the tokens are otherwise compared as text. A template whose
+  spelling hides that two inputs share its name (a trailing comma in its
+  argument list, say) is refused rather than written twice, and so is any
+  input template the output would not define.
 - **Cell names** must be unique across the inputs.
 - Each input must hold **exactly one `library` group**: anything but comments
   and `;` after it would be dropped from the output, so it is refused.
