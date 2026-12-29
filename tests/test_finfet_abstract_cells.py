@@ -16,7 +16,14 @@ PINS = ("A", "B", "VDDPE", "VSS")
 PORTS = ("REQ", "ACK", "VDD", "VSS")
 
 
-def _fixture(tmp_path, *, fault=None, pin_source="labels", hierarchical=False):
+def _fixture(
+    tmp_path,
+    *,
+    fault=None,
+    pin_source="labels",
+    hierarchical=False,
+    rails=("VDD", "VSS"),
+):
     layout = _draw_device(fins=3)
     top = layout.cell("TOP")
     if hierarchical:
@@ -43,11 +50,11 @@ def _fixture(tmp_path, *, fault=None, pin_source="labels", hierarchical=False):
     top.insert(kdb.CellInstArray(master.cell_index(), kdb.Trans(offset, 0)))
     m1, v1, m2 = (layout.layer(i, 0) for i in (19, 21, 20))
     lef_boxes = {}
-    for i, (pin, port) in enumerate(zip(PINS, PORTS, strict=True)):
+    for i, (pin, port) in enumerate(zip(PINS, (*PORTS[:2], *rails), strict=True)):
         y = 100 + i * 200
         x = offset + 400 + i * 200
         pad = kdb.Box(0, y - 20, 240, y + 20)
-        if pin_source == "labels":
+        if pin_source in ("labels", "both"):
             master.shapes(m1).insert(pad)
             label = "RENAMED" if fault == "pin_name" and pin == "A" else pin
             master.shapes(layout.layer(19, 251)).insert(
@@ -63,6 +70,8 @@ def _fixture(tmp_path, *, fault=None, pin_source="labels", hierarchical=False):
             column = 1 - i
         if fault == "supply" and pin == "VDDPE":
             column = 3
+        if fault == "rail_swap" and i >= 2:
+            column = 5 - i
         if fault == "cut" and pin == "A":
             continue
         via_x = offset + 400 + column * 200
@@ -73,7 +82,7 @@ def _fixture(tmp_path, *, fault=None, pin_source="labels", hierarchical=False):
         "top": "TOP",
         "abstract_cells": ["RA*"],
     }
-    if pin_source == "lef":
+    if pin_source in ("lef", "both"):
         path = _write_macro_lef_with_ports(
             tmp_path / "macro.lef", "RAM", lef_boxes, layers=dict.fromkeys(PINS, "M1")
         )
@@ -81,8 +90,23 @@ def _fixture(tmp_path, *, fault=None, pin_source="labels", hierarchical=False):
     return spec
 
 
-def _compare(tmp_path, *, extra_pin=None, nfin=3, options=None, **kwargs):
-    spec = _fixture(tmp_path, **kwargs)
+def _compare(
+    tmp_path,
+    *,
+    extra_pin=None,
+    nfin=3,
+    options=None,
+    hints=None,
+    edit=None,
+    rails=("VDD", "VSS"),
+    **kwargs,
+):
+    spec = _fixture(tmp_path, rails=rails, **kwargs)
+    if edit:
+        layout = kdb.Layout()
+        layout.read(spec["file"])
+        edit(layout)
+        layout.write(spec["file"])
     cdl = tmp_path / "lib.cdl"
     cdl.write_text(
         _CELL_CDL.format(n=nfin)
@@ -90,11 +114,12 @@ def _compare(tmp_path, *, extra_pin=None, nfin=3, options=None, **kwargs):
         + (f".SUBCKT AUX {extra_pin} VDD\n.ENDS\n" if extra_pin else "")
     )
     verilog = tmp_path / "top.v"
+    high, low = rails
     verilog.write_text(
-        "module TOP(S,G,D,REQ,ACK,VDD,VSS);\n"
-        "input S,G,REQ,ACK,VDD,VSS; output D;\n"
+        f"module TOP(S,G,D,REQ,ACK,{high},{low});\n"
+        f"input S,G,REQ,ACK,{high},{low}; output D;\n"
         " MYN u0 (.G(G), .D(D), .S(S), .VSS(vsubs));\n"
-        " RAM u1 (.B(ACK), .A(REQ), .VDDPE(VDD), .VSS(VSS));\n"
+        f" RAM u1 (.B(ACK), .A(REQ), .VDDPE({high}), .VSS({low}));\n"
         + (f" AUX u2 (.{extra_pin}(VSS), .VDD(VDD));\n" if extra_pin else "")
         + "endmodule\n"
     )
@@ -109,6 +134,7 @@ def _compare(tmp_path, *, extra_pin=None, nfin=3, options=None, **kwargs):
                     "pin_order_files": [str(cdl)],
                 },
                 "options": options or {},
+                "hints": hints or {},
             }
         )
     )

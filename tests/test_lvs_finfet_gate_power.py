@@ -50,9 +50,13 @@ FINFET_STUB = {
 #: side carries the merged-alias spelling a real routed grid extracts as
 #: (issue #2405), paired to non-empty reference-side nets.
 SUPPLY_PAIRS = [
-    {"layout": "G_VPWR_M1|MNT_G|VPWR", "reference": "VPWR"},
-    {"layout": "VGND", "reference": "VGND"},
-    {"layout": "net_a", "reference": "net_a"},
+    {"layout": layout, "reference": reference}
+    | {"layout_circuit": "TOP", "reference_circuit": "TOP"}
+    for layout, reference in (
+        ("G_VPWR_M1|MNT_G|VPWR", "VPWR"),
+        ("VGND", "VGND"),
+        ("net_a", "net_a"),
+    )
 ]
 
 _FINFET = dict(

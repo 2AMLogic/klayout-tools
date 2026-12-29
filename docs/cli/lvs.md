@@ -1912,8 +1912,11 @@ below).
   transistor is wired correctly. A matched compare can grade
   `power_connectivity` as `"match"` when the paired supply condition above
   holds and every device-less macro retained its complete interface in the
-  compare. The reason names the compared macros. Any other device-less
-  reference cell keeps the mixed compare's power verdict `"unchecked"`.
+  compare. The paired supply must be a net of the compared top circuits; a
+  macro's own pin rows do not count. The reason names the compared macros.
+  Any other device-less reference cell keeps the mixed compare's power
+  verdict `"unchecked"`, as does an applied `hints.equivalent_pins` group on
+  a cell beneath the top.
 - Without macro abstraction, flattening a device-less reference cell deletes
   its instances. A cell whose expansion contains no devices and whose pins
   include a name outside both the built-in rail names and

@@ -57,7 +57,12 @@ from .lvs_base import POWER_STATUS_MATCH
 from .verilog_netlist import _RAIL_PIN_NAMES
 
 
-def paired_supply_names(net_correspondence: Any, supply_nets: list[str]) -> list[str]:
+def paired_supply_names(
+    net_correspondence: Any,
+    supply_nets: list[str],
+    *,
+    tops: tuple[str, str] | None = None,
+) -> list[str]:
     """The entries of a resolved ``options.supply_nets`` allowlist that a
     LVS report's ``net_correspondence`` proves, sorted -- the same rule
     :func:`klayout_tools.signoff_power_delivery._lvs_reference_carries_supplies`
@@ -80,11 +85,18 @@ def paired_supply_names(net_correspondence: Any, supply_nets: list[str]) -> list
     the caller decides what the intersection means. An empty allowlist
     (or no qualifying row) returns ``[]`` -- no supply is proven, and the
     caller must not grade that as evidence.
+
+    ``tops`` names the compared ``(layout, reference)`` top circuits and drops
+    every other circuit's rows: a retained macro's own ``VSS ↔ VSS`` pin row
+    says nothing about the grid its instances are wired to.
     """
     requested = {name.upper() for name in supply_nets}
     paired: set[str] = set()
     for row in net_correspondence or []:
         if not isinstance(row, dict):
+            continue
+        circuits = (row.get("layout_circuit"), row.get("reference_circuit"))
+        if tops is not None and circuits != tops:
             continue
         layout = row.get("layout")
         reference = row.get("reference")
@@ -191,6 +203,20 @@ def _compared_macro_names(
     }
 
 
+def _equivalenced_cells(
+    equivalent_pins: Any, compared_tops: tuple[Any, Any] | None
+) -> list[str]:
+    """The cells beneath the top whose applied ``hints.equivalent_pins`` let
+    the compare exchange two differently named pins."""
+    top = compared_tops[1].name.upper() if compared_tops else None
+    return sorted(
+        name
+        for name, groups in (equivalent_pins or {}).items()
+        if name.upper() != top
+        and any(len({pin.upper() for pin in group}) > 1 for group in groups)
+    )
+
+
 def derive_finfet_gate_level_power(
     power_connectivity: Any,
     status: Any,
@@ -203,6 +229,7 @@ def derive_finfet_gate_level_power(
     ungraded_cells: Iterable[dict[str, Any]] | None = None,
     abstracted_cells: list[dict[str, Any]] | None = None,
     compared_tops: tuple[Any, Any] | None = None,
+    equivalent_pins: dict[str, list[list[str]]] | None = None,
 ) -> dict[str, Any]:
     """The ``power_connectivity`` block a FinFET gate-level compare's own
     evidence supports (issue #5757), or the input block unchanged.
@@ -222,8 +249,8 @@ def derive_finfet_gate_level_power(
     * the final compare ``status`` is ``"match"`` -- a failed compare
       evidences nothing;
     * the requested supply nets (``supply_nets``, the resolved
-      ``options.supply_nets`` allowlist) intersected with the matched rows'
-      layout-side names is non-empty
+      ``options.supply_nets`` allowlist) intersected with the layout-side
+      names of the matched rows of the ``compared_tops`` is non-empty
       (:func:`paired_supply_names`) -- the guard that keeps a
       trivially-matching reference (its expanded rails floating on internal
       nets under names the allowlist does not cover) from grading as a
@@ -241,6 +268,10 @@ def derive_finfet_gate_level_power(
     list for the reference, read before any flatten. Remove entries for
     abstracted cells whose named interfaces survived the final comparison.
     Any remaining entry withholds the verdict and is named with all its pins.
+
+    ``equivalent_pins`` is the applied ``hints.equivalent_pins``. A cell that
+    may exchange pins has no proven connection per terminal, so it withholds
+    the verdict too.
     """
     if reference_form != "gate-level-verilog" or not finfet_layout:
         return power_connectivity
@@ -250,7 +281,8 @@ def derive_finfet_gate_level_power(
         return power_connectivity
     if status != "match":
         return power_connectivity
-    paired_supplies = paired_supply_names(net_correspondence, supply_nets)
+    tops = (compared_tops[0].name, compared_tops[1].name) if compared_tops else None
+    paired_supplies = paired_supply_names(net_correspondence, supply_nets, tops=tops)
     if not paired_supplies:
         return power_connectivity
     ungraded = list(ungraded_cells or ())
@@ -263,6 +295,17 @@ def derive_finfet_gate_level_power(
     if ungraded:
         withheld = dict(power_connectivity)
         withheld["reason"] = _withheld_reason(ungraded, paired_supplies)
+        return withheld
+
+    swappable = _equivalenced_cells(equivalent_pins, compared_tops)
+    if swappable:
+        withheld = dict(power_connectivity)
+        withheld["reason"] = (
+            "reference.form is 'gate-level-verilog' on a FinFET layout.deck: the "
+            "compare matched, but the derived 'match' is withheld because "
+            "hints.equivalent_pins lets these cells exchange pins, so the "
+            "connection of each terminal is unproven: " + ", ".join(swappable)
+        )
         return withheld
 
     derived = dict(power_connectivity)

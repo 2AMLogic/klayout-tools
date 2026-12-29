@@ -15,7 +15,12 @@ from typing import TYPE_CHECKING, Any
 
 import klayout.db as kdb
 
-from .extract_abstract import _polygon_interior_point, _resolve_abstract_cell_pins
+from .extract_abstract import (
+    _bus_bit_alias_key,
+    _lef_port_access_points,
+    _polygon_interior_point,
+    _resolve_abstract_cell_pins,
+)
 from .extract_abstract_pin_source import FileLabels
 from .extract_spef import ExtractError
 
@@ -23,6 +28,7 @@ if TYPE_CHECKING:
     from .decks.finfet import FinFETExtractionDeck
 
 LefMacros = dict[str, tuple[str, dict[str, list[dict[str, Any]]]]]
+Layer = tuple[int, int]
 
 
 @dataclass
@@ -48,22 +54,71 @@ class AbstractMaster:
         circuit.dont_purge = True
 
 
-def _labelled_pad(
-    cell: kdb.Cell,
-    layer: int,
-    point: kdb.Point,
-    cut: tuple[int, int] | None,
-    cache: dict[int, kdb.Region],
-) -> kdb.Region:
-    """The connected piece of this conductor that actually contains the text."""
-    if layer not in cache:
-        region = kdb.Region(cell.begin_shapes_rec(layer))
-        if cut is not None:
-            region -= kdb.Region(cell.begin_shapes_rec(cell.layout().layer(*cut)))
-        cache[layer] = region.merged()
-    return cache[layer].interacting(
-        kdb.Texts(kdb.Text("", kdb.Trans(point.x, point.y)))
-    )
+def _drawn_conductors(
+    cell: kdb.Cell, deck: FinFETExtractionDeck
+) -> dict[Layer, kdb.Region]:
+    """The macro's drawn conductors, cut the way the deck's connectivity cuts
+    them: gate cuts split gate lines and resistor bodies split their metal."""
+
+    def read(ld: Layer) -> kdb.Region:
+        return kdb.Region(cell.begin_shapes_rec(cell.layout().layer(*ld)))
+
+    layers = (deck.poly, deck.nwell, deck.lig, deck.lisd, deck.contact)
+    drawn = {ld: read(ld) for ld in (*layers, *deck.metals, *deck.vias)}
+    if deck.gate_cut is not None:
+        drawn[deck.poly] -= read(deck.gate_cut)
+    for resistor in deck.resistors:
+        body = drawn[resistor.body] & read(resistor.marker)
+        for ld in resistor.requires:
+            body &= read(ld)
+        for ld in resistor.excludes:
+            body -= read(ld)
+        drawn[resistor.body] -= body
+    return {ld: region.merged() for ld, region in drawn.items()}
+
+
+def _conductor_links(deck: FinFETExtractionDeck) -> dict[Layer, set[Layer]]:
+    """Which drawn conductors a net continues between, within one layer or
+    across two. Diffusion is not traced: a routed pin does not run through it."""
+    pairs = [
+        (deck.poly, deck.lig),
+        (deck.lig, deck.contact),
+        (deck.lisd, deck.contact),
+        (deck.contact, deck.metals[0]),
+    ]
+    if deck.lig_lisd_connected:
+        pairs.append((deck.lig, deck.lisd))
+    for below, via, above in zip(deck.metals, deck.vias, deck.metals[1:], strict=False):
+        pairs += [(below, via), (via, above)]
+    links: dict[Layer, set[Layer]] = {}
+    for a, b in pairs:
+        links.setdefault(a, set()).add(b)
+        links.setdefault(b, set()).add(a)
+    return links
+
+
+def _connected_conductors(
+    drawn: Mapping[Layer, kdb.Region],
+    links: Mapping[Layer, set[Layer]],
+    seeds: Mapping[Layer, kdb.Region],
+) -> dict[Layer, kdb.Region]:
+    """Everything electrically joined to one pin's access shapes. A parent wire
+    may land on any of it, so all of it belongs to the pin."""
+    remaining = dict(drawn)
+    frontier = []
+    for layer, seed in seeds.items():
+        frontier.append((layer, seed + remaining[layer].interacting(seed)))
+        remaining[layer] = remaining[layer].not_interacting(seed)
+    reached: dict[Layer, kdb.Region] = {}
+    while frontier:
+        layer, region = frontier.pop()
+        reached.setdefault(layer, kdb.Region()).insert(region)
+        for other in links.get(layer, ()):
+            hits = remaining[other].interacting(region)
+            if not hits.is_empty():
+                remaining[other] = remaining[other].not_interacting(region)
+                frontier.append((other, hits))
+    return reached
 
 
 def _lef_pad(box: dict[str, Any], dbu: float) -> kdb.Polygon:
@@ -110,30 +165,38 @@ def _replace_master(
             for i, pair in enumerate(zip(deck.metals, deck.metal_labels, strict=False))
         },
     }
-    geometry: dict[int, kdb.Region] = {}
-    cache: dict[int, kdb.Region] = {}
+    drawn = _drawn_conductors(cell, deck)
+    links = _conductor_links(deck)
+    declared = {
+        _bus_bit_alias_key(name): boxes
+        for name, boxes in lef_macros.get(cell.name, ("", {}))[1].items()
+    }
+    geometry: dict[Layer, kdb.Region] = {}
     labels: list[tuple[int, kdb.Text]] = []
     for pin, points in pins:
-        boxes = (
-            lef_macros[cell.name][1][pin]
-            if source == "lef_abstract" or pin in merged
-            else None
-        )
-        for i, (point, role) in enumerate(points):
+        # A pin is every access either source names: its in-cell labels and
+        # its LEF ports. LEF-resolved points are port centres, not labels.
+        boxes = declared.get(_bus_bit_alias_key(pin), [])
+        labelled = [] if source == "lef_abstract" or pin in merged else points
+        ports = _lef_port_access_points(boxes, layout.dbu, lef_roles)
+        accesses: list[tuple[kdb.Point, str | None, dict[str, Any] | None]] = [
+            (point, role, None) for point, role in labelled
+        ]
+        accesses += [(at, on, box) for (at, on), box in zip(ports, boxes, strict=True)]
+        seeds: dict[Layer, kdb.Region] = {}
+        for point, role, box in accesses:
             conductor, label_layer = layers.get(role or "", (None, None))
             if conductor is None or label_layer is None:
-                source_layer = boxes[i]["layer"] if boxes else role
+                source_layer = box["layer"] if box else role
                 raise ExtractError(
                     f"--abstract-cells: pin '{cell.name}.{pin}' uses unsupported "
                     f"port layer '{source_layer}' on the deck"
                 )
-            layer = layout.layer(*conductor)
-            if boxes is None:
-                pad = _labelled_pad(
-                    cell, layer, point, deck.gate_cut if role == "poly" else None, cache
-                )
+            if box is None:
+                text = kdb.Text("", kdb.Trans(point.x, point.y))
+                pad = drawn[conductor].interacting(kdb.Texts(text))
             else:
-                polygon = _lef_pad(boxes[i], layout.dbu)
+                polygon = _lef_pad(box, layout.dbu)
                 pad = kdb.Region(polygon)
                 point = _polygon_interior_point(polygon)
             if pad.is_empty():
@@ -141,17 +204,19 @@ def _replace_master(
                     f"--abstract-cells: pin '{cell.name}.{pin}' has no "
                     f"conductor at {point} on {role}"
                 )
-            geometry.setdefault(layer, kdb.Region()).insert(pad)
+            seeds.setdefault(conductor, kdb.Region()).insert(pad)
             labels.append(
                 (layout.layer(*label_layer), kdb.Text(pin, kdb.Trans(point.x, point.y)))
             )
+        for ld, region in _connected_conductors(drawn, links, seeds).items():
+            geometry.setdefault(ld, kdb.Region()).insert(region)
 
     # Changing a referenced child definition would also erase its other
     # placements. Discard only this master's references to its children.
     cell.clear_insts()
     cell.clear_shapes()
-    for layer, pads in geometry.items():
-        cell.shapes(layer).insert(pads.merged())
+    for ld, region in geometry.items():
+        cell.shapes(layout.layer(*ld)).insert(region.merged())
     for layer, label in labels:
         cell.shapes(layer).insert(label)
     return AbstractMaster(

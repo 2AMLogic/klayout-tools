@@ -4840,9 +4840,13 @@ recogniser, and a routed net that reaches only macro pins survives extraction.
 An in-cell text on a deck metal, gate or well label layer names the connected
 pad on that conductor. The optional LEF supplies missing pins through its
 `PORT` rectangles and polygons. On ASAP7, `M1` through `M9` name the
-corresponding routing levels. Multiple accesses of one named port connect
-within that master. The parent wire or via must physically land on a port
-to connect the instance. An unlanded port stays on the interface. A missing
+corresponding routing levels. A labelled pin's LEF ports are accesses of it
+too. Multiple accesses of one named port connect within that master, and
+`--probe` rows report them as one net. A pin keeps the macro conductors
+electrically joined to its accesses through vias and local interconnect
+(diffusion is not traced), so two pins joined inside the macro are an error.
+The parent wire or via must physically land on those conductors to connect
+the instance. An unlanded port stays on the interface. A missing
 pin source, unsupported port layer or ambiguous pin conductor raises an
 extraction error naming the macro. `abstracted_cells` records the pin
 source, pin count and placement count for each matched master.

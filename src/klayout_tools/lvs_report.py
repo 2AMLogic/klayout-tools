@@ -371,6 +371,7 @@ def assemble_lvs_report(
             ungraded_cells=ungraded_cells,
             abstracted_cells=layout_abstracted_cells,
             compared_tops=(layout_circuit, reference_circuit),
+            equivalent_pins=equivalent_pins_applied,
         ),
         # Issue #1983: whether this layout's MOS body terminals were resolved
         # from real drawn/labelled geometry or from a deck-synthesized net --
