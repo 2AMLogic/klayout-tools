@@ -334,9 +334,10 @@ register pairs along with the false ones, and an equivalent pair ends
    this check at all) or top-level port names: a netlist whose *ports* are
    spelled with `/` still fails the identical-interface requirement.
 
-   The map must be total, each pair the same flip-flop type with the same
-   input ports and compatible `init` values, and the primary interfaces
-   identical. It is one-to-one unless one stable name covers several
+   The map must be total and the primary interfaces identical. Each pair
+   must have the same input ports and compatible `init` values. Its two
+   flip-flops normally have the same type, with inverted storage described
+   below. The map is one-to-one unless one stable name covers several
    flip-flops on a side only (issue #11227): synthesis -- and the
    preparation's own `opt -noff` -- merges flip-flops whose inputs are
    visibly identical and leaves `assign b = a`, so the RTL has `a` and `b`
@@ -388,6 +389,35 @@ register pairs along with the false ones, and an equivalent pair ends
    export) and is `unsupported` if one holds `x` or `z`. This comparison
    first shares identical combinational cells across the two sides
    (`opt_merge`, assertions excepted), since no `opt -noff` has.
+   **Registers stored inverted (issue #12065).** A library with only
+   reset-to-0 flip-flops holds a bit that resets to 1 complemented: an
+   inverter on D, another on Q (`dfflibmap` does this). The RTL name then sits
+   on the second inverter's output or nowhere at all, so no name identifies
+   the flip-flop. Two things cover it:
+
+   - A pair may differ in its reset value alone (`$_DFF_PN1_` against
+     `$_DFF_PN0_`), any declared `init` values then being complements. It is
+     compared as one bit stored inverted: gate's Q is the complement of the
+     shared input and gate's D is compared with the complement of gold's.
+   - Flip-flops the names leave over are paired by random simulation, when
+     each side leaves over as many and at least one has a reset value. Those
+     of one shape start as one class holding one value relative to reset,
+     which also fixes each pair's polarity; a class splits when its members
+     compute different next values or control inputs under that assumption.
+     The pairs are used only when every class ends with exactly one flip-flop
+     per side. The export is lowered to gates for this
+     (`equiv_seq_transition_pairing.ys`, `.log` and
+     `equiv_seq_transition_pairing_design.json`), charged to the check's
+     budget. No duplicate proof may still be pending.
+
+   Both are hints, like a name: step 3 asserts every output and flip-flop
+   input, so a wrong pairing fails to prove. **Limit:** registers that no
+   random vector tells apart, such as two flags whose next values depend on
+   different rarely-true wide comparisons, stay unpaired and the map is
+   `incomplete`. The reason names inverted storage as a possible cause when
+   the unpaired reset values show it. Resetting such registers to 0 in the
+   RTL, where the reset value is not observable, avoids the inversion.
+
 3. *Prove.* Every flip-flop is removed, each pair's Q becomes one shared
    module *input*, and every primary output bit and every flip-flop input
    bit (D, C, R, E, ...) of each pair becomes a case-equality assertion.
@@ -397,6 +427,9 @@ register pairs along with the false ones, and an equivalent pair ends
    equal inputs into equal next states, so by induction the designs are
    equivalent from every corresponding initial state -- the claim stage 1
    makes, without the names.
+   For an inverted pair the proof preserves `gate Q == not gold Q`.
+   Corresponding initial states are complementary, and opposite reset
+   values establish this relation after reset.
    The startup check covers the base case for each joined group. Equal
    inputs preserve the equality of initialized members. For an uninitialized
    group, substituting the shared value for unread Qs preserves every output
@@ -432,11 +465,10 @@ Each group writes `equiv_seq_transition_group_<n>.json`, `.ys` and `.log`
 (`<n>` from 1) beside the first query's artifacts, which remain the ones
 `artifacts.transition_*` name.
 
-Soundness: the map is only a *hint* and the SAT proof is the evidence, so a
-wrong or incomplete hint can only fail to prove. A joined group is not a
-hint: it rests on its own duplicate proof, which quantifies over the
-members' states independently, so the pair's proof is a proof of the designs
-as they are.
+A register mapping inferred from names or simulation must pass the SAT
+proof. A joined group requires its own duplicate proof, which quantifies
+over the members' states independently. Together these proofs establish
+equivalence of the original designs.
 
 A `proven` transition check establishes equivalence for a cut. For a mapped
 run the reset base case must also pass. A model that violates a comparison
@@ -1319,6 +1351,7 @@ Present on every run that reached the check (see "Engine", the
   "violations": [],
   "reason": null,
   "hierarchy_separator_normalised": false,
+  "complemented_registers": [],
   "elapsed_s": 11.803
 }
 ```
@@ -1331,10 +1364,11 @@ Present on every run that reached the check (see "Engine", the
 | `compared` | object \| null | How many primary output bits and flip-flop input bits the comparison circuit asserts equal: what was asked, **not** what was proven (see `proven`). `null` as above, and also when the check stopped before building the circuit. |
 | `proven` | object \| null | **Additive (issue #12078).** `{"registers", "output_bits", "register_input_bits"}`: the register pairs with every flip-flop input assertion covered by a successful query, and the primary output bits and flip-flop input bits so covered. Equal to `registers.mapped` and `compared` on a `proven` check; partial, down to zeros, otherwise. `null` whenever `compared` is. |
 | `unproven` | array \| null | **Additive (issue #12078).** The labels no successful query covered, in circuit order: `out.<port>[<i>]`, `reg.<name>[<i>].<PORT>`, and `defined.<name>[<i>].<PORT>` for the not-`x` assertion of a map on stored registers. It includes `violations`. `[]` when proven; `null` whenever `compared` is. |
-| `mapping` | array \| null | One entry per register pair, the auditable correspondence the proof rests on (`null` as above): `names`, the stable RTL names (`name[index]`) identifying the pair on both sides; `type`, its cell type; `gold` and `gate`, one list per flip-flop on that side of the pair, each the stable names of that flip-flop's Q net. Both lists hold one flip-flop for a pair mapped one-to-one; a list of several names flip-flops a duplicate proof joined (issue #11227). |
+| `mapping` | array \| null | One entry per register pair, the auditable correspondence the proof rests on (`null` as above): `names`, the stable RTL names (`name[index]`) identifying the pair on both sides, or gold's own for a pair no shared name identified (issue #12065; empty if gold has none); `type`, gold's cell type (gate's differs from it in reset value alone on a pair in `complemented_registers`); `gold` and `gate`, one list per flip-flop on that side of the pair, each the stable names of that flip-flop's Q net. Both lists hold one flip-flop for a pair mapped one-to-one; a list of several names flip-flops a duplicate proof joined (issue #11227). |
 | `violations` | array \| null | `not_proven` only: the labels of the compared bits that differ in the solver's model — `out.<port>[<i>]` for a primary output bit, `reg.<name>[<i>].<PORT>` for a flip-flop input. `[]` when proven, `null` otherwise. A register-input label with no `out.` label is a pair whose present outputs agree but whose next state differs. |
 | `reason` | string \| null | `not_proven`, `unsupported` and `inconclusive` only: the differing bits, the map's defect, or the timeout/error. An `inconclusive` proof that ran also states how many register pairs and bits were proven and names the first unproven labels (issue #12078). `null` when proven. |
 | `hierarchy_separator_normalised` | boolean | **Additive (issue #11218).** `true` only when the register map was built with every `/` of a stable name read as `.` because the exact names left no usable map -- a flattened gate netlist's `u_c/q` is the flattened gold's `u_c.q`. `false` on every other block, including those that stopped before a map. When `true`, the `mapping` names and the `reg.<name>` violation labels are the read, `.`-separated form, and the `equiv_transition_proven` message says so. The reading is the register map's alone: it does not change stage 1's matching or top-level port names. |
+| `complemented_registers` | array \| null | **Additive (issue #12065).** `proven` only: the labels of the register bits proven to be stored inverted in gate relative to gold (`q[0]`; the gold flip-flop's cell name if it has no stable name), in `mapping` order. `[]` when the proof needed none, `null` on every other status. |
 | `elapsed_s` | number | **Additive (issue #8204).** Wall-clock seconds the check itself took on every path: all of its Yosys runs *and* the post-processing between them — the design JSON load, the register map, any duplicate-proof circuits and the comparison circuit, built and written — which are charged against the same `timeout_s` (issue #10996). The envelope also includes elapsed time from other stages that ran, including opaque-cut planning. Run-scoped bookkeeping: excluded from the `--rerun` diff like the envelope's `elapsed_s`. |
 
 For a successful check of an `all_proven` cut, the evidence is in

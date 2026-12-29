@@ -388,9 +388,11 @@
         "klayout_tools.equiv_transition_budget",
         "klayout_tools.equiv_transition_duplicate",
         "klayout_tools.equiv_transition_groups",
+        "klayout_tools.equiv_transition_inversion",
         "klayout_tools.equiv_transition_map",
         "klayout_tools.equiv_transition_miter",
         "klayout_tools.equiv_transition_outcome",
+        "klayout_tools.equiv_transition_registers",
         "klayout_tools.equiv_transition_startup",
         "klayout_tools.equiv_verdict",
         "klayout_tools.equiv_yosys"
