@@ -7,6 +7,7 @@ blocking poller's never-started diagnostic and timeout check (moved out of
 
 from __future__ import annotations
 
+import json
 import subprocess
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -43,25 +44,35 @@ def _fleet_command(config: BatchConfig, request_path: str | None, *verb: str) ->
 
 
 def _format_never_started(
-    config: BatchConfig,
-    job_id: str,
-    elapsed_s: float,
-    *,
-    waiting: bool,
-    request_path: str | None = None,
+    config: BatchConfig, job_id: str, elapsed_s: float, *, waiting: bool
 ) -> str:
     """The diagnostic for a job with no ``status.json`` yet. ``waiting`` is
-    ``True`` for ``--attach``, which goes on polling, and ``False`` for
-    ``--job-status``, which waits for nothing and so names the withdrawal
-    command instead (#11989). A missing runner report is all it knows: an
-    instance may be up, and elapsed time cannot prove the job abandoned."""
-    inventory = _fleet_command(config, request_path, "--list-jobs", "--format", "json")
-    outcome = (
-        "still waiting, but it may never run"
-        if waiting
-        else "to withdraw the job, run: "
-        + _fleet_command(config, request_path, "--cancel", job_id)
-    )
+    ``True`` for ``--attach``, which goes on polling and prints this to the
+    terminal. ``False`` is the ``--job-status`` JSON field, which may be
+    committed as evidence: it names no local path or setting (the ready-to-run
+    commands are :func:`_local_commands`) and, since nothing waits, names the
+    withdrawal command instead (#11989). A missing runner report is all it
+    knows: an instance may be up, and elapsed time cannot prove the job
+    abandoned."""
+    from .sim_batch_cancel import provisioner_owns_store  # imports ``sim_batch``
+
+    inventory = "klt sim --list-jobs --format json"
+    if waiting:
+        inventory = _fleet_command(config, None, "--list-jobs", "--format", "json")
+        outcome = "still waiting, but it may never run"
+    elif provisioner_owns_store(config):
+        outcome = (
+            f"to withdraw the job, run `klt sim --cancel {job_id}`. Give both "
+            "commands the request file and KLT_BATCH_* settings of this status "
+            "read (the text format prints them ready to run)"
+        )
+    else:
+        outcome = (
+            "no cancel command is offered: klt sim --cancel acts only on the job "
+            "store in batch-fleet.env beside the provision script, and this "
+            "status was read from a different one (the listing may not show "
+            "this job either), so withdraw it with the provisioner of that store"
+        )
     return (
         f"klt sim: batch job {job_id} has no runner report, so klt counts it "
         "as never started: it has a job.json but no status.json after "
@@ -75,6 +86,22 @@ def _format_never_started(
         "missing row is not proof, since holds lapse between retries); "
         f"{outcome}"
     )
+
+
+def _local_commands(
+    config: BatchConfig, job_id: str, request_path: str | None
+) -> tuple[str, ...]:
+    """Ready-to-run text lines for a never-started job. They carry local paths
+    and settings, so they are not part of the JSON envelope. The cancel line is
+    offered only when the provisioner reads the store the status came from."""
+    from .sim_batch_cancel import provisioner_owns_store  # imports ``sim_batch``
+
+    listing = _fleet_command(config, request_path, "--list-jobs", "--format", "json")
+    lines = [f"list_command: {listing}"]
+    if provisioner_owns_store(config):
+        cancel = _fleet_command(config, request_path, "--cancel", job_id)
+        lines.append(f"cancel_command: {cancel}")
+    return tuple(lines)
 
 
 def _check_never_started(
@@ -191,11 +218,19 @@ def unstarted_seconds(
     return age if age >= sim_batch._BATCH_PROVISION_SLACK_S else None
 
 
-def _status_confirmed_missing(
+class JobStatusPayload(dict[str, Any]):
+    """The ``--job-status`` envelope, plus the ``terminal_lines`` only the text
+    format prints (an attribute, so JSON serialization never sees them)."""
+
+    terminal_lines: tuple[str, ...] = ()
+
+
+def _reread_status(
     config: BatchConfig, job_id: str, run: CommandRunner
-) -> bool:
-    """Read ``status.json`` once more: ``True`` only when S3 answers that there
-    is no such object. A record of any kind, or any other failure, is not."""
+) -> tuple[dict[str, Any] | None, bool]:
+    """Read ``status.json`` once more: ``(record, confirmed_missing)``.
+    ``confirmed_missing`` is ``True`` only when S3 answers that there is no
+    such object; with no record either, the read was inconclusive."""
     # Both import ``sim_batch``, which imports this module.
     from . import sim_batch
     from .sim_batch_cancel import _status_object_missing
@@ -205,31 +240,54 @@ def _status_confirmed_missing(
     try:
         result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
-        return False
-    return result.returncode != 0 and _status_object_missing(result.stderr or "", uri)
+        return None, False
+    if result.returncode != 0:
+        return None, _status_object_missing(result.stderr or "", uri)
+    try:
+        record = json.loads(result.stdout or "")
+    except ValueError:
+        return None, False
+    return (record if isinstance(record, dict) else None), False
 
 
-def unstarted_fields(
+def confirm_unstarted(
     config: BatchConfig,
     job_id: str,
     status: dict[str, Any] | None,
     job_head: dict[str, Any] | None,
     now: datetime | None,
     run: CommandRunner,
-    request_path: str | None,
-) -> dict[str, Any]:
-    """Payload fields for a never-started job (``{}`` when it is not one).
+) -> tuple[dict[str, Any] | None, float | None]:
+    """The status record to report and, for a job confirmed never started, the
+    age of its ``job.json``.
 
     A ``None`` ``status`` covers a failed or malformed read as much as a
-    missing object. The diagnostic names a cancel command, so an old job is
-    flagged only once a second read confirms ``status.json`` is missing."""
+    missing object, so an old job gets a second read. A record it returns is
+    reported like any other; only a confirmed missing object earns the
+    verdict."""
     seconds = unstarted_seconds(status, job_head, now)
-    if seconds is None or not _status_confirmed_missing(config, job_id, run):
-        return {}
-    return {
-        "never_started": True,
-        "unstarted_seconds": seconds,
-        "diagnostic": _format_never_started(
-            config, job_id, seconds, waiting=False, request_path=request_path
-        ),
-    }
+    if seconds is None:
+        return status, None
+    record, missing = _reread_status(config, job_id, run)
+    return record, seconds if missing else None
+
+
+def with_unstarted_fields(
+    payload: dict[str, Any],
+    config: BatchConfig,
+    job_id: str,
+    seconds: float | None,
+    request_path: str | None,
+) -> dict[str, Any]:
+    """``payload``, flagged when the job never started (``seconds`` from
+    :func:`confirm_unstarted`; ``None`` returns it unchanged)."""
+    if seconds is None:
+        return payload
+    flagged = JobStatusPayload(
+        payload,
+        never_started=True,
+        unstarted_seconds=seconds,
+        diagnostic=_format_never_started(config, job_id, seconds, waiting=False),
+    )
+    flagged.terminal_lines = _local_commands(config, job_id, request_path)
+    return flagged

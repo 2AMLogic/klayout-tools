@@ -4,7 +4,6 @@ and in text (#11989)."""
 from __future__ import annotations
 
 import json
-import re
 import shlex
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -39,6 +38,16 @@ def _queue_missing_status(runner):
     """The object is absent for the status read and for its confirmation."""
     runner.queue("status.json", _failed_read("404"))
     runner.queue("status.json", _failed_read("404"))
+
+
+_OWN_STORE = f"BATCH_JOB_BUCKET={FAKE_BUCKET}\nBATCH_JOBS_PREFIX=jobs\n"
+
+
+def _owned_request(tmp_path):
+    """A batch request whose job store is the one its provisioner reads."""
+    request = _batch_request(tmp_path)
+    _provision_script(tmp_path, fleet_env=_OWN_STORE)
+    return request
 
 
 def _pending_with_job_age(tmp_path, monkeypatch, written, now):
@@ -87,7 +96,7 @@ def _job_status_text(tmp_path, monkeypatch, capsys, *, age_s, status_text=None):
         _queue_missing_status(runner)
     runner.queue("head-object", fake_completed(json.dumps({"LastModified": written})))
     _install_fake_batch_transport(monkeypatch, runner=runner)
-    path = _write_request(tmp_path, _batch_request(tmp_path))
+    path = _write_request(tmp_path, _owned_request(tmp_path))
     real = sim_job_status.read_job_status
     monkeypatch.setattr(
         sim_job_status,
@@ -106,10 +115,12 @@ def test_job_status_text_shows_the_never_started_verdict(tmp_path, monkeypatch, 
     assert "never_started: True" in out
     assert "unstarted_seconds: 7200" in out
     assert "diagnostic: klt sim: batch job klt-sim-deadbeef has no runner report" in out
-    assert "request.json --cancel klt-sim-deadbeef" in out
+    assert "\ncancel_command: KLT_BATCH_PROVISION_SCRIPT=" in out
+    assert "request.json --cancel klt-sim-deadbeef\n" in out
     # Age is the only evidence, so the message says how to check.
     assert "may still be waiting for capacity" in out
-    assert "request.json --list-jobs --format json" in out
+    assert "\nlist_command: KLT_BATCH_PROVISION_SCRIPT=" in out
+    assert "request.json --list-jobs --format json\n" in out
     # A missing report does not show that nothing booted.
     assert "no instance has booted" not in out
     assert "its instances" in out
@@ -139,6 +150,7 @@ def test_job_status_text_has_no_never_started_wording(
     assert "never started" not in out
     assert "unstarted_seconds" not in out
     assert "diagnostic" not in out
+    assert "_command:" not in out
 
 
 def test_attach_never_started_note_says_it_is_still_waiting(tmp_path, capsys):
@@ -156,24 +168,20 @@ def test_attach_never_started_note_says_it_is_still_waiting(tmp_path, capsys):
 @pytest.mark.parametrize(
     "reads",
     [
-        [_failed_read("SlowDown", "GetObject"), fake_completed(_status("running"))],
         [_failed_read("SlowDown", "GetObject")] * 2,
         [_failed_read("AccessDenied")] * 2,
         [fake_completed("", returncode=1)] * 2,
         [fake_completed("{not json")] * 2,
         [_failed_read("404"), _failed_read("SlowDown", "GetObject")],
-        [_failed_read("404"), fake_completed(_status("running"))],
         [_failed_read("SlowDown", "GetObject"), fake_completed(_status("pending"))],
         [_failed_read("404"), subprocess.TimeoutExpired("aws", 60.0)],
     ],
     ids=[
-        "throttled-then-running",
         "throttled",
         "denied",
         "silent-failure",
         "malformed",
         "unconfirmed",
-        "published-meanwhile",
         "throttled-then-pending-record",
         "confirmation-timed-out",
     ],
@@ -197,13 +205,55 @@ def test_job_status_inconclusive_read_gives_no_never_started_verdict(
     assert "diagnostic" not in status
 
 
-def _replay(command, monkeypatch):
+@pytest.mark.parametrize("state", ["running", "done"])
+@pytest.mark.parametrize("first_failure", ["404", "SlowDown"])
+def test_job_status_reports_the_record_the_confirmation_read_returns(
+    tmp_path, monkeypatch, first_failure, state
+):
+    now = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
+    runner = _FakeRunner()
+    runner.queue("status.json", _failed_read(first_failure, "GetObject"))
+    runner.queue("status.json", fake_completed(_status(state)))
+    head = json.dumps({"LastModified": "2026-11-11T10:00:00+00:00"})
+    runner.queue("head-object", fake_completed(head))
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+
+    status = sba.read_job_status(_batch_request(tmp_path), "klt-sim-deadbeef", now=now)
+
+    assert status["state"] == state
+    assert status["terminal"] is (state == "done")
+    assert status["instance"]["instance_type"] == "c7i.4xlarge"
+    assert "never_started" not in status
+
+
+def _replay(command, monkeypatch, *extra):
     """Run one printed ``VAR=value ... klt sim ...`` command."""
     words = shlex.split(command)
     with monkeypatch.context() as shell:
         while words[0] != "klt":
             shell.setenv(*words.pop(0).split("=", 1))
-        main(words[1:])
+        main([*words[1:], *extra])
+
+
+def _never_started_read(monkeypatch, capsys, argv, *, reads=1):
+    """The JSON payload (and, with ``reads=2``, the text output) of a
+    ``--job-status`` of an old job with no ``status.json``."""
+    runner = _FakeRunner()
+    head = json.dumps({"LastModified": "2020-01-01T00:00:00+00:00"})
+    for _ in range(reads):
+        _queue_missing_status(runner)
+        runner.queue("head-object", fake_completed(head))
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+
+    assert main([*argv, "--format", "json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert main(argv) == 0
+    return runner, payload, capsys.readouterr().out
+
+
+def _printed(out, name):
+    lines = [line for line in out.splitlines() if line.startswith(f"{name}: ")]
+    return lines[0].removeprefix(f"{name}: ") if lines else None
 
 
 @pytest.mark.parametrize("selected_by", ["request", "environment", "no-request-file"])
@@ -213,8 +263,8 @@ def test_job_status_printed_commands_reach_the_same_fleet(
     scripts = {}
     for name in ("selected", "default"):
         (tmp_path / name).mkdir()
-        fleet_env = f"BATCH_JOB_BUCKET={FAKE_BUCKET}\nBATCH_JOBS_PREFIX=jobs\n"
-        scripts[name] = str(_provision_script(tmp_path / name, fleet_env=fleet_env))
+        script = _provision_script(tmp_path / name, fleet_env=_OWN_STORE)
+        scripts[name] = str(script)
     selected = {
         "PROVISION_SCRIPT": scripts["selected"],
         "PROFILE": "selected-profile",
@@ -239,27 +289,61 @@ def test_job_status_printed_commands_reach_the_same_fleet(
     if path:
         _write_request(tmp_path, request)
 
-    runner = _FakeRunner()
-    _queue_missing_status(runner)
-    head = json.dumps({"LastModified": "2020-01-01T00:00:00+00:00"})
-    runner.queue("head-object", fake_completed(head))
-    _install_fake_batch_transport(monkeypatch, runner=runner)
+    argv = ["sim", *path, "--job-status", "klt-sim-deadbeef"]
+    runner, payload, out = _never_started_read(monkeypatch, capsys, argv, reads=2)
 
-    argv = ["sim", *path, "--job-status", "klt-sim-deadbeef", "--format", "json"]
-    assert main(argv) == 0
-    diagnostic = json.loads(capsys.readouterr().out)["diagnostic"]
-    inventory = re.search(r"run `([^`]+)`", diagnostic).group(1)
-    cancel = diagnostic.split("to withdraw the job, run: ")[1]
+    # The JSON envelope may be committed: nothing in it is local to this machine.
+    assert payload["never_started"] is True
+    assert "`klt sim --cancel klt-sim-deadbeef`" in payload["diagnostic"]
+    serialized = json.dumps(payload)
+    for local in (str(tmp_path), "KLT_BATCH_PRO", "selected-profile"):
+        assert local not in serialized
 
     for key, value in defaults.items():
         monkeypatch.setenv(f"KLT_BATCH_{key}", value)
     runner.calls.clear()
-    _replay(inventory, monkeypatch)
-    _replay(cancel, monkeypatch)
+    _replay(_printed(out, "list_command"), monkeypatch)
+    capsys.readouterr()
+    _replay(_printed(out, "cancel_command"), monkeypatch, "--format", "json")
 
+    assert json.loads(capsys.readouterr().out)["job_uri"] == payload["job_uri"]
     fleet = ["--profile", "selected-profile", "--region", "eu-west-1"]
     calls = [call for call in runner.calls if call[0] in scripts.values()]
     assert calls == [
         [scripts["selected"], "status", "--json", *fleet],
         [scripts["selected"], "cancel", "klt-sim-deadbeef", "--apply", *fleet],
     ]
+
+
+@pytest.mark.parametrize(
+    "batch, environment",
+    [
+        ({"bucket": "example-selected-bucket"}, {}),
+        ({"jobs_prefix": "selected-jobs"}, {}),
+        (None, {"KLT_BATCH_JOB_BUCKET": "example-selected-bucket"}),
+    ],
+    ids=["request-bucket", "request-prefix", "environment-without-request"],
+)
+def test_job_status_offers_no_cancel_for_a_store_the_provisioner_does_not_read(
+    tmp_path, monkeypatch, capsys, batch, environment
+):
+    script = str(_provision_script(tmp_path, fleet_env=_OWN_STORE))
+    monkeypatch.setenv("KLT_BATCH_PROVISION_SCRIPT", script)
+    for key, value in environment.items():
+        monkeypatch.setenv(key, value)
+    path = []
+    if batch is not None:
+        request = _batch_request(tmp_path)
+        request["batch"] = batch
+        _provision_script(tmp_path, fleet_env=_OWN_STORE)
+        path = [str(tmp_path / "request.json")]
+        _write_request(tmp_path, request)
+
+    argv = ["sim", *path, "--job-status", "klt-sim-deadbeef"]
+    _, payload, out = _never_started_read(monkeypatch, capsys, argv, reads=2)
+
+    assert "selected" in payload["job_uri"]
+    assert "no cancel command is offered" in payload["diagnostic"]
+    assert "--cancel klt-sim-deadbeef" not in payload["diagnostic"] + out
+    assert _printed(out, "cancel_command") is None
+    assert _printed(out, "list_command") is not None
