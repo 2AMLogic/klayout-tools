@@ -37,6 +37,7 @@ import argparse
 from ..env_provenance import render_path_field
 from ..output_lock import OutputLockError
 from ..post_route_sta import PostRouteStaError, run_sta
+from ..post_route_sta_clock_propagation import SKEW_NOT_IN_SLACKS
 from ..post_route_sta_verify import check_sta_report, rerun_sta_report
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 
@@ -215,6 +216,14 @@ FMAX_CAVEAT = (
 )
 
 
+#: Suffix on a text `clock_skew_ns` the slacks were not timed with (issue
+#: #11856): the engine propagates the clock network for this metric only.
+IDEAL_CLOCK_SKEW_CAVEAT = (
+    " (propagated through the clock network;"
+    " not in the reported slacks, which use ideal clocks)"
+)
+
+
 def _print_slack_fields(fields: dict, *, indent: str) -> None:
     print(f"{indent}worst_slack_ns: {fields['worst_slack_ns']}")
     print(f"{indent}total_negative_slack_ns: {fields['total_negative_slack_ns']}")
@@ -245,7 +254,9 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     _print_instance_paths(fields, indent=indent)
     _print_selected_paths(fields, indent=indent)
     _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
-    print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
+    unapplied = fields.get("clock_skew_basis") == SKEW_NOT_IN_SLACKS
+    caveat = IDEAL_CLOCK_SKEW_CAVEAT if unapplied else ""
+    print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}{caveat}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
     _print_power_breakdown(fields.get("power_breakdown_mw"), indent=indent)
