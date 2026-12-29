@@ -5,7 +5,11 @@ recorded outcome.
 The receipt is how ``--resume`` finds a job instead of paying for another, so
 it names the job before the launch command runs, and a launch that cannot be
 recorded is refused. A sharded run keeps that record in ``batch-shards.json``
-instead; its per-shard receipts are still written after the launch.
+instead; its per-shard receipts are still written after the launch. A shard
+row left ``launching`` with a known outcome follows the same rule
+(:mod:`klayout_tools.sim_batch_never_launched`, issue #11574); one whose paid
+launch timed out is only ever confirmed, never launched
+(:func:`confirmed_shard`).
 """
 
 from __future__ import annotations
@@ -22,13 +26,15 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import (
     _ATTACH_UNSTARTED_GRACE_S,
     _BATCH_AWS_TIMEOUT_S,
-    _BATCH_PROVISION_SLACK_S,
-    _LAUNCHING_UNSTARTED_LIMIT_S,
     DEFAULT_POLL_INTERVAL_S,
     BatchError,
 )
 from .sim_batch_earlier_receipt import EarlierReceipt
-from .sim_batch_refusal import BatchLaunchUnknown, attach_through
+from .sim_batch_refusal import (
+    UNCONFIRMED_SHARD_WAY_OUT,
+    BatchLaunchUnknown,
+    attach_through,
+)
 from .sim_batch_transport import BatchCredentialError, run_aws
 from .sim_errors import SimError
 
@@ -306,14 +312,6 @@ def instance_listed(
     return None if None in listed else False
 
 
-def _landed_by_s(receipt: dict[str, Any], started_s: float) -> float:
-    """How long after its start a launch can still produce a listed instance."""
-    if "launch_ended_at" not in receipt:
-        return _LAUNCHING_UNSTARTED_LIMIT_S
-    ran_s = started_s - _age_s(receipt, "launch_ended_at")
-    return ran_s + DEFAULT_POLL_INTERVAL_S
-
-
 def _probe_launch(
     config: BatchConfig, job_id: str, run: CommandRunner
 ) -> tuple[bool | None, BatchError | None]:
@@ -349,8 +347,11 @@ def wait_for_unknown_launch(
     job_id: str,
     run: CommandRunner,
     sleep: Callable[[float], None] | None = None,
+    way_out: str | None = None,
 ) -> None:
-    """Wait for evidence of a timed-out paid launch without authorizing a retry."""
+    """Wait for evidence of a timed-out paid launch without authorizing a retry.
+    ``way_out`` is appended to the refusal for a caller whose error is
+    reported as is, with no command built from the request."""
     remaining_s = grace_s = min(_ATTACH_UNSTARTED_GRACE_S, config.poll_timeout_s)
     while True:
         confirmed, unreadable = _probe_launch(config, job_id, run)
@@ -358,7 +359,9 @@ def wait_for_unknown_launch(
             return
         if remaining_s <= 0:
             raise BatchLaunchUnknown(
-                job_id, "The recorded paid launch is still unconfirmed"
+                job_id,
+                "The recorded paid launch is still unconfirmed",
+                recovery_hint=way_out,
             ) from unreadable
         if remaining_s == grace_s:
             print_diagnostic(
@@ -392,84 +395,14 @@ def confirmed_shard(
 
     with attach_through(manifest.path):
         wait_for_unknown_launch(
-            config, str(entry["job_id"]), sim_batch._run_subprocess, sleep
+            config,
+            str(entry["job_id"]),
+            sim_batch._run_subprocess,
+            sleep,
+            way_out=UNCONFIRMED_SHARD_WAY_OUT,
         )
     manifest.mark(index, "launched")
     return {**entry, "state": "launched"}
-
-
-def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> bool:
-    """Whether ``job`` has a receipt still in ``launching`` and never got an
-    instance, so that launching it now pays for it once.
-
-    A published status or an instance in the fleet's inventory says it did.
-    An unknown launch can still land. In that case this checks for evidence
-    up to the attach startup grace, then raises without authorizing a launch.
-    For other receipts, the following windows apply when the status is missing:
-
-    - ``launch_ended_at`` is recorded: one poll interval after it, since a new
-      instance takes a moment to be listed.
-    - It is not: the client was killed, which its launch command can outlive.
-      :data:`_LAUNCHING_UNSTARTED_LIMIT_S` after the command started.
-    - The inventory cannot be read: only age is left.
-      :data:`_BATCH_PROVISION_SLACK_S` after the start, when every batch path
-      takes a job with no status for one that never started.
-
-    Until then this waits, looking again every poll interval. Age decides
-    nothing while the status cannot be read, since the job may be running or
-    finished: that raises, after a second look at the least."""
-    from . import sim_batch
-
-    job_id, receipt = job.job_id, job.receipt
-    confirmed = receipt.get("allocation_confirmed") is True
-    if confirmed or receipt.get("state") != LAUNCHING_STATE:
-        return False
-    run = sim_batch._run_subprocess
-    if receipt.get(OUTCOME_UNKNOWN) is True:
-        wait_for_unknown_launch(config, job_id, run)
-        return False
-    started_s = _age_s(receipt, "launch_started_at")
-    landed_by_s = _landed_by_s(receipt, started_s)
-    unreadable_since_s: float | None = None
-    announced = False
-    while True:
-        listed, unreadable = _probe_launch(config, job_id, run)
-        if listed:
-            return False
-        if unreadable is None:
-            unreadable_since_s = None
-            limit_s = _BATCH_PROVISION_SLACK_S if listed is None else landed_by_s
-        else:
-            if unreadable_since_s is None:
-                unreadable_since_s = started_s
-            limit_s = max(landed_by_s, unreadable_since_s + DEFAULT_POLL_INTERVAL_S)
-        remaining_s = limit_s - started_s
-        if remaining_s <= 0:
-            if unreadable is not None:
-                raise unreadable
-            return True
-        if not announced:
-            _announce_wait(job_id, started_s, remaining_s, unreadable)
-            announced = True
-        # Count the time slept rather than re-reading the clock, so a clock
-        # that is stepped back cannot prolong the wait.
-        pause_s = min(DEFAULT_POLL_INTERVAL_S, remaining_s)
-        time.sleep(pause_s)
-        started_s += pause_s
-
-
-def _announce_wait(
-    job_id: str, started_s: float, remaining_s: float, unreadable: BatchError | None
-) -> None:
-    if unreadable is None:
-        line = (
-            f"batch job {job_id} may still be starting: its launch began "
-            f"{started_s:.0f}s ago and has no recorded outcome; waiting up to "
-            f"{remaining_s:.0f}s for it before launching it again"
-        )
-    else:
-        line = f"{unreadable.detail}; trying again for up to {remaining_s:.0f}s"
-    print_diagnostic(f"klt sim: {line}")
 
 
 def relaunch(

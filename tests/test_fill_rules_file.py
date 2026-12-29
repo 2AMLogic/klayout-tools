@@ -382,7 +382,8 @@ def test_cli_refuses_the_pdk_flags_with_rules(tmp_path, capsys, flags):
     [
         (
             ["--extent", "0,0,10,10"],
-            "--pdk is required without --rules (supported: sky130, gf180mcu)",
+            "--pdk is required without --rules (supported: sky130, gf180mcu, "
+            "ihp-sg13g2, ihp-sg13cmos5l)",
         ),
         (
             ["--pdk", "sky130", "--extent", "0,0,10,10"],

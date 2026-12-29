@@ -42,7 +42,7 @@ from .extract_spef_def import def_net_instance_pins as def_net_instance_pins
 from .extract_spef_rc import (
     _net_key,
     _plan_coupling_and_hubs,
-    _plan_net_nodes,
+    _plan_file_nodes,
     _spef_d_net_block,
 )
 
@@ -270,12 +270,12 @@ def _write_spef(
 
     **A format translation of already-computed data, not a new extraction
     pass** (the survey's own §4.1 scoping): every R/C value written here
-    comes straight from ``parasitics_report["nets"]`` -- the exact
-    star or distributed-ladder model ``docs/cli/extract.md``'s "Parasitic (RC)
+    comes straight from ``parasitics_report["nets"]`` -- never re-derived or
+    re-measured -- though a lumped net's star legs are not translated at
+    all (see "Internal (non-port) nodes" below, issue #11265); a distributed
+    ladder is the exact model ``docs/cli/extract.md``'s "Parasitic (RC)
     extraction" section documents for the written SPICE ``R``/``C`` device
-    cards -- re-expressed as SPEF's ``*D_NET``/``*CAP``/``*RES`` block
-    syntax instead. Nothing here re-derives or re-measures a single R or C
-    value.
+    cards, re-expressed as SPEF's ``*D_NET``/``*CAP``/``*RES`` block syntax.
 
     **Every two-terminal ``*RES``/``*CAP`` endpoint is a colon-scoped,
     ``*CONN``-declared instance-pin identifier, a properly-scoped internal
@@ -315,8 +315,8 @@ def _write_spef(
     wires each into the RC network with a zero-ohm ``*RES`` leg from the
     net's own primary node (``net_node``, see
     :func:`~klayout_tools.extract_spef_rc._spef_net_topology_nodes`)
-    -- the same node every device-terminal leg and Gamma-shunt fallback
-    resistor already originates from. This does not distribute resistance
+    -- the same node the Gamma-shunt fallback resistor originates from and
+    the net's ``*CAP`` sits on. This does not distribute resistance
     *between* DEF-level pins (this model has no notion of which pin drives
     and which loads, nor of the physical wire path between them); it makes
     every real design pin on the net a genuine, resolvable node in the RC
@@ -338,7 +338,9 @@ def _write_spef(
     net-name-keyed grammar has no per-island qualifier to disambiguate them
     the way this response's own ``net_id`` field does, so a reader that
     folds same-named ``*D_NET`` blocks together (rather than accumulating
-    them) will not see every island's own contribution. The DEF's own
+    them) will not see every island's own contribution. Single-node lumped
+    islands still get distinct ``<net>:<N>`` nodes, so a capacitor between
+    islands with the same label has two distinct endpoints. The DEF's own
     ``NETS`` section, by contrast, declares each logical net name **once**
     (with every one of its real connections), so blindly attaching that
     full connection list to *every* same-named ``*D_NET`` island would
@@ -354,17 +356,19 @@ def _write_spef(
     own ``*D_NET`` block (issue #961's root-cause fix), not named after the
     model's own internal net names.**
     :func:`~klayout_tools.extract_spef_rc._spef_net_topology_nodes` plans
-    each block's ``net_node`` (where device-terminal legs, DEF-instance-pin
-    legs, and the Gamma-shunt resistor all originate) and ``hub_node`` (where
-    self- and coupling-capacitance attach); each lumped net's device terminal's
-    ``leg_net`` (a KLayout-internal net name, e.g. ``_031___t0``, that no
-    ``*CONN`` entry anywhere ever declares) becomes one further ``<net>:<N>``
-    node of its own, bridged to ``net_node`` by one ``*RES`` card -- the
-    identical star topology ``docs/cli/extract.md``'s "The model: a star
-    topology" section documents, expressed as SPEF resistor cards instead of
-    SPICE ``R`` device cards, but with SPEF-legal node identifiers instead of
-    the model's own (SPICE-legal, SPEF-illegal-as-a-two-node-endpoint)
-    internal net names. Distributed nets instead reuse ``net_node`` for the
+    each block's ``net_node`` (where the DEF-instance-pin legs and the
+    Gamma-shunt resistor originate) and ``hub_node`` (where self- and
+    coupling-capacitance attach -- a separate node only for the
+    no-device-terminal Gamma-shunt fallback, otherwise ``net_node``). The
+    lumped model's per-device-terminal star legs are **not** written (issue
+    #11265): no ``*CONN`` entry anywhere declares the model's own ``leg_net``
+    names (KLayout-internal, e.g. ``_031___t0``), so each such ``*RES``
+    card ended at an internal node nothing else referenced and claimed wire
+    resistance that no current crossed. The lumped SPEF is therefore the
+    capacitance on the pins' node, plus the Gamma-shunt resistor for a net
+    with no device terminal -- the resistance-free reading ``docs/cli/sta.md``
+    gives it; the star itself stays in ``parasitics.nets[].terminals[]`` and
+    the SPICE netlist. Distributed nets instead reuse ``net_node`` for the
     middle terminal, number the other ladder nodes, and emit the reported
     ``segments[]`` and per-terminal ground capacitances. Coupling still
     attaches to the middle node.
@@ -450,20 +454,21 @@ def _write_spef(
     )
     _require_d_net_blocks(parasitics_report, design_name, name_counts, skipped_nets)
 
-    coupling_by_net, hub_by_net_name = _plan_coupling_and_hubs(
-        parasitics_report,
+    entries = parasitics_report["nets"]
+    node_plans = _plan_file_nodes(
+        entries,
         def_net_spellings=def_net_spellings,
         port_name_set=port_name_set,
         name_counts=name_counts,
         renamed_ports=renamed_ports,
     )
+    coupling_by_net, hub_by_net_key = _plan_coupling_and_hubs(entries, node_plans)
 
     lines = _spef_header(design_name, klt_version)
     lines += _ports_block(_port_spellings(port_name_set, renamed_ports))
 
-    for entry in parasitics_report["nets"]:
+    for entry, (spef_net, nodes) in zip(entries, node_plans, strict=True):
         net = entry["net"]
-        spef_net = _net_spef(def_net_spellings, net)
         # DEF instance-pin correlation, only for an unambiguous net name
         # (see "Duplicate net names" above).
         instance_pins = (
@@ -472,19 +477,13 @@ def _write_spef(
         lines += _spef_d_net_block(
             entry,
             spef_net=spef_net,
-            nodes=_plan_net_nodes(
-                entry,
-                spef_net,
-                port_name_set=port_name_set,
-                name_counts=name_counts,
-                renamed_ports=renamed_ports,
-            ),
+            nodes=nodes,
             conn_lines=_port_conn_lines(
                 net, spef_net, net in port_name_set, renamed_ports
             ),
             instance_pins=instance_pins,
             own_coupling=coupling_by_net.get(_net_key(entry), []),
-            hub_by_net_name=hub_by_net_name,
+            hub_by_net_key=hub_by_net_key,
             def_net_spellings=def_net_spellings,
         )
     lines.append("")

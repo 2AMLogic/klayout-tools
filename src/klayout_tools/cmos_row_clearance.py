@@ -11,6 +11,30 @@ from .cmos_row_rules import LayerRules, ResolvedRules
 Box = tuple[int, int, int, int]
 
 
+def inside_box(rect: Box, bounds: Box) -> bool:
+    """Whether ``rect`` lies within ``bounds``, edges included."""
+    return (
+        bounds[0] <= rect[0]
+        and bounds[1] <= rect[1]
+        and rect[2] <= bounds[2]
+        and rect[3] <= bounds[3]
+    )
+
+
+def square_box(x: int, y: int, side: int) -> Box:
+    """The square of ``side`` centred on a point."""
+    half = side // 2
+    return (x - half, y - half, x - half + side, y - half + side)
+
+
+def strip_box(a: int, b: int, fixed: int, side: int, horizontal: bool) -> Box:
+    """The wire rectangle between coordinates ``a`` and ``b`` at ``fixed``."""
+    half = side // 2
+    if horizontal:
+        return (a - half, fixed - half, b + side - half, fixed + side - half)
+    return (fixed - half, a - half, fixed + side - half, b + side - half)
+
+
 @dataclass(frozen=True)
 class Obstacle:
     role: str
@@ -65,6 +89,60 @@ def _separated(rect: Box, obstacle: Box, gap: int) -> bool:
     return (
         x1 + gap <= left or right + gap <= x0 or y1 + gap <= bottom or top + gap <= y0
     )
+
+
+def union_area(boxes: Sequence[Box]) -> int:
+    """Area of the union of boxes, in square DBU."""
+    return sum(
+        (right - left) * (top - bottom)
+        for left, bottom, right, top in _horizontal_spans(boxes)
+    )
+
+
+def _crosses(rect: Box, lo: tuple[int, int], hi: tuple[int, int]) -> bool:
+    """Whether the open rectangle between two points meets ``rect`` inside."""
+    return lo[0] < rect[2] and rect[0] < hi[0] and lo[1] < rect[3] and rect[1] < hi[1]
+
+
+def _transposed(box: Box) -> Box:
+    """``box`` with its X and Y axes exchanged."""
+    return (box[1], box[0], box[3], box[2])
+
+
+def facing_gaps(boxes: Sequence[Box], gap: int) -> list[tuple[Box, Box]]:
+    """Pairs of the union's slices that face each other closer than ``gap``.
+
+    Two slices face when a space check reports them: nearer than ``gap`` in
+    the Euclidean measure, with nothing of the union between the edges that
+    look at each other. Each sweep takes the pairs side by side across its
+    X axis, corner to corner included; the other sweep covers the stacked
+    ones, so a notch inside one shape and a gap between two shapes both
+    appear.
+    """
+    found: list[tuple[Box, Box]] = []
+    for swap in (False, True):
+        shaped = [_transposed(b) for b in boxes] if swap else list(boxes)
+        slices = list(_horizontal_spans(shaped))
+        for i, a in enumerate(slices):
+            for b in slices[i + 1 :]:
+                left, right = (a, b) if a[2] <= b[2] else (b, a)
+                across = right[0] - left[2]
+                overlap = min(left[3], right[3]) - max(left[1], right[1])
+                if across < 0 or across == 0 and overlap != 0:
+                    continue
+                if across**2 + max(-overlap, 0) ** 2 >= gap**2:
+                    continue
+                low, high = (
+                    (min(left[3], right[3]), max(left[1], right[1]))
+                    if overlap < 0
+                    else (max(left[1], right[1]), min(left[3], right[3]))
+                )
+                if any(_crosses(s, (left[2], low), (right[0], high)) for s in slices):
+                    continue
+                found.append(
+                    (_transposed(left), _transposed(right)) if swap else (left, right)
+                )
+    return found
 
 
 @dataclass

@@ -564,12 +564,11 @@ def test_seeded_short_is_a_mismatch_with_the_same_findings_in_both_pipelines(
 ):
     """The connectivity-defect half: an input-to-output short must be a
     mismatch in both pipelines, with the same error categories in the same
-    counts and the same reference-side nets left unpaired.
+    counts (plus the inline-only `pin.short`, #11759, which needs drawn
+    labels) and the same reference-side nets left unpaired.
 
-    Unlike the width defect, a short collapses the whole graph, so *which*
-    objects are unmatched is a weaker claim -- what is load-bearing here is
-    that two independently extracted netlists put the comparer in exactly
-    the same state.
+    A short collapses the whole graph, so *which* objects are unmatched is a
+    weaker claim; what is load-bearing is equal comparer state.
     """
     shorted = tmp_path / "inv_short.gds"
     _seed_net_short(SKY130_INV, shorted)
@@ -602,7 +601,8 @@ def test_seeded_short_is_a_mismatch_with_the_same_findings_in_both_pipelines(
 
     assert klt_report["status"] == "mismatch"
     assert magic_report["status"] == "mismatch"
-    assert _error_category_counts(klt_report) == _error_category_counts(magic_report)
+    expected = _error_category_counts(magic_report) | {"pin.short": 1}
+    assert _error_category_counts(klt_report) == expected
     assert _implicated_nets(klt_report, "reference") == _implicated_nets(
         magic_report, "reference"
     )

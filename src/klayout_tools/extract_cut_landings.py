@@ -82,6 +82,33 @@ def _net_port_regions(
     return contacts, vias
 
 
+def _metal_port_regions(
+    contacts: kdb.Region | None, vias: list[kdb.Region], level: int
+) -> list[kdb.Region]:
+    """One net's inter-layer landings on metal ``level`` (issue #2359): the
+    contacts underneath level ``0``, plus the via layers immediately below
+    and above it (``vias[level - 1]`` and ``vias[level]``, index-aligned with
+    ``deck.vias``).
+
+    These are the points a lumped series current can actually enter or leave
+    this net's conductor on this level through -- everything else on the
+    fragment is a stub, not a terminal. Returned **one region per landing
+    layer**, never pre-merged (issue #7028): a li1 pad joining a licon row
+    to an mcon row has two distinct interfaces, and combining them into one
+    point cloud lets the rows' own span pick the current axis. Returns an
+    empty list when the caller supplied no contact/via geometry, which
+    simply leaves every fragment on the whole-fragment fit.
+    """
+    ports: list[kdb.Region] = []
+    if level == 0 and contacts is not None:
+        ports.append(contacts)
+    if 0 <= level - 1 < len(vias):
+        ports.append(vias[level - 1])
+    if 0 <= level < len(vias):
+        ports.append(vias[level])
+    return ports
+
+
 def source_drain_regions(
     l2n: kdb.LayoutToNetlist, net: kdb.Net, source_drain_layers: Mapping[int, str]
 ) -> dict[str, kdb.Region]:

@@ -962,7 +962,9 @@ expose, and `klt gen --pdk-pcell <library>/<cell>` to instantiate one.
 the PDK's PyCell packages are usable before it tries to load them. It is
 `not_required` when no shipped package needs a vendored compat shim (sky130A,
 gf180mcuD), `present` when each required shim directory has content, and
-`missing` when one is absent or empty. The ihp-sg13g2 release tarball omits git
+`missing` when one is absent or empty. It covers `sg13g2_pycell_lib` and
+`sg13cmos5l_pycell_lib`; the latter reaches the shim through a symlink into the
+sibling `ihp-sg13g2` tree (issue #11790). The ihp-sg13g2 release tarball omits git
 submodules, so a `fetched:<version>` install reports `missing` for
 `sg13g2_pycell_lib` (its `pycell4klayout-api` shim): `has_pcell_library` is
 `true` but the package cannot load. The `reason` `klt gen --list-pdk-pcells` /

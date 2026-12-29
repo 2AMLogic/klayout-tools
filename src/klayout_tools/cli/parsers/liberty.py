@@ -9,6 +9,7 @@ import argparse
 from collections.abc import Callable
 from typing import Any
 
+from ...liberty_check import DEFAULT_AREA_TOLERANCE
 from .. import liberty_cmd
 
 CHECK_DESCRIPTION = (
@@ -19,7 +20,8 @@ CHECK_DESCRIPTION = (
     "malformed Liberty (an unclosed group, a missing ';', a repeated "
     "singleton attribute), timing tables whose entries are not finite numbers or "
     "whose values do not match index_1 x index_2, and -- with --lef -- the "
-    "pin names a LEF MACRO and the cell of the same name do not share. "
+    "pin names a LEF MACRO and the cell of the same name do not share; with "
+    "--check-area, a cell area that differs from its MACRO's SIZE. "
     "Runs offline: no PDK, no design, no OpenROAD. Exits 1 when the report "
     "contains a finding. See docs/cli/liberty.md."
 )
@@ -76,6 +78,26 @@ def add_liberty_parser(
         help=(
             "path to a LEF file; each MACRO in it is compared with the "
             "Liberty cell of the same name in every file, pin by pin"
+        ),
+    )
+    check_parser.add_argument(
+        "--check-area",
+        action="store_true",
+        default=False,
+        help=(
+            "with --lef: also compare each cell's area (um^2) with its "
+            "MACRO's SIZE (width x height), within --area-tolerance"
+        ),
+    )
+    check_parser.add_argument(
+        "--area-tolerance",
+        metavar="REL",
+        type=float,
+        default=None,
+        help=(
+            "relative tolerance for --check-area, as a fraction of the LEF "
+            f"area (default {DEFAULT_AREA_TOLERANCE * 100:g}%%); requires "
+            "--check-area"
         ),
     )
     _add_format_arg(check_parser)

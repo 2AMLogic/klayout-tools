@@ -9,13 +9,13 @@ check's own marker attribute. The reported instance cases are in
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import pytest
 
 from klayout_tools import equiv, equiv_opaque, equiv_yosys
 from klayout_tools.equiv_errors import EquivError
+from klayout_tools.equiv_snapshot import PinnedReads
 from test_equiv_opaque_cut import _SEQ
 from test_equiv_opaque_cut import _request as _cut_request
 from test_equiv_opaque_instances import ENGINES, _run, needs_yosys
@@ -185,19 +185,19 @@ def test_aliases_of_one_source_are_copied_at_one_revision(
             "blackbox_verilog": ["bb.v"],
         }
     path = _write_request(tmp_path / "eq.json", request)
-    copy, swaps = shutil.copyfile, []
+    copy, swaps = PinnedReads.copy, []
 
-    def swapping_copy(source, destination, **kwargs):
-        if str(source) != str(tmp_path / "gate.v") or (swaps and not persists):
-            return copy(source, destination, **kwargs)
+    def swapping_copy(self, source, destination):
+        if source != str(tmp_path / "gate.v") or (swaps and not persists):
+            return copy(self, source, destination)
         swaps.append(source)
         _swap(*dirs)
         try:
-            return copy(source, destination, **kwargs)
+            return copy(self, source, destination)
         finally:
             _unswap(*dirs)
 
-    monkeypatch.setattr(shutil, "copyfile", swapping_copy)
+    monkeypatch.setattr(PinnedReads, "copy", swapping_copy)
 
     if persists:
         with pytest.raises(EquivError, match="read at one revision"):
