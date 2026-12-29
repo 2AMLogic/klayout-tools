@@ -262,6 +262,7 @@ def _side_prep_lines(
     extra_opt: bool = False,
     coalesce: bool = True,
     keep_x: bool = False,
+    accesses_json_path: str | None = None,
 ) -> list[str]:
     """Elaborate one side, or load the design already validated for the
     opaque cut or inspected by the opaque-instance check.
@@ -274,7 +275,9 @@ def _side_prep_lines(
     flip-flops whose inputs are visibly identical, and `opt_clean` drops unused
     ones. ``coalesce=False`` omits it, keeping every register as stored.
     ``keep_x`` elaborates without folding unknowns away
-    (:func:`~klayout_tools.equiv_policy.proc_lines`).
+    (:func:`~klayout_tools.equiv_policy.proc_lines`). ``accesses_json_path``
+    is where the flattened side is dumped before anything lowers or renames,
+    for :func:`~klayout_tools.equiv_policy.access_diagnostics`.
     """
     if side.get("opaque_cut"):
         if not extra_opt:
@@ -294,15 +297,20 @@ def _side_prep_lines(
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs
         # only (#11164) and still reject writable memories.
-        lines.append("memory_map" if extra_opt else "memory_map -rom-only")
+        memory_map = "memory_map" if extra_opt else "memory_map -rom-only"
         # A retained instance can hide differences from equiv_make (#10919).
-        lines += [
-            "opt_clean",
+        flatten = [
             "setattr -mod -unset keep_hierarchy",
             "setattr -unset keep_hierarchy */*",
             flatten_command(side),
-            "opt_clean",
         ]
+        if accesses_json_path is None:
+            lines += [memory_map, "opt_clean", *flatten, "opt_clean"]
+        else:
+            # Flattened first, so an index is traced to the top's inputs, and
+            # not cleaned, which would drop the net that names a write's index.
+            dump = f"write_json {yosys_path_token(accesses_json_path)}"
+            lines += [*flatten, dump, memory_map, "opt_clean"]
         if extra_opt and coalesce:
             lines.append("opt -noff")
         lines += _port_rename_lines(label, side["top"], port_map)

@@ -31,8 +31,9 @@ from .equiv_opaque_check import OpaqueStop, opaque_check
 from .equiv_pdk import _PdkLiberty
 from .equiv_policy import (
     UNDEF_SAT_FLAGS,
+    X_LATCH_HINT,
     ComparisonPolicy,
-    tristate_diagnostic,
+    refuse_unmodelled,
 )
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_report import _build_report
@@ -46,6 +47,11 @@ from .equiv_yosys import (
     _write_yosys_log,
     _YosysRunResult,
 )
+
+
+def _accesses_path(netlist_path: str, label: str) -> str:
+    """Where a side is dumped as elaborated, beside the netlist."""
+    return os.path.join(os.path.dirname(netlist_path), f"equiv_accesses_{label}.json")
 
 
 def _write_script(
@@ -90,7 +96,14 @@ def _write_script(
     lines: list[str] = []
 
     for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, keep_x=bool(sat_flags))
+        accesses = _accesses_path(netlist_path, label) if sat_flags else None
+        lines += _side_prep_lines(
+            label,
+            side,
+            port_map,
+            keep_x=bool(sat_flags),
+            accesses_json_path=accesses,
+        )
 
     lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
@@ -323,6 +336,8 @@ def _judge_proof(
             message = _sequential_error_message(run.stdout, run.stderr)
             if message is None:
                 message = yosys_error_message(run.stdout, run.stderr, run.returncode)
+            elif ignore_gold_x or three_valued:
+                message += X_LATCH_HINT
             raise EquivError(message)
         diagnostics = [opaque]
     else:
@@ -356,24 +371,6 @@ def _judge_proof(
                 status = "inconclusive"
 
     return status, counterexample, diagnostics
-
-
-def _refuse_tristate(
-    status: str,
-    counterexample: dict[str, Any] | None,
-    diagnostics: list[dict[str, str]],
-    sides_path: str | None,
-) -> tuple[str, list[dict[str, str]]]:
-    """``inconclusive`` for a three-valued verdict a ``z`` undermines
-    (``sides_path`` is ``None`` outside that mode). A counterexample the replay
-    confirmed is evidence of its own and stands."""
-    confirmed = (counterexample or {}).get("confirmed_by_simulation") is True
-    if sides_path is None or status == "inconclusive" or confirmed:
-        return status, diagnostics
-    diagnostic = tristate_diagnostic(sides_path, status)
-    if diagnostic is None:
-        return status, diagnostics
-    return "inconclusive", [*diagnostics, diagnostic]
 
 
 def run_combinational(
@@ -448,8 +445,13 @@ def run_combinational(
             request_dir=request_dir,
             confirm_fn=confirm_fn,
         )
-        status, diagnostics = _refuse_tristate(
-            status, counterexample, diagnostics, sides_path
+        labels = ("gold", "gate") if ignore_gold_x or policy.three_valued else ()
+        status, diagnostics = refuse_unmodelled(
+            status,
+            counterexample,
+            diagnostics,
+            sides_path,
+            [_accesses_path(proof.netlist_path, label) for label in labels],
         )
 
     gold_x_outputs = None

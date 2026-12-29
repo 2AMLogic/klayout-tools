@@ -91,12 +91,28 @@ def tokenize_assumption(expression: str) -> list[tuple[str, str]]:
 
 def proc_lines(keep_x: bool) -> list[str]:
     """The script lines that lower processes. ``keep_x`` is for a proof that
-    models unknowns: ``proc``'s closing ``opt_expr`` rewrites ``v & ~v`` to
-    ``0`` even where ``v`` is ``x``. Only the logic behind a memory's initial
-    contents is still folded, because Yosys requires it to be constant."""
+    models unknowns, where ``proc`` must read them as simulation does:
+
+    * ``-ifx``: an ``x`` condition takes ``else``, and an ``x`` selector
+      reaches ``default`` -- otherwise removed as dead where the listed values
+      cover every ``0``/``1`` pattern;
+    * ``-norom``: a ``case`` stays muxes, not a ROM that
+      :func:`access_diagnostics` would have to reject;
+    * ``-noopt``: the closing ``opt_expr`` rewrites ``v & ~v`` to ``0`` even
+      where ``v`` is ``x``. Only the logic behind a memory's initial contents
+      is still folded, because Yosys requires it to be constant."""
     if not keep_x:
         return ["proc"]
-    return ["proc -noopt", "opt_expr -keepdc t:$meminit* %ci*"]
+    return ["proc -ifx -norom -noopt", "opt_expr -keepdc t:$meminit* %ci*"]
+
+
+#: Added to the sequential-cell error of a proof that models unknowns, where
+#: ``proc -ifx`` finds latches the default comparison does not.
+X_LATCH_HINT = (
+    f" Under {THREE_VALUED_FIELD!r} or 'ignore_gold_x', a case without a "
+    "default is a latch even if it lists every 0/1 value, because it holds "
+    "its previous value when the selector is x: add a default."
+)
 
 
 @dataclass(frozen=True)
@@ -169,6 +185,106 @@ def differing_outside_shared_x(
         )
 
     return [name for name in names if _differs(name)]
+
+
+#: The net holding the bit index of a write such as ``y[i] = d`` whose ``i`` is
+#: not a constant, as Yosys names it (``flatten`` prefixes the instance).
+_WRITE_INDEX_NET = "$0$bitselwrite$pos$"
+
+_UNMODELLED_ACCESS = {
+    "memory_read_unsupported": "a memory read whose address can be x or out of "
+    "range (only an address wired to inputs or constants, always in range, is "
+    "known not to)",
+    "variable_write_unsupported": "a write through a bit index that can be x "
+    "(only an index wired to inputs or constants is known not to)",
+}
+
+
+def _unmodelled_accesses(module: dict[str, Any]) -> set[str]:
+    """The :data:`_UNMODELLED_ACCESS` codes ``module`` earns. Only a signal
+    wired to input bits and constants is known to be defined."""
+    inputs = {
+        bit
+        for port in module["ports"].values()
+        if port["direction"] == "input"
+        for bit in port["bits"]
+    }
+    defined = inputs | {"0", "1"}
+    found = {
+        "variable_write_unsupported"
+        for name, net in module.get("netnames", {}).items()
+        if _WRITE_INDEX_NET in name and not defined.issuperset(net["bits"])
+    }
+    for cell in module.get("cells", {}).values():
+        kind = cell["type"]
+        if not kind.startswith("$mem") or kind.startswith("$meminit"):
+            continue
+        if not kind.startswith("$memrd"):
+            found.add("memory_read_unsupported")
+            continue
+        memory = module["memories"][cell["parameters"]["MEMID"].lstrip("\\")]
+        address = cell["connections"]["ADDR"]
+        low = sum(1 << i for i, bit in enumerate(address) if bit == "1")
+        high = low + sum(1 << i for i, bit in enumerate(address) if bit in inputs)
+        first = memory["start_offset"]
+        if (
+            not defined.issuperset(address)
+            or low < first
+            or high >= first + memory["size"]
+        ):
+            found.add("memory_read_unsupported")
+    return found
+
+
+def access_diagnostics(json_paths: list[str]) -> list[dict[str, str]]:
+    """Why a proof that models unknowns cannot stand for an indexed access.
+    ``json_paths`` dump each flattened side as elaborated. ``memory_map`` turns
+    a memory read into muxes, where an out-of-range address picks a stored word
+    and an ``x`` address the word both branches agree on; simulation reads
+    ``x``. A write through an ``x`` bit index is lowered to shifts that make
+    the whole vector ``x``; simulation writes nothing."""
+    try:
+        found: set[str] = set()
+        for path in json_paths:
+            with open(path, encoding="utf-8") as handle:
+                modules = json.load(handle)["modules"]
+            found = found.union(*map(_unmodelled_accesses, modules.values()))
+    except (OSError, ValueError, KeyError) as exc:
+        raise EquivError(f"could not read the designs yosys wrote: {exc}") from exc
+    return [
+        {
+            "severity": "error",
+            "code": code,
+            "message": f"request.{THREE_VALUED_FIELD} and request.ignore_gold_x "
+            f"cannot model {reason}: the proof is inconclusive, not 'equivalent'",
+        }
+        for code, reason in _UNMODELLED_ACCESS.items()
+        if code in found
+    ]
+
+
+def refuse_unmodelled(
+    status: str,
+    counterexample: dict[str, Any] | None,
+    diagnostics: list[dict[str, str]],
+    sides_path: str | None,
+    access_paths: list[str],
+) -> tuple[str, list[dict[str, str]]]:
+    """``inconclusive`` for a verdict an indexed access (``access_paths``,
+    empty unless unknowns are modelled) or a three-valued ``z``
+    (``sides_path``, ``None`` outside that mode) undermines. A counterexample
+    the replay confirmed stands beside a ``z``, but not beside an access: the
+    replay runs the netlists in which that access is already lowered."""
+    if status == "inconclusive":
+        return status, diagnostics
+    confirmed = (counterexample or {}).get("confirmed_by_simulation") is True
+    found = access_diagnostics(access_paths)
+    if not found and sides_path is not None and not confirmed:
+        diagnostic = tristate_diagnostic(sides_path, status)
+        found = [] if diagnostic is None else [diagnostic]
+    if not found:
+        return status, diagnostics
+    return "inconclusive", [*diagnostics, *found]
 
 
 def _literal_z_bits(module: dict[str, Any]) -> set[tuple[str, int]]:

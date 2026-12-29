@@ -9,5 +9,8 @@
   default is unchanged and still solves an `x` that comes out of logic as `0`.
   The report echoes either field, `--check` / `--rerun` report a changed one as
   drift, and `"yosys-sequential"` refuses both. Both combine with
-  `ignore_gold_x` (#11742). Note that both names were
+  `ignore_gold_x` (#11742). Under either of those two, a `case` without a
+  `default` is refused as a latch, and a memory read whose address can be `x`
+  or out of range, or a bit-index write whose index can be `x`, is
+  `"inconclusive"`. Note that both names were
   previously ignored: a request that already carried one now has it applied.
