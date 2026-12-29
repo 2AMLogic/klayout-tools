@@ -1,5 +1,5 @@
 """The ``--negative-control`` run both ``klt drc`` engines share (issues
-#3076, #4320, #8218).
+#3076, #4320, #8218, #11765).
 
 A known-bad fixture the same deck must flag is proof the deck actually
 executed, so a vacuously clean verdict cannot pass for a real one. Both
@@ -9,7 +9,10 @@ its own top cell name therefore failed the whole run with ``top cell not
 found in stream: <TOP>`` -- an error naming the real input's cell, with
 nothing to say the control was what failed. :func:`resolve_control_top`
 falls back to the fixture's sole top cell and :func:`naming_control_errors`
-names the fixture in every other error its run raises; grading the findings
+names the fixture in every other error its run raises. A native deck can also
+read the top cell's name from a ``-rd`` global of its own; the caller names it
+(``--negative-control-top-var``) and only that variable is re-pointed at the
+fixture's cell (:func:`repointed_top_var`). Grading the findings
 (:func:`_grade_negative_control`) lives here too. Split out of ``drc.py``
 and ``drc_klayout_engine.py`` because both sit just under their per-file
 size ceiling (``scripts/check_file_size_baseline.py``).
@@ -73,11 +76,49 @@ def naming_control_errors(control_path: str) -> Iterator[None]:
         raise
 
 
+def repointed_top_var(
+    control_path: str,
+    layout_path: str,
+    deck_vars: dict[str, str] | None,
+    top_var: str,
+) -> dict[str, str]:
+    """The ``{top_var: cell}`` the control runs with in place of the real
+    run's value, or ``{}`` when the two agree (issue #11765).
+
+    ``top_var`` names the deck global that carries the top cell's name.
+    ``klt`` passes deck vars through as opaque ``-rd`` pairs and the name of
+    that global differs from deck to deck, so it is never guessed. It must be
+    one of the run's deck vars and its value a cell of ``layout_path``, the
+    layout under test: a rule switch such as ``feol=true`` is refused, never
+    rewritten, because the control's findings count as execution evidence for
+    the real run (issue #8979). The control's cell is chosen by
+    :func:`resolve_control_top`, as for ``--top``.
+    """
+    selected = (deck_vars or {}).get(top_var)
+    if selected is None:
+        raise DrcError(
+            f"--negative-control-top-var {top_var!r} is not one of this run's "
+            "deck vars -- pass --deck-var (request field 'deck_vars') with the "
+            "layout under test's top cell"
+        )
+    if load_layout(layout_path, DrcError).cell(selected) is None:
+        raise DrcError(
+            f"--negative-control-top-var {top_var!r} does not select a top "
+            f"cell: its value {selected!r} is not a cell of {layout_path!r}"
+        )
+    with naming_control_errors(control_path):
+        cell = resolve_control_top(control_path, selected)
+    return {} if cell is None or cell == selected else {top_var: cell}
+
+
 def run_negative_control(
     engine: Callable[..., dict[str, Any]],
     control_path: str,
     top: str | None,
     categories: list[str] | None,
+    *,
+    top_var: str | None = None,
+    layout_path: str | None = None,
     **engine_kwargs: Any,
 ) -> dict[str, Any]:
     """Run ``engine`` over the known-bad fixture at ``control_path`` and
@@ -91,13 +132,27 @@ def run_negative_control(
     the recorded ``--top``; otherwise it is exactly the block every report
     before #8218 carried, so existing reports and their ``--check --rerun``
     do not drift.
+
+    ``top_var`` (issue #11765, ``klayout`` engine only) names the deck var
+    that selects the top cell of ``layout_path``; :func:`repointed_top_var`
+    re-points that one variable for the control and leaves every other deck
+    var as it is. The block gains ``"deck_vars"`` only when the control ran
+    with a different value.
     """
+    changed: dict[str, str] = {}
+    if top_var is not None:
+        assert layout_path is not None
+        deck_vars = engine_kwargs["deck_vars"]
+        changed = repointed_top_var(control_path, layout_path, deck_vars, top_var)
+        engine_kwargs["deck_vars"] = {**deck_vars, **changed}
     with naming_control_errors(control_path):
         control_top = resolve_control_top(control_path, top)
         control = engine(control_path, top=control_top, **engine_kwargs)
     block = _grade_negative_control(control, control_path, categories)
     if control_top != top:
         block["top"] = control_top
+    if changed:
+        block["deck_vars"] = changed
     return block
 
 

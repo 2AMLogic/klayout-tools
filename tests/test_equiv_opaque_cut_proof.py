@@ -142,7 +142,10 @@ endmodule
 @needs_yosys
 @pytest.mark.parametrize("separator", [".", "/"])
 @pytest.mark.parametrize("other", ["different", "missing", "identical"])
-def test_cut_excludes_only_one_copy_of_a_shared_submodule(tmp_path, separator, other):
+@pytest.mark.parametrize("multi", [False, True], ids=["string", "list"])
+def test_cut_excludes_only_selected_copies_of_a_shared_submodule(
+    tmp_path, separator, other, multi
+):
     rtl = """\
 module sub(input clk, input [3:0] d, output [3:0] q);
   sram_256x32 u_m(.A(d), .clk(clk), .Q(q));
@@ -153,13 +156,23 @@ module seq(input clk, input [3:0] d, output [3:0] y);
   sub u_b(.clk(clk), .d(d), .q(unused));
 endmodule
 """
+    selected = f"u_a{separator}u_m"
+    if multi:
+        rtl = rtl.replace(
+            "  wire [3:0] unused;",
+            "  wire [3:0] unused, also_unused;\n"
+            "  sub u_c(.clk(clk), .d(d), .q(also_unused));",
+        )
     gate = rtl
     if other == "different":
         gate = rtl.replace("u_b(.clk(clk), .d(d)", "u_b(.clk(clk), .d(~d)")
     elif other == "missing":
         gate = rtl.replace("  sub u_b(.clk(clk), .d(d), .q(unused));", "")
     request = _request(
-        tmp_path, rtl=rtl, gate_rtl=gate, opaque_cut=f"u_a{separator}u_m"
+        tmp_path,
+        rtl=rtl,
+        gate_rtl=gate,
+        opaque_cut=[selected, f"u_c{separator}u_m"] if multi else selected,
     )
     if separator == "/":
         doc = json.loads(Path(request).read_text())

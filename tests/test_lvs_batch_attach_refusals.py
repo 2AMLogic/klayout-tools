@@ -78,16 +78,18 @@ def test_attach_refuses_a_job_submitted_from_another_request(
     assert len(_launches(fake)) == 1
 
 
-def test_attach_refuses_a_job_whose_flag_differ(repo, fake, capsys) -> None:
-    """``--omit-mismatches`` travels in the request: attaching without it
+@pytest.mark.parametrize("flag", ["--omit-mismatches", "--omit-net-correspondence"])
+def test_attach_refuses_a_job_whose_flag_differ(repo, fake, capsys, flag) -> None:
+    """The compaction flag travels in the request: attaching without it
     is another request, and the message names the field."""
-    _, payload = _run(capsys, _submit(repo, "--omit-mismatches"))
+    _, payload = _run(capsys, _submit(repo, flag))
 
     rc, error = _run(capsys, _attach(repo, payload["job_id"]))
 
     assert rc == 1
     assert error["error"]["code"] == ATTACH_MISMATCH
-    assert "omit_mismatches: True submitted, None given" in error["error"]["message"]
+    key = flag[2:].replace("-", "_")
+    assert f"{key}: True submitted, None given" in error["error"]["message"]
 
 
 def test_attach_refuses_a_request_naming_an_input_the_job_did_not_upload(

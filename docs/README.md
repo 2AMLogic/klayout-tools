@@ -82,6 +82,7 @@ docs/
     seam-check.md
     signoff.md
     sim.md
+    sim-reassess.md
     sim-replay.md
     size.md
     interface-check.md

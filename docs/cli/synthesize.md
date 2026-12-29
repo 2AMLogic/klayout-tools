@@ -1659,9 +1659,17 @@ is nothing to verify and `verification` is absent, like `reload_violations`.
 | `deltas` | `instances.by_type` counts cells in the two flat netlists and lists only the types whose count changed; `driver_resizes` names each resized driver. `area_um2` and `timing` are measured by OpenROAD sessions that give both netlists the same Liberty, LEF and clocks; `area_um2` is OpenROAD's design area. `worst_arrival_ns` is the latest arrival at the sink pins of the repaired nets; `setup_slack_ns` and `hold_slack_ns` are the design's worst slacks under `constraints.clocks`. A figure OpenSTA reports as infinity is unconstrained and is `null`, with no `delta`; a design without input and output delays on its paths usually has none. These compare the two netlists with pin capacitances only. They do not predict post-placement timing. |
 | `determinism` | The repair is repeated at `-threads 1` and `-threads 2`, and each export must be byte-identical to the one published. `sha256` is that export's digest. |
 
-OpenROAD's flat export of the mapped netlist, `<top>_preplacement.original.v`,
-is what `connectivity` and `scope` compare against; it and each session's
-script and report stay beside the mapped netlist, like the repair's own.
+For a hierarchical design, Yosys flattens the mapped netlist to
+`<top>_preplacement.flat.v` before OpenROAD reads it. This preserves
+feedthrough assignments from top-level ports to internal nets. The
+structural checks compare the candidate with a bitwise Yosys reference,
+`<top>_preplacement.original.v`, produced from the repair input. They follow
+assignments in the direction of the signal and reject a load that loses any
+of its drivers, including an internal driver of an `inout` port or of the
+loads it feeds. Pin directions come from the Liberty files, then from the
+macros' Verilog declarations (a caller's `verilog_blackbox` or the stub
+generated from LEF), which Yosys reads with `preplacement_macros.ys`. Loads
+already undriven in the mapped design can remain undriven.
 
 ### Hierarchical designs
 
@@ -1671,13 +1679,11 @@ with `/` as the separator (`flatten_separator` in
 `preplacement_equiv/request.json`, see [`klt equiv`](equiv.md#request)) so the
 two spellings pair. A flat mapped netlist gets the same request as before.
 
-That pairing needs every object to keep its own name once the hierarchy is
-joined. An escaped identifier may itself contain `/`, and a name such as
-`\u_bank/r0` beside an instance `u_bank` with a net `r0` would make OpenROAD
-write two objects under one name. Synthesis fails on such a netlist, naming
-both, before anything is compared; rename one of them. Names containing `.`
-(generate blocks, for example) or `/` that collide with nothing work as they
-are.
+That pairing requires unique names after flattening. An escaped identifier
+may itself contain `/`. For example, a top-level net named `\u_bank/r0`
+and a net named `r0` inside instance `u_bank` both map to `u_bank/r0`.
+Verification reports both objects and asks you to rename one. Names containing
+`.` (as in generate blocks) or `/` are supported when they are unambiguous.
 
 ### Structural fallback for an inconclusive proof
 
@@ -1708,11 +1714,9 @@ report that carries a counterexample: `klt equiv` uses that verdict for a
 difference its simulation replay did not reproduce, which is evidence against
 the export rather than a proof out of reach.
 
-What this rests on is weaker than a proof. The two checks compare the export
-with OpenROAD's **own** flat export of the mapped netlist, so they trust
-OpenROAD's reading of it. They compare a resized cell's pins, directions and
-output functions, not its sequential state tables, so for a flip-flop or latch
-driver they trust the resizer's choice of an equivalent cell.
+The structural checks compare a resized cell's pins, directions and output
+functions. For flip-flop or latch drivers, they rely on the resizer to
+choose a cell with equivalent sequential state tables.
 
 Where an output has no Liberty `function` (a hard macro, or a cell described
 only by `state_function`) there is nothing to compare, so the fallback fails an
@@ -2133,9 +2137,10 @@ instead of failing to elaborate (`Module ... is not part of the design`):
   To prove the logic *around* an instantiated macro, run `klt equiv` on the
   request this gate wrote (`equiv_request_<hdl_toplevel>.json` in the run
   directory, kept with the other artifacts) with `"engine":
-  "yosys-sequential"` and `"opaque_cut": "<instance name>"` added -- see
-  [`klt equiv`](equiv.md)'s "Proving around one macro". The gate itself does
-  not pass `opaque_cut` through.
+  "yosys-sequential"` and `"opaque_cut": "<instance name>"` (a list of
+  names for several macros, issue #11639) added -- see
+  [`klt equiv`](equiv.md)'s "Proving around one macro or several". The gate
+  itself does not pass `opaque_cut` through.
 
 A request with neither a library cell named in its RTL nor a `macros[]` entry
 produces the same equivalence request and scripts as before.

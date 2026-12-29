@@ -193,9 +193,13 @@ SDF_DIAGNOSTIC_LINE_RE = re.compile(r"^SDF (?:WARNING|ERROR): .+?:\d+: .+$")
 #: the spliced-in line's own ``<file>:<line>:`` satisfying the locator. Keying
 #: on the interleaved writer's signature rather than on a second locator
 #: makes the result independent of path length and of which log line lands.
+#:
+#: Only the time's last digit is matched, with nothing required before it
+#: (issue #11817): cocotb right-aligns ``<sim-time><unit>`` in 11 columns, so
+#: from 100000.00 ns there is no leading space and the time is glued onto
+#: whatever precedes the cut, which may itself end in a digit or ``.``.
 SDF_SPLICED_LOG_HEADER_RE = re.compile(
-    r"\s\d+(?:\.\d+)?\s?(?:fs|ps|ns|us|ms|s)\s+"
-    r"(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+\S+"
+    r"\d\s?(?:fs|ps|ns|us|ms|s)\s+(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+\S+"
 )
 
 #: The ``environment.sdf.dropped`` class counting the zero-delay
