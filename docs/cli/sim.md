@@ -15487,8 +15487,12 @@ pin when supplied. Without enforcement the comparison remains advisory.
 
 When a worker runs staged models, its image stamp cannot establish the
 revision of the executed files. The required stamp check then reports
-`not_comparable` with reason `models_staged`. The individual file digest
-comparison remains available as `worker_environment.staged_model_comparison`.
+`not_comparable` with reason `models_staged`. A corner request that asks
+for both is refused before launch rather than run to that end ("Refused
+before launch" below); grading still ends this way when an `--attach`
+collects a job that was submitted with both by an earlier klt. The
+individual file digest comparison remains available as
+`worker_environment.staged_model_comparison`.
 A deck-list unit that executes one of its own declared `inputs[]` is the
 same case (issue [#7981](https://github.com/2AMLogic/klayout-tools/issues/7981),
 `stamp_scope: "image"`): the required check reports
@@ -15511,6 +15515,29 @@ corner and deck-list requests, including under `--dry-run`, `--resume` and
 refused: `--submit-only`, which grades nothing and leaves the expected stamp to
 the collecting invocation, and `--attach`, which collects an already-submitted
 job and fails closed in grading.
+
+The gate cannot be combined with `options.stage_model_inputs` on a corner
+request (issue
+[#11965](https://github.com/2AMLogic/klayout-tools/issues/11965)). The worker
+then executes the staged files rather than its image's PDK, so the image stamp
+could never stand for the revision that ran; such a run used to launch anyway
+and end every unit `pdk_stamp_not_comparable` (`models_staged`), printing the
+same stamp as both observed and expected. klt now refuses it before anything
+is uploaded or submitted, saying the two options cannot be combined rather
+than reporting a stamp comparison. The refusal applies with the gate from
+`--require-pdk-match` or `options.require_pdk_match`, with or without a
+`models.pdk_expect` pin, under `--dry-run` and `--resume`, and to a
+`--batch-set` member (the whole set is refused). Unlike the no-stamp case,
+`--submit-only` is refused too: the collecting invocation grades the same
+request, so nothing it could hold would satisfy the gate. An `--attach` that
+only collects is not refused. One that would have to launch a shard, because
+an interrupted submit left it unstarted, is: no instance is launched for it,
+its job ID stays in the shard map, and `--attach <shard map> --collect-partial`
+still collects the launched shards. To grade the revision that ran, unset
+`options.stage_model_inputs`; to run your own model files, drop the gate and
+compare the staged-file digests in
+`worker_environment.staged_model_comparison`. Both mean a new submission.
+Deck-list requests are not affected: they never stage.
 
 **Deck-list requests.** The policy is the submitter's: it is never sent to
 the worker, and `--submit-only` grades nothing — the check runs when the job
@@ -18720,7 +18747,8 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `singular_matrix`  | A `Warning: singular matrix` line.                                          |
 | `timestep_too_small` | ngspice's own transient abort, `Timestep too small; time = <t>, timestep = <dt>: trouble with node "<node>"` (issue [#2918](https://github.com/2AMLogic/klayout-tools/issues/2918)). Carries additional `time_s` (number \| null: simulation time of the abort), `timestep_s` (number \| null: the timestep ngspice had shrunk to) and `node` (string \| null: the node/branch ngspice blamed, e.g. `"vctl#branch"`) fields — each `null` when ngspice's line omitted that part — repeated in `message`. Surfaced from the log the classifier already reads, so `keep_artifacts` is not needed to see it. Always `error`, **never** downgraded by the stepping-recovery rule below: it is a terminal abort, not recovery narration. Previously such a run surfaced only as one `measurement` diagnostic per `.meas`. See "Known limitation: `trnoise()` with non-DC control sources" below for the commonest trigger, and "Transient startup failure after source stepping" for a transient that never started. |
 | `nonconvergence`   | Iteration-limit / gmin-stepping / source-stepping / time-step-too-small text (Xyce's `Time step too small`; ngspice's own `Timestep too small` abort is `timestep_too_small` above). |
-| `dc_homotopy_recovery` | **Emitted, never selectable.** ngspice explicitly completed a DC operating-point stepping method. The `recovered_via` field names the last completed method (`dynamic_gmin_stepping`, `true_gmin_stepping`, `spice3_gmin_stepping`, or `source_stepping`). Its message lists the attempts since the previous completed method, in engine order. This informational diagnostic is appended after grading, so it never changes status and cannot be selected in `options.fail_on_diagnostic`. |
+| `dc_homotopy_recovery` | **Emitted, never selectable.** ngspice explicitly completed a DC operating-point stepping method. The `recovered_via` field names the last completed method (`dynamic_gmin_stepping`, `true_gmin_stepping`, `spice3_gmin_stepping`, or `source_stepping`). For a named analysis step, `step` identifies the step. The message lists earlier attempts from the same step since the previous recovery, in engine order. This informational diagnostic is appended after grading, so it never changes status and cannot be selected in `options.fail_on_diagnostic`. |
+| `transient_op_recovery` | ngspice reported that its transient operating-point fallback finished successfully. The resulting point may differ from a DC equilibrium. This `info` diagnostic carries `recovered_via: "transient_op"`. A scalar analysis reports it once per corner. In an `analysis_steps[]` request, each affected step gets a diagnostic with its name in `step`. Select `--fail-on-diagnostic transient_op_recovery` or add the code to `options.fail_on_diagnostic` to grade an otherwise passing or failing corner `inconclusive`. Ordinary gmin or source stepping alone does not trigger this code. |
 | `missing_include`  | ngspice's own `Error: Could not find include file ...` — a `.include`/`.inc` target that did not resolve. Everything downstream of it (missing devices, then `.meas` cards finding no vector) reads like a broken circuit, so it gets its own code rather than surfacing only as measurement failures ([#2485](https://github.com/2AMLogic/klayout-tools/issues/2485)). For an off-host backend this is now unreachable by construction — the include closure is staged, or the submit is refused (see "Off-host backends stage the netlist's `.include` closure" above). |
 | `netlist`          | A top-level `Error:` line naming a syntax/unknown/undefined/parse/subckt problem. Also the engine's run-time refusal of a request directive the corner deck applied, each message naming the refused target and what the corner therefore simulated, and each grading the corner `error`: an `alterparam` that no top-level `.param` answers (see `corners.params` above), or an `alter` of a target ngspice has no device for (`Error: no such device or model name <name>` -- a behavioural resistor, a `.param`-only or hierarchical supply key; issue [#12014](https://github.com/2AMLogic/klayout-tools/issues/12014), see `analysis_steps[].alter` above). A rejected `alter` is attributed by name against the corner deck's own `alter` targets, so the same log line from a `print @dev[param]` readback is never reported under this code. |
 | `model_bin_range`  | ngspice's own `Error: could not find a valid modelname` — undiagnostic on its own; enriched with the netlist's likely culprit instance (largest `w` as written, without `m=`) when one is found. See "Model bin-range diagnostic" below. |

@@ -56,7 +56,9 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs", "odb_content_
 #: (``def_path``/``unrouted_def_path``/``gds_path``/``verilog_path``, at the
 #: top level, under ``power.placed``, and inside every ``corner_runs[]``
 #: entry), ``corner_runs[].output_dir``, ``macros[].lef``/``.lib``, and
-#: ``spef_sta.spef_path``/``.sdf_path``. Message prose that embeds a path
+#: ``spef_sta.spef_path``/``.sdf_path`` and each ``route_checkpoints[]``
+#: entry's ``odb_path``/``drc_report_path`` (issue #11979). Message prose
+#: that embeds a path
 #: (``warnings[]``, ``power.placed.unavailable_reason``) is deliberately not
 #: reduced: it is prose, not a path field, and re-scraping embedded paths
 #: would re-implement the consumer's scrub -- the approach issue #5863
@@ -77,6 +79,7 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "sdf_path",
         "library_limit_report_path",
         "antenna_report_path",
+        "drc_report_path",
     }
 )
 

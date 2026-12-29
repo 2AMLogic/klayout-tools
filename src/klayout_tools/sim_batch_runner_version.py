@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 
-from . import _warn
+from . import _warn, sim_batch_pdk
 from .sim_batch_contract import BATCH_RUNNER_MISMATCH_CODE
 from .sim_batch_contract_spec import _runner_gate_release
 from .sim_batch_image import separate_image_profile
@@ -48,7 +48,8 @@ RECOVERY = RunnerGate(
 
 
 class RecoveryPreflight:
-    """Check the pointer once, when the first shard proves it needs a launch."""
+    """Check the request and the pointer once, when the first shard proves it
+    needs a launch."""
 
     def __init__(self, request: dict[str, Any], config: BatchConfig) -> None:
         self._request = request
@@ -60,15 +61,18 @@ class RecoveryPreflight:
         self.refusal: SimError | None = None
 
     def admit(self, confirm_unstarted: Callable[[], None]) -> None:
-        """Assess the pointer once, then probe this shard again: the read, or
-        the wait for another shard's, outdates the earlier probe. A shard that
-        started meanwhile leaves through ``confirm_unstarted`` to be collected,
-        neither launched nor refused."""
+        """Assess the request and then the pointer once, then probe this shard
+        again: the read, or the wait for another shard's, outdates the earlier
+        probe. A shard that started meanwhile leaves through
+        ``confirm_unstarted`` to be collected, neither launched nor refused.
+        A gated request with staged models is refused without a pointer read
+        (issue #11965)."""
         from .sim_batch import _check_published_runner
 
         with self._lock:
             if not self._checked:
                 try:
+                    sim_batch_pdk.require_gradable_launch(self._request)
                     _check_published_runner(self._request, self._config, RECOVERY)
                 except SimError as exc:
                     self._error = exc
