@@ -15,6 +15,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from helpers.sdf_cell_arcs import discarded_arcs, whole_vector_arcs
 from klayout_tools import functional_verification_sdf as sdf
 from klayout_tools import functional_verification_sdf_module_index as module_index
 
@@ -303,11 +304,10 @@ class _CountingRe:
         return wrapped
 
 
-def _scans_while_collecting(monkeypatch, tmp_path, cells: int) -> tuple[int, set[str]]:
+def _count_scans(monkeypatch, run):
     """How many unanchored ``finditer``/``search`` passes over the sources
-    the pass made while classifying ``cells`` cells, and what it returned:
-    counted through the module's ``re`` and its compiled patterns, never
-    by the clock."""
+    ``run()`` made, and what it returned: counted through the modules' ``re``
+    and their compiled patterns, never by the clock."""
     compiled: list[Mock] = []
     regex = _CountingRe(compiled)
     header = Mock(wraps=module_index._VERILOG_MODULE_HEADER_RE)
@@ -317,13 +317,22 @@ def _scans_while_collecting(monkeypatch, tmp_path, cells: int) -> tuple[int, set
     monkeypatch.setattr(module_index, "_VERILOG_ENDMODULE_RE", endmodule)
     monkeypatch.setattr(sdf, "re", regex)
 
-    sources = _write_sources(tmp_path / str(cells), cells)
-    names = sdf._collect_sdf_physical_only_instances(sources, "top")
+    result = run()
     scans = header.finditer.call_count + endmodule.finditer.call_count
     scans += sum(
         pattern.finditer.call_count + pattern.search.call_count for pattern in compiled
     )
-    return scans, names
+    return scans, result
+
+
+def _scans_while_collecting(monkeypatch, tmp_path, cells: int) -> tuple[int, set[str]]:
+    """The scans the physical-only pass made while classifying ``cells``
+    cells, and the instance names it returned."""
+    sources = _write_sources(tmp_path / str(cells), cells)
+    return _count_scans(
+        monkeypatch,
+        lambda: sdf._collect_sdf_physical_only_instances(sources, "top"),
+    )
 
 
 def test_classifying_every_cell_reads_each_source_once(monkeypatch, tmp_path):
@@ -369,3 +378,99 @@ def test_the_collectors_shape_with_per_instance_wrappers(tmp_path):
     assert sdf._collect_sdf_physical_only_instances(
         [str(source), str(generated)], "top"
     ) == {"ant0", "ant1", "ant2"}
+
+
+#: A cell body each of the two IOPATH arc drops (issue #12054) acts on.
+_IFNONE_EDGE = (
+    "  input A;\n  output Z;\n  specify\n"
+    "    ifnone (posedge A => (Z:A)) = (1,1);\n  endspecify\n"
+)
+_WHOLE_BUS = (
+    "  input A;\n  output [1:0] Z;\n  specify\n    (A *> Z) = (1,1);\n  endspecify\n"
+)
+
+
+def _module(name: str, body: str) -> str:
+    return f"module {name} (A, Z);\n{body}endmodule\n"
+
+
+def _scans_while_dropping(monkeypatch, path, drop, body, destination, cells):
+    """The scans ``drop`` made over two sources while looking up ``cells``
+    distinct ``CELLTYPE`` names, and how many entries it removed."""
+    path.mkdir()
+    models = path / "cells.v"
+    models.write_text(
+        "".join(_module(f"cell{index}", body) for index in range(cells)),
+        encoding="utf-8",
+    )
+    library = path / "lib.v"
+    library.write_text(_module("lib", body), encoding="utf-8")
+    annotations = path / "route.sdf"
+    annotations.write_text(
+        "(DELAYFILE\n"
+        + "".join(
+            f'(CELL (CELLTYPE "cell{index}") (INSTANCE u{index})\n'
+            f" (DELAY (ABSOLUTE (IOPATH A {destination} (1) (1)))))\n"
+            for index in range(cells)
+        )
+        + ")\n",
+        encoding="utf-8",
+    )
+    scans, result = _count_scans(
+        monkeypatch, lambda: drop(str(annotations), [str(models), str(library)])
+    )
+    return scans, result[1]
+
+
+@pytest.mark.parametrize(
+    ("drop", "body", "destination"),
+    [
+        pytest.param(
+            sdf._drop_sdf_unsupported_edge_modpath_iopaths,
+            _IFNONE_EDGE,
+            "Z",
+            id="ifnone_edge",
+        ),
+        pytest.param(
+            sdf._drop_sdf_bit_selected_bus_iopaths,
+            _WHOLE_BUS,
+            "Z[0]",
+            id="bus_bit_select",
+        ),
+    ],
+)
+def test_an_arc_drop_reads_each_source_once(
+    monkeypatch, tmp_path, drop, body, destination
+):
+    """One header pass and one ``endmodule`` pass per source, however many
+    cell types the SDF names."""
+    few, many = (
+        _scans_while_dropping(
+            monkeypatch, tmp_path / str(cells), drop, body, destination, cells
+        )
+        for cells in (8, 200)
+    )
+
+    assert few == (2 * 2, 8)
+    assert many == (2 * 2, 200)
+
+
+@pytest.mark.parametrize(
+    ("arcs", "body", "other_path"),
+    [
+        pytest.param(discarded_arcs, _IFNONE_EDGE, "(A => Z)", id="ifnone_edge"),
+        pytest.param(whole_vector_arcs, _WHOLE_BUS, "(A => Z[0])", id="whole_bus"),
+    ],
+)
+def test_an_arc_lookup_combines_the_definitions_in_every_source(arcs, body, other_path):
+    """A second definition's path disqualifies the arc, and an unparseable
+    path in any definition empties the cell, whichever source comes first."""
+    model = _module("cell", body)
+    elsewhere = _module("unrelated", body)
+    second = model.replace("endspecify", f"{other_path} = (1,1);\n  endspecify")
+    unparseable = model.replace("endspecify", "(A => ) = (1,1);\n  endspecify")
+
+    assert arcs("cell", [model, elsewhere]) == {("A", "Z")}
+    for other in (second, unparseable):
+        assert arcs("cell", [model, other]) == set()
+        assert arcs("cell", [other, model]) == set()
