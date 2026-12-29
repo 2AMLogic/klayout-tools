@@ -26,6 +26,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from helpers.batch_status_fakes import missing_until_launched
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
     fail_shard_uploads,
@@ -1967,7 +1968,7 @@ def test_run_sim_batch_accepts_an_analysis_steps_request(tmp_path, monkeypatch):
 
 def test_run_sim_batch_and_remote_report_structure(tmp_path, monkeypatch):
     """Batch and SSH share corner results and report keys except for the closure
-    scope. Only the fresh single batch job uploads the captured inputs.
+    scope and each batch corner's own ``job_id`` (#11576); only the batch job uploads.
     """
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
@@ -1994,9 +1995,9 @@ def test_run_sim_batch_and_remote_report_structure(tmp_path, monkeypatch):
     remote_result = sim.run_sim(str(_write_request(tmp_path, remote_request)))
 
     assert set(batch_report) == set(remote_result)
-    assert batch_report["corners"] == remote_result["corners"]
-    batch_env = batch_report["environment"]
-    ssh_env = remote_result["environment"]
+    batch_env, ssh_env = batch_report["environment"], remote_result["environment"]
+    corners, job = remote_result["corners"], batch_env["remote"]["job_id"]
+    assert batch_report["corners"] == [c | {"job_id": job} for c in corners]
     assert batch_env["netlist_closure_scope"] == "staged"
     assert "netlist_closure_scope" not in ssh_env
     assert batch_env.keys() - {"netlist_closure_scope"} == ssh_env.keys()
@@ -6503,8 +6504,7 @@ def test_prelaunch_refuses_dual_injection_on_an_old_image_even_under_warn(
 
 
 def _split_runner(monkeypatch):
-    """A fake transport that answers each uploaded shard request with a
-    report naming exactly the units that shard was sent."""
+    """A fake transport: each shard's report names exactly the units it was sent."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -6524,7 +6524,7 @@ def _split_runner(monkeypatch):
             }
         return runner(argv, timeout_s)
 
-    monkeypatch.setattr(sb, "_run_subprocess", _capture)
+    monkeypatch.setattr(sb, "_run_subprocess", missing_until_launched(_capture))
     return runner, shard_sizes
 
 
@@ -7110,7 +7110,7 @@ def test_manifest_entry_is_written_before_the_shard_is_submitted(tmp_path, monke
     _, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
     seen: list[str] = []
 
-    def _killed_submit(config, job_id, spec, *, runner=None):
+    def _killed_submit(config, job_id, spec, **kwargs):
         seen.append(job_id)
         assert job_id in manifest_path.read_text()
         raise sb.BatchError("client died")
@@ -7413,7 +7413,7 @@ def test_shard_map_records_every_shard_before_the_first_submit(tmp_path, monkeyp
     _, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
     seen: list[list[dict]] = []
 
-    def _first_submit(config, job_id, spec, *, runner=None):
+    def _first_submit(config, job_id, spec, **kwargs):
         seen.append(json.loads(manifest_path.read_text())["shards"])
         raise sb.BatchError("client died")
 
@@ -7826,7 +7826,7 @@ def test_refused_shard_rolls_back_to_submitted_for_resume(tmp_path, monkeypatch)
     # launched and collected, is not.
     assert sorted(entry["state"] for entry in shards) == ["collected", "submitted"]
     raw = (tmp_path / "artifacts" / "batch-shards.json").read_text()
-    assert "bucket" not in raw
+    assert "bucket" not in json.loads(raw) and FAKE_BUCKET not in raw
     assert "s3://" not in raw
     assert "arn:" not in raw
 

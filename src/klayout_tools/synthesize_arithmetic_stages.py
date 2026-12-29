@@ -12,7 +12,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import env_provenance
-from ._verilog_params import chparam_lines, synthesize_source_lines
+from ._verilog_params import (
+    chparam_lines,
+    macro_blackbox_lines,
+    synthesize_source_lines,
+)
 from .arith_gen import ArithGenError, emit_techmap_verilog, generate_adder
 from .synthesize_abc import FastMode
 from .synthesize_abc_stages import run_mapping
@@ -33,6 +37,8 @@ class _EngineOptions:
     abc_script_path: str | None = None
     abc_timeout_s: float | None = None
     memory_nordff: bool = False
+    #: Issue #11667: the staged genlib every trial maps through, or `None`.
+    genlib_path: str | None = None
 
     @property
     def target_period_ns(self) -> float | None:
@@ -49,6 +55,7 @@ def _probe_add_widths(
     min_width: int,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    macro_inputs: tuple[dict[str, str], ...] = (),
 ) -> list[int]:
     """Return the sorted, distinct result widths of the ``$add`` cells the
     elaborated design contains, filtered to ``>= min_width``.
@@ -62,6 +69,14 @@ def _probe_add_widths(
     ``techmap`` rule has to match on. The sources are read ``-nowb`` as the
     production script reads them (issue #10949), so an adder inside a
     ``(* whitebox *)`` module is elaborated and seen.
+
+    ``macro_inputs`` (issue #11766, :func:`klayout_tools.synthesize.
+    _macro_blackbox_inputs`' own return value) is read exactly as the mapping
+    script reads it -- after the RTL, before ``hierarchy`` -- because this
+    probe re-elaborates the sources on its own: without the declarations,
+    ``hierarchy -check`` rejects the instance of a declared hard macro and
+    ``arithmetic`` plus ``macros`` cannot be combined at all. ``()`` (every
+    request without ``macros``) emits nothing and leaves the script unchanged.
     """
     from .synthesize import SynthesizeError, _run_yosys
 
@@ -75,6 +90,7 @@ def _probe_add_widths(
     script_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.ys")
     json_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.json")
     lines = synthesize_source_lines(resolved_sources, defines, parameters)
+    lines += macro_blackbox_lines(macro_inputs)
     lines += chparam_lines(parameters or {}, hdl_toplevel)
     lines += [
         f"hierarchy -check -top {hdl_toplevel}",
@@ -301,9 +317,17 @@ def _measure_candidate(
     repo_root: str | None = None,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    macro_inputs: tuple[dict[str, str], ...] = (),
 ) -> dict[str, Any] | None:
     """Measure one architecture in its own directory. An engine failure
     disqualifies this candidate while leaving the other trials eligible.
+
+    ``macro_inputs`` (issue #11766) reaches the trial script through
+    ``_write_script`` exactly as it does the final mapping script, so a trial
+    never fails ``hierarchy -check`` on a declared hard macro -- a failure
+    that would otherwise disqualify every candidate in ``auto`` mode. The
+    trial script is an absolute-path artifact (no ``repo_root``/``pdk_root``),
+    so each macro is spelled the same way as the trial's other inputs.
     """
     from .synthesize import (
         SynthesizeError,
@@ -357,9 +381,11 @@ def _measure_candidate(
         tie_cells=engine_options.tie_cells,
         adder_sources=adder_sources,
         adder_techmap_path=adder_techmap_path,
+        macro_inputs=macro_inputs,
         parameters=parameters,
         defines=defines,
         stats_capture=capture,
+        genlib_path=engine_options.genlib_path,
     )
 
     try:

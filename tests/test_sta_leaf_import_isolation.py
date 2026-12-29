@@ -16,6 +16,10 @@ LEAVES = {
 # None marks leaves with no validation call in this guard.
 CASES = {
     "_sta_artifact_inputs": ("resolve_geometry", ["def", False, "."]),
+    "_sta_boundary": (
+        "validate_input_transitions",
+        [{"input_transition_ns": -1}, "clk"],
+    ),
     "_sta_clock_domains": (
         "validate_virtual_clocks",
         [{"virtual_clocks": [{"name": "ext", "period_ns": 0}]}, ["clk"], []],
@@ -28,6 +32,7 @@ CASES = {
         "validate_clock_uncertainty",
         [{"clock_uncertainty_ns": -1}],
     ),
+    "_sta_driver_evidence": None,
     "_sta_exceptions": ("validate_path_delays", [{"path_delays": False}]),
     "_sta_false_paths": (
         "_validate_false_path_edges",
@@ -41,6 +46,7 @@ CASES = {
     "_sta_macro_inputs": None,
     "_sta_multicycle": ("validate_multicycle_paths", [{"multicycle_paths": False}]),
     "_sta_path_selectors": None,
+    "_sta_register_ends": None,
     "_sta_period_maps": ("validate_period", [0, "clock"]),
     "_sta_power_report": None,
     "_sta_request_diag": (
@@ -54,6 +60,7 @@ CASES = {
     "_sta_sdc_multicycle": None,
     "_sta_spef_net_names": ("_spef_net_names", ["/dev/null/x.spef"]),
     "_sta_sdc_reader": None,
+    "_sta_selection_errors": None,
     "_sta_sdf_request": None,
     "_sta_sdc_check": ("resolve_sdc_check", [False, "."]),
     "_sta_sdc_compare": None,
@@ -74,6 +81,7 @@ CASES = {
     ),
     "post_route_sta_electrical": None,
     "post_route_sta_errors": None,
+    "post_route_sta_input_arrivals": None,
     "post_route_sta_instance_paths": (
         "_validate_report_instances",
         [{"report_instances": False}],
@@ -81,8 +89,17 @@ CASES = {
     "post_route_sta_io_constraints": None,
     "post_route_sta_limit_census": None,
     "post_route_sta_multicycle": None,
+    "post_route_sta_path_class_rows": None,
+    "post_route_sta_path_classes": (
+        "_validate_path_classes",
+        [{"report_path_classes": "yes"}],
+    ),
     "post_route_sta_path_groups": None,
     "post_route_sta_port_check": None,
+    "post_route_sta_port_paths": (
+        "_validate_report_ports",
+        [{"report_ports": False}, "clk"],
+    ),
     "post_route_sta_reg_to_reg": (
         "_validate_report_reg_to_reg",
         [{"report_reg_to_reg": "yes"}],
@@ -92,7 +109,9 @@ CASES = {
         "validate_report_paths",
         [{"report_paths": False}],
     ),
+    "post_route_sta_stage_fields": None,
     "post_route_sta_stages": None,
+    "post_route_sta_worst_paths": None,
     "post_route_sta_violating_endpoints": (
         "_validate_max_violating_endpoints",
         [{"max_violating_endpoints": 0}],

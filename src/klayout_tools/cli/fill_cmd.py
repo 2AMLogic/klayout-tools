@@ -135,6 +135,18 @@ def _print_text(report: dict) -> None:
         print(f"spacing_um: {report['spacing_um']}")
     print(f"top_cell: {report['top_cell']}")
     print(f"window_um: {report['window_um']}")
+    _print_levels(report["layers"])
+    for index, pattern in enumerate(report.get("patterns", ())):
+        pitch = ", ".join(str(value) for value in pattern["pitch_um"])
+        print(
+            f"pattern {index}: pitch_um=[{pitch}] "
+            f"placements={pattern['placement_count']}"
+        )
+        _print_levels(pattern["levels"], f"pattern {index} ")
+
+
+def _print_levels(entries: list[dict], prefix: str = "") -> None:
+    """The per-layer table, then one ``miss`` line per window missed."""
     rows: list[tuple[str, ...]] = [
         (
             str(e["layer"]),
@@ -143,20 +155,27 @@ def _print_text(report: dict) -> None:
             f"{e['density_after']['mean']:.4f}",
             str(e["target_reached"]),
         )
-        for e in report["layers"]
+        for e in entries
     ]
     render_table(
         ("Layer", "Fill", "Shapes", "Mean before", "Mean after", "Target reached"),
         rows,
         left_aligned={0, 1, 5},
     )
-    for e in report["layers"]:
+    for e in entries:
         for miss in e.get("misses", ()):
             window = miss["window_um"]
+            # A ``layers`` entry's miss names the window and step it was
+            # judged in; a pattern level is always judged over --window.
+            applied = (
+                f" window={miss['applied_window_um']} step={miss['applied_step_um']}"
+                if "applied_window_um" in miss
+                else ""
+            )
             print(
-                f"miss: {e['layer']} [{window['left']}, {window['bottom']}, "
+                f"miss: {prefix}{e['layer']} [{window['left']}, {window['bottom']}, "
                 f"{window['right']}, {window['top']}] {miss['missed']} "
-                f"density_after={miss['density_after']}"
+                f"density_after={miss['density_after']}{applied}"
             )
 
 
@@ -209,8 +228,10 @@ def add_parser(
         default=None,
         help=(
             "fill rules JSON file for any process, in place of --pdk: per "
-            "drawing layer its fill layer or two, spacing, fill size and "
-            "gap, alignment grid, keep-out layers and density limits "
+            "drawing layer one or two fill destinations, spacing, fill size and "
+            "gap, alignment grid, keep-out layers and density limits with their "
+            "own windows, exempt layers and a summed minimum, and patterns of "
+            "shapes on several fill layers placed as one tile "
             "(docs/cli/fill.md)"
         ),
     )
@@ -243,7 +264,13 @@ def add_parser(
         help="stop filling each window at this density (0-1); default fill all",
     )
     p.add_argument(
-        "--window", type=float, default=100.0, help="density window in um (default 100)"
+        "--window",
+        type=float,
+        default=100.0,
+        help=(
+            "density window in um (default 100); with --rules, the window of "
+            "every limit the file does not give its own"
+        ),
     )
     p.add_argument(
         "--fill-size",

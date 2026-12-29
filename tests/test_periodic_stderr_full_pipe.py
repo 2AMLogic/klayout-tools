@@ -149,12 +149,21 @@ def _same_run(report: dict, other: dict) -> bool:
     )
 
     def stable(current: dict) -> dict:
+        # Each submission has its own job ID. Check the attribution before
+        # comparing the rest of each corner's payload (#11576).
+        job_id = current["environment"]["remote"]["job_id"]
+        assert all(corner["job_id"] == job_id for corner in current["corners"])
+        corners = [corner | {"job_id": None} for corner in current["corners"]]
         remote = {
             key: value
             for key, value in current["environment"]["remote"].items()
             if key not in varying
         }
-        return {**current, "environment": {**current["environment"], "remote": remote}}
+        return {
+            **current,
+            "corners": corners,
+            "environment": {**current["environment"], "remote": remote},
+        }
 
     return stable(report) == stable(other)
 

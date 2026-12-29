@@ -312,7 +312,11 @@ def _is_place_and_route_shape(envelope: Mapping[str, Any]) -> bool:
     # own `worst_setup_slack_ns`/`corners` timing, whose corner set is the
     # PDK's full shipped list rather than a declared one -- see ``signoff.py``'s
     # "Digital-flow evidence" section on why `klt sta`, not this, is item 5's
-    # timing evidence.
+    # timing evidence. The `--from-def` merge-only response (issues #7721,
+    # #11569) carries the same pair -- `stage_reached: "merge"` and a `power`
+    # block *measured* from the supplied DEF -- so it classifies here too,
+    # and item 11's own gates (`signoff_power_delivery_routed_def`) tell the
+    # two forms apart by its `from_def` block.
     return isinstance(envelope.get("stage_reached"), str) and isinstance(
         envelope.get("power"), dict
     )

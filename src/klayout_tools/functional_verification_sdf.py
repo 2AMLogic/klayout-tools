@@ -81,6 +81,7 @@ from .functional_verification_sdf_unit_syntax import (
     _sdf_timescale,
 )
 from .request_paths import resolve_request_path
+from .sdf_syntax import delay_is_zero, mask_comments
 from .verilog_netlist import ParsedVerilogInstance
 
 
@@ -254,8 +255,8 @@ def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> 
     hierarchy (the thing the Python testbench addresses as ``dut.<port>``,
     now via the wrapper's identically-named ports) is untouched either way.
 
-    ``sdf_paths`` normally has exactly one entry (the caller's own SDF file,
-    unmodified). It carries a *second* entry only when
+    ``sdf_paths`` normally has one entry (the SDF snapshot or a rewrite).
+    It carries a *second* entry only when
     :func:`_split_sdf_bus_port_interconnects` found a bit-selected
     top-level-port ``INTERCONNECT`` entry to defer to its own, later call
     (issue #1619) -- in which case both ``$sdf_annotate`` calls run
@@ -653,7 +654,7 @@ def _split_sdf_bus_port_interconnects(
 
     sdfversion = _header_field(r'\(SDFVERSION\s+"([^"]*)"\)', "3.0")
     design = _header_field(r'\(DESIGN\s+"([^"]*)"\)', "")
-    divider = _header_field(r"\(DIVIDER\s+(\S+?)\)", ".")
+    divider = _sdf_divider(text)
 
     # Group deferred entries by the (celltype, instance) of the CELL block
     # they came from -- almost always exactly one group (the top design's
@@ -796,16 +797,11 @@ def _split_sdf_bus_port_interconnects(
 # `INSTANCE` and no `DELAY` annotates cleanly).
 # --------------------------------------------------------------------------- #
 
-#: Every numeric literal in an SDF delay value list -- integers, decimals,
-#: and exponent forms, signed or not. :func:`_sdf_interconnect_is_zero_delay`
-#: applies this to the *delay* portion of an ``INTERCONNECT`` entry only
-#: (never to the endpoint tokens, whose bit selects carry digits of their
-#: own), and requires every match to be zero.
-_SDF_DELAY_NUMBER_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
-
 #: The head of an ``INTERCONNECT`` entry: the keyword plus its two endpoint
 #: tokens (source, destination). Everything past the match is the entry's
-#: delay value list.
+#: delay value list, which :func:`_sdf_interconnect_is_zero_delay` hands to
+#: :func:`~klayout_tools.sdf_syntax.delay_is_zero` -- never the endpoint
+#: tokens, whose bit selects carry digits of their own.
 _SDF_INTERCONNECT_HEAD_RE = re.compile(r"\(INTERCONNECT\s+(\S+)\s+(\S+)")
 
 
@@ -886,10 +882,8 @@ def _sdf_interconnect_is_zero_delay(entry_text: str) -> bool:
     head = _SDF_INTERCONNECT_HEAD_RE.match(entry_text)
     if head is None:
         return False
-    return all(
-        float(value) == 0.0
-        for value in _SDF_DELAY_NUMBER_RE.findall(entry_text[head.end() :])
-    )
+    # Masked whole, so a comment's words and digits never read as delays.
+    return delay_is_zero(mask_comments(entry_text)[head.end() :])
 
 
 def _sdf_interconnect_is_droppable(entry_text: str, alias_port_bits: set[str]) -> bool:

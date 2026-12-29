@@ -15,6 +15,11 @@ conditional ones) or not ``clean`` (a ``CONDELSE``, an ``INCREMENT`` or a
 non-``IOPATH`` delay entry) is recorded beside, with how many ``CELL`` blocks
 name its instance, so
 :mod:`functional_verification_sdf_cond_wrapper` can refuse it with a reason.
+
+Clause boundaries are found in the escape- and comment-masked text
+(:func:`sdf_syntax.mask_syntax`, same offsets) and every value is read back
+from the original at those offsets: the ``\\)`` of an escaped name closes
+nothing, and its ``\\/\\/`` opens no comment.
 """
 
 from __future__ import annotations
@@ -28,9 +33,7 @@ from typing import NamedTuple
 
 from . import sdf_syntax
 from .functional_verification_sdf import (
-    _SDF_DELAY_NUMBER_RE,
     _SDF_IOPATH_HEAD_RE,
-    _sdf_cell_celltype,
     _sdf_cell_delay_spans,
     _sdf_iopath_arc,
     _sdf_top_level_clauses,
@@ -40,9 +43,13 @@ from .functional_verification_sdf_cond_twin import (
     _sdf_twin_arc,
 )
 from .functional_verification_sdf_steps import _SDF_COND_IOPATH_RE, _empty_iopath_arc
-from .functional_verification_sdf_unit_syntax import _sdf_matching_paren, _sdf_syntax
+from .functional_verification_sdf_unit_syntax import (
+    _SDF_CELL_RE,
+    _sdf_cell_target,
+    _sdf_matching_paren,
+    _sdf_syntax,
+)
 
-_SDF_INSTANCE_RE = re.compile(r"\(\s*INSTANCE\b([^)]*)\)")
 _SDF_ABSOLUTE_RE = re.compile(r"\(\s*ABSOLUTE\b")
 _SDF_CONDELSE_RE = re.compile(r"\(\s*CONDELSE\b")
 _UNITS_FS = (
@@ -95,7 +102,7 @@ def _rvalue(text: str) -> str | None:
         value = value[1:-1]
     parts = [part.strip() for part in value.split(":")]
     if len(parts) not in (1, 3) or not all(
-        _SDF_DELAY_NUMBER_RE.fullmatch(part) for part in parts
+        sdf_syntax.SIGNED_NUMBER_RE.fullmatch(part) for part in parts
     ):
         return None
     return ":".join(format(Decimal(part), "f") for part in parts)
@@ -161,20 +168,23 @@ def _kind(raw: str) -> str:
     return "empty" if _empty_iopath_arc(raw) is not None else "bare"
 
 
-def _instance(text: str, cell_start: int) -> str:
-    match = _SDF_INSTANCE_RE.search(
-        text, cell_start, _sdf_matching_paren(text, cell_start)
-    )
-    return match[1].strip() if match else ""
+def _cell_targets(text: str, syntax: str) -> dict[int, tuple[str, str]]:
+    """``{offset: (CELLTYPE, INSTANCE)}`` of every ``CELL``, each as written
+    in ``text``; the keywords are read in any case, as Icarus reads them."""
+    starts = [match.start() for match in _SDF_CELL_RE.finditer(syntax)]
+    targets = {}
+    # A ``CELL`` never nests, so each one ends before the next begins.
+    for start, end in zip(starts, [*starts[1:], len(syntax)], strict=False):
+        celltype, instance = _sdf_cell_target(text, syntax, start, end)
+        targets[start] = (celltype or "", instance)
+    return targets
 
 
-def _blocks_naming(text: str) -> Counter[str]:
-    """How many ``CELL`` blocks name each instance. A comment beside the
-    name or an escaped spelling of it does not make it another instance."""
-    return Counter(
-        _sdf_syntax(match[1].replace("\\", "")).strip()
-        for match in _SDF_INSTANCE_RE.finditer(text)
-    )
+def _instance_key(spelling: str) -> str:
+    """The name an ``INSTANCE`` spelling means, under which every spelling of
+    one instance is counted. Comments go while the escapes are still intact
+    (``a\\/\\/b`` holds none); only then is each escape decoded."""
+    return re.sub(r"\\(.)", r"\1", sdf_syntax.mask_comments(spelling)).strip()
 
 
 def _cond_cells(text: str) -> list[_Cell]:
@@ -182,19 +192,21 @@ def _cond_cells(text: str) -> list[_Cell]:
     arc that has no delay-bearing unconditional twin (a cell the #9513
     refusal would stop), in file order."""
     found: list[_Cell] = []
-    named = _blocks_naming(text)
-    for cell in re.finditer(r"\(CELL\b", text):
-        spans = _sdf_cell_delay_spans(text, cell.start())
+    syntax = _sdf_syntax(text)
+    targets = _cell_targets(text, syntax)
+    named = Counter(_instance_key(instance) for _, instance in targets.values())
+    for start, (celltype, instance) in targets.items():
+        spans = _sdf_cell_delay_spans(syntax, start)
         if spans is None:
             continue
         absolute = True
         raws: list[str] = []
         for type_start, type_end in spans[1]:
-            absolute &= _SDF_ABSOLUTE_RE.match(text, type_start) is not None
+            absolute &= _SDF_ABSOLUTE_RE.match(syntax, type_start) is not None
             raws.extend(
-                text[start:end]
-                for start, end in _sdf_top_level_clauses(
-                    text, type_start + 1, type_end - 1
+                text[opening:closing]
+                for opening, closing in _sdf_top_level_clauses(
+                    syntax, type_start + 1, type_end - 1
                 )
             )
         kinds = [_kind(raw) for raw in raws]
@@ -208,17 +220,16 @@ def _cond_cells(text: str) -> list[_Cell]:
         twins = {arc for raw in raws if (arc := _sdf_twin_arc(raw)) is not None}
         twinless = tuple(entry for entry in entries if entry.arc not in twins)
         if twinless:
-            instance = _instance(text, cell.start())
             found.append(
                 _Cell(
-                    cell.start(),
-                    _sdf_cell_celltype(text, cell.start()) or "",
+                    start,
+                    celltype,
                     instance,
                     twinless,
                     "bare" in kinds,
                     absolute
                     and not any(kind in ("condelse", "other") for kind in kinds),
-                    named[instance],
+                    named[_instance_key(instance)],
                 )
             )
     return found

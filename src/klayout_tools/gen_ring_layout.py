@@ -155,6 +155,7 @@ def _mos_array_ring_layout(
         mirror=params["mirror"],
         dogbone_terminals=params["dogbone_terminals"],
         gate_contacts=params["gate_contacts"],
+        dummy_rows=params["dummy_rows"],
     )
 
 

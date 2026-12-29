@@ -61,34 +61,134 @@ def _family(
     family_id: str,
     marker: tuple[int, int],
     over: tuple[tuple[int, int], ...],
-    description: str,
+    lead: str,
     prefixes: tuple[str, ...] = (),
     ids: tuple[str, ...] = (),
 ) -> UnmodeledFamily:
-    """Select one family's ids out of sky130's ``UNMODELED_RULES``."""
+    """Select one family's ids out of sky130's ``UNMODELED_RULES``.
+
+    ``lead`` says what is unchecked; the route to check it
+    (:func:`_native_route`) is derived from the rules the family selects, so
+    the text cannot name an id the family does not list."""
     rules = tuple(
         rule
         for rule in _SKY130_UNMODELED_RULES
         if rule.startswith(prefixes) or rule in ids
     )
-    return UnmodeledFamily(family_id, marker, over, rules, description)
+    return UnmodeledFamily(
+        family_id, marker, over, rules, f"{lead} {_native_route(rules)}"
+    )
 
 
-#: Where the PDK's own checks for the families below live. `sky130A_mr.drc`
-#: exposes its front-end rules behind `-rd feol=true`; `sky130A.lydrc`'s
-#: `FEOL` block ships `false` with no switch. Checked 2026-12-20 against
-#: open_pdks `f6eeac7d`, the deck's own pin: `sky130A_mr.drc` defines
-#: `hvi.1`/`hvi.2a`, the `cap2m` family and `capm.2b`/`capm.2b_a`/`capm.5`/
-#: `capm.11`; `hvdifftap.*`, `hvpoly.*`, `hv.*`, `hvnwel.9`/`hvnwell.8` and
-#: `capm.6`-`capm.8`/`capm.10` and the met2/via2 definitions of
-#: `capm.3`-`capm.5` are only in `sky130A.lydrc`.
-_SKY130_NATIVE_DECKS = (
-    "Check them with the PDK's own decks: klt drc --engine klayout --pdk "
-    "sky130A --deck-var feol=true runs sky130A_mr.drc. The other listed "
-    "checks and deck-qualified variants sit in sky130A.lydrc's FEOL block, "
-    "which ships disabled "
-    "(docs/cli/drc.md, 'Geometry-scoped unmodeled rule families')."
+#: Where the PDK's own checks for the families below live, by rule id
+#: (issue #11721). Checked 2026-12-20 against open_pdks `f6eeac7d`, the
+#: deck's own pin, by a comment-stripped `output("<id>"` scan of
+#: `libs.tech/klayout/drc/`: `sky130A_mr.drc` is the maintained runset
+#: `--deck-var feol=true` selects; `sky130A.lydrc` is the default deck, whose
+#: `FEOL` block ships disabled (`FEOL = false`, a Ruby constant no `-rd`
+#: global reaches) and declares the rest; `hv.poly.6` is declared by neither
+#: (its only line in `sky130A.lydrc` is commented out). Ids are spelled as
+#: the inventory spells them, `(sky130A.lydrc)` qualifier included.
+#: `tests/test_drc_sky130_unmodeled_route.py` holds this table to the
+#: families' rules and, where sky130A is installed, to the deck sources.
+_SKY130A_MR_DRC: frozenset[str] = frozenset(
+    {
+        "hvi.1",
+        "hvi.2a",
+        "capm.2b",
+        "capm.2b_a",
+        "capm.11",
+        "cap2m.3",
+        "cap2m.2b",
+        "cap2m.2b_a",
+        "cap2m.11",
+    }
 )
+_SKY130A_LYDRC_FEOL: frozenset[str] = frozenset(
+    {
+        "hvi.2",
+        "hvi.4",
+        "hvdifftap.14",
+        "hvdifftap.14a",
+        "hvdifftap.15a",
+        "hvdifftap.15b",
+        "hvdifftap.16",
+        "hvdifftap.17",
+        "hvdifftap.18",
+        "hvdifftap.19",
+        "hvdifftap.20",
+        "hvdifftap.21",
+        "hvdifftap.22",
+        "hvdifftap.23",
+        "hvdifftap.24",
+        "hvdifftap.25",
+        "hv.diff.1",
+        "hv.diff.2",
+        "hv.diff.3a",
+        "hv.nwell.1",
+        "hv.poly.2",
+        "hv.poly.3",
+        "hv.poly.4",
+        "hvnwel.9",
+        "hvnwell.8",
+        "hvpoly.13",
+        "hvpoly.14",
+        "capm.3 (sky130A.lydrc)",
+        "capm.4 (sky130A.lydrc)",
+        "capm.5 (sky130A.lydrc)",
+        "capm.6",
+        "capm.7",
+        "capm.8",
+        "capm.10",
+    }
+)
+_SKY130A_UNDECLARED: frozenset[str] = frozenset({"hv.poly.6"})
+
+_MR_RUN = "klt drc --engine klayout --pdk sky130A --deck-var feol=true"
+_FEOL_RUN = "klt drc --engine klayout --pdk sky130A --deck-define FEOL=true"
+_SEE_FAMILIES = "docs/cli/drc.md, 'Geometry-scoped unmodeled rule families'"
+
+
+def _native_route(rules: tuple[str, ...]) -> str:
+    """Which PDK-native route checks which of ``rules`` (issue #11721).
+
+    The ``--deck-var feol=true`` route runs ``sky130A_mr.drc``, which declares
+    only some of a family's ids; the rest need ``sky130A.lydrc`` with its
+    ``FEOL`` constant turned on (``--deck-define``), and an id in neither deck
+    has no ``klt drc`` route at all. Every rule lands in exactly one group.
+    """
+    maintained = sorted(rule for rule in rules if rule in _SKY130A_MR_DRC)
+    legacy = sorted(rule for rule in rules if rule in _SKY130A_LYDRC_FEOL)
+    undeclared = sorted(set(rules) - set(maintained) - set(legacy))
+    rest = len(rules) - len(maintained)
+    said = (
+        f"Check them with the PDK's own decks (open_pdks f6eeac7d): {_MR_RUN} "
+        f"runs sky130A_mr.drc, which "
+    )
+    if not maintained:
+        said += "declares none of them."
+    elif not rest:
+        said += f"declares all {len(rules)} listed ids."
+    else:
+        said += (
+            f"declares {len(maintained)} of the {len(rules)} listed ids "
+            f"({', '.join(maintained)}) and not the other {rest}."
+        )
+    if legacy:
+        said += (
+            f" {len(legacy)} of them exist only in sky130A.lydrc's FEOL block, "
+            f"which ships disabled (FEOL = false, a constant no --deck-var "
+            f"reaches): run {_FEOL_RUN} to launch that deck with the block on."
+        )
+    if undeclared:
+        one = len(undeclared) == 1
+        said += (
+            f" {', '.join(undeclared)} {'is' if one else 'are'} declared by "
+            f"neither deck in that install (its only line in sky130A.lydrc is "
+            f"commented out), so no klt drc route checks {'it' if one else 'them'}."
+        )
+    return f"{said} See {_SEE_FAMILIES}."
+
 
 # `hvi` (75/20) selects sky130's 5 V-gate/10.5 V-drain thick-oxide domain.
 # The official `difftap` union is `diff.or(tap)` (65/20, 65/44), which this
@@ -103,10 +203,10 @@ _HVI = _family(
     over=((65, 20), (65, 44)),
     prefixes=("hvi.", "hvdifftap.", "hvpoly.", "hv."),
     ids=("hvnwel.9", "hvnwell.8"),
-    description=(
+    lead=(
         "Diffusion or tap inside hvi (75/20) is checked against the 1.8 V "
         "column only; the thick-oxide hvi, hvdifftap, hvpoly and hv.* rules "
-        f"are not transcribed by this deck. {_SKY130_NATIVE_DECKS}"
+        "are not transcribed by this deck."
     ),
 )
 
@@ -119,11 +219,11 @@ _CAPM = _family(
     marker=(89, 44),
     over=((70, 20),),
     prefixes=("capm.",),
-    description=(
+    lead=(
         "A capm (89/44) plate lies over met3: capm.1, capm.2a, capm.3, "
         "capm.4 and capm.5 from sky130A_mr.drc are transcribed. "
         "The distinct met2/via2 variants of capm.3, capm.4 and capm.5 from "
-        f"sky130A.lydrc are among the missing checks. {_SKY130_NATIVE_DECKS}"
+        "sky130A.lydrc are among the missing checks."
     ),
 )
 
@@ -134,10 +234,9 @@ _CAP2M = _family(
     marker=(97, 44),
     over=((71, 20),),
     prefixes=("cap2m.",),
-    description=(
+    lead=(
         "A capm2 (97/44) plate lies over met4: cap2m.1, cap2m.2a, "
-        "cap2m.3_a, cap2m.4 and cap2m.5 from sky130A_mr.drc are "
-        f"transcribed. {_SKY130_NATIVE_DECKS}"
+        "cap2m.3_a, cap2m.4 and cap2m.5 from sky130A_mr.drc are transcribed."
     ),
 )
 

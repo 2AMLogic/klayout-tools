@@ -1,6 +1,6 @@
 """Interrupts of split deck lists, of a launch withdrawn before admission and
 a launcher whose child holds its output open (issue #11158), on the fake
-fleet of ``test_sim_batch_launch_process``.
+fleet of ``helpers.batch_launch_harness``.
 """
 
 from __future__ import annotations
@@ -13,10 +13,9 @@ from pathlib import Path
 
 import pytest
 
-import test_sim_batch_launch_process as fake_fleet
-from klayout_tools import sim_batch_launch_process as launch_process
-from klayout_tools import sim_batch_launch_supervisor as supervisor
-from test_sim_batch_launch_process import (
+from helpers import batch_launch_harness as harness
+from helpers.batch_aws_shim import uploaded_jobs
+from helpers.batch_launch_harness import (
     _CLIENT,
     GRACE_S,
     _assert_launchers_end,
@@ -25,10 +24,12 @@ from test_sim_batch_launch_process import (
     _launchers_up,
     _run,
 )
+from klayout_tools import sim_batch_launch_process as launch_process
+from klayout_tools import sim_batch_launch_supervisor as supervisor
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups")
 
-fleet = fake_fleet.fleet  # its fixture
+fleet = harness.fleet  # its fixture
 
 #: A launcher whose child inherits both capture streams and outlives it.
 _HOLDER = """#!/usr/bin/env bash
@@ -97,7 +98,7 @@ def test_a_stop_ends_the_capacity_retry_backoff_of_a_split_deck_list(
 ):
     slow = "import klayout_tools.sim_set as s; s.CAPACITY_RETRY_BACKOFF_S = 600\n"
     code = _CLIENT.replace("from klayout_tools.cli", f"{slow}from klayout_tools.cli")
-    monkeypatch.setattr(fake_fleet, "_CLIENT", code)
+    monkeypatch.setattr(harness, "_CLIENT", code)
     fleet.request()
     args = [_deck_request(fleet, 2), "--backend", "batch", "-o", str(fleet.root / "o")]
     args += ["--max-units-per-job", "1", "--capacity-retries", "1", "--format", "json"]
@@ -128,7 +129,7 @@ def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
     args = [request, "--submit-only", "-o", str(out_dir), "--format", "json"]
 
     with monkeypatch.context() as patched:
-        patched.setattr(fake_fleet, "_CLIENT", code)
+        patched.setattr(harness, "_CLIENT", code)
         client = _Client(fleet, args)
     client.running_until((fleet.root / "paused").exists, "the paused supervisor")
     client.process.send_signal(signal.SIGTERM)
@@ -143,11 +144,25 @@ def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
     job_ids = [job_id for job_id, _state in shards()]
     assert [state for _job, state in shards()] == ["submitted", "pending"]
 
+    # A row whose launch writes were lost reads the same, so the repeat needs
+    # the fleet inventory to show that no instance holds the job.
+    inventory = fleet.root / "inventory.json"
+    hidden = inventory.rename(fleet.root / "inventory.hidden")
+    status, out, err = _Client(fleet, args, mode="ok").finish()
+
+    assert status == 1 and fleet.launches() == [], err
+    assert "batch_job_status_unreadable" in out + err
+    assert shards() == [(job_ids[0], "submitted"), (job_ids[1], "pending")]
+    assert uploaded_jobs(fleet.root) == job_ids[:1]
+
+    hidden.rename(inventory)
     status, out, err = _Client(fleet, args, mode="ok").finish()
 
     assert status == 0, err
     assert fleet.launches() == job_ids
     assert shards() == [(job_id, "launched") for job_id in job_ids]
+    # The first shard's upload was read back and launched, not replaced.
+    assert sorted(uploaded_jobs(fleet.root)) == sorted(job_ids)
 
 
 @pytest.mark.parametrize("mode, code", [("holder", 0), ("holder-failed", 3)])

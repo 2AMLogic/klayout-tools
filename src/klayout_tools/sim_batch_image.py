@@ -8,12 +8,16 @@ import re
 import subprocess
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._jsonnum import is_finite_number
 from .pdk_families import pdk_variant_family
 from .sim_errors import SimError
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .sim_batch import BatchConfig
 
 
 def _text(value: Any) -> str | None:
@@ -76,6 +80,16 @@ def separate_image_profile(pdk: str | None) -> bool:
     whose runner the default pointer does not describe: its identity is
     unknown by design, not through a failed read."""
     return pdk is not None and pdk.startswith("ihp-sg13cmos5l")
+
+
+def unshipped_variant_remedy(pdk: str) -> str:
+    """Suggest the separate image's variant for the bare CMOS5L family name."""
+    if pdk == "sg13cmos5l":
+        return (
+            "use models.pdk: 'ihp-sg13cmos5l' (SG13CMOS5L runs on a separate "
+            "image profile, which that list does not describe)"
+        )
+    return "use one of those variants as models.pdk"
 
 
 #: Seconds one attempt to read the pointer gets (issue #11336). The AWS CLI
@@ -175,3 +189,16 @@ def read_batch_runner_pointer(
     except (ValueError, RecursionError):
         return PointerRead([], "invalid")
     return PointerRead(images, None if images else "invalid")
+
+
+def _with_runner_read(config: BatchConfig, pdk: str | None) -> BatchConfig:
+    """``config`` with the pointer snapshot read into it once -- its runner
+    identities and, when there are none, why -- so every gate and shard of
+    the request reuses it instead of reading again (issue #11336).
+
+    Moved from :mod:`klayout_tools.sim_batch` unchanged, to keep that
+    module's size ratchet green (issue #11352)."""
+    if config.runner_images is not None:
+        return config
+    read = config.read_runner_pointer(pdk)
+    return replace(config, runner_images=read.images, runner_read_reason=read.reason)

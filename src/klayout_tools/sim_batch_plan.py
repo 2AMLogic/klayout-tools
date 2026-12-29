@@ -108,6 +108,7 @@ def plan_batch_job(
     hosts: int = 1,
     runner: CommandRunner | None = None,
     deck_list: bool = False,
+    recorded_shard_size: int | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Assess one job against the fleet's whole-job ceiling and plan its split
     (issues #2833, #3446): the single implementation the submit paths use and
@@ -118,16 +119,12 @@ def plan_batch_job(
     single-threaded, before any worker starts.
 
     ``hosts`` is the request's resolved ``remote.hosts`` (issue #8011). A
-    sharded request runs one job per shard, so the assessment sizes its bound
-    by the largest shard, ``ceil(unit_count / hosts)`` units, and warns or
-    refuses on *that* -- never on the whole request as one job, which the
-    submit path does not run. The returned job count is then at least
-    ``hosts``, and the assessment says so through its ``split`` /
-    ``effective_hosts`` annotation. When the split itself raises the job
-    count above ``hosts`` (a ``max_units_per_job`` cap, or
-    ``job_ceiling_check: "split"``), the assessment is sized by the largest
-    shard of *that* plan too (issue #9355), so the bound never describes a
-    job the split does not submit.
+    sharded request runs one job per shard, so the bound is sized by the
+    largest shard, ``ceil(unit_count / hosts)`` units, and warns or refuses
+    on *that*. The returned job count is at least ``hosts`` (``split`` /
+    ``effective_hosts``). If the split raises it (``max_units_per_job``, or
+    ``job_ceiling_check: "split"``), that plan's largest shard sizes the bound
+    (issue #9355). A retry sizes its map's jobs via ``recorded_shard_size``.
 
     ``request`` is the request ``config`` was resolved from. Every submit
     path passes it, and with ``options.mem_per_worker_mb`` set the
@@ -148,6 +145,7 @@ def plan_batch_job(
             per_unit_timeout_s=timeout_s,
             config=config,
             hosts=hosts,
+            shard_size=recorded_shard_size,
         )
         if (
             deck_list
@@ -177,7 +175,9 @@ def plan_batch_job(
         if instance_memory is not None:
             job_ceiling["instance_memory"] = instance_memory
             enforce_instance_memory(instance_memory, quiet=quiet)
-        assessment, effective_hosts = _apply_job_split(job_ceiling, config, hosts)
+        assessment, effective_hosts = _apply_job_split(
+            job_ceiling, config, hosts, recorded_shard_size=recorded_shard_size
+        )
         if effective_hosts > hosts and config.job_timeout_s is None:
             assessment = _reassess_raised_split(
                 assessment,
@@ -296,22 +296,20 @@ def dry_run_job_ceiling(
     timeout_s: float,
     runner_out: dict[str, Any] | None = None,
     hosts: int = 1,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """The batch half of ``klt sim --dry-run`` (issue #5674): the runner
     check (:func:`sim_batch.dry_run_runner_check`) followed by the same
     :func:`plan_batch_job` the submit path runs, so the dry run refuses what
     the submit refuses and the report can carry the assessment. Returns
-    ``(feature_diagnostic, job_ceiling)``; the ceiling is ``None`` when the
-    host has no resolvable batch configuration or the resume checkpoint
-    already covers every unit. The plan is *not* quiet: the warn / serial-bound /
-    split stderr notices are part of the submit behaviour the dry run
-    mirrors (issue #4982), and this path is single-threaded, before any
-    worker starts. ``hosts`` is the resolved ``remote.hosts`` (issue #8011),
-    so a sharded request is assessed by its largest shard, as the
-    ``--batch-set`` preflight and ``--submit-only`` assess it.
+    ``(prelaunch_diagnostics, job_ceiling)``: the config's pre-launch warnings,
+    and ``None`` for a ceiling on a configless host or a fully resumed request.
+    The plan is *not* quiet: its stderr notices are part of the submit
+    behaviour mirrored here (#4982), on one thread, before any worker starts.
+    ``hosts`` is the resolved ``remote.hosts`` (issue #8011): a sharded request
+    is assessed by its largest shard, as ``--batch-set`` and submit assess it.
     """
     config_out: dict[str, BatchConfig] = {}
-    diagnostic = dry_run_runner_check(
+    dry_run_runner_check(
         request,
         corner_count=corner_count,
         timeout_s=timeout_s,
@@ -319,31 +317,33 @@ def dry_run_job_ceiling(
         config_out=config_out,
     )
     config = config_out.get("config")
-    if not corner_count:  # A fully resumed request has no job to assess.
-        return diagnostic, None
+    diagnostics = list(config.prelaunch_diagnostics()) if config else []
     if config is None:
-        refuse_hosts_over_units(hosts, corner_count)
-        return diagnostic, None
-    job_ceiling, _hosts = plan_batch_job(
-        config,
-        unit_count=corner_count,
-        timeout_s=timeout_s,
-        hosts=hosts,
-        request=request,
-    )
-    return diagnostic, job_ceiling
+        if corner_count:  # A fully resumed request has no job to assess.
+            refuse_hosts_over_units(hosts, corner_count)
+        return diagnostics, None
+    job_ceiling = None
+    if corner_count:
+        job_ceiling, _hosts = plan_batch_job(
+            config,
+            unit_count=corner_count,
+            timeout_s=timeout_s,
+            hosts=hosts,
+            request=request,
+        )
+    config.announce_held()
+    return diagnostics, job_ceiling
 
 
 def prelaunch_diagnostics_field(config: BatchConfig) -> dict[str, Any]:
     """The top-level ``diagnostics[]`` member for a document a submit path
     returns before it polls -- a corner ``--submit-only`` payload, one job or
     sharded, or a deck-list ``--dry-run`` report (issue #9040): the config's
-    pre-launch ``warn`` result alone, with the fields a corner dry-run
-    reports. Empty when there is none, so a document with nothing to report
-    keeps its exact shape."""
-    if config.feature_diagnostic is None:
-        return {}
-    return {"diagnostics": [config.feature_diagnostic]}
+    pre-launch ``warn`` results alone, in report order, with the fields a
+    corner dry-run reports. Empty when there is none, so a document with
+    nothing to report keeps its exact shape."""
+    diagnostics = config.prelaunch_diagnostics()
+    return {"diagnostics": list(diagnostics)} if diagnostics else {}
 
 
 def print_dry_run_plan_line(report: dict[str, Any]) -> None:

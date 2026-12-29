@@ -11,7 +11,6 @@ instead; its per-shard receipts are still written after the launch.
 from __future__ import annotations
 
 import contextlib
-import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -28,6 +27,7 @@ from .sim_batch_contract import (
     DEFAULT_POLL_INTERVAL_S,
     BatchError,
 )
+from .sim_batch_earlier_receipt import EarlierReceipt
 from .sim_batch_refusal import BatchLaunchUnknown, attach_through
 from .sim_batch_transport import BatchCredentialError, run_aws
 from .sim_errors import SimError
@@ -61,9 +61,11 @@ class LaunchRecord:
     :func:`~klayout_tools.sim_batch.launch_job` reports.
 
     With ``before_launch``, ``launching`` puts the receipt on disk before each
-    paid command and raises :data:`RECEIPT_UNWRITABLE_CODE` when it cannot. A
+    paid command and raises :data:`RECEIPT_UNWRITABLE_CODE` when it cannot, or
+    ``batch_receipt_unreadable`` rather than replace a receipt it cannot read. A
     launch the fleet refused, or that was never issued, puts back whatever
-    receipt was there. Any other failure leaving :meth:`run` keeps the record:
+    receipt was there (:class:`~klayout_tools.sim_batch_earlier_receipt.\
+EarlierReceipt`). Any other failure leaving :meth:`run` keeps the record:
     the fleet may have taken that launch. Only the write before the launch can
     stop a run; later ones are warnings."""
 
@@ -81,12 +83,41 @@ class LaunchRecord:
         self._path = path
         self._notify = notify
         self._before_launch = before_launch
-        self._replaced = (
-            sim_batch_receipt._read_receipt_file(path) if before_launch else None
-        )
+        self._earlier = EarlierReceipt(path) if before_launch else None
         self._recorded = False
         self._allocated = False
         self._timed_out = False
+
+    @classmethod
+    def for_submit(
+        cls,
+        path: str,
+        config: BatchConfig,
+        job_id: str,
+        identity: dict[str, Any],
+        on_phase: Callable[[str], None] | None = None,
+    ) -> LaunchRecord:
+        """The receipt of a single-job ``--submit-only`` through its launch:
+        the job's location and ``identity``, the fields the payload reports.
+
+        Without a caller's ``on_phase`` hook (a corner request) the record
+        names the job before the paid command itself and refuses a launch it
+        cannot record (issue #10591), as the blocking path does. A deck
+        list's hook keeps its own receipt and is told every phase (issue
+        #10669); the record then only completes the receipt after the launch."""
+        return cls(
+            path,
+            {
+                "job_id": job_id,
+                "jobs_prefix": config.jobs_prefix,
+                "region": config.region,
+                "profile": getattr(config, "profile", None),
+                **identity,
+                "state": None,
+            },
+            on_phase or sim_batch_observer.ignore_phase,
+            before_launch=on_phase is None,
+        )
 
     def run(self, launch: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
         """``launch(*args, on_phase=..., **kwargs)``, with its phases recorded."""
@@ -132,11 +163,12 @@ class LaunchRecord:
         self.receipt.pop(OUTCOME_UNKNOWN, None)
         self.unlaunched = self._recorded = False
         self._update(self.receipt)
+        if self._earlier is not None:
+            self._earlier.discard()  # this job's receipt supersedes it
         return self.receipt
 
     def _record(self) -> None:
-        from .sim_batch_shard_map import _publish_batch_json
-
+        assert self._earlier is not None  # only a before_launch record writes
         self.receipt = {
             **self.receipt,
             "state": LAUNCHING_STATE,
@@ -144,7 +176,7 @@ class LaunchRecord:
             OUTCOME_UNKNOWN: True,
         }
         try:
-            _publish_batch_json(self._path, self.receipt)
+            self._earlier.replace_with(self.receipt)
         except OSError as exc:
             raise BatchError(
                 f"batch job {self.receipt['job_id']} was not launched: its receipt "
@@ -158,26 +190,45 @@ class LaunchRecord:
     def _withdraw(self) -> None:
         if not self._recorded:
             return
+        assert self._earlier is not None
         self._recorded = False
-        if self._replaced is not None:
-            self._update(self._replaced)
-            return
         try:
-            os.unlink(self._path)
+            self._earlier.put_back()
         except OSError as exc:
-            self._recorded = True
-            with contextlib.suppress(OSError):
-                _warn.warn(
-                    "klt sim: warning: could not remove batch receipt "
-                    f"{self._path}: {exc}"
+            if self._earlier.found:
+                # Left as an unknown outcome, the record launches nothing.
+                problem = (
+                    f"could not put back the earlier batch receipt: {exc}; it is "
+                    f"kept in {self._earlier.copy_path}. Move it over "
+                    f"{self._path} before --resume"
                 )
+            else:
+                self._recorded = True
+                problem = f"could not remove batch receipt {self._path}: {exc}"
+            with contextlib.suppress(OSError):
+                _warn.warn(f"klt sim: warning: {problem}")
 
     def _update(self, document: dict[str, Any]) -> None:
         from . import sim_batch
 
-        # The warning can fail too, when stderr is a log on the same full disk.
-        with contextlib.suppress(OSError):
-            sim_batch._write_batch_receipt(self._path, document)
+        sim_batch._write_batch_receipt(self._path, document)
+
+
+def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> bool:
+    """Atomically (temp + rename) write the submit receipt. A failure to
+    write is a stderr warning, never a failed sweep: the receipt is
+    provenance, not part of the result. (It lived in :mod:`sim_batch`, which
+    re-exports it, until that module's file-size ratchet had no room for the
+    batch job ledger, issue #11686.)"""
+    from . import sim_batch_shard_map
+
+    try:
+        sim_batch_shard_map._publish_batch_json(path, receipt)
+    except OSError as exc:
+        with contextlib.suppress(OSError):  # stderr may be on the same full disk
+            _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
+        return False
+    return True
 
 
 def _age_s(receipt: dict[str, Any], field: str) -> float:
@@ -229,18 +280,27 @@ def status_published(config: BatchConfig, job_id: str, run: CommandRunner) -> bo
     ) from cause
 
 
-def instance_listed(
-    config: BatchConfig, job_id: str, run: CommandRunner
-) -> bool | None:
-    """Whether the fleet's inventory lists an instance for ``job_id``; ``None``
-    when it cannot be read, or lists an instance without saying whose it is."""
+def listed_jobs(config: BatchConfig, run: CommandRunner) -> set[str | None] | None:
+    """The job IDs the fleet's inventory lists an instance for, holding ``None``
+    for an instance that does not say whose it is; ``None`` instead of a set when
+    the inventory cannot be read."""
     from .sim_batch_fleet_status import read_fleet_inventory
 
     try:
         jobs = read_fleet_inventory(config, runner=run)["jobs"]
     except SimError:
         return None
-    listed = {job["job_id"] for job in jobs}
+    return {job["job_id"] for job in jobs}
+
+
+def instance_listed(
+    config: BatchConfig, job_id: str, run: CommandRunner
+) -> bool | None:
+    """Whether the fleet's inventory lists an instance for ``job_id``; ``None``
+    when it cannot be read, or lists an instance without saying whose it is."""
+    listed = listed_jobs(config, run)
+    if listed is None:
+        return None
     if job_id in listed:
         return True
     return None if None in listed else False

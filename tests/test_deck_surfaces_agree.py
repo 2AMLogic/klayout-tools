@@ -216,9 +216,12 @@ _EXPECTED_DECK_SCOPES: dict[str, frozenset[str]] = {
             "EF",
             "ESD",
             "GR",
+            "HRES",
+            "LRES",
             "MDN",
             "MDP",
             "OFFGRID",
+            "PRES",
             "SB",
         }
     ),

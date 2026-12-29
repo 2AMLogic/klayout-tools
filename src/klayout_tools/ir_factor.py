@@ -18,6 +18,13 @@ subtracted from it, so no step subtracts two numbers and the result keeps its
 precision however widely the resistances differ (the Grassmann-Taksar-Heyman
 form of elimination).
 
+Kept nodes end up connected to each other through the fill, so their block is
+dense and eliminating it costs the cube of its size. The many nodes a caller
+only wants the voltage of (``read``, issue #11173) are therefore eliminated in
+the general order with everything else, and every column is stored instead:
+memory is then proportional to the fill, not to the square of the number of
+nodes read, and each substitution runs over the whole factorisation.
+
 Stdlib only, for the reason given in ``ir_solver``'s module docstring.
 """
 
@@ -28,6 +35,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from ._time_budget import checked, checkpoint
 from .ir_solver import (
     IRSolverError,
     _build_supernode_graph,
@@ -40,22 +48,25 @@ _Rows = dict[int, dict[int, float]]
 
 
 def _eliminate(
-    rows: _Rows, ground: dict[int, float], last: set[int]
-) -> tuple[list[int], list[float], list[list[tuple[int, float]]]] | None:
+    rows: _Rows, ground: dict[int, float], last: set[int], every: bool = False
+) -> tuple[list[int], list[float], list[list[tuple[int, float]]], int] | None:
     """Eliminate every node of ``rows``, those in ``last`` after all others and
     lowest degree first within each group (ties by node number).
 
-    Returns, for the nodes of ``last`` only, their elimination order and at
-    each step the pivot and the column ``(neighbour, conductance / pivot)``;
-    ``None`` when any node's pivot is not a finite positive number. ``rows``
-    and ``ground`` are consumed."""
+    Returns, for the nodes whose column is stored (those of ``last``, or every
+    node when ``every``), their elimination order and at each step the pivot
+    and the column ``(neighbour, conductance / pivot)``, then the number of
+    link updates made; ``None`` when any node's pivot is not a finite positive
+    number. ``rows`` and ``ground`` are consumed."""
     order: list[int] = []
     pivots: list[float] = []
     columns: list[list[tuple[int, float]]] = []
+    work = 0
     for group in (set(rows) - last, set(rows) & last):
         heap = [(len(rows[u]), u) for u in group]
         heapq.heapify(heap)
         while heap:
+            checkpoint()
             degree, v = heapq.heappop(heap)
             if v not in rows or degree != len(rows[v]):
                 continue  # eliminated, or re-queued under its current degree
@@ -76,11 +87,12 @@ def _eliminate(
             for u, _, other, before in near:
                 if len(other) != before and u in group:
                     heapq.heappush(heap, (len(other), u))
-            if v in last:  # its neighbours are all in ``last`` too
+            if every or v in last:  # stored, and so is every neighbour in it
                 order.append(v)
                 pivots.append(pivot)
                 columns.append(column)
-    return order, pivots, columns
+            work += len(row) * (len(row) - 1) // 2
+    return order, pivots, columns, work
 
 
 class FactoredNetwork:
@@ -90,10 +102,14 @@ class FactoredNetwork:
     :func:`~klayout_tools.ir_solver.solve_ir_drop` (a ``0.0`` ohm edge merges
     its endpoints). ``grounded`` are the nodes held at 0 V; a component with
     none of them has no operating point and is left out. ``keep`` are the nodes
-    that :meth:`transfer` may be asked about, besides the grounded ones.
+    that :meth:`transfer` may inject or read and that are eliminated last, so
+    only their block is stored. ``read`` are further nodes :meth:`transfer` may
+    read: as long as there are any, every column is stored (memory grows with
+    the fill) and the nodes are eliminated in the general order.
 
     ``singular`` is ``True`` when the elimination met a pivot that is not a
     finite positive number (a node joined only through infinite resistances).
+    ``work`` is the number of link updates the elimination made, its cost.
     Raises :class:`~klayout_tools.ir_solver.IRSolverError` for a malformed
     network.
     """
@@ -105,6 +121,7 @@ class FactoredNetwork:
         *,
         grounded: Iterable[str],
         keep: Iterable[str],
+        read: Iterable[str] = (),
     ) -> None:
         pads = dict.fromkeys(grounded, 0.0)
         node_list, index = _index_nodes(node_ids, pads, {})
@@ -129,13 +146,14 @@ class FactoredNetwork:
                 ground[u] = sum((g for v, g in row.items() if graph.pads[v]), 0.0)
 
         kept = {self._super_of[node_id] for node_id in keep}
-        factors = _eliminate(rows, ground, kept)
+        wanted = {self._super_of[node_id] for node_id in read}
+        factors = _eliminate(rows, ground, kept, every=bool(wanted - kept))
         self.singular = factors is None
-        order, self._pivots, columns = factors or ([], [], [])
+        order, self._pivots, columns, self.work = factors or ([], [], [], 0)
         position = {u: k for k, u in enumerate(order)}
         self._position.update(position)
         self._columns = [
-            [(position[u], share) for u, share in column] for column in columns
+            [(position[u], share) for u, share in column] for column in checked(columns)
         ]
 
     def _locate(self, node_id: str) -> int | None:
@@ -159,11 +177,13 @@ class FactoredNetwork:
         values = [0.0] * len(self._pivots)
         values[start] = 1.0
         for k in range(start, len(values)):  # forward substitution
+            checkpoint()
             if values[k]:
                 for j, share in self._columns[k]:
                     values[j] += share * values[k]
         first = min((k for k in wanted if k is not None), default=len(values))
         for k in range(len(values) - 1, first - 1, -1):  # back substitution
+            checkpoint()
             value = values[k] / self._pivots[k]
             for j, share in self._columns[k]:
                 value += share * values[j]

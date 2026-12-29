@@ -37,7 +37,16 @@ beside it as ``$KLT_ATTEST_CANDIDATE_RECORDS``, under the same rules.
 A declared ``argv`` may also name a per-launch scratch directory with the
 literal token ``{klt_scratch}`` (issue #11139): :func:`scratch_argv` replaces
 it at launch only, so the envelope, the ledger key and the ``--check`` diff
-keep the token and the per-run path never enters them."""
+keep the token and the per-run path never enters them.
+
+Each launch also gets one **batch job ledger** directory (issue #11686):
+:func:`batch_job_ledger` makes it empty under the system temp directory,
+:func:`command_env` hands its path to the command as ``$KLT_BATCH_JOB_LEDGER``
+and every ``klt`` the command runs appends each batch job it publishes there
+(:mod:`klayout_tools.sim_batch_ledger`). It is read back and removed however
+the launch ends, so a wrapper that deletes the scratch directory holding its
+``klt sim`` receipts cannot take the record of those jobs with it, and no
+launch reads an earlier one's. The path never enters the envelope."""
 
 from __future__ import annotations
 
@@ -48,9 +57,12 @@ import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from ._warn import warn
-from .signoff_base import AttestationError
+from .signoff_base import AttestationError, attestation_env
+from .sim_batch_ledger import LEDGER_ENV
+from .sim_batch_ledger import read as _read_jobs
 
 #: The one name the shim directory re-exposes from the stripped venv ``bin``.
 _KLT = "klt"
@@ -212,7 +224,54 @@ def scratch_argv(root: str, argv: Sequence[str]) -> Iterator[list[str]]:
         yield [arg.replace(SCRATCH_TOKEN, scratch) for arg in argv]
 
 
-def command_env(takes_candidate: bool = False) -> dict[str, str]:
+class BatchJobLedger:
+    """One declared launch's batch job ledger (issue #11686): the directory
+    handed to the command (``None`` when none could be made) and, once the
+    launch ended, the jobs it held."""
+
+    def __init__(self, path: str | None) -> None:
+        self.path = path
+        self.jobs: tuple[dict[str, Any], ...] = ()
+        self._read = False
+
+    def collect(self) -> tuple[dict[str, Any], ...]:
+        """The jobs the ledger names, read now that the launch ended (once
+        per ledger), and never a failure: one that cannot be read warns and
+        reads as no job."""
+        if not self._read:
+            self._read = True
+            if self.path is not None:
+                try:
+                    self.jobs = tuple(_read_jobs(self.path))
+                except OSError as exc:
+                    warn(f"klt: warning: could not read the batch job ledger: {exc}")
+        return self.jobs
+
+
+@contextmanager
+def batch_job_ledger() -> Iterator[BatchJobLedger]:
+    """One declared launch's ledger: a new, empty directory under the system
+    temp directory, collected (:meth:`BatchJobLedger.collect`) and removed
+    however the launch ends. One that cannot be made warns and yields a
+    ledger with no path: the command then runs without the variable and
+    records nothing."""
+    path = None
+    try:
+        path = tempfile.mkdtemp(prefix="klt-attest-batch-")
+    except OSError as exc:
+        warn(f"klt: warning: could not create the batch job ledger: {exc}")
+    ledger = BatchJobLedger(path)
+    try:
+        yield ledger
+    finally:
+        ledger.collect()
+        if path is not None:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def command_env(
+    takes_candidate: bool = False, ledger: BatchJobLedger | None = None
+) -> dict[str, str]:
     """Environment for a declared command: the caller's, minus the tool
     venv's ``bin`` directory on ``PATH`` when running inside a venv (as under
     ``uvx``/pipx), so a bare ``python3`` resolves to the repo's interpreter
@@ -222,8 +281,11 @@ def command_env(takes_candidate: bool = False) -> dict[str, str]:
     is unchanged, except for ``$KLT_ATTEST_CANDIDATE``: a ``takes_candidate``
     command (issue #8413) gets the staged candidate's absolute path, and
     every other command has the variable removed, so an inherited one (a
-    nested attest) never reaches a command that did not ask for it."""
-    env = dict(os.environ)
+    nested attest) never reaches a command that did not ask for it. The
+    same holds for ``$KLT_BATCH_JOB_LEDGER`` (issue #11686): it names
+    ``ledger``'s directory, and without a ledger an inherited one is
+    removed."""
+    env = attestation_env()
     for name, path in (
         (CANDIDATE_ENV, _candidate_path),
         (CANDIDATE_RECORDS_ENV, _candidate_records_path),
@@ -231,6 +293,9 @@ def command_env(takes_candidate: bool = False) -> dict[str, str]:
         env.pop(name, None)
         if takes_candidate and path is not None:
             env[name] = path
+    env.pop(LEDGER_ENV, None)
+    if ledger is not None and ledger.path is not None:
+        env[LEDGER_ENV] = ledger.path
     if sys.prefix == sys.base_prefix or "PATH" not in env:
         return env
     venv_bin = os.path.normcase(os.path.dirname(sys.executable))

@@ -31,10 +31,10 @@ from ._openroad_engine import (
     timing_status,
     write_sdf_line,
 )
-from ._openroad_io import read_metrics, write_script
+from ._openroad_io import read_metrics, script_stem, stage_script_path, write_script
 from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
-from ._sta_request_diag import SPEF_SKIP_DRIVER_ONLY
+from ._sta_request_diag import SPEF_SKIP_EXEMPT_NET
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import (
     _HOLD_VIOLATIONS_BEGIN,
@@ -67,7 +67,7 @@ from .place_and_route_script import (
 )
 from .place_and_route_spef_macros import abstract_cell_kwargs
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
-from .sdf_time_unit import deliver_prefixed as _deliver_sdf_unit
+from .sdf_time_unit import deliver_for_spef_sta as _deliver_sdf_unit
 
 
 def _write_stage_script(script: str, lines: list[str]) -> None:
@@ -281,8 +281,8 @@ def _spef_sta_script_lines(
       is expected to sit well below 1 even on a perfectly-correlated run.
       ``-quiet`` suppresses OpenSTA's own "not found" error, so a mismatched
       name degrades to "not annotated" rather than aborting the script.
-    - *design-side* (linked nets after excluding confirmed empty or
-      driver-only internal nets, as in standalone ``klt sta``):
+    - *design-side* (linked nets minus supply, empty, driver-only and
+      loadless-input nets, as in standalone ``klt sta``):
       how many timed nets the SPEF names; ``annotation_complete`` keys on it.
 
     Net names are embedded verbatim, not glob-escaped. ``tcl_net_list``
@@ -347,7 +347,7 @@ def _spef_sta_script_lines(
         "set klt_design_total 0",
         "set klt_design_annotated 0",
         "foreach klt_design_net [get_nets -quiet *] {",
-        *SPEF_SKIP_DRIVER_ONLY,
+        *SPEF_SKIP_EXEMPT_NET,
         "    incr klt_design_total",
         "    if {[info exists klt_spef_have([get_full_name $klt_design_net])]} {",
         "        incr klt_design_annotated",
@@ -680,7 +680,7 @@ def _post_route_spef_metrics(
     parasitics = extraction["parasitics"]
     net_names = sorted({entry["net"] for entry in parasitics["nets"]})
 
-    script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_route_spef.tcl")
+    script_path = stage_script_path(output_dir, hdl_toplevel, "route_spef")
     metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_route_spef_metrics.json")
     sdf_path = (
         os.path.join(output_dir, f"{hdl_toplevel}_route.sdf") if write_sdf else None
@@ -928,7 +928,7 @@ def _run_corner_sweep(
     if not corners:
         return None, None, [], None, None, None, None, None
 
-    script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_route_corners.tcl")
+    script_path = stage_script_path(output_dir, hdl_toplevel, "route_corners")
     metrics_path = os.path.join(
         output_dir, f"{hdl_toplevel}_route_corners_metrics.json"
     )
@@ -1022,7 +1022,7 @@ def _run_corner_sweep(
     corner_breakdown = []
     for corner in corners:
         corner_name = corner["name"]
-        stem = f"{hdl_toplevel}_route_corner_{quote(corner_name, safe='')}"
+        stem = f"{script_stem(hdl_toplevel)}_route_corner_{quote(corner_name, safe='')}"
         corner_script_path = os.path.join(output_dir, f"pnr_{stem}.tcl")
         corner_metrics_path = os.path.join(output_dir, f"{stem}_metrics.json")
         corner_lines = _corner_sweep_script_lines(

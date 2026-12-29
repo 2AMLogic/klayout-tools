@@ -74,6 +74,9 @@ class RunInputs(NamedTuple):
     #: the models live in another variant tree (issue #9600). It is never
     #: recorded as a deck: ``provenance.deck`` stays ``null`` for this verb.
     pdk_model_path: str | None
+    #: Caller ``sources`` entries the ``pdk`` input folded into a cell model,
+    #: ``{entry path: model path}``; ``options.source_defines`` follows it.
+    moved_sources: dict[str, str]
 
     def rekey_defines(
         self,
@@ -91,9 +94,11 @@ class RunInputs(NamedTuple):
         }
 
     def pin_sdf(self, sdf: dict[str, str] | None) -> None:
+        """Use the captured digest for a run. The drift check hashes the live input."""
         if sdf is not None:
             try:
-                self.provenance["sdf_sha256"] = sha256_file_required(sdf["file"])
+                digest = sdf.get("file_sha256") or sha256_file_required(sdf["file"])
+                self.provenance["sdf_sha256"] = digest
             except OSError as exc:
                 raise FunctionalVerificationError(
                     f"Cannot hash original SDF {sdf['file']!r}: {exc}"
@@ -166,13 +171,15 @@ def resolve_run_inputs(
             "request.hdl_toplevel must be a non-empty string"
         )
     pdk_input = merge_pdk_input(request_doc, request_dir, pdk_variant, pdk_root)
-    sources, synth_block, pdk_info, pdk_model_path = resolve_sources_with_synthesize(
-        request_doc,
-        request_dir,
-        hdl_toplevel,
-        envelope,
-        pdk_input=pdk_input,
-        verify_synthesis_pin=verify_synthesis_pin,
+    sources, synth_block, pdk_info, pdk_model_path, moved = (
+        resolve_sources_with_synthesize(
+            request_doc,
+            request_dir,
+            hdl_toplevel,
+            envelope,
+            pdk_input=pdk_input,
+            verify_synthesis_pin=verify_synthesis_pin,
+        )
     )
     defines = derive_pdk_defines(pdk_input, request_doc.get("options"))
     canonical = json.dumps(request_doc, sort_keys=True, separators=(",", ":"))
@@ -197,6 +204,7 @@ def resolve_run_inputs(
         provenance,
         pdk_info,
         pdk_model_path,
+        moved,
     )
 
 

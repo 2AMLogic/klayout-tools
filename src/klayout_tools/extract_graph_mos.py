@@ -6,10 +6,11 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING, NamedTuple
 
+from ._time_budget import checked
 from .pdk_models import MOS_FLAVOUR_PROPERTY
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     import klayout.db as kdb
 
@@ -85,7 +86,7 @@ def _asymmetric_contacts(
     drains = active & bridges
     contacted = drains.overlapping(contacts)
     contacted_bridges = bridges.overlapping(contacted)
-    for terminal, gate in gates:
+    for terminal, gate in checked(gates):
         if terminal.terminal_def().name == "S":
             direct = sources.interacting(gate)
             yield MosContacts(
@@ -114,7 +115,7 @@ def _mos_contacts(
     import klayout.db as kdb
 
     gates: dict[AsymmetricLayers, list[GateShape]] = defaultdict(list)
-    for terminal in net.each_terminal():
+    for terminal in checked(net.each_terminal()):
         name = terminal.terminal_def().name
         device = terminal.device()
         if name not in ("S", "D") or not isinstance(
@@ -141,14 +142,36 @@ def _mos_contacts(
         yield from _asymmetric_contacts(l2n, net, layer, layer_gates, contacts)
 
 
+def contacted_mos_diffusion(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    layers: MosLayers,
+    cuts: kdb.Region,
+) -> dict[str, kdb.Region]:
+    """The asymmetric devices' diffusion ``cuts`` land on, by role, resolved as
+    the graph does it (an LDMOS drain's stripes; others are terminal shapes)."""
+    import klayout.db as kdb
+
+    regions: dict[str, kdb.Region] = defaultdict(kdb.Region)
+    for group in _mos_contacts(l2n, net, layers._replace(direct={}), cuts.merged()):
+        regions[group.role].insert(group.diffusion)
+    return dict(regions)
+
+
 def mos_graph_inputs(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     layers: MosLayers | None,
     contacts: kdb.Region | None,
     dbu: float,
+    *,
+    select: Callable[[kdb.NetTerminalRef], bool] | None = None,
 ) -> tuple[list[GraphRole], list[DevicePort]]:
-    """Build zero-sheet diffusion roles and ports at their extracted device faces."""
+    """Build zero-sheet diffusion roles and ports at their extracted device faces.
+
+    ``select`` keeps only the terminals it accepts: a declared port tying
+    a few of the net's device terminals gets their diffusion, and no other
+    terminal's (issue #10676)."""
     import klayout.db as kdb
 
     if layers is None or contacts is None or contacts.is_empty():
@@ -156,6 +179,8 @@ def mos_graph_inputs(
     diffusion = {role: kdb.Region() for role in MOS_SD_ROLES}
     ports: list[DevicePort] = []
     for group in _mos_contacts(l2n, net, layers, contacts.merged()):
+        if select is not None and not select(group.terminal):
+            continue
         diffusion[group.role].insert(group.diffusion)
         port = device_face_port(group.role, group.faces, dbu, group.cut_patches)
         if port is not None:
@@ -175,7 +200,7 @@ def mos_contact_owners(
     import klayout.db as kdb
 
     owners = []
-    for ref in net.each_terminal():
+    for ref in checked(net.each_terminal()):
         if ref.terminal_def().name not in ("S", "D") or not isinstance(
             ref.device().device_class(), kdb.DeviceClassMOS3Transistor
         ):
@@ -300,7 +325,7 @@ def capacitor_plate_ports(
     declared = {plate.name: plate for plate in plates}
     ports: list[DevicePort] = []
     unattached = 0
-    for ref in net.each_terminal():
+    for ref in checked(net.each_terminal()):
         device_class = ref.device().device_class()
         plate = declared.get(device_class.name)
         if plate is None or not isinstance(device_class, kdb.DeviceClassCapacitor):
@@ -336,7 +361,8 @@ def shared_net_gates(l2n: kdb.LayoutToNetlist, net: kdb.Net) -> list[GateShape]:
         and isinstance(ref.device().device_class(), kdb.DeviceClassMOS3Transistor)
     ]
     return [
-        (ref, sum(l2n.shapes_of_terminal(ref).values(), kdb.Region())) for ref in gates
+        (ref, sum(l2n.shapes_of_terminal(ref).values(), kdb.Region()))
+        for ref in checked(gates)
     ]
 
 
@@ -349,7 +375,7 @@ def gate_face_ports(
     ports: list[DevicePort] = []
     remaining = cuts
     grouped: list[tuple[kdb.Edges, PortInput]] = []
-    for ref, gate in gates:
+    for ref, gate in checked(gates):
         all_faces = cuts & gate.edges()
         faces = remaining & all_faces
         if faces.length() < all_faces.length():

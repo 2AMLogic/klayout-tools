@@ -35,6 +35,7 @@ from .place_and_route_base import (
     RequestRejectedError,
 )
 from .place_and_route_clock import generated_clock_link_error
+from .place_and_route_dont_touch import dont_touch_hint, dont_touch_request_error
 from .place_and_route_hints import (
     antenna_repair_hint,
     grt_hint,
@@ -73,20 +74,16 @@ def _check_multicycle_error(completed: OpenRoadResult) -> None:
 
 
 def _check_request_errors(completed: OpenRoadResult) -> None:
-    """The request errors a session's own script can stop it on before it
-    does any work: a rejected multicycle selector
-    (:func:`_check_multicycle_error`), a ``constraints.generated_clocks``
-    entry whose source or pin named no -- or several -- linked objects (issue
-    #10034), and an ``input_delays``/``output_delays`` key that named no port
-    of a suitable direction (issue #10678). Each surfaces as the request
-    error it is, naming the entry, ahead of the stage's generic
-    engine-failure message."""
+    """Surface request rejections before formatting an engine failure:
+    multicycle selectors, generated-clock sources or pins, ``dont_touch``
+    lookups or supply-rail conflicts, and I/O delays naming unsuitable ports."""
     _check_multicycle_error(completed)
     if not completed.returncode:
         return
     for message in (
         generated_clock_link_error(completed.stdout or ""),
         io_delay_port_error(completed.stdout or ""),
+        dont_touch_request_error(completed.stdout or ""),
     ):
         if message:
             with completed.diagnostics(RequestRejectedError):
@@ -183,6 +180,7 @@ def _engine_error_message(
             grt_hint(stage, streams, completed.stdout or ""),
             repair_hint,
             pin_access_hint(stage, streams, pin_access),
+            dont_touch_hint(streams),
         ),
     )
 

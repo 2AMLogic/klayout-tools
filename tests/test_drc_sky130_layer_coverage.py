@@ -36,6 +36,9 @@ _OPERAND_RULE_PAIRS = {
     "licon.slot.separation.1": _SLOT_PAIRS,
     # ``layer`` and ``other_layer`` are both licon1, as for any same-layer rule.
     "licon.slot.separation.licon.1": [(66, 44), *_SLOT_PAIRS],
+    # licon.15 (#11397): the cover is the other operand, so the clip's poly
+    # is the one layer the rule itself does not name.
+    "licon.enclosed.npc.1": [(66, 44), (95, 20), (66, 20)],
 }
 
 

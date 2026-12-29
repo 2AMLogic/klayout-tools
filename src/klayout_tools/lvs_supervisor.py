@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 from . import _warn
 from ._deck_refusal import RegistryRefusal
 from .lvs_base import LvsError
+from .lvs_crash_diagnostics import INPUT_PREPARATION, report_stages
 from .lvs_timeout import CompareProcessExited
 
 _Report = tuple[dict[str, Any], list[str]]
@@ -31,19 +32,22 @@ def _worker_report(
     request_dir: str,
     progress: bool | str,
     omit_mismatches: bool,
+    omit_net_correspondence: bool,
     stages: Connection,
     defer_warnings: bool,
 ) -> _Report:
     from .lvs import _run_loaded_lvs
 
     warnings = _warn.arm() if defer_warnings else []
-    report = _run_loaded_lvs(
-        request,
-        request_dir,
-        progress=progress,
-        omit_mismatches=omit_mismatches,
-        on_stage=stages.send,
-    )
+    with report_stages(stages.send):
+        report = _run_loaded_lvs(
+            request,
+            request_dir,
+            progress=progress,
+            omit_mismatches=omit_mismatches,
+            omit_net_correspondence=omit_net_correspondence,
+            on_stage=stages.send,
+        )
     return report, warnings
 
 
@@ -116,7 +120,7 @@ def _supervise_worker(
 
 
 def _receive_report(channel: Connection) -> _Report | BaseException:
-    stage = "LVS input preparation"
+    stage = INPUT_PREPARATION
     try:
         while True:
             message = channel.recv()
@@ -146,6 +150,7 @@ def supervised_report(
     request_dir: str,
     progress: bool | str,
     omit_mismatches: bool,
+    omit_net_correspondence: bool = False,
 ) -> dict[str, Any]:
     """Receive a single worker's report or diagnose the last stage it entered."""
     ctx = (
@@ -161,6 +166,7 @@ def supervised_report(
             request_dir,
             progress,
             omit_mismatches,
+            omit_net_correspondence,
             child,
             _warn.is_armed(),
         )

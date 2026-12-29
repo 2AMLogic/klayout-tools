@@ -85,7 +85,7 @@ def add_extract_args_part2(
         dest="resistance_ports",
         action="append",
         default=None,
-        metavar="name=ID,net=NET,layer=ROLE,box=X0:Y0:X1:Y1|edge=SIDE",
+        metavar="name=ID,net=NET,layer=ROLE,box=X0:Y0:X1:Y1|edge=SIDE|terminals=DEV.TERM[+...]",
         help=(
             "declare a measurement port for --resistance-graph (issue "
             "#10675); repeatable, at least two per net. NET is spelled as in "
@@ -94,12 +94,49 @@ def add_extract_args_part2(
             "micrometres in the top cell's frame, and all of the net's "
             "metal inside it is one port. SIDE is left, right, bottom or "
             "top: the net's metal that ends on that side of the bounding "
-            "box of the cell's drawn metal. On that net the declared ports "
-            "replace the graph's own terminals, and `terminals` and "
-            "`pair_resistance_ohm` follow the order given. A port that "
-            "touches none of the net's metal is an `unattached_port` "
-            "diagnostic. Requires --resistance-graph. See "
-            "docs/cli/extract.md's '--resistance-port' section."
+            "box of the cell's drawn metal. In place of layer, box and "
+            "edge, `terminals=` ties same-net MOS source or drain terminals "
+            "(`$1.S+$2.D`, as `parasitics.nets[].terminals[]` names them, "
+            "issue #10676) into one port through their own contacts. On "
+            "that net the declared ports replace the graph's own "
+            "terminals, and `terminals` and `pair_resistance_ohm` follow "
+            "the order given. A port that touches none of the net's metal "
+            "is an `unattached_port` diagnostic. Requires "
+            "--resistance-graph. See docs/cli/extract.md's "
+            "'--resistance-port' section."
+        ),
+    )
+    extract_parser.add_argument(
+        "--resistance-subcircuit",
+        dest="resistance_subcircuit",
+        default=None,
+        metavar="PATH",
+        help=(
+            "write the declared ports' solved resistor network as a standalone "
+            "SPICE deck of resistor-only '.SUBCKT <net>_RAIL <ports>' blocks, "
+            "one per net with --resistance-port ports, pins in declaration "
+            "order (issue #10677); a testbench includes it beside the "
+            "schematic cell's netlist and instantiates the two in series. "
+            "Plain R cards only, no resistor floor. A net whose matrix is "
+            "not complete and solved is reported not_written with a reason "
+            "and gets no block. Port names must be SPICE pins: letters, "
+            "digits and underscores from a letter or underscore, none 'gnd', "
+            "no two on one net differing only by case. Requires "
+            "--resistance-port. See docs/cli/extract.md's "
+            "'--resistance-subcircuit' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
+        "--resistance-graph-max-net-seconds",
+        help=(
+            "--resistance-graph wall-time budget per net, in seconds (positive "
+            "number, no default: unbounded) (issue #11175): a net whose graph "
+            "build and solve run longer is `graph_time_budget_exceeded` and "
+            "keeps the legacy R, and the other nets are still solved. Which "
+            "nets run out depends on the host's speed. Requires "
+            "--resistance-graph. See docs/cli/extract.md's "
+            "'--resistance-graph-max-net-seconds' section."
         ),
     )
     add_shared_arg(

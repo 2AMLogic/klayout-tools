@@ -1,14 +1,41 @@
-"""What ``klt signoff --attest --records`` may overwrite (issue #5945): never a
-file it attests, and never another audit's records. The format is
-:mod:`.signoff_records`."""
+"""Destination checks for classic and record-format attestation writers."""
 
 from __future__ import annotations
 
+import gzip
+import json
 import os
+import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-from .signoff_records import records_owner
+from ._jsongz import GZIP_MAGIC, READ_ERRORS
+from .signoff_base import AttestationError
+from .signoff_input_set import uses_record_format
+from .signoff_records import parse_records, records_owner
+
+#: The line git opens a conflict with, at any ``conflict-marker-size``.
+_CONFLICT_OPENING = re.compile(r"(<+) ")
+
+
+def file_uses_record_format(path: str | os.PathLike[str]) -> bool:
+    """Recognize the destination like a committed envelope, including gzip.
+    Absent or unparseable content can be replaced. If the file cannot be
+    read, its format is unknown and a classic writer must stop."""
+    try:
+        data = Path(path).read_bytes()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise AttestationError(f"could not read --output '{path}': {exc}") from exc
+    try:
+        if data.startswith(GZIP_MAGIC):
+            data = gzip.decompress(data)
+        envelope = json.loads(data)
+    except READ_ERRORS + (ValueError, RecursionError):
+        return False
+    return isinstance(envelope, dict) and uses_record_format(envelope)
 
 
 def overlap_problem(
@@ -47,16 +74,23 @@ def _same_file(first: str, second: str) -> bool:
         return False
 
 
-def ownership_problem(records_file: str, inventory: str) -> str | None:
+def ownership_problem(
+    records_file: str, inventory: str, *, conflicted: bool = False
+) -> str | None:
     """Why replacing ``records_file`` would take another audit's pins, or
     destroy a file that is no records file, else ``None``. An absent or empty
-    file is free to take."""
+    file is free to take. ``conflicted`` (``--resolve``, issue #5946: the
+    path is unmerged and both branches' copies are this audit's) also frees
+    git's conflict rendering of them, which may open with a marker instead of
+    the owner line."""
     if not os.path.isfile(records_file):
         return None
     with open(records_file, encoding="utf-8", errors="replace") as handle:
         text = handle.read()
     owner = records_owner(text)
     if not text.strip() or owner == inventory:
+        return None
+    if owner is None and conflicted and _own_conflict(text, inventory):
         return None
     if owner is None:
         return (
@@ -67,4 +101,24 @@ def ownership_problem(records_file: str, inventory: str) -> str | None:
         f"--records '{records_file}' holds the pins of the audit of '{owner}', "
         f"not '{inventory}' -- name another file (after renaming an inventory, "
         "delete its old records file)"
+    )
+
+
+def _own_conflict(text: str, inventory: str) -> bool:
+    """Whether ``text`` is a conflict between copies of ``inventory``'s own
+    records: it opens with a marker, and every line that is not a marker of
+    that width (in any ``merge.conflictStyle``) is this audit's owner line
+    (at least one is) or a pin line."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    opening = _CONFLICT_OPENING.match(lines[0]) if lines else None
+    if opening is None:
+        return False
+    width = len(opening.group(1))
+    marker = re.compile(rf"(<{{{width}}}|\|{{{width}}}|={{{width}}}|>{{{width}}})( |$)")
+    body = [line for line in lines if not marker.match(line)]
+    header = json.dumps({"inventory": inventory})
+    return any(records_owner(line) == inventory for line in body) and all(
+        records_owner(line) == inventory
+        or parse_records(f"{header}\n{line}") is not None
+        for line in body
     )

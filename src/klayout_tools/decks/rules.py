@@ -21,7 +21,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ..drc_butted_enclosed_spec import ButtedDiffusionSpec
 from ..drc_operand_spec import OperandSpec
+from ..drc_poly_res import PolyResSpec
 
 
 @dataclass(frozen=True)
@@ -107,43 +109,39 @@ class DerivedLayer:
     ``Dualgate`` at all). The other two modes derive an empty region from an
     absent input layer, so they skip as any other missing-layer rule does.
 
-    **``"holes"`` mode (issue #1976).** A third, unrelated need: a DRM rule
-    scoped not to a boolean/sized combination of two drawn layers, but to
-    the *interior voids* of one merged drawn layer -- sky130's ``m1.7``-
-    ``m5.7`` (each spelled ``m{N}.holes.with_area(0..threshold)`` in the
-    source DSL) require a minimum area on the holes enclosed by a slotted
-    metal plate or fill pattern, not on the metal polygons themselves.
-    ``"holes"`` derives ``base_region.merged().holes()`` --
-    ``klayout.db.Region.holes()``, each enclosed void as its own filled
-    polygon (merged first: a hole formed by several abutting drawn
-    rectangles, the common GDS idiom for a slotted plate, only shows once
-    they are merged; ``Region.holes()`` applies this "merged semantics"
-    internally already, the explicit ``.merged()`` just documents it). ``base`` is
-    the only input this mode reads; ``intersect_with`` is unused (leave it
-    ``None``, the default) and ``sized_by_um`` is unused (conventionally
-    ``0.0``) -- there is no second layer or sizing margin in this
-    derivation, unlike every mode above. A ``base`` region with no holes at
-    all (an ordinary unslotted plate) derives an *empty* region, which is
-    not a violation for any check kind applied to it -- see
-    :attr:`DrcRule.area_min_dbu2`'s own note that an empty input region
-    simply has nothing to report, the same "nothing to check" behaviour
-    every check kind already has for a missing/empty layer.
+    **``"holes"`` mode (issue #1976).** A third, unrelated need: a DRM rule scoped not
+    to a boolean/sized combination of two drawn layers, but to the *interior voids* of
+    one merged drawn layer -- sky130's ``m1.7``-``m5.7`` (each spelled
+    ``m{N}.holes.with_area(0..threshold)`` in the source DSL) require a minimum area on
+    the holes enclosed by a slotted metal plate or fill pattern, not on the metal
+    polygons themselves. ``"holes"`` derives ``base_region.merged().holes()`` --
+    ``klayout.db.Region.holes()``, each enclosed void as its own filled polygon (merged
+    first: a hole formed by several abutting drawn rectangles, the common GDS idiom for
+    a slotted plate, only shows once they are merged; ``Region.holes()`` applies this
+    "merged semantics" internally already, the explicit ``.merged()`` just documents
+    it). ``base`` is the only input this mode reads; ``intersect_with`` is unused (leave
+    it ``None``, the default) and ``sized_by_um`` is unused (conventionally ``0.0``) --
+    there is no second layer or sizing margin in this derivation, unlike every mode
+    above. A ``base`` region with no holes at all (an ordinary unslotted plate) derives
+    an *empty* region, which is not a violation for any check kind applied to it -- see
+    :attr:`DrcRule.area_min_dbu2`'s own note that an empty input region simply has
+    nothing to report, the same "nothing to check" behaviour every check kind already
+    has for a missing/empty layer.
 
-    Pair this mode with ``check="area"`` (:attr:`DrcRule.area_min_dbu2`) to
-    express a holes-area rule like ``m1.7``: the checked "region" becomes
-    each hole polygon, and the area threshold applies to each one
-    individually, exactly matching ``with_area``'s official semantics.
+    Pair this mode with ``check="area"`` (:attr:`DrcRule.area_min_dbu2`) to express a
+    holes-area rule like ``m1.7``: the checked "region" becomes each hole polygon, and
+    the area threshold applies to each one individually, exactly matching
+    ``with_area``'s official semantics.
 
-    **``"union"`` mode (issue #2688).** A fourth need, and the first one that
-    *enlarges* the checked region rather than scoping it down: a DRM rule whose
-    enclosing region is the boolean ``join`` of two drawn layers. sg13g2's
-    ``Cnt.c`` measures Cont enclosure against ``act_nsram.join(activ_mask)`` --
-    ``Activ.drawing`` (1/0) **or** ``Activ.mask`` (1/20), the latter being how
-    IHP's own HBT PCell (``npn13G2``) draws its emitter/base contact windows.
-    ``"union"`` derives ``base_region + intersect_with_region``
-    (``Region.__add__``, i.e. a ``join``; the checked side is merged before
-    measuring, see ``drc.py``'s ``_run_check``). ``sized_by_um`` is unused
-    (conventionally ``0.0``).
+    **``"union"`` mode (issue #2688).** A fourth need, and the first one that *enlarges*
+    the checked region rather than scoping it down: a DRM rule whose enclosing region is
+    the boolean ``join`` of two drawn layers. sg13g2's ``Cnt.c`` measures Cont enclosure
+    against ``act_nsram.join(activ_mask)`` -- ``Activ.drawing`` (1/0) **or**
+    ``Activ.mask`` (1/20), the latter being how IHP's own HBT PCell (``npn13G2``) draws
+    its emitter/base contact windows. ``"union"`` derives
+    ``base_region + intersect_with_region`` (``Region.__add__``, i.e. a ``join``; the
+    checked side is merged before measuring, see ``drc.py``'s ``_run_check``).
+    ``sized_by_um`` is unused (conventionally ``0.0``).
 
     This is why a dropped ``join`` term is not interchangeable with a
     dropped ``not`` term when approximating a compound official rule: for
@@ -183,21 +181,19 @@ class DerivedLayer:
     the zone selects ``Via4`` and ``Metal4`` supplies the 0.4um enclosure.
     A zone selecting no polygons in any evaluated top cell is inapplicable.
 
-    **Well-context partition (issue #3484).** Any mode above can be followed
-    by a second, optional stage that keeps only the part of the derived
-    region that is ``"near"`` or ``"far"`` from a *context* region:
-    ``context_layers`` are joined (boolean OR) and oversized by
-    ``context_sized_by_um``, then the derived region is split by whole
-    polygon with ``interacting`` (``context="near"``) or ``not_interacting``
-    (``context="far"``). This is how a rule pair expresses gf180mcu's
-    ``NP.3`` well-distance split -- e.g. a ``PCOMP`` (``Comp`` AND ``Pplus``)
-    within 0.429 um of an ``Nwell``/``Dnwell`` keeps 0.16 um from ``Nplus``
-    and 0.08 um otherwise -- without a third chained derivation. The ``PP.5``
-    split selects edges instead (:class:`DrcRule.extension_spec`). The two
-    halves are an exact complement of each other, so a polygon is never
-    checked against neither or both. Context layers absent from the stream
-    contribute an empty region (every polygon is then ``"far"``) and never
-    cause the rule to be skipped. Whole-polygon selection errs strict: a
+    **Well-context partition (issue #3484).** Any mode above can be followed by a
+    second, optional stage that keeps only the part of the derived region that is
+    ``"near"`` or ``"far"`` from a *context* region: ``context_layers`` are joined
+    (boolean OR) and oversized by ``context_sized_by_um``, then the derived region is
+    split by whole polygon with ``interacting`` (``context="near"``) or
+    ``not_interacting`` (``context="far"``). This is how a rule pair expresses
+    gf180mcu's ``NP.3`` well-distance split -- e.g. a ``PCOMP`` (``Comp`` AND ``Pplus``)
+    within 0.429 um of an ``Nwell``/``Dnwell`` keeps 0.16 um from ``Nplus`` and 0.08 um
+    otherwise -- without a third chained derivation. The ``PP.5`` split selects edges
+    instead (:class:`DrcRule.extension_spec`). The two halves are an exact complement of
+    each other, so a polygon is never checked against neither or both. Context layers
+    absent from the stream contribute an empty region (every polygon is then ``"far"``)
+    and never cause the rule to be skipped. Whole-polygon selection errs strict: a
     polygon that is only partly within reach of the context is ``"near"``.
 
     **Second context stage (issue #3682).** ``context2_layers`` /
@@ -230,13 +226,12 @@ class RuleProvenance:
     :class:`DrcRule` was transcribed from (issue #747, the deck-compiler
     proposal's `§5 item 2 <../../docs/design/deck-compiler-proposal.md>`_).
 
-    Every rule in ``sky130.py``/``gf180mcu.py`` already carries a *prose*
-    citation in its own inline comment (a source repo, file, and official
-    rule id -- e.g. ``# sky130.lydrc rule "poly.1a"``); that prose is real,
-    specific, and re-verifiable by a human, but not queryable. ``provenance``
-    turns the same information into a structured field so a caller (or a
-    coverage-audit script) can ask "which rules trace to open-pdks commit X"
-    without grepping Python source comments by hand.
+    Every rule in ``sky130.py``/``gf180mcu.py`` already carries a *prose* citation in
+    its own inline comment (a source repo, file, and official rule id -- e.g.
+    ``# sky130.lydrc rule "poly.1a"``); that prose is real, specific, and re-verifiable
+    by a human, but not queryable. ``provenance`` turns the same information into a
+    structured field so a caller (or a coverage-audit script) can ask "which rules
+    trace to open-pdks commit X" without grepping Python source comments by hand.
 
     ``source_repo`` is the upstream repository the value was transcribed
     from, as ``"owner/repo"`` (e.g. ``"fossi-foundation/open-pdks"``,
@@ -539,17 +534,15 @@ class DrcRule:
     claim a specific DRM scope, extracts exactly as it did before the field
     existed.
 
-    ``provenance`` (issue #747) is a machine-readable, **per-rule** citation
-    of the exact upstream source line/table row this rule was transcribed
-    from -- see :class:`RuleProvenance` for its fields and how it differs
-    from the deck-level-aggregated ``scope`` above (short version: ``scope``
-    answers "what DRM section/rule-id family does this deck claim," shared
-    by many rules; ``provenance`` answers "what exact upstream file and
-    official rule id did *this* rule come from," unique per rule).
-    ``None`` (the default) means no structured provenance has been
-    backfilled for this rule yet -- the prose citation in its own inline
-    comment remains the only record, exactly as for every rule before this
-    field existed.
+    ``provenance`` (issue #747) is a machine-readable, **per-rule** citation of the
+    exact upstream source line/table row this rule was transcribed from -- see
+    :class:`RuleProvenance` for its fields and how it differs from the
+    deck-level-aggregated ``scope`` above (short version: ``scope`` answers "what DRM
+    section/rule-id family does this deck claim," shared by many rules; ``provenance``
+    answers "what exact upstream file and official rule id did *this* rule come from,"
+    unique per rule). ``None`` (the default) means no structured provenance has been
+    backfilled for this rule yet -- the prose citation in its own inline comment remains
+    the only record, exactly as for every rule before this field existed.
 
     ``area_min_dbu2`` / ``area_max_dbu2`` (issue #812) are the fields
     ``check="area"`` uses instead of ``threshold_dbu``: a minimum and/or
@@ -687,11 +680,10 @@ class DrcRule:
     90 permits axis-aligned edges and 45 also permits both diagonals. Each
     boundary edge of the merged layer outside those directions is one violation.
 
-    ``"net_space"`` (issue #3572) is a net-aware spacing check: like
-    ``"space"`` it measures ``layer`` against itself at ``threshold_dbu``,
-    but reports only facing edges of polygons on *different* nets, as
-    decided by ``net_spec`` (:class:`NetSpaceSpec`, required). An isolated
-    polygon (no tap) is its own net.
+    ``"net_space"`` (issue #3572) is a net-aware spacing check: like ``"space"`` it
+    measures ``layer`` against itself at ``threshold_dbu``, but reports only facing
+    edges of polygons on *different* nets, as decided by ``net_spec``
+    (:class:`NetSpaceSpec`, required). An isolated polygon (no tap) is its own net.
 
     ``requires_any_layer`` (issue #2634) skips this rule entirely -- the
     same ``coverage.rules_skipped`` path a missing ``layer``/``other_layer``
@@ -826,7 +818,14 @@ class DrcRule:
     require_containment: bool = False
     other_layer_selection: str | None = None
     layer_selection: str | None = None
-    region_spec: CompCoverageSpec | TapDistanceSpec | OperandSpec | None = None
+    region_spec: (
+        CompCoverageSpec
+        | TapDistanceSpec
+        | OperandSpec
+        | PolyResSpec
+        | ButtedDiffusionSpec
+        | None
+    ) = None
     net_spec: NetSpaceSpec | None = None
     report_escapes: bool = True
     # Issue #4520: how the PDK's own runset treats this rule, surfaced as
@@ -842,6 +841,7 @@ class DrcRule:
     via_side_overlap_spec: Any = None  # `drc_via_side_overlap.ViaSideOverlapSpec`
     orientation_step_deg: int | None = None
     opposite_pair_cut_dbu: int | None = None  # licon.7's opposite-edge form (#10366)
+    eol_overlap_spec: Any = None  # `drc_eol_overlap.EolOverlapSpec`
     other_derived_layer: DerivedLayer | None = None
 
 

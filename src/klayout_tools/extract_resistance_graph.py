@@ -57,6 +57,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ._time_budget import checked
 from .extract_graph_mesh import (
     MeshLines,
     PieceIndex,
@@ -93,9 +94,8 @@ DEFAULT_MAX_DECOMPOSITION_CELLS = 4096
 #: Edges below this resistance are emitted as exactly ``0.0`` (3.D2 step 7).
 ZERO_RESISTANCE_OHM = 1e-9
 
-#: Substring of the cell-cap reason `decomposition_grid` returns; it is how
-#: a cap hit (``graph_too_large``) is told from a non-Manhattan or degenerate
-#: polygon (``unsupported_geometry``).
+#: Substring of `decomposition_grid`'s cell-cap reason: it tells a cap hit
+#: (``graph_too_large``) from a bad polygon (``unsupported_geometry``).
 _CELL_CAP_MARKER = "(MAX_DECOMPOSITION_CELLS)"
 
 #: ``in_plane < via`` for the edge ordering.
@@ -344,7 +344,7 @@ class _GraphBuilder:
         for role in self.roles:
             patches = self._patches(role.name)
             cuts = (role.extra_cut_x, role.extra_cut_y)
-            for polygon in self.polygons[role.name]:
+            for polygon in checked(self.polygons[role.name]):
                 out.append(port_mesh_lines(polygon, patches, cuts, self.max_cells))
         return out
 
@@ -375,7 +375,7 @@ class _GraphBuilder:
         noted = len(self.diagnostics)
         for role in self.roles:
             raw: list[_Piece] = []
-            for poly_index, polygon in enumerate(self.polygons[role.name]):
+            for poly_index, polygon in enumerate(checked(self.polygons[role.name])):
                 raw.extend(self._decompose(role, poly_index, polygon, next(mesh)))
             raw.sort(
                 key=lambda p: (
@@ -398,7 +398,7 @@ class _GraphBuilder:
         return sum(len(p) for p in self.pieces.values())
 
     def tie_pieces(self) -> None:
-        for port in self.ports:
+        for port in checked(self.ports):
             for role_name, box in port.patches if port.equipotential else ():
                 if box.area() > 0:
                     self.tied.update(node for node, _ in self.attach(role_name, box))
@@ -434,7 +434,7 @@ class _GraphBuilder:
         return out
 
     def add_ports(self) -> None:
-        for port in sorted(self.ports, key=lambda p: p.name):
+        for port in checked(sorted(self.ports, key=lambda p: p.name)):
             if not port.patches:
                 continue
             attached: _Attachment = []
@@ -465,7 +465,7 @@ class _GraphBuilder:
 
     def add_landings(self) -> None:
         declared_ports = len(self.descriptors)
-        for landing_index, landing in enumerate(self.landings):
+        for landing_index, landing in enumerate(checked(self.landings)):
             lower = self.attach(landing.lower_role, landing.box)
             upper = self.attach(landing.upper_role, landing.box)
             if not lower or not upper:
@@ -735,7 +735,8 @@ def terminal_resistance_matrix(
     one ``terminals_disconnected`` diagnostic.
     ``ties`` are ``(terminal, terminal)`` pairs held at one potential;
     unknown names raise :class:`ValueError`. ``dbu`` only adds an
-    ``area_um2`` to the ``floating_component`` detail."""
+    ``area_um2`` to the ``floating_component`` detail. The sheet/cut split's
+    cut ends are ``read``, not kept: kept ends fill in (issue #11173)."""
     names = tuple(name for name, _ in graph.terminals)
     if graph.status != "ok":
         return _no_result("unsupported", (), graph.diagnostics)
@@ -758,13 +759,12 @@ def terminal_resistance_matrix(
     for name in names:
         members.setdefault(grouping["node_component"][node[name]], []).append(name)
     cuts = component_cuts(graph, grouping["node_component"], members)
-    kept = set(node.values())
-    kept.update(n for c in cuts.values() for e in c.edges for n in (e.a, e.b))
     factored = FactoredNetwork(
         node_ids,
         edges,
         grounded=[node[group[0]] for group in members.values()],
-        keep=kept,
+        keep=node.values(),
+        read=[n for c in cuts.values() for e in c.edges for n in (e.a, e.b)],
     )
 
     position = {name: i for i, name in enumerate(names)}

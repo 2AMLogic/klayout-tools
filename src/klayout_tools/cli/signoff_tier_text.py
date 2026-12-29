@@ -17,18 +17,25 @@ from ..signoff_coverage_disclosure import drc_citation_lines
 from ..signoff_evidence_pin import CONTENT_HASH_BASIS_EVIDENCE_FILE
 from ..signoff_git_source import member_label
 from ..signoff_justified_gap import FINDING_JUSTIFIED_GAP_WITHOUT_ISSUE_LINK
+from ..signoff_pex_inputs import PEX_LAYOUT_VERIFIED
 from ..signoff_store_pin import CONTENT_HASH_BASIS_ARTIFACT_MANIFEST
 from ..signoff_text_line import print_report_line
 from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
 from ._stdout_encoding import encodable_on_stdout, escaped
 from .color import Palette
+from .signoff_routed_def_text import print_routed_def
 
 
 def input_verified_statement(citation: dict) -> str | None:
     """Describe the hash source and whether the grader read its bytes."""
     verified = citation.get("input_verified")
-    if verified is None and citation.get("content_hash") is None:
+    # A `pex` citation with no layout digest still owes its schematic results.
+    if (
+        verified is None
+        and citation.get("content_hash") is None
+        and PEX_LAYOUT_VERIFIED not in citation
+    ):
         return None
     closure = citation.get("sim_closure") or {}
     if closure.get("status") == "stale":
@@ -44,6 +51,8 @@ def input_verified_statement(citation: dict) -> str | None:
         )
     if basis == CONTENT_HASH_BASIS_EVIDENCE_FILE:
         return "re-hashed the evidence file itself -- matches"
+    if PEX_LAYOUT_VERIFIED in citation:
+        return _pex_input_statement(citation)
     if verified is True:
         return "re-hashed the artifact this envelope names -- matches"
     if verified is False:
@@ -55,6 +64,38 @@ def input_verified_statement(citation: dict) -> str | None:
         "not re-hashed (content_hash compared against this envelope's own "
         "claim only -- the artifact itself was not read)"
     )
+
+
+def _pex_input_statement(citation: dict) -> str:
+    """The ``input:`` line of a ``pex`` citation that records schematic-side
+    digests (issue #11577): the layout's own verdict, from
+    ``pex_layout_verified`` rather than the folded ``input_verified``, then
+    the schematic-side one whenever it is not plainly ``verified`` -- the
+    per-role ``pex input`` lines beneath already say so when it is."""
+    layout = citation[PEX_LAYOUT_VERIFIED]
+    if layout is True:
+        statement = "re-hashed the artifact this envelope names -- matches"
+    elif layout is False:
+        statement = (
+            "CHANGED -- the artifact this envelope names no longer matches "
+            "the content_hash it recorded"
+        )
+    elif not citation.get("content_hash"):
+        statement = "not re-hashed (this envelope recorded no layout content_hash)"
+    else:
+        statement = (
+            "not re-hashed (content_hash compared against this envelope's own "
+            "claim only -- the artifact itself was not read)"
+        )
+    statuses = {row.get("status") for row in citation.get("pex_inputs") or ()}
+    if not statuses or statuses == {"verified"}:
+        return statement
+    if "stale" in statuses:
+        return (
+            f"{statement}; pex schematic inputs: CHANGED -- a testbench or "
+            "reference netlist no longer matches its recorded sha256"
+        )
+    return f"{statement}; pex schematic inputs: unverifiable"
 
 
 def _not_applicable_suffix(report: dict) -> str:
@@ -282,6 +323,7 @@ def print_unmet_listings(item: dict) -> None:
     text, fitted like every other line a report renders."""
     _print_sta_timing_failed(item)
     print_layout_stream_mismatch(item)
+    print_routed_def(item)
     hint = (item.get("detail") or {}).get("hint")
     if isinstance(hint, str) and hint:
         print_report_line(f"        hint: {escaped(hint)}")

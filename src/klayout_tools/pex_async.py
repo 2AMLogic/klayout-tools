@@ -17,6 +17,14 @@ import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+from .pex_attach_replay import (
+    SKIPS_KEY,
+    netlist_verified,
+    replayed_extraction,
+)
+from .pex_attach_replay import (
+    keeps_submitted_netlist as keeps_submitted_netlist,
+)
 from .pex_errors import PexError
 from .sim_errors import SimError
 
@@ -185,6 +193,7 @@ class AsyncLegs:
         self._extracted_netlist_sha256: str | None = None
         self._request_sha256: dict[str, str] = {}
         self._collected: set[tuple[str, str]] = set()
+        self._skips: list[list[Any]] | None = None
         # Issue #4686: a re-run of an interrupted --submit-only replays the
         # legs the earlier run recorded instead of submitting them again.
         if self.mode == "attach" or (
@@ -196,6 +205,18 @@ class AsyncLegs:
             }
             if self.submitting:
                 self._legs = list(self._manifest["legs"])
+
+    def extract(self, extract: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Run the extraction, repeating a recorded manifest's per-net
+        time-budget choices (issue #11175)."""
+        result, self._skips = replayed_extraction(
+            extract,
+            *args,
+            manifest=self._manifest,
+            attaching=self.mode == "attach",
+            **kwargs,
+        )
+        return result
 
     def _flag(self) -> str:
         return "--submit-only" if self.submitting else "--attach"
@@ -263,6 +284,7 @@ class AsyncLegs:
         self._refuse_unrequested_legs()
         if self.mode == "attach":
             self._refuse_missing_legs()
+        netlist_verified()
 
     def _expected(self) -> set[tuple[str, str]]:
         """Every ``(testbench, side)`` leg this invocation requests."""
@@ -428,6 +450,8 @@ class AsyncLegs:
         }
         if self._request is not None:
             payload["request"] = self._request
+        if self._skips is not None:
+            payload[SKIPS_KEY] = self._skips
         path = self.manifest_path or ""
         tmp_path = f"{path}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as handle:

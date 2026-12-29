@@ -198,6 +198,19 @@ def add_sim_parser(
         ),
     )
     sim_parser.add_argument(
+        "--adopt-legacy-fingerprint",
+        dest="adopt_legacy",
+        action="store_true",
+        default=False,
+        help=(
+            "recover a Monte Carlo shard map written before #8390 keyed the "
+            "drawn seeds (resume_fingerprint_mismatch on an unchanged request): "
+            "with --resume, verify its request digest and adopt it under the "
+            "current fingerprint; with --attach <shard map> --collect-partial, "
+            "report its finished units without writing it. See docs/cli/sim.md."
+        ),
+    )
+    sim_parser.add_argument(
         "--command-approvals",
         dest="command_approvals",
         metavar="FILE",
@@ -352,19 +365,19 @@ def add_sim_parser(
         metavar="CODE",
         default=None,
         help=(
-            "grade any corner that emitted this diagnostic code "
-            "`inconclusive` rather than pass/fail -- 'the solve did not "
-            "convincingly converge' reported as a distinct claim from 'the "
-            "circuit missed its spec' (issue #2492). Repeatable. Matches on "
-            "the code even when the recovered-stepping rule downgraded that "
-            "diagnostic to severity `warning`, which is the point: it is how "
-            "a caller says they do not trust a solve that needed "
-            "gmin/source stepping to converge (`--fail-on-diagnostic "
-            "singular_matrix`). Overrides the request's own "
-            "`options.fail_on_diagnostic` when given; an unknown code is an "
+            "grade any corner that emitted this diagnostic code `inconclusive` "
+            "rather than pass/fail -- 'the solve did not convincingly converge' "
+            "reported as a distinct claim from 'the circuit missed its spec' "
+            "(issue #2492). Repeatable. Matches on the code even when the "
+            "recovered-stepping rule downgraded that diagnostic to severity "
+            "`warning`, which is the point: it is how a caller says they do not "
+            "trust a solve that needed gmin/source stepping to converge "
+            "(`--fail-on-diagnostic singular_matrix`). Overrides the request's "
+            "own `options.fail_on_diagnostic` when given; an unknown code is an "
             "error. Applies to the `local`/`local-parallel` backends -- an "
-            "off-host shard reads the request's own option instead. See "
-            "docs/cli/sim.md."
+            "off-host shard reads the request's own option instead. The "
+            "pre-flight code `model_option_excluded` (issue #10314) instead fails "
+            "the request before anything runs, on every backend. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(
@@ -372,7 +385,7 @@ def add_sim_parser(
         action="store_true",
         help=(
             "omit the client binary path from batch reports, reduce a local report's "
-            "ngspice_binary to a basename and make set member report paths relative"
+            "ngspice_binary to a basename, and make artifact and member paths relative"
         ),
     )
     sim_parser.add_argument(

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import math
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .extract_base import (
     MOM_FEED_DOUBLE,
@@ -27,6 +29,84 @@ def mom_capacitor_has_feed(name: str) -> bool:
     """Whether the MoM-capacitor device class ``name`` carries the ``FEED``
     parameter (issue #2445) -- only ``cap_cmomi`` does."""
     return name in _MOM_FEED_CLASS_NAMES
+
+
+#: The ``cap_cmomi`` PCell's unit tile per extracted parameter, as
+#: ``(tile_um, fewest tiles drawn)``: ``L`` (X) is columns of ``l``, ``W`` (Y)
+#: rows of ``w`` (issue #11789). From ``genLayout`` in IHP-Open-PDK
+#: ``f7bca326``: ``ihp-sg13cmos5l``'s ``cap_cmomi_code.py`` and
+#: ``ihp-sg13g2``'s ``cmomi_code.py``, which draw the same geometry.
+_MOM_TILES = {"L": (0.84, 1), "W": (0.89, 2)}
+_MOM_TILE_EPSILON = 1e-6
+
+#: Per ``FEED`` code, how far that PCell's recognition marker extends past its
+#: tiles, in um (feed pads and bar overhang).
+_MOM_MARKER_OVERHANG_UM = {
+    MOM_FEED_NONE: {"L": 0.1, "W": 0.0},
+    MOM_FEED_SAME: {"L": 1.25, "W": 0.42},
+    MOM_FEED_DOUBLE: {"L": 1.8, "W": 0.64},
+}
+
+
+class MomMarkerAxis(NamedTuple):
+    """One axis of a ``cap_cmomi`` PCell marker, whose extent is
+    ``tiles * tile_um + overhang_um``."""
+
+    tiles: int
+    tile_um: float
+    overhang_um: float
+    min_tiles: int
+
+    def requested_tiles(self, value_um: float) -> int:
+        """Tiles the PCell draws for a requested ``w``/``l`` of ``value_um``."""
+        return max(
+            self.min_tiles, math.floor(value_um / self.tile_um + _MOM_TILE_EPSILON)
+        )
+
+    def tile_count_formula(self, parameter: str) -> str:
+        """Render the same rule as :meth:`requested_tiles` for a report."""
+        return (
+            f"max({self.min_tiles}, "
+            f"floor({parameter}/{self.tile_um:g} + {_MOM_TILE_EPSILON:g}))"
+        )
+
+
+def mom_marker_axes(
+    feed: int, extents_um: Mapping[str, float]
+) -> dict[str, MomMarkerAxis]:
+    """Read a ``cap_cmomi`` marker's ``{"W": ..., "L": ...}`` extents back as
+    PCell tile counts, keyed the same way (issue #11789).
+
+    Return counts when the feed is measured and both extents fit their
+    labelled axes within 1 nm. If swapping the extents also fits and yields
+    different counts, return an empty mapping because the axes are ambiguous.
+    """
+    overhangs = _MOM_MARKER_OVERHANG_UM.get(feed)
+    if overhangs is None:
+        return {}
+    axes = _fit_mom_marker_axes(extents_um, overhangs)
+    if not axes:
+        return {}
+    swapped_axes = _fit_mom_marker_axes(
+        {"W": extents_um["L"], "L": extents_um["W"]}, overhangs
+    )
+    if swapped_axes and swapped_axes != axes:
+        return {}
+    return axes
+
+
+def _fit_mom_marker_axes(
+    extents_um: Mapping[str, float], overhangs: Mapping[str, float]
+) -> dict[str, MomMarkerAxis]:
+    axes: dict[str, MomMarkerAxis] = {}
+    for name, (tile_um, min_tiles) in _MOM_TILES.items():
+        overhang_um = overhangs[name]
+        tiles = round((extents_um[name] - overhang_um) / tile_um)
+        drawn_um = tiles * tile_um + overhang_um
+        if tiles < min_tiles or abs(drawn_um - extents_um[name]) > 1e-3:
+            return {}
+        axes[name] = MomMarkerAxis(tiles, tile_um, overhang_um, min_tiles)
+    return axes
 
 
 def _mom_feed_variant(ports: list[tuple[Any, int]], marker_bbox: kdb.Box) -> int:

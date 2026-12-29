@@ -8,7 +8,7 @@ Phase 1a of [Epic #709](https://github.com/2AMLogic/klayout-tools/issues/709)
 ("PEX-aware post-layout sim flow for klt").
 
 ```
-klt pex <layout> <testbench>... --deck sky130|gf180mcu|sg13g2 [-o|--output <netlist.spice>] [--top <cell>]... [--pdk <variant>] [--pdk-root <root>] [--outdir <dir>] [--backend <backend>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--hosts <n>] [--resume] [--wait-for-capacity <seconds>] [--submit-only | --attach <pex-submit.json>] [--envelope-out <envelope.json>] [--deck-option <key>=<value>]... [--pins <a,b,...>] [--rename-declared-pins] [--tie-declared-pins] [--top-cell-pins] [--def-pins <routed.def>] [--pin-source-cells <cell>[,<cell>...]] [--label-layer <role>=<layer>/<datatype>]... [--device-model <class>=<subckt>]... [--tie-net <extracted-net>=<schematic-net>]... [--critical-net <net>]... [--critical-net-pattern <glob>]... [--critical-net-all] [--critical-net-exclude <glob>]... [--distributed-rc] [--resistance-graph [--resistance-graph-r-cut <ohms>] [--resistance-network] [--resistance-graph-max-terminals <n>] [--resistance-graph-max-cells <n>] [--resistance-graph-max-nodes <n>] [--resistance-graph-max-edges <n>]] [--parasitic-variant <variant>]... [--substrate-tie-ohms <ohms>] [--parasitics-file <coeff.json>] [--mom-rlc-net <net>] [--mom-rlc-resistance-ohm <r>] [--mom-rlc-capacitance-ff <c>] [--mom-rlc-inductance-nh <l>] [--bind-pins-by-name] [--flatten-schematic] [--device-equivalence <model>:<expr>]... [--device-only-leg] [--extract-only] [--dry-run] [--format text|json]
+klt pex <layout> <testbench>... --deck sky130|gf180mcu|sg13g2 [-o|--output <netlist.spice>] [--top <cell>]... [--pdk <variant>] [--pdk-root <root>] [--outdir <dir>] [--backend <backend>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--hosts <n>] [--resume] [--wait-for-capacity <seconds>] [--submit-only | --attach <pex-submit.json>] [--envelope-out <envelope.json>] [--deck-option <key>=<value>]... [--pins <a,b,...>] [--rename-declared-pins] [--tie-declared-pins] [--top-cell-pins] [--def-pins <routed.def>] [--pin-source-cells <cell>[,<cell>...]] [--label-layer <role>=<layer>/<datatype>]... [--device-model <class>=<subckt>]... [--tie-net <extracted-net>=<schematic-net>]... [--critical-net <net>]... [--critical-net-pattern <glob>]... [--critical-net-all] [--critical-net-exclude <glob>]... [--distributed-rc] [--resistance-graph [--resistance-graph-r-cut <ohms>] [--resistance-network] [--resistance-graph-max-terminals <n>] [--resistance-graph-max-cells <n>] [--resistance-graph-max-nodes <n>] [--resistance-graph-max-edges <n>] [--resistance-graph-max-net-seconds <s>]] [--no-progress] [--parasitic-variant <variant>]... [--substrate-tie-ohms <ohms>] [--parasitics-file <coeff.json>] [--mom-rlc-net <net>] [--mom-rlc-resistance-ohm <r>] [--mom-rlc-capacitance-ff <c>] [--mom-rlc-inductance-nh <l>] [--bind-pins-by-name] [--flatten-schematic] [--device-equivalence <model>:<expr>]... [--device-only-leg] [--extract-only] [--dry-run] [--format text|json]
 klt pex --check <report.json> [--format text|json]
 klt pex <layout> --deck <deck> --measure-command <command> --reference-netlist <schematic.spice> [--measure-timeout-s <seconds>] [<every flag above>]
 klt pex <layout> --deck <deck> --extract-only [--reference-netlist <schematic.spice>] [<every flag above>]
@@ -235,13 +235,19 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   made absolute). `klt pex --attach pex-submit.json` with no layout, `--deck`
   or testbenches rebuilds the run from it, from any working directory. Any
   positional or `--deck` given alongside `--attach` keeps the original
-  behaviour (inputs re-given, hashes verified). A manifest written before
+  behaviour (inputs re-given, hashes verified). A `--top` typed on a bare
+  `--attach` must be the recorded list, in the same order, or the attach is
+  refused with `resume_fingerprint_mismatch` and no leg is collected
+  ([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)); when the
+  submit recorded no `--top`, the typed one is judged by the netlist hash.
+  A manifest written before
   schema 2 has no `request`: a bare `--attach` of it fails with
   `pex_manifest_no_request`. Without `--attach`, layout and `--deck` stay
   required (exit `2`). Per-invocation plumbing is **not** part of `request`
   and is never taken from a manifest, even if one carries it: `--format`,
   `--submit-only`, `--attach` itself, `--envelope-out`, and `--dry-run`
-  (issue #5464) always come from the command line you just typed.
+  (issue #5464) always come from the command line you just typed, as does
+  `--no-progress` (issue #11256).
   **Incremental manifest and re-running a submit**
   ([#4686](https://github.com/2AMLogic/klayout-tools/issues/4686)):
   `pex-submit.json` is rewritten atomically after every leg is submitted, with
@@ -513,7 +519,8 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
 - `--resistance-graph` / `--resistance-graph-r-cut OHM` /
   `--resistance-graph-max-{terminals,cells,nodes,edges} N` — passed through to
   `klt extract --resistance-graph` / `--resistance-graph-r-cut` (issue #4037)
-  and its four `--resistance-graph-max-*` build caps (issue #6964), with the
+  and its four size caps (issue #6964; for the time budget see
+  `--resistance-graph-max-net-seconds` below), with the
   same validation errors (r-cut requires the graph flag; r-cut must be finite
   and `>= 0`, `0` = ideal via; a cap is a positive integer and requires the
   graph flag), surfaced as `PexError` (`--dry-run` checks them too). Unlike `klt
@@ -696,6 +703,33 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   records all four effective values;
   with none given that member is absent and the report is byte-identical to a
   run without the flags.
+- `--resistance-graph-max-net-seconds SECONDS` (no default) — a wall-time
+  budget for each net's graph build and solve, passed through to `klt extract`
+  (issue #11175). With `--resistance-network` it also covers the reduction and
+  verification of the net's network. A net that runs out keeps the legacy R and reports
+  `fallback_reason: graph_time_budget_exceeded`; the other nets are still
+  solved. **Which nets run out can vary between hosts.** The value is echoed as
+  `extraction.resistance_graph.caps.max_net_seconds`, only when given. See
+  [`extract.md`](extract.md)'s "Bounding run time per net" paragraph.
+  A `--submit-only` manifest records which nets ran out, as
+  `graph_time_budget_skips` (`[top cell, cluster id]` pairs). `--attach` and a
+  re-run of the same submit repeat those choices without reading the clock, so
+  a faster or slower host extracts the netlist the jobs were submitted for. An
+  `--attach` that fails before the manifest is verified puts the netlists
+  already on disk back.
+  With `--resistance-graph`, and only when stderr is not a TTY, a long
+  extraction also prints `klt extract`'s heartbeat, prefixed `klt pex:` and
+  naming the net the graph is on. A short run, and any run without the graph
+  flag, prints nothing new.
+- `--no-progress` (issue #11256) turns that heartbeat off -- the spelling
+  `klt extract` uses, for a caller that redirects stderr and reads it as one
+  document: with the heartbeat on, a long run that fails puts heartbeat lines
+  ahead of the JSON error envelope, and redirecting stderr away discards the
+  envelope too. PEX diagnostics and the error envelope still reach stderr, and
+  exit status and results are unchanged. Without `--resistance-graph` it
+  changes nothing. Like `--format`, it is per-invocation plumbing: a
+  `--submit-only` manifest does not record it, and a bare `--attach` takes it
+  from the command line.
 - `--distributed-rc` — passed through to `klt extract --distributed-rc`
   (issue #977, Epic #709 Phase 2b); requires `--critical-net`. Replaces the
   single-lumped-star R/C model with a distributed, multi-segment ladder for
@@ -1380,6 +1414,15 @@ the combined file is written **only once every extraction has succeeded** —
 so a failed extraction names the top that failed and leaves `-o` untouched,
 never half-written.
 
+The same text is also written to `<outdir>/extracted-dut.combined.spice`, and that
+copy is what the run itself reads, hashes and simulates
+([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)). The run
+holds a lock on its `--outdir`, not on `-o`: runs with different `--outdir`s
+and no `-o` all publish to the same `<layout>.spice`, which then holds the
+netlist of whichever wrote last. The report's `netlist` names `-o` and
+`extraction.netlist_sha256` identifies the bytes this run simulated; the
+pin and DUT mismatch blocks name the copy.
+
 The combined file is the per-top files concatenated in `--top` order, with
 two edits:
 
@@ -1453,11 +1496,9 @@ extraction**:
 | `--mom-rlc-net` | Substitutes an R/L/C for one net of one extraction. |
 | `--measure-command` | A caller-supplied command measures one netlist per side. |
 | `--extract-only` | Reports an extraction with no schematic side, so the per-top `.SUBCKT` pre-flight this mode is built on has nothing to check against. |
-| `--submit-only` / `--attach` | The submit manifest records a single-valued top and would not round-trip a list. |
 | `--schematic-top` | Binds one schematic subcircuit name to one layout top. |
 | `--bind-pins-by-name` | Binds one schematic subcircuit's ports to one layout top. |
 | `--engine klayout-runset` | Each extraction can emit shared child circuit definitions. Concatenating those netlists can redefine a subcircuit. |
-| `--resume` | A sharded leg's resume fingerprint hashes the testbench body, not the extracted netlist its DUT `.include` names, so it cannot tell one `--top` list's shards from another's. |
 | `--digital-in-place` | Its boundary-path disclosure describes one extraction holding both blocks; between independently extracted tops nothing is modelled. Refused by the declaration itself (see ["A switching digital block beside the analog cell"](#a-switching-digital-block-beside-the-analog-cell---digital-in-place)), so without the `pex_multi_top_unsupported` code. |
 
 These are **refusals, not designs**: each flag is single-top by construction,
@@ -1465,6 +1506,35 @@ and inventing a per-top syntax for every one of them would make this mode's
 contract several times larger than the capability it adds. Support for any
 individual flag is additive later — file an issue if a real bench needs one.
 Every other flag passes through to every top unchanged.
+
+### Recovering a batch run
+
+`--hosts`/`--resume` and `--submit-only`/`--attach` apply to a multi-top run
+exactly as to a single-top one
+([#11583](https://github.com/2AMLogic/klayout-tools/issues/11583)): a sharded
+leg that lost shards is re-run with the same command plus `--resume`, which
+re-attaches to the recorded jobs and submits only the lost units; a
+`--submit-only` run's manifest is collected by `--attach`, bare or with the
+original arguments. Two things carry the `--top` list:
+
+- **The extracted leg's identity is the combined netlist.** A sharded leg's
+  resume fingerprint content-hashes every `.include`d file of its deck
+  ([#8395](https://github.com/2AMLogic/klayout-tools/issues/8395)), and the
+  extracted leg's DUT `.include` names the run's own copy of the combined
+  netlist, `<outdir>/extracted-dut.combined.spice` — so a retained
+  shard map or completion record written for one `--top` list is refused for
+  another's with `resume_fingerprint_mismatch` (nothing of the first list's
+  is reused; delete the map or drop `--resume`). Re-extracting the same
+  layout with the same `--top` list, in the same order, gives a
+  byte-identical combined netlist, so `--resume` and `--attach` accept their
+  own run. The schematic leg's inputs do not depend on the list, so its own
+  finished results are reused either way.
+- **The manifest records `top` as the list.** It lives in the schema-2
+  `request` block, so a bare `--attach` restores every top in order; the
+  manifest's `extracted_netlist_sha256` is the combined netlist's, so an
+  `--attach` whose `--top` list is not the submitted one is refused with
+  `resume_fingerprint_mismatch` like any other changed input. That holds for a
+  bare `--attach` with `--top` typed on it too.
 
 ## A switching digital block beside the analog cell (`--digital-in-place`)
 
@@ -2545,9 +2615,10 @@ Renames and parasitic cards apply only inside the selected subcircuit.
 When a runset label needs a different SPICE spelling or collides with another
 node, `runset_node_renames[]` records its `original` label, `runset_cluster_id`
 and resulting `node`. Geometry matching uses the cluster ID for every spelling.
-Each same-labelled island retains its own R/C values. Curated coupling rows
-identify endpoints by label. The writer records each skipped pair in
-`omitted_couplings[]` with its two `curated_nets` and a reason of
+Each same-labelled island retains its own R/C values. Gate-sidewall pairs
+identify endpoints by cluster ID, including coupled substrate references.
+Other curated coupling rows identify endpoints by label. The writer records
+each skipped pair in `omitted_couplings[]` with its two `curated_nets` and a reason of
 `ambiguous_label` or `unmatched_endpoint`.
 
 When ground capacitors are written, `substrate_return` records their actual

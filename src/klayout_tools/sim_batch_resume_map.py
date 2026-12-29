@@ -13,7 +13,8 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch_pdk
+from . import sim_batch_legacy_fingerprint, sim_batch_pdk
+from .sim_batch_contract import BATCH_TERMINAL_STATES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import publish_shard_map
 from .sim_batch_resume_plan import _replacement_groups, kept_groups
@@ -21,7 +22,9 @@ from .sim_errors import SimError
 from .sim_remote import _lost_shard_corner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from . import remote_transport
     from .sim_batch import BatchConfig, BatchError, _ShardManifest
+    from .sim_batch_shard_fingerprint import RunFingerprint
     from .sim_batch_shards import ShardFingerprint
 
 _ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
@@ -46,6 +49,14 @@ def observe_resume_state(
 def _entry_index(entry: dict[str, Any]) -> int:
     """A shard map entry's index (``0`` when absent or malformed)."""
     return int(entry.get("index") or 0)
+
+
+def _own_run(shard_fingerprint: Any) -> RunFingerprint | None:
+    """The run's own :class:`RunFingerprint` behind a shard fingerprint that
+    is one, else ``None`` (a digest alone says nothing about its inputs)."""
+    from .sim_batch_shard_fingerprint import RunFingerprint
+
+    return shard_fingerprint if isinstance(shard_fingerprint, RunFingerprint) else None
 
 
 def _mark_collected(
@@ -104,6 +115,27 @@ def _mark_resumed(result: _ShardResult, resumed: bool) -> _ShardResult:
     if environment is not None:
         environment = {**environment, "resumed": resumed}
     return corners, engine_version, environment
+
+
+def reused_unnamed_job(artifacts_dir: str, environment: dict[str, Any] | None) -> bool:
+    """Whether ``environment`` reports results of an earlier job from a
+    retained shard map with no ``request_sha256`` (issue #11034): a ``fleet[]``
+    entry the harvest or the dispatch took up (``resumed``) and saw reach a
+    terminal state. A job this run launched, or one whose poll gave up, gives
+    nothing of an earlier run's. Only ``--submit-only`` maps record that digest;
+    with no map, a resumed job is one its submit receipt matched to the
+    request."""
+    # Deferred: both modules import sim_batch, which imports this one.
+    from .sim_batch import BATCH_SHARDS_FILENAME
+    from .sim_batch_shards import map_records_request
+
+    if not any(
+        row and row.get("resumed") and row.get("state") in BATCH_TERMINAL_STATES
+        for row in (environment or {}).get("fleet") or ()
+    ):
+        return False
+    path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
+    return os.path.isfile(path) and not map_records_request(artifacts_dir)
 
 
 def admit_shard_replacement(
@@ -212,14 +244,13 @@ def read_shard_map(
     attach: bool,
     submit_only: bool,
     request: dict[str, Any] | None,
-) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-    """The retained map at ``path`` and its entries by shard index, admitted
-    for the run keyed by ``fingerprint``. An unreadable map, or one written for
-    a different request, raises :class:`SimError` -- never a silent restart
-    that would re-bill every shard (the shard count is not compared, issue
-    #4821: resume re-splits under the new count). A repeated submit verifies
-    the stored request before reusing jobs. Attach refusals keep the map
-    (issue #10900)."""
+) -> tuple[dict[str, Any], int, dict[str, dict[str, Any]]]:
+    """The retained map at ``path``, its host count and its active entries by
+    shard index, admitted for the run keyed by ``fingerprint``. An unreadable
+    map (a duplicate slot or job ID included), or one written for a different
+    request, raises :class:`SimError` -- never a silent restart that would
+    re-bill every shard (the shard count is not compared, issue #4821: resume
+    re-splits under the new count). Attach refusals keep the map (#10900)."""
     # Deferred: both modules import sim_batch, which imports this one.
     from . import sim_batch_shard_fingerprint, sim_batch_shard_map
     from .sim_batch import BATCH_SHARD_MANIFEST_CODE
@@ -228,16 +259,13 @@ def read_shard_map(
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
         stored_hosts = int(data["hosts"])
-        shards = {
-            str(entry["index"]): entry
-            for entry in sim_batch_shard_map.active_entries(data, stored_hosts)
-        }
+        entries = sim_batch_shard_map.active_entries(data, stored_hosts)
+        shards = {str(int(entry["index"])): entry for entry in entries}
         sim_batch_shard_map.replacement_job_ids(data)  # refuse a malformed list
         stored_fingerprint = data["fingerprint"]
         if data.get("schema_version") != 1:
             raise ValueError("unsupported schema_version")
         for entry in shards.values():
-            str(entry["job_id"])
             str(entry["units_sha256"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(
@@ -251,7 +279,7 @@ def read_shard_map(
         )
     if submit_only and request is not None:
         sim_batch_shard_fingerprint.check_submit_request(path, data, request)
-    return data, shards
+    return data, stored_hosts, shards
 
 
 def open_shard_manifest(
@@ -261,49 +289,72 @@ def open_shard_manifest(
     *,
     resume: bool,
     config: BatchConfig,
-    request: dict[str, Any] | None = None,
-    request_identity: dict[str, Any] | None = None,
+    request: dict[str, Any],
     submit_only: bool = False,
     attach: bool = False,
     host_budget: int | None = None,
+    runner: remote_transport.CommandRunner | None = None,
 ) -> _ShardManifest | None:
-    """Open the run's shard map, recording where the jobs live (issue #3896)
-    and -- given the ``request`` of a gated, unpinned run that submits them --
-    the PDK requirement its fingerprint was keyed with (issue #10900);
-    ``None`` when the run has no fingerprint to key it by. ``request_identity``
-    is recorded by a sharded ``--submit-only`` only (issue #4620), which is
-    refused a map another request's identity is recorded on. ``attach`` words
-    a refusal for ``--attach <shard map>``. ``host_budget`` is ``remote.hosts``
-    before a resume capped ``hosts`` to the units outstanding."""
-    # Deferred: both modules import sim_batch, which imports this one.
+    """Open the run's shard map, recording where the jobs live (issue #3896);
+    ``None`` when the run has no fingerprint to key it by. A gated, unpinned
+    run that submits jobs also records the PDK requirement its fingerprint was
+    keyed with (issue #10900), and a deck with worker-resolved includes the
+    include-closure key it was keyed with (issue #11581). On a resumed map the
+    recorded jobs are verified against ``request`` and the resolved location
+    before any reuse. ``host_budget`` is ``remote.hosts`` before a resume
+    capped ``hosts`` to the units outstanding."""
+    # Deferred: these modules import sim_batch, which imports this one.
+    from . import (
+        sim_batch_shard_map,
+        sim_batch_shard_nonce,
+        sim_batch_shards,
+        sim_batch_submit_plan,
+    )
     from .sim_batch import _ShardManifest
-    from .sim_batch_shard_fingerprint import RunFingerprint
-    from .sim_batch_shards import resolve_fingerprint
 
-    fingerprint = resolve_fingerprint(shard_fingerprint)
+    fingerprint = sim_batch_shards.resolve_fingerprint(shard_fingerprint)
     if fingerprint is None:
         return None
-    location = {
-        "jobs_prefix": getattr(config, "jobs_prefix", None),
-        "region": getattr(config, "region", None),
-        "profile": getattr(config, "profile", None),
-        **(request_identity or {}),
-    }
-    from_host = sim_batch_pdk.requirement_read_from_host(request)
-    if from_host and isinstance(shard_fingerprint, RunFingerprint):
-        location["pdk_requirement"] = shard_fingerprint.requirement
+    identity = (
+        sim_batch_shards.shard_map_request_fields(request)
+        if submit_only
+        else {
+            sim_batch_shard_map.DISPATCH_DIGEST_FIELD: (
+                sim_batch_shards.dispatched_request_sha256(request)
+            )
+        }
+    )
+    location = {**sim_batch_submit_plan.job_location(config), **identity}
+    from_host = not attach and sim_batch_pdk.requirement_read_from_host(request)
+    run = _own_run(shard_fingerprint)
+    if from_host and run is not None:
+        location["pdk_requirement"] = run.requirement
+    if run is not None and sim_batch_shard_nonce.host_resolved(run.closure):
+        # The map keeps the key its fingerprint was keyed with, so a later
+        # attach can re-key itself under the same nonces (issue #11581).
+        location[sim_batch_shard_map.CLOSURE_KEY] = list(run.closure or ())
     manifest = _ShardManifest.open(
         artifacts_dir,
         fingerprint,
         hosts,
         resume=resume,
+        location=location,
         submit_only=submit_only,
         attach=attach,
-        location=location,
         request=request,
     )
-    manifest.pinned_launches = request is not None and not from_host
+    manifest.pinned_launches = not attach and not from_host
     manifest.late.host_budget = host_budget
+    if resume:
+        sim_batch_submit_plan.verify_recorded_jobs(
+            manifest,
+            request,
+            config,
+            identity,
+            submit_only=submit_only,
+            attach=attach,
+            runner=runner,
+        )
     return manifest
 
 
@@ -322,6 +373,9 @@ def merge_resume_environment(
         return dispatched
     if dispatched is None:
         return harvested
+    block = sim_batch_legacy_fingerprint.merged_block(harvested, dispatched)
+    if "fleet" not in harvested:  # an adoption's provenance alone (#11555)
+        return {**dispatched, **block}
     if isinstance(dispatched.get("fleet"), list):
         result = dict(dispatched)
         dispatched_fleet = dispatched["fleet"]
@@ -338,5 +392,6 @@ def merge_resume_environment(
         for entry in harvested["fleet"]
         if not (isinstance(entry, dict) and entry.get("job_id") in dispatched_jobs)
     ] + dispatched_fleet
+    result.update(block)
     set_shared_selection(result, result["fleet"])
     return result

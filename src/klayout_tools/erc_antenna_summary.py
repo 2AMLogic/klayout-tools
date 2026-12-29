@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .erc_antenna_gate import graded_levels
+
 #: ``gates[].antenna_verdict`` values the ``--pdk`` projection drops: the
 #: report keeps every gate a reader must still see (issue #10216).
 DROPPED_VERDICTS = frozenset({"pass", "pass_partial"})
@@ -31,8 +33,10 @@ def antenna_summary(gates: list[dict[str, Any]]) -> dict[str, Any]:
     ``gates`` counts every gate once by ``antenna_verdict``, with
     ``pass_partial`` (a gate-wide rollup) beside the level verdicts and
     ``exempt`` counting the gates carrying ``antenna_exemption`` only there.
-    ``levels`` has one entry per non-gate stackup role, over the non-exempt
-    gates, in fabrication order: the ``pass``/``violate``/``unchecked``
+    ``levels`` has one entry per graded stackup role (every non-gate role
+    over the non-exempt gates, and the gate role over every gate under
+    ``gate_antenna``, where an exempt gate that violates it counts as
+    ``violate``), in fabrication order: the ``pass``/``violate``/``unchecked``
     counts, ``gates_with_conductor`` (a nonzero ``step_area_um2``) and the
     worst ``antenna_ratio`` among the graded ones with its ``gate_id`` --
     ``None`` when none is graded, the lowest ``gate_id`` on a tie.
@@ -42,11 +46,9 @@ def antenna_summary(gates: list[dict[str, Any]]) -> dict[str, Any]:
     )
     levels: dict[str, dict[str, Any]] = {}
     for gate in gates:
-        if "antenna_exemption" in gate:
-            counted["exempt"] += 1
-            continue
-        counted[gate["antenna_verdict"]] += 1
-        for level in gate["levels"][1:]:
+        exempt = "antenna_exemption" in gate and gate["antenna_verdict"] != "violate"
+        counted["exempt" if exempt else gate["antenna_verdict"]] += 1
+        for level in graded_levels(gate):
             entry = levels.setdefault(
                 level["layer"],
                 {

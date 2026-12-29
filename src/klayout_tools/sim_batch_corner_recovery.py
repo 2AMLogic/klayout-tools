@@ -12,7 +12,7 @@ from typing import Any
 
 from . import _warn, sim_batch_observer
 from ._broken_pipe import print_diagnostic
-from ._digest import sha256_file_required
+from ._digest import canonical_json_sha256, normalize_sha256, sha256_file_required
 from ._jsonnum import is_finite_number, is_int
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
@@ -27,12 +27,14 @@ from .sim_batch_failure import (
 from .sim_batch_kept_artifacts import install_batch_artifacts
 from .sim_batch_reattach import followed_job
 from .sim_batch_receipt import receipt_request_sha256
+from .sim_batch_request_identity import collection_request_sha256
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 from .sim_exit_reason import failed_job_detail
 from .sim_remote import _unrun_corner_report
 
 IDENTITY_ENV = "KLT_BATCH_CORNER_IDENTITY"
+SUBMISSION_FIELD = "corner_recovery"
 _RECORDS = "corner-results"
 _RECORD_VERSION = 1
 # Kept worker files used by local replay in addition to paths in the report.
@@ -56,9 +58,23 @@ def note_collection_failure(job_id: str, error: str) -> None:
 
 
 def job_identity(
-    job_id: str, request: dict[str, Any], inputs: tuple[str, list[str]]
+    job_id: str,
+    request: dict[str, Any],
+    inputs: tuple[str, list[str]],
+    *,
+    recorded: object = None,
 ) -> str:
     """Bind the worker's records to one submission, including the staged input bytes."""
+    if recorded is not None:
+        if isinstance(recorded, dict):
+            identity = normalize_sha256(recorded.get("identity"))
+            if (
+                identity is not None
+                and canonical_json_sha256(inputs) == recorded.get("inputs_sha256")
+                and collection_request_sha256(request) == recorded.get("request_sha256")
+            ):
+                return identity
+        raise ValueError("invalid corner recovery identity or changed staged inputs")
     followed = followed_job(job_id)
     submitted = followed.submitted_sha256 if followed else None
     return _digest([job_id, submitted or receipt_request_sha256(request), inputs])
@@ -383,14 +399,16 @@ def collected_failure(
     points: list[CornerPoint],
     measurements_spec: list[dict[str, Any]],
     status: dict[str, Any],
+    *,
+    attach_dir: str | None = None,
 ) -> list[dict[str, Any]] | None:
     """Judge a downloaded report against the units it has to cover.
 
     ``None`` when it can be used. A worker's klt error envelope becomes the
     requested corners' failed rows, keeping its diagnosis. A report covering
-    only some of the requested corner ids (or missing any ID needed for
-    shard or checkpoint reassembly) raises ``batch_report_invalid``, as does
-    an unrecognized report shape."""
+    only some of the requested corner ids (or missing any ID needed for shard
+    or checkpoint reassembly) raises ``batch_report_invalid``, with the hint
+    for an attached job's ``attach_dir`` (#11581); so does an odd shape."""
     if not points:
         return None
     kind, error = classify_collected_report(report)
@@ -408,9 +426,13 @@ def collected_failure(
         missing = _missing_corner_ids(job_id, report["corners"], points)
         if not missing:
             return None
+        # Deferred: sim_batch_shards imports sim_batch, which imports this one.
+        from .sim_batch_shards import unlisted_shard_hint
+
+        hint = unlisted_shard_hint(attach_dir, job_id) or "" if attach_dir else ""
         problem = (
             f"has no result for {len(missing)} of {len(points)} requested "
-            f"corner(s), first {missing[0]!r}"
+            f"corner(s), first {missing[0]!r}{hint}"
         )
     raise BatchError(
         f"collected {BATCH_REPORT_FILENAME} {problem}", code=BATCH_REPORT_INVALID_CODE

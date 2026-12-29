@@ -19,6 +19,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from . import _warn, sim_batch_worker_library
+from ._digest import sha256_file
+from ._ngspice_launcher import what_runs
 from .ngspice_build import engine_version, probe_engine_build
 from .sim_batch_shards import resume_request_sha256
 from .sim_checkpoint import _Checkpoint, restore_checkpoint
@@ -34,16 +36,45 @@ def local_engine_identity(ngspice_binary: str | None) -> dict[str, Any] | None:
     and its ``--version`` banner -- what a local report already carries as
     ``environment.ngspice_binary`` and ``engine_build``. A rebuilt binary at
     the same path hashes differently. A replacement behind an unchanged
-    wrapper with an identical banner goes undetected. An unreadable field
-    stays ``None`` and prevents reuse. Returns ``None`` when there is no binary."""
+    wrapper with an identical banner goes undetected -- unless the wrapper is
+    a launcher whose ``exec`` chain :func:`what_runs` can read (issue
+    #11664): the identity then also names the file the chain ends at and
+    hashes every file along it, so a rebuilt target -- or an edited launcher
+    in between -- is told apart too, and a determinable chain that cannot be
+    hashed prevents reuse. One that cannot be read at all still hides a
+    replacement with an identical banner. An unreadable field stays ``None``
+    and prevents reuse. Returns ``None`` when there is no binary."""
     if ngspice_binary is None:
         return None
     build = probe_engine_build(ngspice_binary) or {}
-    return {
+    identity: dict[str, Any] = {
         "ngspice_binary": ngspice_binary,
         "binary_sha256": build.get("binary_sha256"),
         "version_banner": build.get("version_banner"),
     }
+    if build.get("binary_kind") == "launcher":
+        identity["launcher_target"] = build.get("launcher_target")
+        digests = _chain_digests(ngspice_binary)
+        identity["launcher_chain_sha256"] = (
+            None if digests is None or None in digests else digests
+        )
+    return identity
+
+
+def _chain_digests(ngspice_binary: str) -> list[str | None] | None:
+    """The content hash of every file ``ngspice_binary``'s ``exec`` chain
+    names, in order (:func:`what_runs`); ``None`` when the chain cannot be
+    read or one of its files cannot be hashed, which prevents reuse rather
+    than failing the run. A checkpoint written under one chain must not be
+    resumed under another, so an edited launcher anywhere along it counts
+    too."""
+    _, chain = what_runs(ngspice_binary)
+    if chain is None:
+        return None
+    try:
+        return [sha256_file(target) for target in chain]
+    except OSError:
+        return None
 
 
 def open_resume_checkpoint(
@@ -82,6 +113,7 @@ def open_resume_checkpoint(
         request_sha256=request_sha256,
         match_request=run.backend == "batch",
     )
+    checkpoint.keyed_by = fingerprint
     if checkpoint.discarded_corners:
         _notice_discarded(
             checkpoint.discarded_corners, checkpoint.recorded_engine_identity, identity
@@ -143,6 +175,9 @@ def _describe_engine(identity: Any) -> str:
 
     build = shown(engine_version(field("version_banner")) or "?")
     digest = shown(field("binary_sha256")[:12])
+    chain = identity.get("launcher_chain_sha256")
+    if isinstance(chain, list) and chain and isinstance(chain[-1], str) and chain[-1]:
+        digest += f" (launcher of sha256 {shown(chain[-1][:12])})"
     return f"{shown(field('ngspice_binary'))} ngspice-{build} sha256 {digest}"
 
 

@@ -44,6 +44,59 @@ def recorded_native_deck_vars(committed: dict[str, Any]) -> dict[str, str] | Non
     return options
 
 
+def recorded_deck_defines(committed: dict[str, Any]) -> dict[str, str] | None:
+    """The ``--deck-define`` overrides a committed native report ran with
+    (issue #11721), read back off ``provenance.deck.defines.changes`` as the
+    ``{name: to}`` mapping the rerun re-derives the deck from, or ``None``
+    for a report that ran the installed deck as it is.
+
+    A present but malformed block raises :class:`DrcError` rather than
+    replaying the run *without* its overrides, which would surface as drift
+    on rules the committed run never reached.
+    """
+    block = get_path(committed, ("provenance", "deck", "defines"))
+    if block is None:
+        return None
+    changes = block.get("changes") if isinstance(block, dict) else None
+    if (
+        not isinstance(changes, list)
+        or not changes
+        or not all(
+            isinstance(change, dict)
+            and isinstance(change.get("name"), str)
+            and change.get("to") in ("true", "false")
+            for change in changes
+        )
+    ):
+        raise DrcError(
+            "committed report's provenance.deck.defines.changes must be a "
+            "non-empty list of {name, from, to} records to replay the "
+            "recorded --deck-define overrides"
+        )
+    return {change["name"]: change["to"] for change in changes}
+
+
+def recorded_native_options(committed: dict[str, Any]) -> dict[str, Any]:
+    """The native deck options a rerun replays as recorded: the ``-rd`` globals
+    and the ``--deck-define`` overrides a committed report ran with, plus the
+    control's top-cell variable when the control ran with its own value of it
+    (issue #11765): ``negative_control.deck_vars`` holds that one variable.
+    """
+    options: dict[str, Any] = {
+        "deck_vars": recorded_native_deck_vars(committed),
+        "deck_defines": recorded_deck_defines(committed),
+    }
+    changed = get_path(committed, ("negative_control", "deck_vars"))
+    if changed is None:
+        return options
+    if not isinstance(changed, dict) or len(changed) != 1:
+        raise DrcError(
+            "committed report's 'negative_control.deck_vars' must hold exactly "
+            "the one top-cell variable to replay the recorded control"
+        )
+    return {**options, "negative_control_top_var": next(iter(changed))}
+
+
 def _recorded_rule_selectors(committed: dict[str, Any]) -> list[str] | None:
     """The ``--rules`` selectors a committed curated report was run with
     (issue #2768), or ``None`` for a full-deck report (no ``rule_selection``

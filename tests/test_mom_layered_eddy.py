@@ -2,6 +2,8 @@
 
 import json
 import math
+import runpy
+from pathlib import Path
 
 import klayout.db as kdb
 import pytest
@@ -17,7 +19,9 @@ pytest.importorskip(
     ),
 )
 
-#: Four 100 um bars in a square, 2 x 2 um, 5 um above the wafer surface.
+#: Four 2 x 2 um bars tiling a 100 um square outline, 5 um above the wafer
+#: surface. Their centrelines stop 1 um short of each other at the corners; the
+#: recorded FEM comparison uses the example's closed path instead.
 LOOP = [
     {"layer": f"{layer}/0", "conductor": name, "z0_um": 5.0, "z1_um": 7.0}
     for layer, name in enumerate(("south", "east", "north", "west"), start=1)
@@ -28,6 +32,9 @@ WAFER = [
     {"z0_um": -750.0, "z1_um": 0.0, "permittivity": 11.9, "resistivity_ohm_cm": 0.01},
 ]
 PEC = [{"z0_um": 0.0, "z1_um": 3.0, "permittivity": 3.9, "ground_plane": True}]
+_RESULTS = (
+    Path(__file__).resolve().parents[1] / "examples/em/substrate_eddy/results.json"
+)
 
 
 def _um(v):
@@ -35,7 +42,7 @@ def _um(v):
 
 
 def _write_loop(path):
-    """One 2 um wide bar per conductor on its own layer: a closed square."""
+    """One 2 um wide bar per conductor on its own layer: a square outline."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     cell = layout.create_cell("LOOP")
@@ -185,3 +192,41 @@ def test_vertical_bars_and_buried_conductors_are_refused(tmp_path, layers, messa
     path.write_text(json.dumps(spec))
     with pytest.raises(MomError, match=message):
         mom.run_mom(str(tmp_path / "bar.gds"), str(path))
+
+
+def test_the_loop_correction_reproduces_the_recorded_fem_comparison(tmp_path):
+    """Pin the MoM values and the measured agreement with the FEM oracle.
+
+    The example's own MoM path runs here: the closed-centreline boxes, one
+    pair of opposite sides at a time, at the recorded reference segment
+    size. Pinning the separately recorded MoM values also detects
+    regressions on observables under study.
+    """
+    side = runpy.run_path(str(_RESULTS.with_name("_mom_loop.py")))
+    check = json.loads(_RESULTS.read_text())["cross_check"]
+    segment_um = check["mom_segments_um"][-1]
+    on, off = (
+        side["run_mom"](tmp_path, sigma, True, segment_um)
+        for sigma in (side["SIGMA_S_PER_M"], 0.0)
+    )
+    for point, z_on, z_off in zip(check["points"], on, off, strict=True):
+        assert z_on["frequency_hz"] == point["frequency_hz"]
+        components = [
+            a - b for a, b in zip(z_on["z_loop_ohm"], z_off["z_loop_ohm"], strict=True)
+        ]
+        assert components[0] > 0 and components[1] < 0
+        assert components == pytest.approx(point["klt_mom_delta_ohm"], rel=1e-6)
+        for value, fem, limit, exceeds in zip(
+            components,
+            point["fem_reference_ohm"],
+            point["tolerance_ohm"],
+            point["exceeds_tolerance"],
+            strict=True,
+        ):
+            assert (abs(fem - value) > limit) == exceeds
+    # Only the 10 GHz reactance is outside its estimate; its box sweep has
+    # not settled (issue #11565).
+    assert [p["exceeds_tolerance"] for p in check["points"]] == [
+        [False, False],
+        [False, True],
+    ]

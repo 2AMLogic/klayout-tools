@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_decks, sim_decks_inputs
+from klayout_tools import cli, sim, sim_decks, sim_decks_collect, sim_decks_inputs
 from klayout_tools import sim_batch as sb
 from test_sim_decks import write_request
 from test_sim_decks_resume_running_job import (
@@ -41,6 +41,45 @@ def _drop_digests(path: Path) -> None:
             for entry in (document, *document.get("shards", ())):
                 entry.pop("deck_inputs", None)
             record.write_text(json.dumps(document))
+
+
+@pytest.mark.parametrize("attach", [False, True], ids=["resume", "attach"])
+def test_a_terminal_collection_error_preserves_a_job_when_it_replaces_its_report(
+    tmp_path, fleet, monkeypatch, capsys, attach
+):
+    request = _request(tmp_path)
+    fleet.decks = {"d0": "running"}
+    first = _run(request, resume=False)
+    (job_id,) = fleet.launched
+    assert fleet.new_jobs() == [IDS]
+
+    # Older blocking runs left just the report. Resume still uses its job ID.
+    outdir = tmp_path / "out"
+    report = outdir / "report.json"
+    report.write_text(json.dumps(first))
+    (outdir / sb.BATCH_RECEIPT_FILENAME).unlink()
+    capsys.readouterr()
+
+    def refuse_collection(*args, **kwargs):
+        raise sb.BatchError(
+            "cannot collect the deck report", code="batch_collect_failed"
+        )
+
+    argv = ["sim", str(request), "-o", str(outdir), "--format", "json"]
+    collection = ["--attach", job_id] if attach else ["--resume"]
+    with monkeypatch.context() as transport:
+        transport.setattr(sim_decks_collect, "collect", refuse_collection)
+        assert cli.main([*argv, *collection]) == 1
+    stderr = capsys.readouterr().err
+    assert report.read_text() == stderr[stderr.index("{\n") :]
+    assert json.loads(report.read_text())["error"]["code"] == "batch_collect_failed"
+    assert fleet.new_jobs() == []
+
+    fleet.decks = {}
+    assert cli.main([*argv, "--resume"]) == 0
+    completed = json.loads(capsys.readouterr().out)
+    assert completed["environment"]["remote"]["job_id"] == job_id
+    assert fleet.new_jobs() == []
 
 
 def test_batch_digest_ignores_the_clients_copy_of_a_worker_file(tmp_path, monkeypatch):
@@ -99,7 +138,7 @@ def test_an_edited_deck_never_gets_the_old_result_from_a_record_without_digests(
         ({}, {}),
         ({"timeout_s": 30}, {}),
         ({}, {"timeout_s": 30}),
-        ({}, {"timeout_s": 0.5}),
+        ({}, {"timeout_s": 30.5}),
     ],
     ids=["default", "deck", "options", "fraction"],
 )
@@ -107,7 +146,10 @@ def test_unedited_decks_stay_with_their_job_whatever_sets_the_timeout(
     tmp_path, fleet, capsys, deck, options, ended, batch
 ):
     """The default timeout is an integer here and a float in the request the
-    job uploaded. That difference once submitted every deck again."""
+    job uploaded. That difference once submitted every deck again. The
+    fractional value keeps the headroom of the integer ones, because the fake
+    fleet runs the stub under it: half a second timed the decks out on a
+    loaded host (issue #11636)."""
     path = _request(tmp_path, **batch)
     request = json.loads(path.read_text())
     request["decks"] = [{**entry, **deck} for entry in request["decks"]]

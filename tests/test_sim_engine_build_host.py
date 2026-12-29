@@ -42,12 +42,23 @@ _CLIENT_BANNER = "ngspice-47 : client build\nfeatures: fftw"
 # What `_capture()` reports as the worker's banner.
 _WORKER_BANNER = "ngspice-46 build A\nfeatures: osdi"
 
+# The submitter's probe of a binary the kernel runs itself (issue #11664):
+# its digest is the simulator's, so there is no launcher to speak of.
+_NO_LAUNCHER = {
+    "binary_kind": "binary",
+    "launcher_target": None,
+    "launcher_target_sha256": None,
+}
 _CLIENT_BUILD = {
     "version_banner": _CLIENT_BANNER,
     "binary_sha256": "d" * 64,
     "probe": "ok",
     "reason": None,
+    **_NO_LAUNCHER,
 }
+# What a worker capture that says nothing about its executable contributes:
+# an older capture, so no `binary_kind`.
+_UNSAID = {"binary_kind": None, "launcher_target": None, "launcher_target_sha256": None}
 
 
 # --------------------------------------------------------------------------- #
@@ -98,6 +109,7 @@ def test_batch_engine_build_is_the_workers_and_the_client_probe_is_kept(
         "binary_sha256": None,
         "probe": "ok",
         "reason": None,
+        **_UNSAID,
     }
     # The submitter's probe is kept verbatim; its binary path is not kept at all.
     client = environment["client_engine_build"]
@@ -161,6 +173,7 @@ def test_worker_banner_wins_and_carries_no_client_digest():
         "binary_sha256": None,
         "probe": "ok",
         "reason": None,
+        **_UNSAID,
     }
     assert environment["client_engine_build"] == _CLIENT_BUILD
 
@@ -274,14 +287,22 @@ def test_a_local_report_is_byte_identical_to_before():
     }
 
 
-def test_a_report_without_engine_build_gains_neither_key():
-    """Deck-list (`units[]`) reports carry no `engine_build` at all."""
+def test_a_report_without_a_submitter_probe_gains_the_workers_build_alone():
+    """A deck-list report probes no submitter binary, so there is nothing to
+    relocate (issue #11629): `apply_engine_host` adds the worker's build and
+    invents no `client_engine_build`."""
     environment = {
         "ngspice_binary": "/home/me/ngspice",
         "remote": _banner_block("ok", _WORKER_BANNER, "ok"),
     }
     sim.apply_engine_host(environment, backend="batch")
-    assert "engine_build" not in environment
+    assert environment["engine_build"] == {
+        "version_banner": _WORKER_BANNER,
+        "binary_sha256": None,
+        "probe": "ok",
+        "reason": None,
+        **_UNSAID,
+    }
     assert "client_engine_build" not in environment
     assert environment["ngspice_binary"] is None  # #3110 behaviour unchanged
 
@@ -333,8 +354,10 @@ def test_sharded_worker_binary_digest_requires_agreement(digests, expected, prob
     assert build["version_banner"] == _WORKER_BANNER
 
 
-@pytest.mark.parametrize("request_payload", [{"engine": "xyce"}, {"decks": []}])
-def test_other_batch_modes_preserve_the_simulator_capture(tmp_path, request_payload):
+@pytest.mark.parametrize("request_payload", [{"engine": "xyce"}])
+def test_xyce_batch_preserves_the_simulator_capture_without_a_digest(
+    tmp_path, request_payload
+):
     executable = tmp_path / "ngspice"
     executable.write_text("#!/bin/sh\necho ngspice-46\n")
     executable.chmod(0o755)

@@ -19,6 +19,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .erc_antenna_gate import UNEVALUATED_KEY
+
 #: The report key, beside ``gate_role``/``gate_count``.
 FIELD = "gate_population"
 
@@ -37,8 +39,9 @@ MEMBERSHIP_GATE_ACTIVE_OVERLAP = "positive_gate_active_overlap_area"
 
 #: Top-level fields added to the report after it was first committed as
 #: evidence, in the order they arrived (``top``: issue #7022;
-#: ``same_net_groups``: issue #11204).
-_LATER_TOP_LEVEL_FIELDS = ("top", FIELD, "same_net_groups")
+#: ``same_net_groups``: issue #11204; ``antenna_rules_not_evaluated``: issue
+#: #11774).
+_LATER_TOP_LEVEL_FIELDS = ("top", FIELD, "same_net_groups", UNEVALUATED_KEY)
 
 
 def _layer_text(layer: tuple[int, int]) -> str:

@@ -213,12 +213,17 @@ def test_worker_announces_effective_default_before_native_call(
 
     def check_stage(comparer, *args):
         assert reader.poll(1)
-        assert reader.recv() == f"netlist compare (top-level pin anchoring {setting})"
+        latest = reader.recv()
+        while reader.poll():
+            latest = reader.recv()
+        assert latest == f"netlist compare (top-level pin anchoring {setting})"
         return original(comparer, *args)
 
     monkeypatch.setattr(kdb.NetlistComparer, "compare", check_stage)
     with reader, writer:
-        report, _ = _worker_report(request, request_dir, False, False, writer, False)
+        report, _ = _worker_report(
+            request, request_dir, False, False, False, writer, False
+        )
         assert report["status"] == "match"
         assert reader.poll(1)
         assert reader.recv() == "LVS report assembly"

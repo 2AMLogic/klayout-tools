@@ -3,7 +3,6 @@ and ``--resume`` (issues #4620, #4878); split out of :mod:`sim_batch_async`."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from collections.abc import Callable
@@ -15,18 +14,32 @@ from . import (
     sim_batch_init_lines,
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
+    sim_batch_shard_nonce,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
 from .sim_batch_launch_seen import observed_state, record_observed_launch
-from .sim_batch_shard_fingerprint import mismatch_error
+from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
+    _canonical_sha256,
+    corner_request_sha256,
+    differing_request_fields,
+    dispatched_request_sha256,
+    legacy_request_sha256,
+    receipt_request_sha256,
+    request_section_digests,
+    request_sha256,
+    resume_request_sha256,
+    shard_map_request_fields,
+    without_submission_only,
+)
+from .sim_batch_shard_fingerprint import RunFingerprint, mismatch_error
 from .sim_errors import SimError
 
-#: ``request.batch`` fields that steer submission only (how long to wait for
-#: spot capacity, how many jobs to keep in flight) and never change what a
-#: shard computes. They are left out of :func:`request_sha256` so a sharded
-#: ``--submit-only --wait-for-capacity`` can be collected by an
-#: ``--attach <map>`` that (by design) cannot repeat that flag (issue #4878).
-_SUBMISSION_ONLY_BATCH_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
+#: ``error.code`` of a ``--submit-only`` whose effective concurrency cap is
+#: below its shard count: a split deck list (#9978) and a split corner
+#: request (#11253) alike.
+SUBMIT_ONLY_CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
+SUBMIT_ONLY_UNSUPPORTED_CODE = "submit_only_unsupported"
 
 
 ShardFingerprint = str | Callable[[], str]
@@ -35,66 +48,6 @@ ShardFingerprint = str | Callable[[], str]
 def resolve_fingerprint(value: ShardFingerprint | None) -> str | None:
     """Read the fingerprint inputs once dispatch has selected a shard map."""
     return value() if callable(value) else value
-
-
-def _canonical_sha256(document: Any) -> str:
-    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def legacy_request_sha256(request: dict[str, Any]) -> str:
-    """The digest of the whole request document, as maps written before
-    issue #4878 recorded it; ``--attach`` still accepts it."""
-    return _canonical_sha256(request)
-
-
-def request_sha256(request: dict[str, Any]) -> str:
-    """Digest of the request document (canonical JSON), so a caller can tie a
-    later status read back to the request it submitted. Submission-only
-    ``batch`` fields (:data:`_SUBMISSION_ONLY_BATCH_FIELDS`) are excluded."""
-    return _canonical_sha256(without_submission_only(request))
-
-
-def receipt_request_sha256(request: dict[str, Any]) -> str:
-    """:func:`request_sha256` that also drops a ``batch`` block the exclusion
-    emptied, so a request that never had one (``--wait-for-capacity`` folds
-    ``batch.capacity_wait_s`` in) hashes the same as the original file
-    (issue #5194). Used by single-job corner receipts."""
-    return _canonical_sha256(without_submission_only(request, drop_empty=True))
-
-
-#: Request fields that decide where a corner runs, for how long and what is
-#: kept afterwards, never what it measures. A resume may change them (raise a
-#: timeout, ask for another instance) and still reuse finished corners.
-_EXECUTION_ONLY_FIELDS = frozenset({"backend", "batch", "remote"})
-_EXECUTION_ONLY_OPTIONS = frozenset(
-    {
-        "fail_fast_probe",
-        "keep_artifacts",
-        "max_workers",
-        "mem_per_worker_mb",
-        "progress_interval_s",
-        "resume",
-        "timeout_s",
-        "wall_clock_budget_s",
-    }
-)
-
-
-def resume_request_sha256(request: dict[str, Any]) -> str:
-    """Digest of the request fields a finished corner depends on, for the
-    checkpoint and the completion record. The resume fingerprint omits some of
-    them (``options.retry_on_convergence_error``). Everything outside the two
-    execution-only sets above counts, so a field added later prevents reuse
-    until listed."""
-    kept = {k: v for k, v in request.items() if k not in _EXECUTION_ONLY_FIELDS}
-    options = kept.get("options")
-    if isinstance(options, dict):
-        del kept["options"]
-        options = {k: v for k, v in options.items() if k not in _EXECUTION_ONLY_OPTIONS}
-        if options:
-            kept["options"] = options
-    return _canonical_sha256(kept)
 
 
 def map_records_request(artifacts_dir: str) -> bool:
@@ -129,6 +82,7 @@ def prepare_unsharded_checkpoint(
         completed.clear()
         checkpoint.completed.clear()
         checkpoint.worker_models_lib.clear()
+        checkpoint.worker_ngspice_init.clear()
         checkpoint.engine_version = None
         return
     # A partial checkpoint does not record the limits its corners ran under.
@@ -137,79 +91,30 @@ def prepare_unsharded_checkpoint(
             del completed[unit]
             checkpoint.completed.pop(unit, None)
             checkpoint.worker_models_lib.pop(unit, None)
+            checkpoint.worker_ngspice_init.pop(unit, None)
 
 
-def without_submission_only(
-    request: dict[str, Any], *, drop_empty: bool = False
-) -> dict[str, Any]:
-    """The request fields used to identify and collect an already submitted job."""
-    batch = request.get("batch")
-    if drop_empty and batch == {}:
-        return {k: v for k, v in request.items() if k != "batch"}
-    if not (
-        isinstance(batch, dict)
-        and any(k in batch for k in _SUBMISSION_ONLY_BATCH_FIELDS)
-    ):
-        return request
-    kept = {k: v for k, v in batch.items() if k not in _SUBMISSION_ONLY_BATCH_FIELDS}
-    if drop_empty and not kept:
-        return {k: v for k, v in request.items() if k != "batch"}
-    return {**request, "batch": kept}
-
-
-def request_section_digests(
-    request: dict[str, Any], *, split_options: bool | None = None
-) -> dict[str, str]:
-    """Hash each request field, splitting batch and nonempty options by key.
-
-    When comparing an existing map, use the granularity it recorded for options.
-    """
-    if split_options is None:
-        split_options = bool(request.get("options"))
-    sections: dict[str, str] = {}
-    for key, value in without_submission_only(request).items():
-        if isinstance(value, dict) and (
-            key == "batch" or (key == "options" and split_options)
-        ):
-            for sub, sub_value in value.items():
-                sections[f"{key}.{sub}"] = _canonical_sha256(sub_value)[:12]
-        else:
-            sections[key] = _canonical_sha256(value)[:12]
-    return sections
-
-
-def differing_request_fields(
-    recorded: dict[str, str], request: dict[str, Any]
-) -> list[str]:
-    """Fields whose digest differs between a map's record and ``request``."""
-    split_options = None
-    if any(key.startswith("options.") for key in recorded):
-        split_options = True
-    elif "options" in recorded:
-        split_options = False
-    current = request_section_digests(request, split_options=split_options)
-    return sorted(
-        key
-        for key in set(recorded) | set(current)
-        if recorded.get(key) != current.get(key)
-    )
-
-
-def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
-    """The request identity a shard map records (issue #4878)."""
-    return {
-        "request_sha256": request_sha256(request),
-        "request_sections": request_section_digests(request),
-    }
-
-
-def shard_map_mismatch(document: dict[str, Any], request: dict[str, Any]) -> str | None:
-    """Why ``request`` is not the one ``document`` (a shard map) was submitted
-    from: ``None`` when it is (or the map records no digest), else the text to
-    show the caller."""
+def shard_map_mismatch(
+    document: dict[str, Any], request: dict[str, Any], *, require_digest: bool = False
+) -> str | None:
+    """Compare the recorded request settings. Collection accepts legacy maps
+    without a digest. A submit-only retry needs a matching request or blocking
+    dispatch digest before it can return the jobs in a new receipt."""
     recorded = document.get("request_sha256")
-    current = request_sha256(request)
-    if recorded in (None, current, legacy_request_sha256(request)):
+    current = corner_request_sha256(request)
+    if recorded is None:
+        if require_digest and document.get(
+            sim_batch_shard_map.DISPATCH_DIGEST_FIELD
+        ) != dispatched_request_sha256(request):
+            return "cannot verify that the jobs match (no matching request digest)"
+        return None
+    if recorded in (current, legacy_request_sha256(request)):
+        return None
+    previous = without_submission_only(request)
+    # Older maps kept "batch": {} when a submit-only flag created the block.
+    if "batch" not in previous:
+        previous = {**previous, "batch": {}}
+    if recorded == _canonical_sha256(previous):
         return None
     sections = document.get("request_sections")
     differing = (
@@ -226,32 +131,15 @@ def shard_map_mismatch(document: dict[str, Any], request: dict[str, Any]) -> str
     return f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
 
 
-def shard_points_for_job(
-    artifacts_dir: str, job_id: str, corner_points: list[Any]
-) -> list[Any] | None:
-    """The slice of ``corner_points`` one shard job of a sharded submit ran,
-    read from the shard map in ``artifacts_dir`` (issue #4878); ``None`` when
-    no map there lists ``job_id`` (a plain single-job attach)."""
-    try:
-        path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
-        hosts = int(document["hosts"])
-        entry = next(e for e in document["shards"] if e.get("job_id") == job_id)
-        wanted = entry["units_sha256"]
-    except (OSError, ValueError, KeyError, TypeError, StopIteration):
-        return None
-    for points in sim_batch._shard_corner_points(corner_points, hosts):
-        if points and sim_batch._units_digest(points) == wanted:
-            return points
-    return None
+def shard_attach_scope(
+    resolved: Any, attach_job_id: str | None
+) -> tuple[list[Any], AttachEvidence]:
+    """Points for a bare attach and what can be shown about its job.
 
-
-def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
-    """``resolved.corner_points`` narrowed to one shard's slice when
-    ``--attach`` names a shard job of a sharded submit: a bare shard job
-    returns only its own corners, so the echo is compared against that slice
-    (issue #4878). Otherwise unchanged."""
+    A resumed map may list uneven shards. Use the matched job's validated
+    units, reconstructing from the old partition only for a legacy entry.
+    Without a map row the job's receipt answers (:func:`receipt_scope`).
+    """
     points = resolved.corner_points
     if (
         resolved.backend != "batch"
@@ -259,9 +147,79 @@ def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
         or attach_job_id.endswith(".json")
         or resolved.artifacts_dir is None
     ):
-        return points
-    shard = shard_points_for_job(resolved.artifacts_dir, attach_job_id, points)
-    return points if shard is None else shard
+        return points, AttachEvidence()
+    path = os.path.join(resolved.artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            document = json.load(handle)
+        entry = next(
+            row
+            for row in document["shards"]
+            if isinstance(row, dict) and row.get("job_id") == attach_job_id
+        )
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return receipt_scope(resolved.artifacts_dir, points, attach_job_id)
+    if "units" not in entry:
+        try:
+            hosts = min(int(document["hosts"]), len(points))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            hosts = 0
+        if hosts > 0:
+            sim_batch_shard_map.recover_legacy_units([entry], points, hosts)
+    by_id = {point.corner_id: point for point in points}
+    scoped = sim_batch_shard_map._entry_points(entry, by_id, set())
+    if scoped is None:
+        raise SimError(
+            f"--attach {attach_job_id}: cannot recover the shard's units from {path}",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    launched = entry.get("state") in ("launched", "collected") or (
+        entry.get("allocation_confirmed") is True
+    )
+    return scoped, AttachEvidence(launched=launched)
+
+
+def unlisted_shard_hint(artifacts_dir: str, job_id: str) -> str | None:
+    """What a ``--attach <job id>`` collection says when no shard map in
+    ``artifacts_dir`` lists ``job_id`` (issue #11581): nothing narrowed the
+    request, and one shard of a split request covers its own units only."""
+    name = sim_batch.BATCH_SHARDS_FILENAME
+    try:
+        with open(os.path.join(artifacts_dir, name), encoding="utf-8") as handle:
+            if any(e.get("job_id") == job_id for e in json.load(handle)["shards"]):
+                return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return (
+        f"; no {name} in {artifacts_dir} lists job {job_id}: if it is one shard of "
+        "a split request, pass the -o directory of the submitting run, whose "
+        f"shard map names the units that shard ran (or `--attach <that dir>/{name}`)"
+    )
+
+
+def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> None:
+    """Refuse a ``--submit-only`` whose effective ``batch.max_concurrent_jobs``
+    is below the ``shard_count`` jobs it would launch; ``subject`` names what
+    is split (``"a request"``, ``"a deck list"``).
+
+    A blocking run starts a queued shard as an earlier one is *collected*, and
+    a submit-only client collects nothing: it launches every eligible job
+    before it exits, so it could never start the queued ones. An unset cap
+    (``None``) never refuses. The cap is compared with the **full** shard
+    count, so the same check refuses a re-run over an existing shard map,
+    which it leaves untouched; the cap is a submission-only field
+    (:mod:`sim_batch_request_identity`), so raising it resumes that map.
+    """
+    if cap is None or cap >= shard_count:
+        return
+    raise SimError(
+        f"--submit-only cannot submit {subject} split into {shard_count} "
+        f"batch jobs under batch.max_concurrent_jobs = {cap}: a submit-only "
+        "client launches every job before it exits, so it cannot start the "
+        f"other {shard_count - cap} later. Raise the cap to at least "
+        f"{shard_count}, unset it, or run without --submit-only",
+        code=SUBMIT_ONLY_CONCURRENCY_CAP_CODE,
+    )
 
 
 def check_shard_map_filename(manifest_path: str) -> None:
@@ -286,14 +244,15 @@ def check_shard_map_filename(manifest_path: str) -> None:
 
 
 def load_resume_shard_map(
-    path: str, fingerprint: str, request: dict[str, Any]
+    path: str, fingerprint: str, request: dict[str, Any], *, run: Any = None
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int] | None:
     """Read + validate the retained shard map at ``path`` (issue #5775):
     ``None`` when there is no map, or a well-formed one listing no shards --
     an inert file, not a stale one. An unreadable map, or one written for a
     different fingerprint/request, refuses with
     :data:`sim_batch.BATCH_SHARD_MANIFEST_CODE` -- never a silent attach of
-    stale results."""
+    stale results. ``run`` (the run's ``RunFingerprint``) only words that
+    refusal (issue #11581)."""
     if not os.path.isfile(path):
         return None
     try:
@@ -311,7 +270,7 @@ def load_resume_shard_map(
     if not document["shards"]:
         return None
     if map_fingerprint != fingerprint:
-        raise mismatch_error(path, document, fingerprint, False)
+        raise mismatch_error(path, document, fingerprint, False, run=run)
     mismatch = shard_map_mismatch(document, request)
     if mismatch is not None:
         raise SimError(
@@ -434,12 +393,17 @@ def attach_batch_shards(
     request_dir: str | None,
     shard_fingerprint: ShardFingerprint | None,
     collect_partial: bool = False,
+    adopt_legacy_fingerprint: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """``--attach <shard map>`` (issue #4620): wait for every shard a
     sharded ``--submit-only`` recorded and merge them exactly as the blocking
     sharded run does. The map must belong to this request (digest and
     fingerprint; only the PDK requirement changing is tolerated, issue
-    #10900); a shard whose job is gone is reported lost, never resubmitted."""
+    #10900, or only the nonces keyed on worker-resolved includes, #11581 --
+    then every collected shard reports those entries unverified); a shard
+    whose job is gone is reported lost, never resubmitted. A pre-#8390 map is
+    read without being written under ``--collect-partial
+    --adopt-legacy-fingerprint`` (issue #11555)."""
     check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
@@ -462,11 +426,15 @@ def attach_batch_shards(
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     sim_batch_init_lines.refuse_map("--attach", manifest_path, document, request)
-    fingerprint = sim_batch_shard_fingerprint.attach_fingerprint(
-        manifest_path, document, request, shard_fingerprint
+    fingerprint, legacy = sim_batch_shard_fingerprint.attach_admitted(
+        manifest_path,
+        document,
+        request,
+        shard_fingerprint,
+        requested=adopt_legacy_fingerprint,
     )
     try:
-        return sim_batch._run_batch_fleet(
+        corners, engine_version, environment = sim_batch._run_batch_fleet(
             corner_points=corner_points,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
@@ -482,6 +450,15 @@ def attach_batch_shards(
             resume=True,
             attach_only=True,
             collect_partial=collect_partial,
+            legacy_adoption=legacy,
+            read_only=adopt_legacy_fingerprint and collect_partial,
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    run = shard_fingerprint if isinstance(shard_fingerprint, RunFingerprint) else None
+    unverified = sim_batch_shard_nonce.tolerance(document, run)
+    return (
+        corners,
+        engine_version,
+        sim_batch_shard_nonce.mark_unverified(environment, unverified),
+    )

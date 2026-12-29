@@ -20,19 +20,17 @@ import os
 from typing import Any
 
 from ._openroad_engine import run_openroad
-from ._openroad_io import write_script
+from ._openroad_io import script_stem, write_script
 from ._sta_multicycle import (
     MCP_BEGIN,
     MCP_END,
     MULTICYCLE_FIELD,
     without_script_lines,
 )
-from ._sta_path_selectors import no_timed_path_error as _no_timed_path_error
-from ._sta_path_selectors import (
-    selection_request_error,
-    selector_fields,
-)
+from ._sta_path_selectors import selector_fields
 from ._sta_request_diag import extract_block as _extract_block
+from ._sta_selection_errors import no_timed_path_error as _no_timed_path_error
+from ._sta_selection_errors import selection_request_error
 from .post_route_sta_errors import PostRouteStaError
 
 # --------------------------------------------------------------------------- #
@@ -278,7 +276,8 @@ def multicycle_corner_field(
     without: dict[int, dict[str, Any]] = {}
     for entry in entries:
         index = entry["index"]
-        script_path = os.path.join(output_dir, f"sta_{script_tag}__mcp{index}.tcl")
+        script_name = f"sta_{script_stem(script_tag)}__mcp{index}.tcl"
+        script_path = os.path.join(output_dir, script_name)
         metrics_path = os.path.join(
             output_dir, f"{script_tag}__mcp{index}_metrics.json"
         )

@@ -9,7 +9,7 @@ directly instead of back through the ``equiv`` facade, which is what broke the
 ``equiv`` <-> ``equiv_sequential`` import cycle. Behaviour and JSON output are
 unchanged; ``equiv.py`` re-exports every name moved here.
 
-Its only imports from the ``equiv`` group are two leaves: errors and flatten.
+Within the ``equiv`` group it imports the error, flatten and path helpers.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from ._verilog_params import (
     equiv_stub_lines,
     yosys_filename,
 )
+from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 
@@ -101,6 +102,14 @@ _SEQUENTIAL_CELL_GLOBS = (
 _SAT_SUCCESS_RE = re.compile(r"SAT proof finished - no model found: SUCCESS!")
 _SAT_FAIL_RE = re.compile(r"SAT proof finished - model found: FAIL!")
 _SAT_TIMEOUT_RE = re.compile(r"Interrupted SAT solver: TIMEOUT!")
+
+#: A plain ``sat`` model query's two verdicts, and the pass's banner that
+#: opens each invocation's section of a log.
+_SAT_MODEL_RE = re.compile(r"^SAT solving finished - model found:$", re.MULTILINE)
+_SAT_NO_MODEL_RE = re.compile(
+    r"^SAT solving finished - no model found\.$", re.MULTILINE
+)
+_SAT_PASS_RE = re.compile(r"^\d+\. Executing SAT pass.*$", re.MULTILINE)
 
 _SIGNAL_TABLE_HEADER_RE = re.compile(r"Signal Name.*Bin\s*$")
 
@@ -192,8 +201,12 @@ def _engine_liberty_path(path: str) -> str:
     return yosys_filename(engine_liberty_target(path))
 
 
-def _side_read_lines(side: dict[str, Any]) -> list[str]:
-    """Read this side's sources, declarations and parameters in proof order."""
+def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
+    """Read this side's sources, declarations and parameters in proof order.
+
+    ``marker`` tags declared modules for the opaque-instance check.
+    """
+    mark = f" -setattr {marker}" if marker else ""
     lines: list[str] = []
     if side.get("liberty"):
         # No `-lib`: turns each cell's liberty `function` string into
@@ -216,9 +229,11 @@ def _side_read_lines(side: dict[str, Any]) -> list[str]:
     if side.get("liberty_fallback"):
         fallback = _engine_liberty_path(side["liberty_fallback"])
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += equiv_stub_lines(side)
     lines += [
-        f"read_liberty -lib {_engine_liberty_path(path)}"
+        line.replace(" -lib", f" -lib{mark}", 1) for line in equiv_stub_lines(side)
+    ]
+    lines += [
+        f"read_liberty -lib{mark} {_engine_liberty_path(path)}"
         for path in side.get("blackbox_liberty", ())
     ]
     # Issue #3466: optional top-level parameter overrides.
@@ -242,21 +257,33 @@ def _side_prep_lines(
     port_map: dict[str, str],
     *,
     extra_opt: bool = False,
+    coalesce: bool = True,
 ) -> list[str]:
-    """Elaborate one side, or load the already validated opaque-cut design.
+    """Elaborate one side, or load the design already validated for the
+    opaque cut or inspected by the opaque-instance check.
 
     The sequential stages map memories and normalize combinational logic with
-    `opt -noff`, preserving registers for name-based correspondence. The
-    combinational engine keeps its narrower dead-code-only normalization.
+    `opt -noff`; the combinational engine keeps its narrower dead-code-only
+    normalization. `-noff` skips `opt_dff`, which can merge, retime or remove
+    registers and so undercut name-based correspondence. It does not keep
+    flip-flops untouched though (issue #11227): `opt_merge` still merges
+    flip-flops whose inputs are visibly identical, and `opt_clean` drops unused
+    ones. ``coalesce=False`` omits it, keeping every register as stored.
     """
     if side.get("opaque_cut"):
         if not extra_opt:
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
-        lines = [f"read_rtlil {side['opaque_cut'].design}"]
+        cut = side["opaque_cut"]
+        lines = [
+            f"read_rtlil {yosys_path_token(cut.design if coalesce else cut.stored)}"
+        ]
     else:
-        lines = _side_read_lines(side)
-        # Module-qualified overrides defer elaboration until hierarchy (#9770).
-        lines += [f"hierarchy -check -top {side['top']}", "proc"]
+        if design := side.get("checked_design"):
+            lines = [f"read_rtlil {yosys_filename(design)}"]
+        else:
+            lines = _side_read_lines(side)
+            # Module-qualified overrides defer elaboration until hierarchy (#9770).
+            lines += [f"hierarchy -check -top {side['top']}", "proc"]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs
@@ -270,7 +297,7 @@ def _side_prep_lines(
             flatten_command(side),
             "opt_clean",
         ]
-        if extra_opt:
+        if extra_opt and coalesce:
             lines.append("opt -noff")
         lines += _port_rename_lines(label, side["top"], port_map)
     lines.append(f"design -stash {label}_design")
@@ -314,7 +341,7 @@ def _write_script(
         "select -assert-none "
         + " ".join(f"gold/t:{glob} gate/t:{glob}" for glob in _SEQUENTIAL_CELL_GLOBS)
     )
-    lines.append(f"write_verilog -noattr {netlist_path}")
+    lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
     lines.append("miter -equiv -make_assert -make_outputs -flatten gold gate miter")
     lines.append("flatten miter")
     lines.append("hierarchy -top miter")

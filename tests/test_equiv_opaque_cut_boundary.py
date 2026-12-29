@@ -16,6 +16,7 @@ import pytest
 
 from klayout_tools import equiv, equiv_opaque, equiv_seq_stage1, equiv_sequential
 from klayout_tools.equiv_opaque_pins import pin_states
+from klayout_tools.equiv_opaque_sources import PlanningInputs
 from test_equiv_opaque_cut import (
     _SEQ,
     _commit,
@@ -216,14 +217,14 @@ def test_the_proof_design_digest_does_not_depend_on_the_directory(tmp_path):
         script = (attempt / "equiv_seq_stage1.ys").read_text()
         designs = sorted(attempt.glob("*.il"))
         for design in designs:
-            assert f"read_rtlil {design}" in script
+            assert ("_stored_" in design.name) != (f"read_rtlil {design}" in script)
             assert (
                 root / ".klt" / "equiv" / design.name
             ).read_bytes() == design.read_bytes()
         names.append([p.name for p in designs])
 
     assert names[0] == names[1]
-    assert len(names[0]) == 2
+    assert len(names[0]) == 4
 
 
 @needs_yosys
@@ -301,13 +302,13 @@ def test_port_map_cannot_supply_a_missing_instance(tmp_path, port_map):
 
 
 @needs_yosys
-def test_port_map_still_renames_a_top_level_port(tmp_path):
+@pytest.mark.parametrize("directory", ["plain", "cut dir"])
+def test_port_map_still_renames_a_top_level_port(tmp_path_factory, directory):
+    cut_dir = tmp_path_factory.mktemp(directory)
     gate = _SEQ.replace("[3:0] d,", "[3:0] din,").replace("r <= d;", "r <= din;")
-    assert gate.count("din") == 2
     request = _request(
-        tmp_path, gate_rtl=gate, opaque_cut="u_sram", port_map={"din": "d"}
+        cut_dir, gate_rtl=gate, opaque_cut="u_sram", port_map={"din": "d"}
     )
-
     assert equiv.run_equiv(request)["status"] == "equivalent"
 
 
@@ -431,14 +432,15 @@ def test_parameter_probe_uses_the_header_revision_that_built_the_cut(
                 link.symlink_to(initial)
                 link.replace(header)
 
-    _assert_refused(tmp_path, request, "parameter 'MODE'.*0 on gold but 1 on gate")
+    derived = "parameter 'MODE'.*0 on gold but 1 on gate"
+    _assert_refused(tmp_path, request, derived)
     monkeypatch.setattr(equiv_opaque, "_run_plan", edit_before_probe)
-    expected = (
-        "parameter 'MODE'.*0 on gold but 1 on gate"
-        if restore
-        else "revision.vh.*changed during planning"
-    )
-    _assert_refused(tmp_path, request, expected)
+    # A link retargeted and restored is refused, like a replaced file.
+    _assert_refused(tmp_path, request, "revision.vh.*changed during planning")
+    if restore:  # Unchecked, the probe still reads MODE from the captured unit.
+        with monkeypatch.context() as unchecked:
+            unchecked.setattr(PlanningInputs, "verify", lambda *args: True)
+            _assert_refused(tmp_path, request, derived)
     monkeypatch.setattr(equiv_opaque, "_run_plan", run_plan)
     _write(header, "`define REV 1\n")
     assert equiv.run_equiv(request)["status"] == "counterexample"
