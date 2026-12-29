@@ -3362,15 +3362,31 @@ is working or wedged, and only the age of `updated_at` tells them apart. A
 job still inside its own `timeout_seconds` budget is deliberately not
 flagged, though, so keep polling past it (see `stale` above).
 
-A job with nothing live to terminate (already finished, already cancelled,
-or unknown to the fleet tag) fails with `error.code:
-"batch_cancel_nothing_to_cancel"`; any other script failure surfaces its
-bucket-redacted stderr. A job that was **accepted into the queue but never
+A cancel the fleet refuses with "nothing to cancel" fails with `error.code:
+"batch_cancel_nothing_to_cancel"`: an unknown job id, or an unfinished job whose
+instances have all terminated. A **finished** job (`done`, `failed` or `timeout`) is
+refused in other words, `job <id> already finished ('<state>') — its outcome
+stands, nothing cancelled`, which klt does not classify: the command exits `1`,
+the envelope carries **no `error.code`** and the message is the script's
+bucket-redacted stderr. An already **cancelled** job is not refused: the command
+exits `0` with the envelope above. Any other script failure also surfaces its
+bucket-redacted stderr.
+
+**Cancelling a finished job can still release capacity.** Before refusing, the
+provisioner releases the job's durable `request-` reservations that are proven
+settled ("When a hold is released", below), and its refusal then ends `; N
+stranded durable request(s) holding V vCPU released (2am#10251)`
+([2AMLogic/2am#10251](https://github.com/2AMLogic/2am/issues/10251)). With
+nothing to release it says `nothing written`. The command exits `1` either way,
+so read the message to tell them apart. A finished job's instance that is still
+live is left alone and named in the message.
+
+A job that was **accepted into the queue but never
 provisioned** (`--job-status` reads `state: "pending"` — for example after a
 `--wait-for-capacity` budget ran out) is cancelled like any other on a fleet
 provisioner since 2am#8954: with no instance to terminate only `status.json`
 is marked `cancelled`, and no later launch of the job can create an instance.
-An older provisioner refuses it with the code above instead
+An older provisioner refuses it with `batch_cancel_nothing_to_cancel` instead
 ([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): its cancel
 verb short-circuits before the `status.json` write that would keep
 `reconcile` from later launching it, so the client cannot withdraw a queued
@@ -3416,15 +3432,46 @@ the waiting launches' share of `vcpus_reserved` and `reservation_count`
 ([2AMLogic/2am#10172](https://github.com/2AMLogic/2am/issues/10172)). The
 difference is every other reservation, and the text output prints it as such.
 A fleet with launches waiting for admission is busy: they take the room as it
-frees. When much vCPU is reserved and little of it waits, each hold is either an
-admitted launch about to join the inventory or one that needs an operator, and
-the figures do not say which: the provisioner reports no per-hold rows.
+frees. The figures alone do not say whose the other holds are; the per-hold rows
+do (`fleet.reservations`,
+[2AMLogic/2am#10251](https://github.com/2AMLogic/2am/issues/10251),
+[#11897](https://github.com/2AMLogic/klayout-tools/issues/11897)).
 
-A finished job's `request-` hold is not released by waiting, `--cancel` or
-`--attach`: the provisioner's `cancel`, which `--cancel` calls, refuses a job
-whose status is already `done`, `failed` or `timeout`, and a later launch does
-not retire such a hold either. Releasing one is an operator reconcile (2am
-`infra/aws/batch-fleet.md`, "Holding the bound across hosts").
+**Per-hold rows.** Each row of `fleet.reservations` is one of the holds counted,
+in the provisioner's order. klt forwards these fields as sent, and no others:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The reservation id. |
+| `kind` | `dated` (a launch's preflight hold), `request` (a durable hold kept through dispatch) or `unseen` (an accepted instance that is not in the inventory). |
+| `vcpu` | The vCPU it holds. |
+| `written_at` | When the ledger wrote it, or null. |
+| `job_id` | The job it was taken for. |
+| `waiting` | `true` for a `dated` hold whose launch has not been admitted yet. |
+| `job_state` | On a `request` row, the job's `status.json` state, or `unknown`; null on the other kinds. The provisioner looks under the jobs prefix of its own configuration, so a job under another prefix reads `unknown`. |
+| `gate` | On a `request` row older than the provisioner's reclaim bound (`BATCH_ADMISSION_RECLAIM_AFTER_S`, 1800 s by default): `enrolled`, `armed`, `legacy` or `unknown`. Null otherwise. Absent when the provisioner does not send it. |
+
+`job_state` is diagnostic evidence, not a verdict on the hold. `done`, `failed`
+and `timeout` mean that the job's status says it finished; the request may still
+be in flight, or belong to a later launch of the same job. `unknown` is not
+finished.
+
+**When a hold is released.** `status --json`, and so `--list-jobs`, releases
+nothing. A launch normally releases its own holds. A `dated` hold also lapses by
+itself (600 s by default), and an `unseen` one is retired on evidence that its
+instance terminated. A `request` hold its launch left behind goes as follows
+(2am `infra/aws/batch-fleet.md`, "Holding the bound across hosts"):
+
+- A later `launch --apply`, of any job, releases a finished job's request once it
+  is proven settled: a `done` / `failed` / `timeout` status at least 600 s old,
+  one settled marker, and every instance that marker names confirmed terminated.
+- A later `launch --apply` also releases an `enrolled` hold past the reclaim
+  bound, whatever its job state: its launcher never reached dispatch.
+- `reconcile --apply` releases an `armed` hold that it can prove dead
+  ([2AMLogic/2am#10366](https://github.com/2AMLogic/2am/issues/10366)).
+- `klt sim --cancel` on a finished job releases that job's requests that are
+  proven settled, and then fails (see `--cancel` above).
+- A hold without that evidence still takes an operator.
 
 The command calls the provisioner's `status --json` once, using the same fleet
 configuration as `--job-status`. An optional request supplies batch configuration.
@@ -3437,12 +3484,17 @@ A staged job without an instance is invisible until the fleet allocates one.
 | `fleet` (reservations) | `vcpus_reserved` is the vCPU held by unreleased launch reservations whose instances are not yet in this inventory. `reservation_count` is how many there are. `oldest_reservation_at` is the time of the oldest, null when there are none or the provisioner gave no time. All three are null when the provisioner omits `vcpus_reserved` or reports it as null. |
 | `fleet` (waiting) | `vcpus_waiting` and `waiting_launch_count` are the part of `vcpus_reserved` and `reservation_count` held by launches still waiting for admission. Both are null when the provisioner omits them or reports them as null, which is what a provisioner older than the split does, and whenever `vcpus_reserved` is null. |
 | `fleet` (vCPU) | `vcpus_in_use`, `vcpu_budget` and `vcpu_headroom` describe the shared vCPU budget. The headroom is `vcpu_budget - vcpus_in_use - vcpus_reserved` and can be negative. It is null when `vcpu_budget` is null (no budget is configured) or when `vcpus_reserved` is null (reservations were not reported). |
+| `fleet.reservations` | The holds one by one (above), `[]` for a successfully read empty ledger. Null, never `[]`, when the provisioner omits it or reports it as null (an older provisioner, or a ledger it could not read), and whenever `vcpus_reserved` is null. |
 | `jobs[]` | Each group has a `job_id`, an `instance_count`, its earliest `launched_at` and the individual `instances`. Instances without a job tag appear together under a null job ID. |
 | `jobs[].instances[]` | Each row gives the instance `id`, `type`, `az`, `state`, `lifecycle`, `launch_time` and nullable `image_profile`. |
 
 In text output the `Launch reservations:` line is followed by the waiting
 launches' count and vCPU and by the other reservations' count and vCPU, or by a
-line saying the provisioner did not report the split.
+line saying the provisioner did not report the split. Then comes one
+`Held by job <job_id>:` line per row, with its vCPU, kind, age, job state, gate
+and id. A `request` row whose job is `done`, `failed` or `timeout` ends in
+`[job finished]`, and a note below says that this is not proof the hold is
+leaked. Without rows there are no such lines.
 
 Groups are ordered by earliest launch and then by job ID, with untagged
 groups last on ties. An empty fleet returns `jobs: []` and the budget figures.
@@ -3453,6 +3505,12 @@ error: the jobs are still listed and the exit code is 0. `vcpus_reserved` withou
 a valid `reservation_count` is an error. So is a waiting figure that is negative,
 not an integer, larger than its total (`vcpus_waiting` above `vcpus_reserved`,
 `waiting_launch_count` above `reservation_count`), or reported without the other.
+So are a `reservations` value that is neither an array nor null, a row count that
+differs from `reservation_count`, and a row that is not an object, lacks a
+required field (`id`, `kind`, `vcpu`, `written_at`, `job_id`, `waiting`,
+`job_state`) or has an invalid one. An omitted `reservations` or `gate` is not an
+error. klt checks types, not the value lists, so a `kind`, `job_state` or `gate`
+the fleet adds later is passed through.
 The command conflicts with
 `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`,
 `--cancel`, `--op-lint`, `--pdk-root`, `--batch-set` and non-batch backends.
