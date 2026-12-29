@@ -75,7 +75,9 @@ def _request(tmp_path: Path, pdk: dict, **constraints: object) -> str:
     )
 
 
-def _direct_violators(tmp_path: Path, corner: str) -> dict[str, dict[str, tuple]]:
+def _direct_violators(
+    tmp_path: Path, corner: str, *constraints: str
+) -> dict[str, dict[str, tuple]]:
     """``{flag: {pin: (limit, value)}}`` of the design-wide
     ``report_check_types -violators``, from an OpenSTA session this test
     writes itself."""
@@ -96,6 +98,7 @@ def _direct_violators(tmp_path: Path, corner: str) -> dict[str, dict[str, tuple]
                 "create_clock -name clk -period 40.0 [get_ports clk]",
                 "set_input_delay 0 -clock clk [get_ports {ctrl d unused_in}]",
                 "set_output_delay 0 -clock clk [all_outputs]",
+                *constraints,
                 "set_cmd_units -time ns -capacitance pF",
                 *(
                     f'puts "=={flag}"\nreport_check_types -{flag} -violators -digits 5'
@@ -239,6 +242,41 @@ def test_live_engine_report_nets_branches_at_two_corners(tmp_path):
 
 
 @_LIVE_ONLY
+def test_live_engine_report_nets_driven_input_port_has_limits(tmp_path):
+    """A driving cell gives a port limits, which the engine's ``-net`` table
+    leaves out: here the port drives the ten ``inv_16`` itself."""
+    corner = "tt_025C_1v80"
+    request_path = _request(
+        tmp_path,
+        {"corner": corner},
+        report_nets=[{"pin": "ctrl"}, {"net": "ctrl"}],
+        driving_cells={"ctrl": {"cell": "sky130_fd_sc_hd__buf_1", "pin": "X"}},
+    )
+    _write(tmp_path / "top.v", _NETLIST.replace(".A(ctrl_a), .Y(na", ".A(ctrl), .Y(na"))
+
+    results = run_sta(request_path, pdk_variant="sky130A")["net_electrical"]
+
+    direct = _direct_violators(
+        tmp_path,
+        corner,
+        "set_driving_cell -lib_cell sky130_fd_sc_hd__buf_1 -pin X [get_ports ctrl]",
+    )
+    on_net = {"ctrl", "u_root/A", *_HEAVY_LOADS}
+    for result in results:
+        assert (result["driver_pin"], result["load_count"]) == ("ctrl", _HEAVY + 1)
+        for key, flag in (
+            ("max_capacitance", "max_capacitance"),
+            ("max_transition", "max_slew"),
+        ):
+            check = result[key]
+            assert (check["status"], check["unlimited_pins"]) == ("violated", [])
+            assert _violators(check) == {
+                pin: row for pin, row in direct[flag].items() if pin in on_net
+            }
+            assert "ctrl" in _violators(check)
+
+
+@_LIVE_ONLY
 def test_live_engine_report_nets_capacitance_includes_wire_load(tmp_path):
     """Single-corner response; the wire-load estimate and a port load are part
     of the reported capacitance."""
@@ -299,13 +337,16 @@ module top (clk, ctrl, d, y, q);
   child u_sub (.in_c(ctrl), .out_c(y));
   sky130_fd_sc_hd__buf_1 u_e (.A(d), .X(\esc{net$ ));
   sky130_fd_sc_hd__dfxtp_1 ff (.CLK(clk), .D(\esc{net$ ), .Q(q));
+  sky130_fd_sc_hd__buf_1 u_mk (.A(d), .X(\===KLT_STA_NET_ELECTRICAL_END=== ));
 endmodule
 """
 
 
 @_LIVE_ONLY
 def test_live_engine_report_nets_resolves_names_literally(tmp_path):
+    # A net named like the block's end marker must not cut off what follows.
     selections = [
+        {"net": "===KLT_STA_NET_ELECTRICAL_END==="},
         {"net": "u_sub/local_n"},
         {"pin": "u_sub/b0/X"},
         {"net": "y[0]"},
@@ -320,7 +361,8 @@ def test_live_engine_report_nets_resolves_names_literally(tmp_path):
 
     results = run_sta(request_path, pdk_variant="sky130A")["net_electrical"]
 
-    by_net, by_pin, bus_bit, escaped, glob_net, glob_pin = results
+    marker, by_net, by_pin, bus_bit, escaped, glob_net, glob_pin = results
+    assert (marker["status"], marker["driver_pin"]) == ("measured", "u_mk/X")
     for result in (by_net, by_pin):
         assert (result["driver_pin"], result["net"], result["load_count"]) == (
             "u_sub/b0/X",

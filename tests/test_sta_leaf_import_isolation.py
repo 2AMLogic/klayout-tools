@@ -53,6 +53,7 @@ CASES = {
     ),
     "_sta_macro_inputs": None,
     "_sta_multicycle": ("validate_multicycle_paths", [{"multicycle_paths": False}]),
+    "_sta_net_electrical_tcl": None,
     "_sta_path_selectors": None,
     "_sta_register_ends": None,
     "_sta_period_maps": ("validate_period", [0, "clock"]),

@@ -917,8 +917,8 @@ Names are literal, as `get_full_name` spells them: no wildcards or patterns.
 One entry is one electrical net. A buffered tree is covered by listing each
 branch driver; nothing is traversed through a buffer.
 
-The key is accepted only with `request.verilog`; a `def` request that sets it
-to anything but `null` is a request error. A value that is not a list of such
+The key is accepted only with `request.verilog`; a `def` request that supplies
+it at all, `null` and `[]` included, is a request error. A value that is not a list of such
 objects, or repeats one, is a request error naming the field. Omitting it (or
 `null`, or in `verilog` mode `[]`) leaves the generated script and the response
 unchanged. An older `klt` ignores the key, so a missing `net_electrical` means
@@ -988,14 +988,16 @@ What the measurements include:
   (the net never switches) or `unavailable`; `value_ns` and `pin` are `null`
   unless `measured`. An input port with no input transition measures `0.0`.
 
-The two limit checks are the engine's own `report_check_types` table for the
-net, so their violators are the ones a direct OpenSTA report lists.
+The two limit checks are the rows of the engine's own design-wide
+`report_check_types` tables for the net's pins and ports, so their violators are
+the ones a direct OpenSTA report lists.
 `max_capacitance` covers the net's driver pins only (OpenSTA has no
 capacitance check on a load pin); `max_transition` covers every pin and port
 on the net. A pin that was not compared is in exactly one of:
 
 - `unlimited_pins`: the Liberty and constraints give it no limit of this
-  class (sky130 gives top-level ports none).
+  class. A sky130 top-level input port has limits only when something such as
+  `constraints.driving_cells` gives it one.
 - `skipped_pins`: the engine does not check it, `{pin, reason}` with `reason`
   `ideal_clock` or `constant`. OpenSTA compares a constant pin for maximum
   transition and not for maximum capacitance, so `constant` appears under

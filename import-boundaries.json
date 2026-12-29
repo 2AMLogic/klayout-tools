@@ -2232,6 +2232,7 @@
         "klayout_tools._sta_io_delay_clock",
         "klayout_tools._sta_macro_inputs",
         "klayout_tools._sta_multicycle",
+        "klayout_tools._sta_net_electrical_tcl",
         "klayout_tools._sta_path_selectors",
         "klayout_tools._sta_register_ends",
         "klayout_tools._sta_selection_errors",

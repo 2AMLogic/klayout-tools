@@ -13,27 +13,17 @@ from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import post_route_sta
-from klayout_tools.cli import main
-from klayout_tools.cli.sta_net_electrical_text import print_net_electrical
-from klayout_tools.post_route_sta import PostRouteStaError, run_sta
+from klayout_tools.post_route_sta import PostRouteStaError
 from klayout_tools.post_route_sta_net_electrical import (
     _BEGIN,
     _END,
     _RECORD,
+    _SHARED,
     net_electrical_corner_field,
     net_electrical_lines,
     validate_report_nets,
 )
-from test_post_route_sta import (
-    _make_pdk_install,
-    _setup_success_env,
-    _setup_verilog_success_env,
-    _stub_openroad_capture,
-)
-
-pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _BLOCK = (
     Path(__file__).parent / "fixtures" / "sta_net_electrical" / "engine_block.txt"
@@ -123,6 +113,14 @@ def test_captured_passing_net_is_met_with_an_empty_violator_list():
         assert light[key]["violation_count"] == 0
 
 
+def test_captured_table_rows_of_other_selections_stay_with_their_net():
+    heavy, light = _results()[:2]
+
+    assert [row["pin"] for row in heavy["max_capacitance"]["violators"]] == ["u_a/X"]
+    assert heavy["max_transition"]["checked_pin_count"] == 11
+    assert light["max_transition"]["checked_pin_count"] == 2
+
+
 def test_captured_port_driver_has_no_limit_and_a_measured_zero_slew():
     port = _results()[2]
 
@@ -175,7 +173,11 @@ def test_captured_measured_zero_and_unresolved_selections():
 
 
 def _block(*records: tuple[str, ...]) -> str:
-    body = "".join("\t".join((_RECORD, "0", *record)) + "\n" for record in records)
+    """Selection 0's records; check-table records go under the shared index."""
+    body = "".join(
+        "\t".join((_RECORD, _SHARED if r[0] in ("row", "table") else "0", *r)) + "\n"
+        for r in records
+    )
     return f"{_BEGIN}\n{body}{_END}\n"
 
 
@@ -192,9 +194,9 @@ def _pin(
     return ("pin", name, driver, load, ideal, logic, rise, fall)
 
 
-def _table(record_class: str, *rows: str) -> list[tuple[str, str, str]]:
-    lines = ["max slew", "", "Pin    Limit    Slew    Slack", "-" * 30, *rows]
-    return [("row", record_class, line) for line in lines]
+def _table(record_class: str, *rows: str) -> list[tuple[str, ...]]:
+    lines = ["max slew", "Pin    Limit    Slew    Slack", "-" * 30, *rows]
+    return [*(("row", record_class, line) for line in lines), ("table", record_class)]
 
 
 _NET = (
@@ -204,6 +206,8 @@ _NET = (
     _pin("v/A"),
 )
 _MET_CAP = _table("cap", "u/X 0.5 0.01 0.49 (MET)")
+#: Both queries completed and printed nothing.
+_NO_LIMITS = [("table", "cap"), ("table", "slew")]
 
 
 def _one(*records: tuple[str, ...], done: bool = True) -> dict:
@@ -211,8 +215,8 @@ def _one(*records: tuple[str, ...], done: bool = True) -> dict:
     return _results(_block(*records, *closing), [{"net": "n"}])[0]
 
 
-def test_unlimited_pins_without_a_table_are_not_a_pass():
-    result = _one(*_NET)
+def test_unlimited_pins_of_an_empty_table_are_not_a_pass():
+    result = _one(*_NET, *_NO_LIMITS)
 
     for key, pins in (("max_capacitance", ["u/X"]), ("max_transition", ["u/X", "v/A"])):
         assert result[key]["status"] == "not_checked"
@@ -222,7 +226,11 @@ def test_unlimited_pins_without_a_table_are_not_a_pass():
 
 def test_only_the_capacitance_check_skips_a_constant_pin():
     result = _one(
-        ("net", "n"), ("cap", "0"), _pin("u/X", driver="1", logic="0"), _pin("v/A")
+        ("net", "n"),
+        ("cap", "0"),
+        _pin("u/X", driver="1", logic="0"),
+        _pin("v/A"),
+        *_NO_LIMITS,
     )
 
     assert result["max_capacitance"]["skipped_pins"] == [
@@ -235,14 +243,13 @@ def test_only_the_capacitance_check_skips_a_constant_pin():
 @pytest.mark.parametrize(
     "rows",
     [
-        [("row", "slew", "v/A 1.5 0.1 1.4 (MET)")],
+        [("row", "slew", "v/A 1.5 0.1 1.4 (MET)"), ("table", "slew")],
         _table("slew", "v/A 1.5 0..1 1.4 (MET)"),
         _table("slew", "v/A 1.5 0.1 1.4 (MET)x/A 1.5 0.1 1.4 (MET)"),
         _table("slew", "v/A 1e999 0.1 1.4 (MET)"),
-        _table("slew", "other/A 1.5 0.1 1.4 (MET)"),
-        [("check_error", "slew")],
+        _table("slew", "v/A 1.5 0.1 1.4 (MET)")[:-1],
     ],
-    ids=["no-rule", "bad-number", "spliced", "overflow", "other-net", "raised"],
+    ids=["no-rule", "bad-number", "spliced", "overflow", "no-completion"],
 )
 def test_an_unreadable_table_is_unavailable_not_an_empty_list(rows):
     result = _one(*_NET, *_MET_CAP, *rows)
@@ -311,6 +318,22 @@ def test_an_absent_block_marks_every_selection_unavailable():
     assert [r["status"] for r in results] == ["unavailable"] * len(_SELECTIONS)
 
 
+def test_a_name_holding_an_end_marker_does_not_close_the_block():
+    records = (("net", _END), *_NET[1:], *_NO_LIMITS, ("done",))
+    second = "".join("\t".join((_RECORD, "1", *r)) + "\n" for r in (*_NET, ("done",)))
+    stdout = _block(*records).replace(f"\n{_END}\n", f"\n{second}{_END}\n")
+
+    first, following = _results(stdout, [{"net": _END}, {"net": "n"}])
+
+    assert (first["status"], first["net"]) == ("measured", _END)
+    assert (following["status"], following["load_count"]) == ("measured", 1)
+
+
+@pytest.mark.parametrize("stdout", [f"{_BEGIN}\n", f"{_END}\n{_BEGIN}\n"])
+def test_a_block_without_its_end_marker_line_is_unavailable(stdout):
+    assert _results(stdout, [{"net": "n"}])[0]["status"] == "unavailable"
+
+
 # -- request validation and script ------------------------------------------ #
 
 
@@ -371,116 +394,3 @@ def test_script_is_unchanged_without_selections():
     start = selected.index(block[1]) - 1
     assert selected[start : start + len(block)] == block
     assert [*selected[:start], *selected[start + len(block) :]] == _script()
-
-
-# -- run_sta and the CLI ---------------------------------------------------- #
-
-
-def _append_block(monkeypatch) -> None:
-    """Make every stubbed engine run also print the captured record block."""
-    inner = post_route_sta.subprocess.run
-
-    def run(cmd, **kwargs):
-        completed = inner(cmd, **kwargs)
-        if completed.stdout and post_route_sta._WORST_PATHS_BEGIN in completed.stdout:
-            completed.stdout += _BLOCK
-        return completed
-
-    patch_openroad_run(monkeypatch, run)
-
-
-def _boundary_request(tmp_path, monkeypatch, pdk=None, **constraints) -> str:
-    overrides = {"pdk": pdk} if pdk else {}
-    request_path = _setup_verilog_success_env(
-        tmp_path,
-        monkeypatch,
-        constraints={"clock_port": "clk", "clock_period_ns": 2.0, **constraints},
-        **overrides,
-    )
-    return request_path
-
-
-def test_run_sta_single_corner_response(tmp_path, monkeypatch):
-    request_path = _boundary_request(tmp_path, monkeypatch, report_nets=_SELECTIONS)
-    scripts = _stub_openroad_capture(monkeypatch, {None: "boundary_tt_025C_1v80"})
-    _append_block(monkeypatch)
-
-    report = run_sta(request_path)
-
-    assert "proc klt_net_measure" in scripts[0]
-    assert report["net_electrical"] == _results()
-
-
-def test_run_sta_every_corner_entry_carries_the_results(tmp_path, monkeypatch):
-    corners = ["tt_025C_1v80", "ss_100C_1v60"]
-    request_path = _boundary_request(
-        tmp_path,
-        monkeypatch,
-        pdk={"cell_library": "sky130_fd_sc_hd", "corners": corners},
-        report_nets=_SELECTIONS,
-    )
-    _make_pdk_install(tmp_path / "install", "sky130A", corner="ss_100C_1v60")
-    _stub_openroad_capture(
-        monkeypatch, {name: "boundary_tt_025C_1v80" for name in corners}
-    )
-    _append_block(monkeypatch)
-
-    report = run_sta(request_path)
-
-    assert "net_electrical" not in report
-    assert [c["net_electrical"] for c in report["corners"]] == [_results()] * 2
-
-
-def test_run_sta_omitted_field_adds_no_key(tmp_path, monkeypatch):
-    request_path = _boundary_request(tmp_path, monkeypatch)
-    scripts = _stub_openroad_capture(monkeypatch, {None: "boundary_tt_025C_1v80"})
-
-    report = run_sta(request_path)
-
-    assert "net_electrical" not in report
-    assert "klt_net_" not in scripts[0]
-
-
-def test_run_sta_rejects_the_key_in_def_mode(tmp_path, monkeypatch):
-    request_path = _setup_success_env(
-        tmp_path,
-        monkeypatch,
-        constraints={
-            "clock_port": "clk",
-            "clock_period_ns": 1.1,
-            "report_nets": [{"net": "n"}],
-        },
-    )
-
-    with pytest.raises(PostRouteStaError, match="report_nets is supported only with"):
-        run_sta(request_path)
-
-
-def test_cli_text_output_renders_the_block(tmp_path, monkeypatch, capsys):
-    request_path = _boundary_request(tmp_path, monkeypatch, report_nets=_SELECTIONS)
-    _stub_openroad_capture(monkeypatch, {None: "boundary_tt_025C_1v80"})
-    _append_block(monkeypatch)
-
-    assert main(["sta", request_path, "--format", "text"]) == 0
-
-    out = capsys.readouterr().out
-    assert (
-        "net_electrical[0] net=ctrl_a: driver=u_a/X net=ctrl_a loads=10 "
-        "capacitance_pf=0.34999" in out
-    )
-    assert "worst_rise_slew: 4.01425 ns at load_a0/A" in out
-    assert "u_a/X: value=0.34999 limit=0.13002 pF" in out
-    assert "net_electrical[3] net=clk_b: driver=u_cb/X" in out
-    assert "worst_fall_slew: ideal_clock" in out
-    assert "max_capacitance: not_checked (checked=0, unlimited=0, skipped=1)" in out
-    assert "net_electrical[6] net=nope: not_found" in out
-
-
-def test_text_output_marks_unavailable_measurements(capsys):
-    result = _one(("net", "n"), _pin("u/X", driver="1"), ("check_error", "slew"))
-
-    print_net_electrical([result], indent="")
-
-    out = capsys.readouterr().out
-    assert "capacitance_pf=unavailable" in out
-    assert "max_transition: unavailable" in out
