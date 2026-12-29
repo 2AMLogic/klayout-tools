@@ -33,7 +33,105 @@ def test_unresolved_declared_pin_refuses_atomic_output(
     with pytest.raises(PexError, match=cause) as raised:
         _merged(tmp_path, fake_klayout, pins=frozenset({pin}))
     assert raised.value.code == "merged_pin_unresolved"
+    assert ("--label-layer" in str(raised.value)) is (cause == "missing")
     assert target.read_text() == "preserved\n"
+
+
+def _bare_gate_layout(*texts):
+    """The inverter with its gate left as bare poly (no contact, metal or
+    pin label), plus an ``X`` text there on each ``(layer, datatype)``."""
+    layout = fixtures._make_sg13cmos5l_inverter_layout()
+    top = layout.top_cell()
+    gate = kdb.Box(850, 1350, 1150, 1650)
+    for layer in ((6, 0), (8, 0), (8, 2)):
+        shapes = top.shapes(layout.layer(*layer))
+        for shape in list(shapes.each_touching(gate)):
+            shapes.erase(shape)
+    for layer in texts:
+        top.shapes(layout.layer(*layer)).insert(
+            kdb.Text("X", kdb.Trans(gate.center().x, gate.center().y))
+        )
+    return layout
+
+
+@pytest.mark.parametrize(
+    ("texts", "drawn"),
+    [
+        ([(5, 25)], "The layout draws the text 'X' on 5/25, which is not read."),
+        ([], "The layout draws no text 'X' on any layer."),
+    ],
+)
+def test_missing_pin_names_the_label_layers_read_and_the_override(
+    tmp_path, fake_klayout, texts, drawn
+):
+    target = tmp_path / "leg.spice"
+    target.write_text("preserved\n")
+    with pytest.raises(PexError) as raised:
+        _merged(
+            tmp_path,
+            fake_klayout,
+            pins=frozenset({"X"}),
+            layout=lambda: _bare_gate_layout(*texts),
+        )
+    message = str(raised.value)
+    assert raised.value.code == "merged_pin_unresolved"
+    assert message.startswith("merged PEX pin 'X': missing")
+    assert "no label 'X' was found on a net" in message
+    assert "Label layers read: " in message
+    assert "poly=5/2, metal0=8/2, " in message
+    assert drawn in message
+    assert "--label-layer <role>=<layer>/<datatype>" in message
+    assert "replaces that role's label layer" in message
+    assert target.read_text() == "preserved\n"
+
+
+def test_missing_pin_lists_overridden_label_layers(tmp_path, fake_klayout):
+    with pytest.raises(PexError) as raised:
+        _merged(
+            tmp_path,
+            fake_klayout,
+            pins=frozenset({"MISSING"}),
+            label_layers={"poly": (5, 25), "metal0": None},
+        )
+    message = str(raised.value)
+    assert "poly=5/25" in message
+    assert "poly=5/2," not in message
+    assert "metal0=" not in message
+
+
+def test_missing_pin_text_on_a_read_layer_off_its_conductor(tmp_path, fake_klayout):
+    with pytest.raises(PexError) as raised:
+        _merged(
+            tmp_path,
+            fake_klayout,
+            pins=frozenset({"X"}),
+            layout=lambda: _bare_gate_layout((10, 2)),
+        )
+    message = str(raised.value)
+    assert "draws the text 'X' on 10/2, which is read, but it names no net" in message
+    assert "--label-layer" not in message
+
+
+def test_missing_pin_whose_label_was_read_gets_no_layer_hint(tmp_path, fake_klayout):
+    """A comma joins KLayout's label names, so this net is never promoted."""
+
+    def layout_with_comma_label():
+        layout = fixtures._make_sg13cmos5l_inverter_layout()
+        layout.top_cell().shapes(layout.layer(8, 2)).insert(
+            kdb.Text("P,Q", kdb.Trans(200, 500))
+        )
+        return layout
+
+    with pytest.raises(PexError) as raised:
+        _merged(
+            tmp_path,
+            fake_klayout,
+            pins=frozenset({"P,Q"}),
+            layout=layout_with_comma_label,
+        )
+    assert str(raised.value) == (
+        "merged PEX pin 'P,Q': missing from the promoted curated nets"
+    )
 
 
 def test_split_or_unmatched_cluster_cannot_supply_a_port(tmp_path, fake_klayout):
@@ -42,6 +140,7 @@ def test_split_or_unmatched_cluster_cannot_supply_a_port(tmp_path, fake_klayout)
     with pytest.raises(PexError, match="correspondence") as raised:
         _merged(tmp_path, fake_klayout, pins=frozenset({"A", "VGND"}))
     assert raised.value.code == "merged_pin_unresolved"
+    assert "--label-layer" not in str(raised.value)
 
 
 @pytest.mark.parametrize(
@@ -83,8 +182,9 @@ def test_pin_name_collision_on_an_unrelated_runset_net_is_refused(
     other = next(m["runset"] for m in matches if m["curated"] == "VGND")
     fake_klayout["net_labels"] = {other.lstrip("\\"): "VPWR"}
     original = (tmp_path / "leg.spice").read_bytes()
-    with pytest.raises(PexError, match="ambiguous SPICE node name"):
+    with pytest.raises(PexError, match="ambiguous SPICE node name") as raised:
         _merged(tmp_path, fake_klayout, pins=frozenset({"VPWR"}))
+    assert "--label-layer" not in str(raised.value)
     assert (tmp_path / "leg.spice").read_bytes() == original
 
 
