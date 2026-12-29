@@ -1095,7 +1095,7 @@ def _run_single_corner(
                 )
                 inventory = clocks.stage_inventory(metrics, completed.stdout or "")
                 inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
-        route_stage.after_stage(stage)
+            route_stage.after_stage(stage, metrics)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""

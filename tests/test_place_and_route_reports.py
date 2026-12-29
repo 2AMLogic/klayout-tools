@@ -13,6 +13,7 @@ import pytest
 
 from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import place_and_route, place_and_route_reports
+from klayout_tools.place_and_route_base import ANTENNA_CLEAN_PASS
 from test_place_and_route import (
     _script_lines,
     _setup_success_env,
@@ -301,3 +302,25 @@ def test_coverage_declares_metal_density_unsupported_at_every_stage(
         fillers = power["filler_masters"] or power["row_rail"]["filler_masters"]
         assert fillers, "route case must exercise standard-cell gap fillers"
         assert result["route_drc_violation_count"] == 0
+
+
+def test_early_final_pass_promotes_its_own_route_metric_history(tmp_path):
+    metrics = place_and_route_reports.route_metrics_object(
+        [
+            (ANTENNA_CLEAN_PASS, 1),
+            ("route_pass:0__route__drc_errors__iter:0", 8),
+            ("route_pass:1__route__drc_errors__iter:0", 3),
+            ("route_pass:1__route__drc_errors__iter:0", 2),
+            ("route_pass:1__antenna__violating__pins", 0),
+            ("antenna__violating__pins", 1),
+        ]
+    )
+    path = tmp_path / "metrics.json"
+    place_and_route_reports.write_route_metrics(
+        str(path), metrics, 2, error_cls=RuntimeError
+    )
+    saved = json.loads(path.read_text())
+    assert saved["route__drc_errors__iter:0"] == 2
+    assert saved["route_pass:0__route__drc_errors__iter:0"] == 8
+    assert saved["klt__repeated_metrics"]["route__drc_errors__iter:0"] == [3, 2]
+    assert saved["antenna__violating__pins"] == 1
