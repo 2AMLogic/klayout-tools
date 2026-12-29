@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import sim_closure_paths
+from . import sim_batch_legacy_fingerprint, sim_closure_paths
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
 
@@ -172,10 +172,13 @@ def refuse_corner_only_flags(
     pdk_root: str | None,
     timeout_s: float | None,
     collect_partial: bool,
+    adopt_legacy_fingerprint: bool = False,
 ) -> None:
     """Refuse the corner-request-only flags on a command-list or deck-list
     request (``--pdk-root`` #4758, ``--timeout-s`` #5036); ``--collect-partial``
     is refused on a command list only (a deck list shards since #5378).
+    ``--adopt-legacy-fingerprint`` (#11555) adopts a corner request's Monte
+    Carlo shard map only.
     ``--closure-ignored-paths`` (#10246) is read from the run's own binding
     (:func:`~klayout_tools.sim_closure_paths.ignored_paths_requested`): a
     list report records no ``environment.netlist_closure`` to name a file
@@ -192,6 +195,12 @@ def refuse_corner_only_flags(
         raise SimError("--pdk-root only applies to corner requests (with `models`)")
     if timeout_s is not None:
         raise SimError("--timeout-s only applies to corner requests (with `models`)")
+    if adopt_legacy_fingerprint:
+        raise SimError(
+            sim_batch_legacy_fingerprint.FLAG + " only applies to corner requests "
+            "(it adopts a Monte Carlo corner request's shard map)",
+            code="adopt_legacy_requires_corners",
+        )
     if collect_partial and "decks" not in request:
         raise SimError(
             "--collect-partial only applies to corner requests (with `models`) "

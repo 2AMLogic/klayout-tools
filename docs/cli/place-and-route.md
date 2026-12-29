@@ -942,6 +942,10 @@ Before resuming after a kill, check the newest
 * Refused with a clear error (exit 1): `--resume` together with
   `pdk.rebuild_corners` (each corner re-runs in full; resume is not applied
   per corner), and `--resume` together with `--check`.
+* A changed [`dont_touch`](#protecting-instances-and-nets-dont_touch-issue-11745)
+  (names added, removed or the field dropped) re-runs every stage from
+  `floorplan`: it is part of the input hash, so a checkpoint's do-not-touch
+  flags are never carried into a request that asks for different ones.
 * A [failure in a post-route step](#failures-after-the-route-stage-issue-9493)
   leaves every stage commit in place: `--resume` re-enters at the DEF→GDS
   merge without re-routing (`resume.resumed_stages` lists every stage).
@@ -975,7 +979,10 @@ stage, and only the merge and the pass run.
 With [`macro_views`](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141),
 the route checkpoint retains a timing model based on global-routing
 parasitics. Resuming with the pass disabled publishes that model. Resuming
-with the pass re-enabled writes the Liberty in the `read_spef` session.
+with the pass re-enabled writes the Liberty in the `read_spef` session. With
+[boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785)
+there is no such checkpoint model: every run writes the Liberty after the
+stages, in a session of its own.
 
 Before issue #11401 the three keys were hashed, so dropping the pass
 re-ran every stage and deleted its record. On upgrade, a request that named
@@ -1025,7 +1032,9 @@ or left in from the original request, untouched and unread. A request
 setting `post_route_spef` is refused by name: that pass needs the route
 stage's own OpenSTA checkpoint, which only a placement run produces. So is
 one setting `macro_views`: those views are written from the routed
-database.
+database. `dont_touch` may be left in but is not read: the merge changes no
+netlist, so neither its shape nor its names are checked here and nothing is
+echoed.
 
 **Response.** `status`, `hdl_toplevel`, `stage_reached` (`"merge"` — no
 flow stage ran), `def_path` (the supplied DEF), `gds_path`, `gds_dbu_um`,
@@ -1377,7 +1386,13 @@ the before/after numbers are measured the way the route stage measures its
 own. Only `hdl_toplevel` and `pdk.cell_library` are required -- the
 `--from-def` contract. `post_route_spef`, `macro_views` and
 `utilization_search` are refused by name: each names flow work a repair
-never does. `route_detailed_iterations`, `route_disable_via_gen` and
+never does. So is
+[`dont_touch`](#protecting-instances-and-nets-dont_touch-issue-11745), which
+guards against the resizer and clock-tree synthesis: drop it from the request
+passed to `--eco`. Flags an earlier run left in an ODB input stay in force, so
+an edit that would change a protected object fails in the engine (`ODB-0368`
+for a resize, `RSZ-3003`/`RSZ-3017` for a buffer insertion). A DEF input
+carries no flags. `route_detailed_iterations`, `route_disable_via_gen` and
 `route_pin_access` apply to the repair's one `detailed_route` exactly as to
 the route stage's passes.
 
@@ -2860,6 +2875,76 @@ The output side follows the same shape. Details that are deliberate:
 - **A request without the maps is unchanged.** With both fields omitted or
   `{}`, the generated Tcl is byte-identical to the scalar-only Tcl above and
   the response carries neither echo.
+
+### Boundary data constraints (input transition, driving cell, output load, issue #11785)
+
+The delays say when data arrives and is required at a port. These fields say
+what is on the other side of it. Without them `repair_design` and
+`repair_timing` optimise for ideal input edges and unloaded outputs, so a
+port driver can be left too small for its real load, and the in-flow slacks
+and violation counts cannot be compared with a `klt sta` run that declares
+them.
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 10.0,
+  "driving_cell": {"cell": "sky130_fd_sc_hd__buf_2", "pin": "X"},
+  "driving_cells": {
+    "data[0]": {"cell": "sky130_fd_sc_hd__inv_2", "pin": "Y", "input_pin": "A"}
+  },
+  "input_transitions": {"rst_n": 0.4},
+  "output_load_pf": 0.05,
+  "output_loads": {"q": 0.2}
+}
+```
+
+The names, shapes, units (ns, pF) and request errors are
+[`klt sta`'s](sta.md), from the same validator. `klt sta`'s
+`clock_driving_cell` is not accepted here.
+
+| Field | Applies to |
+| --- | --- |
+| `input_transition_ns` | every data input not in `input_transitions` |
+| `input_transitions` | exactly the named ports |
+| `driving_cell` | every data input not in `driving_cells` or `input_transitions` |
+| `driving_cells` | exactly the named ports |
+| `output_load_pf` | every output not in `output_loads` |
+| `output_loads` | exactly the named ports |
+
+- **No declared clock port takes an input default**, and naming one in
+  `input_transitions` or `driving_cells` is a request error. `klt sta`'s
+  `input_transition_ns` and `driving_cell` defaults leave out only the first
+  clock's port, so on a multi-clock design its other clock ports do receive
+  them.
+- **No clock is needed.** A virtual-clock or unconstrained run applies the
+  defaults to every input. An unconstrained run still skips the timing-driven
+  passes, so nothing is repaired for them there.
+- **Every timing session applies them**, after it links or reloads the design
+  and before it places, repairs or times anything: the four stages, each
+  corner sweep session, the `post_route_spef` pass (so a `post_route_sdf`
+  file carries them too) and both [`--eco`](#incremental-post-route-repair---eco-issue-11364)
+  sessions.
+- **Mapped keys are checked in the session** with `klt sta`'s port check. A
+  missing port, a whole bus, a wildcard or a port of the wrong direction
+  stops `floorplan`, before any stage work:
+
+  ```text
+  constraints.output_loads rejected: constraints.output_loads['nope']: no port with exactly this name in the design
+  ```
+
+  An unknown driving cell or pin is the engine's own error (`STA-0453`,
+  `STA-0455`, `STA-0457`).
+- **Timing models do not carry them.** `write_timing_model` would bake a
+  declared load or driver into the block's arcs, and a parent would then
+  count it twice. With any of these fields,
+  [`macro_views.lib`](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141)
+  is written by a session of its own that does not apply them, as the
+  per-corner `timing_models[]` are. `output_loads` and the other fields still
+  shape the routed design the models describe.
+- **The response echoes each field the request gave** (an empty map counts as
+  omitted). With all six omitted, the generated Tcl and the response are
+  unchanged.
 
 ### Multicycle paths
 
@@ -5615,6 +5700,7 @@ live re-measurement above.
 | `pins` (response) | array\<object\> \| null | Additive field (issue #3885). Final placement of every top-level pin, read from the DEF this run wrote: `name`, `edge` (nearest die edge), `x_um`, `y_um`, `layer`. Present for every run that reaches `place` (constrained or not); `null` at `target_stage: "floorplan"`. Lets a caller verify abutment from the envelope without parsing the DEF. |
 | `pin_abutment` (response) | array\<object\> \| null | Additive field (issue #4156). Facing-pin abutment check over `pins[]`; see "Pin placement". `[]` without opposite-edge `io.pin_constraints` entries; `null` at `target_stage: "floorplan"`. |
 | `instance_groups` | array\<object\> \| omitted | Additive field (issue #4344). Names sets of instances whose final proximity the response reports. Each entry: `name` (unique non-empty string), `instances` (non-empty array of instance names or globs; `[`/`]` are literal), `max_extent_um` (optional number `> 0`), `region_um` (optional `[x0, y0, x1, y1]`, finite, `x0 < x1`, `y0 < y1`), `order` (optional `{axis: "x"\|"y", pitch_um?: number > 0, fixed_origin_um?: [x, y]}`; requires exact instance names, no globs, listed in the expected order). Groups measure final placement by default. Supplying `fixed_origin_um` and `pitch_um` fixes the listed standard cells before global placement. See [Fixed instance groups](#fixed-instance-groups). Set `enforce_region: true` with `region_um` to apply an OpenROAD placement region to the listed instances, named exactly or by glob; `region_type` (optional, `"fence"` or `"guide"`, default `"fence"`; requires `enforce_region: true`) selects a hard fence or an advisory guide -- see [Placement regions](#placement-regions). Globs match the instance names in the written DEF: the post-synthesis (yosys/ABC-renamed) names visible in `verilog_path`, or `<child instance>/<cell>` (`u_child_0/_01_`) for a netlist that keeps its module hierarchy. Omitted or `[]`, the request and response are unchanged apart from `instance_groups: []`. |
+| `dont_touch` | object \| omitted | Additive field (issue #11745). `{"instances": [...], "nets": [...]}`, either array optional, of exact names in the linked netlist that the resizer and clock-tree synthesis must leave as they are. A name the linked design does not have fails the run. Echoed in `applied.dont_touch`. Refused by `--eco`. See [Protecting instances and nets](#protecting-instances-and-nets-dont_touch-issue-11745). |
 | `utilization_search` | object \| omitted | Additive field (issue #11291). Opt-in density-frontier search: inclusive requested-utilization bounds (`min_pct`/`max_pct`, `0 < min <= max <= 100`), a `step_pct > 0`, an optional `tolerance_pct <= step_pct` cliff refinement, optional positive `aspect_ratios`, an optional `max_trials` budget and configurable route-DRC / overflow / setup / hold / max-transition / max-capacitance gate limits (defaults: zero violations and overflow, `0` ns slack). Each grid point runs the whole flow into its own `trials/<name>/` directory; the report lists every trial, each aspect ratio's highest observed passing utilization and the winner (smallest measured core area), whose DEF, GDS and Verilog are published under the stage root. Requires `floorplan.method: "utilization"` and `target_stage: "route"`; exclusive with `pdk.rebuild_corners`; not supported with `--backend batch`, `--resume` or `--rerun`. Malformed values are a `PlaceAndRouteError` before OpenROAD starts. See [Density-frontier search](#density-frontier-search-utilization_search-issue-11291) below. |
 | `instance_groups` (response) | array\<object\> \| null | Additive field (issue #4344). One entry per request group, read from the DEF `COMPONENTS` section: `name`, `matched` (instances matching any glob; for a hard fence, the members recorded when the fence was installed, never a cell a repair inserted later whose name happens to match -- issue #11303), `bbox` (`x_min_um`/`x_max_um`/`y_min_um`/`y_max_um` over the matched instances' placed **origins** (COMPONENTS carries no master size, so this is not a cell-extent box); `null` when nothing matched, never a fabricated box), `max_extent_um` (echo, or `null`), `within_extent` (`max(x-span, y-span) <= max_extent_um`; `null` without a bound or without a `bbox`). With `region_um`: echo plus `within_region` (every placed origin inside the closed rectangle; for measurement-only groups, `null` if no member is placed, any matched member is unplaced, or a listed instance pattern matches nothing; with `enforce_region: true`, every requested member must match and satisfy `within_region: true` or the run fails). With `order`: `order` block `{axis, members, ordered, pitch_um_measured, pitch_ok}` where `ordered` is strictly monotonic along the axis (either direction), `pitch_um_measured` the successive deltas and `pitch_ok` whether each `abs(delta)` matches `pitch_um` within 0.01 um; `ordered`/`pitch_ok` are `null` (and the deltas `[]`) when a member is unplaced. All additive. An infeasible fixed placement fails the place stage. Measurement-only checks never fail the run on a violated extent, region or order (assert on them from the envelope); `enforce_region: true` fence groups fail the run (`PlaceAndRouteError`, exit 1) when fence installation, placement, or final-DEF verification (`within_region: true` with every unique requested member matched, or for a glob every matched member inside) is not satisfied (issue #7034, #11289, #11303). A `region_type: "guide"` group instead echoes `region_type` and adds `inside_fraction` -- the share of its matched, placed instances whose origin lies inside `region_um`, `null` when none is placed -- and never fails the run for an outside cell (issue #11289). `[]` when no groups were requested; `null` at `target_stage: "floorplan"`. |
 | `fence_audit` (response) | array\<object\> \| omitted | Additive field (issue #11303), present only with a hard fence (`enforce_region: true`, `region_type` `"fence"`). One entry per fence: `name` and `stages[]`, one per completed `place`/`cts`/`route` stage with `stage` and `escaped[]` -- the inserted repeaters the fence qualified for whose placed origin ended the stage outside `region_um`: `name`, `master`, `x_um`/`y_um` (the origin), `group` (the OpenDB group it ended in, `null` for none), `qualified_by` (`["driver"]`, `["loads"]` or both: whether an upstream member driver or a nonempty set of downstream member loads qualified it, traced through inserted repeaters), `driver` (that traced driver, `null` for a top-level port) and `loads` (the traced loads). `escaped: []` is a checked, clean stage; stages beyond `target_stage` are omitted. Before each legalization klt binds every qualifying repeater to the fence's group so the legalizer keeps it inside, so `[]` is the normal result. Measurement only: it never fails the run. See [Inserted repeaters](#inserted-repeaters). |
@@ -5646,6 +5732,9 @@ live re-measurement above.
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful — "the port is valid exactly at the clock edge"); **requires** a real or virtual clock, since `set_input_delay` is defined relative to a named clock. Omitted (the default) emits no `set_input_delay` line, byte-identical to this command's behavior before this field existed. Without it, a design whose only timing paths run *input port → register* has no constrained startpoint and every slack field degrades to the unconstrained sentinel — see "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation, same clock requirement, and same omitted-default behavior as `input_delay_ns` above; the two are independently optional (either alone is valid). Covers the *register → output port* half of the same gap. |
 | `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #10678), per-port I/O delays in `klt sta`'s shape and through its validator: `{"<port>": {"min_ns": n, "max_ns": n, "clock": "<declared clock>"}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry) and a bound an entry omits stays unconstrained; values are finite numbers and may be negative, with `min_ns <= max_ns` when both are given. A bound is a number here: the per-corner `{corner: ns}` map `klt sta` accepts with `pdk.corners` (issue #11280) is a request error on this verb, which has no `pdk.corners`. Keys are literal names of one scalar port or one bus bit (`data[3]`), never a wildcard, a whole bus or Tcl. `clock` may name any `constraints.clocks` port or `constraints.generated_clocks` name; without it the entry uses the clock the scalars use, the first clock or `klt_virtual_clk` on a port-less run. The scalars become the default for the ports absent from the map, and every declared clock port still stays out of the scalar input default. Omitted or `{}` emits nothing, byte-identical to before the fields existed. Requires a clock, as the scalars do. Echoed as `input_delays` / `output_delays`, only when given. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
+| `constraints.input_transition_ns` / `.input_transitions` | number / object \| omitted | Additive fields (issue #11785), `klt sta`'s fields through its validator. The scalar (ns) → `set_input_transition` on every data input the map leaves out; `{"<port>": ns}` sets one port or bus bit. Values are finite numbers `>= 0`. No clock is required. See [Boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785). |
+| `constraints.driving_cell` / `.driving_cells` | object \| omitted | Additive fields (issue #11785): `{"cell": "<lib cell>", "pin": "<out pin>", "input_pin"?: "<pin>"}` → `set_driving_cell -lib_cell -pin [-from_pin]` on every data input that `driving_cells` and `input_transitions` leave out; the `driving_cells` map sets one port each. Cannot be combined with the scalar `input_transition_ns`. |
+| `constraints.output_load_pf` / `.output_loads` | number / object \| omitted | Additive fields (issue #11785). The scalar (pF, `>= 0`) → `set_load` on every output the map leaves out; `{"<port>": pF}` sets one port or bus bit. |
 | `constraints.setup_margin_ns` / `.hold_margin_ns` | number \| omitted | Additive field (issue #8464) → `repair_timing -setup_margin <ns>` / `-hold_margin <ns>`, appended to the `place` stage's `repair_timing` and to both `cts` repairs (`repair_timing`, then `repair_timing -hold`; issue #10098). Each is independently optional; a finite number `>= 0` when given (`0` is valid and explicit — the flag is still emitted). Booleans, negative numbers, NaN/infinity and non-numbers are request errors naming the field. **Requires** a real or virtual clock: on an unconstrained run `repair_timing` is skipped, so a margin there is an error. The margin is the slack `repair_timing` *targets* at the repair corner (`pdk.corner`), against that stage's `estimate_parasitics -placement` basis — the lever for the in-flow → extracted-SPEF slack gap, without distorting `clock_period_ns` (which shifts every reported slack, `fmax_mhz`, `corners[]` and `spef_sta`). Reported slack is unchanged by it: the corner sweep and `post_route_spef` STA still measure true slack against `clock_period_ns`. Omitted, the generated Tcl is byte-identical to before this field existed. Echoed in `timing_repair`. See [Timing-repair margins](#timing-repair-margins). |
 | `seed` | integer | Placement/routing seed. **Required** — P&R is genuinely stochastic; a stored result must be reproducible. Echoed unchanged in the response. |
 | `target_stage` | string | One of `"floorplan"`, `"place"`, `"cts"`, `"route"` (default) — how far this run is asked to go. See "Partial completion" below. |
@@ -5709,6 +5798,71 @@ array goes into `constraints.dont_use` for synthesis and `library.dont_use`
 here, and the worked example records a routed block that reaches `klt lvs`
 `status: match` with it.
 
+### Protecting instances and nets (`dont_touch`, issue #11745)
+
+Some netlist structures matter for their *form* and not only their function: a
+chain of delay cells, a hand-placed synchronizer, a glitch-free clock or delay
+multiplexer. Timing repair may resize, buffer, replace or remove them, and a
+logical equivalence check does not see the difference. `library.dont_use` does
+not help: it limits which cells may be inserted. `dont_touch` keeps the listed
+objects as they are:
+
+```json
+{
+  "dont_touch": {
+    "instances": ["u_delay/d0", "u_delay/d1", "sel_reg[3]"],
+    "nets": ["tap[2]"]
+  }
+}
+```
+
+**Names** are those of the linked netlist, matched exactly: `*`, `?`, `[` and
+`]` are ordinary characters, so no pattern selects anything. A bus bit is
+`data[3]`; an escaped identifier is written without its leading backslash and
+trailing space; an instance inside a module hierarchy is `child/instance`.
+OpenDB keeps some of these names escaped (`reg\[3\]`), and either spelling is
+accepted. When two objects share an unescaped spelling (a real hierarchical
+path and an escaped identifier containing `/`, say), the database's own
+spelling wins; if the name is not one and still matches both, the run fails.
+
+**A name that does not exist fails the run**, during `floorplan`, with one
+error naming every unresolved entry. `instances` and `nets` are looked up
+separately, so a net listed as an instance (or the reverse) is unresolved.
+OpenROAD's own `set_dont_touch` only warns about an unknown name, which is why
+`klt` does not use it.
+
+**When it applies.** The flow resolves the names and sets the OpenDB
+do-not-touch flags immediately after `link_design`, before tap-cell insertion
+can clean up instances with tap or endcap name prefixes. Stage checkpoints
+carry those flags into `place`, `cts` and `route`. During `global_connect`,
+the flow temporarily lifts instance flags to wire their supply pins. If a
+global connection rule targets a protected net, the run fails with the rail's
+name. This applies to both an explicit power grid and the route-stage row-rail
+fallback. Remove the named rail from `dont_touch.nets` to allow supply wiring.
+Protected instances are still placed, moved by legalization and routed. The
+response echoes the lists with repeats removed as `applied.dont_touch`.
+
+**What protection can stop.** The engine does not work around a protected
+object: a step that would have to change one fails the run. Its error names
+the object, and `klt` adds a clause pointing here. Reproduced on OpenROAD
+`26Q3-1510-g6cb3f2b704` with sky130A:
+
+| Protected | Failing stage | Engine error |
+|---|---|---|
+| an instance targeted by tap-cell cleanup | `floorplan` (`tapcell`) | `ODB-0362` |
+| a load on a net that needs buffering (high fanout) | `place` (`repair_design`) | `RSZ-3006`, after `ODB-1211` names the load pin |
+| a flip-flop, or any instance, clocked by a tree `cts` builds | `cts` | `ODB-0370` |
+| a clock net `cts` builds a tree on | `cts` | `ODB-0372` |
+| a net with an antenna violation | `route` (`repair_antennas`) | `ODB-0373` |
+
+The `cts` rows matter for synchronizers: clock-tree synthesis moves each
+register's clock pin onto a leaf buffer's net, so a protected flip-flop cannot
+be taken through `cts` alongside other registers. Protect the data nets
+between the stages instead (that keeps the connection, not the cell masters),
+stop at `target_stage: "place"`, or leave the flip-flops unprotected. For
+`ODB-0373`, protect the instances instead of the net, or set
+`max_antenna_repair_iterations: 0` and check the antenna count yourself.
+
 ### Unknown request keys are errors (issue #4230)
 
 An unrecognised **top-level** request key is rejected with an error naming it
@@ -5718,7 +5872,7 @@ default. Recognised keys: `schema`, `engine`, `netlist`, `hdl_toplevel`, `pdk`,
 `floorplan`, `io`, `macros`, `power`, `constraints`, `seed`, `target_stage`,
 `route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `fail_on_skipped_lef_rule`, `route_layer_adjustments`, `route_clock_layers`, `route_pin_access`, `route_detailed_iterations`, `route_disable_via_gen`, `max_antenna_repair_iterations`, `antenna_repair_ratio_margin`, `library`,
 `post_route_spef`, `post_route_sdf`, `post_route_sdf_time_unit`, `portable_paths`, `output_dbu_um`, `backend`, `batch`, `outputs`,
-`instance_groups`, `macro_views`, `utilization_search`; the `_comment` annotation is also accepted (its contents are never read). The same
+`instance_groups`, `macro_views`, `utilization_search`, `dont_touch`; the `_comment` annotation is also accepted (its contents are never read). The same
 check applies to `--check` and `pdk.rebuild_corners`. Nested objects (`pdk`,
 `floorplan`, …) are not yet checked for unknown keys.
 
@@ -6442,11 +6596,14 @@ uncapped.
 | `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. When no clocks are declared the count includes all linked registers. Both fields are `null` when the engine omits the measurement. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
 | `input_delays` | object | Additive field (issue #10678), present only when the request gave `constraints.input_delays`: the applied map in the request's shape, each port with the bounds and `clock` its entry gave and an omitted bound still omitted. Absent for a request without the map or with `{}`, which then also generates the previous Tcl byte for byte. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
 | `output_delays` | object | Additive field (issue #10678): the same echo of `constraints.output_delays`, under the same rule. |
+| `input_transition_ns` / `input_transitions` | number / object | Additive fields (issue #11785), each present only when the request gave it: the applied value in the request's shape. See [Boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785). |
+| `driving_cell` / `driving_cells` | object | Additive fields (issue #11785): the same echo of the driving cells. |
+| `output_load_pf` / `output_loads` | number / object | Additive fields (issue #11785): the same echo of the output loads. |
 | `stage_reached` | string | The last stage this run actually completed. Always equal to or beyond the request's own `target_stage` in a successful response. A `--from-def` merge-only response reports `"merge"`: no flow stage ran (issue #11569). |
 | `seed` | integer | Echo of the request. |
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |
 | `interconnect_corner` | string | Additive field (issue #1100). The tech-LEF parasitic-extraction corner actually resolved (`"min"`/`"nom"`/`"max"`) — echo of `request.pdk.interconnect_corner`, or `"nom"` when omitted. Distinct from the liberty (device) corner, which `provenance.deck.name` encodes; the two can differ in the same response (e.g. `interconnect_corner: "max"` alongside a `deck.name` ending in `__ss_125C_3v00`). |
-| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `route_detailed_iterations` (integer or `null` when no flag was emitted) and `route_disable_via_gen` (boolean), both additive issue #11677: the request's detailed-route bound, `null`/`false` when omitted, `antenna_repair_ratio_margin` (integer, additive issue #11366: the request's margin, `0` when omitted), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. |
+| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `route_detailed_iterations` (integer or `null` when no flag was emitted) and `route_disable_via_gen` (boolean), both additive issue #11677: the request's detailed-route bound, `null`/`false` when omitted, `antenna_repair_ratio_margin` (integer, additive issue #11366: the request's margin, `0` when omitted), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. When the request has `dont_touch` (issue #11745), `dont_touch` echoes `{"instances": [...], "nets": [...]}`; absent otherwise. |
 | `timing_repair` | object | Additive field (issue #8464); no `schema_version` bump. `{"setup_margin_ns": number\|null, "hold_margin_ns": number\|null, "parasitic_basis": "placement"\|null}` — the `constraints.setup_margin_ns`/`hold_margin_ns` actually passed to `repair_timing` (`null` when omitted), next to the parasitic basis that repair decision was made against. `parasitic_basis` is `"placement"` whenever `repair_timing` ran — a constrained run whose `stage_reached` is `place` or later, where every repair pass runs right after `estimate_parasitics -placement` — and `null` when no repair ran (`target_stage: "floorplan"`, or an unconstrained run). It names the basis, never a different one: no repair runs at `route` or against the `post_route_spef` SPEF, so `corners[]` and `spef_sta` slacks can read worse than this basis by the estimate's own optimism. Each rebuilt corner carries its own block. See [Timing-repair margins](#timing-repair-margins). |
 | `die_area_um2` / `core_area_um2` / `utilization_pct` | number | From `initialize_floorplan`/`report_design_area_metrics`, at `stage_reached`. |
 | `wirelength_um` | number \| null | HPWL at `stage_reached`; `null` before placement. |
@@ -6983,6 +7140,11 @@ sweep was not used.
   incomplete net annotation there adds a `warnings[]` entry. Otherwise it is
   published from the `route` stage session's estimate and labelled
   `"global_routing_estimate"`: do not read it as a post-route measurement.
+- With any [boundary data constraint](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785)
+  (issue #11785), neither stage session writes a timing model. After the
+  stages, one more session without those constraints writes `lib` (from the
+  SPEF with `post_route_spef`, else `timing-estimate.lib`, which `lib` is
+  published from). `--resume` writes it again.
 - The views describe the **routed OpenROAD database**. Repairs that
   the DEF-to-GDS merge applies to `gds_path` afterwards (minimum-area
   patches, via-pad trims and the like) are not in the LEF.

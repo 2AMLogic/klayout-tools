@@ -11,9 +11,10 @@ import sys
 
 import pytest
 
-from klayout_tools import signoff_publish
+from klayout_tools import signoff_attest, signoff_publish
 from klayout_tools import signoff_records as rec
 from klayout_tools.cli import main
+from klayout_tools.signoff_attest_carry import write_result
 from test_signoff import _attest_repo, _inventory, _write_inventory
 from test_signoff_attest_canonical_yaml import _repo as _yaml_repo
 from test_signoff_attest_canonical_yaml import _yaml_inv
@@ -50,6 +51,31 @@ def _scratch(repo) -> list:
 
 
 # --- publication ------------------------------------------------------------ #
+
+
+def test_classic_publication_reports_a_destination_that_became_unreadable(tmp_path):
+    # A directory at the destination is a read error even for a privileged user.
+    message = write_result({"t1_item": 9}, str(tmp_path), None)
+    assert message and "could not read" in message and str(tmp_path) in message
+    assert not list(tmp_path.iterdir())
+
+
+def test_classic_writer_preserves_output_if_its_byte_comparison_fails(
+    tmp_path, monkeypatch
+):
+    output = tmp_path / "env.json"
+    output.write_bytes(b'{"kind":"generic"}')
+
+    def failing_read(path, mode):
+        if mode == "rb":
+            raise PermissionError("read denied")
+        return open(path, mode)
+
+    monkeypatch.setattr(signoff_attest, "open", failing_read, raising=False)
+    message = write_result({"t1_item": 9}, str(output), None)
+
+    assert message and str(output) in message and "read denied" in message
+    assert output.read_bytes() == b'{"kind":"generic"}'
 
 
 def test_an_unwritable_envelope_destination_does_not_renew_the_records(

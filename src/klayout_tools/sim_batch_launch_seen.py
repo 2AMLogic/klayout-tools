@@ -69,9 +69,12 @@ def record_observed_launch(
     manifest: _ShardManifest, index: int, job_id: str, state: str
 ) -> None:
     """Move shard ``index`` to ``launched`` and make sure the map on disk says
-    so. The transition is kept in memory only once it has been written."""
+    so. The transition is kept in memory only once it has been written. A
+    read-only manifest (a legacy attach, issue #11555) records nothing."""
     from . import sim_batch_shard_map  # deferred: it imports sim_batch
 
+    if manifest.read_only:
+        return
     key = str(index)
     with manifest._lock:
         entry = manifest._entries.get(key, manifest.prior.get(key))

@@ -26,6 +26,7 @@ from .lvs_batch_echo import expected_echo, unbound_fields
 from .lvs_composite_reference import FIELD as VERILOG_FIELD
 from .lvs_composite_reference import check_request_shape, is_composite, verilog_files
 from .lvs_netgen_includes import include_targets, library_includes
+from .lvs_replay import _validate_omit_net_correspondence
 from .lvs_run_options import _parse_lvs_run_options
 
 BACKEND_ENV = "KLT_LVS_BACKEND"
@@ -255,12 +256,22 @@ class _Inputs:
 def runner_request_of(request: dict[str, Any]) -> dict[str, Any]:
     """The caller's request as the runner receives it: every input path made
     root-relative by :func:`rewrite_paths`, caller-side fields
-    (:data:`CALLER_SIDE_FIELDS`) dropped."""
-    return {
+    (:data:`CALLER_SIDE_FIELDS`) dropped. Both staging and attach omit the
+    explicit false compaction default, which older runners would refuse."""
+    try:
+        omit = _validate_omit_net_correspondence(
+            request.get("omit_net_correspondence", False)
+        )
+    except LvsError as exc:
+        raise LvsBatchError(str(exc)) from exc
+    runner_request = {
         key: (dict(value) if isinstance(value, dict) else value)
         for key, value in request.items()
         if key not in CALLER_SIDE_FIELDS
     }
+    if not omit:
+        runner_request.pop("omit_net_correspondence", None)
+    return runner_request
 
 
 def rewrite_paths(
