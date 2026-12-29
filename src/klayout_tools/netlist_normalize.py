@@ -1591,12 +1591,12 @@ def _resolve_binding(
 def _instance_name(name_token: str, kind: str = "mos") -> str:
     """Turn a subckt-call instance token into a plain element name.
 
-    Idiomatically a device instance is emitted as e.g. ``XM1`` -- the ``X``
-    subcircuit-call letter plus the device's own natural element name -- so
-    dropping the leading ``X`` recovers ``M1``. When the remainder does not
-    already start with the target kind's element letter (e.g. ``X5`` for a
-    MOS device), that letter is prepended (``M5``) so the result is always a
-    valid plain-element line. ``kind`` selects the letter (issue #1130:
+    Idiomatically a device instance is emitted as e.g. ``XM1``, so dropping
+    the leading ``X`` recovers ``M1``; otherwise the element letter is
+    prepended (``X5`` as a MOS gives ``M5``). A remainder that is *only* that
+    letter is no name: KLayout reads a bare ``R`` card's first node as its name
+    and drops the terminal, so ``XR`` gives ``RXR`` (``RR`` is ``XRR``'s,
+    issue #11888). ``kind`` selects the letter (issue #1130:
     ``"R"``/``"C"``/``"Q"`` for resistor/capacitor/bipolar, ``"M"`` -- the
     original #280 default -- for MOS).
     """
@@ -1613,7 +1613,7 @@ def _instance_name(name_token: str, kind: str = "mos") -> str:
     if not rest:
         return name_token  # malformed; leave as-is for the reader to reject
     if rest[0].upper() == letter:
-        return rest
+        return rest if len(rest) > 1 else f"{letter}{name_token}"
     return f"{letter}{rest}"
 
 
