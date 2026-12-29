@@ -196,42 +196,19 @@ A caller-supplied ``spef`` is rejected together with ``verilog`` -- there is
 no routed or placement geometry in this mode for a SPEF to annotate real
 parasitics onto.
 
-**Multi-corner characterization (issue #1871).** ``request.pdk.corners`` (a
-list) is the additive, multi-corner alternative to the scalar
-``request.pdk.corner`` documented throughout this module -- the two are
-mutually exclusive (:func:`_validate_corners`). Before this field existed,
-this command's own reason to exist (characterizing *one fixed geometry* at N
-corners) still required a caller to hand-roll an external loop of N separate
-``klt sta`` invocations, each re-reading the same LEF/DEF and re-parsing a
-liberty file from scratch, and none of which could itself assert the one
-invariant the whole exercise depends on: that every run actually
-characterized the *same* geometry. A single-corner response can never prove
-that -- each invocation only ever sees its own run.
+**Multi-corner characterization (issue #1871).** ``request.pdk.corners`` is
+the list alternative to the scalar ``request.pdk.corner`` (mutually exclusive,
+:func:`_validate_corners`). :func:`_run_multi_corner` runs
+:func:`_run_corner_session` once per corner, hashes ``def``/``verilog`` before
+and after the loop to assert that every corner characterized the same
+geometry, and returns one response: the shared fields at the top level and a
+``corners`` array with each corner's own measurements and ``deck`` provenance.
+See ``docs/cli/sta.md``'s "Multi-corner characterization" section.
 
-``pdk.corners`` closes that gap natively: :func:`_run_multi_corner` runs
-:func:`_run_corner_session` once per requested corner name (the same
-complete, fresh-session mechanics the scalar path always has), hashes
-``def``/``verilog`` once before and once after the loop to assert it never
-changed mid-run, and returns a single response with every
-structurally-shared field (``def_path``/``verilog_path``/
-``geometry_source``/``wire_load_model``/``wire_load_mode``/``spef_path``,
-``provenance.pdk``/``.input``) hoisted to the top level and a ``corners``
-array carrying each corner's own name, slack/power/violation fields, and
-``deck`` provenance. See ``docs/cli/sta.md``'s "Multi-corner
-characterization" section for the full request/response shape.
-
-This is deliberately N separate engine sessions, not one shared
-``define_corners``/``read_liberty -corner`` session with the LEF/DEF loaded
-once: ``place_and_route.py``'s own post-route corner sweep
-(``pdk.sweep_corners``, issue #1092) already established, against a real
-OpenROAD session, that ``report_worst_slack_metric`` has no way to scope its
-result back to one corner once more than one is loaded -- so recovering
-distinct per-corner numbers needs one engine invocation per corner either
-way. A deeper optimization (checkpointing the loaded LEF/DEF once via
-``write_db``/``read_db``, the way that same sweep reuses the ``"route"``
-stage's own already-loaded design, so only the liberty deck differs per
-invocation) is tracked as follow-up work, not required for this field's
-initial scope.
+These are deliberately N separate engine sessions:
+``report_worst_slack_metric`` cannot scope its result to one corner once more
+than one is loaded (issue #1092, established against a real OpenROAD session).
+Reusing one loaded design through ``write_db``/``read_db`` is deferred.
 
 Hard macros (issue #2635)
 -------------------------
@@ -277,6 +254,7 @@ from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
 from . import post_route_sta_derived_input_delay as _derived
 from . import post_route_sta_multicycle as _multicycle
+from . import post_route_sta_net_electrical as _nets
 from . import post_route_sta_register_nets as _register_nets
 from . import post_route_sta_selected_paths as _selected
 from . import post_route_sta_worst_paths as _worst_n
@@ -709,6 +687,7 @@ def run_sta(
         false_paths=_exceptions.validate_false_paths(request["constraints"]),
         report_instances=_validate_report_instances(request["constraints"]),
         selected_paths=_selected.validate_report_paths(request["constraints"]),
+        report_nets=_nets.validate_report_nets(request["constraints"], has_def),
     )
     wire_load_model, wire_load_mode = _sta_wire_load.validate_estimate(
         request["constraints"], has_verilog
@@ -1015,6 +994,7 @@ class _StaConstraints:
     false_paths: list[dict[str, Any]] | None  # `constraints.false_paths` (#11551)
     report_instances: list[str] | None
     selected_paths: list[dict[str, Any]] | None  # `constraints.report_paths`
+    report_nets: list[dict[str, str]] | None  # `constraints.report_nets`
 
 
 @dataclass(frozen=True)
@@ -1237,6 +1217,7 @@ def _dispatch_sta(
         "port_paths",
         "instance_paths",
         "selected_paths",
+        "net_electrical",
         "reg_to_reg",
         "path_group_stages",
         "path_classes",
@@ -1409,6 +1390,7 @@ def _run_corner_session(
         false_path_from=constraints.false_path_from,
         report_instances=constraints.report_instances,
         selected_paths=constraints.selected_paths,
+        report_nets=constraints.report_nets,
         clock_extras=clock_extras,
         false_path_edges=constraints.false_path_edges,
         power_activity=run.power_activity,
@@ -1522,6 +1504,9 @@ def _run_corner_session(
     )
     corner_fields.update(
         _selected.selected_paths_corner_field(stdout, constraints.selected_paths)
+    )
+    corner_fields.update(
+        _nets.net_electrical_corner_field(stdout, constraints.report_nets)
     )
     corner_fields.update(
         _reg_to_reg_corner_field(stdout, constraints.report_reg_to_reg)
@@ -2420,6 +2405,7 @@ def _build_sta_session_lines(
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
     selected_paths: list[dict[str, Any]] | None = None,
+    report_nets: list[dict[str, str]] | None = None,
     clock_extras: dict[str, Any] | None = None,
     power_activity: dict[str, Any] | None = None,
     clock_uncertainty: dict[str, float | None] | None = None,
@@ -2503,6 +2489,7 @@ def _build_sta_session_lines(
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
     lines += _electrical_check_lines()
+    lines += _nets.net_electrical_lines(report_nets)  # issue #11998
     lines += _generated.evidence_lines(clock_extras)
     lines += design.deferred_sdf_lines()  # issue #12089: after every report
     lines += _constraint_completeness_lines(
