@@ -3226,13 +3226,11 @@ def test_run_drc_gf180mcu_row_abutment_issue_reported_pitch_is_real_overlap(tmp_
     script placed instances 2.8um apart -- narrower than `and2_1`'s own
     real 4.48um cell width (see `_gf180mcu_and2_row`'s docstring) -- so
     consecutive instances genuinely *overlap* by 1.68um, not merely abut.
-    Reproducing that exact (incorrect) pitch against current `origin/main`
-    produces exactly the rule counts the issue reported
+    That (incorrect) pitch produces the rule counts the issue reported
     (`comp.enclosing.contact.1: 2`, `contact.space.1: 4`,
-    `metal1.space.1: 4`, `poly2.space.1: 2`) -- confirming those were real,
-    correctly-reported violations from a corrupted (overlapping) placement
-    rather than an engine false positive, and that this detection is not
-    regressed by #998's merge fix.
+    `metal1.space.1: 4`, `poly2.space.1: 2`) -- real violations from a
+    corrupted placement, a detection #998's merge fix does not regress --
+    plus `PL.4_MV` x4 (#12046), which the foundry runset reports too.
     """
     path = _gf180mcu_and2_row(
         tmp_path,
@@ -3252,6 +3250,7 @@ def test_run_drc_gf180mcu_row_abutment_issue_reported_pitch_is_real_overlap(tmp_
         "contact.space.1": 4,
         "metal1.space.1": 4,
         "poly2.space.1": 2,
+        "poly2.endcap.comp.mv.1": 4,
     }
 
 

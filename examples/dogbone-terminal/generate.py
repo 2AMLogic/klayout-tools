@@ -91,12 +91,11 @@ DEVICE_SPACING_UM = 2.0
 
 DBU_UM = 0.001
 
-#: Minimum gate-poly extension past the narrow channel, per family (issue
-#: #2936). sky130's curated deck checks `poly.8` (0.13um), which the pad-
-#: height poly alone misses (only (0.42 - 0.30) / 2 = 0.06um); 0.15um gives
-#: margin. gf180mcu's curated deck transcribes no equivalent, so its poly
-#: stays at the pad height (committed geometry unchanged).
-_GATE_ENDCAP_UM = {"sky130": 0.15, "gf180mcu": 0.0}
+#: Minimum gate-poly extension past the narrow channel, per family (issues
+#: #2936, #12046). The pad-height poly alone gives only (0.42 - 0.30) / 2 =
+#: 0.06um, short of sky130's `poly.8` (0.13um; 0.15um gives margin) and of
+#: gf180mcu's `PL.4` (`poly2.endcap.comp.1`, 0.22um).
+_GATE_ENDCAP_UM = {"sky130": 0.15, "gf180mcu": 0.22}
 
 #: `active`/`poly`/`contact`/`metal` role layer/datatype pairs, one set per
 #: family -- the exact pairs `klayout_tools.gen.PDK_ROLE_LAYERS` resolves

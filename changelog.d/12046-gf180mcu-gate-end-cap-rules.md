@@ -8,4 +8,5 @@
   `coverage.unmodeled_rules`, so a layout that violates them no longer reports
   clean. COMP touching the 10 V LDMOS `MVSD`/`MVPSD` markers is not checked by
   these rules; see `docs/cli/drc.md`. `DerivedLayer` context stages also accept
-  `"overlapping"`.
+  `"overlapping"`. The gf180mcu `examples/dogbone-terminal/` device had a
+  0.06 um gate end cap, short of `PL.4`; it is now drawn at 0.22 um.
