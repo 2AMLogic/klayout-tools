@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import types
 from pathlib import Path
 
 import pytest
@@ -28,26 +29,28 @@ def _rewrite_shard_row(path, index, **fields):
     return document
 
 
-@pytest.mark.parametrize(
-    "units",
-    [None, ["tt/1.800V/4C", "tt/1.800V/5C"]],
-    ids=["older-map-without-units", "truncated-units-list"],
-)
-def test_shard_points_for_job_matches_a_row_without_usable_units_by_digest(
-    tmp_path, monkeypatch, units
+def _attach_scope(tmp_path, job_id, points):
+    """The points a bare ``--attach <job_id>`` is scoped to."""
+    resolved = types.SimpleNamespace(
+        backend="batch", artifacts_dir=str(tmp_path / "artifacts"), corner_points=points
+    )
+    scoped, _ = sbs.shard_attach_scope(resolved, job_id)
+    return scoped
+
+
+def test_shard_attach_scope_recovers_a_row_without_units_by_digest(
+    tmp_path, monkeypatch
 ):
-    """Issue #11716: a row whose `units` are missing (an older map) or fail
-    their digest check (a truncated list) is scoped by matching its
-    `units_sha256` against the request's balanced slices."""
+    """Issue #11716: a row of an older map, which lists no `units`, is scoped by
+    matching its `units_sha256` against the request's balanced slices."""
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     _, payload = _submit_shards(tmp_path)
     points = _corner_points(10)
-    artifacts = str(tmp_path / "artifacts")
 
     second = payload["shards"][1]
-    document = _rewrite_shard_row(payload["manifest_path"], 1, units=units)
-    scoped = sbs.shard_points_for_job(artifacts, second["job_id"], points)
+    document = _rewrite_shard_row(payload["manifest_path"], 1, units=None)
+    scoped = _attach_scope(tmp_path, second["job_id"], points)
 
     expected = sb._shard_corner_points(points, document["hosts"])[1]
     assert [p.corner_id for p in scoped] == [p.corner_id for p in expected]
@@ -59,31 +62,39 @@ def test_shard_points_for_job_matches_a_row_without_usable_units_by_digest(
 
 
 @pytest.mark.parametrize(
-    ("units", "digest_of"),
+    "rewrite",
     [
-        (None, ["tt/1.800V/0C", "tt/1.800V/9C"]),
-        (["ss/1.800V/0C"], ["ss/1.800V/0C"]),
+        {"units": ["tt/1.800V/4C", "tt/1.800V/5C"]},
+        {
+            "units": None,
+            "units_sha256": sb._ids_digest(["tt/1.800V/0C", "tt/1.800V/9C"]),
+        },
+        {
+            "units": ["ss/1.800V/0C"],
+            "units_sha256": sb._ids_digest(["ss/1.800V/0C"]),
+        },
     ],
-    ids=["digest-of-no-slice", "units-absent-from-the-request"],
+    ids=["truncated-units-list", "digest-of-no-slice", "units-absent-from-the-request"],
 )
-def test_shard_points_for_job_is_none_when_no_slice_matches_the_row_digest(
-    tmp_path, monkeypatch, units, digest_of
+def test_shard_attach_scope_refuses_a_row_whose_units_cannot_be_verified(
+    tmp_path, monkeypatch, rewrite
 ):
-    """Issue #11716: an older row whose digest is that of no balanced slice,
-    and a resumed job whose valid `units` the request no longer holds, scope
-    to nothing rather than to a shard of a different make-up."""
+    """Issues #11716, #11576: a listed `units` that fails its digest check, an
+    older row whose digest is that of no balanced slice, and a valid `units`
+    the request no longer holds are refused, rather than scoped to the whole
+    grid or to a shard of a different make-up."""
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     _, payload = _submit_shards(tmp_path)
-    points = _corner_points(10)
-    artifacts = str(tmp_path / "artifacts")
 
     second = payload["shards"][1]
-    _rewrite_shard_row(
-        payload["manifest_path"], 1, units=units, units_sha256=sb._ids_digest(digest_of)
-    )
+    _rewrite_shard_row(payload["manifest_path"], 1, **rewrite)
 
-    assert sbs.shard_points_for_job(artifacts, second["job_id"], points) is None
+    with pytest.raises(sim.SimError) as err:
+        _attach_scope(tmp_path, second["job_id"], _corner_points(10))
+
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "cannot recover the shard's units" in str(err.value)
 
 
 def test_load_resume_shard_map_refuses_a_map_submitted_from_another_request(
