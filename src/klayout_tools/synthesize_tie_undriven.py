@@ -145,17 +145,33 @@ def require_tie_cell(mapping: AbcMapping | None, cell_library: str) -> None:
     )
 
 
-def _liberty_area(liberty_path: str, cell: str) -> float | None:
-    """The numeric ``area`` the liberty at ``liberty_path`` gives ``cell``,
-    ``None`` when it cannot be read or gives none."""
+def _tie_driver_area(liberty_path: str, cell: str, port: str) -> float | None:
+    """The numeric ``area`` of the tie-low ``cell``, ``None`` when it gives
+    none. Raises :class:`SynthesizeError` unless the liberty at
+    ``liberty_path`` has that cell with an output ``port`` whose function is
+    constant 0: :data:`TIE_CELLS` is keyed by library name alone, so the views
+    this run resolved may not provide the driver."""
     try:
-        groups = parse_liberty(liberty_path).children("cell")
-        return next(
-            float(group.attributes["area"])
-            for group in groups
-            if group.args[:1] == [cell]
+        cells = parse_liberty(liberty_path).children("cell")
+    except (LibertyParseError, OSError, UnicodeDecodeError) as exc:
+        raise SynthesizeError(
+            f"request.synthesis.tie_undriven cannot verify the tie-low cell in "
+            f"liberty '{liberty_path}': {exc}"
+        ) from exc
+    group = next((found for found in cells if found.args[:1] == [cell]), None)
+    if group is None or not any(
+        pin.args[:1] == [port]
+        and pin.attributes.get("direction") == "output"
+        and pin.attributes.get("function") == "0"
+        for pin in group.children("pin")
+    ):
+        raise SynthesizeError(
+            f"request.synthesis.tie_undriven needs cell '{cell}' with a constant-0 "
+            f"output pin '{port}', and liberty '{liberty_path}' has no such driver"
         )
-    except (LibertyParseError, StopIteration, KeyError, ValueError):
+    try:
+        return float(group.attributes["area"])
+    except (KeyError, ValueError):
         return None
 
 
@@ -197,8 +213,9 @@ def tie_netlist(
     """The ``synthesis.tie_undriven`` pass over one mapping's netlist. ``{}``
     when the request did not opt in: nothing is read or written. Otherwise
     rewrites ``netlist_path`` and updates ``stats`` in place when the scan
-    finds undriven bits, and returns ``{"tied_undriven": {"cell", "port",
-    "bits"}}`` -- ``bits`` empty when there was nothing to tie."""
+    finds undriven bits it can identify, and returns ``{"tied_undriven":
+    {"cell", "port", "bits"}}`` -- ``bits`` empty when nothing was tied.
+    Raises before writing when the liberty lacks the tie-low driver."""
     if mapping is None or mapping.tie_undriven is None:
         return {}
     cell, port = TIE_CELLS[cell_library][1]
@@ -211,16 +228,17 @@ def tie_netlist(
             text, tied, added = tie_undriven_nets(
                 text, scan["undriven_nets"], cell=cell, port=port
             )
-            with open(
-                netlist_path, "w", encoding="utf-8", errors="surrogateescape"
-            ) as out:
-                out.write(text)
+            if tied:
+                area = _tie_driver_area(liberty_path, cell, port)
+                with open(
+                    netlist_path, "w", encoding="utf-8", errors="surrogateescape"
+                ) as out:
+                    out.write(text)
+                _add_to_stats(stats, added, hdl_toplevel, cell, area)
         except OSError as exc:
             raise SynthesizeError(
                 f"could not tie the undriven nets of '{netlist_path}': {exc}"
             ) from exc
-        area = _liberty_area(liberty_path, cell)
-        _add_to_stats(stats, added, hdl_toplevel, cell, area)
     return {"tied_undriven": {"cell": cell, "port": port, "bits": tied}}
 
 

@@ -354,11 +354,23 @@ def _number(token: _Tok) -> int:
     return value
 
 
+def _index(tokens: Sequence[_Tok]) -> int:
+    """The value of a constant index or bound: a number, or a negated one
+    (``-1``, which ``write_verilog`` emits for a vector declared below zero).
+    Raises ``ValueError`` for anything else."""
+    if len(tokens) == 2 and tokens[0].value == "-":
+        return -_number(tokens[1])
+    if len(tokens) != 1:
+        raise ValueError
+    return _number(tokens[0])
+
+
 def _int_range(tokens: Sequence[_Tok]) -> tuple[int, int] | None:
     """``(msb, lsb)`` of a numeric ``[msb:lsb]`` range, else ``None``."""
-    if len(tokens) == 3 and tokens[1].value == ":":
+    parts = _split_top_level(tokens, ":", keep_empty=True)
+    if len(parts) == 2:
         try:
-            return _number(tokens[0]), _number(tokens[2])
+            return _index(parts[0]), _index(parts[1])
         except ValueError:
             return None
     return None
@@ -381,26 +393,32 @@ def _bits_in_order(msb: int, lsb: int) -> range:
     return range(msb, lsb + step, step)
 
 
+def _is_indexed_select(tokens: Sequence[_Tok]) -> bool:
+    """Whether a select is ``start+:width`` or ``start-:width``. The tokenizer
+    splits ``+:`` into two tokens."""
+    return (
+        len(tokens) >= 4 and tokens[-2].value == ":" and tokens[-3].value in {"+", "-"}
+    )
+
+
 def _select_refs(base: str, tokens: Sequence[_Tok]) -> list[NetRef]:
     """The bits a ``name[...]`` select names: one per bit of a numeric
     index, range or ``+:``/``-:`` part-select; a whole-net reference when
     the select is an expression this scan cannot evaluate."""
-    if len(tokens) == 1:
-        try:
-            return [(base, _number(tokens[0]))]
-        except ValueError:
-            return [(base, None)]
+    try:
+        return [(base, _index(tokens))]
+    except ValueError:
+        pass
     bounds = _int_range(tokens)
     if bounds is not None:
         return [(base, bit) for bit in _bits_in_order(*bounds)]
-    # ``[i+:w]``/``[i-:w]``: the tokenizer splits ``+:`` into two tokens.
-    if len(tokens) == 4 and tokens[2].value == ":" and tokens[1].value in {"+", "-"}:
+    if _is_indexed_select(tokens):
         try:
-            start, width = _number(tokens[0]), _number(tokens[3])
+            start, width = _index(tokens[:-3]), _number(tokens[-1])
         except ValueError:
             return [(base, None)]
         if width > 0:
-            first = start if tokens[1].value == "+" else start - width + 1
+            first = start if tokens[-3].value == "+" else start - width + 1
             return [(base, bit) for bit in range(first, first + width)]
     return [(base, None)]
 

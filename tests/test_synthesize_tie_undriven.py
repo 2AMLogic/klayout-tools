@@ -27,7 +27,7 @@ from klayout_tools.place_and_route import PlaceAndRouteError
 from klayout_tools.place_and_route_open_inputs import reject_open_inputs
 from klayout_tools.synthesize import SynthesizeError, run_synthesize
 from klayout_tools.synthesize_abc import mapping_check, resolve_mapping
-from klayout_tools.synthesize_tie_undriven import tie_netlist
+from klayout_tools.synthesize_tie_undriven import _tie_driver_area, tie_netlist
 from test_synthesize import (
     _abs_path,
     _base_request,
@@ -105,8 +105,8 @@ library (sky130_fd_sc_hd) {
   }
   cell ("sky130_fd_sc_hd__conb_1") {
     area : 3.75;
-    pin ("HI") { direction : "output"; }
-    pin ("LO") { direction : "output"; }
+    pin ("HI") { direction : "output"; function : "1"; }
+    pin ("LO") { direction : "output"; function : "0"; }
   }
 }
 """
@@ -261,6 +261,65 @@ endmodule
 # -- klt synthesize -----------------------------------------------------------
 
 
+def _one_bus(declaration: str, pin_a: str = "t[-1]", pin_b: str = "t[0]") -> str:
+    """A top module whose one cell reads ``pin_a`` and ``pin_b``."""
+    return f"""\
+module gcd(a, y);
+  input a;
+  output y;
+  {declaration}
+  sky130_fd_sc_hd__xor2_1 u (.A({pin_a}), .B({pin_b}), .X(y));
+  assign t[0] = a;
+endmodule
+"""
+
+
+def _liberty_of(tmp_path) -> Path:
+    return tmp_path / (
+        "install/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (_CONB, f"{_CONB}_renamed"),
+        ('pin ("LO")', 'pin ("LOW")'),
+        ('direction : "output"; function : "0"', 'direction : "input"'),
+        ('function : "0"', 'function : "1"'),
+    ],
+)
+def test_a_liberty_without_the_tie_low_driver_is_an_error(
+    tmp_path, monkeypatch, old, new
+):
+    request_path = _setup(tmp_path, monkeypatch, _NETLIST, synthesis=_OPT_IN)
+    _liberty_of(tmp_path).write_text(_LIBERTY.replace(old, new), "utf-8")
+
+    with pytest.raises(SynthesizeError, match="has no such driver"):
+        run_synthesize(request_path)
+
+    (netlist,) = (tmp_path / ".klt").rglob("gcd_synth.v")
+    assert netlist.read_text("utf-8") == _NETLIST
+
+
+def test_an_unreadable_liberty_cannot_verify_the_tie_low_driver(tmp_path):
+    with pytest.raises(SynthesizeError, match="cannot verify the tie-low cell"):
+        _tie_driver_area(str(tmp_path / "absent.lib"), _CONB, "LO")
+
+
+def test_an_unidentified_bit_stays_critical_with_the_opt_in(tmp_path, monkeypatch):
+    netlist = _one_bus("wire [W:0] t;", "t", pin_b="a")
+    request_path = _setup(tmp_path, monkeypatch, netlist, synthesis=_OPT_IN)
+
+    report = run_synthesize(request_path)
+
+    assert _netlist_of(report, tmp_path) == netlist
+    assert report["tied_undriven"]["bits"] == []
+    assert report["instance_counts_by_type"] == {_XOR: 3}
+    assert report["structural"]["undriven_nets"] == 1
+    assert report["structural"]["has_critical"] is True
+
+
 def test_without_the_opt_in_nothing_is_tied(tmp_path, monkeypatch):
     report = run_synthesize(_setup(tmp_path, monkeypatch, _NETLIST))
 
@@ -325,10 +384,9 @@ def test_opt_in_with_nothing_undriven_lists_nothing(tmp_path, monkeypatch):
 
 def test_a_tie_cell_with_no_liberty_area_is_counted_and_named(tmp_path, monkeypatch):
     request_path = _setup(tmp_path, monkeypatch, _NETLIST, synthesis=_OPT_IN)
-    liberty = tmp_path / (
-        "install/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
+    _liberty_of(tmp_path).write_text(
+        _LIBERTY.replace("    area : 3.75;\n", ""), "utf-8"
     )
-    liberty.write_text(_LIBERTY.replace("    area : 3.75;\n", ""), "utf-8")
 
     report = run_synthesize(request_path)
 

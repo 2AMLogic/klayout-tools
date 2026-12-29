@@ -21,6 +21,7 @@ from klayout_tools.synthesize_abc import resolve_mapping
 from klayout_tools.synthesize_tie_undriven import tie_netlist
 from test_synthesize import (
     _REAL_SKY130_VARIANT,
+    _abs_path,
     _base_request,
     _write,
     _write_request,
@@ -222,6 +223,35 @@ def test_live_rtl_yosys_already_ties_gets_the_same_netlist(tmp_path, monkeypatch
     assert report["tied_undriven"]["bits"] == []
     assert report["netlist_sha256"] == plain["netlist_sha256"]
     assert report["instance_count"] == plain["instance_count"]
+
+
+#: The blackbox declares `A` bidirectional, so Yosys keeps the floating bit in
+#: the mapped netlist; the library declares it an input.
+_NEGATIVE_INDEX_RTL = """\
+(* blackbox *) module sky130_fd_sc_hd__xor2_1(inout A, input B, output X);
+endmodule
+module top(input a, output y);
+  (* keep *) wire [-1:0] t;
+  assign t[0] = a;
+  sky130_fd_sc_hd__xor2_1 u(.A(t[-1]), .B(t[0]), .X(y));
+endmodule
+"""
+
+
+@requires_real_sky130
+def test_live_negative_index_is_tied_without_a_second_driver(tmp_path, monkeypatch):
+    """A tie written as `.LO(t)` would drive `t[0]`, and so `a`, a second
+    time; `check -assert` over the tied netlist reports that."""
+    liberty, _ = _sky130_views(monkeypatch)
+
+    report = run_synthesize(
+        _live_request(tmp_path, _NEGATIVE_INDEX_RTL, synthesis=dict(_OPT_IN))
+    )
+
+    assert report["tied_undriven"]["bits"] == [{"module": "top", "net": "t", "bit": -1}]
+    assert report["structural"]["has_critical"] is False
+    netlist = Path(_abs_path(report["netlist_path"], tmp_path)).read_text("utf-8")
+    assert _yosys_stats(tmp_path, netlist, liberty)["num_cells"] == 2
 
 
 @requires_real_sky130

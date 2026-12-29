@@ -2,7 +2,8 @@
 #12094): the write side of the ``undriven_nets`` findings of
 :mod:`netlist_connectivity_scan`. Each bit a finding names gets one instance
 of the tie cell, inserted before its module's ``endmodule``; no other text of
-the netlist changes.
+the netlist changes. A bit the module's declarations do not identify exactly is
+left alone, so a rescan still reports it.
 """
 
 from __future__ import annotations
@@ -12,8 +13,8 @@ from collections.abc import Sequence
 from itertools import count
 from typing import Any
 
-from ._netlist_connectivity_lex import _Tok, _tokenize
-from ._netlist_connectivity_parse import parse_modules
+from ._netlist_connectivity_lex import _ArrayBounds, _Tok, _tokenize
+from ._netlist_connectivity_parse import _Module, parse_modules
 
 _INSTANCE_PREFIX = "_klt_tie_undriven_"
 
@@ -35,10 +36,29 @@ def _module_bodies(netlist_text: str) -> dict[str, tuple[list[_Tok], int]]:
     return bodies
 
 
-def _ties_per_module(netlist_text: str, direct: Counter[str]) -> dict[str, int]:
+def _exact_bits(module: _Module, finding: dict[str, Any]) -> list[int | None]:
+    """The bits of ``finding`` that name exactly one wire: an index within the
+    numeric range of a declared vector, or ``None`` for a declared scalar. A
+    finding lists no bits both for a scalar and for a vector whose bounds the
+    scan cannot resolve, and a select on a multi-dimensional net names more
+    than one wire; a tie written for either could short a driven bit or leave
+    one floating, so neither is tied."""
+    if finding["net"] not in module.declared:
+        return []
+    bounds = module.declared[finding["net"]]
+    if bounds is None:
+        return [] if finding["bits"] else [None]
+    if isinstance(bounds, _ArrayBounds) or not bounds:
+        return []
+    low, high = sorted(bounds)
+    return [bit for bit in finding["bits"] if low <= bit <= high]
+
+
+def _ties_per_module(
+    modules: dict[str, _Module], direct: Counter[str]
+) -> dict[str, int]:
     """How many of the added cells ONE instance of each module holds, its
     submodules included, given the number added to each module itself."""
-    modules = parse_modules(netlist_text)
     totals: dict[str, int] = {}
 
     def total(name: str) -> int:
@@ -68,15 +88,17 @@ def tie_undriven_nets(
     ``findings`` is the ``undriven_nets`` list of
     :func:`~klayout_tools.netlist_connectivity_scan.scan_open_inputs` over
     ``netlist_text``. The returned text has one ``cell`` instance driving,
-    from its output ``port``, every bit they name. Tied bits are
+    from its output ``port``, every bit they name that the module's
+    declarations identify (:func:`_exact_bits`). Tied bits are
     ``{"module", "net", "bit"}`` (``bit`` ``None`` for a scalar), in the
     findings' own order: module, net, bit index. The per-module figure
     counts one instance of the module, submodules included.
     """
+    modules = parse_modules(netlist_text)
     tied = [
         {"module": finding["module"], "net": finding["net"], "bit": bit}
         for finding in findings
-        for bit in (finding["bits"] or [None])
+        for bit in _exact_bits(modules[finding["module"]], finding)
     ]
     bodies = _module_bodies(netlist_text)
     direct = Counter(tie["module"] for tie in tied)
@@ -102,7 +124,7 @@ def tie_undriven_nets(
     text = netlist_text
     for end, block in sorted(inserts, reverse=True):
         text = text[:end] + block + text[end:]
-    return text, tied, _ties_per_module(netlist_text, direct)
+    return text, tied, _ties_per_module(modules, direct)
 
 
 __all__ = ["tie_undriven_nets"]
