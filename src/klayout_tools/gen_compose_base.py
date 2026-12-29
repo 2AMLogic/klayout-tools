@@ -104,6 +104,11 @@ def orient_bbox_um(bbox_um: dict[str, float], orientation: str) -> dict[str, flo
     to get the new axis-aligned bbox -- e.g. ``"mirror_x"`` negates both
     corners' ``x``, which swaps which one is now the smaller (``x0``), and
     ``"rotate_90"``/``"rotate_270"`` swap width and height.
+
+    Every consumer that measures a block's edges before ``offset_um`` is
+    known -- ``compose()``'s own block parsing, and a caller deciding that
+    offset from the block's footprint (issue #11844) -- reads this oriented
+    bbox, never the generator report's own, so the two never disagree.
     """
     x0, y0 = _apply_orientation_um(bbox_um["x0"], bbox_um["y0"], orientation)
     x1, y1 = _apply_orientation_um(bbox_um["x1"], bbox_um["y1"], orientation)
@@ -228,9 +233,9 @@ def orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
     (#1166): its ``x_um``/``y_um`` (if both are usable numbers -- mirrors
     :func:`_port_has_geometry`'s own tolerance for a port that reports none)
     via :func:`_apply_orientation_um`, and its ``direction_deg`` (if present)
-    via :data:`_ORIENTATION_DIRECTION_MAP`. A quarter turn remaps a
-    decimal-encoded direction (``180.0``) too; the other orientations leave
-    one as reported, keeping their earlier results. A quarter turn also swaps a
+    via :data:`_ORIENTATION_DIRECTION_MAP`. Every orientation but ``"none"``
+    remaps a decimal-encoded direction (``180.0``) like its integer spelling
+    (#11878); ``"none"`` leaves it as reported. A quarter turn also swaps a
     ``via_array``'s ``rows``/``cols`` (#11831): the cuts were fitted to the
     block's own metal, which turns with it. Every other field (``name``,
     ``width_um``, ``layer``, ...) is copied unchanged -- orientation moves a
@@ -244,7 +249,11 @@ def orient_port(port: dict[str, Any], orientation: str) -> dict[str, Any]:
         )
     direction_deg = port.get("direction_deg")
     quarter_turn = orientation in QUARTER_TURN_ORIENTATIONS
-    if quarter_turn and is_finite_number(direction_deg) and direction_deg % 90 == 0:
+    if (
+        orientation != "none"
+        and is_finite_number(direction_deg)
+        and direction_deg % 90 == 0
+    ):
         direction_deg = int(direction_deg)
     if is_int(direction_deg):
         oriented["direction_deg"] = _ORIENTATION_DIRECTION_MAP[orientation].get(

@@ -714,7 +714,7 @@ def _convert_x_card(
     device_map_names: frozenset[str] = frozenset(),
     geometry_style: str | None = None,
     placeholder_value_classes: dict[str, str] | None = None,
-    custom_device_classes: Mapping[str, str] | None = None,
+    custom_device_classes: Collection[str] | None = None,
     param_scopes: ParamScopes | None = None,
     subckt_scope: str = "",
     resistor_values: Mapping[str, Callable[[float, float], float]] | None = None,
@@ -764,11 +764,8 @@ def _convert_x_card(
     of such a class gets its real value instead of the ``0`` placeholder and
     is not recorded in ``placeholder_value_classes``.
 
-    ``custom_device_classes`` (issue #2327) is ``deck``'s
-    :func:`~klayout_tools.netlist_capacitor_recovery.custom_device_classes_for_deck`
-    table -- ``{<UPPER-CASED class name>: <canonical name>}`` for every custom
-    (``kdb.GenericDeviceExtractor``-recognised) device class the deck declares,
-    today exactly its ``mom_capacitors``. An ``X`` card naming one of those is
+    ``custom_device_classes`` contains the upper-case MoM and labelled MOS
+    capacitor names supplied by the deck's X-card reader. A call to one is
     **passed through untouched**, because such a class has no plain-element
     SPICE element letter to convert *to*: the round-tripped ``X ... PARAMS:``
     card is already the form ``klt lvs``'s own reader recognises, via
@@ -1490,7 +1487,7 @@ def _passes_through_unconverted(
     subckt_name: str,
     params: dict[str, str],
     subckt_to_binding: dict[str, DeviceLookup] | None,
-    custom_device_classes: Mapping[str, str] | None = None,
+    custom_device_classes: Collection[str] | None = None,
 ) -> bool:
     """Whether :func:`_convert_x_card` must leave this ``X`` card exactly as
     written -- the passthrough-vs-convert-or-raise decision, factored out of
@@ -1591,12 +1588,12 @@ def _resolve_binding(
 def _instance_name(name_token: str, kind: str = "mos") -> str:
     """Turn a subckt-call instance token into a plain element name.
 
-    Idiomatically a device instance is emitted as e.g. ``XM1`` -- the ``X``
-    subcircuit-call letter plus the device's own natural element name -- so
-    dropping the leading ``X`` recovers ``M1``. When the remainder does not
-    already start with the target kind's element letter (e.g. ``X5`` for a
-    MOS device), that letter is prepended (``M5``) so the result is always a
-    valid plain-element line. ``kind`` selects the letter (issue #1130:
+    Idiomatically a device instance is emitted as e.g. ``XM1``, so dropping
+    the leading ``X`` recovers ``M1``; otherwise the element letter is
+    prepended (``X5`` as a MOS gives ``M5``). A remainder that is *only* that
+    letter is no name: KLayout reads a bare ``R`` card's first node as its name
+    and drops the terminal, so ``XR`` gives ``RXR`` (``RR`` is ``XRR``'s,
+    issue #11888). ``kind`` selects the letter (issue #1130:
     ``"R"``/``"C"``/``"Q"`` for resistor/capacitor/bipolar, ``"M"`` -- the
     original #280 default -- for MOS).
     """
@@ -1613,7 +1610,7 @@ def _instance_name(name_token: str, kind: str = "mos") -> str:
     if not rest:
         return name_token  # malformed; leave as-is for the reader to reject
     if rest[0].upper() == letter:
-        return rest
+        return rest if len(rest) > 1 else f"{letter}{name_token}"
     return f"{letter}{rest}"
 
 
@@ -1790,29 +1787,14 @@ def build_subckt_map(
     return resolved or None, device_map_names
 
 
-def _resolve_custom_device_classes(deck: str | None) -> dict[str, str]:
-    """``deck``'s custom (``kdb.GenericDeviceExtractor``-recognised) device
-    classes as ``{<UPPER-CASED class name>: <canonical name>}`` -- the table
-    :func:`_convert_x_card` passes a round-tripped ``X ... PARAMS:`` card
-    through on (issue #2327), ``{}`` when no ``deck`` was given.
+def _resolve_custom_device_classes(deck: str | None) -> Collection[str]:
+    """Names of the deck-backed X cards the normalizer passes to the reader.
 
-    Resolved exactly the way ``lvs.py``'s own ``_resolve_layout`` /
-    ``read_reference_netlist`` already resolve it for the *reading* side
-    (:func:`~klayout_tools.decks.get_extraction_deck` +
-    :func:`~klayout_tools.netlist_capacitor_recovery.custom_device_classes_for_deck`)
-    -- never a second, independent table -- so a card this module passes
-    through is exactly a card that reader recognises as a device.
-
-    Best-effort by design: an unresolvable ``deck`` name is swallowed here
-    and yields ``{}``, because :func:`build_subckt_map` already owns raising
-    the authoritative :class:`NormalizeError` for a bad ``deck`` (the same
-    division of labour ``read_reference_netlist`` documents). Imported
-    lazily -- ``klayout_tools.decks`` pulls in the extraction stack, which
-    this otherwise dependency-light text transform should not require at
-    import time.
+    Resolve the reader's lookup lazily. An unresolvable deck is diagnosed
+    by build_subckt_map, which owns deck validation for the normalizer.
     """
     if not deck:
-        return {}
+        return ()
     from .decks import (
         InvalidDeckOptionError,
         UnknownExtractionDeckError,
@@ -1823,8 +1805,8 @@ def _resolve_custom_device_classes(deck: str | None) -> dict[str, str]:
     try:
         resolved = get_extraction_deck(deck)
     except (UnknownExtractionDeckError, InvalidDeckOptionError):
-        return {}
-    return custom_device_classes_for_deck(resolved)
+        return ()
+    return custom_device_classes_for_deck(resolved).keys()
 
 
 def _deck_resistor_values(

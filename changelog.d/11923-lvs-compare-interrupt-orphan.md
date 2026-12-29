@@ -1,0 +1,1 @@
+- **A Ctrl-C as an LVS compare starts no longer leaves the compare running**: with `options.compare_timeout_s`, an interrupt just before the wait began killed only the compare supervisor, orphaning the worker on the caller's stdout and stderr. The supervisor is now told to stop as part of its own exit, and one that has to be killed takes the worker with it (#11923).

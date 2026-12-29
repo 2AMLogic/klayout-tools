@@ -93,12 +93,14 @@ def scan_deck_closure(
     roots: tuple[str, ...],
     occupied: dict[str, str],
     where: str,
+    pdk_root: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], list[str | None], str | None, list[str]]:
     """The deck's ``includes`` (``{"staged", "name"}``), its ``host_resolved``
     targets and, position for position, ``host_paths``: the file each names on
-    this host or ``None`` (#10656). All are in the deck's own order; see the
-    module docstring. Then why the unit cannot run in a location ngspice
-    splits, or ``None``, and the paths above it that must hold no file."""
+    this host or ``None`` (#10656), ``$PDK_ROOT`` standing for ``pdk_root`` when
+    given. All are in the deck's own order; see the module docstring. Then why
+    the unit cannot run in a location ngspice splits, or ``None``, and the paths
+    above it that must hold no file."""
     probe = _Closure(
         deck_path, deck_name, roots=roots, occupied=dict(occupied), where=where
     )
@@ -108,7 +110,7 @@ def scan_deck_closure(
     closure = _Closure(
         deck_path, deck_name, roots=roots, occupied=occupied, where=where
     )
-    closure.libraries = probe.libraries
+    closure.libraries, closure.pdk_root = probe.libraries, pdk_root
     return closure.scan()
 
 
@@ -127,6 +129,7 @@ class _Closure:
         self.deck_key = os.path.realpath(self.deck_path)
         self.deck_dir = os.path.dirname(self.deck_path)
         self.roots = roots
+        self.pdk_root: str | None = None  # what `$PDK_ROOT` stands for, if pinned
         self.occupied = occupied
         self.where = where
         # The unit runs in the deck's directory: below it, names stay relative.
@@ -318,7 +321,9 @@ class _Closure:
         unit opens it, or ``None`` when the executing host resolves it."""
         if not target or "$" in target:
             origin_dir = os.path.dirname(os.path.abspath(carrier))
-            named = sim_deck_expand.host_target_path(target, origin_dir=origin_dir)
+            named = sim_deck_expand.host_target_path(
+                target, origin_dir=origin_dir, pdk_root=self.pdk_root
+            )
             self._leave_to_host(carrier, site, target, named)
             return None
         hit = self._hit(directive, target, carrier, site)

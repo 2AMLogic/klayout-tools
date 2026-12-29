@@ -126,7 +126,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import klayout.db as kdb
 
@@ -493,11 +493,11 @@ def main() -> None:
     }
 
     os.makedirs(EVIDENCE_DIR, exist_ok=True)
-    recorded_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    recorded_at = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     record_name = f"{recorded_at}-{script_sha256[:7]}.json"
     record = {
         "schema": "evidence-record/1",
-        "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "recorded_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "block": "sky130-critical-net-fixture",
         "scope": "mom-coupling-fidelity",
         "request_path": "examples/critical-net-mom-fidelity/generate_and_measure.py",

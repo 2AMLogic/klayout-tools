@@ -373,6 +373,28 @@ def test_real_ngspice_rejected_alter_of_a_behavioural_resistor_is_an_error(tmp_p
 
 
 @_SKIP_NO_NGSPICE
+def test_real_ngspice_rejected_ac_alter_of_a_behavioural_resistor_is_an_error(
+    tmp_path,
+):
+    """The ``.ac`` form of issue #11994 is emitted as ``alter R2 ac = 3000``;
+    a behavioural resistor rejects it the same way, so the same rule applies."""
+    step = {**_STEP_REQUEST["analysis_steps"][0], "alter": {"R2.ac": 3000}}
+    report = sim.run_sim(
+        str(
+            _write(
+                tmp_path,
+                "V1 in 0 DC 1 AC 1\nR1 in out 1k\nR2 out 0 r='1k + 0*v(in)'\n",
+                {**_STEP_REQUEST, "analysis_steps": [step]},
+            )
+        )
+    )
+    (corner,) = report["corners"]
+    assert corner["status"] == "error"
+    (diagnostic,) = [d for d in corner["diagnostics"] if d["code"] == "netlist"]
+    assert "'R2'" in diagnostic["message"]
+
+
+@_SKIP_NO_NGSPICE
 def test_real_ngspice_param_driven_resistor_expression_still_alters(tmp_path):
     """The control: an expression over a ``.param`` alone stays a resistor,
     so the same step alters it (0.75 V) and passes with no new diagnostic."""

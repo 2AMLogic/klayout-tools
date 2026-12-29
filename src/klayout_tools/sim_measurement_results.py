@@ -16,7 +16,7 @@ live in the stdlib-only leaf :mod:`klayout_tools.sim_measurement_grading`
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import (
@@ -65,6 +65,15 @@ NOT_REACHED_DIAGNOSTIC_CODE = "measurement_not_reached"
 #: ``MarginReport.ambiguity`` reasons.
 MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE = "margin_ambiguous"
 
+#: The marker diagnostic :func:`unevaluated_diagnostic` builds, which
+#: ``sim._grade_corner`` attaches to a corner it graded ``inconclusive``
+#: because an ``on_absent: "inconclusive"`` optional measurement was absent
+#: (issue #11903). The policy that decides when lives in
+#: :mod:`klayout_tools.sim_on_absent`; the builder sits here, beside
+#: ``not_reached_diagnostic``, so the live grader and ``klt sim-reassess``
+#: write one entry and ``test_sim.py``'s drift guard derives its code.
+UNEVALUATED_DIAGNOSTIC_CODE = "measurement_unevaluated"
+
 
 def not_reached_diagnostic(spec: dict[str, Any]) -> dict[str, Any]:
     """The ``info`` :data:`NOT_REACHED_DIAGNOSTIC_CODE` diagnostic of a scalar
@@ -78,6 +87,25 @@ def not_reached_diagnostic(spec: dict[str, Any]) -> dict[str, Any]:
         "message": f"measurement '{spec['name']}' target not reached: the "
         "analysis completed but ngspice's .meas never satisfied "
         f"its condition ({spec['spice'].strip()})",
+    }
+
+
+def unevaluated_diagnostic(names: Sequence[str]) -> dict[str, str]:
+    """The ``warning`` :data:`UNEVALUATED_DIAGNOSTIC_CODE` marker of a corner
+    graded ``inconclusive`` because the opted-in optional measurements
+    ``names`` were absent, so their ``limits`` were never evaluated (issue
+    #11903) -- the report then says *why* a corner whose other numbers look
+    fine is not a pass. Recomputed, never carried over, by a re-grade."""
+    singular = len(names) == 1
+    listed = ", ".join(repr(name) for name in names)
+    return {
+        "severity": "warning",
+        "code": UNEVALUATED_DIAGNOSTIC_CODE,
+        "message": (
+            f"graded inconclusive: optional measurement{'s' if not singular else ''} "
+            f"{listed} produced no value, so {'its' if singular else 'their'} limits "
+            'were not evaluated (on_absent: "inconclusive")'
+        ),
     }
 
 
