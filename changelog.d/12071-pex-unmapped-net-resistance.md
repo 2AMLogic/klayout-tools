@@ -1,0 +1,23 @@
+- **`klt pex --engine klayout-runset` can leave an unmapped net's series R
+  out instead of letting it screen the net's capacitance** (#12071, additive
+  — `schema_version` unchanged). On the merged route (`--deck` or
+  `--parasitics-file`), a matched net no device terminal of which the
+  terminal join could map has kept one lumped `R<net>_plr <net> <net>__kltph`
+  between the net's node and the hub holding its ground and coupling
+  capacitors (`topology` `shielding`). No signal crosses that R at DC, but in
+  AC and transient analysis the capacitors' current does: above
+  1 / (2 π R C) it screens the net's own capacitance and the net loads its
+  driver as R rather than C — optimistic for stability and delay. The new
+  `--unmapped-net-resistance {shielding,unwritten}` picks the form. The
+  default is `shielding`, so every existing card form and simulated result is
+  unchanged. `unwritten` writes no R and no hub for such a net: the ground
+  capacitor and every coupling capacitor that involves it hang on the net's
+  own node, each exactly once, and the `series_resistance[]` row reports the
+  R as not written (`topology` `"unwritten"`, `written_resistance_ohm` `0`,
+  `unwritten_resistance_ohm` the whole R, `hub` the net itself). Nets with
+  mapped terminals stay a star either way; port names and order do not
+  change. Whenever a netlist keeps the screening form, the new
+  `extraction.net_correspondence.shielding_resistance_nets` names the nets
+  and a `warnings[]` entry states the AC effect; both are empty or absent
+  when no net has that form. The flag is refused by name on every other
+  route (the curated engine, a plain runset leg, `--dry-run`).
