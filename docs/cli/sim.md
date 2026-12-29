@@ -18568,11 +18568,17 @@ constant — which is why a device's reported `vth_v` differs between channel
 types and between W/L bins on the same PDK.
 
 Rails are identified from the request, not guessed: the keys of
-`corners.supply_v` name the source elements `klt sim` `alter`s, so each
-one's positive terminal is a declared supply rail; ground is `0` plus the
-conventional spellings (`gnd`, `vss`, …) and anything a 0 V source ties to
-them. A testbench's own stimulus source (`Vin in 0 DC 0.9`) is deliberately
-*not* promoted to a rail. `op_lint.rails.supply`/`.ground` override both.
+`corners.supply_v` name the source elements `klt sim` `alter`s (the full
+element name, type letter included), so each one's positive terminal against
+ground (the other terminal for a negative value) is a declared supply rail.
+The linted corner's value is the one that counts, so a `DC 0` placeholder that
+`alter` overrides is a rail, not a ground tie. Conventional supply names
+(`vdd`, `vcc`, `vpwr`, …) are rails too. Ground is `0` plus the conventional
+spellings (`gnd`, `vss`, …) and anything a 0 V source ties to them. A
+testbench's own stimulus source (`Vin in 0 DC 0.9`) is *not* promoted to a
+rail unless it is itself a `supply_v` key, and a source that only
+`corners.variants` sets never is. `op_lint.rails.supply`/`.ground` add to
+these; a node that is both counts as ground.
 
 The **structural** checks (`drain_tied_to_rail`, `gate_shorted_to_source`,
 `bulk_not_tied`, `missing_node`, `floating_node`) need no simulator, so they

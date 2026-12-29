@@ -271,7 +271,7 @@ def test_parse_netlist_reads_subckt_calls_and_plain_elements():
     }
     # Channel type of a plain `M` element comes from its own `.model` card.
     assert parsed.devices[1].kind == "nmos"
-    assert parsed.sources["dd"] == ("vdd", "0", 1.8)
+    assert parsed.sources["vdd"] == ("vdd", "0", 1.8)
 
 
 def test_parse_netlist_ignores_devices_inside_a_subckt_definition():
@@ -455,7 +455,7 @@ def test_parse_netlist_joins_continuation_lines_and_strips_params():
 def test_parse_netlist_resolves_param_referenced_source_value():
     parsed = op_sanity.parse_netlist(".param vdd=1.8\nVdd vdd 0 DC {vdd}\n", {})
 
-    assert parsed.sources["dd"][2] == pytest.approx(1.8)
+    assert parsed.sources["vdd"][2] == pytest.approx(1.8)
 
 
 @pytest.mark.parametrize(
