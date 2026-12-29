@@ -4110,7 +4110,18 @@ Before each paid `launch` command of an unsharded job, the client writes
 default `<request dir>/.klt/sim`), and updates it once the launch succeeds —
 before the `launched; re-attach with ...` stderr line and the first poll. A
 sharded run records its launches in `batch-shards.json` instead and writes
-`batch-receipt-<job-id>.json` per shard after each one. The receipt holds
+`batch-receipt-<job-id>.json` per shard after each one. That includes a shard
+whose first launch was refused and that a capacity retry pass or a `--resume`
+then launches (`had been submitted but never launched; launched it`): its
+receipt names the job id the shard was submitted under and records the launch
+that started it, at the same artifact location as a first launch's; a shard
+that stays unlaunched has none
+([#11678](https://github.com/2AMLogic/klayout-tools/issues/11678)). Its
+`request_sha256` and `units_request_sha256` are those of the request the job
+was uploaded with, kept on its `batch-shards.json` row, so a `--resume` with
+changed client settings records the same ones. A map written by an earlier
+client has no such record, and the receipt then holds the resuming request's.
+The receipt holds
 `job_id`, `jobs_prefix`, `region`, `profile`, `launch_started_at` (UTC, when
 the `launch` command was started; unsharded only), `launched_at` (UTC; absent
 until the launch succeeded),
