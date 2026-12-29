@@ -1654,6 +1654,7 @@
         "klayout_tools._version_scheme",
         "klayout_tools._verilog_identifiers",
         "klayout_tools._verilog_netlist_assign",
+        "klayout_tools._verilog_netlist_cells",
         "klayout_tools._verilog_netlist_expr",
         "klayout_tools._verilog_netlist_parse",
         "klayout_tools._verilog_params",

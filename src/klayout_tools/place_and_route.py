@@ -463,11 +463,12 @@ def _validate_pdn_core_fit(
     """Issue #2170: raise when this request's strap geometry cannot fit the
     core its floorplan will produce.
 
-    Floorplan and power validation in isolation can miss a narrow core
-    that would fail with PDN-0185 in ``pdngen``. This joint check runs after
-    LEF resolution so it can use the tech LEF's routing direction and grid,
-    and the netlist's cell sizes for a utilization-derived core. See
-    :mod:`klayout_tools.place_and_route_pdn_fit` for the bounds.
+    Each block validates alone, but the pair can fail deep in "floorplan" with
+    ``pdngen``'s PDN-0185, which names neither request field. Runs after
+    ``_resolve_lef``: it reads the tech LEF (strap direction, grid) and cell
+    LEF (``SIZE``, for a utilization-derived core). Never rejects a request
+    OpenROAD would accept (:mod:`klayout_tools.place_and_route_pdn_fit`).
+    Separate to keep a branch out of a ``complexity-baseline.json`` function.
     """
     message = check_pdn_core_fit(
         floorplan=floorplan,

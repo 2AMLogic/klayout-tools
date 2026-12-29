@@ -68,9 +68,11 @@ class _Instance:
     #: net for it at write time, once the stub's full declared pin list is
     #: known.
     connections: dict[str, str | list[str]] = field(default_factory=dict)
-    #: Empty connection list (`u();`), distinct from a named open pin (`u(.A());`).
+    #: ``True`` when the instance's parenthesised connection list is empty
+    #: (`u();`): it names no pin at all, so it binds none and needs no pin
+    #: order (issue #8291). ``False`` for `u(.A())`, which names a pin even
+    #: though it leaves it open.
     connectionless: bool = False
-    arrayed: bool = False
 
 
 @dataclass
@@ -223,7 +225,6 @@ def _parse_instance_statement(statement: str) -> _Instance:
         name=inst_name,
         expressions=expressions,
         connectionless=not body,
-        arrayed=head[1].endswith("]") and not head[1].startswith("\\"),
     )
 
 
@@ -355,19 +356,6 @@ def flat_gate_level_wiring(text: str) -> tuple[GateLevelModule, ParsedVerilogMod
         raise VerilogNetlistError(f"expected one flat module, found {len(chunks)}")
     module = _parse_module_chunk(chunks[0])
     return module, _resolved_module(module, for_spice=False)
-
-
-def gate_level_module_cells(text: str) -> dict[str, Counter[str]]:
-    """Direct instance counts per module, retaining the original Verilog names."""
-    cells = {}
-    for chunk in _module_chunks(text):
-        module = _parse_module_chunk(chunk)
-        if module.name in cells:
-            raise VerilogNetlistError(f"duplicate module definition {module.name!r}")
-        if any(inst.arrayed for inst in module.instances):
-            raise VerilogNetlistError("instance arrays require elaboration")
-        cells[module.name] = Counter(inst.cell for inst in module.instances)
-    return cells
 
 
 def gate_level_assignments(

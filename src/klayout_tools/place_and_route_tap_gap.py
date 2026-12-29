@@ -103,7 +103,8 @@ from typing import Any
 
 from . import _warn
 from ._dont_use import effective_patterns, first_matching_glob
-from ._verilog_netlist_parse import gate_level_module_cells
+from ._verilog_netlist_cells import gate_level_module_cells
+from ._verilog_netlist_expr import VerilogNetlistError
 from .lef_header import read_lef_header
 from .place_and_route_base import format_warning_line
 from .place_and_route_cell_libraries import _tapcell_masters
@@ -178,9 +179,10 @@ def _instantiated_masters(
         with open(netlist_path, encoding="utf-8") as handle:
             children = gate_level_module_cells(handle.read())
         order = tuple(TopologicalSorter(children).static_order())
-    except Exception:
-        # Best-effort diagnostic. A read/parse failure or a cyclic hierarchy
-        # leaves the library advisory intact and the netlist to OpenROAD.
+    except (OSError, ValueError, VerilogNetlistError):
+        # Best-effort diagnostic. A read/decode/parse failure or a cyclic
+        # hierarchy (``CycleError`` is a ``ValueError``) leaves the library
+        # advisory intact and the netlist to OpenROAD.
         return ()
 
     # Visit parents before their children so every path to a shared module
