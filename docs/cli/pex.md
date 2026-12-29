@@ -111,14 +111,22 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   of which must fit the fleet's whole-job ceiling on its own). Omitted, each
   testbench request's own `batch` block applies, unchanged
   ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)).
-- `--hosts`, `--resume` — backend `batch` fleet sharding and re-attach, same
-  semantics as the `klt sim` flags of the same name, forwarded to every
-  `klt sim` call (schematic, extracted and device-only legs). With
-  `--hosts >= 2` each leg writes its shard job ids to
-  `<outdir>/<testbench>/<leg>/batch-shards.json`. **Recovery:** if the client
-  is interrupted (`batch_client_interrupted`; the fleet has no cancel), re-run
-  the *same* `klt pex` command with `--resume` and each leg re-attaches to its
-  recorded jobs instead of re-submitting. An interrupted `--attach` keeps every
+- `--hosts`, `--resume` — PEX forwards these Batch options to each testbench's
+  schematic, extracted and device-only legs. `--hosts N` shards each leg's
+  simulation units across hosts.
+  **Recovery.** After a client interruption or a launch timeout on a blocking
+  run, repeat the command with the same inputs and `--outdir`, adding
+  `--resume`. Each leg reads its own record from
+  `<outdir>/<testbench>/<leg>/`. A matching `batch-receipt.json` lets a
+  single-job leg reuse its recorded job while the job and its output are
+  available. A sharded leg uses its matching `batch-shards.json` to reattach
+  to recorded jobs. If the extracted launch timed out, a resume can recover
+  the completed schematic measurements. While the extracted launch remains
+  unconfirmed, PEX reports `batch_launch_unknown` and retains the job ID. Once its
+  result is available, repeat `--resume` to compare both legs without another
+  paid launch. See the [Batch receipt recovery rules](sim.md#submit-receipt-and-client-termination-3065).
+
+  An interrupted `--attach` keeps every
   leg's `batch-shards.json`; they are removed only after the whole attach
   succeeds -- that is, only when every leg of the manifest was collected with
   no failure, no lost shard and no corner that never ran
@@ -162,11 +170,8 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   stamp. If an older map lacks that requirement, the changed fingerprint
   still produces `resume_fingerprint_mismatch`. Use the job IDs in the kept
   map with `klt sim --attach <job id>` on that leg's request and output directory.
-  For a run that must not block its
-  caller use `--submit-only` / `--attach MANIFEST` below instead; a bare job id
-  cannot address a pex run, which has at least two jobs per testbench. Shard-job re-attach is recorded only for sharded legs, so rely on it with
-  `--hosts >= 2`; a plain single-job leg is not guaranteed to re-attach. Omitted, the flags are not passed and behavior is unchanged
-  ([#4624](https://github.com/2AMLogic/klayout-tools/issues/4624)).
+  For a non-blocking run use `--submit-only` / `--attach MANIFEST` below.
+  The manifest identifies every leg of the run.
 - `--wait-for-capacity SECONDS` — with backend `batch`, wait up to SECONDS
   (>= 0) for fleet capacity when a launch is refused (`batch_no_capacity` /
   `batch_concurrency_cap`), re-launching with jittered backoff; same semantics
@@ -178,6 +183,12 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   submit command verbatim ([#5683](https://github.com/2AMLogic/klayout-tools/issues/5683)).
   Omitted, behavior is
   unchanged ([#5280](https://github.com/2AMLogic/klayout-tools/issues/5280)).
+  To change how long the client waits for **one paid launch command**, set
+  `batch.launch_timeout_s` in the testbench JSON (for example,
+  `{"batch": {"launch_timeout_s": 1800}}`). This request-only limit defaults
+  to 900 seconds. `--wait-for-capacity` governs retries after a capacity
+  refusal, and `--timeout-s` limits the simulator time per corner. Changing
+  only `batch.launch_timeout_s` preserves the job identity on `--resume`.
 - `--submit-only`, `--attach MANIFEST` — asynchronous batch runs, the pex
   counterpart of `klt sim --submit-only` / `--attach`
   ([#4619](https://github.com/2AMLogic/klayout-tools/issues/4619)).
