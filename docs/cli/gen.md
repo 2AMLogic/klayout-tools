@@ -3999,7 +3999,7 @@ counts). One found elsewhere, such as on `PYTHONPATH` or already imported from
 another root, is reported `unavailable`; start a fresh Python process with the
 PDK you want. klt loads every part of `cni` from that one directory, so a module
 missing there is reported missing rather than taken from a later path, and a
-refused install changes nothing for one already loaded.
+refused shim directory is not left on `sys.path`.
 
 Anything a vendor PCell package prints while loading or drawing (for example
 IHP's `Python package 'psutil' not found!` warning) goes to **stderr**, so
