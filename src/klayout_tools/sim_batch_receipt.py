@@ -163,6 +163,7 @@ def corner_receipt_identity(
         identity["unit_count"] = len(corner_points)
         if (digest := units_digest(corner_points)) is not None:
             identity["units_sha256"] = digest
+            identity["corner_ids"] = [point.corner_id for point in corner_points]
     return identity
 
 

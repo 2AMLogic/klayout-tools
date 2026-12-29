@@ -2044,14 +2044,17 @@ with the map already gone (the re-opened units are dropped from the record so
 the next resume finds them outstanding, and the record is rewritten whole when
 the retry finishes).
 
-What a retry supersedes is a **job**, not a unit. Before anything is submitted,
-each shard map entry that lists a re-opened unit, and any `batch-receipt.json`
-already there, is stamped `retry_superseded_at`: no later `--resume` collects
-or re-attaches to that job, so its old report is never taken for the retry's.
-The retry's own job is recorded unstamped. If the run ends before collecting it
-(a poll timeout, an interrupted client), the next `--resume` harvests or
-re-attaches to it like any other job, whether either run was sharded or not,
-and nothing is submitted a second time.
+Before selecting retries, the client collects the results of a matching
+single-job receipt alongside the checkpoint. If that job can still be running
+when the client stops polling, the receipt is kept and retry selection waits
+for a later `--resume --retry-errored`. This keeps paid jobs recoverable even
+when the new dispatch will cover a different group of units.
+
+Before dispatching the retry, the client stamps the jobs whose results it is
+replacing with `retry_superseded_at`. This applies to entries in the shard map
+and to a single-job receipt when that job provided a re-opened result. If the
+client stops before collecting the retry, a later `--resume` can collect its
+job by ID from the map or receipt.
 
 The bound is one retry per unit, counted across every `--resume` of the sweep,
 and it is durable before anything is submitted: `checkpoint.json`, then

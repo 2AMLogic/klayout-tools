@@ -190,13 +190,12 @@ def begin(
     reused: bool,
     attach: str | None,
     record: dict[str, Any] | None = None,
+    *,
+    offline_replay: bool = False,
 ) -> RunHistory | None:
     """Open the run's history for one invocation. ``record`` is the completion
-    record's stored observations when this invocation re-reports that record
-    (every unit reused locally, nothing harvested or dispatched, issue #9356):
-    the run is the one the record completes, so its observations carry
-    forward -- from the history file when it is still open, else from the
-    record -- and the invocation observes nothing, so it is no round."""
+    record's stored observations, which carry forward when replaying it or
+    retrying its errored units. Only an offline replay skips counting a round."""
     batch = request.get("batch")
     split = isinstance(batch, dict) and (
         batch.get("max_units_per_job") or batch.get("job_ceiling_check") == "split"
@@ -223,7 +222,7 @@ def begin(
         prior.get("declared_hosts", None if legacy else hosts),
         prior.get("from_start", not legacy),
         prior["observed_rounds"]
-        if record is not None and prior
+        if offline_replay and prior
         else prior.get("observed_rounds", 0) + 1,
         {},
         set() if resume else {row["job_id"] for row in entries},

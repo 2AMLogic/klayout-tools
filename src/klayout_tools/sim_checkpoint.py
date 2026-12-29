@@ -77,7 +77,6 @@ def restore_checkpoint(
     )
     checkpoint = _Checkpoint(checkpoint_path, fingerprint)
     checkpoint.engine_identity = engine_identity
-    checkpoint.retried_units = dict(retries)
     if engine_identity is not None and (
         recorded != engine_identity
         or not all(
@@ -88,16 +87,20 @@ def restore_checkpoint(
         checkpoint.discarded_corners = len(completed)
         checkpoint.recorded_engine_identity = recorded
         completed, version = {}, None
+        retries = {}
     if match_request and recorded_request not in (None, request_sha256):
         checkpoint.superseded_corners = len(completed)
         completed, version, libraries = {}, None, {}
+        retries = {}
     if not keyed and (recorded_request is None or recorded_request != request_sha256):
         checkpoint.unverified_init_corners = len(completed)
         completed, version, libraries = {}, None, {}
+        retries = {}
     if not completed or recorded_request == request_sha256:
         checkpoint.request_sha256 = request_sha256
     checkpoint.completed = dict(completed)
     checkpoint.worker_models_lib = libraries
+    checkpoint.retried_units = retries
     checkpoint.engine_version = version
     return completed, version, checkpoint
 

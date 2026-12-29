@@ -99,6 +99,7 @@ from . import (
     sim_batch_history,
     sim_batch_launch_fields,
     sim_batch_pdk,
+    sim_batch_record_resume,
     sim_batch_resume,
     sim_batch_reuse,
     sim_commands,
@@ -217,9 +218,7 @@ from .sim_batch import (
 )
 from .sim_batch_async import refuse_hosts_over_units, shard_scoped_points
 from .sim_batch_async import submit_only as _submit_batch_only
-from .sim_batch_errored_retry import environment as _retry_environment
 from .sim_batch_errored_retry import refuse_misuse as _refuse_retry_misuse
-from .sim_batch_errored_retry import reopen as _reopen
 from .sim_batch_features import (
     apply_worker_engine_build,
     finalize_batch_remote,
@@ -2746,7 +2745,7 @@ def _run_sim_corners(
         checkpoint_path, resume, shard_fingerprint, resolved, netlist_digests
     )
 
-    harvested_version, harvested_env, carried = sim_batch_complete.reuse_or_harvest(
+    batch_resume = sim_batch_record_resume.prepare(
         netlist_sha=sim_batch_complete.netlist_identity(report_netlist_digests),
         batch_netlist=netlist_digests,
         resume=resume,
@@ -2765,10 +2764,11 @@ def _run_sim_corners(
         measurements_spec=per_corner_specs,
         request_dir=request_dir,
         pre_completed=pre_completed,
+        retry_errored=retry_errored,
     )
-    retried = _reopen(retry_errored, dry_run, pre_completed, checkpoint, corner_points)
-    # Read before the checkpoint is closed below, which clears its ledger.
-    retry_report = _retry_environment(retry_errored, retried, checkpoint)
+    harvested_version, harvested_env, carried, offline_replay, retry_report = (
+        batch_resume
+    )
     # A saved result can outlive its file, or a later run can overwrite that file.
     sim_values_artifact.retain_unchanged(pre_completed.values())
     if loaded_engine_version is None or not pre_completed:
@@ -3030,6 +3030,7 @@ def _run_sim_corners(
         bool(pre_completed),
         attach_job_id,
         record=carried,
+        offline_replay=offline_replay,
     )
     backend_kwargs: dict[str, Any] = {
         "netlist_path": dispatch_netlist_path,
@@ -3217,7 +3218,7 @@ def _run_sim_corners(
         backend=backend,
         request=request,
         checkpoint=checkpoint,
-        resume_subset=resume_subset,
+        resume_subset=resume_subset or (retry_errored and not dispatch_points),
         attach_job_id=attach_job_id,
         outstanding=outstanding,
         remote=remote_environment,

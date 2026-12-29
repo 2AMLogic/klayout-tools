@@ -142,7 +142,7 @@ def test_carry_keeps_a_reopened_records_jobs_ahead_of_the_harvest():
     )
     assert version == "47"
     assert environment["fleet"] == [{"job_id": "old"}, {"job_id": "new"}]
-    assert history is None
+    assert history == record
 
     sharded = sim_batch_record_resume.ReusedRecord(
         "46", {"fleet": [{"job_id": "a"}, {"job_id": "b"}]}, {}, 1
@@ -150,7 +150,7 @@ def test_carry_keeps_a_reopened_records_jobs_ahead_of_the_harvest():
     assert sim_batch_record_resume.carry(sharded, None, None) == (
         "46",
         {"fleet": [{"job_id": "a"}, {"job_id": "b"}]},
-        None,
+        sharded,
     )
     assert sim_batch_record_resume.carry(None, "47", {"job_id": "x"}) == (
         "47",
@@ -194,7 +194,11 @@ def test_reuse_or_harvest_keeps_a_reopened_record_outstanding_with_its_jobs(
         want_waveforms=False,
         measurements_spec=[],
         request_dir=None,
-    ) == (None, {"job_id": "old", "fleet": [{"job_id": "old"}]}, None)
+    ) == (
+        None,
+        {"job_id": "old", "fleet": [{"job_id": "old"}]},
+        sim_batch_record_resume.ReusedRecord(None, {"job_id": "old"}, None, 1),
+    )
 
     assert list(pre_completed) == [ids[0], ids[2]]
     assert checkpoint.retried_units == {ids[1]: 1}

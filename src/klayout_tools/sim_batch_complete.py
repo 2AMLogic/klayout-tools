@@ -63,7 +63,7 @@ from .sim_batch_errored_retry import (
     record_lacks_units,
     recorded_attempts,
 )
-from .sim_batch_record_resume import ReusedRecord, carry, reuse_record
+from .sim_batch_record_resume import ReusedRecord, harvest_after_record, reuse_record
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
 
@@ -258,13 +258,16 @@ def finish(
     reopened_record = record_lacks_units(
         path, {point.corner_id for point in corner_points}
     )
-    needs_new_record = has_map or (resume_subset and request_sha256 is not None)
+    retried = bool(recorded_attempts(checkpoint))
+    needs_new_record = has_map or (
+        (resume_subset or retried) and request_sha256 is not None
+    )
     if reopened_record or (needs_new_record and not os.path.isfile(path)):
         # The last job's receipt checks every option; the completion record
         # ignores execution limits. Keep the receipt's behavior for a new
         # unsharded record. A re-opened record must persist even a timed-out
         # retry so changed limits cannot bill the same attempt again.
-        if not (has_map or reopened_record) and any(
+        if not (has_map or reopened_record or retried) and any(
             map(sim_batch_shards.stopped_by_limit, corners)
         ):
             return False
@@ -322,8 +325,9 @@ def reuse_or_harvest(
     pre_completed: dict[str, dict[str, Any]],
     netlist_sha: str | None,
     batch_netlist: Any = None,
+    retry_errored: bool = False,
     **harvest_kwargs: Any,
-) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[str | None, dict[str, Any] | None, ReusedRecord | None]:
     """Return the engine version, remote environment and history on resume.
 
     A completion record supplies all three offline. Otherwise a retained
@@ -385,12 +389,16 @@ def reuse_or_harvest(
                 netlist_sha,
                 harvest_kwargs["request"],
                 pre_completed,
+                retry_errored=retry_errored,
             )
             if record is not None and not record.reopened:
-                return record.version, record.remote, record.history
+                return record.version, record.remote, record
         elif not resume and not submit_only:
             discard_record(artifacts_dir)
-    version, environment = sim_batch_resume.maybe_harvest_resume_shards(
+    return harvest_after_record(
+        record=record,
+        retry_errored=retry_errored,
+        batch_netlist=batch_netlist,
         resume=resume,
         backend=backend,
         checkpoint=checkpoint,
@@ -402,7 +410,6 @@ def reuse_or_harvest(
         pre_completed=pre_completed,
         **harvest_kwargs,
     )
-    return carry(record, version, environment)
 
 
 def continues_batch_run(artifacts_dir: str | None, resume: bool, backend: str) -> bool:

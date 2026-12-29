@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from ._broken_pipe import print_diagnostic
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .sim_batch_netlist import BatchNetlist
     from .sim_checkpoint_file import _Checkpoint
     from .sim_corner_point import CornerPoint
 
@@ -33,6 +34,49 @@ class ReusedRecord(NamedTuple):
     reopened: int
 
 
+def prepare(
+    *,
+    retry_errored: bool,
+    dry_run: bool,
+    checkpoint: _Checkpoint | None,
+    artifacts_dir: str,
+    corner_points: list[CornerPoint],
+    pre_completed: dict[str, dict[str, Any]],
+    **resume_kwargs: Any,
+) -> tuple[
+    str | None, dict[str, Any] | None, dict[str, Any] | None, bool, dict[str, Any]
+]:
+    """Recover earlier results, select retries, and capture their report fields."""
+    from .sim_batch_complete import reuse_or_harvest
+    from .sim_batch_errored_retry import environment, reopen
+
+    version, remote, record = reuse_or_harvest(
+        retry_errored=retry_errored,
+        dry_run=dry_run,
+        checkpoint=checkpoint,
+        artifacts_dir=artifacts_dir,
+        corner_points=corner_points,
+        pre_completed=pre_completed,
+        **resume_kwargs,
+    )
+    selected = reopen(
+        retry_errored,
+        dry_run,
+        pre_completed,
+        checkpoint,
+        corner_points,
+        harvested=remote,
+    )
+    offline = _note_offline_replay(record, selected, len(corner_points), artifacts_dir)
+    return (
+        version,
+        remote,
+        record.history if record else None,
+        offline,
+        environment(retry_errored, selected, checkpoint),
+    )
+
+
 def reuse_record(
     artifacts_dir: str,
     checkpoint: _Checkpoint,
@@ -40,6 +84,8 @@ def reuse_record(
     netlist_sha: str | None,
     request: dict[str, Any],
     pre_completed: dict[str, dict[str, Any]],
+    *,
+    retry_errored: bool,
 ) -> ReusedRecord | None:
     """Load the completion record under ``artifacts_dir`` into
     ``pre_completed`` and the checkpoint, or ``None`` when there is none (an
@@ -54,7 +100,7 @@ def reuse_record(
     )
     if loaded is None:
         map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-        if not os.path.isfile(map_path):
+        if not retry_errored and not os.path.isfile(map_path):
             sim_batch_shards.prepare_unsharded_checkpoint(
                 pre_completed, checkpoint, corner_points
             )
@@ -72,24 +118,122 @@ def reuse_record(
             f"unit(s) of a completed run from {path}; {reopened} re-opened "
             "unit(s) stay outstanding"
         )
-    else:
-        print_diagnostic(
-            f"klt sim: --resume reused all {len(corners)} unit(s) of a "
-            f"completed run from {path}; nothing submitted"
-        )
     return ReusedRecord(engine_version, remote, history, reopened)
+
+
+def _note_offline_replay(
+    record: ReusedRecord | None, retried: list[str], count: int, artifacts_dir: str
+) -> bool:
+    """Report a full replay only after retry selection is complete."""
+    if record is None or record.reopened or retried:
+        return False
+    from .sim_batch_complete import record_path
+
+    print_diagnostic(
+        f"klt sim: --resume reused all {count} unit(s) of a completed run "
+        f"from {record_path(artifacts_dir)}; nothing submitted"
+    )
+    return True
+
+
+def _harvest_receipt(
+    artifacts_dir: str,
+    checkpoint: _Checkpoint,
+    pre_completed: dict[str, dict[str, Any]],
+    **job_kwargs: Any,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Keep harvested receipt results before choosing new work or retiring the job."""
+    from .sim_batch_resume import _corner_ran, _record_batch_checkpoint
+    from .sim_batch_resume_receipt import collect_before_retry
+    from .sim_batch_shards import stopped_by_limit
+
+    result = collect_before_retry(
+        artifacts_dir=artifacts_dir, completed=pre_completed, **job_kwargs
+    )
+    if result is None:
+        return None, None
+    corners, version, remote = result
+    ran = {corner["corner_id"]: corner for corner in corners if _corner_ran(corner)}
+    # A previous plain resume could have included a limit-stopped corner in
+    # this paid job. Use its newer result before considering that corner again.
+    missing = ran.keys() - pre_completed.keys()
+    new = {
+        unit: corner
+        for unit, corner in ran.items()
+        if unit in missing or stopped_by_limit(pre_completed[unit])
+    }
+    remote = {**(remote or {}), "corner_ids": list(ran), "resumed": True}
+    # A ceiling kill still affects the verdict when this invocation recovered
+    # new corners from it. Confirming results already checkpointed does not.
+    if "recovered_corners" in remote:
+        remote["recovered_corners"] = len(missing)
+    _record_batch_checkpoint(checkpoint, "batch", list(new.values()), version, remote)
+    pre_completed.update(new)
+    return version, {"fleet": [remote]}
+
+
+def harvest_after_record(
+    *,
+    record: ReusedRecord | None,
+    retry_errored: bool,
+    batch_netlist: BatchNetlist | None,
+    resume: bool | None,
+    backend: str,
+    checkpoint: _Checkpoint | None,
+    dry_run: bool,
+    submit_only: bool,
+    attach_job_id: str | None,
+    artifacts_dir: str,
+    corner_points: list[CornerPoint],
+    pre_completed: dict[str, dict[str, Any]],
+    **job_kwargs: Any,
+) -> tuple[str | None, dict[str, Any] | None, ReusedRecord | None]:
+    """Harvest retained jobs before selecting which units still need dispatch."""
+    from . import sim_batch_resume
+
+    version, environment = sim_batch_resume.maybe_harvest_resume_shards(
+        resume=resume,
+        backend=backend,
+        checkpoint=checkpoint,
+        dry_run=dry_run,
+        submit_only=submit_only,
+        attach_job_id=attach_job_id,
+        artifacts_dir=artifacts_dir,
+        corner_points=corner_points,
+        pre_completed=pre_completed,
+        **job_kwargs,
+    )
+    if (
+        retry_errored
+        and checkpoint is not None
+        and not dry_run
+        and (pre_completed or record is not None or checkpoint.retried_units)
+    ):
+        receipt_version, receipt_env = _harvest_receipt(
+            artifacts_dir,
+            checkpoint,
+            pre_completed,
+            corner_points=corner_points,
+            batch_netlist=batch_netlist,
+            **job_kwargs,
+        )
+        version = receipt_version or version
+        environment = sim_batch_resume.merge_resume_environment(
+            environment, receipt_env
+        )
+    return carry(record, version, environment)
 
 
 def carry(
     record: ReusedRecord | None,
     version: str | None,
     environment: dict[str, Any] | None,
-) -> tuple[str | None, dict[str, Any] | None, None]:
+) -> tuple[str | None, dict[str, Any] | None, ReusedRecord | None]:
     """What ``reuse_or_harvest`` returns once its harvest ran: ``(version,
     environment, history)`` unchanged without a re-opened record; otherwise
     the record's engine version when the harvest brought none, and its jobs
     ahead of the harvested and dispatched ones in one ``fleet[]``, as a live
-    shard map's are. The history starts afresh, as for any run that submits."""
+    shard map's are. Its history is carried into the new round."""
     if record is None:
         return version, environment, None
     from .sim_batch_resume import merge_resume_environment  # deferred
@@ -100,5 +244,5 @@ def carry(
     return (
         version or record.version,
         merge_resume_environment(remote, environment),
-        None,
+        record,
     )

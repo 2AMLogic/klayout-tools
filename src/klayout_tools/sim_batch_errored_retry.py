@@ -139,6 +139,8 @@ def reopen(
     pre_completed: dict[str, dict[str, Any]],
     checkpoint: _Checkpoint | None,
     corner_points: list[CornerPoint],
+    *,
+    harvested: dict[str, Any] | None = None,
 ) -> list[str]:
     """``--resume --retry-errored``'s selection step, run once ``pre_completed``
     holds everything the resume reused. Re-opens the units that ran and
@@ -158,8 +160,9 @@ def reopen(
 
     artifacts_dir = checkpoint.directory
     record = record_path(artifacts_dir)
-    _refuse_receipt_only(artifacts_dir, pre_completed, record)
     attempts = checkpoint.retried_units
+    if not attempts:
+        _refuse_receipt_only(artifacts_dir, pre_completed, record)
     errored = [
         point.corner_id
         for point in corner_points
@@ -168,7 +171,7 @@ def reopen(
     ]
     selected = [unit for unit in errored if attempts.get(unit, 0) < MAX_ATTEMPTS]
     if selected:
-        _supersede_jobs(artifacts_dir, set(selected))
+        _supersede_jobs(artifacts_dir, set(selected), harvested)
         for unit in selected:
             del pre_completed[unit]
             checkpoint.completed.pop(unit, None)
@@ -226,20 +229,26 @@ def _refuse_receipt_only(
         )
 
 
-def _supersede_jobs(artifacts_dir: str, reopened: set[str]) -> None:
+def _supersede_jobs(
+    artifacts_dir: str, reopened: set[str], harvested: dict[str, Any] | None
+) -> None:
     """Mark, before the ledger is written, each retained job whose report of a
     re-opened unit the retry replaces. Neither the harvest nor the dispatch
     takes a marked job up again; the retry's job is recorded unmarked.
 
-    In the shard map these are the entries listing a re-opened unit. A submit
-    receipt keeps only a digest of its job's units, so it is marked whatever it
-    names: ``--resume`` takes its job only for exactly those units, and this
-    dispatch holds a re-opened unit the job either reported or never had. A
-    file that cannot be marked stops the run before anything is submitted."""
+    A single-job receipt is marked only when collection or the completion
+    record identifies its job as a source of a reopened result. In particular,
+    a receipt for different units may still be needed to recover paid work."""
     from . import sim_batch  # deferred: it imports this module
     from .sim_batch_shard_map import _publish_batch_json, recorded_units
 
     stamp = datetime.now(timezone.utc).isoformat()
+    remote = harvested or {}
+    receipt_sources = {
+        job.get("job_id")
+        for job in remote.get("fleet", [remote])
+        if job and not reopened.isdisjoint(job.get("corner_ids") or ())
+    }
     for name, what in (
         (sim_batch.BATCH_SHARDS_FILENAME, "shard map"),
         (sim_batch.BATCH_RECEIPT_FILENAME, "submit receipt"),
@@ -254,8 +263,10 @@ def _supersede_jobs(artifacts_dir: str, reopened: set[str]) -> None:
                 for entry in document["shards"]:
                     if not reopened.isdisjoint(recorded_units(entry) or ()):
                         entry[SUPERSEDED_FIELD] = stamp
-            else:
+            elif document.get("job_id") in receipt_sources:
                 document[SUPERSEDED_FIELD] = stamp
+            else:
+                continue
             _publish_batch_json(path, document)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise _record_error(path, exc, what) from exc
