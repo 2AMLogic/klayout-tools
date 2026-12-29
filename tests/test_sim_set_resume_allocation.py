@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch, sim_batch_resume, sim_set, sim_set_member
+from klayout_tools import sim, sim_batch, sim_batch_harvest, sim_set, sim_set_member
 from klayout_tools.sim_batch_observer import FleetAllocations, current_job_observer
 from test_sim_batch import _CAPACITY_REFUSAL, _config, _FakeClock
 from test_sim_batch_fleet_status import AT, instance, inventory
@@ -92,7 +92,7 @@ def test_resume_keeps_confirmed_shards_while_inventory_is_empty(
     path = Path(_setup(tmp_path, monkeypatch, fleet, poll_timeout=0.3))
     _clocked_polls(monkeypatch, clock)
     monkeypatch.setattr(sim_batch, "_abortable_sleep", lambda _abort: clock.sleep)
-    monkeypatch.setattr(sim_batch_resume, "_STATUS_READ_BACKOFF_S", 0)
+    monkeypatch.setattr(sim_batch_harvest, "_STATUS_READ_BACKOFF_S", 0)
     request = json.loads(path.read_text())
     request["corners"] = {"temperature_c": [27, 50]}
     request["batch"].update(max_units_per_job=1, max_concurrent_jobs=1)
@@ -203,7 +203,7 @@ def test_resumed_shard_remembers_inventory_seen_before_its_attach(
     path = Path(_setup(tmp_path, monkeypatch, fleet, poll_timeout=0.3))
     _clocked_polls(monkeypatch, clock)
     monkeypatch.setattr(sim_batch, "_abortable_sleep", lambda _abort: clock.sleep)
-    monkeypatch.setattr(sim_batch_resume, "_STATUS_READ_BACKOFF_S", 0)
+    monkeypatch.setattr(sim_batch_harvest, "_STATUS_READ_BACKOFF_S", 0)
     request = json.loads(path.read_text())
     request["corners"] = {"temperature_c": [27, 50]}
     request["batch"].update(max_units_per_job=1, max_concurrent_jobs=1)

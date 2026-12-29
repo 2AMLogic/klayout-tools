@@ -127,6 +127,89 @@ needs a Rust toolchain (`cargo`/`rustc`) — which is exactly why it is
 **optional** rather than a hard dependency: every other `klt` verb stays
 installable with no Rust toolchain in sight.
 
+### Checking availability
+
+`klt mom --help` ends with a `native solver:` section that says whether
+`klt_mom_native` is `available` or `unavailable` in the interpreter running
+`klt`, and names that interpreter. It needs no layout or spec file and exits
+`0` either way. When unavailable, it also shows why the import failed (missing
+module, or a binary the loader rejects) and prints an install command using
+the matching source.
+
+### From an installed build
+
+Building from source needs:
+
+- a Rust toolchain (`cargo`/`rustc`, from <https://rustup.rs>) on `PATH`;
+- `git` on `PATH` when fetching the source from GitHub. pip or uv fetches
+  the source at the recorded commit and installs the `maturin` build backend.
+
+When the build records a commit, run the command that `klt mom --help`
+prints. It installs from that commit into the interpreter running `klt`.
+
+```bash
+/path/to/klt/python -m pip install --force-reinstall \
+  "klt-mom-native @ git+https://github.com/2AMLogic/klayout-tools@<commit>#subdirectory=native/mom"
+```
+
+In an environment without pip, help prints the equivalent
+`uv pip install --python /path/to/klt/python --reinstall-package klt-mom-native ...`
+command. Both commands replace an existing installation whose binary fails
+to load. Run `klt mom --help` again to confirm it reports `available`.
+
+If the build has no recorded commit, unpack the source archive used to build
+it and run the command printed by help from the archive root. The command
+installs from `./native/mom`. If the matching source is unavailable, install
+`klayout-tools` and the extension from the same known checkout or revision.
+
+`uv tool upgrade` or `uv tool install --reinstall` rebuilds a tool
+environment and can drop a package added that way. To record it as part of
+the tool, or to use `uvx` (whose environments are cached and disposable),
+pass the same requirement with `--with`. Take both values from one
+`klt version --format json` report, so the two builds match: `<commit>` is its
+`git_commit` and `<reinstall_spec>` is its `reinstall_spec`. This recipe
+requires both fields to be populated. If either is missing, pick a known
+revision for `<commit>` and use
+`git+https://github.com/2AMLogic/klayout-tools@<commit>` as `<reinstall_spec>`.
+
+```bash
+uv tool install --reinstall "<reinstall_spec>" \
+  --with "klt-mom-native @ git+https://github.com/2AMLogic/klayout-tools@<commit>#subdirectory=native/mom"
+
+uvx --from "<reinstall_spec>" \
+  --with "klt-mom-native @ git+https://github.com/2AMLogic/klayout-tools@<commit>#subdirectory=native/mom" \
+  klt mom --help
+```
+
+To confirm the solver runs, save this as `plate.py`, run it with the same
+interpreter, then solve the two plates it writes:
+
+```python
+import json
+
+import klayout.db as kdb
+
+layout = kdb.Layout()
+cell = layout.create_cell("TOP")
+for layer in (1, 2):  # two 10 um x 10 um plates
+    cell.shapes(layout.layer(layer, 0)).insert(kdb.Box(0, 0, 10000, 10000))
+layout.write("plates.gds")
+
+stackup = [
+    {"layer": "1/0", "conductor": "top", "z0_um": 1.0, "z1_um": 1.0},
+    {"layer": "2/0", "conductor": "bottom", "z0_um": 0.0, "z1_um": 0.0},
+]
+with open("plates.mom.json", "w") as handle:
+    json.dump({"background_permittivity": 3.9, "stackup": stackup}, handle)
+```
+
+```bash
+/path/to/klt/python plate.py
+klt mom plates.gds plates.mom.json
+```
+
+### From a repo checkout
+
 ```bash
 # From a repo checkout, with a Rust toolchain installed. `mom` is a PEP 735
 # dependency group in the top-level pyproject.toml, resolved from native/mom/
@@ -159,9 +242,9 @@ maturin develop --release   # builds + installs into the active venv
 > rather than reinstalling the venv, which does not help. Same override, same
 > reason, on every crate under [`native/`](../../native/README.md#release-profile-why-every-crate-sets-debug--1).
 
-If `klt_mom_native` cannot be imported, `klt mom` fails cleanly with exit
-code `1` and a message pointing back to this section — never a bare
-`ImportError` traceback.
+If `klt_mom_native` cannot be imported, a `klt mom` solve fails cleanly with
+exit code `1` and a message pointing back to this section and to
+`klt mom --help` — never a bare `ImportError` traceback.
 
 ### Running the Rust tests
 

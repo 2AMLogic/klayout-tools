@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from . import sim_batch_observer
-from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchError
+from .sim_batch_contract import BatchError
 from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
@@ -69,7 +69,7 @@ def run_paid_launch(
                 result = _run_checked(
                     run,
                     argv,
-                    _BATCH_LAUNCH_TIMEOUT_S,
+                    config.launch_timeout_s,
                     "batch-fleet-provision.sh launch",
                     classify=_classify_launch_failure,
                     launch_profile=config.image_profile,

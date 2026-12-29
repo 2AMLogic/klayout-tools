@@ -276,10 +276,8 @@ def test_pyproject_registers_the_build_hook():
     """Without this registration the hook never runs, and every wheel would
     silently report an unknown identity.
 
-    Asserted against the raw text rather than a parsed table so the check runs
-    on 3.10 too (`tomllib` is stdlib only from 3.11, PEP 680) -- a
-    registration this load-bearing must not be verified on some interpreters
-    only.
+    Asserted against the raw text rather than a parsed table, so verifying a
+    load-bearing registration never depends on a TOML parse succeeding.
     """
     pyproject = (_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "[tool.hatch.build.hooks.custom]" in pyproject

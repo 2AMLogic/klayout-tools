@@ -31,7 +31,7 @@ import contextlib
 import errno
 import os
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from . import _warn, sim_batch_receipt, sim_batch_shard_map
@@ -147,7 +147,7 @@ def write_submit_record(
         "region": config.region,
         "profile": config.profile,
         "request_sha256": request_sha256,
-        "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "started_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     if token is not None:
         record["submit_token"] = token

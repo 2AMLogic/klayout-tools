@@ -341,7 +341,7 @@ the reviewer-side check.
   `uvx --from "klayout-tools[functional-verification] @ <url-or-version>"
   klt functional-verification ...`. It is never a traceback — the same posture `klt synthesize`
   takes toward a missing `yosys` binary. The extra installs on every Python
-  this project supports, 3.10 through 3.14; its old `python_version <
+  this project supports, 3.11 through 3.14; its old `python_version <
   "3.14"` marker was dropped in issue #2593 once cocotb 2.1.0 added 3.14
   support.
 - **`iverilog`** or **`verilator`** (plus `verilator_coverage` for coverage
@@ -1836,14 +1836,15 @@ the same **delay-value** bound as the alias-port class above:
 
 - An entry is dropped only when *every* `min:typ:max` member of *every*
   rvalue it carries is zero. An entry with a non-zero delay at any corner
-  stays in the SDF. If it targets a non-survivor, it still fails the
-  diagnostic gate with exit 1.
+  stays in the SDF. If it targets a non-survivor, the run still fails with
+  exit 1 (before the build when the netlist shows it; see below).
 - The destination must be a *physical-only* instance. An entry onto an
   ordinary `specify`-bearing standard cell — the general shape (b) case,
   which on a fanout-above-1 port-bit net fails whenever it is not the
   last-declared instance's entry (issue #5705) — is **not** covered by
   this exemption and still fails the run loudly; that
-  remains an open Icarus limitation, not something this drop papers over.
+  remains an open Icarus limitation, not something this drop papers over
+  (see the pre-build refusal below).
 - Only `INTERCONNECT` entries are eligible, and only entries whose *source*
   is a bit-selected top-level input port (the one shape this failure was
   observed on).
@@ -1864,6 +1865,29 @@ The normalized copy is written as a build artifact,
 `.klt/functional-verification/klt_sdf_physical_only_dropped.sdf`;
 `environment.sdf.file` still reports the caller's own SDF path, unchanged,
 as its `{path, scope, sha256}` envelope (#5784).
+
+**A non-zero delay that a fanned-out input bus bit cannot take is refused
+before the build** (issue #11990). After the drops above, `klt` reads the
+instance connections of the SDF's root module and refuses the run (exit 1)
+when a non-zero `INTERCONNECT` runs from a bit of a top-level input bus to
+`<instance>.<pin>` and a **later-declared instance** is connected to the same
+bit. Icarus 13.0 gives the bit's only interconnect modpath to the later load,
+so that entry can never annotate, in any SDF order. The message names each
+port bit and sink (`in_bus[0] → sub/inst_a.B`), and `error.sdf.dropped`
+carries the accounting of the earlier drops. "Non-zero" means any
+`min:typ:max` member, whatever the selected corner. Fanout is counted in the
+netlist, not in SDF entries. To fix it, insert a buffer on that bit so every
+load is driven by the buffer's output pin, then regenerate the SDF.
+
+The check refuses only what the netlist proves. An entry onto the
+last-declared instance, or on a bit with one load, runs. The following are
+left to the post-run diagnostic gate, which still fails any entry Icarus
+rejects: two pins of the last-declared instance on one bit (the cell model
+decides which one annotates), loads reached through an `assign` alias, a
+concatenation or a whole-bus connection, a sink deeper than
+`<instance>.<pin>`, and a netlist outside the gate-level parser's grammar
+(for example one carrying `(* ... *)` attributes, `#(...)` parameters or
+`` `ifdef``).
 
 **An `IOPATH` onto an `ifnone` edge-sensitive-only arc is dropped before
 annotation, counted, and its arcs named** (issue #2885). The gf180mcu
@@ -3140,7 +3164,7 @@ For scoring commands, a pass also requires a zero runner exit. See [Caller-score
 | Code | Meaning |
 | --- | --- |
 | `0` | At least one test executed and every executed test passed (`status: "pass"`); skipped tests are allowed. |
-| `1` | Failed to run — bad request, a `request.requires_tools` entry that is unmet (`error.code` `missing_tool`; `error.unmet_tools` lists every unmet tool with what was wanted and what was found, and no build starts), unresolvable RTL source or testbench module, a `pdk` block that cannot resolve cell models (`error.code` `pdk_no_verilog_view`, `pdk_no_cell_models`, `pdk_ambiguous_install`, or — against an `options.from_synthesize` report's deck — `pdk_cell_library_mismatch`; see "Gate-level cell models: `request.pdk`"), coverage requested on an engine that has none, `options.sdf` on an engine (or an Icarus older than 13.0) that has no usable `$sdf_annotate` path, `options.sdf` alongside a `FUNCTIONAL` define, an unresolvable/unreadable SDF file, an SDF annotation that did not fully apply (`SDF WARNING`/`SDF ERROR` in the transcript; the error envelope then also carries `error.sdf.dropped` — the same per-class `{count, reason[, arcs]}` shape the success path reports as `environment.sdf.dropped` — omitted when no class was dropped, so the fidelity accounting survives the refusal instead of having to be reconstructed from the outdir's intermediate SDFs), `options.trace` requested but the run produced no waveform file, a bad `options.initial_state` (bad shape, `verilator`, a state element it cannot drive, an ambiguous clock, a DUT it cannot locate inside a Verilog bench), missing cocotb/simulator install, build or elaboration error, simulator crash, no `results.xml` produced, or a regression that registered zero tests or skipped every test. |
+| `1` | Failed to run — bad request, a `request.requires_tools` entry that is unmet (`error.code` `missing_tool`; `error.unmet_tools` lists every unmet tool with what was wanted and what was found, and no build starts), unresolvable RTL source or testbench module, a `pdk` block that cannot resolve cell models (`error.code` `pdk_no_verilog_view`, `pdk_no_cell_models`, `pdk_ambiguous_install`, or — against an `options.from_synthesize` report's deck — `pdk_cell_library_mismatch`; see "Gate-level cell models: `request.pdk`"), coverage requested on an engine that has none, `options.sdf` on an engine (or an Icarus older than 13.0) that has no usable `$sdf_annotate` path, `options.sdf` alongside a `FUNCTIONAL` define, an unresolvable/unreadable SDF file, a non-zero `INTERCONNECT` delay a fanned-out input bus bit cannot take (refused before the build, with the same `error.sdf.dropped`), an SDF annotation that did not fully apply (`SDF WARNING`/`SDF ERROR` in the transcript; the error envelope then also carries `error.sdf.dropped` — the same per-class `{count, reason[, arcs]}` shape the success path reports as `environment.sdf.dropped` — omitted when no class was dropped, so the fidelity accounting survives the refusal instead of having to be reconstructed from the outdir's intermediate SDFs), `options.trace` requested but the run produced no waveform file, a bad `options.initial_state` (bad shape, `verilator`, a state element it cannot drive, an ambiguous clock, a DUT it cannot locate inside a Verilog bench), missing cocotb/simulator install, build or elaboration error, simulator crash, no `results.xml` produced, or a regression that registered zero tests or skipped every test. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | At least one test failed or the scoring command returned nonzero with a valid summary (`status: "fail"`). |
 
