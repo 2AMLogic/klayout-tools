@@ -51,9 +51,10 @@ def _stall(pid_file: Path, how: str = "sleep"):
     def stalled(*args, **kwargs):
         pid_file.write_text(str(os.getpid()))
         if how == "native":
-            # One C call that keeps the interpreter out of its eval loop, as a
-            # long KLayout call does: only killing the process ends it.
-            re.match(r"(a+)+$", "a" * 40 + "b")
+            # One C call that keeps the interpreter out of its eval loop for far
+            # longer than the test allows, as a long KLayout call does: only
+            # killing the process ends it.
+            sum(range(10**11))
         time.sleep(600)
 
     return stalled

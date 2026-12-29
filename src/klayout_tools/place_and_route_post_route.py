@@ -189,7 +189,11 @@ class _MergeProgress:
         """Open pass ``name``: on disk and on stderr before it runs, timed
         and closed when it returns, when the current pass is again the one
         enclosing it. A pass that raises stays the current one and is not
-        among the finished."""
+        among the finished.
+
+        Takes no lock: the only call from another thread is a marked pass's
+        follower, made while the caller's thread is parked on the child and
+        joined before it goes on. A new caller has to keep it that way."""
         enclosing, self._current = self._current, name
         self._write("in_progress")
         started = time.monotonic()
@@ -343,7 +347,9 @@ def post_route_marked_pass(name: str, path: str | None) -> Iterator[None]:
     before that part and the second after it. A thread polls for the two,
     because the block itself is waiting on the child. A child that ends in
     between leaves ``name`` the current pass. Both files are removed before
-    and after. A no-op when ``path`` is ``None``.
+    and after. A run killed outright (a job ceiling) can leave them beside
+    ``path``; they are not outputs, and the next run removes them. A no-op
+    when ``path`` is ``None``.
     """
     if path is None:
         yield
