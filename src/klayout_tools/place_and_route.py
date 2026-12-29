@@ -937,7 +937,6 @@ def _run_single_corner(
 
         split_cuts_warnings = _split_cuts.input_warnings(power, tech_lef)
         stage_index = STAGE_ORDER.index(target_stage)
-        stages_to_run = STAGE_ORDER[: stage_index + 1]
 
         _validate_stage_prerequisites(
             stage_index=stage_index,
@@ -970,7 +969,7 @@ def _run_single_corner(
     liberty_warning_lines: list[str] = []
     lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
-    for stage in stages_to_run:
+    for stage in STAGE_ORDER[: stage_index + 1]:
         clocks = clocks.timed_after(stages)  # issue #10681
         script_path = stage_script_path(output_dir, hdl_toplevel, stage)
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
