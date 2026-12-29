@@ -20,10 +20,10 @@ from klayout_tools import (
     equiv_fsm_sync,
     equiv_opaque_interface,
 )
-from klayout_tools._yosys_script import read_json_lines
+from klayout_tools._yosys_script import read_json_lines, write_json_lines
 from klayout_tools.equiv_artifacts import publish_cut_design
 from klayout_tools.equiv_errors import EquivError
-from klayout_tools.equiv_fsm_design import ProofPlan
+from klayout_tools.equiv_fsm_design import ProofPlan, proof_autoidx
 from klayout_tools.equiv_rtlil_names import resolve_names
 from test_equiv_opaque_cut import _parameterized_request
 
@@ -213,50 +213,64 @@ def _registers(tmp_path, *names, earlier):
     ],
     ids=["proof", "search"],
 )
-def test_the_name_counter_is_raised_before_clk2fflogic(tmp_path, compose):
-    design = _registers(tmp_path, "a", earlier="$auto$earlier$1000000028")
-    plan = ProofPlan(signals=[], resets={}, reset_nets={}, faithful=[], implied_nets={})
+def test_the_name_counter_is_restored_before_import(tmp_path, compose):
+    design = tmp_path / "design with spaces.json"
+    plan = ProofPlan([], {}, {}, [], {}, autoidx=2_130_706_451)
 
     lines = compose(str(design), plan)
 
-    assert "autoidx 1000000029" in lines[: lines.index("clk2fflogic")]
+    assert lines[:4] == [
+        "read_rtlil <<EOT",
+        "autoidx 2130706451",
+        "EOT",
+        f'read_json "{design}"',
+    ]
+    assert "clk2fflogic" in lines[4:]
 
 
-def test_the_name_counter_ignores_what_it_cannot_have_given_out(tmp_path):
-    design = tmp_path / "design.json"
-    design.write_text(
-        r'["$paramod$93847561029a\\m", "$x$4294967296", "$y$2147483647", "$z$7_Y"]',
-        encoding="utf-8",
-    )
-
-    assert "autoidx 8" in read_json_lines(design)
-
-
-@pytest.mark.parametrize("content", [None, '{"modules": {}}'], ids=["absent", "none"])
-def test_a_design_with_no_numbered_name_is_only_loaded(tmp_path, content):
-    design = tmp_path / "design.json"
-    if content is not None:
-        design.write_text(content, encoding="utf-8")
-
-    assert read_json_lines(design) == [f"read_json {design}"]
+@pytest.mark.parametrize("stdout", ["", "autoidx 1\nautoidx 2\n"])
+def test_a_missing_or_ambiguous_counter_is_reported(stdout):
+    assert "did not report a unique" in proof_autoidx(stdout, {})
 
 
 @needs_yosys
-def test_a_second_load_does_not_repeat_the_names_of_the_first(tmp_path):
-    design = _registers(tmp_path, "a", "b", earlier="$auto$earlier$1000000028")
-    first, dump = tmp_path / "first.json", tmp_path / "out.il"
+@pytest.mark.parametrize("seed", [1_000_000_028, 2_130_706_427])
+def test_a_second_load_does_not_repeat_the_names_of_the_first(tmp_path, seed):
+    design = _registers(tmp_path, "a", "b", earlier="$auto$earlier$7")
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
 
     def run(*lines):
         script = tmp_path / "load.ys"
         script.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        subprocess.run(["yosys", "-q", "-s", str(script)], check=True, timeout=60)
+        return subprocess.run(
+            ["yosys", "-Q", "-T", "-s", str(script)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout
 
-    lower_one = ["select m/a", "clk2fflogic", "select -clear"]
-    run(*read_json_lines(design), *lower_one, f"write_json {first}")
-    run(*read_json_lines(first), "clk2fflogic", f"write_rtlil {dump}")
+    def generated(path):
+        module = json.loads(path.read_text(encoding="utf-8"))["modules"]["m"]
+        return {
+            int(name.rsplit("$", 1)[1])
+            for name in (*module["cells"], *module["netnames"])
+            if name.startswith("$auto$") and "clk2fflogic.cc" in name
+        }
 
-    made = re.findall(
-        r"clk2fflogic\.cc\S*\$(\d+)", resolve_names(dump.read_text(encoding="utf-8"))
+    stdout = run(
+        *read_json_lines(design, seed),
+        "select m/a",
+        "clk2fflogic",
+        "select -clear",
+        *write_json_lines(first),
     )
-    assert made
-    assert min(map(int, made)) > 1_000_000_028
+    counter = proof_autoidx(stdout, json.loads(first.read_text(encoding="utf-8")))
+    before = generated(first)
+    assert isinstance(counter, int) and seed <= min(before) <= max(before) < counter
+    if seed == 2_130_706_427:
+        assert min(before) < 2_130_706_432 <= max(before)
+
+    run(*read_json_lines(first, counter), "clk2fflogic", *write_json_lines(second))
+    after = generated(second)
+    assert before < after and min(after - before) >= counter

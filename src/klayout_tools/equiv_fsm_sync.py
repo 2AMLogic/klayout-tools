@@ -211,7 +211,7 @@ def search_lines(json_path: str, plan: ProofPlan) -> list[str]:
     """The search: one ``sat`` model query per candidate and number of edges,
     asking for a start the hold leaves undefined."""
 
-    lines = [*read_json_lines(json_path), "clk2fflogic"]
+    lines = [*read_json_lines(json_path, plan.autoidx), "clk2fflogic"]
     for edges, alias, level, _ in search_queries(plan):
         lines.append(
             f"sat -seq {2 * edges} -set-init-undef -enable_undef -set-def-inputs"
