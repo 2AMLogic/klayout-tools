@@ -20,7 +20,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ._power_mesh import _model_box_polygon, _model_mesh_polygon
+from ._power_mesh import (
+    _model_box_polygon,
+    _model_centreline_polygon,
+    _model_mesh_polygon,
+)
+from ._power_octilinear import has_diagonal_edges, plan_octilinear
 from ._unionfind import UnionFind
 from .resistor_mesh import decompose_manhattan_polygon, rails_under_via
 
@@ -213,6 +218,63 @@ def _add_via_edges(
             )
 
 
+def _model_polygon(
+    polygon: Any,
+    entry: dict[str, Any],
+    dbu: float,
+    add_node: Any,
+    add_edge: Any,
+    max_decomposition_cells: int,
+    tallies: dict[str, int],
+) -> tuple[list[tuple[str, float, float]], str | None]:
+    """One merged metal polygon's resistors: ``(endpoints, None)``, or ``([],
+    unsolved_reason)`` when it cannot be modelled. A box is one edge; a
+    polygon with only axis-aligned edges a rectangle mesh; one with diagonal
+    edges a centreline graph (issue #11992). ``tallies`` counts the last two."""
+    if polygon.is_box():
+        return _model_box_polygon(polygon.bbox(), entry, dbu, add_node, add_edge), None
+    if has_diagonal_edges(polygon):
+        plan, reason = plan_octilinear(polygon, max_decomposition_cells, dbu)
+        if plan is None:
+            return [], (
+                f"a {entry['name']} segment with 45-degree or other "
+                f"non-Manhattan edges could not be modelled -- {reason}"
+            )
+        tallies["polygons"] += 1
+        tallies["runs"] += len(plan.segments) // 2
+        return _model_centreline_polygon(plan, entry, dbu, add_node, add_edge), None
+    cells, reason = decompose_manhattan_polygon(polygon, max_decomposition_cells)
+    if cells is None:
+        return [], (
+            f"a non-rectangular {entry['name']} segment could not be "
+            f"decomposed into rectangles -- {reason}"
+        )
+    tallies["segments"] += 1
+    tallies["cells"] += len(cells)
+    return _model_mesh_polygon(cells, entry, dbu, add_node, add_edge), None
+
+
+def _warn_how_modelled(
+    tallies: dict[str, int], net_name: str, island_id: str, warnings: list[str]
+) -> None:
+    """Say in ``warnings`` which models an island's non-rectangular polygons
+    got."""
+    prefix = f"power net {net_name!r} island {island_id!r}: "
+    if tallies["segments"]:
+        warnings.append(
+            f"{prefix}{tallies['segments']} non-rectangular segment(s) decomposed "
+            f"into {tallies['cells']} rectangular sub-segment(s) -- "
+            "resistance is modelled per sub-segment, not from a bounding box"
+        )
+    if tallies["polygons"]:
+        warnings.append(
+            f"{prefix}octilinear (45-degree) resistor model applied to "
+            f"{tallies['polygons']} segment(s), as {tallies['runs']} straight "
+            "run(s) -- resistance is modelled along each centreline at the width "
+            "perpendicular to it, with bends and junctions lumped to a point"
+        )
+
+
 def _build_island_network(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
@@ -321,28 +383,21 @@ def _build_island_network(
             }
         )
 
-    decomposed = {"segments": 0, "cells": 0}
+    tallies = {"segments": 0, "cells": 0, "polygons": 0, "runs": 0}
     for entry in stackup:
         region = l2n.polygons_of_net(net, layer_index[entry["name"]]).merged()
         for polygon in region.each():
-            if polygon.is_box():
-                endpoints = _model_box_polygon(
-                    polygon.bbox(), entry, dbu, add_node, add_edge
-                )
-            else:
-                cells, reason = decompose_manhattan_polygon(
-                    polygon, max_decomposition_cells
-                )
-                if cells is None:
-                    return (
-                        [],
-                        [],
-                        f"a non-rectangular {entry['name']} segment could not be "
-                        f"decomposed into rectangles -- {reason}",
-                    )
-                decomposed["segments"] += 1
-                decomposed["cells"] += len(cells)
-                endpoints = _model_mesh_polygon(cells, entry, dbu, add_node, add_edge)
+            endpoints, reason = _model_polygon(
+                polygon,
+                entry,
+                dbu,
+                add_node,
+                add_edge,
+                max_decomposition_cells,
+                tallies,
+            )
+            if reason is not None:
+                return [], [], reason
             if endpoints:
                 # `region`/`bbox` scope each via tap's endpoint search to the
                 # polygon it lands on (issue #2259) -- see `rails_under_via`.
@@ -354,13 +409,7 @@ def _build_island_network(
                     }
                 )
 
-    if decomposed["segments"]:
-        warnings.append(
-            f"power net {net_name!r} island {island_id!r}: "
-            f"{decomposed['segments']} non-rectangular segment(s) decomposed "
-            f"into {decomposed['cells']} rectangular sub-segment(s) -- "
-            "resistance is modelled per sub-segment, not from a bounding box"
-        )
+    _warn_how_modelled(tallies, net_name, island_id, warnings)
 
     _add_via_edges(
         l2n,
