@@ -469,6 +469,9 @@ shell line inside a driver script.
 }
 ```
 
+A request with `"engine": "openrcx"` has a field set of its own — see
+["OpenRCX engine"](#openrcx-engine-spef-from-a-routed-def-issue-12076).
+
 A parasitics run, scoped to two nets:
 
 ```json
@@ -628,6 +631,10 @@ Everything in the rest of this document describes the default `klayout`
 engine unless it says otherwise. `--engine klayout` is the default, so every
 invocation and every report that predates the flag is unchanged by it: a
 curated-deck report carries no `engine` field at all.
+
+A third value, `"engine": "openrcx"`, exists only in a request document: it
+reads a routed DEF and writes SPEF. See
+["OpenRCX engine"](#openrcx-engine-spef-from-a-routed-def-issue-12076).
 
 ### `--engine klayout-runset` (issue #5481)
 
@@ -1235,6 +1242,145 @@ both pinning cases and their edge cases (`klayout_version: null`,
 `reinstall_spec: null`), and
 [`../json-contract.md`](../json-contract.md) → "Pinning the KLayout engine
 version" for the shared contract.
+
+## OpenRCX engine: SPEF from a routed DEF (issue #12076)
+
+`"engine": "openrcx"` in a [request document](#request-document) takes a
+routed DEF, not a GDSII/OASIS stream, and writes one SPEF per interconnect
+corner by running OpenROAD's OpenRCX (`extract_parasitics`) with the PDK's own
+rules file. It needs `openroad` on `$PATH`. It writes no SPICE netlist.
+
+```json
+{
+  "schema": "klt.extract.request/1",
+  "engine": "openrcx",
+  "file": "build/top_routed.def",
+  "lefs": ["pdk/sky130_fd_sc_hd.lef", "macros/sram.lef"],
+  "corners": {
+    "min": {
+      "tech_lef": "pdk/sky130_fd_sc_hd__min.tlef",
+      "rules": "pdk/rules.openrcx.sky130A.min.spef_extractor"
+    },
+    "nom": {
+      "tech_lef": "pdk/sky130_fd_sc_hd__nom.tlef",
+      "rules": "pdk/rules.openrcx.sky130A.nom.spef_extractor"
+    },
+    "max": {
+      "tech_lef": "pdk/sky130_fd_sc_hd__max.tlef",
+      "rules": "pdk/rules.openrcx.sky130A.max.spef_extractor"
+    }
+  },
+  "output_dir": "build/spef"
+}
+```
+
+```bash
+klt extract rcx.json --format json
+```
+
+| Field | Type | Meaning |
+| ----- | ---- | ------- |
+| `engine` | string | `"openrcx"` — required to select this engine. |
+| `file` | string | The routed DEF (plain text). **Required.** |
+| `lefs` | array\<string\> | **Required**, non-empty: the standard-cell LEF(s) and any macro LEF the DEF instantiates, read after the corner's tech LEF. |
+| `corners` | object | **Required**: any non-empty subset of `min` / `nom` / `max`, each `{"tech_lef": ..., "rules": ...}`. |
+| `output_dir` | string \| omitted | Where the SPEFs, the generated Tcl and `openroad-logs/` go. Default `.klt/openrcx/` next to the request (the current directory for the stdin and inline forms). |
+| `merge_via_res` | boolean \| omitted | Default `true`. `false` adds `-no_merge_via_res` (LibreLane's `RCX_MERGE_VIA_WIRE_RES`). |
+
+`schema` and `_comment` are accepted as for every request document. Paths
+resolve like the other request fields ([Relative paths](#relative-paths)).
+No other request field and no input flag applies; either is an error.
+
+**Nothing is inferred from a corner name.** PDKs ship several rules files per
+corner (sky130: `.magic`, `.spef_extractor`, `.calibre`; gf180mcu also an
+unsuffixed one), and tech LEFs per corner, so the request names both. They
+live under `$PDK_ROOT/<pdk>/libs.tech/librelane/` and
+`$PDK_ROOT/<pdk>/libs.ref/<library>/techlef/`; the PDK's
+`libs.tech/librelane/config.tcl` says which rules flavour LibreLane selects.
+
+### Which parasitic model this is
+
+| | `klt extract --parasitics --spef` | `engine: "openrcx"` |
+| --- | --- | --- |
+| Input | GDSII/OASIS | routed DEF + LEFs |
+| R and C | klt's curated per-deck tables, or `--parasitics-file` | capacitance (ground and coupling) from the OpenRCX rules file; wire and via resistance from the tech LEF (`-lef_res`) |
+| Interconnect corners | one model per run | one tech LEF + rules file per corner |
+
+The two are separate estimates of the same wires and are not expected to agree
+number for number. Neither replaces the other. `klt place-and-route`'s
+`post_route_spef` still uses the first.
+
+Each corner runs in its own OpenROAD session: `read_lef` (tech LEF first),
+`read_def`, `define_process_corner -ext_model_index 0 X`, `extract_parasitics
+-ext_model_file <rules> -lef_res`, `write_spef` — LibreLane's `rcx.tcl`
+recipe.
+
+### Report
+
+```json
+{
+  "schema_version": 8,
+  "engine": "openrcx",
+  "engine_version": "26Q3-1510-g6cb3f2b704",
+  "design": "top",
+  "def": { "path": "build/top_routed.def", "scope": "repo", "sha256": "sha256:..." },
+  "lefs": [{ "path": null, "scope": "external", "sha256": "sha256:..." }],
+  "merge_via_res": true,
+  "def_net_count": 10,
+  "corners": {
+    "nom": {
+      "spef": { "path": "build/spef/top_routed.nom.spef", "scope": "repo", "sha256": "sha256:..." },
+      "rules": { "path": null, "scope": "external", "sha256": "sha256:..." },
+      "tech_lef": { "path": null, "scope": "external", "sha256": "sha256:..." },
+      "net_count": 10,
+      "engine_log": { "...": "as klt sta's engine_log" }
+    }
+  },
+  "warnings": [],
+  "provenance": { "...": "the shared provenance block; input is the DEF" }
+}
+```
+
+- Files are named `<DEF file stem>.<corner>.spef` in `output_dir`.
+- Paths are the usual `{path, scope}` envelopes, never absolute. A SPEF whose
+  path is withheld (`scope: "external"`, for example outside any checkout)
+  also carries `request_dir_path`, relative to the request's directory, when
+  it lies below it.
+- `net_count` is the SPEF's `*D_NET` sections; `def_net_count` is the DEF's
+  `NETS` count (`null` without a `NETS` section).
+- `warnings` carries OpenRCX's `[WARNING RCX-...]` lines, prefixed with the
+  corner (except the notice that `-ext_model_file` is deprecated, which is
+  `klt`'s own choice of option), and a line for each corner with fewer SPEF
+  nets than the DEF declares. **A partly routed DEF is not an error**: OpenRCX
+  leaves the unrouted nets out, so check this.
+- A SPEF's `sha256` identifies that file. It does not reproduce across runs,
+  because OpenRCX writes a `*DATE` header. The input digests do.
+
+### Feeding `klt sta`
+
+The SPEFs go into [`klt sta`](sta.md)'s `spef` unedited, one file as a string
+or several as the `min`/`nom`/`max` map:
+
+```json
+"spef": {
+  "min": "build/spef/top_routed.min.spef",
+  "nom": "build/spef/top_routed.nom.spef",
+  "max": "build/spef/top_routed.max.spef"
+}
+```
+
+### Errors and limits
+
+Each of these is exit 1 with the usual error envelope, never a report: a DEF,
+LEF or rules file that is missing or unreadable; an unknown corner key; an
+OpenRCX failure (including a crash on a rules file for the wrong PDK); a run
+that writes no SPEF or a SPEF with no nets (OpenRCX exits 0 on an unrouted
+DEF); and an input that changes while the run is using it. SPEFs take their
+final names only when every requested corner succeeded, so a failed run
+leaves earlier SPEFs as they were. A second run on a busy `output_dir` is
+refused with `error.code` `outdir_locked`.
+
+`--backend batch` and `--check` do not support this engine; both refuse it.
 
 ## Deviation from the spike
 

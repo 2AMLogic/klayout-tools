@@ -14,6 +14,7 @@ from typing import Any
 
 from .._jsonnum import is_int
 from ..extract import REQUEST_SCHEMA, ExtractError, load_request_arg
+from ..extract_openrcx import OPENRCX_ENGINE
 from . import _request_document as reqdoc
 
 
@@ -183,6 +184,12 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
     reqdoc.check_schema(
         request, expected=REQUEST_SCHEMA, verb="extract", error_cls=ExtractError
     )
+    if request.get("engine") == OPENRCX_ENGINE:
+        # Issue #12076: a field set of its own (`lefs`, `corners`, ...), which
+        # `extract_openrcx` validates, so none of the mapping below applies.
+        reqdoc.reject_argv_flags(args, verb="extract", error_cls=ExtractError)
+        openrcx = {"engine": OPENRCX_ENGINE, "openrcx_request": (request, base_dir)}
+        return argparse.Namespace(**{**vars(args), **openrcx})
     reqdoc.check_known_fields(
         request, tuple(_REQUEST_FIELD_DESTS), verb="extract", error_cls=ExtractError
     )

@@ -11,7 +11,7 @@ NOT a stable contract across klayout versions or host platforms (issue #1063)
 'Anonymous net numbering' section.
 
 positional arguments:
-  file|request path to a GDSII or OASIS layout file, OR a `klt extract` request document (issue #1867): a path to a JSON file, '-' to read the request from stdin, or an inline JSON object string. The two forms share this slot and are told apart by value shape, never by position -- '-', a value starting with '{', or a file whose first non-whitespace byte is '{' is a request document; anything else is a layout path. A request document is mutually exclusive with this command's own flags, which it carries as fields instead -- see docs/cli/extract.md, 'Request document'. Omit when using --check (the input path is read from the committed report instead; give it alongside --check to override that recorded path, issue #2699)
+  file|request path to a GDSII or OASIS layout file, OR a `klt extract` request document (issue #1867): a path to a JSON file, '-' to read the request from stdin, or an inline JSON object string. The two forms share this slot and are told apart by value shape, never by position -- '-', a value starting with '{', or a file whose first non-whitespace byte is '{' is a request document; anything else is a layout path. A request document is mutually exclusive with this command's own flags, which it carries as fields instead -- see docs/cli/extract.md, 'Request document'. A request with engine 'openrcx' takes a routed DEF and writes SPEF ('OpenRCX engine'). Omit when using --check (the input path is read from the committed report instead; give it alongside --check to override that recorded path, issue #2699)
 
 options:
   -h, --help show this help message and exit
