@@ -96,6 +96,7 @@ from .lvs_batch_report import (
     bind_to_caller,
     pinned_members,
     staged_digests,
+    upgrade_legacy_report,
     verify_staged_inputs,
 )
 from .sim_errors import SimError
@@ -332,6 +333,7 @@ def collect_report(
         report = _batch_common.rewrite_runner_paths(
             report, runner_roots, submitted.tree.root
         )
+        report = upgrade_legacy_report(report, submitted.pinned)
         verify_staged_inputs(
             report,
             submitted.pinned,

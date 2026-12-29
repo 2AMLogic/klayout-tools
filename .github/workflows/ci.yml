@@ -350,6 +350,7 @@ jobs:
             scripts/install-fastcap.sh scripts/_install_common.sh
             scripts/patches/fastcap-2.0-modern-toolchain.patch
             src/klayout_tools/_native.py src/klayout_tools/mom.py src/klayout_tools/mom_spec.py
+            src/klayout_tools/mom_winding.py src/klayout_tools/mom_touchstone.py src/klayout_tools/cli/mom_cmd.py
             src/klayout_tools/yield_analysis.py src/klayout_tools/yield_base.py
             src/klayout_tools/yield_csv_control.py src/klayout_tools/yield_readers.py
             src/klayout_tools/yield_counts.py
@@ -366,6 +367,8 @@ jobs:
             tests/test_mom_peec_validation.py tests/test_mom_fullwave_validation.py
             tests/test_mom_cross_validation.py tests/test_mom_capacitance_oracle.py
             tests/test_mom_pypeec_cross_validation.py tests/test_mom_polygon_winding.py
+            tests/test_mom_winding_two_port.py tests/test_mom_python_contract.py tests/helpers/mom_winding_fixtures.py
+            examples/em/spiral_two_port/results.json
             tests/test_gen_spiral_inductor_mom.py tests/test_gen_spiral_inductor.py
             tests/test_gen_spiral_inductor_symmetric.py
             tests/test_gen_spiral_inductor_symmetric_recognition.py
@@ -454,8 +457,9 @@ jobs:
               tests/test_mom_fullwave_validation.py
               tests/test_mom_polygon_winding.py
               tests/test_gen_spiral_inductor_mom.py
+              tests/test_mom_winding_two_port.py tests/test_mom_python_contract.py
             extension_module: klt_mom_native
-            no_skip_message: "klt_mom_native did not install -- tests/test_mom.py would have skipped"
+            no_skip_message: "klt_mom_native did not install -- tests/test_mom.py and tests/test_mom_winding_two_port.py would have skipped"
           - crate: yield
             job_name: Native engines (Rust) — yield statistics
             dir: native/yield

@@ -1277,8 +1277,8 @@ def test_stubbed_run_reports_the_full_contract_shape(tmp_path, monkeypatch):
         "plusargs": [],  # default without testbench.plusargs (#6906)
         # Additive (issue #1002): `null` without `options.sdf` -- never mistakable.
         "sdf": None,
-        # Additive (issue #2998): `null` without `options.initial_state`.
-        "initial_state": None,
+        "initial_state": None,  # additive (#2998): null without initial_state
+        "runs": None,  # additive (#11696): null without testbench.runs
         "sources": [_envelope(None, "external")],  # additive (#5771)
     }
     results_xml = report.local_paths["results_xml"]

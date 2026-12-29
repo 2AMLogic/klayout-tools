@@ -78,11 +78,23 @@ def recorded_deck_defines(committed: dict[str, Any]) -> dict[str, str] | None:
 
 def recorded_native_options(committed: dict[str, Any]) -> dict[str, Any]:
     """The native deck options a rerun replays as recorded: the ``-rd`` globals
-    and the ``--deck-define`` overrides a committed report ran with."""
-    return {
+    and the ``--deck-define`` overrides a committed report ran with, plus the
+    control's top-cell variable when the control ran with its own value of it
+    (issue #11765): ``negative_control.deck_vars`` holds that one variable.
+    """
+    options: dict[str, Any] = {
         "deck_vars": recorded_native_deck_vars(committed),
         "deck_defines": recorded_deck_defines(committed),
     }
+    changed = get_path(committed, ("negative_control", "deck_vars"))
+    if changed is None:
+        return options
+    if not isinstance(changed, dict) or len(changed) != 1:
+        raise DrcError(
+            "committed report's 'negative_control.deck_vars' must hold exactly "
+            "the one top-cell variable to replay the recorded control"
+        )
+    return {**options, "negative_control_top_var": next(iter(changed))}
 
 
 def _recorded_rule_selectors(committed: dict[str, Any]) -> list[str] | None:

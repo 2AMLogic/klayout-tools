@@ -1,9 +1,6 @@
 """Persist corner shard maps and recover their groups for attach and resume.
 
-A plain run records contiguous request slices. A resumed run keeps the groups
-of jobs that may still be running and splits only the remaining units (#10613).
-Each entry's ``units`` and ``units_sha256`` identify what its job ran.
-"""
+Each entry's ``units`` and ``units_sha256`` identify what its job ran (#10613)."""
 
 from __future__ import annotations
 
@@ -16,8 +13,10 @@ from typing import Any
 from . import sim_batch, sim_batch_init_lines
 from ._batch_common import is_job_id
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
+from .sim_batch_legacy_fingerprint import ADOPTED_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
 from .sim_batch_shard_nonce import CLOSURE_KEY
+from .sim_checkpoint_file import FINGERPRINT_SCHEME, FINGERPRINT_SCHEME_KEY
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): each launched
 #: shard's probed ``status.json`` state, or ``None`` if unreadable, by job id.
@@ -95,7 +94,7 @@ DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
 
 
 def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
-    """Keep the original location, digests, and fingerprint provenance on rewrite."""
+    """Keep location, digests and the stored fingerprint's own provenance."""
     fields = (
         "jobs_prefix",
         "region",
@@ -106,10 +105,12 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         "pdk_requirement",
         CLOSURE_KEY,
         DISPATCH_DIGEST_FIELD,
+        ADOPTED_KEY,
     )
     kept = {key: stored[key] for key in fields if key in stored}
     marker = sim_batch_init_lines.INIT_KEYED
     kept[marker] = stored.get(marker) is True
+    kept[FINGERPRINT_SCHEME_KEY] = stored.get(FINGERPRINT_SCHEME_KEY)
     return kept
 
 
@@ -376,17 +377,18 @@ def written_map(
 def map_document(
     manifest: sim_batch._ShardManifest, entries: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, Any]:
-    """The shard map a manifest writes: schema version, resume fingerprint, job
-    location, request identity and shards (:func:`written_map`, from ``entries``
-    when not yet committed). A rewrite never marks an older map (#11270)."""
+    """The shard map a manifest writes (:func:`written_map`, from ``entries``
+    when not yet committed). A rewrite adds no mark (#11270) or scheme (#11555)."""
     if entries is None:
         entries = manifest._entries
     location = dict(manifest._location)
     marked = location.pop(sim_batch_init_lines.INIT_KEYED, True)
+    scheme = location.pop(FINGERPRINT_SCHEME_KEY, FINGERPRINT_SCHEME)
     return {
         "schema_version": 1,
         "fingerprint": manifest._fingerprint,
         **(sim_batch_init_lines.MARKER if marked else {}),
+        **({FINGERPRINT_SCHEME_KEY: scheme} if scheme is not None else {}),
         **location,
         **written_map(
             in_place_entries(manifest.prior, entries, manifest.hosts),

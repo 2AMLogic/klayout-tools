@@ -1,4 +1,5 @@
-"""The seed and start-state entries of the ``klt sim`` resume fingerprint.
+"""The seed, start-state and deck-option entries of the ``klt sim`` resume
+fingerprint.
 
 Split out of :mod:`klayout_tools.sim_checkpoint` (size ratchet, #2766). Each
 ``_key_in_*`` helper adds to the fingerprint payload only when a corner point
@@ -14,10 +15,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from . import sim_mismatch_scale
+from ._provenance import sha256_file
 from .sim_corner_point import CornerPoint
 
 DEFAULT_MC_SEED_SCOPE = "per_corner"
 DEFAULT_MC_SEED_MODE = "derived"
+DEFAULT_SAVE_MODE = "all"
 
 
 def _key_in_initial_conditions(
@@ -33,6 +36,24 @@ def _key_in_initial_conditions(
     }
     if ics:
         payload["initial_conditions"] = ics
+
+
+def _key_in_deck_options(
+    payload: dict[str, Any],
+    osdi_preload: Sequence[str],
+    save_mode: str,
+    ngspice_options: dict[str, Any] | None,
+) -> None:
+    """The deck options keyed in only when declared, so a request without them
+    keeps its earlier fingerprint: a rebuilt ``.osdi`` (#2513), the saved set
+    (#2732) and solver options (#3111), each of which changes a corner's
+    result."""
+    if osdi_preload:
+        payload["osdi_preload_sha256"] = [sha256_file(p) for p in osdi_preload]
+    if save_mode != DEFAULT_SAVE_MODE:
+        payload["save_mode"] = save_mode
+    if ngspice_options:
+        payload["ngspice_options"] = ngspice_options
 
 
 def _key_in_mc_mismatch_scale(

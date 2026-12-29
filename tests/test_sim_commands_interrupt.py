@@ -53,7 +53,7 @@ KEPT_LINE = re.compile(
 )
 
 
-def raise_interrupt(*_args) -> None:
+def raise_interrupt(*_args, **_kwargs) -> None:
     raise KeyboardInterrupt
 
 

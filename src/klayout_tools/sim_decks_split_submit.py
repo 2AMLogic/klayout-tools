@@ -381,7 +381,11 @@ def _launch_shard(
         with sim_batch_transport.scope_sharded_metadata_env():
             if index in uploads:
                 sim_batch.submit_job(
-                    item.config, job_id, item.spec, staged_inputs_root=uploads[index]
+                    item.config,
+                    job_id,
+                    item.spec,
+                    staged_inputs_root=uploads[index],
+                    unit_count=len(item.ids),
                 )
             manifest.mark(index, "submitted")
             _, observed = watch.launch(
