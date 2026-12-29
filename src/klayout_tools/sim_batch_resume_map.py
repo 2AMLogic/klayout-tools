@@ -313,6 +313,9 @@ def open_shard_manifest(
         # The map keeps the key its fingerprint was keyed with, so a later
         # attach can re-key itself under the same nonces (issue #11581).
         location[sim_batch_shard_map.CLOSURE_KEY] = list(run.closure or ())
+    if run is not None and run.worker_libraries:
+        key = sim_batch_shard_nonce.WORKER_LIBRARIES_KEY
+        location[key] = list(run.worker_libraries)
     manifest = _ShardManifest.open(
         artifacts_dir,
         fingerprint,

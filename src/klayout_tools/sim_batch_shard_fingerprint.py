@@ -67,7 +67,10 @@ class RunFingerprint:
         closure: Callable[[], Sequence[dict[str, Any]]] | None = None,
         *,
         legacy: Callable[[dict[str, Any] | None], str] | None = None,
+        worker_libraries: Sequence[str] = (),
     ) -> None:
+        #: Not hashed; recorded in the shard map (issue #12042).
+        self.worker_libraries = tuple(worker_libraries)
         self._compute = compute
         self._own = _requirement_key(requirement)
         self._keyed = closure
