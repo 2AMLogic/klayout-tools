@@ -29,6 +29,7 @@ from ._digest import content_hash_bytes, sha256_file
 from ._report_verify import get_path, hash_check
 from ._verilog_params import engine_liberty_target
 from .equiv_coverage import source_hashes_by_side
+from .equiv_dir_moves import DirectoryMoves
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
 from .equiv_snapshot import InputSnapshot, PinnedReads, file_identity
@@ -191,43 +192,64 @@ def read_dependencies(
 class DependencyRevision:
     files: dict[str, tuple[int, ...]]
     directories: dict[str, tuple[int, int, int]]
+    #: :meth:`DirectoryMoves.count` before the stamps were read, and the
+    #: directories watched from then on.
+    moves: int = 0
+    watched: frozenset[str] = frozenset()
 
     def directories_held_since(self, earlier: DependencyRevision) -> bool:
         """Whether no directory above the inputs moved after ``earlier``.
 
         Creating or removing any entry stamps a directory's change time, so
         one stamp cannot tell a swapped directory from an unrelated sibling
-        (#11866). Moving a directory away and back stamps it and its parent.
+        (#11866). Moving a directory away and back stamps it and its parent,
+        but so do entries created in both (#12009): there, only a watch held
+        since ``earlier`` can tell that neither moved.
         """
         now, before = self.directories, earlier.directories
         if not _RENAME_STAMPS_DIRECTORY or now.keys() != before.keys():
             return now == before
+        if self.moves != earlier.moves:
+            return False
         stamped = {path for path in now if now[path] != before[path]}
         return not any(
             now[path][:2] != before[path][:2]  # another device or inode
-            or ((parent := os.path.dirname(path)) != path and parent in stamped)
+            or (
+                path not in earlier.watched
+                and (parent := os.path.dirname(path)) != path
+                and parent in stamped
+            )
             for path in stamped
         )
 
 
 def dependency_revision(
-    deps: Path, script_path: str, context: str, private_root: str | None
+    deps: Path,
+    script_path: str,
+    context: str,
+    private_root: str | None,
+    moves: DirectoryMoves,
 ) -> DependencyRevision:
     """:func:`input_revision` of the inputs a Yosys run opened. A later read
     must have this same dependency set and these same identities."""
     paths = read_dependencies(deps, context) - {Path(script_path).absolute()}
-    return input_revision(paths, context, private_root)
+    return input_revision(paths, context, private_root, moves)
 
 
 def input_revision(
-    paths: set[Path], context: str, private_root: str | None
+    paths: set[Path],
+    context: str,
+    private_root: str | None,
+    moves: DirectoryMoves,
 ) -> DependencyRevision:
     """What must hold still for two reads of ``paths`` to see the same inputs.
 
     File change times catch edits and replacement even when bytes are restored.
     Check the directory chain too: moving a directory away and back can
     substitute every file underneath without modifying the original files.
+    ``moves`` must be the same object for revisions that are compared.
     """
+    seen = moves.count()
     files = _file_revisions(paths)
     try:
         locations = paths | {path.resolve(strict=True) for path in paths}
@@ -247,6 +269,7 @@ def input_revision(
             for directory in list(directories)
             for ancestor in directory.parents
         )
+        watched = moves.watch(map(str, directories))  # before the stamps
         directory_states = {}
         for directory in directories:
             stat = directory.stat()
@@ -259,7 +282,7 @@ def input_revision(
         raise EquivError(
             f"{context}: cannot verify dependency directories: {exc}"
         ) from exc
-    return DependencyRevision(files, directory_states)
+    return DependencyRevision(files, directory_states, seen, watched)
 
 
 def read_at_one_revision(
