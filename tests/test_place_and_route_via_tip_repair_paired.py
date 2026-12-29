@@ -12,6 +12,7 @@ import pytest
 from klayout_tools.decks.asap7_rules import DECK_PATH
 from klayout_tools.drc import run_drc_klayout_engine
 from klayout_tools.place_and_route_via_enclosure import repair_m1_v1_enclosures
+from klayout_tools.place_and_route_via_index import TipMetal
 from klayout_tools.place_and_route_via_pad import trim_via_pads
 from klayout_tools.place_and_route_via_tip_repair import repair_m1_landing_pairs
 from test_place_and_route_via_tip_repair import _pair, _region, _repair
@@ -312,13 +313,17 @@ def test_strip_whose_removal_splits_a_conductor_is_not_a_free_tip():
         assert facing.count() == 1
         return facing, nearby
 
+    def dangling(facing, nearby):
+        metal = TipMetal(kdb, layout, top, m1)
+        return _dangling(kdb, metal, facing, strip, nearby, protected)
+
     facing, nearby = conductor()
-    assert _dangling(kdb, top, m1, facing, strip, nearby, protected)
+    assert dangling(facing, nearby)
     assert _whole_tip(kdb, facing, strip, layout.dbu)
     # A second wire attached only inside the strip would be cut loose.
     top.shapes(m1).insert(_nm_box(31, 9, 38, 100))
     facing, nearby = conductor()
-    assert _dangling(kdb, top, m1, facing, strip, nearby, protected)
+    assert dangling(facing, nearby)
     assert not _whole_tip(kdb, facing, strip, layout.dbu)
 
 

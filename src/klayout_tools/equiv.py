@@ -68,8 +68,6 @@ from typing import Any
 
 from . import equiv_sequential
 from ._jsonnum import is_int, is_number
-from ._paths import load_request_arg as _shared_load_request_arg
-from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_artifacts import artifact_workspace
@@ -88,6 +86,7 @@ from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public h
     CANONICAL_SIM_BACKEND,
     DEFAULT_SIM_BACKEND,
     SUPPORTED_SIM_BACKENDS,
+    check_replay_compile_timeout_s,
     confirm_counterexample,
     replay_evidence_is_untrustworthy,
     resolve_sim_backend,
@@ -101,6 +100,7 @@ from .equiv_report import (  # noqa: F401 -- re-exported: public + test/canonica
     check_equiv_report_with,
     rerun_equiv_report_with,
 )
+from .equiv_request import load_request, load_request_arg  # noqa: F401 -- public here
 from .equiv_rerun import (  # noqa: F401 -- re-exported: the --rerun view (#11252)
     _EQUIV_RERUN_EXCLUDE_PATHS,
     RERUN_BOOKKEEPING_KEYS,
@@ -139,44 +139,6 @@ DEFAULT_TIMEOUT_S = 60.0
 #: -- matches ``equiv_induct``'s own Yosys-internal default, so omitting the
 #: field behaves identically to not passing ``-seq`` at all.
 DEFAULT_INDUCTION_DEPTH = 4
-
-_REQUIRED_REQUEST_FIELDS = ("gold", "gate")
-
-
-def load_request(request_path: str) -> dict[str, Any]:
-    """Read and minimally validate a ``klt equiv`` request JSON file.
-
-    Raises :class:`EquivError` if the file is missing/unreadable, not valid
-    JSON, or missing a required top-level field (``gold``, ``gate``). Does
-    not require a ``schema`` field, matching ``klt lvs``/``klt sim``'s
-    ``load_request`` (user-authored input, never emitted by this tool).
-    """
-    request = load_request_json(request_path, EquivError)
-    return validate_request_shape(
-        request,
-        "request file",
-        error_cls=EquivError,
-        required_fields=_REQUIRED_REQUEST_FIELDS,
-    )
-
-
-def load_request_arg(value: str) -> tuple[dict[str, Any], str]:
-    """Resolve the ``klt equiv`` CLI ``request`` argument into a request
-    dict plus the directory relative paths inside it should resolve
-    against.
-
-    ``value`` is one of three forms, mirroring ``klt lvs``/``klt
-    functional-verification`` (see ``docs/cli/equiv.md``): a path to an
-    existing request JSON file, ``"-"`` to read the request from stdin, or
-    an inline JSON object string. Raises :class:`EquivError` for any read/
-    parse/shape failure.
-    """
-    return _shared_load_request_arg(
-        value,
-        error_cls=EquivError,
-        required_fields=_REQUIRED_REQUEST_FIELDS,
-        load_request_fn=load_request,
-    )
 
 
 def _check_engine(request_doc: dict[str, Any]) -> str:
@@ -266,13 +228,16 @@ def run_equiv(
 
     effective_sim_backend = resolve_sim_backend(sim_backend, request_doc)
     effective_timeout_s = _effective_timeout_s(timeout_s, request_doc)
+    # #11624: refuse a malformed replay compile budget before any proof runs,
+    # not only once a counterexample reaches the replay compile that reads it.
+    check_replay_compile_timeout_s(request_doc)
 
     # The checks above run in this fixed order on purpose (engine, then the
-    # yosys binary, then sim backend, then timeout, then the sides -- with
-    # the top-level `pdk` selector resolved first, issue #10194 -- then
-    # `port_map`, `fsm_encoding`, `reset` and the engine paths): it decides
-    # which error a request with several problems reports, so it must not be
-    # reshuffled by a tidy-up.
+    # yosys binary, then sim backend, then timeout, then the replay compile
+    # budget, then the sides -- with the top-level `pdk` selector resolved
+    # first, issue #10194 -- then `port_map`, `fsm_encoding`, `reset` and the
+    # engine paths): it decides which error a request with several problems
+    # reports, so it must not be reshuffled by a tidy-up.
     gold, gate, pdk_liberty = _resolve_request_sides(
         request_doc, request_dir, _resolve_side
     )

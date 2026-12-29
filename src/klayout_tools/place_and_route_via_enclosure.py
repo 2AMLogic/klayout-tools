@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .place_and_route_via_index import FixedContacts, merged_grid
 from .place_and_route_via_tip import _nm_to_dbu_ceil
 from .place_and_route_via_tip_repair import (
     _m1_spacing_clear,
@@ -42,23 +43,16 @@ def _enclosure_boxes(kdb, cut, long_side, short_side):
         yield kdb.Box(cut.left, cut.bottom - a, cut.right, cut.top + b)
 
 
-def _protected(kdb, top, cut, cut_index, other_masks, label_index, extra):
+def _protected(kdb, contacts, cut, extra):
     search = extra.bbox()
-    for index in other_masks:
-        shapes = kdb.Region(top.begin_shapes_rec_touching(index, search))
-        if not extra.interacting(shapes).is_empty():
-            return True
-    vias = kdb.Region(top.begin_shapes_rec_touching(cut_index, search))
-    if not extra.interacting(vias - kdb.Region(cut)).is_empty():
+    if not extra.interacting(contacts.markers(search)).is_empty():
         return True
-    if label_index is None:
-        return False
-    labels = kdb.Texts(top.begin_shapes_rec_touching(label_index, search))
-    return not labels.interacting(extra).is_empty()
+    vias = contacts.cuts(search) - kdb.Region(cut)
+    return not extra.interacting(vias).is_empty() or contacts.labelled(extra)
 
 
 def _source(kdb, metal, cut):
-    shapes = kdb.Region([s.polygon for s in metal.each_touching(cut)])
+    shapes = kdb.Region(metal.items(cut))
     return shapes.interacting(kdb.Region(cut))
 
 
@@ -90,7 +84,7 @@ def _extension(kdb, cut, pad, source, candidates, metal, dbu, protected, created
     # polygons because M1 spacing depends on the length of the facing edges.
     window = kdb.Region(cut.enlarged(_nm_to_dbu_ceil(75, dbu)))
     search = window.bbox().enlarged(_nm_to_dbu_ceil(40, dbu))
-    nearby = kdb.Region([s.polygon for s in metal.each_touching(search)]).merged()
+    nearby = kdb.Region(metal.items(search)).merged()
     held = list(_m1_spacing_pairs(kdb, nearby, dbu, window)) if created_only else None
     spacing = False
     for box, extra in candidates:
@@ -133,19 +127,13 @@ def repair_m1_v1_enclosures(
     metal_index, cut_index = layout.find_layer(19, 0), layout.find_layer(21, 0)
     if metal_index is None or cut_index is None:
         return 0, 0, []
-    other_masks = [
-        index
-        for layer in (18, 112, 113)
-        if (index := layout.find_layer(layer, 0)) is not None
-    ]
-    label_index = layout.find_layer(19, 251)
+    contacts = FixedContacts(kdb, layout, top, cut_index)
+    dbu = layout.dbu
 
     def protected(cut, extra):
-        return _protected(kdb, top, cut, cut_index, other_masks, label_index, extra)
+        return _protected(kdb, contacts, cut, extra)
 
-    metal = kdb.Shapes()
-    metal.insert(kdb.Region(top.begin_shapes_rec(metal_index)).merged())
-    dbu = layout.dbu
+    metal = merged_grid(kdb.Region(top.begin_shapes_rec(metal_index)), dbu)
     repaired = 0
     pending = list(_placed_landings(kdb, top, metal_index, cut_index))
     while True:

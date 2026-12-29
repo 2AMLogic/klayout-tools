@@ -14,12 +14,19 @@ Both halves of that one invariant live here, next to each other, rather than
 a thousand lines apart inside ``sim``. ``sim`` owns the backend vocabulary
 (``OFFHOST_BACKENDS``) and passes the classification in as ``offhost``, the
 same way it hands :func:`sim_op_check.require_echo` the tuple.
+
+The two things a submitter is told about an off-host list are here too:
+:func:`refuse_unstaged_offhost_osdi`, and, before anything is submitted,
+:func:`disclose_runner_resolved_osdi` for the entries this host neither stages
+nor checks (issue #11825).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from ._broken_pipe import print_best_effort
+from .sim_errors import SimError
 from .sim_osdi_pin import resolve_osdi_preload, resolve_request_osdi
 
 
@@ -36,6 +43,30 @@ def _settle_on_host(
     return resolve_osdi_preload(
         options, request_dir, pdk_root=pdk_root, pdk_variant=pdk_variant
     ), []
+
+
+def refuse_unstaged_offhost_osdi(
+    osdi_preload: tuple[str, ...],
+    backend: str,
+    offhost: bool,
+    stage_model_inputs: bool,
+) -> None:
+    """Refuse an off-host run whose host-local ``.osdi`` files would not reach
+    the runner. ``osdi_preload`` holds only those: runner-resolved entries
+    (issue #3819) are not in it yet at this point."""
+    if not (osdi_preload and offhost and not stage_model_inputs):
+        return
+    raise SimError(
+        f"options.osdi_preload is not supported for backend {backend!r}: "
+        "an `.osdi` file is a host-architecture shared library compiled "
+        "against this host's ngspice, so it is neither staged to nor "
+        "resolved on the off-host instance -- run OSDI-model sweeps with "
+        "backend 'local' or 'local-parallel', or set "
+        "options.stage_model_inputs: true to upload binaries built for "
+        "the runner's platform and ngspice OSDI ABI, or name an "
+        "image-baked `.osdi` as `$PDK_ROOT/<rel>` (or under "
+        "models.pdk_root) so the runner resolves it"
+    )
 
 
 def finalize_osdi_preload(
@@ -121,3 +152,40 @@ def osdi_runner_environment_fields(
             {**entry, "sha256": None} for entry in osdi_runner_environment
         ]
     }
+
+
+def disclose_runner_resolved_osdi(
+    osdi_runner_environment: list[dict[str, Any]],
+    stage_model_inputs: bool,
+    dry_run: bool,
+) -> list[str]:
+    """One notice per runner-resolved *string* ``options.osdi_preload`` entry
+    (issue #11825): nothing here stages or existence-checks it, so a request
+    can look complete while the runner image does not have the file.
+
+    ``osdi_runner_environment`` is the settled list for the final backend, so
+    it is empty for a run that executes on this host. A ``pdk_relative``
+    object is not named: staged, it is not in the list; unstaged, it already
+    asks for the runner's own install.
+
+    A real run prints the notices here, directly: a deferred ``klt: warning:``
+    would reach a ``--format json`` submitter only with the job's result, or
+    never if the run fails. A dry run prints nothing, because the returned
+    lines go into its report's ``warnings[]``.
+    """
+    remedy = (
+        "; to stage this host's PDK copy, set models.pdk and write the entry as "
+        '{"pdk_relative": "<path inside the PDK variant>"}'
+        if stage_model_inputs
+        else ""
+    )
+    notices = [
+        f"options.osdi_preload[{item['index']}] {item['entry']!r} resolves on "
+        f"the runner: it is not staged or checked on this host{remedy}"
+        for item in osdi_runner_environment
+        if isinstance(item["entry"], str)
+    ]
+    if not dry_run:
+        for notice in notices:
+            print_best_effort(f"klt sim: notice: {notice}")
+    return notices
