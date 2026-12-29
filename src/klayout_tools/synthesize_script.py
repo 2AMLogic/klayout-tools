@@ -355,6 +355,7 @@ def _write_script_lines(
     pdk_root: str | None,
     repo_root: str | None,
     genlib_path: str | None = None,
+    flatten: bool = False,
 ) -> tuple[list[str], list[str]]:
     """One full ``(frontend, tail)`` line set for :func:`_write_script`, in
     the path form ``repo_root`` selects (issue #1844's repo-relative commit
@@ -374,7 +375,12 @@ def _write_script_lines(
     needed), and ``c:* %i`` drops the wires. It runs before any ``synth``
     pass in every script this frontend feeds, including the staged
     ``synth -noabc`` one. A design with no ``keep`` wire selects nothing
-    and maps as before."""
+    and maps as before.
+
+    ``flatten`` (issue #11986) ends the frontend with
+    :data:`~klayout_tools.synthesize_abc.FLATTEN_PASSES`: after ``proc``, the
+    ``keep`` copy and any adder substitution, and before every ``synth`` this
+    frontend feeds. A ``stat -json`` of the hierarchy is written first."""
     path = functools.partial(_script_path_text, repo_root=repo_root)
     constr_text = None if constr_path is None else path(constr_path)
     abc_log_text = None if abc_log_path is None else path(abc_log_path)
@@ -421,6 +427,14 @@ def _write_script_lines(
     else:
         frontend.append("proc")
     frontend.append("setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i")
+    if flatten:
+        before = path(
+            synthesize_abc.hierarchy_stats_path(
+                os.path.dirname(stats_path), hdl_toplevel
+            )
+        )
+        frontend.append(f"tee -q -o {before} stat -json -top {hdl_toplevel}")
+        frontend += synthesize_abc.FLATTEN_PASSES
 
     tail: list[str] = []
     if latch_techmap_path is not None:

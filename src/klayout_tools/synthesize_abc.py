@@ -60,6 +60,8 @@ class AbcMapping:
     genlib: bool = False
     #: The written genlib's disclosure once staged (``synthesize_genlib``).
     genlib_report: dict[str, Any] | None = None
+    #: Issue #11986: flatten the elaborated design before mapping.
+    flatten: bool = False
 
     def report(self) -> dict[str, Any]:
         script = None
@@ -79,6 +81,9 @@ class AbcMapping:
         # Issue #11130: present only when set, so other reports keep their shape.
         if self.memory_nordff:
             disclosure["memory_nordff"] = True
+        # Issue #11986: the same rule.
+        if self.flatten:
+            disclosure["flatten"] = True
         # Issue #11667: likewise -- a report that mapped through `-liberty`
         # is byte-identical to before the option existed.
         if self.genlib:
@@ -139,7 +144,14 @@ def resolve_mapping(
         raise error_cls("request.synthesis must be an object")
     reject_unknown_keys(
         spec,
-        ("abc_fast", "abc_script", "abc_timeout_s", "memory_nordff", "abc_genlib"),
+        (
+            "abc_fast",
+            "abc_script",
+            "abc_timeout_s",
+            "memory_nordff",
+            "abc_genlib",
+            "flatten",
+        ),
         request_path,
         "synthesis",
         error_cls,
@@ -154,8 +166,11 @@ def resolve_mapping(
     fast = _flag(spec, "abc_fast", error_cls)
     memory_nordff = _flag(spec, "memory_nordff", error_cls)
     genlib = _flag(spec, "abc_genlib", error_cls)
+    flatten = _flag(spec, "flatten", error_cls)
     if "abc_script" not in spec:
-        return AbcMapping(fast, None, None, timeout_s, memory_nordff, genlib)
+        return AbcMapping(
+            fast, None, None, timeout_s, memory_nordff, genlib, flatten=flatten
+        )
     if "abc_fast" in spec:
         raise error_cls(
             "request.synthesis.abc_fast and request.synthesis.abc_script "
@@ -182,7 +197,7 @@ def resolve_mapping(
             f"could not read request.synthesis.abc_script {raw!r}: {exc}"
         ) from exc
     name = os.path.relpath(path, directory)
-    return AbcMapping(False, name, data, timeout_s, memory_nordff)
+    return AbcMapping(False, name, data, timeout_s, memory_nordff, flatten=flatten)
 
 
 def _stime_flags(stats_dump: bool) -> str:
@@ -282,6 +297,22 @@ def synth_flags(memory_nordff: bool) -> str:
     return " -nordff" if memory_nordff else ""
 
 
+#: Issue #11986: the passes ``request.synthesis.flatten`` adds, after ``proc``
+#: and before ``synth``, so ``abc`` maps one design. ``flatten`` leaves a
+#: ``keep_hierarchy`` module or instance in place. It records each dissolved
+#: instance as a ``$scopeinfo`` cell, which ``stat`` counts as a cell, so
+#: those are deleted -- which is why the scripts spell the pass out instead of
+#: using ``synth -flatten``.
+FLATTEN_PASSES = ("flatten", "delete t:$scopeinfo")
+
+
+def hierarchy_stats_path(directory: str, top: str) -> str:
+    """Where a flattening script writes ``stat -json`` of the design as it
+    stands *before* :data:`FLATTEN_PASSES` -- the only record of which modules
+    the design uses (``--order-sensitivity`` permutes each of them)."""
+    return os.path.join(directory, f"{top}_hierarchy_stats.json")
+
+
 def synth_lines(
     top: str,
     fast: FastMode,
@@ -356,17 +387,16 @@ def _identity(report: Any) -> dict[str, Any] | None:
             fast = False
         case _:
             return None
-    memory_nordff = report.get("memory_nordff", False)
-    if not isinstance(memory_nordff, bool):
+    flags = {key: report.get(key, False) for key in ("memory_nordff", "flatten")}
+    if not all(isinstance(value, bool) for value in flags.values()):
         return None
     identity = {
         "abc_fast": fast,
         "abc_script_sha256": digest,
         "reduced_passes": passes,
     }
-    # Added only when set: a run without the option compares as it always has.
-    if memory_nordff:
-        identity["memory_nordff"] = True
+    # Added only when set: a run without an option compares as it always has.
+    identity.update({key: True for key, value in flags.items() if value})
     # Issue #11667: the genlib path is part of the mapping's identity (its
     # text is re-derived from the Liberty the deck hash already covers).
     if isinstance(report.get("abc_genlib"), dict):

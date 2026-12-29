@@ -51,7 +51,7 @@ from ._verilog_params import (
     macro_blackbox_lines,
     synthesize_source_lines,
 )
-from .synthesize_abc import synth_flags
+from .synthesize_abc import FLATTEN_PASSES, synth_flags
 
 #: The memory outcome vocabulary, per module and overall. Fixed (a caller may
 #: branch on it); see ``docs/cli/synthesize.md`` for each value's meaning.
@@ -102,6 +102,7 @@ def memory_evidence_script_text(
     repo_root: str | None = None,
     memory_nordff: bool = False,
     tri_state_mux_dump_path: str | None = None,
+    flatten: bool = False,
 ) -> str:
     """The side invocation's ``.ys`` text.
 
@@ -127,8 +128,8 @@ def memory_evidence_script_text(
     and ``memory_mapping`` degrades to ``indeterminate`` on every
     macro-bearing design.
 
-    ``memory_nordff`` adds the production script's own ``-nordff`` flag (issue
-    #11130), so both observe the same ``coarse`` passes.
+    ``memory_nordff`` (#11130) and ``flatten`` (#11986, before the first
+    ``stat`` so every stage counts one module set) follow the production script.
 
     With ``repo_root`` set, every path that resolves inside it is written
     repo-relative (the main script's ``_script_path_text`` rule), so the
@@ -159,6 +160,7 @@ def memory_evidence_script_text(
     lines.append("proc")
     if tri_state_mux_dump_path is not None:
         lines.append(f"dump -o {rel(tri_state_mux_dump_path)} t:$mux t:$pmux")
+    lines += FLATTEN_PASSES if flatten else ()  # after the per-definition dump
     lines.append(f"tee -q -o {elaborated_stats_path} stat -json")
     if adder_techmap_path is not None:
         lines += ["opt_expr", "opt_clean"]
@@ -408,6 +410,7 @@ def collect_memory_evidence(
     defines: dict[str, str | None] | None = None,
     macro_inputs: tuple[dict[str, str], ...] = (),
     memory_nordff: bool = False,
+    flatten: bool = False,
 ) -> tuple[dict[str, Any], list[str] | None]:
     """Run the side evidence invocation and return ``(memory_mapping,
     blackbox_modules)`` for the response.
@@ -467,6 +470,7 @@ def collect_memory_evidence(
                 macro_inputs=macro_inputs,
                 repo_root=repo_root,
                 memory_nordff=memory_nordff,
+                flatten=flatten,
                 tri_state_mux_dump_path=tri_state_mux_dump_path,
             ),
         )

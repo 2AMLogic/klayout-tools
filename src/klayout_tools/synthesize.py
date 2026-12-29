@@ -1127,6 +1127,7 @@ def run_synthesize(
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
         memory_nordff=abc.memory_nordff,
+        flatten=abc.flatten,
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1166,10 +1167,7 @@ def run_synthesize(
 
     # Publish a repo-relative, PDK-tokenized script and run its rehydrated copy.
     scripts = _write_script(
-        abc_timeout_s=engine_options.abc_timeout_s,
-        abc_fast=engine_options.abc_fast,
-        abc_script_path=engine_options.abc_script_path,
-        memory_nordff=engine_options.memory_nordff,
+        **engine_options.script_settings(),
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1191,7 +1189,6 @@ def run_synthesize(
         parameters=parameters,
         defines=defines,
         stats_capture=stats_capture,
-        genlib_path=genlib_path,
     )
 
     try:
@@ -1280,6 +1277,7 @@ def run_synthesize(
         defines=defines,
         macro_inputs=tuple(macro_inputs),
         memory_nordff=engine_options.memory_nordff,
+        flatten=engine_options.flatten,
     )
     # Computed after the instance counts (issue #2635) so the missing-area
     # disclosure can be one more entry in the same `warnings` block every
@@ -2503,6 +2501,7 @@ def _write_script(
     stats_capture: AbcStatsCapture | None = None,
     memory_nordff: bool = False,
     genlib_path: str | None = None,
+    flatten: bool = False,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
@@ -2721,6 +2720,7 @@ def _write_script(
         abc_fast=abc_fast,
         pdk_root=pdk_root,
         genlib_path=genlib_path,
+        flatten=flatten,
     )
     frontend, tail = render(repo_root=repo_root)
     run_frontend = run_tail = None

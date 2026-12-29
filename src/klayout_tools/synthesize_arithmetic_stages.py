@@ -39,6 +39,20 @@ class _EngineOptions:
     memory_nordff: bool = False
     #: Issue #11667: the staged genlib every trial maps through, or `None`.
     genlib_path: str | None = None
+    #: Issue #11986: flatten the elaborated design before mapping.
+    flatten: bool = False
+
+    def script_settings(self) -> dict[str, Any]:
+        """The :func:`klayout_tools.synthesize._write_script` arguments the
+        final, trial and variant scripts must all pass unchanged."""
+        return {
+            "abc_timeout_s": self.abc_timeout_s,
+            "abc_fast": self.abc_fast,
+            "abc_script_path": self.abc_script_path,
+            "memory_nordff": self.memory_nordff,
+            "flatten": self.flatten,
+            "genlib_path": self.genlib_path,
+        }
 
     @property
     def target_period_ns(self) -> float | None:
@@ -364,10 +378,7 @@ def _measure_candidate(
         delay_target_ps=engine_options.delay_target_ps,
     )
     scripts = _write_script(
-        abc_timeout_s=engine_options.abc_timeout_s,
-        abc_fast=engine_options.abc_fast,
-        abc_script_path=engine_options.abc_script_path,
-        memory_nordff=engine_options.memory_nordff,
+        **engine_options.script_settings(),
         script_path=script_path,
         sources=resolved_sources,
         hdl_toplevel=hdl_toplevel,
@@ -385,7 +396,6 @@ def _measure_candidate(
         parameters=parameters,
         defines=defines,
         stats_capture=capture,
-        genlib_path=engine_options.genlib_path,
     )
 
     try:
