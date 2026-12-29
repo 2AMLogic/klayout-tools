@@ -62,6 +62,7 @@ the asserted pairs of the pass that supplied the verdict, kept apart from
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -180,40 +181,50 @@ def _terminal_role(device_class: Any, terminal: Any) -> str:
     return "" if type(device_class) is kdb.DeviceClass else name
 
 
+#: ``(vertex kind, device or instance id, terminal or pin id) -> net vertex``.
+_Wires = dict[tuple[str, int, int], int]
+
+
 def _add_vertex(
-    kinds: list[tuple[Any, ...]],
-    edges: list[list[tuple[str, int]]],
-    index: Mapping[str, int],
-    kind: tuple[Any, ...],
-    terminals: Sequence[tuple[str, Any]],
+    side: _Side,
+    wires: _Wires,
+    kind: tuple[str, str],
+    owner: int,
+    connections: Sequence[tuple[str, int]],
 ) -> None:
     """Append one device or instance vertex and its edges to the nets its
-    terminals touch. A repeated connection stays a repeated edge; an
-    unconnected terminal adds none."""
-    vertex = len(kinds)
-    kinds.append(kind)
-    edges.append([])
-    for role, net in terminals:
-        wire = None if net is None else index.get(net.expanded_name())
+    ``(role, terminal or pin id)`` connections touch. A repeated connection
+    stays a repeated edge; an unconnected terminal adds none."""
+    vertex = len(side.kinds)
+    side.kinds.append(kind)
+    side.edges.append([])
+    for role, terminal in connections:
+        wire = wires.get((kind[0], owner, terminal))
         if wire is None:
             continue
-        edges[wire].append((role, vertex))
-        edges[vertex].append((role, wire))
+        side.edges[wire].append((role, vertex))
+        side.edges[vertex].append((role, wire))
 
 
-def _net_vertices(
-    nets: Sequence[Any], named: Mapping[str, str], shared_pins: set[str]
-) -> _Side:
+def _net_vertices(circuit: Any, shared_pins: set[str]) -> tuple[_Side, _Wires]:
     """The net vertices of a circuit: one per net, in a class given by the
-    shared top-level pin names it carries."""
+    shared top-level pin names it carries, and where each connection lands.
+
+    Both are read off each net's own references, never looked up by name: an
+    in-process extraction can give many nets one drawn label (only the SPICE
+    writer suffixes them apart), and a name-keyed index folds those into one
+    vertex, leaving no anchor to assert (issue #12048)."""
+    nets = list(circuit.each_net())
     kinds: list[tuple[Any, ...]] = []
-    edges: list[list[tuple[str, int]]] = []
-    for net in nets:
-        expanded = net.expanded_name()
-        seeds = tuple(sorted(pin for pin in shared_pins if named.get(pin) == expanded))
-        kinds.append(("net", seeds))
-        edges.append([])
-    return _Side(list(nets), kinds, edges)
+    wires: _Wires = {}
+    for position, net in enumerate(nets):
+        pins = {ref.pin().name().upper() for ref in net.each_pin()}
+        kinds.append(("net", tuple(sorted(shared_pins & pins))))
+        for ref in net.each_terminal():
+            wires["device", ref.device().id(), ref.terminal_id()] = position
+        for ref in net.each_subcircuit_pin():
+            wires["cell", ref.subcircuit().id(), ref.pin_id()] = position
+    return _Side(nets, kinds, [[] for _ in nets]), wires
 
 
 def _circuit_graph(
@@ -224,26 +235,16 @@ def _circuit_graph(
     name), each edge labelled with the terminal or pin's role. Names are
     upper-cased: the SPICE reader normalises to upper case and an in-process
     extraction does not."""
-    from .lvs_pin_anchors import _pin_nets_by_name
-
-    named = {
-        name: net.expanded_name() for name, net in _pin_nets_by_name(circuit)[0].items()
-    }
-    nets = list(circuit.each_net())
-    index = {net.expanded_name(): position for position, net in enumerate(nets)}
-    side = _net_vertices(nets, named, shared_pins)
+    side, wires = _net_vertices(circuit, shared_pins)
     for device in circuit.each_device():
         device_class = device.device_class()
         _add_vertex(
-            side.kinds,
-            side.edges,
-            index,
+            side,
+            wires,
             ("device", device_class.name.upper()),
+            device.id(),
             [
-                (
-                    _terminal_role(device_class, terminal),
-                    device.net_for_terminal(terminal.id()),
-                )
+                (_terminal_role(device_class, terminal), terminal.id())
                 for terminal in device_class.terminal_definitions()
             ],
         )
@@ -251,15 +252,12 @@ def _circuit_graph(
         cell = instance.circuit_ref()
         merged = roles.get(cell.name.upper(), {})
         _add_vertex(
-            side.kinds,
-            side.edges,
-            index,
+            side,
+            wires,
             ("cell", cell.name.upper()),
+            instance.id(),
             [
-                (
-                    merged.get(pin.name().upper(), pin.name().upper()),
-                    instance.net_for_pin(pin.id()),
-                )
+                (merged.get(pin.name().upper(), pin.name().upper()), pin.id())
                 for pin in cell.each_pin()
             ],
         )
@@ -406,6 +404,9 @@ def apply_derived_net_anchors(
     once the budget is spent, before anything is asserted."""
     candidates = _derive(layout_circuit, reference_circuit, hints, check=check)
     taken = {name for pair in occupied for name in pair}
+    # A layout name that several nets carry picks none of them out (issue
+    # #12048): such a candidate is judged by its reference net's name alone.
+    carried = Counter(net.expanded_name() for net in layout_circuit.each_net())
     pairs: list[tuple[str, str]] = []
     skipped = 0
     for layout_net, reference_net in sorted(
@@ -413,7 +414,7 @@ def apply_derived_net_anchors(
         key=lambda pair: (pair[1].expanded_name(), pair[0].expanded_name()),
     ):
         names = (layout_net.expanded_name(), reference_net.expanded_name())
-        if taken.isdisjoint(names):
+        if taken.isdisjoint(names[1:] if carried[names[0]] > 1 else names):
             comparer.same_nets(
                 layout_circuit, reference_circuit, layout_net, reference_net, True
             )
