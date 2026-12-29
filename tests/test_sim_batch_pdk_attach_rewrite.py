@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch_pdk
 from klayout_tools import sim_batch as sb
 from test_sim_batch_pdk_attach import (
     _MATCHING_TREE,
@@ -180,7 +180,15 @@ def test_blocking_map_refuses_changes_to_request_pdk_fields(
     request = json.loads(path.read_text())
     request["options"]["stage_model_inputs"] = edit == "disable-staging"
     path.write_text(json.dumps(request))
-    manifest = _blocking_map(monkeypatch, tmp_path, str(path))
+    # A gated run can no longer be submitted with staged models (issue
+    # #11965), so the map that starts staged is one a client before it wrote:
+    # the refusal is lifted for that submission alone, never for the attach.
+    with monkeypatch.context() as older_client:
+        if edit == "disable-staging":
+            older_client.setattr(
+                sim_batch_pdk, "refuse_staged_model_inputs", lambda *_, **__: None
+            )
+        manifest = _blocking_map(monkeypatch, tmp_path, str(path))
     before = Path(manifest).read_bytes()
     calls = len(runner.calls)
 

@@ -252,6 +252,34 @@ def require_expected_stamp(request: dict[str, Any], deferred: object) -> None:
         )
 
 
+def refuse_staged_model_inputs(request: dict[str, Any], *, attach: object) -> None:
+    """Refuse a gated corner run that stages its model inputs (issue
+    #11965): with ``options.stage_model_inputs`` the worker executes the
+    submitter's files rather than its image's PDK, so the image stamp cannot
+    stand for the revision that ran, and :func:`mark_required` reads that off
+    the request alone -- every unit would end as ``pdk_stamp_not_comparable``
+    (``models_staged``) after the job ran, whatever the stamps or a
+    ``models.pdk_expect`` pin say. ``--submit-only`` is refused too, since
+    the collecting invocation grades the same request. A truthy ``attach``
+    refuses nothing: it collects a job already run and fails closed in
+    grading. A deck-list request is left alone: its grading never stages."""
+    if attach or not require_pdk_match_requested(request):
+        return
+    if "decks" in request:
+        return
+    if request_options(request).get("stage_model_inputs") is True:
+        raise SimError(
+            "--require-pdk-match/options.require_pdk_match cannot be combined "
+            "with options.stage_model_inputs: the worker then executes the "
+            "staged files rather than its image's PDK, so the image stamp "
+            "cannot stand for the revision that ran, and every unit would end "
+            "as pdk_stamp_not_comparable (models_staged) after the job ran. "
+            "Drop one: unset options.stage_model_inputs to grade against the "
+            "worker's PDK stamp, or drop the gate and compare the staged-file "
+            "digests in worker_environment.staged_model_comparison"
+        )
+
+
 def mark_required(worker: dict[str, Any], request: dict[str, Any] | None) -> None:
     if not require_pdk_match_requested(request):
         return

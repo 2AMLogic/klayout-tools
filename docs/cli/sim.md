@@ -14992,8 +14992,12 @@ pin when supplied. Without enforcement the comparison remains advisory.
 
 When a worker runs staged models, its image stamp cannot establish the
 revision of the executed files. The required stamp check then reports
-`not_comparable` with reason `models_staged`. The individual file digest
-comparison remains available as `worker_environment.staged_model_comparison`.
+`not_comparable` with reason `models_staged`. A corner request that asks
+for both is refused before launch rather than run to that end ("Refused
+before launch" below); grading still ends this way when an `--attach`
+collects a job that was submitted with both by an earlier klt. The
+individual file digest comparison remains available as
+`worker_environment.staged_model_comparison`.
 A deck-list unit that executes one of its own declared `inputs[]` is the
 same case (issue [#7981](https://github.com/2AMLogic/klayout-tools/issues/7981),
 `stamp_scope: "image"`): the required check reports
@@ -15016,6 +15020,25 @@ corner and deck-list requests, including under `--dry-run`, `--resume` and
 refused: `--submit-only`, which grades nothing and leaves the expected stamp to
 the collecting invocation, and `--attach`, which collects an already-submitted
 job and fails closed in grading.
+
+The gate cannot be combined with `options.stage_model_inputs` on a corner
+request (issue
+[#11965](https://github.com/2AMLogic/klayout-tools/issues/11965)). The worker
+then executes the staged files rather than its image's PDK, so the image stamp
+could never stand for the revision that ran; such a run used to launch anyway
+and end every unit `pdk_stamp_not_comparable` (`models_staged`), printing the
+same stamp as both observed and expected. klt now refuses it before anything
+is uploaded or submitted, saying the two options cannot be combined rather
+than reporting a stamp comparison. The refusal applies with the gate from
+`--require-pdk-match` or `options.require_pdk_match`, with or without a
+`models.pdk_expect` pin, under `--dry-run` and `--resume`, and to a
+`--batch-set` member (the whole set is refused). Unlike the no-stamp case,
+`--submit-only` is refused too: the collecting invocation grades the same
+request, so nothing it could hold would satisfy the gate. `--attach` is not
+refused. To grade the revision that ran, unset `options.stage_model_inputs`;
+to run your own model files, drop the gate and compare the staged-file
+digests in `worker_environment.staged_model_comparison`. Deck-list requests
+are not affected: they never stage.
 
 **Deck-list requests.** The policy is the submitter's: it is never sent to
 the worker, and `--submit-only` grades nothing — the check runs when the job

@@ -2638,6 +2638,9 @@ def _run_sim_corners(
         timeout_s=timeout_s,
         dry_run=dry_run,
     )
+    sim_batch_pdk.refuse_staged_model_inputs(
+        resolved.request, attach=attach_job_id is not None
+    )
     sim_batch_pdk.require_expected_stamp(resolved.request, submit_only or attach_job_id)
     analysis = resolved.analysis
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
