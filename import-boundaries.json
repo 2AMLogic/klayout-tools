@@ -1069,6 +1069,7 @@
         "klayout_tools.lvs_tolerance_evidence",
         "klayout_tools.lvs_tolerance_pairing",
         "klayout_tools.lvs_tolerance_passes",
+        "klayout_tools.lvs_unmatched_terminals",
         "klayout_tools.lvs_unmerged_fingers"
       ]
     },
