@@ -189,6 +189,34 @@ def assess_caller_job_timeout(
     return assessment
 
 
+def deck_serial_ceiling_warning(
+    job_ceiling: dict[str, Any], config: BatchConfig, serial_worst_s: float
+) -> str:
+    """The over-ceiling text for a deck list that states no
+    ``batch.job_timeout_s``, replacing the generic one in ``job_ceiling``: the
+    serial bound it assessed, then both remedies -- shorter deck timeouts, or
+    a stated whole-job bound (issue #11898). A ceiling the startup overhead
+    alone exceeds leaves only the second."""
+    overhead = job_ceiling["overhead_s"]
+    ceiling = config.max_job_seconds
+    remedy = (
+        f"lower the sum of decks[].timeout_s to at most {ceiling - overhead:g}s, or "
+        if ceiling > overhead
+        else "the startup overhead alone leaves no time for decks[].timeout_s; "
+    )
+    return (
+        f"batch job bound {job_ceiling['job_bound_s']:g}s "
+        f"(serial upper bound: sum of decks[].timeout_s {serial_worst_s:g}s "
+        f"+ {overhead:g}s startup) "
+        f"exceeds the fleet's whole-job ceiling of {ceiling:g}s "
+        f"(max_job_seconds from {config.max_job_seconds_source}). A job still "
+        f"running at the ceiling is killed and reported batch_job_timeout. "
+        f"{remedy}state a realistic whole-job bound, startup included, as "
+        f"batch.job_timeout_s (at most {ceiling:g}s; it does not make the job "
+        "finish sooner, and a job still running at that bound is killed)"
+    )
+
+
 def check_single_unit_job_ceiling(
     config: BatchConfig,
     timeout_s: float,
