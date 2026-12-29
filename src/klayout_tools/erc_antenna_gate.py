@@ -38,6 +38,7 @@ from typing import Any
 from ._jsonnum import is_finite_number
 from ._layout import ActiveIndex, region
 from ._paths import reject_unknown_keys
+from .erc_antenna_ihp import SG13CMOS5L_ANTENNA_RUNSET_URL
 from .erc_errors import ErcError
 
 #: The spec's opt-in key, and the additive object on an opted-in ``levels[0]``.
@@ -61,8 +62,7 @@ SKY130_POLY_LIMIT: tuple[float, str] = (50.0, ".poly.1")
 _SKY130_POLY_THICKNESS_UM = 0.180
 
 #: PDKs whose gate-layer rule has no built-in here, as ``(rule, source)``.
-#: gf180mcu's counts the whole Poly2 outline and SG13G2's is an area ratio,
-#: so neither is sky130's quantity.
+#: gf180mcu counts the whole Poly2 outline. Both IHP rules use an area ratio.
 _NOT_BUILT_IN: dict[str, tuple[str, str]] = {
     "gf180mcu": (
         "ANT.1",
@@ -75,6 +75,7 @@ _NOT_BUILT_IN: dict[str, tuple[str, str]] = {
         "https://github.com/IHP-GmbH/IHP-Open-PDK/blob/v0.3.0/ihp-sg13g2/"
         "libs.tech/klayout/tech/drc/rule_decks/antenna.drc",
     ),
+    "ihp-sg13cmos5l": ("Ant.a", SG13CMOS5L_ANTENNA_RUNSET_URL),
 }
 
 
