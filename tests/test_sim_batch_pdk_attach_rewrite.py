@@ -186,7 +186,7 @@ def test_blocking_map_refuses_changes_to_request_pdk_fields(
     with monkeypatch.context() as older_client:
         if edit == "disable-staging":
             older_client.setattr(
-                sim_batch_pdk, "refuse_staged_model_inputs", lambda *_, **__: None
+                sim_batch_pdk, "_refuse_staged_model_inputs", lambda _: None
             )
         manifest = _blocking_map(monkeypatch, tmp_path, str(path))
     before = Path(manifest).read_bytes()

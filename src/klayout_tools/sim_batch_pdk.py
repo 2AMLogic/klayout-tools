@@ -233,13 +233,22 @@ def apply_request_gate(
     return request
 
 
-def require_expected_stamp(request: dict[str, Any], deferred: object) -> None:
-    """Refuse a gated run that grading could only fail (issue #11852): with no
-    ``models.pdk_expect`` pin and no PDK stamp on this host, every unit would
-    be ``pdk_stamp_not_comparable`` after the job ran. A truthy ``deferred``
-    refuses nothing: ``--submit-only`` leaves grading to a collector that may
-    hold a pin or an install, and ``--attach`` collects a job already run."""
-    if deferred or not require_pdk_match_requested(request):
+def require_expected_stamp(
+    request: dict[str, Any], submit_only: object, attach: object
+) -> None:
+    """Refuse before launch a gated run that grading could only fail: one
+    that stages its model inputs (issue #11965), or one with no
+    ``models.pdk_expect`` pin and no PDK stamp on this host (issue #11852),
+    whose units would all be ``pdk_stamp_not_comparable`` after the job ran.
+    Staging is checked first, since no pin would help it. A truthy ``attach``
+    refuses nothing: it collects a job already run and fails closed in
+    grading. A truthy ``submit_only`` skips only the no-stamp check: the
+    collector may hold a pin or an install, but it grades the same request,
+    so staging stays refused."""
+    if attach or not require_pdk_match_requested(request):
+        return
+    _refuse_staged_model_inputs(request)
+    if submit_only:
         return
     if pdk_expectation(request) is None and _client_pdk_stamp(request) is None:
         raise SimError(
@@ -252,19 +261,13 @@ def require_expected_stamp(request: dict[str, Any], deferred: object) -> None:
         )
 
 
-def refuse_staged_model_inputs(request: dict[str, Any], *, attach: object) -> None:
-    """Refuse a gated corner run that stages its model inputs (issue
-    #11965): with ``options.stage_model_inputs`` the worker executes the
+def _refuse_staged_model_inputs(request: dict[str, Any]) -> None:
+    """With ``options.stage_model_inputs`` the worker executes the
     submitter's files rather than its image's PDK, so the image stamp cannot
     stand for the revision that ran, and :func:`mark_required` reads that off
     the request alone -- every unit would end as ``pdk_stamp_not_comparable``
-    (``models_staged``) after the job ran, whatever the stamps or a
-    ``models.pdk_expect`` pin say. ``--submit-only`` is refused too, since
-    the collecting invocation grades the same request. A truthy ``attach``
-    refuses nothing: it collects a job already run and fails closed in
-    grading. A deck-list request is left alone: its grading never stages."""
-    if attach or not require_pdk_match_requested(request):
-        return
+    (``models_staged``), whatever the stamps or a ``models.pdk_expect`` pin
+    say. A deck-list request is left alone: its grading never stages."""
     if "decks" in request:
         return
     if request_options(request).get("stage_model_inputs") is True:

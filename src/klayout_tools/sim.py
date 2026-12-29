@@ -1717,7 +1717,7 @@ def _dispatch_deck_request(
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
-    sim_batch_pdk.require_expected_stamp(request, submit_only or attach_job_id)
+    sim_batch_pdk.require_expected_stamp(request, submit_only, attach_job_id)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #3625: the `engine_version` pin (issue #3041) applies to decks too
     # -- they run on ngspice just like corners. Local backends are probed
@@ -2638,10 +2638,7 @@ def _run_sim_corners(
         timeout_s=timeout_s,
         dry_run=dry_run,
     )
-    sim_batch_pdk.refuse_staged_model_inputs(
-        resolved.request, attach=attach_job_id is not None
-    )
-    sim_batch_pdk.require_expected_stamp(resolved.request, submit_only or attach_job_id)
+    sim_batch_pdk.require_expected_stamp(resolved.request, submit_only, attach_job_id)
     analysis = resolved.analysis
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
     continuing = resolved.resume or attach_job_id is not None

@@ -294,7 +294,7 @@ def test_attach_of_a_submitted_staged_job_is_not_newly_refused(tmp_path, monkeyp
     path = _staged_corner_request(tmp_path, pin=_WORKER_SHA)
     with monkeypatch.context() as older_client:
         older_client.setattr(
-            sim_batch_pdk, "refuse_staged_model_inputs", lambda *_, **__: None
+            sim_batch_pdk, "_refuse_staged_model_inputs", lambda _: None
         )
         submitted = sim.run_sim(path, submit_only=True)
     assert submitted["status"] == "submitted"

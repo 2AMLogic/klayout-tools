@@ -403,8 +403,7 @@ def preflight_batch_request(
     sim_errors.refuse_non_finite_preflight(request)  # issue #10405
     for_launch = not dry_run and attach_job_id is None
     sim_batch_pdk.apply_request_gate(request, None)  # refuses gated `commands`
-    sim_batch_pdk.refuse_staged_model_inputs(request, attach=attach_job_id is not None)
-    sim_batch_pdk.require_expected_stamp(request, attach_job_id)
+    sim_batch_pdk.require_expected_stamp(request, None, attach_job_id)
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
         # `run_deck_request` writes the CLI `--max-workers` into
