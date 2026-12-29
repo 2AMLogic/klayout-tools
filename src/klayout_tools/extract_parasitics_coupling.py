@@ -10,11 +10,12 @@ from the ground pass but each net's raw per-level ``Region`` and identity
 check). :func:`compute_coupling` is the entry point; each pass's docstring
 carries its model.
 
-A leaf by design -- it imports only ``klayout.db``, the deck types and
-``spice_safe_net_name``, never ``extract_parasitics`` or ``extract``, so it
-adds no internal import edge (pinned by ``tests/test_extract_base_imports.py``)
--- and, like the rest of the parasitics subsystem, a **private implementation
-module, not part of the public API**.
+It imports only ``klayout.db``, the deck types, ``spice_safe_net_name`` and
+the capacitor plate rules of :mod:`klayout_tools.extract_cap_top_plate`,
+never ``extract_parasitics`` or ``extract`` (pinned by
+``tests/test_extract_base_imports.py``) -- and, like the rest of the
+parasitics subsystem, is a **private implementation module, not part of the
+public API**.
 """
 
 from __future__ import annotations
@@ -23,13 +24,17 @@ from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import spice_safe_net_name
+from .extract_cap_top_plate import (
+    add_shielded_landing_deductions,
+    capacitor_plate_masks,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     import klayout.db as kdb
 
-    from .decks import ParasiticsDeck
+    from .decks import ExtractionDeck, ParasiticsDeck
 
 
 def _bbox_overlap(a: kdb.Box, b: kdb.Box) -> bool:
@@ -52,37 +57,6 @@ def _net_pair_key(id_a: int, id_b: int) -> tuple[int, int]:
     the same accumulator entry. Keyed by net id, never by name: two
     distinct nets can share one layout label (issue #9516)."""
     return (id_a, id_b) if id_a <= id_b else (id_b, id_a)
-
-
-def _capacitor_plate_masks(
-    circuit: kdb.Circuit,
-    capacitor_top_regions: dict[str, kdb.Region] | None,
-) -> dict[frozenset[int], kdb.Region]:
-    """``masks[frozenset({id_a, id_b})]`` (net cluster ids) is the union of the
-    top-plate marker regions of every recognised capacitor device in
-    ``circuit`` whose two plate terminals are exactly those two nets (issue
-    #3021). ``None``/empty ``capacitor_top_regions`` yields ``{}``.
-    """
-    import klayout.db as kdb
-
-    masks: dict[frozenset[int], kdb.Region] = {}
-    if not capacitor_top_regions:
-        return masks
-    for cap_device in circuit.each_device():
-        marker = capacitor_top_regions.get(cap_device.device_class().name)
-        if marker is None or marker.is_empty():
-            continue
-        # Keyed by `cluster_id`, not by `Net` wrapper: `net_for_terminal` is
-        # not guaranteed to hand back the same Python object
-        # `circuit.each_net()` did.
-        plate_ids = {
-            net.cluster_id
-            for net in (cap_device.net_for_terminal(t) for t in (0, 1))
-            if net is not None
-        }
-        if len(plate_ids) == 2:
-            masks.setdefault(frozenset(plate_ids), kdb.Region()).insert(marker)
-    return masks
 
 
 def _minus_capacitor_mask(overlap: kdb.Region, mask: kdb.Region | None) -> kdb.Region:
@@ -194,9 +168,9 @@ def compute_vertical_coupling(
     of the plate overlap lying under that marker is cut from ``overlap``
     *before* it becomes coupling or a ground deduction: the device's own
     ``area_cap_f_um2`` already is the capacitance there. The masked area is
-    simply never claimed by a partner, so it stays on both nets' ground term
-    exactly as if no coupling existed there (charge is not destroyed); only
-    the overlap outside the marker (unit gaps, plate margins) remains as
+    simply never claimed by a partner, so this pass leaves it on both nets'
+    ground term (:func:`compute_coupling` then removes a shielded landing);
+    only the overlap outside the marker (unit gaps, plate margins) remains as
     parallel parasitic coupling. A pair that is not a capacitor's plate pair
     is never masked, even under the marker. ``None`` (the default) masks
     nothing, byte-identical to the pre-#3021 behaviour.
@@ -213,7 +187,7 @@ def compute_vertical_coupling(
     measured net's raw region on level ``i`` and ``net_ids`` its cluster id
     (``Net.cluster_id``, :func:`klayout_tools.extract_parasitics`'s
     ``net_id``), so the nested pair loops never re-derive it."""
-    capacitor_masks = _capacitor_plate_masks(circuit, capacitor_top_regions)
+    capacitor_masks = capacitor_plate_masks(circuit, capacitor_top_regions)
     deduction_regions: dict[tuple[kdb.Net, int], kdb.Region] = {}
     coupling_ff: dict[tuple[int, int], float] = {}
     coupling_levels: dict[tuple[int, int], set[tuple[int, int]]] = {}
@@ -470,6 +444,7 @@ def compute_coupling(
     net_ids: Mapping[kdb.Net, int],
     critical_nets: frozenset[str] | None = None,
     capacitor_top_regions: dict[str, kdb.Region] | None = None,
+    deck: ExtractionDeck | None = None,
 ) -> tuple[dict[tuple[kdb.Net, int], float], list[dict[str, Any]]]:
     """Both coupling passes over the ground pass's per-net geometry, as
     ``(deduction_um2, coupled_pairs)``: the per-``(net, level)`` area claimed
@@ -477,9 +452,13 @@ def compute_coupling(
     level's ground area term, and :func:`merge_coupled_pairs`' list.
     ``net_ids`` maps each measured net to its cluster id -- the key every
     pair is keyed by (issue #9516); ``net_names`` is read only by the
-    lateral pass's ``critical_nets`` check and the pair entries' names."""
+    lateral pass's ``critical_nets`` check and the pair entries' names.
+    ``deck`` adds the shielded capacitor landings to the deduction (#11781)."""
     deduction_regions, coupling_ff, coupling_levels = compute_vertical_coupling(
         metal_regions, net_ids, parasitics_deck, dbu, circuit, capacitor_top_regions
+    )
+    add_shielded_landing_deductions(
+        deduction_regions, circuit, deck, capacitor_top_regions, metal_regions, net_ids
     )
     lateral_coupling_ff, lateral_coupling_levels = compute_lateral_coupling(
         metal_regions, net_ids, net_names, parasitics_deck, dbu, critical_nets
