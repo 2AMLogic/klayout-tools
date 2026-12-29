@@ -64,6 +64,7 @@ from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
 from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
+from .openroad_verilog import engine_netlist
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
@@ -923,14 +924,15 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
         )
 
-        # Size the floorplan using the same masters that OpenROAD will load.
+        # Size the floorplan using the masters and netlist OpenROAD will load.
+        netlist = engine_netlist(netlist_path, output_dir, error_cls=PlaceAndRouteError)
         cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
             floorplan=floorplan,
             power=power,
             tech_lef=tech_lef,
             cell_lefs=cell_lefs,
-            netlist_path=netlist_path,
+            netlist_path=netlist.path,
             hdl_toplevel=hdl_toplevel,
         )
 
@@ -983,7 +985,7 @@ def _run_single_corner(
             tech_lef=tech_lef,
             cell_lef=cell_lef,
             liberty_path=liberty_path,
-            netlist_path=netlist_path,
+            netlist_path=netlist.path,
             hdl_toplevel=hdl_toplevel,
             floorplan=floorplan,
             io_spec=io_spec,
@@ -1457,9 +1459,8 @@ def _run_single_corner(
         "engine_version": engine_version,
         "engine_logs": engine_logs,
         "hdl_toplevel": hdl_toplevel,
-        # Additive field (issue #3751): the netlist `provenance.input.content_hash`
-        # pins, as a `{path, scope}` envelope (an out-of-repo netlist is `external`).
-        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
+        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),  # #3751
+        **netlist.report_fields(lambda p: repo_relative_path(p, repo_root=out_root)),
         "status": _lef_warnings.lef_rule_status(lef_rule_coverage, failed=route_open),
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},
