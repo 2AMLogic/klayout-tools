@@ -10270,8 +10270,8 @@ def test_run_drc_gf180mcu_coverage_names_unmodeled_thick_metal_families(tmp_path
 
     assert {"MT30.1a", "MT30.2", "MT30.3", "MT30.4", "MSLOT.1"} <= set(unmodeled)
     assert "MT30.1a" not in run_drc(str(path), "sky130")["coverage"]["unmodeled_rules"]
-    # Issue #3968 ids are disclosed; V2.3d/V2.4c left the list with #10348.
-    assert {"M2.2b", "CO.6a", "CO.6b", "V2.3c", "V2.4b"} <= set(unmodeled)
+    listed, modeled = {"M2.2b", "V2.3c", "V2.4b"}, {"CO.6a", "CO.6b", "V2.3d", "V2.4c"}
+    assert listed <= set(unmodeled) and not modeled & set(unmodeled)  # 3968/10348/11309
     assert "M2.2b" not in run_drc(str(path), "sky130")["coverage"]["unmodeled_rules"]
 
 

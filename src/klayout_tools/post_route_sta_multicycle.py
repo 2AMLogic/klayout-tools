@@ -20,7 +20,7 @@ import os
 from typing import Any
 
 from ._openroad_engine import run_openroad
-from ._openroad_io import write_script
+from ._openroad_io import script_stem, write_script
 from ._sta_multicycle import (
     MCP_BEGIN,
     MCP_END,
@@ -276,7 +276,8 @@ def multicycle_corner_field(
     without: dict[int, dict[str, Any]] = {}
     for entry in entries:
         index = entry["index"]
-        script_path = os.path.join(output_dir, f"sta_{script_tag}__mcp{index}.tcl")
+        script_name = f"sta_{script_stem(script_tag)}__mcp{index}.tcl"
+        script_path = os.path.join(output_dir, script_name)
         metrics_path = os.path.join(
             output_dir, f"{script_tag}__mcp{index}_metrics.json"
         )

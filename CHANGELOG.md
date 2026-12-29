@@ -15,6 +15,36 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim --backend batch` warns before submitting a minimum
+  `engine_version` pin to a runner that may not know the form** (#11264,
+  additive — `schema_version` unchanged). A `">=MAJOR"` / `">=MAJOR.MINOR"`
+  pin (#11215) is forwarded unchanged, and a runner `klt` built before the
+  form rejects it as an invalid request after launch: the job is paid for, no
+  corner simulates, and the post-run check fails closed with
+  `engine_version_unreported`. The submit now reads the runner identities the batch
+  image pointer already published (no second read) and, under either
+  `batch.runner_version_check`, warns on stderr before any S3 write or
+  launch (under `--format json` the line is deferred until the report, as
+  every warning is; `--dry-run` shows the finding first), naming the published `klt` version, the support boundary and the
+  remedy; the same finding is a top-level `diagnostics[]` entry on the
+  `--dry-run` report, the `--submit-only` payload and the collected report:
+  `batch_runner_lacks_engine_version_minimum` (a candidate image runs a
+  released `klt` known to predate the form) or
+  `batch_runner_engine_version_minimum_unverified` (no published identity, an
+  unreadable version or a development build, whose version does not show its
+  ancestry), each listing the old or unknown
+  candidates under `images[]` with their `support` -- a current candidate
+  does not clear the request, since the fleet chooses the image. The form
+  first shipped in 0.10.14 (`first_supporting_release`), so released runners
+  through 0.10.13 warn. A retry that only
+  launches already-uploaded inputs warns before that launch, and a split deck
+  list describes every image its per-job pointer reads returned. Advisory only:
+  the submission proceeds, the existing refusals come first, and exact pins,
+  unpinned requests, `local` / `remote` runs and `--attach`, `--job-status`
+  and `--job-cancel` are unchanged.
+
+## 0.10.15 (2026-12-28)
+
 - **`klt pex` multi-top mode accepts `--resume`, `--submit-only` and
   `--attach`** (#11583, additive — `schema_version` unchanged). Two or more
   `--top` values no longer refuse the batch-recovery family with
@@ -37,26 +67,6 @@ not `klt --version`, if you need to detect this kind of drift. See
   `--dry-run` with `--submit-only`/`--attach` keeps the dry run's own
   refusal. The other multi-top refusals are unchanged.
 
-- **`klt gen` caps every sky130 poly contact it draws with `npc`, and the
-  curated `sky130` deck enforces `licon.15`** (#11397, additive). The
-  plain `res_generic_po` flavour drew its end contacts with no `npc`, which
-  sky130's `licon.15` asks `0.1` µm around every `licon` on `poly`; the
-  precision flavours' whole-unit `npc` box (issue #3077) already covered
-  theirs. `res_array` now resolves the same `npc` plumbing `mos_array`/
-  `diff_pair` carry and caps each cut of every flavour (`0.1` µm, nearer
-  caps merged for `npc.2`), straight, folded, series and serpentine alike;
-  other families and `metal_level` streams are byte-identical, and a
-  precision flavour's six abutting unit boxes are now written as the one
-  merged polygon they always formed geometrically. `esd_device` with
-  `gate_contact` likewise drew its gate licons bare and now caps them. The
-  deck transcribes
-  `licon.15` as `licon.enclosed.npc.1` (`operand_enclosed`, `licon & poly`
-  in `npc`, a poly licon with no `npc` at all included) and `licon.15`
-  leaves `coverage.unmodeled_rules` (168 rules; new deck hash). The
-  `gate_contact` contract is unchanged: the generator caps the poly
-  contacts it draws, and a contact landed by hand on a bare-poly
-  `mos_array`/`diff_pair`/`esd_device` gate port is the lander's to cap
-  (`docs/cli/gen.md`).
 - **`klt extract --resistance-graph` names each terminal's convention and
   splits every pair value into sheet and per-cut parts** (#11573, additive
   -- `schema_version` unchanged; one default changes). Each

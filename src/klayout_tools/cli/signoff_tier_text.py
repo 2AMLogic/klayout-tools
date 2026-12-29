@@ -24,6 +24,7 @@ from ..signoff_unmatched_evidence import FINDING_UNMATCHED_EVIDENCE_KEY
 from ..signoff_unmet_reasons import _REASON_LAYOUT_STREAM_MISMATCH
 from ._stdout_encoding import encodable_on_stdout, escaped
 from .color import Palette
+from .signoff_routed_def_text import print_routed_def
 
 
 def input_verified_statement(citation: dict) -> str | None:
@@ -322,6 +323,7 @@ def print_unmet_listings(item: dict) -> None:
     text, fitted like every other line a report renders."""
     _print_sta_timing_failed(item)
     print_layout_stream_mismatch(item)
+    print_routed_def(item)
     hint = (item.get("detail") or {}).get("hint")
     if isinstance(hint, str) and hint:
         print_report_line(f"        hint: {escaped(hint)}")

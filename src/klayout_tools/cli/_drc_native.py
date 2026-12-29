@@ -13,6 +13,7 @@ from typing import Any
 from .. import pdk
 from .._drc_gf180_3lm import configure_prelude
 from ..drc import KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S, DrcError
+from ..drc_deck_define import validated_defines
 from ..pdk_native_drc import (
     OPT_IN_OFF_VALUES,
     OPT_IN_SIBLING_DECKS,
@@ -123,6 +124,27 @@ def deck_timeout_s(args: argparse.Namespace) -> float:
     instead of forwarding the local default (issue #11420)."""
     timeout_s = args.timeout_s
     return KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s
+
+
+def check_define_engine(args: argparse.Namespace) -> None:
+    """Refuse ``--deck-define`` under ``--engine curated``, which launches no
+    native deck to override (issue #11721): an error, never a silent no-op."""
+    if getattr(args, "deck_define", None) is not None and args.engine == "curated":
+        raise DrcError("--deck-define requires --engine klayout or both")
+
+
+def deck_defines(args: argparse.Namespace) -> dict[str, str] | None:
+    """``--deck-define NAME=VALUE`` (issue #11721) as the mapping the native
+    engine derives the launched deck from, or ``None`` when none was given.
+    Parsed by the shared :func:`._parsing.parse_deck_options` like
+    ``--deck-var``; the values are normalised by
+    :func:`~klayout_tools.drc_deck_define.validated_defines`, so a name that
+    is not a Ruby identifier or a value that is not ``true``/``false`` is a
+    clean exit 1 before the deck is read."""
+    raw = getattr(args, "deck_define", None)
+    if raw is None:
+        return None
+    return validated_defines(parse_deck_options(raw, DrcError, flag="--deck-define"))
 
 
 def resolve_native_deck(
