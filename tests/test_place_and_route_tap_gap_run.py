@@ -15,6 +15,11 @@ import pytest
 from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import place_and_route
 from klayout_tools.cli import main
+from klayout_tools.place_and_route_tap_gap import (
+    tap_gap_details,
+    tap_gap_risk,
+    tap_gap_warnings,
+)
 from test_place_and_route import (
     _script_lines,
     _setup_gf180mcu_7t_success_env,
@@ -31,9 +36,12 @@ from test_place_and_route_tap_gap import (
     _OVER_WIDE_ORDERED,
     _PHYSICAL,
     _SEVEN_TRACK,
+    _SKY130,
     _TAP,
     _TECH,
     _lef_text,
+    _power,
+    _stage,
 )
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -44,7 +52,14 @@ _NONCONVERGENCE = (
 )
 
 
-def _setup(tmp_path, monkeypatch, cell_library=_NINE_TRACK, **request_overrides) -> str:
+def _setup(
+    tmp_path,
+    monkeypatch,
+    cell_library=_NINE_TRACK,
+    *,
+    netlist_text=None,
+    **request_overrides,
+) -> str:
     """A gf180mcu stub environment whose install carries the width ladder in
     its cell LEF and ``UNITS`` in its tech LEF."""
     setup = (
@@ -53,6 +68,8 @@ def _setup(tmp_path, monkeypatch, cell_library=_NINE_TRACK, **request_overrides)
         else _setup_gf180mcu_success_env
     )
     request_path = setup(tmp_path, monkeypatch, **request_overrides)
+    if netlist_text is not None:
+        _write(tmp_path / "gcd_synth.v", netlist_text)
     lib_dir = tmp_path / "install" / "gf180mcuC" / "libs.ref" / cell_library
     _write(
         lib_dir / "lef" / f"{cell_library}.lef",
@@ -192,12 +209,12 @@ def test_warning_reaches_stderr_before_a_failing_place_stage(
     assert captured.err.index(_HEADLINE) < captured.err.index("DPL-0701")
 
 
-def _json_place_abort(tmp_path, monkeypatch, capsys, **power) -> dict:
+def _json_place_abort(tmp_path, monkeypatch, capsys, **request) -> dict:
     """``error`` of a ``--format json`` run under ``power`` whose ``place``
     stage ends in ``DPL-0701``, with the single-envelope contract pinned:
     exit 1, empty stdout and all of stderr one JSON document."""
     (tmp_path / ".git").mkdir()
-    request_path = _setup(tmp_path, monkeypatch, power=power)
+    request_path = _setup(tmp_path, monkeypatch, **request)
     _stub_failing(monkeypatch, "place")
 
     exit_code = main(["place-and-route", request_path, "--format", "json"])
@@ -215,7 +232,9 @@ def test_cli_json_place_abort_carries_the_tap_gap_advisory_in_the_envelope(
     the pre-flight's finding as ``tap_gap_risk`` -- a risk detected for the
     request, beside the stage, the count, the diagnosis and the log record.
     The run stops before ``place`` commits or ``cts`` starts."""
-    error = _json_place_abort(tmp_path, monkeypatch, capsys, preset="gf180mcu_9t_6M")
+    error = _json_place_abort(
+        tmp_path, monkeypatch, capsys, power={"preset": "gf180mcu_9t_6M"}
+    )
 
     assert error["stage"] == "place"
     assert error["placement"]["remaining_violation_count"] == 2
@@ -256,11 +275,194 @@ def test_cli_json_place_abort_without_a_tap_gap_risk_carries_no_advisory(
         tmp_path,
         monkeypatch,
         capsys,
-        preset="gf180mcu_9t_6M",
-        tapcell={"distance_um": 20},
+        power={"preset": "gf180mcu_9t_6M", "tapcell": {"distance_um": 20}},
     )
 
     assert error["stage"] == "place"
     assert "DPL-0701" in error["message"]
     assert "tap_gap_risk" not in error
     assert _HEADLINE not in json.dumps(error)
+
+
+_HIERARCHY = f"""
+module pair(clk);
+  input clk;
+  {_NINE_TRACK}__buf_20 b0(.I(clk));
+  {_NINE_TRACK}__buf_20 b1(.I(clk));
+endmodule
+module gcd(clk);
+  input clk;
+  pair p0(.clk(clk));
+  pair p1(.clk(clk));
+  {_NINE_TRACK}__invz_12 i0(.I(clk));
+  {_NINE_TRACK}__buf_16 fits(.I(clk));
+endmodule
+module unused(clk);
+  input clk;
+  {_NINE_TRACK}__invz_16 unrelated(.I(clk));
+endmodule
+"""
+
+
+@pytest.mark.parametrize("stage", ["floorplan", "place"])
+def test_existing_wide_cells_warn_before_floorplan_and_allow_success(
+    tmp_path, monkeypatch, capsys, stage
+):
+    excluded = f"{_NINE_TRACK}__buf_20"
+    selectable = f"{_NINE_TRACK}__invz_12"
+    request_path = _setup(
+        tmp_path,
+        monkeypatch,
+        target_stage=stage,
+        power={"preset": "gf180mcu_9t_6M"},
+        library={"dont_use": [excluded]},
+        netlist_text=_HIERARCHY,
+    )
+    _stub_success(monkeypatch)
+    succeeding = place_and_route.subprocess.run
+    before_floorplan = []
+
+    def run(cmd, **kwargs):
+        if cmd[-1].endswith("_floorplan.tcl"):
+            before_floorplan.append(capsys.readouterr().err)
+        return succeeding(cmd, **kwargs)
+
+    patch_openroad_run(monkeypatch, run)
+    report = place_and_route.run_place_and_route(request_path)
+
+    assert report["status"] == "ok"
+    assert report["stage_reached"] == stage
+    (warning,) = _tap_gap_warnings(report)
+    assert len(before_floorplan) == 1 and warning in before_floorplan[0]
+    existing, future = warning.split("3 standard-cell masters")
+    assert f"{excluded} (4 instances), {selectable} (1 instance)" in existing
+    assert "Repair may remove or replace" in existing
+    assert "Re-synthesize" in existing and "dont_use" not in existing
+    assert "__buf_16" not in warning and "__invz_16" not in existing
+    assert (
+        "may still select" in future and selectable in future and excluded not in future
+    )
+
+
+def test_json_failure_reports_existing_masters_when_none_are_selectable(
+    tmp_path, monkeypatch, capsys
+):
+    error = _json_place_abort(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        netlist_text=_HIERARCHY,
+        power={"preset": "gf180mcu_9t_6M"},
+        library={"dont_use": [f"{_NINE_TRACK}__{name}" for name in _OVER_WIDE]},
+    )
+    assert "DPL-0701" in error["message"]
+    advisory = error["tap_gap_risk"]
+    assert advisory["instantiated_masters"] == [
+        {"name": f"{_NINE_TRACK}__buf_20", "width_um": 34.72, "instance_count": 4},
+        {"name": f"{_NINE_TRACK}__invz_12", "width_um": 29.12, "instance_count": 1},
+    ]
+    assert advisory["masters"] == advisory["dont_use"] == []
+    assert "dont_use" not in advisory["message"]
+    assert "distance_um" in advisory["message"] and "4 instances" in advisory["message"]
+
+
+def test_library_defaults_still_leave_an_existing_instance(tmp_path):
+    master = f"{_SKY130}__probe_1"
+    lefs = _stage(tmp_path, _SKY130, {"probe_1": 28})
+    path = _write(tmp_path / "top.v", f"module top(); {master} probe(); endmodule")
+    risk = tap_gap_risk(
+        _SKY130, None, _power(_SKY130), *lefs, netlist_path=path, hdl_toplevel="top"
+    )
+    assert risk.masters == ()
+    assert risk.instantiated_masters == ((master, 28, 1),)
+    assert tap_gap_warnings(
+        _SKY130, None, _power(_SKY130), *lefs, netlist_path=path, hdl_toplevel="top"
+    ) == [tap_gap_details(risk)["tap_gap_risk"]["message"]]
+    assert (
+        tap_gap_risk(_SKY130, None, None, *lefs, netlist_path=path, hdl_toplevel="top")
+        is None
+    )
+
+
+def test_existing_physical_cell_counts_even_without_signal_pins(tmp_path):
+    master = f"{_NINE_TRACK}__fill_64"
+    lefs = _stage(tmp_path, _NINE_TRACK, {}, _PHYSICAL)
+    # Brackets in an escaped identifier are part of a single instance's name.
+    netlist = rf"module top(); {master} \fill[3:0] (); endmodule"
+    path = _write(tmp_path / "top.v", netlist)
+    risk = tap_gap_risk(
+        _NINE_TRACK,
+        None,
+        _power(_NINE_TRACK),
+        *lefs,
+        netlist_path=path,
+        hdl_toplevel="top",
+    )
+    assert risk.masters == ()
+    assert risk.instantiated_masters == ((master, 35.84, 1),)
+
+
+def test_yosys_hierarchy_with_concatenated_assigns_is_still_counted(tmp_path):
+    """The converters reject a concatenation on an ``assign``'s left side,
+    which yosys writes for an un-flattened design. Counting does not need it."""
+    master = f"{_NINE_TRACK}__buf_20"
+    child = r"\$paramod\leaf\W=s32'00000000000000000000000000001000 "
+    netlist = f"""/* Generated by Yosys */
+module {child}(a, y);
+  input [1:0] a;
+  wire [1:0] a;
+  output [1:0] y;
+  wire [1:0] y;
+  wire [1:0] n;
+  {master} _0_ (
+    .I(a[0]),
+    .Z(n[0])
+  );
+  assign {{ y[1], y[0] }} = {{ a[1], n[0] }};
+endmodule
+module top(a, y);
+  input [1:0] a;
+  output [3:0] y;
+  {child} u0 (.a(a), .y(y[1:0]));
+  {child} u1 (.a(a), .y(y[3:2]));
+endmodule
+"""
+    lefs = _stage(tmp_path, _NINE_TRACK, _OVER_WIDE)
+    path = _write(tmp_path / "top.v", netlist)
+    risk = tap_gap_risk(
+        _NINE_TRACK,
+        None,
+        _power(_NINE_TRACK),
+        *lefs,
+        netlist_path=path,
+        hdl_toplevel="top",
+    )
+    assert risk.instantiated_masters == ((master, 34.72, 2),)
+
+
+@pytest.mark.parametrize(
+    "netlist",
+    [
+        f"module top(); {_NINE_TRACK}__buf_16 fits(); endmodule",
+        _HIERARCHY,  # No module named top.
+        f"module top(input clk); {_NINE_TRACK}__buf_20 b(.I(clk)); endmodule",
+        f"module top(); {_NINE_TRACK}__buf_20 b[3:0](); endmodule",
+        "module top(); top cycle(); endmodule",
+        "module top(); endmodule module top(); endmodule",
+    ],
+    ids=[
+        "exact-fit",
+        "different-top",
+        "outside-parser-grammar",
+        "instance-array",
+        "cycle",
+        "duplicate",
+    ],
+)
+def test_no_instance_evidence_preserves_the_library_advisory(tmp_path, netlist):
+    lefs = _stage(tmp_path, _NINE_TRACK, {**_AT_THE_GAP, **_OVER_WIDE})
+    args = (_NINE_TRACK, None, _power(_NINE_TRACK), *lefs)
+    baseline = tap_gap_details(tap_gap_risk(*args))
+    path = _write(tmp_path / "top.v", netlist)
+    risk = tap_gap_risk(*args, netlist_path=path, hdl_toplevel="top")
+    assert tap_gap_details(risk) == baseline

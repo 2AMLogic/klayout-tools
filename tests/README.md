@@ -10,8 +10,8 @@ uv run --extra dev pytest       # the whole suite
 uv run --extra dev pytest tests/test_drc.py -k some_case   # one file/case
 ```
 
-`.github/workflows/ci.yml` runs `ruff check` plus this suite on Python 3.10
-and 3.12 for every PR, and on 3.10–3.14 in the merge queue and once a day on
+`.github/workflows/ci.yml` runs `ruff check` plus this suite on Python 3.11
+and 3.12 for every PR, and on 3.11–3.14 in the merge queue and once a day on
 `main` — see the root
 [`README.md`](../README.md#development) for the full local dev-loop
 (`npm run check:ci` runs the same lint+test gate CI does).

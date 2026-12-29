@@ -3,6 +3,7 @@ install (issue #5288): the pages are force-included into the wheel."""
 
 import argparse
 import re
+import tomllib
 from collections import Counter
 from pathlib import Path
 
@@ -25,8 +26,6 @@ def _all_help_texts(parser):
 
 
 def test_wheel_force_includes_cli_docs():
-    # `tomllib` is stdlib only from 3.11 (PEP 680); this project supports 3.10.
-    tomllib = pytest.importorskip("tomllib")
     cfg = tomllib.loads((_ROOT / "pyproject.toml").read_text())
     force = cfg["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
     assert force.get("docs/cli") == "klayout_tools/data/cli"

@@ -81,7 +81,7 @@ import json
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from math import log10
 from pathlib import Path
 from typing import Any
@@ -306,7 +306,7 @@ def build_export(
                 },
                 "source_volumetric_mesh": {"nodes": len(nodes), "tets": len(tets)},
             },
-            "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         },
     }
 

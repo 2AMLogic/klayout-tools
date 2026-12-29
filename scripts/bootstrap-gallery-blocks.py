@@ -70,7 +70,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -231,7 +231,7 @@ def bootstrap_block(gds_path: Path, pdk: str, *, skip_signals: bool) -> None:
     # `DetailPage.tsx`'s `resolveViewerPdk`).
     layout = {
         "schema_version": SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "slug": slug,
         "name": slug,
         "status": "ok",

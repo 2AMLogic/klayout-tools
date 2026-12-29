@@ -19,6 +19,7 @@ from .lvs_device_class_pairs import (
     resolve_device_class_pairs,
 )
 from .lvs_device_correspondence import build_device_correspondence
+from .lvs_mom_size import apply_mom_size_compare, mom_size_disclosures
 from .lvs_placeholder_values import _apply_layout_placeholder_values
 from .lvs_progress import COMPARE, staged
 from .lvs_resistor_bends import enable_bend_parameter_comparison
@@ -191,6 +192,9 @@ def _run_klayout_compare(
         compare_scoped_narrowed,
         class_pairs,
     )
+    # Issue #11832: `cap_cmomi` marker extents are never the PCell's `w`/`l`,
+    # so that class's size is compared by the tiles each side would draw.
+    apply_mom_size_compare(opts.compare_parameters, layout_netlist, reference_netlist)
 
     ignore_mos_bulk_warnings = lvs.apply_ignore_mos_bulk(
         opts.ignore_mos_bulk, layout_netlist, reference_netlist
@@ -435,7 +439,7 @@ def _run_klayout_compare(
         placeholder_warnings=placeholder_warnings,
         bulk_warnings=bulk_warnings,
         short_nets_warnings=short_nets_warnings,
-        tolerance_warnings=tolerance_warnings,
+        tolerance_warnings=[*tolerance_warnings, *mom_size_disclosures(logger)],
         compare_parameter_warnings=compare_parameter_warnings,
         class_pair_warnings=device_class_pair_disclosures(
             class_pairs, layout_netlist, reference_netlist

@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Collection, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import sim_batch, sim_batch_init_lines
@@ -190,7 +190,7 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     field = stamps[state]
     # The latest paid attempt: --resume measures its grace from it (#10669).
     if state == "launching" or entry.get(field) is None:
-        updated[field] = datetime.now(timezone.utc).isoformat()
+        updated[field] = datetime.now(UTC).isoformat()
     return updated
 
 
@@ -211,7 +211,7 @@ def stamp_entry(manifest: sim_batch._ShardManifest, index: int, field: str) -> N
             return
         entry = manifest._entries.setdefault(key, dict(entry))
         if entry.get(field) is None:
-            entry[field] = datetime.now(timezone.utc).isoformat()
+            entry[field] = datetime.now(UTC).isoformat()
         manifest._flush_locked()
 
 

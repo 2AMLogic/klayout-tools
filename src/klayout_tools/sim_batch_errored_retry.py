@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ._broken_pipe import print_diagnostic
@@ -307,7 +307,7 @@ def _supersede_jobs(
     from . import sim_batch  # deferred: it imports this module
     from .sim_batch_shard_map import _publish_batch_json, recorded_units
 
-    stamp = datetime.now(timezone.utc).isoformat()
+    stamp = datetime.now(UTC).isoformat()
     remote = harvested or {}
     receipt_sources = {
         job.get("job_id")

@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from klayout_tools import synthesize, synthesize_driving_cell
+from klayout_tools import synthesize, synthesize_latch_map
 from klayout_tools.cli import main
 from klayout_tools.equiv import run_equiv
 from klayout_tools.synthesize import SynthesizeError, _write_script
@@ -110,7 +110,7 @@ def test_unknown_cell_is_rejected(tmp_path):
 
 
 def test_techmap_text_maps_only_requested_polarities():
-    text = synthesize_driving_cell.latch_map_techmap_text({"negative": _NEG})
+    text = synthesize_latch_map.latch_map_techmap_text({"negative": _NEG})
     assert "module \\$_DLATCH_N_ (input E, input D, output Q);" in text
     assert "DLATN _TECHMAP_REPLACE_ (.GATE_N(E), .D(D), .Q(Q));" in text
     assert "$_DLATCH_P_" not in text
