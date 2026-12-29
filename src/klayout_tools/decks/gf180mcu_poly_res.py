@@ -1,19 +1,22 @@
-"""gf180mcu's high-sheet poly-resistor (``HRES.*``) rules --
-``rule_decks/hres.rb`` (issue #11185).
+"""gf180mcu's poly-resistor rules: the high-sheet ``HRES.*`` chapter
+(``rule_decks/hres.rb``, issue #11185) and the two low-sheet chapters,
+``PRES.*`` and ``LRES.*`` (``pres.rb`` and ``lres.rb``, issue #11191).
 
-The extraction deck already recognised the device
-(:mod:`.gf180mcu_unsalicided_resistors`), so until #11185 a high-sheet
+The extraction deck already recognised the devices
+(:mod:`.gf180mcu_unsalicided_resistors`), so until these landed a poly
 resistor breaking its implant or overlap rules passed DRC and LVS alike.
 
-All twelve ids the runset emits are transcribed, with ``check="poly_res"``:
-the engine (:mod:`klayout_tools.drc_poly_res`) evaluates each statement as the
+Every id the three runsets emit is transcribed, with ``check="poly_res"``: the
+engine (:mod:`klayout_tools.drc_poly_res`) evaluates each statement as the
 runset writes it. It selects a body by ``Poly2``, ``SAB``, ``RES_MK`` and
-``Resistor``, **not** by ``Pplus`` as the runset does; that module's docstring
-lists the three statements (``HRES.7``, ``HRES.9``, ``HRES.10``) that
-therefore report more than the runset. ``HRES.11`` is not a DRC check (the
-runset says so) and emits no id. As in the runset, a body needs ``SAB`` inside
-``DNWELL`` too, although ``klt extract`` recognises a ``DNWELL`` body without
-it.
+``Resistor``, **not** by the implant under check; that module's docstring
+lists the statements that therefore report more than the runset. ``HRES.11``,
+``PRES.8`` and ``LRES.8`` are not DRC checks (the runsets say so) and emit no
+id. As in the runset, a high-sheet body needs ``SAB`` inside ``DNWELL`` too,
+although ``klt extract`` recognises a ``DNWELL`` body without it.
+
+``pres.rb`` and ``lres.rb`` write the same nine statements and differ only in
+the implant that names them, so one table serves both.
 
 Like :mod:`.gf180mcu_sab`, :mod:`.gf180mcu` calls :func:`poly_res_rules` with
 its own provenance builder, so this module never imports it back.
@@ -36,10 +39,12 @@ _SAB = (49, 0)
 _RES_MK = (110, 5)
 _RESISTOR = (62, 0)
 _PPLUS = (31, 0)
+_NPLUS = (32, 0)
 _COMP = (22, 0)
 _CONTACT = (33, 0)
-_HRES_PROVENANCE_FILE = "hres"
 _SCOPE = "HRES"
+#: The two low-sheet chapters: (runset chapter, the implant naming it).
+_LOW_SHEET_CHAPTERS = (("PRES", "Pplus"), ("LRES", "Nplus"))
 
 #: (runset id, deck id, reporting layer, distance in um, description), in the
 #: runset's own order.
@@ -131,35 +136,135 @@ _HRES_RULES: tuple[tuple[str, str, tuple[int, int], float, str], ...] = (
     ),
 )
 
+#: The same rows for either low-sheet chapter. ``@`` is the chapter
+#: (``PRES``/``LRES``) in a runset id and its lower case in a deck id; ``#``
+#: is its implant (``Pplus``/``Nplus``), lower-cased in a deck id.
+_LOW_SHEET_RULES: tuple[tuple[str, str, tuple[int, int], float, str], ...] = (
+    (
+        "@.1",
+        "@.width.poly2.1",
+        _POLY2,
+        0.8,
+        "minimum width of an unsalicided poly resistor",
+    ),
+    (
+        "@.2",
+        "@.space.poly2.1",
+        _POLY2,
+        0.4,
+        "minimum spacing of unsalicided poly resistors",
+    ),
+    (
+        "@.3",
+        "@.separation.comp.1",
+        _POLY2,
+        0.6,
+        "minimum space from an unsalicided poly resistor to COMP",
+    ),
+    (
+        "@.4",
+        "@.separation.poly2.1",
+        _POLY2,
+        0.6,
+        "minimum space from an unsalicided poly resistor to Poly2 without SAB",
+    ),
+    (
+        "@.5",
+        "@.enclosing.#.poly2.1",
+        _POLY2,
+        0.3,
+        "minimum # implant overlap of an unsalicided poly resistor",
+    ),
+    (
+        "@.6",
+        "@.enclosing.sab.poly2.1",
+        _SAB,
+        0.28,
+        "minimum SAB overlap of an unsalicided poly resistor across its width",
+    ),
+    (
+        "@.7",
+        "@.separation.sab.contact.1",
+        _CONTACT,
+        0.22,
+        "minimum SAB spacing to a contact on an unsalicided poly resistor",
+    ),
+    (
+        "@.9a",
+        "@.coverage.res_mk.1",
+        _RES_MK,
+        0.0,  # a coincidence rule, with no distance of its own
+        "RES_MK must coincide with the # unsalicided poly resistor body",
+    ),
+    (
+        "@.9b",
+        "@.space.res_mk.1",
+        _RES_MK,
+        20.0,
+        "minimum spacing from a large RES_MK (over 15000um^2, both sides over "
+        "80um) to another RES_MK",
+    ),
+)
+
+
+def _rule(
+    provenance: Callable[[str, str], RuleProvenance],
+    row: tuple[str, str, tuple[int, int], float, str],
+    scope: str,
+) -> DrcRule:
+    runset_id, rule_id, layer, distance_um, description = row
+    return DrcRule(
+        id=rule_id,
+        description=description,
+        layer=layer,
+        check=CHECK,
+        threshold_dbu=round(distance_um * 1000),
+        region_spec=PolyResSpec(
+            statement=runset_id,
+            distance_um=distance_um,
+            poly2=_POLY2,
+            sab=_SAB,
+            res_mk=_RES_MK,
+            resistor=_RESISTOR,
+            pplus=_PPLUS,
+            nplus=_NPLUS,
+            comp=_COMP,
+            contact=_CONTACT,
+            min_area_um2=15000.001,
+            min_length_um=80.001,
+        ),
+        scope=scope,
+        # The runset file is the chapter in lower case: `hres`, `pres`, `lres`.
+        provenance=provenance(scope.lower(), runset_id),
+        # One value column, no `dualgate` term in any of the three runsets.
+        voltage_independent=True,
+    )
+
+
+def _spelled(
+    row: tuple[str, str, tuple[int, int], float, str], chapter: str, implant: str
+) -> tuple[str, str, tuple[int, int], float, str]:
+    """One :data:`_LOW_SHEET_RULES` row spelled for a chapter."""
+    runset_id, rule_id, layer, distance_um, description = row
+    deck_chapter = chapter.lower()
+    return (
+        runset_id.replace("@", chapter),
+        rule_id.replace("@", deck_chapter).replace("#", implant.lower()),
+        layer,
+        distance_um,
+        description.replace("#", implant),
+    )
+
 
 def poly_res_rules(
     provenance: Callable[[str, str], RuleProvenance],
 ) -> list[DrcRule]:
-    """The twelve ``hres.rb`` rules, in the runset's own order."""
-    return [
-        DrcRule(
-            id=rule_id,
-            description=description,
-            layer=layer,
-            check=CHECK,
-            threshold_dbu=round(distance_um * 1000),
-            region_spec=PolyResSpec(
-                statement=runset_id,
-                distance_um=distance_um,
-                poly2=_POLY2,
-                sab=_SAB,
-                res_mk=_RES_MK,
-                resistor=_RESISTOR,
-                pplus=_PPLUS,
-                comp=_COMP,
-                contact=_CONTACT,
-                min_area_um2=15000.001,
-                min_length_um=80.001,
-            ),
-            scope=_SCOPE,
-            provenance=provenance(_HRES_PROVENANCE_FILE, runset_id),
-            # One value column, no `dualgate` term in the runset.
-            voltage_independent=True,
+    """The twelve ``hres.rb`` rules, then the nine of ``pres.rb`` and the nine
+    of ``lres.rb``, each in its runset's own order."""
+    rules = [_rule(provenance, row, _SCOPE) for row in _HRES_RULES]
+    for chapter, implant in _LOW_SHEET_CHAPTERS:
+        rules.extend(
+            _rule(provenance, _spelled(row, chapter, implant), chapter)
+            for row in _LOW_SHEET_RULES
         )
-        for runset_id, rule_id, layer, distance_um, description in _HRES_RULES
-    ]
+    return rules

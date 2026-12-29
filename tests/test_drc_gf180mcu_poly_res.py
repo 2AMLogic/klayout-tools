@@ -1,5 +1,6 @@
 """The curated gf180mcu deck's high-sheet poly-resistor rules (`HRES.*`,
-issue #11185).
+issue #11185). The low-sheet `PRES.*`/`LRES.*` chapters have their own file,
+`test_drc_gf180mcu_poly_res_low_sheet.py` (issue #11191).
 
 The baseline is one 4um x 1um high-sheet body with a `Pplus` head at each end,
 shaped like the foundry's `ppolyf_u_high_Rs` cell. Each case changes it to
@@ -41,7 +42,7 @@ POLY2, COMP, PPLUS, CONTACT, METAL1, SAB, RESISTOR, RES_MK = (
 _RUNSET_ID = {
     rule.id: rule.provenance.rule_id
     for rule in get_deck("gf180mcu")
-    if rule.check == "poly_res"
+    if rule.check == "poly_res" and rule.scope == "HRES"
 }
 _HRES_IDS = {f"HRES.{n}" for n in "1 2 3 4 5 6 7 8 9 10 12a 12b".split()}
 
@@ -414,7 +415,7 @@ def test_spec_rejects_an_unknown_statement_and_a_negative_distance():
     spec = next(r for r in get_deck("gf180mcu") if r.check == "poly_res").region_spec
     fields = {
         name: getattr(spec, name)
-        for name in "poly2 sab res_mk resistor pplus comp contact".split()
+        for name in "poly2 sab res_mk resistor pplus nplus comp contact".split()
     }
 
     with pytest.raises(ValueError, match="unknown poly_res statement"):

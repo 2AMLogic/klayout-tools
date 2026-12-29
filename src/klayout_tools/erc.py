@@ -90,6 +90,12 @@ from .erc_antenna import (  # noqa: F401 -- preserve ERC helper and reason impor
     _resolve_antenna_limits,
     _skipped_accumulation_levels,
 )
+from .erc_antenna_gate import (
+    GATE_KEY,
+    grade_gate_antenna,
+    net_gate_area_dbu2,
+    validate_gate_antenna,
+)
 from .erc_antenna_names import match_antenna_layers as match_antenna_layers
 from .erc_antenna_summary import antenna_summary, project_gates
 from .erc_antenna_supply import _supply_net_exemption, _supply_nets
@@ -1775,7 +1781,7 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
     spec = load_spec_json(spec_path, ErcError)
     reject_unknown_keys(
         spec,
-        _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY, RAIL_BINDING_KEY),
+        _SPEC_KEYS + (FLOATING_GATE_ALLOWED_KEY, RAIL_BINDING_KEY, GATE_KEY),
         spec_path,
         "",
         ErcError,
@@ -1803,6 +1809,7 @@ def _parse_erc_spec(spec_path: str) -> tuple[Any, ...]:
     )
     spec_antenna_limits = _validate_antenna_limits(spec, spec_path, stackup)
     validate_floating_gate_allowed(spec, spec_path)  # issue #4820
+    validate_gate_antenna(spec, spec_path)  # issue #11774
     return (
         spec,
         stackup,
@@ -1871,6 +1878,7 @@ def _accumulate_gates(
     *,
     pdk: str | None,
     findings_only: bool,
+    gate_antenna: bool,
     antenna_limits: dict[str, tuple[float, str]] | None,
     supply_nets: dict[str, tuple[str, ...]],
 ) -> tuple[list[dict[str, Any]], list[Any], list[bool]]:
@@ -1887,20 +1895,9 @@ def _accumulate_gates(
     gate_layer_index = layer_index[stackup[0]["name"]]
     dbu2_um2 = dbu * dbu
 
-    # `active_layer` (issue #1979, optional): when the spec supplies a
-    # diffusion/active layer on `stackup[0]`, gate identification and the
-    # antenna-ratio denominator below are computed from `poly ∩ diff` --
-    # true gate (oxide) area -- rather than raw poly-net area. This is a
-    # plain geometric intersection against the active region, *not* a
-    # connectivity-graph registration: diffusion never needs to be traced
-    # for connectivity here (registering a derived layer would also renumber
-    # the clusters and so reorder `gates[]`). The region is loaded once into
-    # a bbox-indexed `_ActiveIndex` (issue #2751) so each net is intersected
-    # only with the active polygons near its own poly, not the whole chip.
-    # When omitted, `active_region` stays `None` and
-    # every net's raw poly area is used unchanged (today's behaviour) -- see
-    # docs/cli/erc.md's "Spec file" section for the documented caveat this
-    # leaves for tie/decap/filler-cell nets.
+    # The spatial index limits each poly ∩ diff intersection to nearby active
+    # polygons (#1979, #2751). Keeping diffusion outside the connectivity graph
+    # preserves cluster IDs and gate order.
     active_layer = stackup[0]["active_layer"]
     active_region = (
         _region(layout, top_cell, active_layer) if active_layer is not None else None
@@ -1934,18 +1931,12 @@ def _accumulate_gates(
         stage_count(reached, candidate_count, unit="nets")
         gate_poly_region = l2n.polygons_of_net(net, gate_layer_index).merged()
 
-        # `gate_area_um2` (issue #1979): true gate (oxide) area is `poly ∩
-        # diff` when `active_layer` was supplied -- a tie-cell/decap/
-        # filler-cell poly resistor has `poly ∩ diff == 0` (no gate oxide)
-        # and is correctly excluded below by the existing zero-area skip.
-        # Falls back to raw poly-net area (today's behaviour) when
-        # `active_layer` is omitted.
-        gate_area_region = (
-            active_index.intersect(gate_poly_region)
-            if active_index
-            else gate_poly_region
+        # With active_layer, only net poly over diffusion qualifies (#1979).
+        # Without it, gate identification falls back to raw poly-net area.
+        area = net_gate_area_dbu2(
+            gate_poly_region, active_index, perimeter_rule=gate_antenna
         )
-        gate_area_um2 = gate_area_region.area() * dbu2_um2
+        gate_area_um2 = area * dbu2_um2
         if gate_area_um2 <= 0:
             continue
 
@@ -2372,6 +2363,7 @@ def run_erc(
     # (issue #9453) Declared supplies, alias-inclusive, for the gate loop's
     # antenna exemption.
     supply_nets = _supply_nets(nets_decl)
+    gate_config = None if findings_only else spec.get(GATE_KEY)
     gates, gate_regions, gate_floating = _accumulate_gates(
         l2n,
         circuit,
@@ -2383,8 +2375,13 @@ def run_erc(
         dbu,
         pdk=pdk,
         findings_only=findings_only,
+        gate_antenna=gate_config is not None,
         antenna_limits=antenna_limits,
         supply_nets=supply_nets,
+    )
+    # (issue #11774) The opt-in gate-layer rule, or the disclosure without it.
+    gate_rules = grade_gate_antenna(
+        gate_config, pdk, gates, gate_regions, layout, top_cell, stackup
     )
 
     # (issue #2896) A passive-only cell (poly resistors, MoM/MiM caps, no
@@ -2486,26 +2483,19 @@ def run_erc(
         ):
             raise ErcError(
                 "--omit-antenna-tables would drop graded antenna verdicts "
-                "(the spec's antenna_limits graded at least one level); "
+                "(spec antenna_limits/gate_antenna graded at least one level); "
                 "pass --findings-only or drop --omit-antenna-tables"
             )
     coverage = _antenna_coverage(
         gates, pdk, findings_only, omit_antenna_tables and not projected, compact
     )
 
-    # The common rollup rule (issue #2109, this adapter's own #2115) decides
-    # `status` from `coverage` plus the two violation signals above, rather
-    # than re-deriving zero/full/partial locally the way this module did
-    # before #2115: `any finding/violation` still wins outright (`"failed"`
-    # outranks coverage), known zero graded antenna levels is
-    # `"not_checked"`/exit 4 exactly as before, and -- new here -- a clean
-    # run that nonetheless skipped requested antenna work (e.g. a full sky130
-    # stack whose met3-5 roles have no limit in
-    # `_SKY130_ANTENNA_RATIO_MAX_EGAR`) now reports `"clean_partial"` rather
-    # than the unconditional `"clean"` it used to: a partial result must
-    # never be indistinguishable from a fully-graded one. Per-gate
-    # `antenna_verdict` (`"pass_partial"`, #1997) is unchanged -- this only
-    # changes the top-level roll-up across every gate.
+    # The common rollup rule (issues #2109, #2115) decides `status` from
+    # `coverage` plus the two violation signals above: any finding/violation
+    # wins outright, zero graded antenna levels is `"not_checked"`/exit 4,
+    # and a clean run that skipped requested antenna work (e.g. sky130 met3-5,
+    # which have no built-in limit) is `"clean_partial"`, never `"clean"`.
+    # Per-gate `antenna_verdict` (`"pass_partial"`, #1997) is separate.
     status = _status_from_coverage(
         coverage, failed=bool(erc_finding_count or any_antenna_violation)
     )
@@ -2513,18 +2503,10 @@ def run_erc(
     # `erc_status`/`erc_coverage` (issue #2179) -- the connectivity half's own
     # roll-up, beside the antenna-driven `status` rather than folded into it.
     #
-    # `status` above is a roll-up of *both* questions, and its coverage input
-    # is antenna-only, so on a PDK with no antenna-ratio table (any PDK other than
-    # sky130, ihp-sg13g2, ihp-sg13cmos5l and gf180mcu, or `--pdk` omitted) it is
-    # `"not_checked"`/exit 4 no matter what the connectivity rules found: a
-    # run whose connectivity rules all passed is then indistinguishable, by
-    # `status` and by exit code, from a run that checked nothing at all. That
-    # is the right answer *for the antenna question* -- so it is left exactly
-    # as it was -- but it leaves the connectivity verdict, the only thing
-    # `klt erc` can report on such a PDK, readable only by hand-rolling this
-    # same roll-up off `erc_finding_count`. Every caller that wants the
-    # structural supply read as a CI gate reimplemented it; this field is
-    # that roll-up, computed once, here.
+    # `status` uses antenna coverage for a run without findings. A run with
+    # no graded antenna level then reports `"not_checked"`/exit 4, even if
+    # its connectivity checks ran and passed. `erc_status` gives those checks
+    # their own verdict for callers such as structural supply CI gates.
     #
     # Deliberately *not* a copy of `status` minus the coverage input: it is
     # graded on `erc_findings` alone, so an antenna violation on an unrelated
@@ -2627,6 +2609,7 @@ def run_erc(
         # table, or a `--pdk` run's passing rows; every count came from the full list.
         "antenna_tables_omitted": omit_antenna_tables,
         "gates": kept_gates,
+        **gate_rules,
         **({"antenna_summary": antenna_summary(gates)} if projected else {}),
         # (issue #2497) One entry per declared `nets[]` entry, in spec
         # order: the island count `erc.unconnected_net` graded it on, even

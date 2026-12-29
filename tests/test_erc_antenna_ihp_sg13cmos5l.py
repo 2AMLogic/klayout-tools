@@ -65,6 +65,21 @@ def test_sg13cmos5l_forbidden_metal_takes_a_spec_limit(tmp_path, metal):
     assert level["antenna_ratio_source"] == "spec antenna_limits[0]: test"
 
 
+def test_sg13cmos5l_discloses_unevaluated_gate_rule(tmp_path):
+    report, level = _level(tmp_path, "TopMetal1", area=150.0)
+
+    assert level["verdict"] == "pass"
+    assert report["antenna_rules_not_evaluated"] == [
+        {
+            "pdk": "ihp-sg13cmos5l",
+            "layer": "GatPoly",
+            "rule": "Ant.a",
+            "source": PINNED.replace("sg13cmos5l_tech_default.json", "antenna.drc"),
+            "reason": "not_built_in",
+        }
+    ]
+
+
 def test_cli_accepts_pdk_ihp_sg13cmos5l(tmp_path, capsys):
     gds = tmp_path / "sg13cmos5l.gds"
     spec = tmp_path / "sg13cmos5l.erc.json"

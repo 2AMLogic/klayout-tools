@@ -82,6 +82,7 @@ def prepare_unsharded_checkpoint(
         completed.clear()
         checkpoint.completed.clear()
         checkpoint.worker_models_lib.clear()
+        checkpoint.worker_ngspice_init.clear()
         checkpoint.engine_version = None
         return
     # A partial checkpoint does not record the limits its corners ran under.
@@ -90,6 +91,7 @@ def prepare_unsharded_checkpoint(
             del completed[unit]
             checkpoint.completed.pop(unit, None)
             checkpoint.worker_models_lib.pop(unit, None)
+            checkpoint.worker_ngspice_init.pop(unit, None)
 
 
 def shard_map_mismatch(
@@ -391,6 +393,7 @@ def attach_batch_shards(
     request_dir: str | None,
     shard_fingerprint: ShardFingerprint | None,
     collect_partial: bool = False,
+    adopt_legacy_fingerprint: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """``--attach <shard map>`` (issue #4620): wait for every shard a
     sharded ``--submit-only`` recorded and merge them exactly as the blocking
@@ -398,7 +401,9 @@ def attach_batch_shards(
     fingerprint; only the PDK requirement changing is tolerated, issue
     #10900, or only the nonces keyed on worker-resolved includes, #11581 --
     then every collected shard reports those entries unverified); a shard
-    whose job is gone is reported lost, never resubmitted."""
+    whose job is gone is reported lost, never resubmitted. A pre-#8390 map is
+    read without being written under ``--collect-partial
+    --adopt-legacy-fingerprint`` (issue #11555)."""
     check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
@@ -421,8 +426,12 @@ def attach_batch_shards(
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     sim_batch_init_lines.refuse_map("--attach", manifest_path, document, request)
-    fingerprint = sim_batch_shard_fingerprint.attach_fingerprint(
-        manifest_path, document, request, shard_fingerprint
+    fingerprint, legacy = sim_batch_shard_fingerprint.attach_admitted(
+        manifest_path,
+        document,
+        request,
+        shard_fingerprint,
+        requested=adopt_legacy_fingerprint,
     )
     try:
         corners, engine_version, environment = sim_batch._run_batch_fleet(
@@ -441,6 +450,8 @@ def attach_batch_shards(
             resume=True,
             attach_only=True,
             collect_partial=collect_partial,
+            legacy_adoption=legacy,
+            read_only=adopt_legacy_fingerprint and collect_partial,
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

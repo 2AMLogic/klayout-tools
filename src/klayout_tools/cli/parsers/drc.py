@@ -217,6 +217,18 @@ def add_drc_parser(
         ),
     )
     drc_parser.add_argument(
+        "--negative-control-top-var",
+        dest="negative_control_top_var",
+        metavar="NAME",
+        default=None,
+        help=(
+            "name of the --deck-var that holds the top cell (--engine "
+            "klayout/both only): the --negative-control run gets the "
+            "fixture's own top cell in that variable, all other deck vars "
+            "unchanged. See docs/cli/drc.md, 'Negative control'."
+        ),
+    )
+    drc_parser.add_argument(
         "--expect-rule-categories",
         dest="expect_rule_categories",
         type=int,

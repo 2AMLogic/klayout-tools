@@ -101,7 +101,7 @@ def test_writer_uses_cluster_rc_and_only_unambiguous_couplings(tmp_path):
             "net_id": i,
             "resistance_ohm": i,
             "capacitance_ff": 10 * i,
-            "coupled": [{"net": "B", "capacitance_ff": 5}]
+            "coupled": [{"net": "B", "net_id": 15, "capacitance_ff": 5}]
             if label in ("A", "Y")
             else [],
         }
