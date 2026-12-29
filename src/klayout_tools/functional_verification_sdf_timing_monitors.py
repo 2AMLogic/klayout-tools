@@ -280,10 +280,12 @@ def _declare_timing_checks(sdf_paths: Sequence[str], corner: str) -> list[_Decla
 
 
 def _instance_component(component: str) -> tuple[str, str]:
-    """The identifier for lookup and its Verilog reference spelling."""
+    """The identifier for lookup and its Verilog reference spelling. A name
+    the SDF escapes is referenced as an escaped identifier, escaped brackets
+    included: ``ff\\[0\\]`` is the one instance ``\\ff[0] `` (issue #11880),
+    and a bare ``ff[0]`` would index an ``ff``."""
     plain = re.sub(r"\\(.)", r"\1", component)
-    escaped = "\\" in component and not re.search(r"\\[\[\]]", component)
-    return plain, f"\\{plain} " if escaped else plain
+    return plain, f"\\{plain} " if "\\" in component else plain
 
 
 def _port_declarations(items: list[str]) -> dict[str, _PortShape]:
