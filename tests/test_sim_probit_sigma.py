@@ -10,6 +10,7 @@ from klayout_tools.cli import main
 from klayout_tools.cli.sim_measurement_text import print_measurement_head
 from klayout_tools.coverage import work_id
 from klayout_tools.sim_corner_point import CornerPoint
+from klayout_tools.sim_on_absent import unevaluated_diagnostic
 from test_signoff_derived_rows import _item5
 
 SPEC = {
@@ -85,6 +86,18 @@ def test_equal_corner_weight_and_inclusive_limit():
         points[:10], corners[:10], limits={"max": mean["by_corner"][0]["sigma"]}
     )
     assert exact["status"] == "pass"
+
+
+def test_an_unevaluated_sibling_keeps_both_binary_decisions():
+    points, corners = _samples()
+    baseline = _grade(points, corners)
+    corners[0]["status"] = "inconclusive"
+    corners[0]["diagnostics"] = [unevaluated_diagnostic(["other"])]
+    corners[0]["measurements"].append(
+        {"name": "other", "value": None, "status": "absent"}
+    )
+
+    assert _grade(points, corners) == baseline
 
 
 def test_duplicate_declared_draw_and_empty_grid_cannot_pass():

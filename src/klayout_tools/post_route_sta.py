@@ -103,8 +103,8 @@ change every existing timing result, and propagating a pre-CTS DEF is
 honest but near-zero-delay (the clock reaches the flops through plain
 wires). The response always says which mode ran -- ``clock_mode``:
 ``"ideal"`` | ``"propagated"`` -- so a consumer never has to guess from
-``clock_skew_ns`` (a measured metric that is nonzero under ideal timing
-too, and therefore *not* evidence of propagation). The option is rejected
+``clock_skew_ns`` (a propagated figure even under ideal timing, which
+``clock_skew_basis`` labels; *not* evidence of the mode). The option is rejected
 for ``verilog`` mode outright: a linked netlist has no placed clock tree to
 propagate through. There is no engine query for the propagated flag itself
 on the pinned build (verified: no ``get_property`` clock attribute and no
@@ -432,6 +432,11 @@ from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
     _parse_electrical_check,
 )
 from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
+from .post_route_sta_group_stages import (
+    _group_stages_corner_field,
+    _validate_report_path_group_stages,
+    group_stage_lines,
+)
 from .post_route_sta_input_arrivals import input_arrivals as _input_arrivals
 from .post_route_sta_instance_paths import (
     _instance_path_lines,
@@ -569,13 +574,6 @@ _NO_PATHS_FOUND = "no paths found"
 #: value in that mode, never a caller choice among several.
 _GEOMETRY_SOURCES = ("routed", "placement_estimate")
 
-#: Issue #1825: the ``constraints.wire_load_mode`` values OpenSTA/Liberty's
-#: wire-load-model mechanism accepts (``set_wire_load_mode``) -- only
-#: meaningful alongside ``constraints.wire_load_model`` in a ``verilog``-mode
-#: request (see this module's own docstring "From-scratch netlist input"
-#: section).
-_WIRE_LOAD_MODES = ("top", "enclosed", "segmented")
-
 
 def load_request(request_path: str) -> dict[str, Any]:
     """Read the request as written and validate its shape for later hashing.
@@ -700,6 +698,7 @@ def run_sta(
         ),
         report_ports=_validate_report_ports(request["constraints"], clock_port),
         report_path_stages=_validate_report_path_stages(request["constraints"]),
+        group_stages=_validate_report_path_group_stages(request["constraints"]),
         report_reg_to_reg=_validate_report_reg_to_reg(request["constraints"]),
         report_path_classes=_validate_path_classes(request["constraints"]),
         max_violating_endpoints=_validate_max_violating_endpoints(
@@ -711,7 +710,7 @@ def run_sta(
         report_instances=_validate_report_instances(request["constraints"]),
         selected_paths=_selected.validate_report_paths(request["constraints"]),
     )
-    wire_load_model, wire_load_mode = _validate_wire_load_estimate(
+    wire_load_model, wire_load_mode = _sta_wire_load.validate_estimate(
         request["constraints"], has_verilog
     )
     clock_transition = _transition.validate_clock_transition(request["constraints"])
@@ -1015,6 +1014,7 @@ class _StaConstraints:
     boundary: dict[str, Any] | None
     report_ports: list[str] | None
     report_path_stages: bool
+    group_stages: bool  # `constraints.report_path_group_stages`
     report_reg_to_reg: bool
     report_path_classes: bool  # `constraints.report_path_classes` (#11747)
     max_violating_endpoints: int | None
@@ -1123,8 +1123,8 @@ def _response_header(
         # Additive field (issue #2739): which clock mode every analyzed
         # corner was timed with -- "ideal" (the default, this command's
         # pre-#2739 behaviour) or "propagated". Present on both response
-        # shapes; never infer it from clock_skew_ns, which is a measured
-        # metric that is non-zero under ideal timing too. Every per-corner
+        # shapes; never infer it from clock_skew_ns, which is a propagated
+        # figure under ideal timing too (`clock_skew_basis`). Every per-corner
         # session runs the same request-level `constraints.propagated_clock`,
         # so it is hoisted; each `corners[]` entry carries that session's own
         # `clock_propagation` evidence block (the network latencies it
@@ -1233,6 +1233,7 @@ def _dispatch_sta(
         # WNS when an async recovery check determines `worst_slack_ns`.
         "worst_paths_by_group": corner_fields["worst_paths_by_group"],
         "clock_skew_ns": corner_fields["clock_skew_ns"],
+        "clock_skew_basis": corner_fields["clock_skew_basis"],
         "estimated_power_mw": corner_fields["estimated_power_mw"],
         "power_basis": corner_fields["power_basis"],
         "power_breakdown_mw": corner_fields["power_breakdown_mw"],
@@ -1246,6 +1247,7 @@ def _dispatch_sta(
         "instance_paths",
         "selected_paths",
         "reg_to_reg",
+        "path_group_stages",
         "path_classes",
         "generated_clocks",
         "violating_endpoints",
@@ -1407,6 +1409,7 @@ def _run_corner_session(
         boundary=constraints.boundary,
         report_ports=constraints.report_ports,
         report_path_stages=constraints.report_path_stages,
+        group_stages=constraints.group_stages,
         report_reg_to_reg=constraints.report_reg_to_reg,
         report_path_classes=constraints.report_path_classes,
         max_violating_endpoints=constraints.max_violating_endpoints,
@@ -1466,7 +1469,6 @@ def _run_corner_session(
     worst_hold_slack = metrics.get("timing__hold__ws")
     hold_tns = metrics.get("timing__hold__tns")
     fmax_hz = metrics.get("timing__fmax")
-    clock_skew = metrics.get("clock__skew__setup")
     worst_setup_path, worst_hold_path = _worst_paths(
         stdout, worst_slack, worst_hold_slack
     )
@@ -1507,7 +1509,7 @@ def _run_corner_session(
         # those two records, unreduced -- the per-check-family slack the
         # single records cannot carry. See `_worst_paths_by_group`.
         "worst_paths_by_group": _worst_paths_by_group(completed.stdout or ""),
-        "clock_skew_ns": round(clock_skew, 5) if clock_skew is not None else None,
+        **_propagation.skew_fields(metrics, run.propagated_clock),  # issue #11856
     }
     corner_fields.update(  # issues #3744, #11113: total, its basis and breakdown
         _power_report.response_fields(
@@ -1531,6 +1533,7 @@ def _run_corner_session(
     corner_fields.update(
         _reg_to_reg_corner_field(stdout, constraints.report_reg_to_reg)
     )
+    corner_fields.update(_group_stages_corner_field(stdout, constraints.group_stages))
     corner_fields.update(
         _path_class_corner_field(stdout, constraints.report_path_classes)
     )
@@ -2147,48 +2150,6 @@ def _sdf_record(
     return {**envelope, "content_hash": f"sha256:{sha256_file(sdf_path)}", **units}
 
 
-def _validate_wire_load_estimate(
-    constraints: dict[str, Any], has_verilog: bool
-) -> tuple[str | None, str | None]:
-    """Validate ``constraints.wire_load_model``/``.wire_load_mode`` (issue
-    #1825), returning ``(wire_load_model, wire_load_mode)`` -- both ``None``
-    unless ``has_verilog`` (a ``def``-mode request's parasitics never come
-    from a liberty wire-load model, so both fields are rejected outright
-    rather than silently ignored there).
-
-    ``constraints`` is already known to be a JSON object by the time this is
-    called -- :func:`_validate_constraints` (always called first) raises
-    otherwise.
-    """
-    wire_load_model = constraints.get("wire_load_model")
-    wire_load_mode = constraints.get("wire_load_mode")
-    if not has_verilog:
-        if wire_load_model is not None or wire_load_mode is not None:
-            raise PostRouteStaError(
-                "constraints.wire_load_model/wire_load_mode are only valid "
-                "when request.verilog is given -- a def-mode run's "
-                "parasitics come from real (or caller-supplied spef) "
-                "geometry, never a liberty wire-load model"
-            )
-        return None, None
-
-    if wire_load_model is not None and (
-        not isinstance(wire_load_model, str) or not wire_load_model
-    ):
-        raise PostRouteStaError(
-            "constraints.wire_load_model must be a non-empty string when given"
-        )
-    if wire_load_mode is not None and wire_load_mode not in _WIRE_LOAD_MODES:
-        raise PostRouteStaError(
-            "constraints.wire_load_mode must be one of: " + ", ".join(_WIRE_LOAD_MODES)
-        )
-    if wire_load_mode is not None and wire_load_model is None:
-        raise PostRouteStaError(
-            "constraints.wire_load_mode requires constraints.wire_load_model"
-        )
-    return wire_load_model, wire_load_mode
-
-
 def _validate_macros(
     macros: Any,
     request_dir: str,
@@ -2456,6 +2417,7 @@ def _build_sta_session_lines(
     boundary: dict[str, Any] | None = None,
     report_ports: list[str] | None = None,
     report_path_stages: bool = False,
+    group_stages: bool = False,
     report_reg_to_reg: bool = False,
     report_path_classes: bool = False,
     max_violating_endpoints: int | None = None,
@@ -2533,6 +2495,7 @@ def _build_sta_session_lines(
     lines += _worst_path_lines()
     lines += _reg_to_reg_lines(report_reg_to_reg)  # issue #10955
     lines += _worst_path_stage_lines(report_path_stages)  # issue #5783
+    lines += group_stage_lines(group_stages)  # issue #11855
     lines += _violating_endpoint_lines(max_violating_endpoints)  # issue #7418
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)

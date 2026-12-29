@@ -12,6 +12,9 @@ and the report has to name the rule it was not measured against.
 Neither list is the whole remainder: each runset defines many more ids that
 its curated deck neither checks nor lists. So both reports also say the list
 is partial, in the JSON and in the text form.
+
+`_CMOS5L_FIXTURES` (issue #11846) pins `Act.d`, `OffGrid.Metal1` and `Sal.b`,
+which only the `sg13cmos5l` report names.
 """
 
 from __future__ import annotations
@@ -32,16 +35,19 @@ _EXPECTED_IDS = {
     "sg13cmos5l": frozenset(
         (
             "Act.c",
+            "Act.d",
             "Cnt.f",
             "Cnt.j",
             "Gat.c",
             "Gat.f",
             "M1.c1",
             "M1.d",
+            "OffGrid.Metal1",
             "pSD.i",
             "pSD.i1",
             "pSD.j",
             "pSD.j1",
+            "Sal.b",
         )
     ),
 }
@@ -51,6 +57,7 @@ _OTHER_DECKS = ("sky130", "gf180mcu")
 
 _ACTIV, _GATPOLY, _CONT, _METAL1 = (1, 0), (5, 0), (6, 0), (8, 0)
 _PSD, _NWELL = (14, 0), (31, 0)
+_SALBLOCK = (28, 0)
 _THICKGATEOX = (44, 0)
 
 #: A 1 x 1 um Activ crossed by a 0.2 um gate, 0.4 um of drain/source each side.
@@ -154,6 +161,32 @@ _BREAKING_FIXTURES = [
     ),
 ]
 
+#: Issue #11846's fixtures as `(rule id, boxes, status, exit code, layers
+#: without rules)`, boxes in dbu at 0.001 um. The native `sg13cmos5l_maximal.drc`
+#: reports each one; the curated deck reads no rule on SalBlock 28/0 at all.
+_CMOS5L_FIXTURES = [
+    # 0.1156 um2 of Activ, 0.122 required.
+    pytest.param("Act.d", [(_ACTIV, (0, 0, 340, 340))], "clean", 0, [], id="Act.d"),
+    # Left and right edges 1 nm off the 5 nm grid.
+    pytest.param(
+        "OffGrid.Metal1",
+        [(_METAL1, (1, 0, 1001, 1000))],
+        "clean",
+        0,
+        [],
+        id="OffGrid.Metal1",
+    ),
+    # SalBlock 0.40 um apart, 0.42 required.
+    pytest.param(
+        "Sal.b",
+        [(_SALBLOCK, (0, 0, 1000, 1000)), (_SALBLOCK, (1400, 0, 2400, 1000))],
+        "not_checked",
+        4,
+        ["28/0"],
+        id="Sal.b",
+    ),
+]
+
 #: The text form's statement that the list is partial.
 _PARTIAL_WARNING = "this list of unenforced rules is partial"
 
@@ -189,6 +222,27 @@ def test_layout_breaking_an_unmodeled_rule_reads_clean_and_names_it(
     assert report["status"] == "clean"
     assert report["violation_count"] == 0
     assert rule_id in report["coverage"]["unmodeled_rules"]
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "boxes", "status", "exit_code", "layers_without_rules"),
+    _CMOS5L_FIXTURES,
+)
+def test_cmos5l_report_names_the_rule_it_did_not_measure(
+    tmp_path, capsys, rule_id, boxes, status, exit_code, layers_without_rules
+):
+    """Issue #11846: zero violations, the status each fixture had before the
+    disclosure, and the broken rule in `unmodeled_rules`."""
+    path = _write(tmp_path / "breaking.gds", boxes)
+
+    code = main(["drc", path, "--deck", "sg13cmos5l", "--format", "json"])
+    report = json.loads(capsys.readouterr().out)
+
+    assert (code, report["status"]) == (exit_code, status)
+    assert report["violation_count"] == 0
+    coverage = report["coverage"]
+    assert coverage["layers_in_stream_without_rules"] == layers_without_rules
+    assert rule_id in coverage["unmodeled_rules"]
 
 
 @pytest.mark.parametrize("deck", _DECKS)

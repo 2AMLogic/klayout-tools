@@ -386,6 +386,7 @@ def _launch_shard(
                     item.spec,
                     staged_inputs_root=uploads[index],
                     unit_count=len(item.ids),
+                    shard=(index, manifest.hosts),
                 )
             manifest.mark(index, "submitted")
             _, observed = watch.launch(

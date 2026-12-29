@@ -2503,18 +2503,10 @@ def run_erc(
     # `erc_status`/`erc_coverage` (issue #2179) -- the connectivity half's own
     # roll-up, beside the antenna-driven `status` rather than folded into it.
     #
-    # `status` above is a roll-up of *both* questions, and its coverage input
-    # is antenna-only, so on a PDK with no antenna-ratio table (any PDK other
-    # than sky130, ihp-sg13g2 and gf180mcu, or `--pdk` omitted entirely) it is
-    # `"not_checked"`/exit 4 no matter what the connectivity rules found: a
-    # run whose connectivity rules all passed is then indistinguishable, by
-    # `status` and by exit code, from a run that checked nothing at all. That
-    # is the right answer *for the antenna question* -- so it is left exactly
-    # as it was -- but it leaves the connectivity verdict, the only thing
-    # `klt erc` can report on such a PDK, readable only by hand-rolling this
-    # same roll-up off `erc_finding_count`. Every caller that wants the
-    # structural supply read as a CI gate reimplemented it; this field is
-    # that roll-up, computed once, here.
+    # `status` uses antenna coverage for a run without findings. A run with
+    # no graded antenna level then reports `"not_checked"`/exit 4, even if
+    # its connectivity checks ran and passed. `erc_status` gives those checks
+    # their own verdict for callers such as structural supply CI gates.
     #
     # Deliberately *not* a copy of `status` minus the coverage input: it is
     # graded on `erc_findings` alone, so an antenna violation on an unrelated

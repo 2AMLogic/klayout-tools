@@ -10,6 +10,11 @@ router therefore had to re-apply the block's ``orientation`` and
 ``compose()`` applies (orientation about the group's own origin, then the
 offset), so every ``{block, port}`` resolves to a position from the
 response alone.
+
+The same transform, run the other way round, feeds placement:
+:func:`placement_bboxes_um` hands the ``rows[]``/``abutment[]`` pass each
+group's *oriented* local bbox, the footprint ``compose()`` will actually
+translate (issue #11844).
 """
 
 from __future__ import annotations
@@ -17,7 +22,35 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_finite_number
-from .gen_compose_base import orient_port
+from .gen_compose_base import orient_bbox_um, orient_port
+
+
+def placement_bboxes_um(
+    device_groups: list[dict[str, Any]], generated: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, float]]:
+    """``{group id: bbox_um}`` the ``rows[]``/``abutment[]`` pass lays the
+    groups out from: each group's ``klt gen`` ``bbox_um`` through its own
+    ``orientation``, about the group's own origin (issue #11844).
+
+    :func:`klayout_tools.gen_compose.compose` orients a block's metadata
+    *before* ``offset_um`` translates it, so the edges a neighbour's offset
+    has to respect are the oriented ones. Measured from the report's own
+    un-oriented bbox instead, a successor was placed ``spacing_um`` past a
+    right edge the placed block no longer had: a ``mirror_x`` block whose
+    report runs ``-0.125..1.215`` lands at ``-1.215..0.125``, and the row
+    overlapped it by ``0.09um``; a ``mirror_y``/``rotate_180`` one lost its
+    bottom alignment by its whole height. Every orientation, quarter turns
+    (issue #11831) included, goes through
+    :func:`gen_compose_base.orient_bbox_um` -- the transform ``compose()``
+    itself applies -- so this map and the composed instances cannot drift;
+    ``"none"`` is the identity.
+    """
+    return {
+        group["id"]: orient_bbox_um(
+            generated[group["id"]]["bbox_um"], group.get("orientation", "none")
+        )
+        for group in device_groups
+    }
 
 
 def composed_ports(

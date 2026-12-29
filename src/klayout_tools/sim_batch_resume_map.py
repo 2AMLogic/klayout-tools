@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_legacy_fingerprint, sim_batch_pdk
 from .sim_batch_contract import BATCH_TERMINAL_STATES
+from .sim_batch_fleet_rollups import job_records
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import publish_shard_map
 from .sim_batch_resume_plan import _replacement_groups, kept_groups
@@ -86,27 +87,6 @@ def _mark_map_collected(
         if not entry.get("collected_at"):
             entry["collected_at"] = datetime.now(timezone.utc).isoformat()
     publish_shard_map(path, document)
-
-
-def _mark_unstarted_waited(
-    manifest: _ShardManifest | None,
-    index: int,
-    prior: dict[str, Any] | None,
-    result: _ShardResult,
-) -> None:
-    """Record a resumed re-attach that waited a ``launching`` shard out
-    without one ``status.json`` to show (issue #10613): nothing was collected
-    and no state was ever observed. A job that showed a state -- running, then
-    a poll that gave up -- is never stamped, and neither is a shard in any
-    other map state: a ``launched`` job was paid for, so one still queued, or
-    whose status reads fail, is polled again by every later ``--resume``."""
-    environment = result[2]
-    if manifest is None or prior is None or environment is None:
-        return
-    if prior.get("state") != "launching":
-        return
-    if not environment.get("client_collected_at") and environment.get("state") is None:
-        manifest.mark_unstarted_waited(index)
 
 
 def _mark_resumed(result: _ShardResult, resumed: bool) -> _ShardResult:
@@ -366,15 +346,15 @@ def merge_resume_environment(
 
     Keep harvested map order, then dispatch order, preserving unknown shard
     entries and dispatch-level signals. A job observed in both phases uses
-    the newer dispatch observation once. Single-job dispatch metadata belongs
-    inside ``fleet[]``, never at the fleet level. Neither input is mutated.
+    the newer dispatch observation once. A single-job completion record or
+    dispatch contributes one job to ``fleet[]``. Neither input is mutated.
     """
     if harvested is None:
         return dispatched
     if dispatched is None:
         return harvested
     block = sim_batch_legacy_fingerprint.merged_block(harvested, dispatched)
-    if "fleet" not in harvested:  # an adoption's provenance alone (#11555)
+    if not job_records(harvested):  # an adoption's provenance alone (#11555)
         return {**dispatched, **block}
     if isinstance(dispatched.get("fleet"), list):
         result = dict(dispatched)
@@ -389,7 +369,7 @@ def merge_resume_environment(
     }
     result["fleet"] = [
         entry
-        for entry in harvested["fleet"]
+        for entry in job_records(harvested)
         if not (isinstance(entry, dict) and entry.get("job_id") in dispatched_jobs)
     ] + dispatched_fleet
     result.update(block)

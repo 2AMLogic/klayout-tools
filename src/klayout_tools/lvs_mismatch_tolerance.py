@@ -17,6 +17,7 @@ from .lvs_base import (
     CATEGORY_DEVICE_PARAMETER_TOLERATED,
     LvsError,
 )
+from .lvs_mom_size import mom_size_agrees
 
 if TYPE_CHECKING:
     from .lvs_mismatch import ExcludedParameters
@@ -171,7 +172,9 @@ def _tolerated_device_pair(
     for param in shared_parameter_definitions(device_class, b.device_class()) or ():
         a_value = a.parameter(param.id())
         b_value = b.parameter(param.id())
-        if a_value == b_value:
+        # Issue #11832: an axis the tile compare accepts is no difference to
+        # absorb, however far apart the numbers are.
+        if a_value == b_value or mom_size_agrees(a, b, param.name):
             continue
         if not _param_pair_is_comparable(
             param.name,
