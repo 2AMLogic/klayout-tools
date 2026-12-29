@@ -36,8 +36,10 @@
       "contact.width.1",
       "metal1.enclosing.contact.1",
       "metal1.enclosing.via1.1",
+      "metal1.eol_overlap.contact.1",
       "metal1.ongrid.1",
       "metal1.space.1",
+      "metal1.via_side_overlap.contact.1",
       "metal1.via_side_overlap.via1.1",
       "metal1.width.1",
       "metal2.enclosing.via1.1",
@@ -152,6 +154,8 @@
       "comp.width.guard_ring_mk.1": "GR.6",
       "comp.width.moscap.1": "DF.1c",
       "comp.width.mv.1": "DF.1a_MV",
+      "contact.butted_enclosed.nplus.1": "CO.5a",
+      "contact.butted_enclosed.pplus.1": "CO.5b",
       "contact.ongrid.1": "contact_OFFGRID",
       "contact.separation.poly2.1": "CO.7",
       "contact.space.1": "CO.2a",
@@ -190,9 +194,11 @@
       "ldmos_xtor.enclosing.mvpsd.1": "MDP.6",
       "metal1.enclosing.contact.1": "CO.6",
       "metal1.enclosing.via1.1": "V1.3a",
+      "metal1.eol_overlap.contact.1": "CO.6a",
       "metal1.ongrid.1": "metal1_OFFGRID",
       "metal1.separation.guard_ring_mk.1": "GR.2",
       "metal1.space.1": "Mn.2a",
+      "metal1.via_side_overlap.contact.1": "CO.6b",
       "metal1.via_side_overlap.via1.1": "V1.3d",
       "metal1.width.1": "Mn.1",
       "metal1.width.guard_ring_mk.1": "GR.4",
@@ -237,6 +243,7 @@
       "metaltop.width.guard_ring_mk.1": "GR.4",
       "mim.enclosing.fusetop.1": "MIMTM.3",
       "mim.enclosing.via4.1": "MIMTM.2",
+      "mim.no_overlap.via3.1": "MIMTM.10",
       "mim.space.1": "MIMTM.1",
       "mim_l_mk.ongrid.1": "mim_l_mk_OFFGRID",
       "mvpsd.ongrid.1": "mvpsd_OFFGRID",
@@ -332,6 +339,14 @@
       {
         "id": "comp.width.mv.1",
         "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "contact.butted_enclosed.nplus.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "contact.butted_enclosed.pplus.1",
+        "reason": "inapplicable_empty_checked_region"
       },
       {
         "id": "diode_mk.ongrid.1",
@@ -614,6 +629,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "mim.no_overlap.via3.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "mim.space.1",
         "reason": "no_applicable_geometry"
       },
@@ -783,8 +802,10 @@
       "contact.width.1",
       "metal1.enclosing.contact.1",
       "metal1.enclosing.via1.1",
+      "metal1.eol_overlap.contact.1",
       "metal1.ongrid.1",
       "metal1.space.1",
+      "metal1.via_side_overlap.contact.1",
       "metal1.via_side_overlap.via1.1",
       "metal1.width.1",
       "metal2.enclosing.via1.1",
@@ -827,6 +848,8 @@
       "comp.width.guard_ring_mk.1",
       "comp.width.moscap.1",
       "comp.width.mv.1",
+      "contact.butted_enclosed.nplus.1",
+      "contact.butted_enclosed.pplus.1",
       "diode_mk.ongrid.1",
       "dnwell.ongrid.1",
       "drc_bjt.ongrid.1",
@@ -897,6 +920,7 @@
       "metaltop.width.guard_ring_mk.1",
       "mim.enclosing.fusetop.1",
       "mim.enclosing.via4.1",
+      "mim.no_overlap.via3.1",
       "mim.space.1",
       "mim_l_mk.ongrid.1",
       "mvpsd.ongrid.1",
@@ -998,10 +1022,6 @@
       "CO.10",
       "CO.11",
       "CO.2b",
-      "CO.5a",
-      "CO.5b",
-      "CO.6a",
-      "CO.6b",
       "CO.8",
       "CO.9",
       "CUP.2",
@@ -1252,7 +1272,6 @@
       "MIM.8a",
       "MIM.8b",
       "MIM.9",
-      "MIMTM.10",
       "MIMTM.11",
       "MIMTM.4",
       "MIMTM.5",

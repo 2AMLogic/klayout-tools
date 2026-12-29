@@ -90,13 +90,34 @@ def test_diffusion_is_clean_across_mixed_widths_and_breaks(tmp_path, pdk, widths
     assert drc(tmp_path, pdk, boxes, RULES[pdk]) == []
 
 
-@pytest.mark.parametrize("pdk,offset", [("sky130", 60), ("gf180mcu", 80)])
+@pytest.mark.parametrize("pdk,offset", [("sky130", 75), ("gf180mcu", 100)])
 def test_narrow_channel_between_heads_has_no_notch(pdk, offset):
-    """W=L=0.2um-class channels: the heads stay a diffusion space apart."""
+    """W=L=0.2um-class channels: the heads stay a diffusion space apart.
+
+    The field poly beside the 420-DBU heads then also keeps sky130 poly.4's
+    0.075um (gf180mcu PL.5b's 0.10um) from them, which exceeds what the notch
+    alone reserves.
+    """
     row = sizes(cell({"N1": SPECS["N1"]}, {}), w=220, length=150, pdk=pdk)
     geometry = schedule_row(row, layout("N1[S-D]", ""))
     left, right = [r["box_dbu"] for r in regions(geometry, "n")]
     assert right[0] - left[2] == 150 + 2 * offset
+
+
+@pytest.mark.parametrize("model,offset", [("nfet", 100), ("nfet_06v0", 300)])
+def test_gf180mcu_field_poly_clears_a_taller_region(model, offset):
+    """PL.5a/PL.5b: a gate lower than its neighbour's region keeps 0.10um from
+    it at 3.3V and 0.30um under Dualgate; the taller gate keeps the 80-DBU
+    contact floor at 3.3V and MV alike."""
+    row = sizes(cell(SPECS, {}), pdk="gf180mcu", length=350, N2=(500, 350))
+    for device in row["devices"]:
+        device["model"] = model
+    geometry = schedule_row(row, layout(TRAILS[0], ""))
+    pads = [r["box_dbu"] for r in regions(geometry, "n")]
+    placed = devices(geometry, "n")
+    for k, expected in enumerate((80, offset, 80)):
+        x0, _, x1, _ = placed[f"N{k + 1}"]["channel_dbu"]
+        assert (x0 - pads[k][2], pads[k + 1][0] - x1) == (expected, expected)
 
 
 def test_wider_neighbors_enlarge_the_heads_around_a_channel():
@@ -106,7 +127,7 @@ def test_wider_neighbors_enlarge_the_heads_around_a_channel():
     pads = [r["box_dbu"] for r in regions(geometry, "n")]
     assert [b[0] - a[2] for a, b in zip(pads, pads[1:], strict=False)] == [
         250,
-        270,
+        300,
         250,
     ]
 

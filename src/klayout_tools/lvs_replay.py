@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, strip_path_patterns
+from .extract_label_scope import strip_dangling_label_override_warnings
 from .lvs_anonymous_handles import _ANONYMOUS_HANDLE, canonicalize_device_handles
 from .lvs_base import LvsError
 from .lvs_reference_replay import (
@@ -380,8 +381,16 @@ def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str,
     and its diagnostic names. ``environment.remote`` (issue #10076, ``--backend
     batch``) is dropped: where the compare ran is not what it compared, and a
     local replay never produces it. Reapplying the view gives the same result.
+
+    The issue #11715 ``warnings[]`` entry for a ``label_layers`` override
+    whose conductor the layout never draws is dropped too: it postdates
+    every report that carries such an override, and whether it fires is
+    fixed by the layout digest, the ``label_layers`` echo and the deck,
+    which the diff still compares.
     """
-    report = strip_path_patterns(report, _TRANSPORT_PATHS)
+    report = strip_dangling_label_override_warnings(
+        strip_path_patterns(report, _TRANSPORT_PATHS)
+    )
     # A SPICE instance such as R$17 has the same reported name as an extraction counter.
     if get_path(report, ("provenance", "input", "role")) != INPUT_ROLE_LAYOUT:
         return report

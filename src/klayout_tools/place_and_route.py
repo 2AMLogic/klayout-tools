@@ -49,6 +49,7 @@ from . import place_and_route_macro_models as _macro_models
 from . import place_and_route_macro_pg_pins as _pg_pins
 from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
+from . import place_and_route_open_inputs as _open_inputs  # issue #11674
 from . import place_and_route_power_supplies as _power_supplies
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
@@ -56,7 +57,7 @@ from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_split_cuts as _split_cuts  # issue #9239
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
-from ._openroad_io import read_metrics, write_script
+from ._openroad_io import read_metrics, stage_script_path, write_script
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
@@ -150,7 +151,6 @@ from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
-from .place_and_route_layers import _signal_layer_range
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
 from .place_and_route_layers import layer_has_rc as _layer_has_rc
 from .place_and_route_macro_gap_probe import macro_gap_fields
@@ -829,17 +829,22 @@ def _run_single_corner(
     resume: bool = False,
 ) -> dict[str, Any]:
     """One full floorplan-through-``target_stage`` flow for an already-loaded
-    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once,
-    or once per ``pdk.rebuild_corners`` entry).
-
-    The caller owns the output lock. Each rebuild corner gets its own
-    ``output_subdir`` and ``corner_override``.
+    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once, or
+    once per ``pdk.rebuild_corners`` entry). The caller owns the output lock;
+    each rebuild corner gets its own ``output_subdir`` and ``corner_override``.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #6764/#9510: every envelope anchors on the request's checkout, not the cwd.
     repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
 
     # Issue #7538: every corner-independent validation, in one shared place.
+    checks = _validate_request_level(
+        request,
+        request_dir,
+        corner_override=corner_override,
+        pdk_variant=pdk_variant,
+        pdk_root=pdk_root,
+    )
     (
         threads,
         engine,
@@ -880,19 +885,15 @@ def _run_single_corner(
         post_route_sdf_time_unit,
         timing_margins,
         route_pin_access,
+        route_detailed,
         macro_views,
-    ) = _validate_request_level(
-        request,
-        request_dir,
-        corner_override=corner_override,
-        pdk_variant=pdk_variant,
-        pdk_root=pdk_root,
-    )
+    ) = checks
 
     liberty_path, corner, pdk_info = _resolve_liberty(
         cell_library, requested_corner, variant=pdk_variant, root=pdk_root
     )
     tech_lef, cell_lef = _resolve_lef(cell_library, pdk_info, interconnect_corner)
+    _open_inputs.reject_open_inputs(netlist_path, hdl_toplevel, cell_lef, macros)
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
@@ -969,7 +970,7 @@ def _run_single_corner(
 
     for stage in stages_to_run:
         clocks = clocks.timed_after(stages)  # issue #10681
-        script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
+        script_path = stage_script_path(output_dir, hdl_toplevel, stage)
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
         next_checkpoint = os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")
 
@@ -1007,6 +1008,7 @@ def _run_single_corner(
             max_antenna_repair_iterations=max_antenna_repair_iterations,
             antenna_repair_ratio_margin=antenna_repair_ratio_margin,
             route_pin_access=route_pin_access,
+            route_detailed=route_detailed,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
         )
@@ -1483,13 +1485,7 @@ def _run_single_corner(
         "power_basis": power_basis_block(power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
         "timing_repair": timing_margins.response_block(target_stage),
-        "applied": {
-            "placement_density": placement_density,
-            "route_congestion_iterations": route_congestion_iterations,
-            "route_allow_congestion": route_allow_congestion,
-            "antenna_repair_ratio_margin": antenna_repair_ratio_margin,
-            **route_layers.applied_fields(_signal_layer_range(cell_library, library)),
-        },
+        "applied": checks.applied_fields(),
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
         "lef_rule_coverage": lef_rule_coverage,  # issue #10982

@@ -139,27 +139,22 @@ over cell maps are explicit non-goals. See ``docs/cli/synthesize.md``'s
 
 ``structural`` (issue #1588) is an **always-present** additive verdict built
 from the same Yosys ``synth``/``stat`` run this module already performs --
-no extra Yosys invocation. ``latches``/``unexpected_latches`` come from
-counting the ``stat -json`` taken just before ``dfflibmap`` (after the
-request's own ``latch_map`` techmap), where every inferred latch is still
-a bare gate-level primitive (``$_DLATCH_P_`` and siblings) whose cell-type
-name starts with ``$`` and contains ``"dlatch"``. The final ``stat`` cannot
-be used for this (issue #10775): from Yosys 0.69 ``dfflibmap`` maps latches
-to library cells itself, so an unmapped latch may end as
-``sky130_fd_sc_hd__lpflow_inputisolatch_1`` with no ``dlatch`` in its name.
-``comb_loops``/``multi_driven`` come from
-parsing the captured Yosys run log for the ``Warning: found logic loop`` /
+no extra Yosys invocation. ``latches``/``unexpected_latches`` count the
+``stat -json`` taken just before ``dfflibmap`` (after ``latch_map``), where
+every inferred latch is still a ``$_DLATCH_*_``-style primitive: the final
+``stat`` cannot be used (issue #10775), since from Yosys 0.69 ``dfflibmap``
+maps latches onto library cells whose names carry no ``dlatch``.
+``comb_loops``/``multi_driven`` count the ``Warning: found logic loop`` /
 ``Warning: multiple conflicting drivers`` lines ``synth -top <top>``'s own
-internal ``check`` sub-stages already emit -- verified live that these must
-be read from ``synth``'s *own* internal check (which runs before ABC's
-loop-breaking heuristic silently severs a real combinational loop): an
-*additional* ``check`` step run by this module *after* ``synth`` completes
-finds zero problems on a design ``synth``'s own internal check already
-flagged. See ``synthesize_structural._compute_structural``. This reverses
-this module's own
-prior "no exit code 3" design decision (`docs/design/
-digital-flow-contracts-spike.md` section 4) -- see ``docs/cli/
-synthesize.md``'s "Exit codes" section for the current contract.
+internal ``check`` sub-stages emit, read there because that check runs
+before ABC's loop-breaking heuristic can sever a real loop.
+``open_input_pins``/``undriven_nets`` (issue #11674) come from a scan of
+the written netlist (:func:`synthesize_x_scan.open_input_scan`): an
+instance input port the RTL never connected, or a net cells read and
+nothing drives. Any of the five sets ``has_critical``, the exit-code-3
+verdict reversing this module's prior "no exit code 3" decision
+(`docs/design/digital-flow-contracts-spike.md` section 4); see
+``docs/cli/synthesize.md``'s "Exit codes".
 
 ``warnings`` (issue #1588) is a bounded, deterministic summary of every
 ``Warning: `` line in the same captured log -- grouped into a small,
@@ -233,7 +228,7 @@ import tempfile
 import uuid
 from typing import Any, NamedTuple
 
-from . import env_provenance, env_provenance_repo, synthesize_abc
+from . import env_provenance, env_provenance_repo, synthesize_abc, synthesize_genlib
 from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
 
@@ -313,6 +308,12 @@ from .synthesize_arithmetic import _parse_yosys_param_int as _parse_yosys_param_
 from .synthesize_arithmetic import _probe_add_widths as _probe_add_widths
 from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
+)
+from .synthesize_cell_exclusions import (
+    dont_use_unsupported_warning as _dont_use_unsupported_warning,
+)
+from .synthesize_cell_exclusions import (
+    resolve_cell_exclusions as _resolve_cell_exclusions,
 )
 from .synthesize_constrained_timing import (
     _period_to_ps,
@@ -408,13 +409,13 @@ from .synthesize_script import (
 from .synthesize_script import (
     run_script_path as run_script_path,
 )
-from .synthesize_structural import _compute_structural
+from .synthesize_structural import compute_structural
 from .synthesize_warnings import (
     _MAX_WARNING_REPRESENTATIVES as _MAX_WARNING_REPRESENTATIVES,
 )
 from .synthesize_warnings import _summarize_warnings as _summarize_warnings
 from .synthesize_warnings import read_z_input_mux_count, tri_state_drive_evidence
-from .synthesize_x_scan import netlist_warnings
+from .synthesize_x_scan import netlist_warnings, open_input_scan
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -1093,21 +1094,20 @@ def run_synthesize(
 
     # Issue #4662: a request-supplied `constraints.abc_constr` wins over the
     # built-in per-library entry and is the only way a library without one
-    # gets `-constr` (sizing/buffering/`stime`).
-    constr_inputs = abc_constr_request or _ABC_CONSTR_INPUTS.get(cell_library)
-    constr_source = (
-        "request"
-        if abc_constr_request is not None
-        else "builtin"
-        if constr_inputs is not None
-        else None
+    # gets `-constr` (sizing/buffering/`stime`). Issue #11667: none of it
+    # reaches `abc` on the genlib path (`synthesize_genlib`).
+    abc = mapping or synthesize_abc.DEFAULT_MAPPING
+    constr = synthesize_genlib.stage_constraints(
+        genlib=abc.genlib,
+        requested=abc_constr_request,
+        builtin=_ABC_CONSTR_INPUTS.get(cell_library),
+        delay_target_ps=delay_target_ps,
+        output_dir=output_dir,
+        hdl_toplevel=hdl_toplevel,
+        write_constr=_write_constr,
     )
-    constr_path: str | None = None
-    abc_log_path: str | None = None
-    if constr_inputs is not None:
-        constr_path = os.path.join(output_dir, f"{hdl_toplevel}_abc.constr")
-        abc_log_path = os.path.join(output_dir, f"{hdl_toplevel}_abc.log")
-        _write_constr(constr_path, *constr_inputs)
+    constr_inputs, constr_source = constr.inputs, constr.source
+    constr_path, abc_log_path = constr.path, constr.log_path
 
     # Issue #2635: resolved after the run directory exists, because a macro
     # that supplies neither a `lib` nor a `verilog_blackbox` gets one
@@ -1120,9 +1120,15 @@ def run_synthesize(
         validated=dont_use_validated,
         library_defaults=library_defaults,
         resolved=resolved_globs,
+        supports_dont_use=_abc_supports_dont_use,
+        genlib=abc.genlib,
     )
 
-    abc = mapping or synthesize_abc.DEFAULT_MAPPING
+    # Issue #11667: `<top>_abc.genlib` on the genlib path, nothing on `-liberty`.
+    genlib_path, genlib_report = synthesize_genlib.stage(
+        abc, liberty_path, dont_use_globs, output_dir, hdl_toplevel, out_root
+    )
+    mapping = synthesize_genlib.with_report(mapping, genlib_report)
     # Issue #7010: computed once here so the same answer feeds the engine
     # options, the statistics-dump capture plan, and the executed script.
     abc_fast = abc.fast_mode(_abc_supports_option)
@@ -1137,6 +1143,7 @@ def run_synthesize(
         dont_use_globs=dont_use_globs,
         tie_cells=_TIE_CELLS.get(cell_library),
         constr_inputs=constr_inputs,
+        genlib_path=genlib_path,
     )
 
     arithmetic = None
@@ -1193,6 +1200,7 @@ def run_synthesize(
         parameters=parameters,
         defines=defines,
         stats_capture=stats_capture,
+        genlib_path=genlib_path,
     )
 
     try:
@@ -1233,11 +1241,15 @@ def run_synthesize(
         stats_path=stats_capture.stats_path if stats_capture is not None else None,
     )
     engine_version = yosys_version()
-    structural = _compute_structural(
-        _read_stats(pre_map_stats_path, hdl_toplevel), yosys_log, expected_latches
+    scan = open_input_scan(netlist_path, liberty_path, macros, hdl_toplevel)
+    structural = compute_structural(
+        _read_stats(pre_map_stats_path, hdl_toplevel), yosys_log, expected_latches, scan
     )
     instance_counts_by_type = dict(
         sorted((module_stats.get("num_cells_by_type") or {}).items())
+    )
+    synthesize_genlib.check_placeholders(
+        genlib_report, instance_counts_by_type, SynthesizeError
     )
     cell_facts = _read_liberty_cell_facts(liberty_path, instance_counts_by_type)
     leakage_power_nw, leakage_by_type_nw = _compute_leakage(
@@ -1292,10 +1304,11 @@ def run_synthesize(
         capability_warnings={
             **_library_capability_warnings(
                 cell_library,
-                constr_inputs is not None,
+                constr.available,
                 tie_cells=_TIE_CELLS,
                 constr_inputs=_ABC_CONSTR_INPUTS,
             ),
+            **synthesize_genlib.constraint_warning(genlib_report),
             **_missing_timing_warning(abc_log_path, timing, stats_capture),
             **tri_state_capability,
             **netlist_warnings(
@@ -1450,7 +1463,7 @@ def run_synthesize(
         # Issue #2883: which clock constraints the request carried and that
         # `timing.delay_target_ps` is ONE global ABC target (never per-clock).
         # Additive field, no `schema_version` bump (docs/json-contract.md).
-        "clock_targets": _describe_clock_targets(constraints, delay_target_ps),
+        "clock_targets": _describe_clock_targets(constraints, constr.delay_target_ps),
         "sta": sta,
         **constrained_timing_fields(
             sta_constraints,
@@ -2470,63 +2483,6 @@ def _validate_dont_use_against_liberty(
     return True
 
 
-def _resolve_cell_exclusions(
-    *,
-    requested: tuple[str, ...],
-    mode: str,
-    validated: bool | None,
-    library_defaults: tuple[str, ...],
-    resolved: tuple[str, ...],
-) -> tuple[tuple[str, ...], dict[str, Any]]:
-    """``(dont_use_globs, cell_exclusions)`` -- the ``-dont_use`` glob list
-    actually passed to ABC, plus the response block disclosing how it was
-    arrived at (issue #2382).
-
-    The resolved patterns have already been checked against the request's
-    driving cell. Probe the engine only if there is something to exclude.
-    If Yosys lacks ``abc -dont_use``, report an empty ``effective`` list.
-    A dropped request pattern also triggers :func:`_dont_use_unsupported_warning`.
-    """
-    supported: bool | None = None
-    if resolved:
-        supported = _abc_supports_dont_use()
-    effective = resolved if supported else ()
-
-    return effective, {
-        "mode": mode,
-        "requested": list(requested),
-        "library_defaults": list(library_defaults),
-        "effective": list(effective),
-        "validated": validated,
-        "engine_supports_dont_use": supported,
-    }
-
-
-def _dont_use_unsupported_warning(cell_exclusions: dict[str, Any]) -> dict[str, str]:
-    """A capability warning when the request asked for a cell exclusion the
-    resolved Yosys build's ``abc`` pass cannot express (issue #2382).
-
-    Emitted **only** for a request-supplied list. The built-in
-    :data:`_ABC_DONT_USE_GLOBS` table's own degradation on such a build is
-    pre-existing, documented behaviour (issue #807) and stays silent; a
-    caller's explicit request silently not taking effect is the new failure
-    mode worth a warning, since the netlist still contains exactly the cells
-    the request meant to keep out of it.
-    """
-    if cell_exclusions.get("engine_supports_dont_use") is not False:
-        return {}
-    if not cell_exclusions.get("requested"):
-        return {}
-    return {
-        "dont_use_unsupported": (
-            "The resolved Yosys build's abc pass does not support -dont_use, so "
-            "request.constraints.dont_use was not applied: "
-            + ", ".join(cell_exclusions["requested"])
-            + ". The netlist may still contain those cells."
-        )
-    }
-
-
 def _write_script(
     *,
     script_path: str,
@@ -2555,6 +2511,7 @@ def _write_script(
     abc_timeout_s: float | None = None,
     stats_capture: AbcStatsCapture | None = None,
     memory_nordff: bool = False,
+    genlib_path: str | None = None,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
@@ -2747,6 +2704,11 @@ def _write_script(
     adds ``-nordff`` to the ``synth`` line, whichever script carries it, so no
     flip-flop is merged into a memory or ROM read port. False emits the
     identical line.
+
+    ``genlib_path`` (issue #11667) swaps the ``abc`` line's ``-liberty`` for
+    ``-genlib <path>`` and drops its ``-constr``/``-D``/``-dont_use``/``tee``
+    arguments (``synthesize_genlib``); ``dfflibmap``/``stat`` keep the
+    Liberty. ``None`` emits the identical script.
     """
     liberty_text = _script_liberty_text(liberty_path, pdk_root=pdk_root)
     # Issue #7010: with the statistics-dump capture staged, the executed
@@ -2778,6 +2740,7 @@ def _write_script(
         include_dirs=include_dirs,
         abc_fast=abc_fast,
         pdk_root=pdk_root,
+        genlib_path=genlib_path,
     )
     frontend, tail = render(repo_root=repo_root)
     run_frontend = run_tail = None

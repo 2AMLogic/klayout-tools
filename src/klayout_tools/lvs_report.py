@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from .lvs_checkpoint import checkpoint_block
 from .lvs_composite_report import environment_block, report_conversion_echo
 from .lvs_derived_anchors import derived_net_anchors_block
 from .lvs_extraction_deck import extraction_deck_provenance
@@ -80,6 +82,7 @@ def assemble_lvs_report(
     reference_netlist_path: Any,
     prepared_reference: _GateLevelPreparation | None = None,
     extracted_netlist_path: Any,
+    layout_checkpoint: Mapping[str, Any] | None = None,
     equivalent_pins_applied: Any,
     constant_bindings: Any,
     same_nets_hints: Any = (),
@@ -137,13 +140,13 @@ def assemble_lvs_report(
         SCHEMA_VERSION,
         _constant_nets_echo,
         _finish_response,
-        _label_layers_echo,
         _layout_abstraction_echo,
         _reference_conversion_echo,
     )
     from .lvs_finfet_power import derive_finfet_gate_level_power
     from .lvs_include_closure import closure_environment, reference_closure
     from .lvs_label_coverage import pin_set_difference
+    from .lvs_label_layers import _label_layers_echo
     from .verilog_module_names import reference_module_names
 
     join_echo = _implicit_connect_disclosure(opts.join_same_named_nets, mismatches)
@@ -423,6 +426,11 @@ def assemble_lvs_report(
         # Absent for every other reference form.
         **coverage_block(reference_parameter_coverage),
         "mismatches_omitted": omit_mismatches,
+        **(
+            {"layout_checkpoint": checkpoint_block(layout_checkpoint)}
+            if layout_checkpoint
+            else {}
+        ),
         "mismatch_count": len(mismatches),
         "error_count": sum(category_error_counts.values()),
         "category_counts": dict(sorted(category_counts.items())),
@@ -476,9 +484,7 @@ def assemble_lvs_report(
         # list, and stays present -- `mismatches` is schema-required); every
         # summary field above was tallied from the full list before this.
         "mismatches": [] if omit_mismatches else mismatches,
-        # Issue #11147: `--omit-net-correspondence` blanks the list the same
-        # way (schema-required, so the key stays); the FinFET derivation
-        # above read the full list.
+        # Issue #11147: blanked the same way; schema-required, so the key stays.
         "net_correspondence_omitted": omit_net_correspondence,
         "net_correspondence_count": len(net_correspondence),
         "net_correspondence": ([] if omit_net_correspondence else net_correspondence),

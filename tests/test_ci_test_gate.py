@@ -2,12 +2,17 @@
 suite (issue #9367), so the `test` matrix can change shape (#9369, #11405)
 without leaving PRs pending on a check name that no longer exists.
 
-The verdict is computed by scripts/ci-test-gate.sh from the results of the
-jobs it `needs:`. It is an allow-list: every test leg and the coverage job
-`success` (a PR run has no coverage job), or both skipped because a probe that
-itself succeeded found the commit already verified by its merge group (#8483).
-Everything else fails -- CI principles rules 6 and 7: a check that did not run
-must not read as a check that passed.
+The verdict is the `run:` script of the job's one step in ci.yml, computed
+from the results of the jobs it `needs:`. It is an allow-list: every test leg
+and the coverage job `success` (a PR run has no coverage job), or both skipped
+because a probe that itself succeeded found the commit already verified by
+its merge group (#8483). Everything else fails -- CI principles rules 6 and 7:
+a check that did not run must not read as a check that passed.
+
+The job checks out nothing (issue #11671): the verdict reads only its five
+inputs, so a fetch that stalls can no longer stand between green legs and
+their verdict. Every run of the verdict here is that exact `run:` text under
+bash, from a working directory that holds no repository at all.
 """
 
 import os
@@ -18,7 +23,8 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE = ROOT / "scripts/ci-test-gate.sh"
+WORKFLOW = ROOT / ".github/workflows/ci.yml"
+VERDICT_STEP = "Did every Tests (Python) leg pass?"
 PASSED = dict(
     MAIN_COVERAGE_RESULT="success",
     COVERED="false",
@@ -33,16 +39,44 @@ def output(result):
     return result.stdout + result.stderr
 
 
+def _jobs():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    return yaml.safe_load(text)["jobs"]
+
+
+def _verdict_step():
+    """The verdict step as the workflow configures it -- the thing CI runs."""
+    (step,) = _jobs()["test-gate"]["steps"]
+    assert step["name"] == VERDICT_STEP
+    return step
+
+
 @pytest.fixture
-def gate():
-    """Runs the real gate script on given job results; `None` leaves an input unset."""
+def workspace(tmp_path):
+    """A gate runner's workspace with nothing fetched into it: the job has no
+    checkout step, so no repository is there when the verdict runs."""
+    path = tmp_path / "workspace"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def gate(tmp_path, workspace):
+    """Runs the workflow's exact verdict script, from the empty `workspace`,
+    on given job results; `None` leaves an input unset."""
 
     def run(**inputs):
         values = {**PASSED, **inputs}
         env = {k: v for k, v in os.environ.items() if k not in INPUTS}
         env.update({k: v for k, v in values.items() if v is not None})
+        script = tmp_path / "verdict.sh"
+        script.write_text(_verdict_step()["run"], encoding="utf-8")
         return subprocess.run(
-            ["bash", str(GATE)], env=env, capture_output=True, text=True
+            ["bash", str(script)],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
         )
 
     return run
@@ -144,6 +178,23 @@ def test_a_pull_request_passes_without_a_coverage_job(gate):
     assert "::error::" not in output(result)
 
 
+def test_the_reported_attempt_passes_with_no_repository_on_the_runner(gate, workspace):
+    # Issue #11671, PR #11499's CI run 52233942202 attempt 1 (2026-12-28):
+    # all four Python shards and Lint passed and the PR run collected no
+    # coverage, yet the required gate failed because its checkout fetch never
+    # returned and the verdict step never ran. Those inputs come from `needs`
+    # and the event alone, so the verdict must reach its result from a
+    # workspace that holds nothing -- no checkout, no fetch, no script file.
+    assert list(workspace.iterdir()) == []
+    result = gate(
+        EVENT_NAME="pull_request", TEST_RESULT="success", COVERAGE_RESULT="skipped"
+    )
+    assert result.returncode == 0
+    assert "every Tests (Python) leg succeeded" in result.stdout
+    assert "::error::" not in output(result)
+    assert list(workspace.iterdir()) == []
+
+
 @pytest.mark.parametrize("event", ["merge_group", "push", "schedule", "Pull_request"])
 def test_a_skipped_coverage_job_fails_every_other_event(gate, event):
     result = gate(EVENT_NAME=event, COVERAGE_RESULT="skipped")
@@ -202,23 +253,9 @@ def test_an_absent_covered_flag_is_not_coverage(gate, test_result, returncode):
     assert gate(COVERED=None, TEST_RESULT=test_result).returncode == returncode
 
 
-@pytest.mark.parametrize("argument", [["ci.yml"], ["--help"], ["a", "b"]])
-def test_the_gate_takes_no_arguments(argument):
-    result = subprocess.run(
-        ["bash", str(GATE), *argument], capture_output=True, text=True
-    )
-    assert result.returncode == 2
-    assert "usage" in result.stderr
-
-
 # --------------------------------------------------------------------------
 # Workflow wiring
 # --------------------------------------------------------------------------
-
-
-def _jobs():
-    text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    return yaml.safe_load(text)["jobs"]
 
 
 def test_the_gate_needs_the_probe_the_test_matrix_and_the_coverage_job():
@@ -228,8 +265,8 @@ def test_the_gate_needs_the_probe_the_test_matrix_and_the_coverage_job():
     assert job["if"].strip() == "always()"
     assert job["timeout-minutes"] <= 5
     assert "continue-on-error" not in job
-    checkout, verdict = job["steps"]
-    assert checkout["with"] == {"persist-credentials": False}
+    (verdict,) = job["steps"]
+    assert verdict["name"] == VERDICT_STEP
     assert "continue-on-error" not in verdict
     assert verdict["env"] == {
         "MAIN_COVERAGE_RESULT": "${{ needs.main-coverage.result }}",
@@ -238,25 +275,26 @@ def test_the_gate_needs_the_probe_the_test_matrix_and_the_coverage_job():
         "COVERAGE_RESULT": "${{ needs.test-coverage.result }}",
         "EVENT_NAME": "${{ github.event_name }}",
     }
-    assert verdict["run"].strip() == "scripts/ci-test-gate.sh"
+    assert "uses" not in verdict
+    assert verdict["run"].startswith("set -eu")
 
 
-def test_a_hung_checkout_fails_in_its_step_before_the_job_cap():
-    # Issue #11566: a fetch that never returned ate the gate's whole 5-minute
-    # job budget (PR #10334), so the required check reported `cancelled` with
-    # the verdict step `skipped` and a passing suite had no verdict. The
-    # checkout step carries its own bound, strictly inside the job cap, so a
-    # hang fails there -- a named `failure` in that step, not a cancellation --
-    # while the verdict step still has budget to run. The verdict itself is
-    # unchanged and fails closed: a job that never reaches the script fails.
+def test_the_gate_fetches_nothing_so_no_stall_can_stand_before_the_verdict():
+    # Issue #11671: the job used to check out only to run
+    # scripts/ci-test-gate.sh, so a fetch sat between the Python legs and
+    # their verdict, and one that never returned (PR #11499, CI run
+    # 52233942202 attempt 1) failed the required check on a head whose four
+    # shards had all passed -- even with #11566's step bound in place, which
+    # only renamed the failure. The verdict reads its inputs from `needs`
+    # and the event, so the job must carry no step that fetches the
+    # repository: the verdict is the step's own `run:` script. Anything that
+    # needs the tree belongs in a job that has it.
     job = _jobs()["test-gate"]
-    checkout, _verdict = job["steps"]
-    assert "actions/checkout" in checkout["uses"]
-    step_cap = checkout["timeout-minutes"]
-    assert isinstance(step_cap, int) and step_cap > 0
-    assert step_cap < job["timeout-minutes"], (
-        "the checkout bound must leave the gate's verdict room before the job cap"
-    )
+    assert len(job["steps"]) == 1, "the gate is one step: the verdict"
+    (verdict,) = job["steps"]
+    assert "uses" not in verdict, "no action, so no actions/checkout fetch"
+    assert "checkout" not in verdict["run"].lower()
+    assert "scripts/" not in verdict["run"], "the verdict must not run a fetched file"
 
 
 def test_exactly_one_job_carries_the_required_check_name():

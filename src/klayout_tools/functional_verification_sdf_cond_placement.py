@@ -1,6 +1,8 @@
 """Where the conditional-path wrapper (issue #11246) may retype an instance:
 in an annotation scope module that is provably elaborated exactly once, at
-the one plain declaration of the instance in it.
+the one plain declaration of the instance in it. The instance may be an
+escaped identifier the SDF spells with ``\\`` escapes (issue #11653); only
+its module-type token is rewritten, so its name stays as declared.
 
 Retyping rewrites the module's body, so it reaches every elaboration of that
 module -- including ones outside the annotation scope. :func:`_scope` counts
@@ -9,20 +11,28 @@ be instantiated at most once, each time as one plain instance that no
 generate construct encloses, and nothing may hide an instantiation from the
 count (an `` `include ``, a macro body naming the module, or a build argument
 that adds sources).
+
+:func:`_locate` finds each cell's declaration through one index of the scope's
+chunk, read in a single pass for every cell (issue #11654): locating does not
+rescan the chunk per cell.
 """
 
 from __future__ import annotations
 
 import re
-from typing import NamedTuple
 
 from .functional_verification_sdf_cond_model import (
     is_flat_module,
+    mask_escaped_names,
     module_chunk,
     strip_comments,
     strip_verilog,
 )
 from .functional_verification_sdf_cond_plan import _Uncovered
+from .functional_verification_sdf_rename import (
+    _VERILOG_SIMPLE_IDENT_RE,
+    _sdf_escaped_identifier,
+)
 from .functional_verification_sdf_unit_syntax import _sdf_matching_paren
 
 _INCLUDE_RE = re.compile(r"`include\b")
@@ -44,16 +54,47 @@ _ITEM_BOUNDARY_RE = re.compile(
 )
 _OPENER_RE = re.compile(r"(?<![\w$])(?:begin|generate|case[xz]?|randcase)(?![\w$])")
 _CLOSER_RE = re.compile(r"(?<![\w$])(?:end|endgenerate|endcase)(?![\w$])")
+#: The head of a plain declaration, ``<module type> <instance> (``: what the
+#: scope chunk is indexed by in one pass for every cell (issue #11654). The
+#: instance is a simple identifier, or an escaped one up to the whitespace
+#: that ends it (issue #11653).
+_DECLARATION_RE = re.compile(
+    r"(?<![\w$.])([A-Za-z_][A-Za-z0-9_$]*)\s+"
+    r"(\\\S+(?=\s)|[A-Za-z_][A-Za-z0-9_$]*)\s*\("
+)
 
 
-class _Scope(NamedTuple):
+class _Scope:
     """The annotation scope's module, ready to be rewritten: which stripped
-    source holds it, its chunk, that chunk's offset in the source, its name."""
+    source holds it, its chunk, that chunk's offset in the source, its name,
+    and the same chunk with escaped names opaque (``structure``, same offsets),
+    for structural checks. Once a cell is located it also holds an index of
+    every declaration head in the chunk."""
 
-    host: int
-    chunk: str
-    offset: int
-    name: str
+    __slots__ = ("host", "chunk", "offset", "name", "structure", "_declarations")
+
+    def __init__(
+        self, host: int, chunk: str, offset: int, name: str, structure: str
+    ) -> None:
+        self.host = host
+        self.chunk = chunk
+        self.offset = offset
+        self.name = name
+        self.structure = structure
+        self._declarations: dict[tuple[str, str], list[tuple[int, int]]] | None = None
+
+    def declarations(self) -> dict[tuple[str, str], list[tuple[int, int]]]:
+        """``(module type, instance as spelled)`` -> the ``(start, "(" index)``
+        of every ``<module type> <instance> (`` head of the chunk, in file
+        order, read in one pass the first time a cell is located."""
+        if self._declarations is None:
+            index: dict[tuple[str, str], list[tuple[int, int]]] = {}
+            for match in _DECLARATION_RE.finditer(self.chunk):
+                index.setdefault((match[1], match[2]), []).append(
+                    (match.start(), match.end() - 1)
+                )
+            self._declarations = index
+        return self._declarations
 
 
 def _word(name: str) -> re.Pattern[str]:
@@ -146,8 +187,9 @@ def _scope(
     occur: once for its declaration plus the instances of it the sources may
     hold (none for a DUT that is the root, one for a bench's or a parent's
     instance)."""
-    stripped = [strip_verilog(raw) for raw in raws]
-    visible = [strip_comments(raw) for raw in raws]
+    # Both are structural views: an escaped name is one opaque token.
+    visible = [mask_escaped_names(strip_comments(raw)) for raw in raws]
+    stripped = [strip_verilog(text) for text in visible]
     chunks = [module_chunk(text, scope) for text in stripped]
     hosts = [index for index, chunk in enumerate(chunks) if chunk is not None]
     if len(hosts) != 1:
@@ -172,35 +214,74 @@ def _scope(
     ambiguity = _ambiguity(visible, stripped, scope, allowed)
     if ambiguity is not None:
         return ambiguity
-    return _Scope(hosts[0], chunk, stripped[hosts[0]].index(chunk), scope)
+    offset = stripped[hosts[0]].index(chunk)
+    spelled = strip_verilog(raws[hosts[0]])[offset : offset + len(chunk)]
+    return _Scope(hosts[0], spelled, offset, scope, chunk)
 
 
-def _locate(scope: _Scope, celltype: str, instance: str) -> tuple[int, int, int]:
+def _nonspace_before(text: str, position: int) -> str:
+    """The character of ``text`` before ``position``, past any whitespace;
+    ``""`` when nothing precedes it."""
+    while position and text[position - 1].isspace():
+        position -= 1
+    return text[position - 1] if position else ""
+
+
+def _nonspace_after(text: str, position: int) -> str:
+    """The character of ``text`` at or after ``position``, past any
+    whitespace; ``""`` when nothing follows it."""
+    while position < len(text) and text[position].isspace():
+        position += 1
+    return text[position] if position < len(text) else ""
+
+
+def _spellings(instance: str, divider: str) -> tuple[str, ...]:
+    """How the netlist may declare the instance the SDF spells ``instance``:
+    the identifier itself, or -- for one escaped SDF component -- the Verilog
+    name it spells, as an escaped identifier (``\\name``) or, only when the
+    name is a simple identifier, as that (``u\\$1`` names ``u$1``). A bare
+    ``q_reg[2]`` is not the name ``\\q_reg[2]`` but an array of instances
+    ``q_reg``. Empty for any other spelling."""
+    name = _sdf_escaped_identifier(instance, divider)
+    if name is None:
+        plain = _VERILOG_SIMPLE_IDENT_RE.fullmatch(instance)
+        return (instance,) if plain else ()
+    escaped = "\\" + name
+    return (escaped, name) if _VERILOG_SIMPLE_IDENT_RE.fullmatch(name) else (escaped,)
+
+
+def _locate(
+    scope: _Scope, celltype: str, instance: str, divider: str
+) -> tuple[int, int, int]:
     """``(source index, start, end)`` of the module-type token of the one
     plain ``celltype instance (`` declaration that is a module item of the
-    scope module; raises :class:`_Uncovered` for every other placement."""
-    found = list(
-        re.finditer(
-            rf"(?<![\w$.]){re.escape(celltype)}(?![\w$])\s+{re.escape(instance)}(?![\w$])\s*\(",
-            scope.chunk,
-        )
-    )
+    scope module; raises :class:`_Uncovered` for every other placement.
+
+    Each of the instance's :func:`_spellings` is looked up in the scope's
+    one-pass index of its chunk (issue #11654)."""
+    index = scope.declarations()
+    found = [
+        head
+        for spelling in _spellings(instance, divider)
+        for head in index.get((celltype, spelling), ())
+    ]
     if len(found) != 1:
         raise _Uncovered(
             f"{celltype} {instance} is not declared once as a plain single "
             f"instance in module {scope.name!r}"
         )
-    match = found[0]
-    close = _sdf_matching_paren(scope.chunk, match.end() - 1)
-    if not scope.chunk[: match.start()].rstrip().endswith(";") or not scope.chunk[
-        close + 1 :
-    ].lstrip().startswith(";"):
+    start, paren = found[0]
+    close = _sdf_matching_paren(scope.structure, paren)
+    if (
+        _nonspace_before(scope.structure, start) != ";"
+        or _nonspace_after(scope.structure, close + 1) != ";"
+    ):
         raise _Uncovered(
             f"instance {instance!r} of {celltype} is not a module item of its own "
             "in the annotation scope"
         )
     return (
         scope.host,
-        scope.offset + match.start(),
-        scope.offset + match.start() + len(celltype),
+        scope.offset + start,
+        scope.offset + start + len(celltype),
     )

@@ -19,9 +19,9 @@ from .lvs import (
     _parse_layout_abstract_cells,
     _parse_layout_def_net_names,
     _parse_layout_def_pins,
-    _parse_layout_label_layers,
     _parse_strict_top_level_pin_count,
 )
+from .lvs_checkpoint import parse_resume_extract
 from .lvs_combine import (
     _parse_combine_devices,
     _parse_combine_devices_max_attempts,
@@ -34,6 +34,7 @@ from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_extraction_deck import parse_extract_report
 from .lvs_finfet import prepare_finfet_request
 from .lvs_ignore_devices import parse_ignore_devices_in_cells
+from .lvs_label_layers import _parse_layout_label_layers
 from .lvs_layout_connectivity import (
     parse_join_same_named_nets,
     parse_layout_hierarchical,
@@ -43,6 +44,7 @@ from .lvs_mismatch import _parse_parameter_tolerance
 from .lvs_mos_options import parse_ignore_mos_bulk
 from .lvs_netgen_sources import SERIALIZED_ROUTE_OPTION
 from .lvs_pin_options import _parse_layout_label_scope
+from .lvs_portable import _validate_portable_paths as _validate_portable_paths
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
 from .lvs_reference_parameters import parse_strict_reference_parameters
@@ -128,6 +130,7 @@ _REQUEST_SECTION_FIELDS = {
         "strict_reference_parameters",
         "strict_top_level_pin_count",
         "supply_nets",
+        "resume_extract",  # Issue #11647: read the retained extraction.
         SERIALIZED_ROUTE_OPTION,  # Reconstructed by --check --rerun for old reports.
         # Lists what both engines share too: power_connectivity, keep_extracted.
         *_RUNSET_OPTIONS,
@@ -178,6 +181,7 @@ class _LvsRunOptions:
     finfet_bulk: Any
     normalize_stacks: bool
     keep_extracted: Any
+    resume_extract: bool
     combine_devices: Any
     combine_device_classes: Any
     combine_devices_enabled: Any
@@ -312,6 +316,10 @@ def _parse_lvs_run_options(
         layout_spec, reference_spec, options, engine
     )
     keep_extracted = bool(options.get("keep_extracted", False))
+    # Issue #11647: read the retained extraction of an earlier run of this
+    # request instead of extracting again -- the inline `layout.file` shape
+    # of the `klayout` engine alone, the one shape that extracts.
+    resume_extract = parse_resume_extract(options, layout_spec, engine)
     # Issue #1370: `true`/`false` (the original shape) or a list of
     # device-class names restricting which classes are combined at all --
     # see `_parse_combine_devices`. `combine_devices` below is the resolved
@@ -450,6 +458,7 @@ def _parse_lvs_run_options(
         finfet_bulk=finfet_bulk,
         normalize_stacks=normalize_stacks,
         keep_extracted=keep_extracted,
+        resume_extract=resume_extract,
         combine_devices=combine_devices,
         combine_device_classes=combine_device_classes,
         combine_devices_enabled=combine_devices_enabled,
@@ -483,16 +492,3 @@ def _parse_lvs_run_options(
             options, reference_spec
         ),
     )
-
-
-def _validate_portable_paths(value: Any) -> bool:
-    """Optional ``request.portable_paths`` (issue #3798, mirroring
-    ``klt place-and-route``'s from #3820): rewrite every absolute host path in
-    the response to a committable form (see
-    :mod:`klayout_tools.place_and_route_portable`). Omitted/``None`` is
-    ``False``: the default response is unchanged."""
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise LvsError("request.portable_paths must be a boolean")
-    return value

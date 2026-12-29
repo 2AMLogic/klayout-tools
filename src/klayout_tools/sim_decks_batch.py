@@ -53,6 +53,7 @@ from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 
 @dataclass
@@ -177,7 +178,7 @@ def assess_deck_list(
             ),
         )
     )
-    return config, sim_batch_plan.plan_deck_job(
+    job_ceiling = sim_batch_plan.plan_deck_job(
         config,
         largest,
         request=request,
@@ -185,6 +186,8 @@ def assess_deck_list(
         advisory_units=units,
         advisory_slices=slices,
     )
+    config.announce_held()  # every deck refusal has passed
+    return config, job_ceiling
 
 
 def preflight_deck_member(
@@ -371,6 +374,7 @@ def _run_decks_batch(
             receipt = sim_decks_jobs.JobReceipt(
                 outdir, config, job_id, request, deck_inputs
             )
+            enable_error_report()
             timestamps.client_submitted_at = sim_batch._utc_now()
             sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
         observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
@@ -383,6 +387,7 @@ def _run_decks_batch(
             outdir=outdir,
             timestamps=timestamps,
             prelaunch=config.feature_diagnostic,
+            prelaunch_minimum=config.engine_minimum_diagnostic,
             prelaunch_init=sim_deck_init_provenance.from_config(request, config),
             policy=request,
             capacity_wait=observed,
@@ -417,6 +422,7 @@ def _submit_decks_batch_only(
             receipt = sim_decks_jobs.JobReceipt(
                 outdir, config, job_id, request, deck_inputs
             )
+            enable_error_report()
             payload = sim_batch_async.launch_prepared_job(
                 config=config,
                 spec=spec,

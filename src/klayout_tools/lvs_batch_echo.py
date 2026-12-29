@@ -34,11 +34,11 @@ from typing import Any
 
 from ._provenance import explicit_deck_options
 from ._report_verify import get_path
-from .lvs import _label_layers_echo
 from .lvs_abstract_cells import _layout_abstraction_echo
 from .lvs_composite_reference import FIELD as VERILOG_FIELD
 from .lvs_composite_report import conversion_echo
 from .lvs_ignore_devices import ignore_devices_echo
+from .lvs_label_layers import _label_layers_echo
 from .lvs_options_echo import options_echo
 from .lvs_pin_options import PIN_OPTION_KEYS, parse_layout_pin_options
 from .lvs_replay import (

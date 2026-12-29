@@ -1,4 +1,4 @@
-"""Fixtures for the ``klt fill --rules`` tests (issue #10983).
+"""Fixtures for the ``klt fill --rules`` tests (issues #10983 and #11049).
 
 The process here is invented: its layers, sizes and limits are made up for
 the tests, and no real process's data is in the repo. Layouts are built with
@@ -38,6 +38,8 @@ GATE_FILL = (20, 4)
 VIA = (30, 0)
 VIA_FILL = (30, 4)
 NO_FILL = (90, 5)
+MARK = (91, 0)
+WIRE = (30, 0)
 PRB = (235, 4)
 REFERENCE = Path(__file__).resolve().parents[2] / "docs" / "cli" / "fill.md"
 
@@ -59,6 +61,18 @@ def window(x0, y0, x1, y1):
         "top": y1,
         "width": x1 - x0,
         "height": y1 - y0,
+    }
+
+
+def miss(corners, missed, density_after, size, step=None):
+    """A ``misses`` entry: the window's ``corners`` and the ``size`` / ``step``
+    checked (the step defaults to the size), all in micrometres."""
+    return {
+        "window_um": window(*corners),
+        "applied_window_um": size,
+        "applied_step_um": step or size,
+        "missed": missed,
+        "density_after": density_after,
     }
 
 
@@ -108,6 +122,20 @@ def density(fill, x0, y0, x1, y1):
     """``fill``'s coverage of the ``x0, y0, x1, y1`` um window."""
     inside = region(x0, y0, x1, y1)
     return (fill & inside).area() / inside.area()
+
+
+def gap_holds(tiles, gap_x, gap_y):
+    """Whether every pair of ``tiles`` (``corners`` output) keeps the fill
+    gap: on at least one axis they are the gap apart or further, so none
+    overlaps another. Fill in one lattice keeps this by its pitch; fill of a
+    second listed size has to keep it from the first."""
+    for i, a in enumerate(tiles):
+        for b in tiles[i + 1 :]:
+            apart_x = max(b[0] - a[2], a[0] - b[2])
+            apart_y = max(b[1] - a[3], a[1] - b[3])
+            if apart_x < gap_x - 1e-9 and apart_y < gap_y - 1e-9:
+                return False
+    return True
 
 
 def entry(**overrides):
@@ -222,3 +250,17 @@ def run(src, rules_path, out, **kw):
     kw.setdefault("extent_um", (0, 0, 40, 40))
     kw.setdefault("window_um", 20.0)
     return run_fill_rules(str(src), rules_path, str(out), **kw)
+
+
+def stepped(x0, y0, x1, y1, size, step):
+    """Every ``size`` um window stepped by ``step`` from the lower-left
+    corner of ``x0, y0, x1, y1``, clipped to it."""
+    out = []
+    y = y0
+    while y < y1:
+        x = x0
+        while x < x1:
+            out.append((x, y, min(x + size, x1), min(y + size, y1)))
+            x += step
+        y += step
+    return out

@@ -82,6 +82,7 @@ def open_resume_checkpoint(
         request_sha256=request_sha256,
         match_request=run.backend == "batch",
     )
+    checkpoint.keyed_by = fingerprint
     if checkpoint.discarded_corners:
         _notice_discarded(
             checkpoint.discarded_corners, checkpoint.recorded_engine_identity, identity

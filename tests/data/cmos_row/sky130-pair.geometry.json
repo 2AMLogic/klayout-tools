@@ -1,14 +1,14 @@
 {
   "schema_version": "klt.cmos_row.geometry/1",
-  "bounds_dbu": [0, 0, 1760, 2570],
+  "bounds_dbu": [0, 0, 1820, 2570],
   "strips": {
     "n": {
-      "x_dbu": [0, 1760],
+      "x_dbu": [0, 1820],
       "y_dbu": 0,
       "height_dbu": 650,
       "segments": [
         {
-          "x_dbu": [0, 1760],
+          "x_dbu": [0, 1820],
           "devices": [
             {
               "id": "XN1",
@@ -24,9 +24,9 @@
               "net": "Bias",
               "w_dbu": 500,
               "l_dbu": 160,
-              "x_dbu": [880, 1760],
-              "column_dbu": 1215,
-              "channel_dbu": [1135, 0, 1295, 500]
+              "x_dbu": [880, 1820],
+              "column_dbu": 1245,
+              "channel_dbu": [1165, 0, 1325, 500]
             }
           ],
           "regions": [
@@ -58,7 +58,7 @@
             },
             {
               "net": "Vn",
-              "box_dbu": [1340, 0, 1760, 500],
+              "box_dbu": [1400, 0, 1820, 500],
               "boundary_dbu": null,
               "terminals": [
                 {
@@ -142,7 +142,7 @@
     {
       "net": "Vn",
       "layer": "li1.drawing",
-      "box_dbu": [1340, 0, 1760, 500],
+      "box_dbu": [1400, 0, 1820, 500],
       "device_id": "XN2",
       "terminal": "S"
     },

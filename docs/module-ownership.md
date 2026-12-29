@@ -129,6 +129,7 @@ The `pdk` verb discovers and resolves an installed PDK, and answers queries agai
 The `place_and_route` verb runs placement, global/detail routing, and post-PnR optimization steps.
 
 - **place_and_route_cmd** (`cli/place_and_route_cmd.py`): CLI interface, JSON envelope and request document handling
+- **place_and_route_from_def_text** (`cli/place_and_route_from_def_text.py`): `--format text` rendering of a `--from-def` merge-only report — the merge's inputs and repair results, the PDN facts measured from the DEF and the `--gds` DEF↔GDS correspondence (issues #7721, #11569)
 - **place_and_route** (`place_and_route.py`): Core place-and-route engine coordination (tool invocation, flow control)
 - **place_and_route_request** (`place_and_route_request.py`): Request validation — the pure validators/resolvers for the request document plus `PlaceAndRouteError` (issue #3699); re-exported from `place_and_route`
 - **place_and_route_pdn_presets** (`place_and_route_pdn_presets.py`): Data-only table of named per-platform PDN preset recipes for `request.power.preset` (issue #2123), each transcribed and cited from its platform's own PDN config; re-exported from `place_and_route_request`
@@ -139,6 +140,9 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 - **place_and_route_sta** (`place_and_route_sta.py`): Post-routing static timing analysis integration (timing closure, slew/delay annotation)
 - **place_and_route_stage_output** (`place_and_route_stage_output.py`): Per-stage OpenROAD output interpretation — engine-failure diagnosis and the multicycle request-error check, the antenna-violation count, and the `stages[]` entry built from each stage's `-metrics` dump (issue #8224); re-exported from `place_and_route`
 - **place_and_route_power_audit** (`place_and_route_power_audit.py`): Power-delivery audit of the produced DEF — measured tapcell/endcap/filler counts and PDN `SPECIALNETS` structure behind the response's `power.placed` block and `warnings` (issue #2086)
+- **place_and_route_def_continuity** (`place_and_route_def_continuity.py`): Electrical continuity of one special net in a committed stream — its DEF routing found on the stream, a strap run joined through the net's own via cuts to its rails with no connected piece of the DEF grid split (issue #11569)
+- **place_and_route_def_evidence** (`place_and_route_def_evidence.py`): T1 item-11 evidence for a committed routed stream (`--from-def`) — the `power` block measured from the routed DEF through the DEF audit (grid, strap layers, placed tap master), and the instance-by-instance correspondence showing the DEF describes the `--gds` committed GDS (issue #11569)
+- **erc_strap_supplies** (`erc_strap_supplies.py`): Which special net's strap is on the supply it names (`--erc-spec`) — `klt erc`'s labelled connectivity over the whole committed stream, so a join through cell geometry the DEF does not draw cannot credit a strap to the wrong supply (issue #11569)
 - **place_and_route_blockage_audit** (`place_and_route_blockage_audit.py`): The tap and end-cap instances inside a macro `halo`/`keepout` placement blockage — the additive `power.placed.tapcells_in_blockage`/`endcaps_in_blockage` counts, measured off the produced DEF against the rectangle the floorplan Tcl emitted, and the `warnings` entry a nonzero count raises; the blockage does not bind `tapcell` (issue #10925)
 
 ### signoff
@@ -146,6 +150,7 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 The `signoff` verb grades digital RTL-flow blocks and coordinates multi-stage verification.
 
 - **signoff_cmd** (`cli/signoff_cmd.py`): CLI interface, job orchestration, JSON output
+- **signoff_routed_def_text** (`cli/signoff_routed_def_text.py`): `--format text` rendering of what a routed-DEF refusal of T1 item 11 is about (the DEF, the GDS, the missing tie) (issue #11569)
 - **signoff** (`signoff.py`): Core digital RTL-flow grading, multi-stage verification coordination (STA/functional verification per kind)
 - **signoff_envelopes** (`signoff_envelopes.py`): Typed evidence-envelope shapes the ingestion boundary validates against — one `TypedDict` per `_classify` kind, the `_EvidenceEnvelope` union they narrow to, and the `_ENVELOPE_SHAPES`/`_SCALAR_CHECKS`/`_UNION_ORIGINS` lookup tables `signoff_classify`'s validator walks them with (issue #2313). Pure declarations, no runtime logic
 - **signoff_classify** (`signoff_classify.py`): Envelope classification and typed validation — `_classify` detects an ingested envelope's kind through the ordered `_STRUCTURAL_KINDS` predicate table (one `_is_*_shape` per kind) and `_validate_envelope` checks it against that kind's declared shape; imported by `signoff.py`'s `--manifest` grading and by `signoff_attest_item8` so both recognise the same envelopes (issues #2033, #2198; moved out of `signoff.py` in #8165)
@@ -154,6 +159,8 @@ The `signoff` verb grades digital RTL-flow blocks and coordinates multi-stage ve
 - **signoff_coverage_redaction** (`signoff_coverage_redaction.py`): the redacted disclosure form for a confidential deck (issue #11001) — the salted per-field digest, the `{count, sha256}` declaration and its grading, the rewrite of every name-carrying citation block into counts and digests, and the text of the redacted lines
 - **signoff_drc_waiver** (`signoff_drc_waiver.py`): the `klt drc --waivers` disclosure of a citation (issue #9549) — the waived marker count, per-rule counts and waiver-file pin quoted onto the same citation, and its text line
 - **signoff_power_delivery** (`signoff_power_delivery.py`): T1 item 11's ("Power delivery (structural)") grading subsystem — reading and hash-verifying a cited `klt erc` supply spec, the LVS and place-and-route halves of the item's two branches, and rendering the item's report entry (issue #2626)
+- **signoff_power_delivery_routed_def** (`signoff_power_delivery_routed_def.py`): item 11's gates on PDN evidence measured from a committed routed DEF (a `klt place-and-route --from-def --gds` citation) — the DEF must have been shown to describe the GDS both cited `erc` and `lvs` parts hashed (`def_gds_mismatch` / `def_gds_unverified`), and a DEF that no longer re-hashes to its recorded content is `stale_evidence` (issue #11569)
+- **signoff_power_delivery_routed_def_grid** (`signoff_power_delivery_routed_def_grid.py`): what item 11 reads of a routed-DEF grid — the measured facts' shape, which declared supplies have a grid of their own (no shared conductor between non-aliases), and whether the ERC stackup covers the drawn strap layers (issue #11569)
 - **signoff_store_pin** (`signoff_store_pin.py`): Store-pinned evidence companions (issue #5963) — resolving a `yield` citation's samples-document hash offline from a committed artifact-store manifest, plus the report-relative companion-path resolvers shared by the yield/erc lookups (issues #2197, #2608; moved out of `signoff.py` for its size-ratchet ceiling)
 
 ### sim
@@ -195,6 +202,8 @@ The `synthesize` verb maps RTL to a standard-cell netlist against a resolved lib
 - **synthesize_cmd** (`cli/synthesize_cmd.py`): CLI interface, JSON envelope output, request document handling
 - **synthesize** (`synthesize.py`): Core synthesis engine — request/PDK/liberty resolution, `.ys` script generation and Yosys invocation, `stat`/ABC/`sta` report parsing, the `klt equiv` acceptance gate, and the timing-restructuring pass
 - **synthesize_arithmetic** (`synthesize_arithmetic.py`): Arithmetic-architecture selection subsystem (`request.arithmetic`, issue #1722) — `$add` width probing, per-architecture adder generation and its `klt equiv` proof, per-candidate trial synthesis, and the winner-selection rule
+- **synthesize_genlib** (`synthesize_genlib.py`): The `synthesis.abc_genlib` path (issue #11667) — the gate library generated from a resolved liberty's `area`/`function` attributes for a library ABC's own reader refuses, its placeholder-gate check, and the path's constraint staging and capability warning
+- **synthesize_cell_exclusions** (`synthesize_cell_exclusions.py`): The `cell_exclusions` response block (issue #2382) — the `-dont_use` glob list handed to ABC, its engine probe, and the disclosure when the genlib path applies the list by omission instead
 
 ### trajectory
 

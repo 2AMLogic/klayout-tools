@@ -735,7 +735,8 @@ def terminal_resistance_matrix(
     one ``terminals_disconnected`` diagnostic.
     ``ties`` are ``(terminal, terminal)`` pairs held at one potential;
     unknown names raise :class:`ValueError`. ``dbu`` only adds an
-    ``area_um2`` to the ``floating_component`` detail."""
+    ``area_um2`` to the ``floating_component`` detail. The sheet/cut split's
+    cut ends are ``read``, not kept: kept ends fill in (issue #11173)."""
     names = tuple(name for name, _ in graph.terminals)
     if graph.status != "ok":
         return _no_result("unsupported", (), graph.diagnostics)
@@ -758,13 +759,12 @@ def terminal_resistance_matrix(
     for name in names:
         members.setdefault(grouping["node_component"][node[name]], []).append(name)
     cuts = component_cuts(graph, grouping["node_component"], members)
-    kept = set(node.values())
-    kept.update(n for c in cuts.values() for e in c.edges for n in (e.a, e.b))
     factored = FactoredNetwork(
         node_ids,
         edges,
         grounded=[node[group[0]] for group in members.values()],
-        keep=kept,
+        keep=node.values(),
+        read=[n for c in cuts.values() for e in c.edges for n in (e.a, e.b)],
     )
 
     position = {name: i for i, name in enumerate(names)}

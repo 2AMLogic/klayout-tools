@@ -101,7 +101,7 @@ selected PDK. Device and port references use the normalized IDs and names.
 | Document | Fields exchanged |
 | --- | --- |
 | `klt.cmos_row.plan/1` (`RowPlan`) | `rows.n` and `rows.p` are left-to-right arrays of `{id, left, right}`. Each device occurs once. The two sides are opposite terminal labels (`S` and `D`), so looking up those labels gives the facing nets even for a flipped device. `breaks_before.n` and `breaks_before.p` list the IDs that start a new diffusion segment after a gap. The first device starts the strip implicitly. `gate_pairs` lists `{n, p, net}`, one N ID and one P ID per shared gate column. Each ID may appear in at most one pair and both G terminals must reference that net. |
-| `klt.cmos_row.geometry/1` | `bounds_dbu` is the cell box. `strips.n` and `strips.p` carry the sized diffusion (see [Sizing](#sizing)). `access` lists `{net, layer, box_dbu, device_id, terminal}` for device contacts and `{net, layer, box_dbu, role}` for rail or body contacts (`role` is `vdd`, `vss`, `n_body` or `p_body`). Access to shared diffusion can associate the same box with both occurrences. `obstacles` lists `{layer, box_dbu, net}` with a net name for a conductor or null for an unowned obstruction. |
+| `klt.cmos_row.geometry/1` | `bounds_dbu` is the cell box. `strips.n` and `strips.p` carry the sized diffusion (see [Sizing](#sizing)). `access` lists `{net, layer, box_dbu, device_id, terminal}` for device S, D and G contacts and `{net, layer, box_dbu, role}` for rail or body contacts (`role` is `vdd`, `vss`, `n_body` or `p_body`). Access to shared diffusion can associate the same box with both occurrences. `obstacles` lists `{layer, box_dbu, net}` with a net name for a conductor or null for an unowned obstruction. The completed document (see [Physical geometry](#physical-geometry)) puts every access entry and obstacle on the first routing metal (`met1.drawing`, `Metal1`), and adds `pdk`, `cell`, `dbu_um`, `layers` (name to `[layer, datatype]`), `shapes` and `labels`. |
 | `klt.cmos_row.routing/1` | `wires` lists rectilinear segments `{net, layer, start_dbu, end_dbu, width_dbu}`. `vias` lists `{net, lower_layer, cut_layer, upper_layer, cut_box_dbu, lower_box_dbu, upper_box_dbu}`. `ports` lists achieved `{name, layer, edge, x_dbu, y_dbu}` in input port order. |
 | `klt.cmos_row.grid/1` | Built by the router from the geometry handoff, not exchanged between stages: `xs` and `ys` track coordinates, `nodes` `{id, layer, x_dbu, y_dbu}`, `wire_edges` `{a, b}`, `via_edges` `{lower, upper}`, `access` `{net, layer, nodes}` and `rules` with every modelled rule's citation. See [Routing grid](#routing-grid). |
 | `klt.cmos_row.report/1` | `ports` copies the achieved locations from routing. `width_dbu` is the geometry box's X span. `break_counts` gives the lengths of the two break lists keyed by polarity. `orientations` carries the plan's ordered `rows`. `gate_pairs` reports the aligned device occurrences and their nets, and `aligned_pair_count` is its length. |
@@ -195,9 +195,10 @@ strip is searched, so `pinned_adjacency_conflict` is reported whatever
 `RowInput` and its `RowPlan` to the strip geometry and terminal access of a
 `klt.cmos_row.geometry/1` document. The plan is fixed input: the device order,
 orientation, breaks and pairs are used as supplied, and a document that
-disagrees with the input or with itself is `invalid_plan`. Wells, implants,
-continuous poly, contact stacks, rails, taps and obstacles belong to #11297 and
-#11298; routing is a later stage.
+disagrees with the input or with itself is `invalid_plan`. The schedule sizes
+diffusion only; the well, implants, continuous poly, contact stacks, rails,
+taps and obstacles are drawn by [Physical geometry](#physical-geometry)
+on sky130 (#11297) and on gf180mcu (#11298); routing is a later stage.
 
 Each gate sits on a **column reference**, an integer DBU X. A gate of `l_dbu`
 occupies `[ref - l_dbu // 2, ref - l_dbu // 2 + l_dbu)`: even lengths are
@@ -223,7 +224,12 @@ below the contact region the channel keeps `w_dbu` and the S/D regions grow
 heads, as `dogbone_terminals` does. A channel lower than both adjoining S/D
 regions (the contact region, or a wider neighbor's head) leaves a notch in the
 diffusion between them, so both of that gate's clearances grow until `l_dbu`
-plus the two clearances meets the segment's diffusion spacing.
+plus the two clearances meets the segment's diffusion spacing. A channel lower
+than either adjoining region also leaves that gate's field poly beside the
+taller region, so its clearance grows to the family's field-poly clearance:
+sky130 `poly.4`, 0.075 µm, which exceeds the 0.05 µm a 0.15 µm gate reserves
+alone, and gf180mcu `PL.5a`/`PL.5b`, 0.10 µm (0.30 µm in a Dualgate segment),
+which exceed the 0.08 µm of the contact-to-gate floor.
 
 The **width** of a schedule is the X span from the leftmost to the rightmost
 edge of the two strips, terminal contact regions and isolation gaps included.
@@ -247,12 +253,131 @@ electrically separate.
 | `segments[]` | One per continuous diffusion region, left to right, with its `x_dbu` extent. |
 | `segments[].devices[]` | `{id, net, w_dbu, l_dbu, x_dbu, column_dbu, channel_dbu}`: the placed occurrence, its gate net and size, the `[left, right]` boundaries it presents, its column reference and the `[xmin, ymin, xmax, ymax]` box of the channel under its gate, `w_dbu` tall and `l_dbu` wide. |
 | `segments[].regions[]` | One more than the devices: `{net, box_dbu, boundary_dbu, terminals}` for each S/D contact region, left to right. `box_dbu` spans the pad from the strip's `y_dbu` to the taller of the contact region and the adjoining devices' widths. `boundary_dbu` is the shared pad centre, or null at a segment end. `terminals` lists `{device_id, terminal}` and has two entries for a shared region. |
-| `access` | One `{net, layer, box_dbu, device_id, terminal}` per device S and D terminal, n strip first, with its region's net, its pad box and the family's local-metal layer name (`li1.drawing`, `Metal1`). A shared region repeats its box for both occurrences. Gate access arrives with the poly contact stack in #11297. |
+| `access` | One `{net, layer, box_dbu, device_id, terminal}` per device S and D terminal, n strip first, with its region's net, its pad box and the family's local-metal layer name (`li1.drawing`, `Metal1`). A shared region repeats its box for both occurrences. Gate access arrives with the poly contact stack of the completed geometry. |
 
 For the sky130 `pair` planned without pins, `schedule_row(row, plan_row(row))`
-is 1760 DBU wide: XN1 and XP share column 545 and the shared `MID` pad spans
+is 1820 DBU wide: XN1 and XP share column 545 and the shared `MID` pad spans
 670 to 1090. The whole document is kept as
 [JSON](../../tests/data/cmos_row/sky130-pair.geometry.json).
+
+## Physical geometry
+
+`cmos_row_geometry.complete_row_geometry(row, schedule)` is a pure library call
+from a `RowInput` and the schedule above to the completed
+`klt.cmos_row.geometry/1` document, on sky130 and on gf180mcu 3.3 V;
+`row_layout` writes it as a `klayout.db` layout and `write_row_geometry` as
+GDS. Every coordinate is in the input DBU and on the manufacturing grid
+(0.005 µm for both families).
+
+The schedule must be the one `schedule_row` gives for this input. Completion
+reads the plan back from the document (device order, orientation, breaks and
+aligned columns), schedules the row again and compares `strips` and
+`bounds_dbu`. An edited coordinate, size or net is rejected, and so is a saved
+document an earlier scheduler wrote with other clearances: schedule the row
+again.
+
+* **Stack.** Bottom to top: the VSS rail, a p+ substrate tie band, the n strip,
+  the gate landing pads, the p strip inside its n-well, an n+ well tie band and
+  the VDD rail. The schedule's strips keep their relative places; the row moves
+  right by the well's enclosure and up by the rail and tie below it, so every
+  shape lies inside `bounds_dbu`.
+* **Terminals.** An S/D region and a gate landing pad each hold one contact,
+  and a metal pad on the first routing metal is the terminal's access entry. A
+  gate is one poly shape from its bottom endcap to its top endcap through the
+  landing pad between the strips; a pair shares the pad and the shape. The
+  pad of a gate is centred on the column reference, the pad of a terminal on
+  its region.
+* **Ties and rails.** A tie band is a full-width tap under its implant with
+  contacts to the metal above it. It joins the rail's conductor when the body
+  net is the rail net, and otherwise keeps its own. Both bands always carry a
+  pad on the leftmost S/D track, the `n_body` / `p_body` access. The rails are
+  the `vss` / `vdd` access entries.
+* **Obstacles** are the conductors of the pads' metal, each with its net, so
+  `build_row_grid` accepts them as drawn. `labels` name every access entry on
+  that metal's label layer. `shapes` lists every rectangle as
+  `{layer, box_dbu, net, role}` with the net it conducts, or null for an
+  implant, an npc or the diffusion under a gate. A `role` means the same thing
+  in both families: `diffusion`, `tap`, `gate`, `cut`, `wire`, `nsdm` / `psdm`
+  (the n+ / p+ implant), `well`, `rail`, `pad`, and on sky130 alone `mcon` and
+  `npc`.
+
+| `role` | sky130 layer | gf180mcu layer |
+| --- | --- | --- |
+| `diffusion` / `tap` | `diff` 65/20 / `tap` 65/44 | `Comp` 22/0 for both |
+| `gate` | `poly` 66/20 | `Poly2` 30/0 |
+| `cut` | `licon1` 66/44 | `Contact` 33/0 |
+| `wire` / `mcon` | `li1` 67/20 / `mcon` 67/44 | `Metal1` 34/0 / none |
+| `pad` / `rail` | `met1` 68/20 | `Metal1` 34/0 |
+| `nsdm` / `psdm` | `nsdm` 93/44 / `psdm` 94/20 | `Nplus` 32/0 / `Pplus` 31/0 |
+| `npc` / `well` | `npc` 95/20 / `nwell` 64/20 | none / `Nwell` 21/0 |
+| labels | `met1.pin` 68/5 | `Metal1_Label` 34/10 |
+
+### sky130
+
+The contact is a licon under an li1 pad, and an mcon joins it to the met1 pad;
+a gate contact also has its npc. A rail is a met1 bar over an li1 stripe joined
+by mcons, and the ties' licons sit on li1.
+
+* **npc.** Gate licons whose npc squares would sit nearer than `npc.2`
+  (0.27 µm) share one bridged npc shape, whatever their nets.
+* **Rules.** Deck values come from the curated deck by rule id; the rest are
+  cited `sky130A.lydrc` ids in `cmos_row_stack_rules`. The completed rows are
+  clean on the curated deck and every diffusion point lies within the 6 µm tap
+  reach.
+
+### gf180mcu (3.3 V)
+
+`Contact` lands directly on Metal1: there is no local interconnect, via or npc.
+Rails, tie bars and pads are all Metal1, so `obstacles` holds every Metal1
+shape. A tie is `Comp` of its own under the other strip's implant. Access pads
+are 0.38 µm squares (`M1.3`), and the VSS tie band sits far enough above the
+rail that the router's Metal1 / Metal2 pitch gives each its own track. The
+routing grid takes `variant` `gf180mcuA` to `gf180mcuD`.
+
+A clean curated-deck run does not cover every rule these shapes can reach. The
+rules below come from the curated deck by id, or are cited literals of the
+foundry KLayout runset (`gf180mcu_fd_pv` rule decks, open-pdks `f6eeac7d`) in
+`cmos_row_stack_rules` and `cmos_row_strip_rules`.
+
+| Rule | Asks (µm) | Curated deck | How the row meets it |
+| --- | --- | --- | --- |
+| `PL.2` gate length | 0.28 | no | a shorter channel is `invalid_geometry` |
+| `PL.5a` / `PL.5b` field poly to `Comp` | 0.10 | no | the scheduler widens a gate's clearance beside a taller region |
+| `PL.4` poly end cap | 0.22 | no | 0.25 |
+| `DF.6` `Comp` past the gate | 0.24 | no | the contact region and its clearance, at least 0.50 |
+| `DF.4c` n-well over p+ `Comp` | 0.43 | no | 0.43 |
+| `DF.4d` n-well over n+ tie | 0.12 | yes | 0.12 above, 0.43 at the sides |
+| `DF.16` n+ `Comp` to n-well | 0.43 | no | the landing band leaves 0.59 |
+| `DF.13` / `DF.14` tap distance | 20 | whole polygons only | beyond it is `no_room` |
+| `NP.5a` / `PP.5a` implant over gate | 0.23 | yes | 0.23 |
+| `NP.12` / `PP.12` implant off the other type's gate end | no contact | no | ties sit 0.485 from the strips |
+| `CO.6a` / `CO.6b` Metal1 past a contact | 0.06 | no | 0.08 |
+| `CO.8` poly contact to `Comp` | 0.17 | no | at least 0.35 |
+| `M1.3` Metal1 area | 0.1444 µm² | no | 0.38 µm square pads |
+| `M1.2b` space to wide metal (over 10 µm both ways) | 0.30 | no | no Metal1 shape is that wide |
+
+5 V and 6 V models are `unsupported_model`: the row draws no `Dualgate`, no MV
+rules and no 15 µm tap limit.
+
+### Errors
+
+All are `RowError`: `unsupported_pdk` for a family other than the two;
+`unsupported_scale` when `dbu_um` does not divide the grid;
+`offgrid_dimension` when an `l_dbu` is not a multiple of two grids or a
+`w_dbu` of one; `invalid_geometry` for a document that is not the schedule of
+this input or a channel shorter than the minimum gate length (sky130 `poly.1a`,
+0.15 µm; gf180mcu `PL.2`, 0.28 µm); `narrow_width` for a channel below the
+minimum gate width (sky130 `difftap.2`, 0.42 µm, since the stack draws no
+`areaid.sc`; gf180mcu `DF.2a`, 0.22 µm);
+`unsupported_model` for devices outside the standard pair of the family
+(sky130 1.8 V, gf180mcu 3.3 V, including variants that need marker layers).
+Generic MOS names select the standard pair. Geometry reports `no_room` for
+insufficient endcap or well clearance or diffusion beyond the tap reach (6 µm
+on sky130, 20 µm on gf180mcu), and `gate_conflict` when two gates share a
+column without sharing a net or sit closer than their poly stems and landing
+pads. The scheduler constrains columns through shared strips only, so unpaired
+gates of the two strips can land on one column; that is the scheduler's to
+resolve.
 
 ## Routing grid
 
@@ -367,12 +492,15 @@ as ordinary Python exceptions.
 | `invalid_plan` | Scheduler: not a `klt.cmos_row.plan/1` consistent with the input. Rows must list each device once with opposite S and D labels, breaks must name later devices once, neighbors that share diffusion must present one net, and each pair must name one n and one p device of its net that no other pair uses. |
 | `alignment_conflict` | Scheduler: two gate pairs cross, so the n order of their devices opposes the p order and no schedule aligns both. The message names both pairs. No geometry is returned. |
 | `unsupported_variant` | A PDK variant outside the family's supported list. |
-| `invalid_geometry` | A box that is not four integer DBU with positive area inside the cell box, or an access or obstacle entry that is not an object. |
+| `unsupported_model` | Geometry: the selected model needs a different stack or marker. |
+| `invalid_geometry` | Grid: a box that is not four integer DBU with positive area inside the cell box, or an access or obstacle entry that is not an object. Geometry: a document that is not a `klt.cmos_row.geometry/1` schedule of this input, a mismatch in device membership, size or terminal connectivity, or a channel below the poly width minimum. |
+| `offgrid_dimension` | Geometry: an `l_dbu` that is not a multiple of two manufacturing grids or a `w_dbu` that is not a multiple of one, so the channel cannot be centred on the grid. |
+| `gate_conflict` | Geometry: two gates share a column without a net, or sit closer than their poly stems and landing pads need. The message names both devices, their nets and columns. |
 | `invalid_net` | An empty net name where one is required. |
 | `invalid_width` | A requested wire width is below minimum, non-integer, or incompatible with the cut centre and manufacturing grid. |
 | `unsupported_layer` | An access entry, obstacle or width on a layer other than the two metals and the cut. |
-| `unsupported_scale` | A DBU scale that cannot express the fixed via size exactly. |
-| `no_room` | A cell axis has no aligned track where the wire widths fit. |
+| `unsupported_scale` | Grid: a DBU scale that cannot express the fixed via size exactly. Geometry: a DBU scale that does not divide the manufacturing grid. |
+| `no_room` | Grid: a cell axis has no aligned track where the wire widths fit. Geometry: a schedule that leaves a gate no endcap under the p strip, the n strip less than the well clearance, a tie band too narrow for a contact, or diffusion outside tap reach. |
 | `deck_rule_mismatch` | A curated deck rule the grid reads is missing from the deck. |
 
 The reusable [sky130 fixture](../../tests/data/cmos_row/sky130.spice) and
@@ -388,4 +516,10 @@ compare the planner with an exhaustive enumeration over small graphs. The
 [schedule tests](../../tests/test_cmos_row_schedule.py) pin both fixtures'
 geometry, the [error tests](../../tests/test_cmos_row_schedule_errors.py) pin
 its diagnostics, and the [schedule oracle](../../tests/test_cmos_row_schedule_oracle.py)
-compares each small schedule with every legal one at a coarse DBU.
+compares each small schedule with every legal one at a coarse DBU. The
+[geometry tests](../../tests/test_cmos_row_geometry.py) check the completed
+sky130 rows' continuity, stack, ties and access, and the
+[geometry DRC tests](../../tests/test_cmos_row_geometry_drc.py) run the
+curated deck, `tap_distance` and the router grid on them. The
+[gf180mcu geometry tests](../../tests/test_cmos_row_geometry_gf180mcu.py) do
+both for gf180mcu and measure the rules its curated deck omits.
