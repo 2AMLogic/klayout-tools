@@ -1073,7 +1073,7 @@
         },
         "property": {
           "type": ["object", "null"],
-          "description": "device.property / device.parameter_tolerated. Values are numbers from the klayout engine and strings from the netgen engine.",
+          "description": "device.property / device.parameter_tolerated / device.parameter_tile_matched. Values are numbers from the klayout engine and strings from the netgen engine.",
           "required": ["name", "layout", "reference"],
           "properties": {
             "name": {"type": "string"},

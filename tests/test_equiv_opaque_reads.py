@@ -9,6 +9,8 @@ check's own marker attribute. The reported instance cases are in
 
 from __future__ import annotations
 
+import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -56,6 +58,11 @@ def _between_side_reads(monkeypatch, edit: str, *, before=None) -> None:
         return launch(cmd, **kwargs)
 
     monkeypatch.setattr(equiv_yosys, "run_in_group", run)
+
+
+def _churn(directory: Path) -> None:
+    """Create and remove an entry that no request or source names."""
+    Path(tempfile.mkdtemp(prefix="unrelated-", dir=directory)).rmdir()
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -143,6 +150,33 @@ def test_a_shared_include_directory_swapped_and_restored_is_an_error(
     assert header.stat().st_ino == original.st_ino
     assert header.stat().st_ctime_ns == original.st_ctime_ns
     assert header.read_text() == "`define PLACE 0\n"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="strict off Linux, see equiv_aux")
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_instance_check_ignores_siblings_of_the_request_directory(
+    tmp_path, engine, monkeypatch
+):
+    request_dir = tmp_path / "request"
+    request_dir.mkdir()
+    _write(request_dir / "place.vh", "`define PLACE 0\n")
+    launch = equiv_yosys.run_in_group
+    passes = []
+
+    def run(cmd, **kwargs):
+        result = launch(cmd, **kwargs)
+        if cmd[1] == "-s" and cmd[2].endswith("opaque.ys"):
+            passes.append(cmd)
+            _churn(tmp_path)
+        return result
+
+    monkeypatch.setattr(equiv_yosys, "run_in_group", run)
+    side = _SIDE.format(here=1)  # no instance while the header says 0
+
+    report = _run(request_dir, side, side, engine, stubs=_MONITOR)
+
+    assert report["status"] == "equivalent"
+    assert len(passes) == 2  # discovery, then one validated read
 
 
 def _swap(active: Path, alternate: Path, parked: Path) -> None:
@@ -267,6 +301,49 @@ def test_cut_planning_reads_a_shared_include_at_one_revision(
         [diagnostic] = report["diagnostics"]
         assert "cell 'gate.g.m' instantiates 'monitor'" in diagnostic["message"]
     assert len(passes) > 2
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="strict off Linux, see equiv_aux")
+def test_cut_planning_ignores_siblings_of_the_request_directory(tmp_path, monkeypatch):
+    """Another process's entries above the inputs are not input changes (#11866)."""
+    request_dir = tmp_path / "request"
+    request_dir.mkdir()
+    _write(request_dir / "revision.vh", "`define REV 1\n")
+    _write(request_dir / "params.vh", '`include "revision.vh"\n')
+    request = _cut_request(
+        request_dir,
+        rtl='`include "params.vh"\n' + _SEQ.replace(".A(r)", ".A(`REV ? ~r : r)"),
+        gate_rtl=_SEQ,
+        opaque_cut="u_sram",
+    )
+    # A macro parameter from the same headers adds the probe's validated read.
+    for label, mode in (("gold", "`REV"), ("gate", "1")):
+        stub = request_dir / f"{label}_bb.v"
+        declared = stub.read_text().replace(
+            "module sram_256x32 (", f"module sram_256x32 #(parameter MODE = {mode}) ("
+        )
+        assert "parameter MODE" in declared
+        _write(stub, '`include "params.vh"\n' + declared)
+    run_plan = equiv_opaque._run_plan
+    reads = []
+
+    def run(lines, name, *args):
+        elapsed = run_plan(lines, name, *args)
+        if name in (equiv_opaque._PLAN_NAME, equiv_opaque._PROBE_NAME):
+            reads.append(name)
+            _churn(tmp_path)
+        return elapsed
+
+    monkeypatch.setattr(equiv_opaque, "_run_plan", run)
+
+    report = equiv.run_equiv(request)
+
+    assert report["status"] == "counterexample"
+    # Discovery, then one validated read each of the design and the parameters.
+    plan, probe = equiv_opaque._PLAN_NAME, equiv_opaque._PROBE_NAME
+    assert reads == [plan, plan, probe]
+    inputs = report["provenance"]["input"]["opaque_cut_inputs"]
+    assert sorted(entry["path"] for entry in inputs) == ["params.vh", "revision.vh"]
 
 
 @pytest.mark.parametrize("engine", ENGINES)

@@ -10,7 +10,13 @@ import pytest
 
 import test_sim_decks_batch_timeout_recovery as timeout_fleet
 from helpers.batch_memory_fakes import install_fake_batch
-from klayout_tools import remote_transport, sim_decks, sim_decks_collect
+from klayout_tools import (
+    remote_transport,
+    sim_batch,
+    sim_decks,
+    sim_decks_collect,
+    sim_decks_record,
+)
 from test_sim_decks import (
     _FakeFleet,
     _resume,
@@ -21,17 +27,64 @@ from test_sim_decks import (
     run_local,
 )
 
-_HASH_FIELDS = (
-    "output_sha256",
-    "stdout_sha256",
-    "stderr_sha256",
-    "input_sha256",
-    "include_sha256",
-)
+_HASH_FIELDS = sim_decks_record.CONTENT_HASH_FIELDS
+_UNAVAILABLE = sim_decks_record.CONTENT_HASHES_UNAVAILABLE
 
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _age_record(unit_dir: Path) -> None:
+    """Make the record beside a unit predate the content hashes: a runner
+    that reports none records none either."""
+    path = unit_dir / "unit.json"
+    record = json.loads(path.read_text())
+    for field in _HASH_FIELDS:
+        record["result"].pop(field)
+    path.write_text(json.dumps(record))
+
+
+def _aged(**fields):
+    """A damage that ages the record, then sets ``fields`` on its result."""
+
+    def damage(unit_dir: Path) -> None:
+        _age_record(unit_dir)
+        path = unit_dir / "unit.json"
+        record = json.loads(path.read_text())
+        record["result"].update(fields)
+        path.write_text(json.dumps(record))
+
+    return damage
+
+
+def _no_record(unit_dir: Path) -> None:
+    (unit_dir / "unit.json").unlink()
+
+
+def _replaced_output(unit_dir: Path) -> None:
+    (unit_dir / "out" / "measure.raw").write_bytes(b"replaced after completion")
+
+
+class _OldRunnerFleet(_FakeFleet):
+    """A fleet whose runner reports a unit without the content hashes. Once
+    the runner has written each unit tree, ``damage(unit_dir)`` leaves its
+    record as an older runner would have (default: aged like the report) --
+    or none, or one that does not verify."""
+
+    def __init__(self, status: dict, *, damage=_age_record):
+        super().__init__(status)
+        self.damage = damage
+
+    def collect(self, config, job_id, local_dir, **kwargs):
+        super().collect(config, job_id, local_dir, **kwargs)
+        report_path = Path(local_dir, "report.json")
+        report = json.loads(report_path.read_text())
+        for unit in report["units"]:
+            for field in _HASH_FIELDS:
+                unit.pop(field, None)
+            self.damage(Path(local_dir, sim_batch.BATCH_ARTIFACTS_DIRNAME, unit["id"]))
+        report_path.write_text(json.dumps(report))
 
 
 def test_reused_outdir_identifies_replaced_bytes(tmp_path):
@@ -140,22 +193,24 @@ def test_failed_remote_job_uses_only_verified_completion_hashes(
         assert all(unit[field] is None for field in _HASH_FIELDS[1:])
 
 
-def test_legacy_fleet_report_exposes_unknown_hashes(tmp_path, monkeypatch):
-    class OldFleet(_FakeFleet):
-        def collect(self, config, job_id, local_dir, **kwargs):
-            super().collect(config, job_id, local_dir, **kwargs)
-            report_path = Path(local_dir, "report.json")
-            report = json.loads(report_path.read_text())
-            for unit in report["units"]:
-                for field in _HASH_FIELDS:
-                    unit.pop(field, None)
-            report_path.write_text(json.dumps(report))
-
-    install_fake_batch(monkeypatch, OldFleet({"state": "done", "exit_code": "0"}))
-    unit = run_local(tmp_path, batch_deck_request(tmp_path))["units"][0]
+def test_legacy_fleet_report_without_a_record_keeps_null_hashes(tmp_path, monkeypatch):
+    install_fake_batch(
+        monkeypatch,
+        _OldRunnerFleet({"state": "done", "exit_code": "0"}, damage=_no_record),
+    )
+    report = run_local(tmp_path, batch_deck_request(tmp_path))
+    unit = report["units"][0]
     assert unit["status"] == "pass" and unit["outputs"] == ["out/measure.raw"]
     assert unit["output_sha256"] == {"out/measure.raw": None}
     assert all(unit[field] is None for field in _HASH_FIELDS[1:])
+    assert unit["diagnostics"][-1] == {
+        "severity": "warning",
+        "code": _UNAVAILABLE,
+        "message": "the runner reported no content hashes and its unit.json is "
+        "missing from the collected tree: output_sha256, input_sha256, "
+        "include_sha256, stdout_sha256 and stderr_sha256 are null in this row",
+    }
+    assert (report["passed"], report["errored"], report["status"]) == (2, 0, "pass")
 
 
 def test_hashes_follow_staged_copies_when_source_changes(tmp_path, monkeypatch):
@@ -266,19 +321,6 @@ def _differences(row, record):
     )
 
 
-class _OldRunnerFleet(_FakeFleet):
-    """A fleet whose runner reports a unit without the content hashes."""
-
-    def collect(self, config, job_id, local_dir, **kwargs):
-        super().collect(config, job_id, local_dir, **kwargs)
-        report_path = Path(local_dir, "report.json")
-        report = json.loads(report_path.read_text())
-        for unit in report["units"]:
-            for field in _HASH_FIELDS:
-                unit.pop(field, None)
-        report_path.write_text(json.dumps(report))
-
-
 def _local_row(tmp_path, monkeypatch):
     return run_local(tmp_path, deck_request(tmp_path))["units"][0]
 
@@ -300,11 +342,8 @@ def _run_then_age_record(tmp_path):
     """Run one unit locally, then make its record predate the hashes."""
     request = deck_request(tmp_path)
     row = _local_row(tmp_path, None)
-    old = _read_record(tmp_path, row)
-    for field in _HASH_FIELDS:
-        old["result"].pop(field)
-    (tmp_path / "out" / row["id"] / "unit.json").write_text(json.dumps(old))
-    return request, old
+    _age_record(tmp_path / "out" / row["id"])
+    return request, _read_record(tmp_path, row)
 
 
 def _resumed_row(tmp_path, monkeypatch, legacy=False):
@@ -341,12 +380,13 @@ def _failed_remote_row(tmp_path, monkeypatch):
 
 #: case -> (row builder, (fields only the row carries, shared fields whose
 #: values differ)) against the ``unit.json`` beside the row, as the doc
-#: states each. The older-runner case is not listed: its fake runs the
-#: current runner, so its record is current while the row is filled; what
-#: the client did to that row is asserted in its own test.
+#: states each. The older-runner fake ages the record too, as a runner that
+#: reports no hash fields records none; the digests an aged record still
+#: holds are asserted in the older-runner tests.
 _ROW_VS_RECORD = {
     "local_run": (_local_row, ([], [])),
     "batch_run": (_batch_row, ([], [])),
+    "older_runner": (_older_runner_row, (sorted(_HASH_FIELDS), [])),
     "resumed": (_resumed_row, (["resumed"], [])),
     "resumed_older_record": (
         lambda tmp_path, monkeypatch: _resumed_row(tmp_path, monkeypatch, legacy=True),
@@ -377,12 +417,8 @@ def test_row_v_record_differences_are_the_documented_ones(tmp_path, monkeypatch,
     assert _differences(row, _read_record(tmp_path, row)) == expected
 
 
-def test_older_runner_row_is_null_where_its_record_holds_the_digests(
-    tmp_path, monkeypatch
-):
+def test_older_runner_row_carries_its_verified_record_digests(tmp_path, monkeypatch):
     row = _older_runner_row(tmp_path, monkeypatch)
-    assert row["output_sha256"] == {"out/measure.raw": None}
-    assert all(row[field] is None for field in _HASH_FIELDS[1:])
     record = _read_record(tmp_path, row)
     unit_dir = tmp_path / "out" / row["id"]
     assert record["output_sha256"] == {
@@ -392,6 +428,15 @@ def test_older_runner_row_is_null_where_its_record_holds_the_digests(
         name: digest((unit_dir / name).read_bytes())
         for name in record["key"]["includes"]
     }
+    assert row["output_sha256"] == {
+        name: record["output_sha256"].get(name)
+        for name in [*row["outputs"], *row["missing_outputs"]]
+    }
+    assert row["input_sha256"] == record["key"]["inputs"]
+    assert row["include_sha256"] == record["key"]["includes"]
+    assert row["stdout_sha256"] is row["stderr_sha256"] is None
+    assert _UNAVAILABLE not in [d["code"] for d in row["diagnostics"]]
+    assert row["status"] == "pass"
 
 
 def test_resume_of_an_older_record_projects_its_digests_and_leaves_it_alone(tmp_path):
@@ -432,5 +477,6 @@ def test_doc_names_each_case_and_the_fields_it_changes():
         "`pdk_stamp_not_comparable`",
         "`remote_job_failed`",
         "not rewritten",
+        f"`{_UNAVAILABLE}`",
     ):
         assert phrase in section, phrase
