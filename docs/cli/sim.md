@@ -2328,6 +2328,13 @@ when the client stops polling, the receipt is kept and retry selection waits
 for a later `--resume --retry-errored`. This keeps paid jobs recoverable even
 when the new dispatch will cover a different group of units.
 
+A shard job may likewise have run an errored unit again since the retained
+result was recorded (for example, a plain `--resume` that stopped polling). So
+each shard job holding an errored unit is collected by job ID before selection,
+and its newer result counts. If such a job cannot be collected -- still running,
+or unreadable -- it keeps its units: the command stops with
+`batch_poll_timeout` and submits nothing.
+
 Before dispatching the retry, the client stamps the jobs whose results it is
 replacing with `retry_superseded_at`. This applies to entries in the shard map
 and to a single-job receipt when that job provided a re-opened result. If the
@@ -2341,7 +2348,9 @@ or the retry ledger, it stops with `batch_retry_record_failed` and names the
 file. Make the file and its directory writable and rerun with
 `--resume --retry-errored`.
 Repeating the same command never re-bills a unit past the bound; one at the
-bound is reused as it is and stderr says so, for example
+bound is reused as it is and stderr says so. A plain `--resume` keeps its
+result too, even a `timeout` under a changed `--budget-s`. The message reads,
+for example,
 `klt sim: --retry-errored re-runs 1 corner (tt/1.800_27) that ran and errored
 under their own corner ids and seeds (attempt 1 of 1); 2 corners
 (tt/1.800_3, tt/1.800_7) already retried are reused as they are`. The report
@@ -2365,7 +2374,8 @@ leaves no unit result to re-open, and its plain `--resume` re-collects the job
 as it is. Run such a sweep sharded (`--hosts N`, or `batch.max_units_per_job`)
 so each unit's result is retained, or drop `--resume` to run the whole request
 again. With `--batch-set` the flag is forwarded to every member, like
-`--resume`.
+`--resume`, and the set preflight applies these refusals to every member, so
+one ineligible member means nothing is submitted.
 
 **Recovering from the same output directory**
 ([#8915](https://github.com/2AMLogic/klayout-tools/issues/8915)). The

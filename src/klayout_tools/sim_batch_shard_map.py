@@ -264,14 +264,13 @@ def _kept_entry(
     """Match a prior job by units, preferring its original index. A running
     or replaceable job may move with its group. Its recorded ID stays
     in the map until a replacement is admitted and starts submitting."""
-    live = {k: e for k, e in prior.items() if not e.get(SUPERSEDED_FIELD)}
-    own = live.get(key)
+    own = prior.get(key)
     if own is not None and _records(own, units, digest):
         return key, own
     moved = sorted(
         (
             k
-            for k, e in live.items()
+            for k, e in prior.items()
             if k != key and (e["job_id"] in replacement_jobs or attached(e, probed))
         ),
         key=int,
@@ -295,13 +294,14 @@ def dispatch_entries(
     reusable: dict[str, dict[str, Any]] = {}
     pending: dict[str, dict[str, Any]] = {}
     taken: set[str] = set()
+    live = {k: e for k, e in prior.items() if not e.get(SUPERSEDED_FIELD)}
     for index, points in enumerate(shards):
         if not points:
             continue
         key, units = str(index), [p.corner_id for p in points]
         digest = sim_batch._ids_digest(units)
         kept = _kept_entry(
-            prior, taken, probed or {}, key, units, digest, replacement_jobs
+            live, taken, probed or {}, key, units, digest, replacement_jobs
         )
         if kept is None:
             pending[key] = pending_entry(

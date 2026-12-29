@@ -15,7 +15,7 @@ from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_sha
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
-from .sim_batch_errored_retry import SUPERSEDED_FIELD
+from .sim_batch_errored_retry import SUPERSEDED_FIELD, require_resolved
 from .sim_batch_failure import UNUSABLE_OUTPUT_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
@@ -270,6 +270,7 @@ def harvest_resume_shards(
     known: frozenset[str] | set[str],
     held: dict[str, dict[str, Any]] | None = None,
     run: Any = None,
+    contested: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect terminal shards before dispatch (#5775).
 
@@ -331,6 +332,7 @@ def harvest_resume_shards(
             replacement_jobs=replacement_jobs,
         )
         if outcome is None:
+            require_resolved(entry, contested, replacement_jobs)
             if len(held) > held_before:
                 fleet.append(None)  # a lost shard keeps its fleet[] slot
             continue
@@ -387,6 +389,7 @@ def harvest_resume_shard_map(
     request_dir: str | None,
     checkpoint: Any,
     pre_completed: dict[str, dict[str, Any]],
+    contested: frozenset[str] = frozenset(),
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Harvest the retained shard map into the live checkpoint (so an
     interrupted resumed run keeps the corners) and ``pre_completed`` (so
@@ -410,7 +413,8 @@ def harvest_resume_shard_map(
         measurements_spec=measurements_spec,
         request_dir=request_dir,
         fingerprint=checkpoint.fingerprint,
-        known=frozenset(pre_completed),
+        known=frozenset(pre_completed) - contested,
+        contested=contested,
         held=held,
         run=getattr(checkpoint, "keyed_by", None),
     )

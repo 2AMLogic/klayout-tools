@@ -13,6 +13,7 @@ The record's jobs stay listed in the merged ``fleet[]``.
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._broken_pipe import print_diagnostic
@@ -86,7 +87,7 @@ def plan_record(
     has_map: bool,
     resume_subset: bool,
     request_sha256: str | None,
-    corner_points: list[CornerPoint],
+    corner_points: Sequence[CornerPoint],
     checkpoint: _Checkpoint | None,
 ) -> tuple[bool, bool]:
     """``(write, receipt_limits)`` for :func:`sim_batch_complete.finish`:
@@ -216,6 +217,8 @@ def _harvest_receipt(
     from .sim_batch_resume_receipt import collect_before_retry
     from .sim_batch_shards import stopped_by_limit
 
+    # A checkpoint that already held every corner cannot say how its job ended.
+    full = all(p.corner_id in pre_completed for p in job_kwargs["corner_points"])
     result = collect_before_retry(
         artifacts_dir=artifacts_dir, completed=pre_completed, **job_kwargs
     )
@@ -233,8 +236,9 @@ def _harvest_receipt(
     }
     remote = {**(remote or {}), "corner_ids": list(ran), "resumed": True}
     # A ceiling kill still affects the verdict when this invocation recovered
-    # new corners from it. Confirming results already checkpointed does not.
-    if "recovered_corners" in remote:
+    # new corners from it, or replays a full checkpoint's job. Confirming part
+    # of a partial checkpoint does not.
+    if "recovered_corners" in remote and not full:
         remote["recovered_corners"] = len(missing)
     _record_batch_checkpoint(checkpoint, "batch", list(new.values()), version, remote)
     pre_completed.update(new)
@@ -259,7 +263,11 @@ def harvest_after_record(
 ) -> tuple[str | None, dict[str, Any] | None, ReusedRecord | None]:
     """Harvest retained jobs before selecting which units still need dispatch."""
     from . import sim_batch_resume
+    from .sim_batch_errored_retry import retryable
 
+    contested: frozenset[str] = frozenset()
+    if retry_errored and checkpoint is not None:
+        contested = retryable(pre_completed, checkpoint.retried_units)
     version, environment = sim_batch_resume.maybe_harvest_resume_shards(
         resume=resume,
         backend=backend,
@@ -270,13 +278,27 @@ def harvest_after_record(
         artifacts_dir=artifacts_dir,
         corner_points=corner_points,
         pre_completed=pre_completed,
+        contested=contested,
         **job_kwargs,
     )
-    if (
-        retry_errored
+    # A plain resume of a retried sweep keeps a full checkpoint
+    # (`prepare_unsharded_checkpoint`), so its job is read here as well.
+    retried_full = (
+        resume
+        and backend == "batch"
+        and attach_job_id is None
         and checkpoint is not None
+        and bool(checkpoint.retried_units)
+        and all(point.corner_id in pre_completed for point in corner_points)
+    )
+    if (
+        checkpoint is not None
         and not dry_run
-        and (pre_completed or record is not None or checkpoint.retried_units)
+        and (
+            retried_full
+            or retry_errored
+            and (pre_completed or record is not None or checkpoint.retried_units)
+        )
     ):
         receipt_version, receipt_env = _harvest_receipt(
             artifacts_dir,

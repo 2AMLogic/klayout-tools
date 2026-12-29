@@ -140,6 +140,65 @@ def record_lacks_units(path: str, units: set[str]) -> bool:
     return not recorded <= units or not units <= recorded
 
 
+def retryable(
+    completed: dict[str, dict[str, Any]], attempts: dict[str, int]
+) -> frozenset[str]:
+    """The units of ``completed`` that ran, errored and still have a retry."""
+    return frozenset(
+        unit
+        for unit, corner in completed.items()
+        if ran_and_errored(corner) and attempts.get(unit, 0) < MAX_ATTEMPTS
+    )
+
+
+def require_resolved(
+    entry: dict[str, Any], contested: frozenset[str], replacement_jobs: set[str]
+) -> None:
+    """Called for a shard map ``entry`` the harvest could not collect. Its job
+    may have run a ``contested`` unit again since the retained result, so it
+    owns that unit until it is collected or known gone: refuse before the
+    retry selects the unit, supersedes the job and pays a second time."""
+    from .sim_batch_contract import BATCH_POLL_TIMEOUT_CODE  # deferred
+    from .sim_batch_shard_map import recorded_units
+
+    job_id = str(entry.get("job_id"))
+    if (
+        contested.isdisjoint(recorded_units(entry) or ())
+        or entry.get("state") in {"pending", "submitted"}
+        or entry.get(SUPERSEDED_FIELD)
+        or job_id in replacement_jobs
+    ):
+        return
+    raise SimError(
+        f"--retry-errored: batch job {job_id} holds errored unit(s) and could "
+        "not be collected (it may still be running). No new job was submitted. "
+        "Re-run with --resume --retry-errored to collect it before retrying.",
+        code=BATCH_POLL_TIMEOUT_CODE,
+    )
+
+
+def refuse_set_member(path: str, kwargs: dict[str, Any], directory: str) -> None:
+    """``--batch-set`` preflight's form of the ``--retry-errored`` refusals, so
+    a set with one ineligible member submits nothing. ``kwargs`` are the
+    member's run options and ``directory`` its artifacts directory."""
+    if not kwargs.get("retry_errored"):
+        return
+    from .sim import load_request  # deferred: it imports this module
+    from .sim_batch_complete import record_path
+    from .sim_checkpoint import _checkpoint_path
+    from .sim_request_overrides import refuse_corner_only_flags
+
+    request = load_request(path)
+    refuse_corner_only_flags(request, None, None, False, retry_errored=True)
+    if not (kwargs.get("resume") or (request.get("options") or {}).get("resume")):
+        raise SimError("--retry-errored only applies with --resume")
+    if kwargs.get("attach_job_id") is not None:
+        raise SimError("--retry-errored does not apply with --attach")
+    # A checkpoint means there may be a retained unit; the run itself decides.
+    checkpointed = os.path.isfile(_checkpoint_path(directory))
+    _refuse_receipt_only(directory, checkpointed, record_path(directory))
+
+
 def reopen(
     requested: bool,
     dry_run: bool,
@@ -209,9 +268,7 @@ def _note(selected: list[str], spent: list[str]) -> None:
     print_diagnostic("klt sim: " + "; ".join(parts))
 
 
-def _refuse_receipt_only(
-    artifacts_dir: str, pre_completed: dict[str, Any], record: str
-) -> None:
+def _refuse_receipt_only(artifacts_dir: str, has_results: object, record: str) -> None:
     """An unsharded run that finished retains its job's receipt alone: a plain
     ``--resume`` re-collects that job, so there is no retained unit to
     re-open. Say so rather than report a retry that cannot happen."""
@@ -221,7 +278,7 @@ def _refuse_receipt_only(
         return os.path.isfile(os.path.join(artifacts_dir, name))
 
     if (
-        not pre_completed
+        not has_results
         and retained(sim_batch.BATCH_RECEIPT_FILENAME)
         and not retained(sim_batch.BATCH_SHARDS_FILENAME)
         and not os.path.isfile(record)
