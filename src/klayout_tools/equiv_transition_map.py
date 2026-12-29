@@ -27,46 +27,29 @@ to be the same register is recorded in :class:`Sharing`, and :func:`plan`
 then pairs it N-to-1. Whatever is not proven stays ``ambiguous register
 map``.
 
-Soundness: the name map is only a *hint* for the SAT proof -- a wrong hint
-fails to prove, it cannot prove something false. The sharing is not a hint:
-it is only ever built from a duplicate proof, and it is what makes a merged
-pair's proof a proof of the designs as they are.
+A request can state pairs that no name makes
+(:mod:`klayout_tools.equiv_transition_register_map`, issue #12115).
+
+Soundness: the name map and the stated pairs are only *hints* for the SAT
+proof -- a wrong hint fails to prove, it cannot prove something false. The
+sharing is not a hint: it is only ever built from a duplicate proof, and it is
+what makes a merged pair's proof a proof of the designs as they are.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
-from dataclasses import replace
 from typing import Any, NamedTuple
 
 from .equiv_transition_miter import (
-    FF_TYPE_RE,
     DuplicateGroup,
     Plan,
     Register,
     Sharing,
     StateBit,
 )
-
-#: State this proof does not model, formal cells and identity cells, coarse
-#: and ``simplemap`` form alike: their presence makes the pair unsupported.
-_UNSUPPORTED_RE = re.compile(
-    r"^\$(?:dff|adff|sdff|aldff|dlatch|adlatch|sr|ff|mem|fsm|any|all|assert|"
-    r"assume|cover|live|fair|check|initstate|specify|tribuf|equiv|_DLATCH|"
-    r"_ADLATCH|_DLATCHSR|_SR_|_TBUF)"
-)
-
-#: An auto-generated hierarchy component, e.g. the ``_34_`` of
-#: ``xycontroller._34_.IQ``: an instance index the mapper assigns, which a
-#: different mapping renumbers.
-_AUTO_COMPONENT_RE = re.compile(r"^_\d+_$")
-
-#: The hierarchy separator a flattened netlist's names commonly carry (P&R
-#: tools write ``u_c/q``), read as this engine's own ``.`` when the exact
-#: names leave the register map unusable (issue #11218).
-_FLAT_SEPARATOR = "/"
-_FLATTEN_SEPARATOR = "."
+from .equiv_transition_register_map import RegisterNames, identify
+from .equiv_transition_registers import _normalised, _registers
 
 #: Appended to the incomplete-map reason when the gate holds more registers
 #: than gold (issue #11130): state was added, so naming alone cannot fix it.
@@ -76,91 +59,6 @@ _EXTRA_GATE_REGISTERS_HINT = (
     "(klt synthesize's request.synthesis.memory_nordff prevents this) and "
     "FSM re-encoding"
 )
-
-
-def _stable_keys(
-    module: dict[str, Any], *, normalise_separator: bool = False
-) -> dict[int, set[tuple[str, int]]]:
-    """``{bit id: {(public stable name, bit index)}}`` for one module. A
-    private name, a name with whitespace, or one with an auto-generated
-    component identifies nothing across two netlists. With
-    ``normalise_separator``, every ``/`` of a name reads as ``.`` first, so
-    ``u_c/q`` and ``u_c.q`` are one name and the auto-generated-component
-    rule judges the normalised name (``u_c/_34_/q`` identifies nothing)."""
-
-    keys: dict[int, set[tuple[str, int]]] = {}
-    for name, info in module["netnames"].items():
-        unstable = bool(info.get("hide_name")) or name.startswith("$")
-        if normalise_separator:
-            name = name.replace(_FLAT_SEPARATOR, _FLATTEN_SEPARATOR)
-        if unstable or name.split() != [name]:
-            continue
-        if any(_AUTO_COMPONENT_RE.match(part) for part in name.split(".")):
-            continue
-        for index, bit in enumerate(info["bits"]):
-            if isinstance(bit, int):
-                keys.setdefault(bit, set()).add((name, index))
-    return keys
-
-
-def _ports_of(directions: dict[str, str], way: str) -> list[str]:
-    return [port for port, value in directions.items() if value == way]
-
-
-def _register(
-    cell: dict[str, Any], name: str, keys: dict[int, set[tuple[str, int]]]
-) -> Register | None:
-    """The flip-flop ``cell`` as a :class:`Register`, or ``None`` when its
-    ports are not one single-bit output ``Q`` and single-bit inputs."""
-
-    directions = cell.get("port_directions", {})
-    connections = cell["connections"]
-    if _ports_of(directions, "output") != ["Q"] or len(connections["Q"]) != 1:
-        return None
-    if set(directions.values()) - {"input", "output"}:
-        return None
-    inputs: dict[str, Any] = {}
-    for port in _ports_of(directions, "input"):
-        bits = connections.get(port)
-        if not isinstance(bits, list) or len(bits) != 1:
-            return None
-        inputs[port] = bits[0]
-    q = connections["Q"][0]
-    if isinstance(q, int):
-        return Register(name, cell["type"], q, inputs, frozenset(keys.get(q, ())))
-    return None
-
-
-def _registers(module: dict[str, Any]) -> tuple[list[Register], str | None]:
-    """Every flip-flop of ``module``, or the reason the module is outside
-    this proof's scope (any unsupported state, formal or identity cell, or a
-    flip-flop whose ports are not the expected single-bit shape)."""
-
-    keys = _stable_keys(module)
-    registers: list[Register] = []
-    for name, cell in module["cells"].items():
-        kind = cell["type"]
-        if kind == "$scopeinfo":
-            continue
-        if FF_TYPE_RE.match(kind):
-            register = _register(cell, name, keys)
-            if register is None:
-                return [], f"flip-flop {name!r} ({kind}) has an unexpected port shape"
-            registers.append(register)
-        elif _UNSUPPORTED_RE.match(kind):
-            return [], f"cell {name!r} of type {kind} is not modelled"
-    return registers, None
-
-
-def _normalised(registers: list[Register], module: dict[str, Any]) -> list[Register]:
-    """``registers`` keyed by their stable names with every ``/`` read as
-    ``.`` (issue #11218); the cells are unchanged, so only the keys move."""
-
-    keys = _stable_keys(module, normalise_separator=True)
-    return [
-        replace(register, keys=frozenset(keys.get(register.q, ())))
-        for register in registers
-    ]
 
 
 def _grouped(
@@ -224,7 +122,7 @@ def _state_bits(
 
 
 def _map_registers(
-    gold: list[Register], gate: list[Register], sharing: Sharing
+    gold: list[Register], gate: list[Register], sharing: Sharing, names: RegisterNames
 ) -> list[tuple[StateBit, StateBit, str]] | str:
     """The total correspondence as ``(gold, gate, label)`` triples -- one
     state bit per side wherever ``sharing`` joined flip-flops -- or the
@@ -239,20 +137,15 @@ def _map_registers(
         if len(left) > 1 or len(right) > 1:
             return (
                 f"ambiguous register map: {len(members['gold'])} gold and "
-                f"{len(members['gate'])} gate registers share a stable name"
+                f"{len(members['gate'])} gate registers share {names.shared_by}"
             )
         shared = sorted(left[0].keys & right[0].keys)
         pairs.append((left[0], right[0], f"{shared[0][0]}[{shared[0][1]}]"))
     gold_mapped = sum(len(left.members) for left, _, _ in pairs)
     gate_mapped = sum(len(right.members) for _, right, _ in pairs)
     if gold_mapped != len(gold) or gate_mapped != len(gate):
-        nameless = sum(1 for register in gold + gate if not register.keys)
         hint = _EXTRA_GATE_REGISTERS_HINT if len(gate) > len(gold) else ""
-        return (
-            f"incomplete register map: {gold_mapped} of {len(gold)} gold and "
-            f"{len(gate)} gate registers are paired by a shared stable RTL "
-            f"name ({nameless} carry no stable name at all){hint}"
-        )
+        return names.incomplete(gold, gate, pairs, hint)
     pairs.sort(key=lambda pair: pair[2])
     return pairs
 
@@ -372,19 +265,24 @@ class _Scanned(NamedTuple):
     gold_init: dict[Any, set[str]]
     gate_init: dict[Any, set[str]]
     problem: str | None
+    names: RegisterNames
 
 
-def _scan(document: dict[str, Any]) -> _Scanned:
+def _scan(
+    document: dict[str, Any], register_map: dict[str, str] | None = None
+) -> _Scanned:
     try:
         gold, gate = document["modules"]["gold"], document["modules"]["gate"]
         problem = _ports_problem(gold, gate)
         left, problem_left = _registers(gold)
         right, problem_right = _registers(gate)
         gold_init, gate_init = _init_index(gold), _init_index(gate)
+        names, misfit = identify(register_map, (gold, gate), (left, right))
     except (KeyError, TypeError, AttributeError) as exc:
         gold = gate = {}
         left, right = [], []
         gold_init = gate_init = {}
+        names, misfit = RegisterNames({}, {}), None
         problem = f"the analysis export is not a Yosys design ({exc!r})"
     return _Scanned(
         gold,
@@ -393,21 +291,30 @@ def _scan(document: dict[str, Any]) -> _Scanned:
         right,
         gold_init,
         gate_init,
-        problem or problem_left or problem_right,
+        problem or problem_left or problem_right or misfit,
+        names,
     )
 
 
-def _read_alike(scanned: _Scanned) -> tuple[list[Register], list[Register]]:
-    """Both sides' registers keyed with ``/`` read as ``.`` (issue #11218)."""
+def _read_exact(scanned: _Scanned) -> tuple[list[Register], list[Register]]:
+    """Both sides' registers keyed by their names and the stated pairs."""
 
-    return (
+    return scanned.names.paired(scanned.left, scanned.right)
+
+
+def _read_alike(scanned: _Scanned) -> tuple[list[Register], list[Register]]:
+    """:func:`_read_exact` with ``/`` read as ``.`` (issue #11218)."""
+
+    return scanned.names.paired(
         _normalised(scanned.left, scanned.gold),
         _normalised(scanned.right, scanned.gate),
     )
 
 
 def duplicate_groups(
-    document: dict[str, Any], sharing: Sharing
+    document: dict[str, Any],
+    sharing: Sharing,
+    register_map: dict[str, str] | None = None,
 ) -> list[dict[str, list[DuplicateGroup]]]:
     """Per side, the groups a duplicate proof could yet turn into one state
     bit (issue #11227): registers sharing stable names with a counterpart
@@ -418,10 +325,10 @@ def duplicate_groups(
     reads names that finds any, in its order: the exact ones, then with
     ``/`` as ``.`` (issue #11218) where that finds something else."""
 
-    scanned = _scan(document)
+    scanned = _scan(document, register_map)
     if scanned.problem:
         return []
-    exact = _candidates(scanned, scanned.left, scanned.right, sharing)
+    exact = _candidates(scanned, *_read_exact(scanned), sharing)
     alike = _candidates(scanned, *_read_alike(scanned), sharing)
     return [found for found in (exact, alike if alike != exact else {}) if found]
 
@@ -463,7 +370,11 @@ def _candidates(
     return found
 
 
-def plan(document: dict[str, Any], sharing: Sharing | None = None) -> Plan | str:
+def plan(
+    document: dict[str, Any],
+    sharing: Sharing | None = None,
+    register_map: dict[str, str] | None = None,
+) -> Plan | str:
     """Validate the exported design and return the correspondence plan, or
     the reason the pair is unsupported. The map comes from the exact stable
     names; when those leave no usable map it is built once more with every
@@ -473,14 +384,14 @@ def plan(document: dict[str, Any], sharing: Sharing | None = None) -> Plan | str
     reason stands. ``sharing`` is the duplicate proofs' result so far (issue
     #11227): none maps one-to-one."""
 
-    scanned = _scan(document)
+    scanned = _scan(document, register_map)
     if scanned.problem:
         return scanned.problem
-    sharing = sharing or Sharing()
-    pairs = _map_registers(scanned.left, scanned.right, sharing)
+    sharing, names = sharing or Sharing(), scanned.names
+    pairs = _map_registers(*_read_exact(scanned), sharing, names)
     normalised = False
     if isinstance(pairs, str):
-        retried = _map_registers(*_read_alike(scanned), sharing)
+        retried = _map_registers(*_read_alike(scanned), sharing, names)
         if not isinstance(retried, str):
             pairs, normalised = retried, True
     if isinstance(pairs, str):
@@ -491,4 +402,6 @@ def plan(document: dict[str, Any], sharing: Sharing | None = None) -> Plan | str
         )
         if problem:
             return problem
-    return Plan(scanned.gold, scanned.gate, pairs, normalised)
+    return Plan(
+        scanned.gold, scanned.gate, pairs, normalised, stated=bool(names.stated)
+    )

@@ -70,7 +70,8 @@ def _details(
     each side's flip-flop count and the pairs they form, flip-flop types,
     compared bit counts, and per pair the stable names identifying it and
     the flip-flops of each side -- more than one where a duplicate proof
-    joined them (issue #11227)."""
+    joined them (issue #11227). A gate flip-flop ``request.register_map``
+    paired is listed under its own name (issue #12115)."""
 
     types = Counter(left.type for left, _, _ in pairs)
     return {
@@ -86,7 +87,10 @@ def _details(
                 "names": _named(left.keys & right.keys),
                 "type": left.type,
                 "gold": [_named(member.keys) for member in left.members],
-                "gate": [_named(member.keys) for member in right.members],
+                "gate": [
+                    [member.stated_as] if member.stated_as else _named(member.keys)
+                    for member in right.members
+                ],
             }
             for left, right, _ in pairs
         ],

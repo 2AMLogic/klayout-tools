@@ -317,7 +317,9 @@ register pairs along with the false ones, and an equivalent pair ends
    combinational loop, conflicting driver or used-but-undriven wire) and a
    Yosys JSON export, in which an alias is literally a shared bit id.
 2. *Map.* Two registers correspond when a **stable** public name -- one with
-   no auto-generated `_<n>_` hierarchy component -- aliases both Q nets.
+   no auto-generated `_<n>_` hierarchy component -- aliases both Q nets, or
+   when `request.register_map` states the pair ("Stating the register map"
+   below).
    When the exact names leave no usable map, the map is built once more with
    every `/` of a name read as `.` (issue #11218): a flattened gate netlist
    from a P&R tool commonly spells the register `u_c/q` where this engine's
@@ -493,6 +495,64 @@ overrides both stage 1's `equiv_induct -seq` depth and stage 2's `sat -seq`
 bound. `4` matches `equiv_induct`'s own Yosys-internal default. Under
 `request.reset` stage 2's bound is three steps longer than this, for the
 reset's own cycles, which are not searched.
+
+#### Stating the register map (`request.register_map`, issue #12115)
+
+A flat standard-cell mapping can leave no stable RTL name on most state nets,
+so the register-transition check has nothing to pair by and ends
+`unsupported` with an `incomplete register map`. State the pairs instead, as
+`{gate flip-flop: gold flip-flop}` (`port_map`'s direction):
+
+```json
+{
+  "engine": "yosys-sequential",
+  "gold": {"sources": ["ctrl.v"], "top": "ctrl"},
+  "gate": {"sources": ["ctrl_synth.v"], "top": "ctrl", "liberty": "cells.lib"},
+  "register_map": {"_20_": "state[1]", "_21_": "state[0]", "_22_": "busy"}
+}
+```
+
+**Identifiers.** Each side of an entry names one flip-flop of that side, by
+either:
+
+- its cell's **instance name**, as the netlist spells it (`_20_`), with
+  hierarchy joined by the side's `flatten_separator` (`u_core._20_`), when
+  that instance holds exactly one flip-flop. This works for a `QN`-only cell
+  too; or
+- a **net on its Q**: `name[index]`, or `name` for a one-bit net. `index`
+  counts from the least significant end starting at 0, whatever range the
+  net declares, as `transition_check.mapping[].names` spells it. An inverted
+  copy of Q, such as the net on a `QN` pin, is another net and names no
+  flip-flop.
+
+Yosys drops a netlist's own `_<n>_` net names while preparing it, so use the
+instance name for those. When the map is incomplete and either a flip-flop has
+no stable name or the request gave a `register_map`, `transition_check.reason`
+lists the flip-flops still unpaired on each side under names the field accepts
+(the first 32 of each). The preparation also merges flip-flops whose inputs are
+identical: the one merged away keeps its net names (`_20_.IQ`) but not its
+instance name.
+
+A listed gate flip-flop is paired as the map says and no longer by its own
+names, so the map also corrects a name that points at the wrong register.
+Every other flip-flop is still paired by name, so list only what the names
+leave over. In `transition_check.mapping`, `names` are gold's and a listed
+gate flip-flop appears under its own name in `gate`.
+
+**Polarity.** A pair holds the same value: the gate flip-flop's stored state,
+which is the liberty `ff`'s first state variable (`IQ`), equals the gold bit.
+It is not the value on a `QN` pin. A register stored inverted cannot be stated
+here (issue #12065): it is refused for a differing flip-flop type or `init`,
+or its proof fails.
+
+**The map is a hint, not evidence.** `"equivalent"` still needs a total map,
+the same flip-flop type, ports and `init` on each pair, and the successful SAT
+proof over every primary output and flip-flop input. A wrong entry therefore
+cannot prove anything false; it reads `not_proven`, and stage 2 decides as
+usual. An entry naming no flip-flop, or more than one, makes the check
+`unsupported` and names the entry. Two gate flip-flops stated as one gold
+register pair only if they prove duplicates, as two same-named ones do.
+A malformed field is exit `1`. The `"yosys"` engine ignores it.
 
 #### Latches: a clock gate built from a mapped latch (issue #10870)
 
@@ -995,6 +1055,7 @@ already wrap their own port lists.
 | `gold.flatten_separator` / `gate.flatten_separator` | string \| omitted | Issue #11118. The character `flatten` joins hierarchy levels with on that side: `"/"` or `"."` (Yosys's default when omitted). `equiv_make` (stage 1) pairs wires **by name**, so for stage 1 to prove a hierarchical netlist against a flat one whose names are `inst/object` — OpenROAD's `write_verilog` form — give `"/"` on **both** sides (it also names the insides of expanded liberty cells, which must match). Without it, `engine: "yosys-sequential"` may still prove such a pair through the register-transition check, which reads `/` as `.` in its register map only (issue #11218, `transition_check.hierarchy_separator_normalised`). A wrong or missing value can cost a proof, but never makes a non-equivalent pair `equivalent`. Names that collide once joined are not detected here: Yosys renames one of them. |
 | `pdk` | object \| omitted \| `null` | Issue #10194. `{"cell_library": "<library>", "corner": "<corner>"}` — the Liberty of an installed PDK, resolved exactly as `klt synthesize` resolves its own `pdk` block, used as the `liberty` of **either side that omits its own**. No other key is accepted; `null` is the same as omitted. See "Resolving a side's liberty from the PDK" below. |
 | `port_map` | object\<string,string\> \| null | The **I/O mapping** between the two sides, `{"<gate_port_name>": "<gold_port_name>"}` — only needed when a port was renamed between the two representations (e.g. by a synthesis or netlist-rewriting step that does not preserve top-level port names). Ports not listed are assumed identically named on both sides. Omit (or `null`) when both sides already share the same port names — the common case. |
+| `register_map` | object\<string,string\> \| omitted | Issue #12115. **`"yosys-sequential"` only:** `{"<gate flip-flop>": "<gold flip-flop>"}`, the register pairs the register-transition check cannot find by name. Each name is a cell instance holding one flip-flop, or a net on the flip-flop's Q (`name[index]`). See "Stating the register map" above for identifiers and polarity. `null` and `{}` are the same as omitted; anything else but an object of non-empty strings is exit `1`. Ignored by the `"yosys"` engine. |
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
 | `timeout_s` | number | Wall-clock budget in seconds (default `60`, overridden by `--timeout-s`). Must be positive. Each sequential stage (stage 1, register-transition check, stage 2) has its own budget, as does the reset base case for a mapped proof (#10176). The opaque-instance check has its own budget. With `opaque_cut`, the planning pass covers that check. A sequential run can take up to 3x the budget for the proof stages, plus the applicable checks (see "Timeout and the inconclusive verdict"). |
@@ -1227,6 +1288,7 @@ three artifact paths and `coverage.equiv_cells` and `coverage.registers` are
 | --- | --- | --- |
 | `induction_depth` | integer | Echo of the effective `induction_depth` used (request field, or the `4` default). |
 | `reset` | object | **Issue #11563, present only when the request names one** (absent, not `null`, otherwise). The request's `reset` echoed as `{"input": <port>, "active_level": 0 \| 1}`: the start of stage 2's search, and of the trace it reports when it finds one. `--check` compares it against the request like `gold.defines` (see "`--check` / `--rerun`" below), and the stage fingerprint covers it for `--resume`. |
+| `register_map` | object | **Issue #12115, present only when the request gives a non-empty one.** The request's map echoed after `port_map`. `--check` compares it against the request. |
 | `artifacts.stage2_script_path` / `artifacts.stage2_log_path` | string \| null | The stage-2 (bounded counterexample search) `.ys` script and raw Yosys log, when stage 2 ran. Both are `null` if it was skipped. |
 | `artifacts.stage1_blacklist_path` | string \| null | The `equiv_make -blacklist` file stage 1's cut-point refinement loop wrote (issue #1353) — one internal wire name per line, the exact set of same-named `gold`/`gate` wires whose pairing was dropped. `null` when the run converged without refinement. Top-level ports are never listed here. |
 | `transition_check` | object \| null | **Issue #8185.** The register-transition check's record (shape below). Present whenever the check ran, including a transition-first attempt or a check after a stage-1 timeout. Otherwise `null`. |
@@ -1331,7 +1393,7 @@ Present on every run that reached the check (see "Engine", the
 | `compared` | object \| null | How many primary output bits and flip-flop input bits the comparison circuit asserts equal: what was asked, **not** what was proven (see `proven`). `null` as above, and also when the check stopped before building the circuit. |
 | `proven` | object \| null | **Additive (issue #12078).** `{"registers", "output_bits", "register_input_bits"}`: the register pairs with every flip-flop input assertion covered by a successful query, and the primary output bits and flip-flop input bits so covered. Equal to `registers.mapped` and `compared` on a `proven` check; partial, down to zeros, otherwise. `null` whenever `compared` is. |
 | `unproven` | array \| null | **Additive (issue #12078).** The labels no successful query covered, in circuit order: `out.<port>[<i>]`, `reg.<name>[<i>].<PORT>`, and `defined.<name>[<i>].<PORT>` for the not-`x` assertion of a map on stored registers. It includes `violations`. `[]` when proven; `null` whenever `compared` is. |
-| `mapping` | array \| null | One entry per register pair, the auditable correspondence the proof rests on (`null` as above): `names`, the stable RTL names (`name[index]`) identifying the pair on both sides; `type`, its cell type; `gold` and `gate`, one list per flip-flop on that side of the pair, each the stable names of that flip-flop's Q net. Both lists hold one flip-flop for a pair mapped one-to-one; a list of several names flip-flops a duplicate proof joined (issue #11227). |
+| `mapping` | array \| null | One entry per register pair, the auditable correspondence the proof rests on (`null` as above): `names`, the stable RTL names (`name[index]`) identifying the pair on both sides; `type`, its cell type; `gold` and `gate`, one list per flip-flop on that side of the pair, each the stable names of that flip-flop's Q net. Both lists hold one flip-flop for a pair mapped one-to-one; a list of several names flip-flops a duplicate proof joined (issue #11227). A gate flip-flop paired through `request.register_map` is listed under its own name, which need not be stable (issue #12115). |
 | `violations` | array \| null | `not_proven` only: the labels of the compared bits that differ in the solver's model — `out.<port>[<i>]` for a primary output bit, `reg.<name>[<i>].<PORT>` for a flip-flop input. `[]` when proven, `null` otherwise. A register-input label with no `out.` label is a pair whose present outputs agree but whose next state differs. |
 | `reason` | string \| null | `not_proven`, `unsupported` and `inconclusive` only: the differing bits, the map's defect, or the timeout/error. An `inconclusive` proof that ran also states how many register pairs and bits were proven and names the first unproven labels (issue #12078). `null` when proven. |
 | `hierarchy_separator_normalised` | boolean | **Additive (issue #11218).** `true` only when the register map was built with every `/` of a stable name read as `.` because the exact names left no usable map -- a flattened gate netlist's `u_c/q` is the flattened gold's `u_c.q`. `false` on every other block, including those that stopped before a map. When `true`, the `mapping` names and the `reg.<name>` violation labels are the read, `.`-separated form, and the `equiv_transition_proven` message says so. The reading is the register map's alone: it does not change stage 1's matching or top-level port names. |
@@ -1677,6 +1739,9 @@ reproduce *from this request*".
     level, a dropped reset or an added one is `drifted` naming it;
     neither having one adds no entry, and the `"yosys"` engine ignores
     the field, so its reports never drift on it.
+  - **`register_map` is compared likewise** (issue #12115): when the report
+    echoes one or the request names one, one more `checks[]` entry follows,
+    `field: "register_map"`. A changed, dropped or added entry is `drifted`.
   - **A report written before #9665** records no digest of those files.
     There is nothing to compare, which is not drift: the sources still
     verify, `status` stays `"match"` and the payload carries a `skipped`

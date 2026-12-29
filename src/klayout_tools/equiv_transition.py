@@ -13,7 +13,8 @@ a pair that is equivalent. This stage proves such a pair from the
    ``simplemap`` to a one-bit cell and ``check -assert`` both modules, then
    export them as Yosys JSON (:mod:`klayout_tools.equiv_transition_miter`
    explains why an alias is a shared bit id there).
-2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Two registers
+2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Registers are
+   paired as ``request.register_map`` states (issue #12115), and otherwise two
    correspond when a *stable* public name (no auto-generated ``_<n>_``
    hierarchy component) aliases both Q nets -- or, failing that, with every
    ``/`` of a name read as ``.`` (``u_c/q`` is ``u_c.q``, issue #11218), used
@@ -265,6 +266,7 @@ def _map(
     run_yosys: Callable[..., Any],
     budget: Budget,
     read_stored: Callable[[], _Outcome],
+    register_map: dict[str, str] | None = None,
 ) -> _Outcome:
     """Map the registers, proving duplicates where one stable name covers
     several flip-flops on a side (issue #11227): ``("planned", plan,
@@ -283,14 +285,14 @@ def _map(
     attempts: Counter[str] = Counter()
     stored = False
     while True:
-        mapped = plan(document, sharing)
+        mapped = plan(document, sharing, register_map)
         if not isinstance(mapped, str):
             problem = startup_problem(mapped)
             if problem is None:
                 return "planned", mapped._replace(as_stored=stored), budget.elapsed
             mapped, readings = problem, []
         else:
-            readings = duplicate_groups(document, sharing)
+            readings = duplicate_groups(document, sharing, register_map)
         expired = budget.spent("mapping the registers")
         if expired:
             return "inconclusive", expired, budget.elapsed
@@ -341,7 +343,7 @@ def _prove(
     failure is an outcome to fall back from. The proven message names the
     separator normalisation when it mapped (issue #11218)."""
 
-    gold, gate, pairs, normalised, as_stored = mapped
+    gold, gate, pairs, normalised, as_stored, stated = mapped
     expired = budget.spent("mapping the registers")
     if expired:
         details = _details(pairs, None)
@@ -396,6 +398,7 @@ def _prove(
             len(left.members) > 1 or len(right.members) > 1 for left, right, _ in pairs
         )
         names = "stable RTL names" + (" with '/' read as '.'" if normalised else "")
+        names += " and request.register_map" if stated else ""
         how = (
             f"mapped one-to-one by {names}"
             if not joined
@@ -434,6 +437,7 @@ def run_transition_check(
     elaborated_path: str | None = None,
     stored_path: str | None = None,
     reset: dict[str, Any] | None = None,
+    register_map: dict[str, str] | None = None,
 ) -> TransitionOutcome:
     """Try the register-transition proof within its own wall-clock budget.
     When this check runs first, validate the requested reset against the
@@ -468,6 +472,7 @@ def run_transition_check(
         run_yosys=run_yosys,
         budget=budget,
         read_stored=partial(analyze, stored=True),
+        register_map=register_map,
     )
     if status != "planned":
         return _fallback(status, mapped, elapsed, paths)
