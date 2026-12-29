@@ -7,8 +7,9 @@ namespace of conductor roles per net, with the two declared ports as the only
 terminals. Each selected MOS device then adds one resistor,
 ``ohm_um / W_um``, between the source and drain diffusion it touches.
 Diffusion is ideal (0 ohm/sq): one diffusion stripe is one node, so fingers
-that share a stripe share that node. Diffusion under devices that are not
-selected is left out, which leaves their channels open.
+that share a stripe share that node. The port nets' diffusion is routing
+whichever channels are selected; only a selected device's resistor joins the
+two sides of a gate, so every other channel stays open.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from ._time_budget import checked
 from .extract_cut_resistance import cut_resistance_resolver
 from .extract_declared_port_geometry import _port_patches, declared_electrodes
 from .extract_graph_mesh import PieceIndex
-from .extract_graph_mos import MOS_SD_ROLES
+from .extract_graph_mos import MOS_SD_ROLES, mos_sd_layers
 from .extract_graph_ports import _graph_landings_and_ports
 from .extract_on_resistance_devices import (
     Channel,
@@ -76,6 +77,72 @@ def base_role(name: str) -> str:
     return name.partition("/")[2]
 
 
+def _touches(polygon: kdb.Polygon, boxes: list[kdb.Box], index: PieceIndex) -> int:
+    """How many of ``boxes`` (indexed by ``index``) overlap or touch ``polygon``.
+    A box may have no area: a cut flush with an outline is a line on it."""
+    near = set(index.touching(polygon.bbox()))
+    return sum(polygon.touches(boxes[i]) for i in near)
+
+
+def _net_diffusion(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    deck: ExtractionDeck,
+    parasitics_deck: ParasiticsDeck,
+    layers: dict[str, int],
+    selected: dict[str, kdb.Region],
+    contact: dict[str, float],
+) -> tuple[dict[str, kdb.Region], dict[str, int]]:
+    """The net's source/drain diffusion by role: the ``selected`` stripes and
+    every other region two or more contacts reach, which can carry current
+    whatever its channels do. A region with one contact is a dead end. Also
+    counts, by role, the regions left out for want of a contact resistance."""
+    import klayout.db as kdb
+
+    sd = mos_sd_layers(l2n, deck.mos_flavours)
+    extended = {layer.diffusion: layer.bridge for layer in sd.asymmetric.values()}
+    every: dict[str, kdb.Region] = {}
+    for index, role in sd.direct.items():
+        region = l2n.polygons_of_net(net, index)
+        if index in extended:  # a drain extension is not ideal diffusion
+            region -= l2n.polygons_of_net(net, extended[index])
+        every[role] = every.get(role, kdb.Region()) + region
+    cuts: list[kdb.Box] = []
+    if "contact" in layers:
+        shapes = l2n.polygons_of_net(net, layers["contact"]).merged()
+        cuts = [polygon.bbox() for polygon in checked(shapes.each())]
+    reach = PieceIndex(cuts)
+    resolve = cut_resistance_resolver(None, parasitics_deck)
+    diffusion = {role: region.dup() for role, region in selected.items()}
+    omitted: dict[str, int] = {}
+    for role, region in sorted(every.items()):
+        priced = role in contact or resolve(role, "metal0") is not None
+        passive = region.merged().not_interacting(selected.get(role, kdb.Region()))
+        for polygon in checked(passive.each()):
+            if _touches(polygon, cuts, reach) < 2:
+                continue
+            if priced:
+                diffusion.setdefault(role, kdb.Region()).insert(polygon)
+            else:
+                omitted[role] = omitted.get(role, 0) + 1
+    return diffusion, omitted
+
+
+def _omitted_diffusion(net: str, omitted: dict[str, int]) -> list[dict[str, Any]]:
+    """A diagnostic per role of passive diffusion that had to be left out."""
+    return [
+        {
+            "code": "passive_diffusion_omitted",
+            "message": f"{count} {role} region(s) of net {net!r} join contacts "
+            "that have no resistance (neither the deck nor a selected class of "
+            "that polarity gives one); that path is left out, so the value may "
+            "read high",
+            "detail": {"net": net, "role": role, "count": count},
+        }
+        for role, count in omitted.items()
+    ]
+
+
 def _net_roles(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
@@ -84,8 +151,8 @@ def _net_roles(
     layers: dict[str, int],
     diffusion: dict[str, kdb.Region],
 ) -> list[GraphRole]:
-    """The net's conductors with their sheet resistances, the selected
-    diffusion (ideal) first. Gate poly over channels is not routing."""
+    """The net's conductors with their sheet resistances, its ``diffusion``
+    (ideal) first. Gate poly over channels is not routing."""
     roles: list[GraphRole] = [
         (role, 0.0, region.merged(), None) for role, region in diffusion.items()
     ]
@@ -281,14 +348,13 @@ def _uncontacted(
 ) -> list[dict[str, Any]]:
     """A diagnostic for selected diffusion no contact reaches: those channel
     ends are open."""
-    import klayout.db as kdb
-
-    cuts = [kdb.Region(), kdb.Region()]
+    boxes: list[list[kdb.Box]] = [[], []]
     for landing in landings:
         if base_role(landing.lower_role) in MOS_SD_ROLES:
-            cuts[int(landing.lower_role[1])].insert(landing.box)
+            boxes[int(landing.lower_role[1])].append(landing.box)
+    indexes = [PieceIndex(side) for side in boxes]
     count = sum(
-        (cuts[key[0]] & kdb.Region(polygon)).is_empty()
+        not _touches(polygon, boxes[key[0]], indexes[key[0]])
         for key, polygon in checked(stripes.items())
     )
     if not count:
@@ -318,7 +384,7 @@ def build_network(
     layers = {name: l2n.layer_index(name) for name in l2n.layer_names()}
     nets = [port_net(circuit, port) for port in request.ports]
     models = {model.device_class: model for model in request.channels}
-    selected, open_channels = select_channels(circuit, models, nets)
+    selected, open_channels = select_channels(l2n, deck, circuit, models, nets)
     channels, stripes, contact = conducting_channels(l2n, deck, selected, dbu)
 
     import klayout.db as kdb
@@ -328,11 +394,16 @@ def build_network(
     landings: list[LandingInput] = []
     port_inputs: list[PortInput] = []
     declared: list[dict[str, Any]] = []
+    omitted: list[dict[str, Any]] = []
     for side, (net, port) in enumerate(zip(nets, request.ports, strict=True)):
-        diffusion: dict[str, kdb.Region] = {}
+        chosen: dict[str, kdb.Region] = {}
         for key, polygon in stripes.items():
             if key[0] == side:
-                diffusion.setdefault(key[1], kdb.Region()).insert(polygon)
+                chosen.setdefault(key[1], kdb.Region()).insert(polygon)
+        diffusion, unpriced = _net_diffusion(
+            l2n, net, deck, parasitics_deck, layers, chosen, contact
+        )
+        omitted += _omitted_diffusion(port.net, unpriced)
         roles = _net_roles(l2n, net, deck, parasitics_deck, layers, diffusion)
         side_landings = _net_landings(
             l2n, net, deck, layers, roles, parasitics_deck, contact, dbu
@@ -367,7 +438,7 @@ def build_network(
         max_edges=4 * request.max_nodes,
         max_terminals=2,
     )
-    diagnostics = _graph_diagnostics(graph, request.ports)
+    diagnostics = _graph_diagnostics(graph, request.ports) + omitted
     if graph.status != "ok":
         refusal = Refusal("unsupported_geometry", "the network cannot be built")
         refusal.diagnostics = diagnostics

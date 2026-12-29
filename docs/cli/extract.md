@@ -11782,9 +11782,11 @@ there are.
 diffusion region, including diffusion shared between fingers. A selected device
 conducts when its source and drain are on the two port nets (or both on one of
 them). A selected device that reaches a third net stays open
-(`open_channels.dead_end`); if selected devices join the two port nets *through*
-a third net, as a series stack does, the measurement is refused. Asymmetric-drain
-MOS are refused. Devices and conductors that another option or a dummy marker
+(`open_channels.dead_end`); if selected devices join two different
+source/drain regions of the port nets *through* a third net, the measurement is
+refused. That covers a series stack between the ports, and also a branch that
+could carry current around part of one port's own routing. Asymmetric-drain
+MOS are refused when selected. Devices and conductors that another option or a dummy marker
 removes from extraction (`--abstract-cells`, for one) are not part of the
 measurement. Only sky130 is tested.
 
@@ -11796,11 +11798,16 @@ number means.
 - **Diffusion is ideal (0 Ω/sq).** One source/drain region is one node, so no
   source/drain sheet resistance is included, and fingers that share a region
   share that node. Add its effect to `ohm_um` or `contact_ohm` if it matters.
+  The port nets' diffusion is routing whether or not the channels beside it are
+  selected, so a region with two or more contacts can carry current between
+  them. A drain extension of an asymmetric MOS is left out.
 - **Contacts.** The resistance per diffusion contact cut comes from the parasitics
   deck, or from `contact_ohm`, which overrides it. It applies to every contact on
-  that polarity's selected diffusion, so two classes of one polarity that give it
-  must agree. Where neither gives a value the result is
-  `contact_resistance_unknown`: a missing term is never a short.
+  that polarity's diffusion, so two classes of one polarity that give it must
+  agree. Where neither gives a value for a selected channel's diffusion the
+  result is `contact_resistance_unknown`: a missing term is never a short. Other
+  diffusion without a value (a polarity with no selected channel) is left out
+  and reported as `passive_diffusion_omitted`; the value then **may read high**.
   `contact_ohm=0` declares the contacts ideal, and `unresolved_loads` says so.
 - **Routing.** Poly outside gates, sub-metals, metals and vias of the two port
   nets, with the deck's coefficients (`--deck-option parasitic_corner=…`
@@ -11826,7 +11833,7 @@ name no net has, and missing `--parasitics` are errors (exit 1).
 | `contributions_ohm` | `{channels, conductors, cuts}`, Ω: the shares of `resistance_ohm`. |
 | `ports[]` | `{name, net}`, plus `layer` and `box_um` or `edge`/`edge_um` when solved. |
 | `model` | `{channel, diffusion, unselected_channels, current_density_basis}`. |
-| `channels[]` | Per selected class: `class`, `ohm_um`, `contact_ohm_per_cut`, `contact_source` (`caller`, `deck` or `null` when no contact is on that diffusion), `count`, `total_width_um`, `resistance_ohm` (its share), `peak_current_a` (largest finger current), `peak_current_density_a_per_um` (finger current over finger width, the largest) and `peak_at_um` (that finger). |
+| `channels[]` | Per selected class: `class`, `ohm_um`, `contact_ohm_per_cut`, `contact_source` (`caller`, `deck` or `null` when no contact is on that diffusion), `count`, `total_width_um`, `resistance_ohm` (its share), `peak_current_a` (largest finger current), `peak_current_density_a_per_um` (finger current over finger width, the largest) and `peak_at_um` (that finger). A class with no finger between the ports has `count` 0 and `null` peaks. |
 | `open_channels` | `{unselected, dead_end}`: devices on the port nets that were left open. |
 | `conductors[]` | Per routing layer: `layer`, `sheet_res_ohm_sq`, `resistance_ohm`, `peak_current_density_a_per_um`, with the cross section it was found on: `peak_width_um`, `peak_current_a` (the current through that one mesh interface, not the whole wire) and `peak_at_um`. |
 | `cuts[]` | Per cut type: `cut`, `lower`, `upper`, `ohm_per_cut`, `source` (`deck` or `caller`), `count`, `resistance_ohm`, `peak_current_a` (largest absolute current through one physical cut) and `peak_at_um`. Both peaks are `null` for ideal (0 Ω) cuts. |
@@ -11855,8 +11862,8 @@ resistance and proportionally scaled loads. No terminal-pair matrix is built.
 | `channel_class_not_found`, `no_selected_channels` | Nothing of a selected class can conduct between the ports. |
 | `series_channels_unsupported`, `unsupported_channel_geometry`, `conflicting_contact_resistance`, `unsupported_geometry` | Outside what this measurement models. |
 | `graph_too_large` | A resource cap was exceeded; raise `--on-resistance-max-nodes`. |
-| `singular_system`, `dissipation_balance_failed` | The network could not be solved accurately enough. |
-| `uncontacted_diffusion`, `spreading_mesh_reduced` | Can accompany an `ok` result: selected diffusion with no contact (those channel ends are open), or a coarsened mesh (the value may read high). |
+| `singular_system`, `dissipation_balance_failed`, `non_finite_result` | The network could not be solved accurately enough, or a result (at this current or these coefficients) is not a positive finite number. |
+| `uncontacted_diffusion`, `spreading_mesh_reduced`, `passive_diffusion_omitted` | Can accompany an `ok` result: selected diffusion with no contact (those channel ends are open), a coarsened mesh, or diffusion left out for want of a contact resistance (for the last two the value may read high). |
 
 **Cost.** Run time and memory grow with the mesh, and `--parasitics` itself is
 part of both. One recorded run of the whole command on 2000 fingers:

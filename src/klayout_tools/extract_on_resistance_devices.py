@@ -3,8 +3,9 @@ stripes they join (issue #12011).
 
 A selected device conducts when its source and drain lie on the two port nets.
 One that reaches a third net stays open, unless selected channels also lead
-from there to the other port net: that path's routing is not modelled, so the
-measurement is refused.
+from there to a second diffusion stripe of the port nets (on either of them):
+current could take that path, whose routing is not modelled, so the measurement
+is refused.
 """
 
 from __future__ import annotations
@@ -97,24 +98,47 @@ def _class_name(device: kdb.Device) -> str:
     return f"{name}_{flavour}" if flavour else name
 
 
-def _refuse_series_paths(
-    others: UnionFind, leaving: Sequence[tuple[int, int | None]]
+class _Leaving(NamedTuple):
+    """A selected channel from a port net to a third net."""
+
+    device: kdb.Device
+    terminal: str  # the one on the port net
+    side: int
+    third: int | None
+
+
+def _refuse_third_net_paths(
+    l2n: kdb.LayoutToNetlist,
+    deck: ExtractionDeck,
+    others: UnionFind,
+    leaving: Sequence[_Leaving],
 ) -> None:
-    """Refuse when channels leaving the two port nets meet beyond them.
-    ``others`` joins the third nets selected channels connect, and ``leaving``
-    is ``(port side, third net)`` per channel that leaves a port net."""
-    reached: dict[Any, set[int]] = {}
-    for side, third in leaving:
-        reached.setdefault(others.find(third), set()).add(side)
-    if any(len(sides) > 1 for sides in reached.values()):
-        raise Refusal(
-            "series_channels_unsupported",
-            "selected channels also join the two port nets through a third "
-            "net, whose routing this measurement does not model",
-        )
+    """Refuse when the third nets selected channels reach can carry current:
+    ``others`` joins the third nets those channels connect, and each joined
+    group may attach to only one diffusion stripe (one potential)."""
+    groups: dict[Any, list[_Leaving]] = {}
+    for channel in leaving:
+        groups.setdefault(others.find(channel.third), []).append(channel)
+    sd = mos_sd_layers(l2n, deck.mos_flavours)
+    for group in groups.values():
+        if len(group) < 2:  # one channel cannot pass current through
+            continue
+        stripes: set[StripeKey] = set()
+        for channel in checked(group):
+            role, polygon = _terminal_stripe(l2n, channel.device, channel.terminal, sd)
+            stripes.add(_stripe_key(channel.side, role, polygon))
+        if len(stripes) > 1:
+            raise Refusal(
+                "series_channels_unsupported",
+                "selected channels also join two points of the port nets "
+                "through a third net, whose routing this measurement does not "
+                "model",
+            )
 
 
 def select_channels(
+    l2n: kdb.LayoutToNetlist,
+    deck: ExtractionDeck,
     circuit: kdb.Circuit,
     models: dict[str, ChannelModel],
     nets: Sequence[kdb.Net],
@@ -128,7 +152,7 @@ def select_channels(
     present: set[str] = set()
     unselected = 0
     others = UnionFind()
-    leaving: list[tuple[int, int | None]] = []
+    leaving: list[_Leaving] = []
     for device in checked(circuit.each_device()):
         if not isinstance(device.device_class(), kdb.DeviceClassMOS3Transistor):
             continue
@@ -149,8 +173,10 @@ def select_channels(
             others.union(ids[0], ids[1])
         else:
             leaving += [
-                (side, third)
-                for side, third in zip(sides, reversed(ids), strict=True)
+                _Leaving(device, terminal, side, third)
+                for terminal, side, third in zip(
+                    ("S", "D"), sides, reversed(ids), strict=True
+                )
                 if side is not None
             ]
     if missing := sorted(set(models) - present):
@@ -159,7 +185,7 @@ def select_channels(
             f"the layout has no MOS device of class {', '.join(missing)}",
             {"classes": missing, "available": sorted(present)},
         )
-    _refuse_series_paths(others, leaving)
+    _refuse_third_net_paths(l2n, deck, others, leaving)
     if not selected:
         raise Refusal(
             "no_selected_channels",
@@ -186,6 +212,11 @@ def _terminal_stripe(
             {"device": device.expanded_name(), "terminal": terminal},
         )
     return found[0][0], polygons[0]
+
+
+def _stripe_key(side: int, role: str, polygon: kdb.Polygon) -> StripeKey:
+    box = polygon.bbox()
+    return (side, role, box.left, box.bottom, box.right, box.top, polygon.area())
 
 
 def conducting_channels(
@@ -219,9 +250,7 @@ def conducting_channels(
         keys = []
         for terminal, side in zip(("S", "D"), sides, strict=True):
             role, polygon = _terminal_stripe(l2n, device, terminal, sd)
-            box = polygon.bbox()
-            sides_um = (box.left, box.bottom, box.right, box.top)
-            key = (side, role, *sides_um, polygon.area())
+            key = _stripe_key(side, role, polygon)
             stripes.setdefault(key, polygon)
             keys.append(key)
             ohm = model.contact_ohm

@@ -198,6 +198,29 @@ def _scaled(entry: dict[str, Any], current_a: float) -> dict[str, Any]:
     return entry
 
 
+def _finite(value: Any) -> bool:
+    """Whether every number in ``value`` can be written as JSON."""
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, dict):
+        return all(map(_finite, value.values()))
+    if isinstance(value, list):
+        return all(map(_finite, value))
+    return True
+
+
+def _refusal(
+    network: OnResistanceNetwork,
+    code: str,
+    message: str,
+    detail: dict[str, Any] | None = None,
+) -> Refusal:
+    """A :class:`Refusal` that keeps the network's own diagnostics."""
+    refusal = Refusal(code, message, detail)
+    refusal.diagnostics += network.diagnostics
+    return refusal
+
+
 def _channel_entries(
     request: OnResistanceRequest,
     network: OnResistanceNetwork,
@@ -216,7 +239,8 @@ def _channel_entries(
             for role in roles
             if (role, "metal0") in network.cut_types
         ]
-        worst, load = max(mine, key=lambda item: item[1] / item[0].width_um)
+        # A requested class may have no finger between the port nets.
+        worst = max(mine, key=lambda item: item[1] / item[0].width_um, default=None)
         entries.append(
             _scaled(
                 {
@@ -229,9 +253,11 @@ def _channel_entries(
                     "count": len(mine),
                     "total_width_um": math.fsum(c.width_um for c, _ in mine),
                     "resistance_ohm": math.fsum(i * i * c.ohm for c, i in mine),
-                    "peak_current_a": max(i for _, i in mine),
-                    "peak_current_density_a_per_um": load / worst.width_um,
-                    "peak_at_um": list(worst.at_um),
+                    "peak_current_a": max((i for _, i in mine), default=None),
+                    "peak_current_density_a_per_um": None
+                    if worst is None
+                    else worst[1] / worst[0].width_um,
+                    "peak_at_um": None if worst is None else list(worst[0].at_um),
                 },
                 request.current_a,
             )
@@ -283,7 +309,7 @@ def report_solution(
     request: OnResistanceRequest, network: OnResistanceNetwork, dbu: float
 ) -> dict[str, Any]:
     """Solve ``network`` and render the block; :class:`Refusal` if it has no
-    solution between the two ports."""
+    solution between the two ports or a numerical check fails."""
     mesh = network.graph.edges
     edges = [(e.a, e.b, e.resistance_ohm) for e in mesh]
     edges += [(*channel.nodes, channel.ohm) for channel in network.channels]
@@ -296,12 +322,18 @@ def report_solution(
         ) from None
     if solution is None:
         source, sink = (port.name for port in request.ports)
-        refusal = Refusal(
+        raise _refusal(
+            network,
             "ports_disconnected",
             f"no conducting path joins ports {source!r} and {sink!r}",
         )
-        refusal.diagnostics += network.diagnostics
-        raise refusal
+    ohm = solution.resistance_ohm
+    if not (math.isfinite(ohm) and ohm > 0):
+        raise _refusal(
+            network,
+            "non_finite_result",
+            "the port resistance is not a positive finite number",
+        )
 
     loads = _Loads(network, dbu)
     currents = solution.edge_current_a
@@ -319,7 +351,6 @@ def report_solution(
         for pair in sorted(loads.cuts, key=lambda p: (_level(p[0]), _level(p[1])))
     ]
 
-    ohm = solution.resistance_ohm
     parts = {
         name: math.fsum(entry["resistance_ohm"] for entry in entries)
         for name, entries in (
@@ -330,8 +361,20 @@ def report_solution(
     }
     total = math.fsum(parts.values())
     error = abs(total - ohm) / ohm
+    if not error <= BALANCE_TOLERANCE:
+        raise _refusal(
+            network,
+            "dissipation_balance_failed",
+            "element dissipation does not add up to the port resistance; the "
+            "solve is not accurate enough to report",
+            {"relative_error": error if math.isfinite(error) else None},
+        )
     block = {
         **_block(request),
+        "status": "ok",
+        "resistance_ohm": ohm,
+        "voltage_v": ohm * current_a,
+        "contributions_ohm": parts,
         "ports": network.ports,
         "channels": channels,
         "open_channels": network.open_channels,
@@ -346,21 +389,10 @@ def report_solution(
         "network": {"nodes": len(node_ids), "edges": len(edges), "excitations": 1},
         "diagnostics": network.diagnostics,
     }
-    if not error <= BALANCE_TOLERANCE:
-        block["diagnostics"] = [
-            *network.diagnostics,
-            {
-                "code": "dissipation_balance_failed",
-                "message": "element dissipation does not add up to the port "
-                "resistance; the solve is not accurate enough to report",
-                "detail": {"relative_error": error},
-            },
-        ]
-        return block
-    return {
-        **block,
-        "status": "ok",
-        "resistance_ohm": ohm,
-        "voltage_v": ohm * current_a,
-        "contributions_ohm": parts,
-    }
+    if not _finite(block):
+        raise _refusal(
+            network,
+            "non_finite_result",
+            "a reported value overflows at this current or these coefficients",
+        )
+    return block
