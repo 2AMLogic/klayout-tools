@@ -564,6 +564,7 @@
         "klayout_tools.extract_spef_rc",
         "klayout_tools.extract_split_terminal",
         "klayout_tools.extract_subcircuit",
+        "klayout_tools.extract_substrate_global",
         "klayout_tools.extract_top_cell_pins",
         "klayout_tools.extract_user_deck",
         "klayout_tools.extract_warnings",

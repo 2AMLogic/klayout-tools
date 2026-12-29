@@ -26,6 +26,7 @@ from ._provenance import content_hash
 from .extract import SPICE_GLOBAL_GROUND_NODE
 from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_runset_flags import RUNSET_ENGINE
+from .extract_substrate_global import substrate_node_scope
 from .pex_body_bias import _COMBINED_BODY_BIAS, _body_bias_report, _combine_body_bias
 
 #: ``parasitics.integrity`` counters that are sums across extractions
@@ -118,10 +119,11 @@ def _combine_parasitics(blocks: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         block["substrate_dc_tie"] for block in blocks if block.get("substrate_dc_tie")
     ]
     if ties:
-        combined["substrate_dc_tie"] = {
-            **ties[0],
-            "nets": [net for tie in ties for net in tie["nets"]],
-        }
+        tied = [net for tie in ties for net in tie["nets"]]
+        combined["substrate_dc_tie"] = {**ties[0], "nets": tied}
+        if any("scope" in net for net in tied):
+            # Issue #11838: the tops can differ, so not the first top's value.
+            combined["substrate_dc_tie"]["node_scope"] = substrate_node_scope(tied)
     summaries = [
         block["integrity"]
         for block in blocks
