@@ -1,0 +1,204 @@
+"""How far a ``search`` corner got when its engine died by a signal (#11980).
+
+The crash itself is never real here: ``subprocess.run`` is a fake that writes a
+synthetic ngspice log and returns a signal's negative return code. The one
+``real_ngspice`` test pins that a normal run leaves the lines being parsed.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from helpers.subprocess_fakes import fake_completed
+from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
+from klayout_tools import sim, sim_search, sim_search_progress
+
+pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+
+def _decl(name: str) -> dict:
+    return {
+        "name": name,
+        "search": {
+            "source": "Ib",
+            "lo": 0.0,
+            "hi": 1e-3,
+            "tol": 1e-6,
+            "max_iter": 20,
+            "analysis": {"kind": "op", "args": ""},
+            "predicate": {"expr": "v(x) > 0.3"},
+        },
+    }
+
+
+def _state(k: int) -> str:
+    """The final ``print`` of search ``k``, converged, as ngspice writes it."""
+    return (
+        f"klt_s{k}_lo = 2.998046875000000e-04\n"
+        f"klt_s{k}_hi = 3.007812500000000e-04\n"
+        f"klt_s{k}_n = 1.000000000000000e+01\n"
+        f"klt_s{k}_st = 0.000000000000000e+00\n"
+        f"klt_s{k}_x = 3.007812500000000e-04\n"
+    )
+
+
+ONE = [{"name": "v", "expr": "v(x)"}, _decl("trip")]
+TWO = [_decl("first"), _decl("second")]
+
+NOT_STARTED = "; [search_not_started] "
+UNFINISHED = "; [search_unfinished] "
+FINISHED = "; [search_finished] "
+
+
+@pytest.mark.parametrize(
+    "spec, log, token, says",
+    [
+        (ONE, "", NOT_STARTED, "no search starting"),
+        (ONE, "No. of Data Rows : 1\n", NOT_STARTED, "before the first probe"),
+        (ONE, "klt_s0_begin\n", UNFINISHED, "search 'trip' started"),
+        # A print cut short (no `st` yet) is not a printed state.
+        (ONE, "klt_s0_begin\nklt_s0_lo = 1e-4\n", UNFINISHED, "'trip' started"),
+        (ONE, "klt_s0_begin\n" + _state(0), FINISHED, "('trip')"),
+        (
+            TWO,
+            "klt_s0_begin\n" + _state(0) + "klt_s1_begin\n",
+            UNFINISHED,
+            "search 'second' started but its final state was not printed",
+        ),
+        (
+            TWO,
+            "klt_s0_begin\n" + _state(0),
+            UNFINISHED,
+            "search 'second' is unfinished",
+        ),
+        # The first search's state was lost: the later marker still locates it.
+        (TWO, "klt_s0_begin\nklt_s1_begin\n", UNFINISHED, "'second' started"),
+        (TWO, _state(0) + _state(1), FINISHED, "('first', 'second')"),
+    ],
+)
+def test_clause_states_only_what_the_output_shows(spec, log, token, says):
+    clause = sim_search_progress.killed_clause(spec, log)
+
+    assert clause.startswith(token)
+    assert says in clause
+    assert ("came after" in clause) is (token == FINISHED)
+
+
+def test_unfinished_clause_names_the_searches_that_did_report():
+    log = "klt_s0_begin\n" + _state(0) + "klt_s1_begin\n"
+
+    clause = sim_search_progress.killed_clause(TWO, log)
+
+    assert clause.endswith("(state printed for 'first')")
+
+
+def test_no_search_entry_has_no_clause_and_no_marker():
+    spec = [{"name": "v", "expr": "v(x)"}]
+
+    assert sim_search_progress.killed_clause(spec, "klt_s0_begin\n") == ""
+    assert sim_search.control_lines(spec) == []
+
+
+def test_each_search_is_marked_once_ahead_of_its_first_probe():
+    lines = [line.strip() for line in sim_search.control_lines(TWO)]
+
+    first, second = (lines.index(f"echo klt_s{k}_begin") for k in (0, 1))
+    assert lines.count("echo klt_s0_begin") == lines.count("echo klt_s1_begin") == 1
+    assert first < lines.index("op") < second
+    assert second < lines.index("op", second)
+
+
+# -- wired into run_sim ------------------------------------------------------ #
+
+
+def _request(tmp_path: Path, measurements: list[dict], **options) -> str:
+    (tmp_path / "body.spice").write_text("V1 in 0 1\nIb 0 x 0\nR1 x 0 1k\n")
+    path = tmp_path / "request.json"
+    path.write_text(
+        json.dumps(
+            {
+                "netlist": "body.spice",
+                "backend": "local",
+                "analysis": {"kind": "op", "args": ""},
+                "measurements": measurements,
+                "options": {"keep_artifacts": False, **options},
+            }
+        )
+    )
+    return str(path)
+
+
+def _killed(tmp_path, monkeypatch, measurements, log, returncode=-11):
+    """``run_sim`` over one corner whose engine leaves ``log`` and dies."""
+    real_run = sim.subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if "-o" not in cmd:
+            return real_run(cmd, *args, **kwargs)
+        Path(cmd[cmd.index("-o") + 1]).write_text(log)
+        return fake_completed("** ngspice-99\n", returncode=returncode)
+
+    monkeypatch.setattr(sim.subprocess, "run", fake_run)
+    (corner,) = sim.run_sim(_request(tmp_path, measurements))["corners"]
+    (diagnostic,) = [d for d in corner["diagnostics"] if d["code"] == "engine_killed"]
+    return corner, diagnostic["message"]
+
+
+@pytest.mark.parametrize(
+    "log, token",
+    [
+        ("", NOT_STARTED),
+        ("klt_s0_begin\n", UNFINISHED),
+        ("klt_s0_begin\n" + _state(0), FINISHED),
+    ],
+)
+def test_run_sim_reports_the_phase(tmp_path, monkeypatch, log, token):
+    corner, message = _killed(tmp_path, monkeypatch, [_decl("trip")], log)
+
+    assert message.startswith("ngspice was killed by SIGSEGV")
+    assert token in message
+    assert corner["status"] == "error"
+
+
+def test_converged_bracket_on_a_killed_corner_stays_an_error(tmp_path, monkeypatch):
+    log = "klt_s0_begin\n" + _state(0)
+
+    corner, message = _killed(
+        tmp_path, monkeypatch, [_decl("trip")], log, returncode=-6
+    )
+
+    assert corner["engine_killed_by_signal"] == "SIGABRT"
+    assert corner["status"] == "error"
+    assert corner["measurements"][0]["search"]["converged"] is True
+    # The clause precedes the quoted output, which stays last.
+    assert message.index(FINISHED) < message.index("; last output:")
+
+
+def test_message_without_a_search_is_unchanged(tmp_path, monkeypatch):
+    spec = [{"name": "vx", "expr": "v(x)"}]
+
+    _, message = _killed(tmp_path, monkeypatch, spec, "klt_s0_begin\n")
+
+    assert "[search_" not in message
+    assert message.startswith(
+        "ngspice was killed by SIGSEGV (not by the harness timeout) -- e.g. the "
+        "OOM killer, a host reaper, or a reclaimed worker; pool width 1"
+    )
+
+
+@_SKIP_NO_NGSPICE
+def test_real_ngspice_log_carries_the_lines_the_clause_reads(tmp_path):
+    spec = [_decl("first"), _decl("second")]
+    request = _request(tmp_path, spec, keep_artifacts=True)
+
+    (corner,) = sim.run_sim(request, artifacts_dir=str(tmp_path / "out"))["corners"]
+
+    assert corner["status"] == "pass", corner["diagnostics"]
+    log = Path(corner["artifacts"]["log"]).read_text()
+    assert (
+        log.index("klt_s0_begin") < log.index("klt_s0_st") < log.index("klt_s1_begin")
+    )
+    assert sim_search_progress.killed_clause(spec, log).startswith(FINISHED)
