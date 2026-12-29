@@ -4063,6 +4063,10 @@ All eight share one contract:
   report only names (`klt lvs`, `klt extract`, `klt synthesize`) adds a third
   value, `"unverifiable"` (exit `4`): a recorded digest whose file cannot be
   read, with no drift among the checks that could be made (issue #10946).
+  `klt equiv` uses it for one digest, the elaboration one it asks Yosys to
+  recompute: if that fails or times out, the entry carries `status:
+  "unverifiable"` and a `reason` (issue #12009). Its other checks read a
+  missing file as `"drifted"`.
 - **`klt lvs --check` echoes the committed report's own verdict (issue
   #11112).** `klt lvs` is the one verb whose fresh report reuses the check's
   own `status` token for a different question: a committed `mismatch`
@@ -5288,6 +5292,10 @@ The `partial` block identifies the retained generic netlist and statistics.
 Under cheap `--check` it exits `4` with `status: "unverifiable"` when the
 report records a `netlist_sha256` whose netlist cannot be read and no check
 drifted (issue #10946).
+
+Under cheap `--check`, `klt equiv` exits `4` with `status: "unverifiable"`
+when it cannot recompute a recorded `elaboration_hash` (issue #12009). That
+case used to exit `3` with `status: "drifted"`.
 
 **The exit-code contract is additive, and a consumer must treat it that way.**
 A command may ship a new code above `2` in a later release for an outcome
