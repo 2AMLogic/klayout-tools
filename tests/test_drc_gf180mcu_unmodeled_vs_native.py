@@ -92,14 +92,13 @@ def test_native_aliases_resolve_to_deck_rules():
 
 
 def test_issue_reproductions_are_disclosed():
-    """The ids the native runset reports on generated cells that read `clean`."""
+    """The ids the native runset reports on generated cells that read `clean`.
+    The `PRES.*` ids it reported before issue #10168 are transcribed since
+    #11191, so they are no longer disclosed but checked."""
     disclosed = {
         "DF.9",
         "DF.18",
         "PP.9",
-        "PRES.1",
-        "PRES.5",
-        "PRES.6",
         "DCF.1b",
         "PL.8",
         "DBU",
@@ -107,6 +106,11 @@ def test_issue_reproductions_are_disclosed():
     disclosed |= {f"M{n}.4" for n in range(1, 6)}
     assert disclosed <= UNMODELED
     assert not disclosed & IMPLEMENTED
+    assert {
+        f"{chapter}.{n}"
+        for chapter in ("PRES", "LRES")
+        for n in "1 2 3 4 5 6 7 9a 9b".split()
+    } <= IMPLEMENTED
 
 
 def test_approximated_siblings_of_aliased_ids_stay_listed():

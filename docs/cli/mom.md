@@ -39,7 +39,12 @@ output into the standard RF two-port network representation, referenced to
 a chosen pair of reference planes and reference impedances. This is Phase 2b
 of the same epic, delivered by
 [#894](https://github.com/2AMLogic/klayout-tools/issues/894) — see "Port
-definition and de-embedding" below.
+definition and de-embedding" below. On a lone series winding the same
+`ports` array instead reports a **two-port winding result** — S-parameters,
+port Q, its peak and the self-resonant frequency, from the series impedance
+and the layered shunt combined — delivered by
+[#10061](https://github.com/2AMLogic/klayout-tools/issues/10061); see
+"Two-port winding result" below.
 
 ```
 klt mom <file> <spec> [--top <cell>] [--format text|json] [--touchstone <path>]
@@ -549,8 +554,9 @@ the shared envelope (`schema_version`, error shape, exit codes).
 | `filament_count`          | integer           | **Only present when `compute_inductance: true`.** Total PEEC filament count across every conductor (informational, mirrors `panel_count`). |
 | `segment_size_um`         | number            | **Only present for a requested full-wave sweep.** Resolved full-wave axial segment size — the spec's value, or the `5.0` default. |
 | `full_wave_segment_count` | integer           | **Only present for a requested full-wave sweep.** Total axial segment count across every conductor for the full-wave mesh (informational, mirrors `panel_count`/`filament_count`; identical at every swept frequency). |
-| `full_wave_sweep`         | array\<object\>   | **Only present for a requested full-wave sweep.** One entry per requested frequency, in the same order — see "Full-wave frequency sweep" below. Each entry additionally gains an `s_parameters` field when `ports` is set — see "Port definition and de-embedding" below. |
-| `ports`                   | array\<object\>   | **Only present when the spec sets a two-entry `ports` array.** Echoes the resolved port config (`position_um`/`reference_impedance_ohm`, defaults applied) — see "Port definition and de-embedding" below. |
+| `full_wave_sweep`         | array\<object\>   | **Only present for a requested full-wave sweep.** One entry per requested frequency, in the same order — see "Full-wave frequency sweep" below. Each entry additionally gains an `s_parameters` field when `ports` is set — see "Port definition and de-embedding" below — and a `winding_two_port` field when `ports` addresses a lone series winding — see "Two-port winding result" below. |
+| `ports`                   | array\<object\>   | **Only present when the spec sets a two-entry `ports` array.** Echoes the resolved port config (`position_um`/`reference_impedance_ohm`, defaults applied; `position_um` absent on a winding's terminal ports) — see "Port definition and de-embedding" and "Two-port winding result" below. |
+| `winding_two_port_summary` | object           | **Only present when `ports` addresses a lone series winding** (see "Two-port winding result" below). `sweep_min_hz` and `sweep_max_hz` give the sweep's coverage; `port_q_peak`, `port_q_peak_frequency_hz`, `port_q_peak_bracket_hz`, `self_resonant_frequency_hz` and `self_resonant_bracket_hz` report the port-Q peak and the first `Im Z` crossing, each `null` (not extrapolated) when consecutive samples do not bracket it. |
 | `stackup_from_pdk`        | object            | **Only present when the spec's `stackup_from_pdk` object actually drove the resolved stackup** (an explicit `stackup[]` wins and this stays absent). `{"pdk", "root", "corner", "conductors"}` — the resolved PDK variant, absolute install root, resolved corner, and the expanded per-conductor entries used, for reproducibility (#1617). See "Deriving a `stackup` from an installed PDK" above. |
 | `shunt_only` | boolean | Present for a dielectric stack. Echoes the resolved sweep setting (default `false`). |
 | `shunt_sweep` | array of objects | Present for a dielectric stack. Complex capacitance (fF) and admittance (S) per requested frequency, in input order. See "Dielectric and substrate layers" above. |
@@ -1007,23 +1013,111 @@ The terminal-impedance contract, in full:
 - **Corners** follow the static solver's volume-conserving centreline
   convention. Different legs of one winding use their true centre-to-centre
   distance; the thin-wire regularisation applies only inside a leg.
-- **No line quantities, no ports.** A winding is not a uniform line, so no
-  `characteristic_impedance_*`, `attenuation_np_per_m` or `phase_rad_per_m`
-  are reported. A request that combines a winding with `ports`
-  (S-parameters, de-embedding, Touchstone export) is **rejected** with an
-  explicit error: a port position is an offset along one straight axial
-  span, and no path-port contract has been validated.
+- **No line quantities; terminal ports instead.** A winding is not a
+  uniform line, so no `characteristic_impedance_*`, `attenuation_np_per_m`
+  or `phase_rad_per_m` are reported, and a line port's `position_um` has no
+  meaning on it. A lone winding with `ports` takes the **two-port winding
+  result** below (its terminals are its ports); a winding beside other
+  conductors combined with `ports` is **rejected** with an explicit error,
+  since the model takes one winding alone.
 
 Validation: `native/mom/src/fullwave.rs` and
 `native/mom/src/fullwave/tests/winding.rs` (L = sum of perpendicular legs;
-U = signed-leg reduction; mutual-sign agreement; port rejection; the exact
-same-run kernel and the benchmark spiral's mesh convergence),
+U = signed-leg reduction; mutual-sign agreement; port rejection for a
+winding beside other conductors; the exact same-run kernel and the benchmark
+spiral's mesh convergence),
 `tests/test_mom_fullwave_validation.py` (low-frequency limit against the
 static series inductance of #2729, refinement convergence, the benchmark
 spiral at the two-port example's meshes) and
 `tests/test_mom_cross_validation.py` (bent-path driving-point impedance
 against NEC2++); numbers in `docs/design/mom-validation.md` and
 `docs/design/mom-cross-validation.md`.
+
+### Two-port winding result
+
+A lone series winding with a two-entry `ports` array — over a `stackup`
+with dielectric layers — is **not** de-embedded like a line: its ports are
+its two terminals, and `klt mom` reports a two-port network combining what
+the frequency sweep, the substrate eddy correction and the layered shunt
+each give for the winding
+([#10061](https://github.com/2AMLogic/klayout-tools/issues/10061), phase 4
+of the layered-substrate epic
+[#10057](https://github.com/2AMLogic/klayout-tools/issues/10057)). The
+model is `native/mom/src/two_port.rs`.
+
+- **Terminals and reference planes.** A winding is one conductor with two
+  terminals, the ends of its canonical traversal ("Series windings (static
+  solve)" above). Port 1 is the terminal the traversal starts from, port 2
+  the one it ends at; the terminals are the reference planes. A `ports`
+  entry here takes only `reference_impedance_ohm` (default 50 Ω) and **no
+  `position_um`**: there is no shared axis to offset along.
+- **The network.** Between the terminals the series branch is
+  `Zs = R_dc + Z_fw[0][0] + Z_sub[0][0]`: the winding's leg-by-leg DC
+  resistance (the static solve's `resistance_ohm`, from
+  `conductivity_S_per_m`), the retarded partial self impedance of the
+  sweep and the substrate eddy-current correction ("Substrate eddy-current
+  correction" above), which carries the ground-plane image. The winding's
+  whole layered shunt admittance `Y = jωC*` (`shunt_sweep[*][0][0]`,
+  "Reading the layered results" above) is **split equally between the two
+  terminals** — the shunt-distribution model: the winding is one conductor,
+  so its charge is solved on every drawn box's panel mesh and reported as
+  one lumped admittance. That is the classic pi network — `Zs` between the
+  ports, `Y/2` from each port to the reference node — where the reference
+  node is the stack's ground plane, or the potential at infinity without
+  one. S-parameters follow from the pi network's ABCD matrix by the same
+  conversion the line ports use, at each port's own
+  `reference_impedance_ohm`; the network is reciprocal and symmetric.
+- **Port Q and self-resonance.** The one-port driving-point impedance is
+  read with **port 2 grounded** — the winding's far terminal tied to the
+  reference node, the one-terminal-grounded convention of inductor Q and
+  SRF measurements: `Z = Zs / (1 + Zs Y / 2)`, the series branch in
+  parallel with the near end's shunt half. `port_q = Im Z / Re Z`, positive
+  and rising while the winding is inductive, negative above self-resonance.
+  The **self-resonant frequency** is the first crossing of `Im Z` from
+  positive to non-positive, linearly interpolated between its two
+  bracketing samples; the **port-Q peak** is the interior sample whose
+  `port_q` exceeds both neighbours and is the largest such, at that
+  sample's frequency. Each is reported with the samples that bracket it,
+  or `null` when the sweep does not bracket it — never an extrapolated
+  value.
+- **JSON.** Each `full_wave_sweep` entry gains `s_parameters` and a
+  `winding_two_port` object (`series_impedance_real_ohm` /
+  `series_impedance_imag_ohm`, `shunt_admittance_real_s` /
+  `shunt_admittance_imag_s`, `driving_point_impedance_real_ohm` /
+  `driving_point_impedance_imag_ohm`, `port_q`); the report gains
+  `winding_two_port_summary`. No existing field or layout changes, and a
+  sweep without `ports` is exactly as before.
+- **Touchstone.** The `.s2p` option and data lines are unchanged in form.
+  The leading comments additionally name the terminals and the termination,
+  give the port Q at every swept frequency with the sweep's coverage, and
+  report the Q peak and the SRF with units and brackets — or state that the
+  sweep did not bracket them.
+- **Refused, with the condition named:** no dielectric layers in the
+  `stackup` (no shunt, no return path); no `conductivity_S_per_m` on the
+  winding (no DC resistance, so no Q); a `position_um` on a terminal port;
+  a port count other than two; a non-positive `reference_impedance_ohm`; a
+  `frequencies_hz` list that is not strictly ascending (the Q peak and the
+  SRF are read between neighbouring samples); a winding drawn with polygon
+  outlines (its shunt would be charged on each outline's bounding box while
+  its series path reads the outline — draw it as boxes); and a winding beside
+  other conductors.
+- **What it omits.** No skin effect (`R_dc` only), no distributed
+  treatment along the path (the shunt is lumped at the two ends), no
+  turn-to-turn capacitance beyond what the panel solve gives the winding
+  as a whole, no retardation in the shunt or the substrate term, and no
+  underpass or other conductor beside the winding. The mesh limits of the
+  sweep and of the two layered solves still apply; the lossy stack's
+  kernels are integrated per cell or panel pair and per frequency, so a
+  fine mesh over a conductive substrate is expensive.
+
+Validation: `native/mom/src/two_port/tests/` (closed-form limits: the
+low-frequency series element is `R_dc + jωL`; reciprocity and passivity
+through the eigenvalues of `I − SᴴS`; a lossless substrate adds no loss;
+the summary never extrapolates) and
+`tests/test_mom_winding_two_port.py` (the two-turn benchmark spiral over
+the `examples/em/substrate_eddy` wafer: finite S-parameters, an interior Q
+maximum and a first reactance crossing, each bracketed; the refusals; the
+Touchstone comments); numbers in `docs/design/mom-validation.md`.
 
 ### Worked example: two-wire transmission line
 
@@ -1088,11 +1182,14 @@ geometric scope of its own.
 }
 ```
 
-- `position_um` (required, number) — this port's reference-plane location,
-  in micrometers, along the full-wave solve's shared current-flow axis. Must
-  lie within `[axis_lo_um, axis_hi_um]` of the modeled bar span (the
-  conductors' shared axial extent) — a port outside the modeled geometry has
-  nothing to de-embed against.
+- `position_um` (required on a transmission line's ports, number) — this
+  port's reference-plane location, in micrometers, along the full-wave
+  solve's shared current-flow axis. Must lie within `[axis_lo_um,
+  axis_hi_um]` of the modeled bar span (the conductors' shared axial
+  extent) — a port outside the modeled geometry has nothing to de-embed
+  against. The two terminal ports of a lone series winding omit it ("Two-port
+  winding result" above): their reference planes are the winding's own
+  terminals, and a `position_um` there is rejected.
 - `reference_impedance_ohm` (optional, number, default `50.0`) — this port's
   reference impedance, ohms (real, positive). The standard RF convention
   (50 ohm) if omitted.
@@ -1189,6 +1286,12 @@ therefore:
 `--touchstone` also raises a clear `MomError` if the report has no
 S-parameters at all — i.e. the spec file did not set `ports`.
 
+For a two-port winding report ("Two-port winding result" above) the option
+and data lines are the same; the leading comments additionally report the
+port Q at every swept frequency, the Q peak and the self-resonant frequency
+with units, brackets and the sweep's coverage — or say that the sweep did
+not bracket them.
+
 ```console
 $ klt mom loop.gds loop.mom.json --touchstone loop.s2p
 ...
@@ -1252,7 +1355,12 @@ against the native solver directly.
   `frequencies_hz` is rejected with a clear error.
 - **More or fewer than two conductors.** Same restriction the
   characteristic-impedance/propagation-constant derivation already has —
-  `ports` requires exactly two conductors.
+  `ports` requires exactly two conductors, **or** a lone series winding,
+  whose ports are its terminals ("Two-port winding result" above). A
+  winding beside other conductors, a terminal port with a `position_um`, a
+  winding without dielectric layers or without `conductivity_S_per_m`, and
+  a winding drawn as polygon outlines are each rejected with the condition
+  named.
 
 ## Worked example: parallel plate
 
@@ -1473,9 +1581,10 @@ oracles), for the exact geometry and measured accuracy.
   canonical two-port transmission-line case — the same two-conductor
   restriction the characteristic-impedance/propagation-constant derivation
   already has. A general N-port network (more than two conductors/ports) is
-  not supported. A request combining a series winding with `ports` is
-  rejected with a diagnostic — see "Series windings in the frequency sweep"
-  above. Phase 2b of epic #701
+  not supported. A lone series winding with `ports` reports the two-port
+  winding model instead of a de-embedded line ("Two-port winding result"
+  above); a winding beside other conductors with `ports` is rejected with a
+  diagnostic. Phase 2b of epic #701
   ([#894](https://github.com/2AMLogic/klayout-tools/issues/894)) delivered
   the two-port case.
 - **Series-winding restrictions.** A connected, non-branching winding
@@ -1486,13 +1595,18 @@ oracles), for the exact geometry and measured accuracy.
   45-degree segments" above,
   [#9434](https://github.com/2AMLogic/klayout-tools/issues/9434)); for it,
   non-45-degree angles, varying width, angled end caps, and a conductor that
-  mixes boxes with polygons are rejected. A winding
-  combined with `ports` is rejected and reports no `Z0`/`gamma`/S-parameters.
-  The sweep gives series `Z` only (no shunt C or self-resonance), wants
-  cells that resolve the pitch between turns (the wire radius no longer
-  matters, #11726), carries the documented 5.5% thin-wire vs PEEC
-  kernel offset, and is valid only well below self-resonance (`k*length`
-  of order 1 or less).
+  mixes boxes with polygons are rejected. A winding never reports
+  `Z0`/`gamma`. Its sweep alone gives series `Z` only (no shunt C or
+  self-resonance); with terminal `ports` over a stackup, the two-port
+  winding result ("Two-port winding result" above) covers one box-drawn
+  winding with a DC resistance — its series `Z`, the substrate correction
+  and the layered shunt as a pi network at the terminals, giving
+  S-parameters, port Q, the Q peak and the SRF — and omits skin effect, a
+  distributed path, inter-turn capacitance beyond the panel solve's whole-
+  winding shunt, and any conductor beside the winding. The series sweep
+  needs cells that resolve the pitch between turns (#11726) and carries
+  the documented 5.5% thin-wire vs PEEC kernel offset. Read the series-only
+  result well below self-resonance, with `k * length` of order 1 or less.
 - **PEEC inductance/resistance and the full-wave solve are both
   bar-shaped-conductors-only (MVP).** See "PEEC inductance/resistance"
   above's "bar-shaped-conductor MVP restriction" — a materially narrower
@@ -1562,7 +1676,7 @@ analogous cap on the full-wave solve's axial mesh.
 | Exit code | Meaning                                                                                   |
 | --------- | ------------------------------------------------------------------------------------------ |
 | `0`       | Success — the capacitance matrix (and, if requested, the PEEC inductance/resistance, the full-wave sweep, and/or de-embedded S-parameters) was computed and returned. |
-| `1`       | Failed to run: layout/spec file not found or unreadable, a `stackup` entry matched no shapes, ambiguous top cell (pass `--top`), the `klt_mom_native` extension is not installed, or a solver-level failure (e.g. a singular potential-coefficient matrix, the panel-count guard above, a `compute_inductance: true`/full-wave conductor that does not satisfy the shared bar-shape scope, a missing `conductivity_S_per_m`, a non-positive `frequencies_hz` entry, an invalid or ambiguous dielectric layer (see "Dielectric and substrate layers" above), the filament-count/segment-count guards above, or (see "Port-related error paths" above) a `ports` array with other than exactly two entries, a port position outside the modeled bar span, non-ascending port positions, `ports` set without `frequencies_hz`, or `ports` set on other than exactly two conductors); also `--touchstone` passed to a report with no S-parameters, differing per-port `reference_impedance_ohm` (see "Exporting Touchstone (`.s2p`)" above), or a `--touchstone` path that could not be written. |
+| `1`       | Failed to run: layout/spec file not found or unreadable, a `stackup` entry matched no shapes, ambiguous top cell (pass `--top`), the `klt_mom_native` extension is not installed, or a solver-level failure (e.g. a singular potential-coefficient matrix, the panel-count guard above, a `compute_inductance: true`/full-wave conductor that does not satisfy the shared bar-shape scope, a missing `conductivity_S_per_m`, a non-positive `frequencies_hz` entry, an invalid or ambiguous dielectric layer (see "Dielectric and substrate layers" above), the filament-count/segment-count guards above, or (see "Port-related error paths" above) a `ports` array with other than exactly two entries, a port position outside the modeled bar span, non-ascending port positions, `ports` set without `frequencies_hz`, `ports` set on other than exactly two conductors, or a two-port winding request the model cannot represent — see "Two-port winding result" above); also `--touchstone` passed to a report with no S-parameters, differing per-port `reference_impedance_ohm` (see "Exporting Touchstone (`.s2p`)" above), or a `--touchstone` path that could not be written. |
 | `2`       | Usage error (argparse) — missing/invalid arguments.                                        |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

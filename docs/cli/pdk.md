@@ -1164,7 +1164,7 @@ The following fields describe the host running this command:
 | `identity.variant` | Resolved PDK variant. |
 | `identity.models[]` | One row per declared library with `name`, portable `path` and `scope`, `present`, and the SHA-256 hex digest of its bytes. External files have `path: null`; missing files have `present: false` and `sha256: null`. |
 | `expectation` | With `--expect`, differences in `missing_from_pins`, `extra_pins`, and `digest_mismatches`. All three arrays are empty on a match. Otherwise this field is null when no pins were requested. |
-| `load_probe` | With `--load-probe` and a nonempty set, the resolved ngspice's `engine_version`, `engine_build.binary_sha256`, and per-model `name`, `loaded`, new registered `devices` and failure `reason`. Otherwise null. |
+| `load_probe` | With `--load-probe` and a nonempty set, the resolved ngspice's `engine_version`, `engine_build.binary_sha256` (with `binary_kind` and, for a launcher script, `launcher_target` / `launcher_target_sha256`, as `klt sim` reports them -- "Which file `binary_sha256` covers" in [sim.md](sim.md)), and per-model `name`, `loaded`, new registered `devices` and failure `reason`. Otherwise null. |
 
 Digest-only verification works without ngspice. The optional probe starts
 ngspice with `-n -b` in a fresh directory and home. It compares each
