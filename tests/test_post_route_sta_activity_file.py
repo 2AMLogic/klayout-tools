@@ -2,9 +2,9 @@
 ``constraints.power_activity_file`` (issue #12032).
 
 The hermetic half pins the request checks, the emitted Tcl, the
-``power_basis`` response and ``--check``. The live half (``-m live_openroad``) pins the engine behaviour
-the design rests on: an internal net recorded by its net name alone moves
-``estimated_power_mw``.
+``power_basis`` response and ``--check``. The live half (``-m live_openroad``)
+pins the engine behaviour the design rests on: an internal net recorded by its
+net name alone moves ``estimated_power_mw``.
 
 The file readers are tested in ``test_sta_activity_file_parsers.py``, and the
 emitted net walk runs in ``test_post_route_sta_activity_walk.py``.
