@@ -41,7 +41,7 @@ from typing import Any
 from . import env_provenance_repo, output_lock
 from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_check as _place_and_route_check
-from . import place_and_route_checkpoints as _checkpoints  # issue #11979
+from . import place_and_route_checkpoint_run as _checkpoints  # issue #11979
 from . import place_and_route_fence_audit as _fence_audit  # issue #11303
 from . import place_and_route_fence_release as _fence_release
 from . import place_and_route_lef_warnings as _lef_warnings  # issue #10982

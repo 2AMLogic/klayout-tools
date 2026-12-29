@@ -1446,6 +1446,7 @@
         "klayout_tools.place_and_route_power_supplies",
         "klayout_tools.place_and_route_reports",
         "klayout_tools.place_and_route_completeness",
+        "klayout_tools.place_and_route_checkpoint_run",
         "klayout_tools.place_and_route_checkpoints",
         "klayout_tools.place_and_route_detailed_route",
         "klayout_tools.place_and_route_progress",
