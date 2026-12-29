@@ -1033,6 +1033,24 @@ digest. Missing, malformed or different evidence yields `unverified`.
 The simulator's application of the file remains unverified for every job.
 The observed worker values remain in `worker_environment.ngspice_init`.
 
+On a collected `batch` corner report that `runner` block also carries
+`observed` ([#11663](https://github.com/2AMLogic/klayout-tools/issues/11663)):
+the worker's own `{source, lines, sha256}` when every job of the run — the one
+job, or each `fleet[]` member — reported the same observation, so a reader
+gets the observed `source` and `sha256` without walking `environment.remote`.
+It is `null` when the jobs disagree, any is unobserved (missing, legacy,
+malformed) or `--collect-partial` left a shard uncollected
+(`unfinished_shards[]`): no one member's value stands for the whole run and no
+client value — request lines or the client's `$HOME` — is substituted; the
+per-job blocks stay on `environment.remote.worker_environment.ngspice_init`
+and `environment.remote.fleet[].worker_environment.ngspice_init`. The jobs are
+those of [Batch job records](#batch-job-records): a block with no job record
+contributes nothing. Corners `--resume` reused count too, even when
+`environment.remote` no longer names the job that ran them: the checkpoint and
+completion record keep each corner's observation, and a reused corner with none
+recorded (including from an older record) makes `observed` `null`. The
+`remote` (SSH) backend carries no `observed`.
+
 Two stderr warnings (stdout JSON unaffected, silent when no
 `$HOME/.spiceinit` exists): the run **inherits** an ambient `$HOME/.spiceinit`
 (declare `options.ngspice_init` to make the request self-contained), or klt's
@@ -1043,6 +1061,21 @@ emits the **replaced** warning once on the executing host when klt generates
 an init for a pending deck, whether from a thread pin or declared lines.
 A fully resumed deck run is silent
 ([#9950](https://github.com/2AMLogic/klayout-tools/issues/9950)).
+
+A collected corner-mode ngspice `batch` run adds a third, **no init file**
+([#11663](https://github.com/2AMLogic/klayout-tools/issues/11663)): one
+`klt: warning:` on stderr when any job's worker reported
+`worker_environment.ngspice_init.source: "none"` and the request declared
+no `options.ngspice_init`. The worker read no user init file. The job of a
+corner `--resume` reused counts, so a separately resumed or replayed run warns
+too. `--batch-set` warns once per member across automatic retries. A batch
+replay of decks minted under a client-side init file is only comparable to
+its source when the same lines are declared. The warning names
+`options.ngspice_init` and no path (never the client's `$HOME`); unit statuses,
+the exit code and stdout JSON are unchanged. It is absent when lines are
+declared, when no job reported `none` (unknown, `request`, `thread_pin` or
+`home`), for xyce, and on every other backend -- the local backend's
+`source: "none"` stays silent, since there the report itself says so.
 
 ### Transient noise coverage (ngspice, [#2985](https://github.com/2AMLogic/klayout-tools/issues/2985))
 
@@ -6349,7 +6382,7 @@ contents), size-capped, serialised with a JSON encoder, errors recorded as
 | --- | --- |
 | `capture` | `ok`, `absent` (older worker, no artifact, poll timeout) or `malformed`. When not `ok`, preflight observations are `null`. The worker's simulation report supplies `ngspice_init` and `threads_per_worker` independently. |
 | `simulator` | `requested_binary`, `binary_source` (`request` / `KLT_NGSPICE_BINARY` / `PATH`), `selected_path` (binary actually selected on the worker), `version_banner` (full `--version` text, bounded to 2000 chars), `version_probe` (`ok` / `timeout` / `exit_N` / `error` / `unavailable`). Regular ngspice batch captures include `binary_sha256` when the worker resolves the executable — corner and deck-list requests alike ([#11629](https://github.com/2AMLogic/klayout-tools/issues/11629)). It is a lowercase SHA-256 digest, or `null` if hashing failed. Older captures, unresolved executables and Xyce requests omit the key. |
-| `ngspice_init` | Issue #6045. Corner-mode worker report's `{source, lines, sha256}` (on a deck-list report, issue #9908: the worker's deck report's block, `null` when the worker generated no init or reported none): path-free `source` is `request`, `thread_pin`, `home` or `none`; `lines` is retained only for klt-written `request`/`thread_pin` files, never home contents. Digest is `sha256:<hex>` (`null` for `none`). Missing/legacy, Xyce or malformed observations are `null`. Collected from the worker's simulation report after execution, independently of preflight `capture`, including recovered failed jobs and each fleet shard (for a deck-list job killed before its report, from the `launch` block of the pool record it wrote before its first unit, [#11552](https://github.com/2AMLogic/klayout-tools/issues/11552)). Init lines are bounded to 256 entries, 2000 characters per entry and 32768 characters total including newlines; oversized content is rejected as `null`, never truncated beside its full-file digest. On a deck list whose runner `klt` is `0.10.0` up to, not including, `0.10.8` the worker records no block at all ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): the field is `null` and the report carries `batch_deck_ngspice_init_unrecorded` naming the gap and the runner version -- the client never fills a block in from the request. The client's `environment.ngspice_init.source` remains `runner`; SSH and deck-mode provenance are outside this field's scope. |
+| `ngspice_init` | Issue #6045. Corner-mode worker report's `{source, lines, sha256}` (on a deck-list report, issue #9908: the worker's deck report's block, `null` when the worker generated no init or reported none): path-free `source` is `request`, `thread_pin`, `home` or `none`; `lines` is retained only for klt-written `request`/`thread_pin` files, never home contents. Digest is `sha256:<hex>` (`null` for `none`). Missing/legacy, Xyce or malformed observations are `null`. Collected from the worker's simulation report after execution, independently of preflight `capture`, including recovered failed jobs and each fleet shard (for a deck-list job killed before its report, from the `launch` block of the pool record it wrote before its first unit, [#11552](https://github.com/2AMLogic/klayout-tools/issues/11552)). Init lines are bounded to 256 entries, 2000 characters per entry and 32768 characters total including newlines; oversized content is rejected as `null`, never truncated beside its full-file digest. On a deck list whose runner `klt` is `0.10.0` up to, not including, `0.10.8` the worker records no block at all ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): the field is `null` and the report carries `batch_deck_ngspice_init_unrecorded` naming the gap and the runner version -- the client never fills a block in from the request. The client's `environment.ngspice_init.source` remains `runner`, and that block's `observed` carries this value when every job of the run reported the same one ([#11663](https://github.com/2AMLogic/klayout-tools/issues/11663); `null` when they differ or any is unobserved, and a `none` here on a request without `options.ngspice_init` warns once on stderr -- see "What was in effect is recorded"); SSH and deck-mode provenance are outside this field's scope. |
 | `model_inputs` | Under `options.stage_model_inputs`: `[{name, sha256}]` digests of the staged model files in `$EDA_INPUT_DIR` -- a sample bounded to the first 64 files; `model_inputs_closure` covers the rest. `null` otherwise or when an older worker does not report it. Lifted to `environment.remote.runner_model_inputs`. **Staged files only**: a runner-resolved, image-baked `.osdi` (issue #3819) is never staged, so it can never appear here -- its digest is `environment.remote.runner_osdi_preload` instead. |
 | `model_inputs_closure` | Under `options.stage_model_inputs` (issue #10090): `{count, sha256}` -- how many staged files the worker hashed (every one, up to the stager's 512-file cap) and a SHA-256 over their sorted `(name, sha256)` pairs, which `pdk_stamp_comparison` recomputes from `environment.staged_model_inputs`. `null` otherwise, from an older worker, or when any file failed to hash. |
 | `pdk` | `variant` is the requested PDK and `root` is the worker’s `$PDK_ROOT`. The worker probes `$PDK_ROOT/<variant>/SOURCES` for the revision stamp. It reports `stamp_scheme: "sources-sha256"`, the digest in `stamp_sha256`, and bounded text in `stamp_text`. If that file is unreadable, the store marker supplies `stamp_scheme: "store-version-sha256"`, the SHA-256 of its trimmed version string, and `stamp_text: "store:<version>"` -- read from the PDK the worker resolved, by the same nearest-marker rule as `install` (inside the variant tree, then beside its real path; a nearer marker that is present but unusable is not skipped, issue #10102), or, with no resolved tree, from the parent of the real path of `$PDK_ROOT/<variant>` (issue #5318). Stamp fields are `null` when neither probe yields a revision. Under `options.stage_model_inputs`, `models_staged` is true. The worker reports `stamp_scope` as `image` when models are staged or when a deck’s `.include` or `.lib` closure stages one of that unit’s declared `inputs[]` (issue #7981). Otherwise `stamp_scope` is `executed`. The worker also reports `install` and `store_layout` for the PDK it discovers. |

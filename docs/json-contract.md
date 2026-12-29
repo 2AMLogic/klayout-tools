@@ -1568,11 +1568,38 @@ For corner-mode `batch` runs, the worker's own on-host report supplies
 `environment.remote.worker_environment.ngspice_init` (and the same field on
 each `fleet[]` member, issue #6045). It has the same `{source, lines, sha256}`
 shape and path-free labels; `home` always has `lines: null`. The client's
-`environment.ngspice_init` remains `source: "runner"`. Missing, legacy,
-Xyce or malformed worker observations are `null`; no client value is used
-as a fallback. This field comes from the collected simulation report,
-independently of the preflight capture's `capture` status. Additive; no
-`schema_version` bump.
+`environment.ngspice_init` remains `source: "runner"`, with `lines` and
+`sha256` still `null`. Missing, legacy, Xyce or malformed worker observations
+are `null`; no client value is used as a fallback. This field comes from the
+collected simulation report, independently of the preflight capture's
+`capture` status. Additive; no `schema_version` bump.
+
+That same `runner` block of a corner-mode `batch` run carries `observed`
+(issue #11663): the worker's `{source, lines, sha256}` when **every** job of
+the run -- the single job, or each `fleet[]` member -- reported the same
+observation, else `null`. A run where the jobs disagree, where any job is
+unobserved, or where `--collect-partial` left a shard uncollected
+(`unfinished_shards[]`) surfaces nothing at the top level rather than one
+member's value; the per-job blocks stay on `environment.remote`. "Every job"
+includes the earlier jobs of corners `--resume` reused, as kept by the
+checkpoint and completion record; a reused corner with no recorded observation
+also makes `observed` `null`, and so does a report with no job record and no
+reused corner. The block is
+bounded again on the way: `observed.source` is a path-free label and a `home`
+observation carries no contents. `observed.lines` of a `request` or
+`thread_pin` observation is the file's lines verbatim, which may name paths. The `remote` (SSH) backend collects no worker observation, so its
+`runner` block carries no `observed` key; deck-list reports are outside this
+field's scope. Additive; no `schema_version` bump.
+
+A collected corner-mode ngspice `batch` run where any job's worker (reused
+corners' jobs included) reported
+`source: "none"` on a request that declares no `options.ngspice_init` lines
+also emits one `klt: warning:` on stderr, naming `options.ngspice_init` and
+no path. `--batch-set` emits it once per member across automatic retries.
+Unit statuses, the exit code and stdout JSON are unchanged. The
+warning is absent when lines are declared, no job reported `none` (unknown,
+`home`, `thread_pin`, `request`), the engine is Xyce, or the backend is not
+`batch`.
 
 When a collected corner-mode ngspice batch request declares
 `options.ngspice_init`, top-level `diagnostics[]` includes a warning with

@@ -3207,6 +3207,14 @@ def _run_sim_corners(
     remote_environment = sim_batch_history.finish(
         history, remote_environment, corners, len(corner_points)
     )
+    ngspice_init_env = sim_spiceinit.observe_batch_init(  # Issue #11663
+        ngspice_init_env,
+        resolved,
+        backend,
+        remote_environment,
+        pre_completed,
+        checkpoint,
+    )
     # Issue #10653: the worker libraries, read before the checkpoint is cleared.
     reuse = sim_batch_reuse.models_lib_reuse(
         resolved, backend, corners, pre_completed, remote_environment, checkpoint
@@ -3245,17 +3253,9 @@ def _run_sim_corners(
         signals_by_name, hints_by_signal = sim_plot.prepare_annotations(
             measurements_spec
         )
-        os.makedirs(plot_dir, exist_ok=True)
-        for corner in corners:
-            corner_plots = sim_plot.write_corner_plots(
-                corner=corner,
-                plot_dir=plot_dir,
-                analysis_kind=analysis.get("kind"),
-                hints_by_signal=hints_by_signal,
-            )
-            if corner_plots:
-                corner["artifacts"]["plots"] = corner_plots
-                plots_by_corner[corner["corner_id"]] = corner_plots
+        plots_by_corner = sim_plot.write_all_corner_plots(
+            corners, plot_dir, analysis.get("kind"), hints_by_signal
+        )
 
     measurements_rollup = _rollup_measurements(
         measurements_spec, corners, monte_carlo_stats

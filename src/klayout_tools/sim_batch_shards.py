@@ -82,6 +82,7 @@ def prepare_unsharded_checkpoint(
         completed.clear()
         checkpoint.completed.clear()
         checkpoint.worker_models_lib.clear()
+        checkpoint.worker_ngspice_init.clear()
         checkpoint.engine_version = None
         return
     # A partial checkpoint does not record the limits its corners ran under.
@@ -90,6 +91,7 @@ def prepare_unsharded_checkpoint(
             del completed[unit]
             checkpoint.completed.pop(unit, None)
             checkpoint.worker_models_lib.pop(unit, None)
+            checkpoint.worker_ngspice_init.pop(unit, None)
 
 
 def shard_map_mismatch(
