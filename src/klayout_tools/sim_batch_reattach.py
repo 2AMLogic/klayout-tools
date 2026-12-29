@@ -13,6 +13,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import (
+    sim_batch_launch_receipt,
     sim_batch_launch_record,
     sim_batch_observer,
     sim_batch_receipt,
@@ -252,10 +253,7 @@ def _launch_attached_if_unlaunched(
         notify("launched")  # keep polling the original job; never launch it again
         return None, None
     launched_at = now()
-    if launch_receipt is not None:
-        sim_batch_launch_record.record_launch(
-            record, launch_receipt, observed.allocated
-        )
+    sim_batch_launch_receipt.record_launch(record, launch_receipt, observed.allocated)
     notify("launched")
     print_diagnostic(
         f"klt sim: batch job {job_id} had been submitted but never "

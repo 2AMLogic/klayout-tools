@@ -49,10 +49,6 @@ LAUNCHING_STATE = "launching"
 # make a timeout retryable. An outcome other than a timeout clears it.
 OUTCOME_UNKNOWN = "launch_outcome_unknown"
 
-#: Shard map row field: the request digests of the upload that made the job,
-#: for the receipt of a later recovery launch (issue #11678).
-RECEIPT_REQUEST_FIELD = "receipt_request"
-
 _T = TypeVar("_T")
 
 
@@ -152,17 +148,11 @@ EarlierReceipt`). Any other failure leaving :meth:`run` keeps the record:
         elif phase == "launched" and self.unlaunched:
             self.launched()
 
-    def launched(self, allocated: bool = False) -> dict[str, Any]:
-        """Record that the launch succeeded; return the receipt written.
-        ``allocated`` is the provisioner's confirmation of an instance as the
-        caller observed it, for a launch whose phases no record followed."""
+    def launched(self) -> dict[str, Any]:
+        """Record that the launch succeeded; return the receipt written."""
         # An inventory read may have confirmed the instance in the meantime.
-        allocated = (
-            self._allocated
-            or allocated
-            or sim_batch_receipt.receipt_confirms_allocation(
-                self._path, self.receipt["job_id"]
-            )
+        allocated = self._allocated or sim_batch_receipt.receipt_confirms_allocation(
+            self._path, self.receipt["job_id"]
         )
         self.receipt = {
             **self.receipt,
@@ -239,36 +229,6 @@ def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> bool:
             _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
         return False
     return True
-
-
-def record_launch(
-    record: tuple[str, tuple[_ShardManifest, int] | None],
-    receipt: dict[str, Any],
-    allocated: bool,
-) -> None:
-    """Complete ``receipt`` in place with a recovery launch that started its
-    job, and write it (issue #11678). ``receipt`` is built from this run's
-    request, so what the submission recorded wins over it: the digests on the
-    job's shard map row, or the receipt already on disk. The caller polls with
-    this same document, so the completion write makes good a failed write here.
-    """
-    path, shard = record
-    job_id = receipt["job_id"]
-    if shard is not None:
-        manifest, index = shard
-        with manifest._lock:
-            rows = {**manifest.prior, **manifest._entries}
-        row = rows.get(str(index), {})
-        if row.get("job_id") == job_id:
-            receipt.update(row.get(RECEIPT_REQUEST_FIELD, {}))
-    current = sim_batch_receipt._read_receipt_file(path)
-    if current is not None and current.get("job_id") == job_id:
-        receipt.update(current)
-    launched = LaunchRecord(
-        path, receipt, sim_batch_observer.ignore_phase, before_launch=False
-    ).launched(allocated=allocated)
-    receipt.clear()
-    receipt.update(launched)
 
 
 def _age_s(receipt: dict[str, Any], field: str) -> float:
