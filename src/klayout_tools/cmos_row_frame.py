@@ -23,20 +23,38 @@ from .pdk_models import resolve_mos_model_table_for_deck
 
 GEOMETRY = "klt.cmos_row.geometry/1"
 POLARITIES = ("n", "p")
-#: Drawing roles on the PDK's role layers (``PDK_ROLE_LAYERS`` keys).
+#: Drawing roles on each family's role layers (``PDK_ROLE_LAYERS`` keys).
+#: ``nsdm`` / ``psdm`` are the n+ / p+ implants. A role names the same thing in
+#: both families; sky130 puts its local interconnect (li1) between a contact and
+#: met1, while gf180mcu draws wires, rails and pads all on Metal1 and has no
+#: ``mcon`` or ``npc``.
 ROLE_LAYERS = {
-    "diffusion": "active",
-    "tap": "tap",
-    "gate": "poly",
-    "cut": "contact",
-    "wire": "metal",
-    "mcon": "via1",
-    "nsdm": "nplus",
-    "psdm": "pplus",
-    "npc": "npc",
-    "well": "well",
-    "rail": "metal2",
-    "pad": "metal2",
+    "sky130": {
+        "diffusion": "active",
+        "tap": "tap",
+        "gate": "poly",
+        "cut": "contact",
+        "wire": "metal",
+        "mcon": "via1",
+        "nsdm": "nplus",
+        "psdm": "pplus",
+        "npc": "npc",
+        "well": "well",
+        "rail": "metal2",
+        "pad": "metal2",
+    },
+    "gf180mcu": {
+        "diffusion": "active",
+        "tap": "tap",
+        "gate": "poly",
+        "cut": "contact",
+        "wire": "metal",
+        "nsdm": "nplus",
+        "psdm": "pplus",
+        "well": "well",
+        "rail": "metal",
+        "pad": "metal",
+    },
 }
 PIN, MET1 = "pin", "pad"
 
@@ -108,19 +126,20 @@ def square(cx: int, cy: int, side: int) -> list[int]:
 def layer_pairs(pdk: str) -> dict[str, list[int]]:
     """Drawing role to ``[layer, datatype]`` for every layer the row draws.
 
-    The pin purpose is the met1 label purpose of the extraction deck's stackup
-    (``met1.pin`` for sky130); a family without a drawing role is rejected.
+    The pin purpose is the label purpose the extraction deck's stackup gives the
+    metal the access pads are on: ``met1.pin`` (68/5) for sky130,
+    ``Metal1_Label`` (34/10) for gf180mcu.
     """
     roles = PDK_ROLE_LAYERS[pdk]
     pairs = {}
-    for role, key in ROLE_LAYERS.items():
+    for role, key in ROLE_LAYERS[pdk].items():
         layer = roles.get(key)
         if layer is None:
             raise RowError("unsupported_pdk", f"the {pdk} deck has no {key} layer")
         pairs[role] = list(layer)
     labels = [entry for entry in get_extraction_deck(pdk).metal_labels if entry]
-    pin = next(layer for layer, _ in labels if layer == pairs[MET1][0])
-    pairs[PIN] = [pin, 5]
+    pin = next(entry for entry in labels if entry[0] == pairs[MET1][0])
+    pairs[PIN] = list(pin)
     return pairs
 
 
@@ -335,9 +354,11 @@ class Drawing:
         )
 
     def cut(self, b: list[int], net: str) -> list[int]:
-        """A licon with an mcon on it and the met1 pad the router reaches."""
+        """A contact and the metal pad over it that the router reaches, with the
+        mcon between them where there is a local interconnect."""
         self.add("cut", b, net)
-        self.add("mcon", b, net)
+        if self.stack.local_interconnect:
+            self.add("mcon", b, net)
         pad = square((b[0] + b[2]) // 2, (b[1] + b[3]) // 2, self.stack.pad)
         self.add(MET1, pad, net)
         return pad
@@ -378,10 +399,11 @@ def document(d: Drawing) -> dict:
     return {
         "shapes": shapes,
         "access": sorted(d.access, key=_access_key),
+        # Every conductor on the pads' layer: on gf180mcu the wires are too.
         "obstacles": [
             {"layer": s["layer"], "box_dbu": s["box_dbu"], "net": s["net"]}
             for s in shapes
-            if s["role"] in (MET1, "rail")
+            if s["layer"] == d.name_of[MET1]
         ],
         "labels": [
             {"layer": d.name_of[PIN], "text": text, "x_dbu": x, "y_dbu": y}
@@ -393,14 +415,20 @@ def document(d: Drawing) -> dict:
 def drawing_layers(pdk: str) -> tuple[dict[str, str], dict[str, list[int]]]:
     """Role to PDK layer name, and every layer's name to ``[layer, datatype]``.
 
-    The pin purpose is named after the met1 drawing layer (``met1.drawing``
-    becomes ``met1.pin``); the deck's name table lists drawing layers only.
+    The pin purpose is named after the pads' drawing layer, since the deck's
+    name table lists drawing layers only: ``met1.drawing`` becomes ``met1.pin``
+    and gf180mcu's ``Metal1`` becomes ``Metal1_Label``.
     """
     pairs = layer_pairs(pdk)
     names = get_layer_names(pdk)
     name_of = {
         role: names[(pair[0], pair[1])] for role, pair in pairs.items() if role != PIN
     }
-    name_of[PIN] = name_of[MET1].replace(".drawing", ".pin")
+    metal = name_of[MET1]
+    name_of[PIN] = (
+        metal.replace(".drawing", ".pin")
+        if metal.endswith(".drawing")
+        else f"{metal}_Label"
+    )
     layers = {name_of[role]: pair for role, pair in pairs.items()}
     return name_of, layers

@@ -372,7 +372,7 @@ def add_sim_parser(
         action="store_true",
         help=(
             "omit the client binary path from batch reports, reduce a local report's "
-            "ngspice_binary to a basename and make set member report paths relative"
+            "ngspice_binary to a basename, and make artifact and member paths relative"
         ),
     )
     sim_parser.add_argument(

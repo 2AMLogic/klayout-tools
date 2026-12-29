@@ -23,6 +23,7 @@ from .equiv_aux import ProofInputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FSM_ENCODING_ENGINE, FSM_ENCODING_FIELD
 from .equiv_opaque import stage1_failure_report
+from .equiv_opaque_check import OpaqueStop, opaque_check
 from .equiv_paths import validate_engine_paths
 from .equiv_yosys import (
     _resolve_yosys_binary,
@@ -116,20 +117,25 @@ def prepare_sequential_inputs(
     report_ctx: _SequentialReportContext,
     output_dir: str,
     started: float,
+    opaque_stop: OpaqueStop | None,
 ) -> tuple[_SequentialReportContext, float, dict[str, Any] | None]:
-    """Capture provenance and elaborate once, using stage 1's budget.
-
-    Mapped proofs share one elaboration. Quoted run directories also need
-    it: a retry can run in the option file's directory without changing
-    Verilog include or memory lookup. An opaque cut already supplies
-    prepared RTLIL.
+    """Stop at unselected macros before loading a checkpoint. Mapped proofs
+    and mapless proofs in quoted run directories share prepared RTLIL across
+    stages so a change of working directory cannot change the inputs.
     """
-    if not _requires_elaboration(
+    needs_elaboration = _requires_elaboration(
         report_ctx.engine,
         output_dir,
         mapped=report_ctx.fsm_encoding is not None,
         opaque_cut=bool(report_ctx.gold.get("opaque_cut")),
-    ):
+    )
+    if opaque_stop is not None and opaque_stop.diagnostics:
+        return (
+            report_ctx,
+            0.0,
+            _opaque_stop_report(report_ctx, opaque_stop, needs_elaboration),
+        )
+    if not needs_elaboration:
         return report_ctx, 0.0, None
     gold, gate = report_ctx.inputs.gold, report_ctx.inputs.gate
     remaining = report_ctx.timeout_s - (time.monotonic() - started)
@@ -152,6 +158,8 @@ def prepare_sequential_inputs(
     report_ctx = replace(
         report_ctx, inputs=replace(report_ctx.inputs, hashes=hashes, file_states={})
     )
+    checked_s = opaque_stop.elapsed_s if opaque_stop is not None else 0.0
+    reported_elapsed = round(round(elapsed, 3) + checked_s, 3)
     if result is None or result.timed_out or elapsed >= report_ctx.timeout_s:
         report_ctx = replace(
             report_ctx,
@@ -163,7 +171,7 @@ def prepare_sequential_inputs(
             elapsed,
             report_ctx.build(
                 status="inconclusive",
-                elapsed_s=round(elapsed, 3),
+                elapsed_s=reported_elapsed,
                 counterexample=None,
                 diagnostics=[
                     {
@@ -181,7 +189,7 @@ def prepare_sequential_inputs(
             stage1_failure_report(
                 report_ctx,
                 result,
-                elapsed_s=round(elapsed, 3),
+                elapsed_s=reported_elapsed,
                 diagnostics=[],
                 blacklist_path=None,
             ),
@@ -198,6 +206,30 @@ def prepare_sequential_inputs(
         ),
         elapsed,
         None,
+    )
+
+
+def _opaque_stop_report(
+    report_ctx: _SequentialReportContext, stop: OpaqueStop, needs_elaboration: bool
+) -> dict[str, Any]:
+    """Build the stopped report from the opaque check's own evidence."""
+    if needs_elaboration:
+        # Verification compares this pin even when the opaque check stopped the run.
+        hashes = {**report_ctx.inputs.hashes, ELABORATION_HASH: stop.design_hash()}
+        report_ctx = replace(
+            report_ctx, inputs=replace(report_ctx.inputs, hashes=hashes)
+        )
+    return replace(
+        report_ctx,
+        stage1_script_path=stop.script_path,
+        stage1_log_path=stop.log_path,
+        netlist_path="",
+        stage1_completed=False,
+    ).build(
+        status="inconclusive",
+        elapsed_s=stop.elapsed_s,
+        counterexample=None,
+        diagnostics=stop.diagnostics,
     )
 
 
@@ -238,21 +270,33 @@ def check_elaboration(
         try:
             yosys = _resolve_yosys_binary(request_doc, request_dir)
             with TemporaryDirectory(prefix="klt-equiv-check-") as directory:
-                # Yosys writes the RTLIL here. Only Python reads it back.
                 require_literal_path(
                     directory, "elaboration directory", EquivError, allow_patterns=True
                 )
                 inputs = ProofInputs.capture(gold, gate, scratch_dir=directory)
-                _, digest = elaborate_pair(
+                run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
+                stop = opaque_check(
                     inputs.gold,
                     inputs.gate,
-                    port_map,
                     directory,
                     timeout_s,
                     yosys,
-                    inputs.snapshot.runner(_run_yosys_subprocess),
-                    keep_stored=request_doc.get(FSM_ENCODING_FIELD) is None,
+                    sequential=True,
+                    private_root=inputs.snapshot.root,
+                    run_yosys=run_yosys,
                 )
+                if stop.diagnostics:
+                    digest = stop.design_hash()
+                else:
+                    _, digest = elaborate_pair(
+                        *stop.proof_sides(inputs.gold, inputs.gate),
+                        port_map,
+                        directory,
+                        timeout_s,
+                        yosys,
+                        run_yosys,
+                        keep_stored=request_doc.get(FSM_ENCODING_FIELD) is None,
+                    )
                 inputs.verified_hashes()
                 actual = digest
         except (EquivError, OSError):

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
+import { startPointerDrag } from "@/lib/startPointerDrag";
 import {
   ALL_PDK_FAMILIES,
   PDK_FAMILY_LABELS,
@@ -367,8 +368,7 @@ export default function GdsCanvas({
   }
 
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    dragRef.current = { x: event.clientX, y: event.clientY };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    dragRef.current = startPointerDrag(event);
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
@@ -380,9 +380,9 @@ export default function GdsCanvas({
     setView((previous) => (previous ? panView(previous, dx, dy) : previous));
   }
 
-  function handlePointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+  function endDrag() {
+    // The browser releases pointer capture on pointerup and pointercancel.
     dragRef.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
   }
 
   function toggleLayer(key: string) {
@@ -479,8 +479,9 @@ export default function GdsCanvas({
           onWheel={handleWheel}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerLeave={handlePointerUp}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onPointerLeave={endDrag}
         >
           <canvas
             ref={canvasRef}

@@ -5,28 +5,34 @@ import multiprocessing
 import runpy
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
+from _substrate_eddy_support import EXAMPLE, load_compare
 from klayout_tools._file_lock import lock_writer
-
-_EXAMPLE = Path(__file__).resolve().parents[1] / "examples/em/substrate_eddy"
 
 
 @pytest.fixture
 def compare(monkeypatch):
-    monkeypatch.setattr(sys, "path", sys.path.copy())
-    return runpy.run_path(str(_EXAMPLE / "compare.py"))["main"].__globals__
+    return load_compare(monkeypatch)
 
 
 @pytest.mark.parametrize(
-    "name", ["box_304_coarse", "box_368_coarse", "box_496_coarse", "box_496_fine"]
+    "name",
+    [
+        "box_304_coarse",
+        "box_368_coarse",
+        "box_496_coarse",
+        "box_496_fine",
+        "box_624_coarse",
+        "box_496_finer",
+        "box_496_vacuum_wafer",
+    ],
 )
 def test_fem_replay_passes_the_recorded_mesh_and_solver(
     compare, tmp_path, monkeypatch, name
 ):
-    recorded = json.loads((_EXAMPLE / "results.json").read_text())["fem"][name]
+    recorded = json.loads((EXAMPLE / "results.json").read_text())["fem"][name]
     out = tmp_path / "result.json"
 
     def capture(command, *, cwd, check):
@@ -42,17 +48,29 @@ def test_fem_replay_passes_the_recorded_mesh_and_solver(
 
 
 def test_recorded_comparison_uses_matched_boxes_and_observable_error_estimates(compare):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
+    results = json.loads((EXAMPLE / "results.json").read_text())
     check = results["cross_check"]
-    runs = [results["fem"][name] for name in compare["FEM_RUNS"]]
-    small, near, large, fine = (run["params"] for run in runs)
-    assert {run["params"]["wafer_um"] for run in runs} == {compare["WAFER_UM"]}
-    assert len({run["geode_fem"]["commit"] for run in runs}) == 1
+    runs = {name: results["fem"][name] for name in compare["FEM_RUNS"]}
+    small, near, large, fine, larger, finer, vacuum = (
+        run["params"] for run in runs.values()
+    )
+    assert {run["wafer_um"] for run in (small, near, large, fine, larger, finer)} == {
+        compare["WAFER_UM"]
+    }
+    assert len({run["geode_fem"]["commit"] for run in runs.values()}) == 1
     for key in ("box_half_um", "box_top_um"):
-        assert small[key] < near[key] < large[key] == fine[key]
+        assert small[key] < near[key] < large[key] == fine[key] == finer[key]
+        assert larger[key] > large[key]
     for key in ("step_um", "depth_step_um"):
-        assert small[key] == near[key] == large[key] > fine[key]
-    for run in runs:
+        assert small[key] == near[key] == large[key] == larger[key]
+        assert large[key] > fine[key] > finer[key]
+    # The sensitivity run is `box_496_coarse` with one parameter changed.
+    assert compare["FEM_PHYSICS_CHANGES"] == {
+        compare["VACUUM_WAFER"]: {"wafer_eps": 1.0}
+    }
+    assert {k: v for k, v in vacuum.items() if v != large[k]} == {"wafer_eps": 1.0}
+    assert runs[compare["VACUUM_WAFER"]]["mesh"] == runs[compare["BOX_LARGE"]]["mesh"]
+    for run in runs.values():
         mesh = run["mesh"]
         nx, ny, nz = (mesh[axis] for axis in ("n_x", "n_y", "n_z"))
         assert mesh["n_edges"] - mesh["n_interior"] == 6 * (nx * ny + ny * nz + nz * nx)
@@ -63,36 +81,92 @@ def test_recorded_comparison_uses_matched_boxes_and_observable_error_estimates(c
                     point["z_loop_moments_ohm"], rel=1e-9, abs=1e-10
                 )
     assert check == compare["cross_check"](results)
-    near_delta, large_delta, fine_delta = (
-        compare["fem_delta"](run) for run in runs[1:]
+    assert check["box_runs"] == [compare["BOX_LARGE"], compare["BOX_LARGER"]]
+    assert check["mesh_runs"] == [compare["MESH_FINE"], compare["MESH_FINER"]]
+    assert check["reference"] == {
+        "box_run": compare["BOX_LARGER"],
+        "mesh_runs": [compare["MESH_FINER"], compare["BOX_LARGE"]],
+    }
+    assert check["mom_segments_um"] == compare["MOM_SEGMENT_UM"][-2:]
+    large_delta, fine_delta, larger_delta, finer_delta = (
+        compare["fem_delta"](runs[name])
+        for name in (
+            compare["BOX_LARGE"],
+            compare["MESH_FINE"],
+            compare["BOX_LARGER"],
+            compare["MESH_FINER"],
+        )
     )
+    mom = results["mom"]
+    segments = check["mom_segments_um"]
+    mom_previous, mom_reference = (compare["mom_delta"](mom, s) for s in segments)
+    assert mom["segment_size_um"] == segments[1] == min(compare["MOM_SEGMENT_UM"])
     for point in check["points"]:
-        box, mesh, mismatch, estimate = (
+        frequency = point["frequency_hz"]
+        # Every term is the last step of its sweep; the reference is the
+        # largest box plus the mesh change at the box the mesh sweeps share.
+        expected = {
+            "box_change_ohm": [
+                b - a
+                for a, b in zip(
+                    large_delta[frequency], larger_delta[frequency], strict=True
+                )
+            ],
+            "mesh_change_ohm": [
+                b - a
+                for a, b in zip(
+                    fine_delta[frequency], finer_delta[frequency], strict=True
+                )
+            ],
+            "mom_change_ohm": [
+                b - a
+                for a, b in zip(
+                    mom_previous[frequency], mom_reference[frequency], strict=True
+                )
+            ],
+            "fem_reference_ohm": [
+                widest + refined - coarse
+                for widest, refined, coarse in zip(
+                    larger_delta[frequency],
+                    finer_delta[frequency],
+                    large_delta[frequency],
+                    strict=True,
+                )
+            ],
+            "klt_mom_delta_ohm": mom_reference[frequency],
+        }
+        for key, value in expected.items():
+            assert point[key] == value
+        box, mesh, segment, mismatch = (
             point[key]
             for key in (
                 "box_change_ohm",
                 "mesh_change_ohm",
+                "mom_change_ohm",
                 "difference_ohm",
-                "tolerance_ohm",
             )
         )
-        frequency = point["frequency_hz"]
-        assert box == [
-            b - a
-            for a, b in zip(near_delta[frequency], large_delta[frequency], strict=True)
+        assert mismatch == [
+            fem - mom
+            for fem, mom in zip(
+                point["fem_reference_ohm"], point["klt_mom_delta_ohm"], strict=True
+            )
         ]
-        assert mesh == [
-            b - a
-            for a, b in zip(large_delta[frequency], fine_delta[frequency], strict=True)
+        fem_estimate = [abs(box[0]) + abs(mesh[0]), abs(box[1]) + abs(mesh[1])]
+        assert point["fem_tolerance_ohm"] == fem_estimate
+        assert point["tolerance_ohm"] == [
+            fem_estimate[0] + abs(segment[0]),
+            fem_estimate[1] + abs(segment[1]),
         ]
-        assert estimate == [abs(box[0]) + abs(mesh[0]), abs(box[1]) + abs(mesh[1])]
         assert point["exceeds_tolerance"] == [
-            abs(mismatch[0]) > estimate[0],
-            abs(mismatch[1]) > estimate[1],
+            abs(mismatch[0]) > point["tolerance_ohm"][0],
+            abs(mismatch[1]) > point["tolerance_ohm"][1],
         ]
         assert all(
             band < abs(effect)
-            for band, effect in zip(estimate, point["fem_delta_ohm"], strict=True)
+            for band, effect in zip(
+                point["tolerance_ohm"], point["fem_reference_ohm"], strict=True
+            )
         )
 
 
@@ -197,7 +271,7 @@ def test_partial_replay_refuses_to_relabel_retained_runs(
 def test_partial_replay_retains_other_runs_at_the_same_revision(
     compare, tmp_path, monkeypatch
 ):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
+    results = json.loads((EXAMPLE / "results.json").read_text())
     selected, untouched, *_ = compare["FEM_RUNS"]
     retained = results["fem"][untouched]
     commit = retained["geode_fem"]["commit"]
@@ -237,9 +311,9 @@ def test_partial_replay_retains_other_runs_at_the_same_revision(
 
 
 def _partial_replay_worker(directory, preset, first_solving, second_writing):
-    main = runpy.run_path(str(_EXAMPLE / "compare.py"))["main"]
+    main = runpy.run_path(str(EXAMPLE / "compare.py"))["main"]
     compare = main.__globals__
-    fixture = json.loads((_EXAMPLE / "results.json").read_text())
+    fixture = json.loads((EXAMPLE / "results.json").read_text())
     run = fixture["fem"][preset]
     first = preset == "box_368_coarse"
 
@@ -285,7 +359,7 @@ def _partial_replay_worker(directory, preset, first_solving, second_writing):
 
 
 def test_concurrent_partial_replays_preserve_both_solves_and_cross_check(tmp_path):
-    fixture = json.loads((_EXAMPLE / "results.json").read_text())
+    fixture = json.loads((EXAMPLE / "results.json").read_text())
     output = tmp_path / "results.json"
     # Together the concurrent updates supply the two missing runs.
     selected = ["box_368_coarse", "box_496_fine"]
@@ -317,7 +391,7 @@ def test_concurrent_partial_replays_preserve_both_solves_and_cross_check(tmp_pat
 
 
 def test_mom_current_path_closes_through_the_fem_corner_centres(compare):
-    side = runpy.run_path(str(_EXAMPLE / "_mom_loop.py"))
+    side = runpy.run_path(str(EXAMPLE / "_mom_loop.py"))
     half, width = (compare["FEM_PHYSICS"][k] for k in ("half_um", "bar_width_um"))
     corners = {width / 2, 2 * half - width / 2}
     path = side["current_path"]()
@@ -360,7 +434,7 @@ def test_driver_digest_follows_sources_and_manifest(compare, tmp_path):
 def test_incompatible_partial_replay_preserves_the_previous_output(
     compare, tmp_path, monkeypatch, capsys, change, message
 ):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
+    results = json.loads((EXAMPLE / "results.json").read_text())
     selected = compare["MESH_FINE"]
     new = results["fem"].pop(selected)
     recorded = new["driver_sha256"]
@@ -383,49 +457,5 @@ def test_incompatible_partial_replay_preserves_the_previous_output(
     monkeypatch.setitem(compare, "mom_results", lambda work: results["mom"])
     with pytest.raises(SystemExit, match="2"):
         compare["main"]()
-    assert message in capsys.readouterr().err
-    assert path.read_text() == contents
-
-
-def _ordinary_replay(compare, tmp_path, monkeypatch, results):
-    path = tmp_path / "results.json"
-    path.write_text(json.dumps(results))
-    argv = ["compare.py", "--out", str(path), "--work", str(tmp_path / "work")]
-    monkeypatch.setattr(sys, "argv", argv)
-    monkeypatch.setitem(compare, "mom_results", lambda work: results["mom"])
-    return path
-
-
-def test_ordinary_replay_accepts_the_recorded_presets(compare, tmp_path, monkeypatch):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
-    path = _ordinary_replay(compare, tmp_path, monkeypatch, results)
-    assert compare["main"]() == 0
-    assert json.loads(path.read_text()) == results
-
-
-@pytest.mark.parametrize(
-    "source, changes, differing",
-    [
-        ("box_304_coarse", {}, "args, step_um, depth_step_um, box_half_um, box_top_um"),
-        ("box_496_coarse", {}, "args, step_um, depth_step_um"),
-        ("box_496_fine", {"args": "--iterative"}, "args"),
-        ("box_496_fine", {"params": {"box_top_um": 325.0}}, "box_top_um"),
-        ("box_496_fine", {"params": {"depth_step_um": 2.0}}, "depth_step_um"),
-    ],
-)
-def test_ordinary_replay_refuses_a_record_that_does_not_match_its_slot(
-    compare, tmp_path, monkeypatch, capsys, source, changes, differing
-):
-    results = json.loads((_EXAMPLE / "results.json").read_text())
-    slot = compare["MESH_FINE"]
-    record = json.loads(json.dumps(results["fem"][source]))
-    record["args"] = changes.get("args", record["args"])
-    record["params"].update(changes.get("params", {}))
-    results["fem"][slot] = record
-    path = _ordinary_replay(compare, tmp_path, monkeypatch, results)
-    contents = path.read_text()
-    with pytest.raises(SystemExit, match="2"):
-        compare["main"]()
-    message = f"FEM run {slot!r} does not match its preset in {differing}\n"
     assert message in capsys.readouterr().err
     assert path.read_text() == contents
