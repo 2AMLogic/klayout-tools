@@ -21,10 +21,10 @@ subcommand.)
 
 The exit code answers the *antenna* question, because ``status`` does (see
 ``_EXIT_CODE_BY_STATUS`` below). On a PDK with no antenna-ratio table --
-every PDK but sky130 and ihp-sg13g2 today, any run that omits ``--pdk``, and every
-``--findings-only`` run (issue #2219, which skips the antenna accumulation
-outright) -- that answer is permanently ``4``, however clean the design is.
-A caller that wants only
+every PDK but sky130, ihp-sg13g2, ihp-sg13cmos5l and gf180mcu today, any run
+that omits ``--pdk``, and every ``--findings-only`` run (issue #2219, which
+skips the antenna accumulation outright) -- that answer is permanently ``4``,
+however clean the design is. A caller that wants only
 the connectivity/structural read reads the payload's own ``erc_status``
 (issue #2179) instead of the exit code; it is ``"clean"``/``"violations"``
 regardless of whether an antenna table exists.

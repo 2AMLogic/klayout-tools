@@ -2514,8 +2514,8 @@ def run_erc(
     # roll-up, beside the antenna-driven `status` rather than folded into it.
     #
     # `status` above is a roll-up of *both* questions, and its coverage input
-    # is antenna-only, so on a PDK with no antenna-ratio table (any PDK other
-    # than sky130, ihp-sg13g2 and gf180mcu, or `--pdk` omitted entirely) it is
+    # is antenna-only, so on a PDK with no antenna-ratio table (any PDK other than
+    # sky130, ihp-sg13g2, ihp-sg13cmos5l and gf180mcu, or `--pdk` omitted) it is
     # `"not_checked"`/exit 4 no matter what the connectivity rules found: a
     # run whose connectivity rules all passed is then indistinguishable, by
     # `status` and by exit code, from a run that checked nothing at all. That
