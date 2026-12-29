@@ -7555,7 +7555,7 @@ directory of the request is left alone.
 | `mode` | `"decks"` |
 | `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. |
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
-| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
+| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; a `warning` named `content_hashes_unavailable` on a row the runner reported without the content hashes and no verified `unit.json` completed ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)), its message saying whether the record is missing, does not verify, or disagrees with the row -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].output_sha256` | Map from each declared output's unit-relative path to its SHA-256 digest. Includes every name in `outputs` and `missing_outputs`. A missing output or one without a completion-time digest has value `null`. |
 | `units[].stdout_sha256` / `units[].stderr_sha256` | SHA-256 of the raw bytes the engine wrote to each stream. An empty, completed stream has the digest of zero bytes. A stream without a recorded digest, including one marked partial after a job interruption, has value `null`. |
 | `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure. |
@@ -7571,10 +7571,15 @@ The content hashes are additive in `schema_version: 4`. Save the report to
 compare its digests with the files after another run reuses `outdir`.
 Resume and whole-job timeout recovery reuse digests from the verified
 completion record. A failed `remote` job can supply the same digests when
-its pulled unit tree verifies. For an unrun unit, a recovered tree without a
-verified record, or a report from a runner that predates these fields, the
-client emits `null` for both streams, both closure maps and each declared
-output's digest. Collection never substitutes a digest computed after the run.
+its pulled unit tree verifies, and so does a report from a runner that
+predates these fields (before `0.10.11`,
+[#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)): the
+client completes each such row from the unit's collected `unit.json` when
+that record verifies, and otherwise emits `null` for both streams, both
+closure maps and each declared output's digest, with a
+`content_hashes_unavailable` diagnostic saying so. For an unrun unit or a
+recovered tree without a verified record, the client emits the same `null`s.
+Collection never substitutes a digest computed after the run.
 How a row relates to the `unit.json` beside it is stated under
 [A unit's report row and its `unit.json`](#a-units-report-row-and-its-unitjson-11510).
 
@@ -7594,15 +7599,24 @@ the reporting host, and the client adds or changes fields in these cases,
 each checked against the code:
 
 - **A runner that predates the content hashes** (before `0.10.11`). The
-  worker's report carries none of the five fields, and the client adds all
-  five to the row: `stdout_sha256`, `stderr_sha256`, `input_sha256` and
-  `include_sha256` are `null`, and `output_sha256` holds one `null` per
-  declared output (`{}` when the unit declares none). The record beside the
-  collected outputs predates the fields too, so its `result` has none of the
-  five, while its top-level `output_sha256` and its `key.inputs` /
-  `key.includes` hold the real digests. Such a row carries no content hash at
-  all: to bind a collected output, a staged include or a declared input to
-  that unit, read `unit.json`, not the row.
+  worker's report carries none of the five fields, and the client completes
+  the row from the record beside the collected outputs
+  ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)). When
+  that `unit.json` verifies -- this unit's, complete, still agreeing with the
+  files beside it -- and its `result` agrees with the row on every other
+  field both carry, the row takes the record's digests exactly: the recorded
+  `output_sha256` under `output_sha256` (one `null` per declared output the
+  record does not hash), `key.inputs` / `key.includes` under `input_sha256` /
+  `include_sha256`, and `null` under `stdout_sha256` and `stderr_sha256`,
+  which a record that old does not carry. No digest is computed on the
+  client. Otherwise -- no record, one that does not verify, or one that
+  disagrees with the row, as after a failed PDK revision check -- the client
+  adds all five as `null` (`output_sha256` one `null` per declared output,
+  `{}` when the unit declares none) and appends a `warning` diagnostic,
+  `content_hashes_unavailable`, whose message says which of the three it
+  was. Such a row carries no content hash at all: to bind a collected
+  output, a staged include or a declared input to that unit, read
+  `unit.json`, not the row. The record on disk is not rewritten either way.
 - **`--resume`.** Every row carries `resumed`, which the record does not, and
   a unit skipped on `batch` whose deck loads files only the worker can read
   also carries `unverified_files`. A skipped unit's row is its record's
@@ -7629,12 +7643,17 @@ each checked against the code:
 To check a report row against a `unit.json`, compare over the fields the
 record's `result` carries: whole-object equality is not a contract. Every
 shared field must agree, except `status` and `diagnostics` on a row that
-carries a `pdk_stamp_*` diagnostic, and except a hash field the record lacks
-(the row's `null` there is not a disagreement). Fields only the row carries
+carries a `pdk_stamp_*` diagnostic, and except a `content_hashes_unavailable`
+entry under `diagnostics` on a row the client could not complete from its
+record. A hash field the record's `result` lacks is no disagreement: on a
+completed row its value is projected from the record (`null` for a stream
+digest the record does not carry), and on a row carrying
+`content_hashes_unavailable` it is `null`. Fields only the row carries
 (`resumed`, `unverified_files`, the five hash fields on an older record) are
-expected and say nothing against the row. A difference in a field both carry,
-outside the cases above, means the row is not that record's completion: treat
-it as a failed check, not as a version difference to be ignored.
+expected and say nothing against the row. A difference in a field both
+carries, outside the cases above, means the row is not that record's
+completion: treat it as a failed check, not as a version difference to be
+ignored.
 
 ### Resolving a list report's `outdir` (#9226)
 

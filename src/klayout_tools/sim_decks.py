@@ -1515,11 +1515,10 @@ def _run_decks_offhost(
             capacity_wait_flag=capacity_wait_flag,
             resume=resume,
         )
-    # An older worker can return a complete report with paths alone.
-    for result in report.get("units", []):
-        if "output_sha256" not in result:
-            names = [*result.get("outputs", ()), *result.get("missing_outputs", ())]
-            result.update(sim_decks_record.content_hashes(names))
+    # An older worker can return a complete report with paths alone: the
+    # client completes each such row from the unit's verified record, or
+    # says that it could not (issue #11902).
+    sim_decks_record.fill_missing_row_hashes(report, units, outdir=outdir)
     if resume:
         from . import sim_decks_resume
 

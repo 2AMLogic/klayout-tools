@@ -220,3 +220,85 @@ def verified_unit_record(
         return record
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+#: The five hash fields of a deck report row, as :func:`content_hashes`
+#: projects them.
+CONTENT_HASH_FIELDS = (
+    "output_sha256",
+    "input_sha256",
+    "include_sha256",
+    "stdout_sha256",
+    "stderr_sha256",
+)
+
+#: Unit diagnostic (``warning``, evidence only) of a row whose hash fields
+#: are ``null`` because the runner reported none and no completion record
+#: vouched for by the collected tree could supply them (issue #11902).
+CONTENT_HASHES_UNAVAILABLE = "content_hashes_unavailable"
+
+
+def fill_missing_row_hashes(
+    report: dict[str, Any], units: list[dict[str, Any]], *, outdir: str
+) -> None:
+    """Add the five hash fields to every row of a collected ``report`` the
+    worker gave without them: a runner that predates the content hashes
+    (before ``0.10.11``) reports paths alone. The row of a unit the request
+    declares takes the digests of its ``<outdir>/<id>/unit.json`` exactly as
+    :func:`content_hashes` projects them when that record verifies as
+    :func:`verified_unit_record` requires and its ``result`` agrees with the
+    row on every other field both carry -- so a stream digest the record
+    does not carry stays ``None``, and nothing is hashed here beyond what
+    verifying the record reads. Any other such row gets ``None`` throughout
+    plus one ``warning`` diagnostic saying so: the row is never silently
+    unverified. A row that already carries ``output_sha256`` is left alone,
+    and no unit's ``status`` changes."""
+    plans = {unit["id"]: unit for unit in units}
+    for row in report.get("units", []):
+        if "output_sha256" in row:
+            continue
+        names = [*row.get("outputs", ()), *row.get("missing_outputs", ())]
+        unit = plans.get(row.get("id"))
+        record = (
+            verified_unit_record(unit, unit_dir=os.path.join(outdir, unit["id"]))
+            if unit
+            else None
+        )
+        reason = None
+        if unit is None:
+            reason = "the request does not declare this unit"
+        elif record is None:
+            reason = (
+                f"its {UNIT_RECORD_FILENAME} is missing from the collected tree"
+                if not os.path.isfile(
+                    os.path.join(outdir, unit["id"], UNIT_RECORD_FILENAME)
+                )
+                else f"its {UNIT_RECORD_FILENAME} does not verify against the "
+                "collected tree"
+            )
+        else:
+            differing = sorted(
+                field
+                for field in row.keys() & record["result"].keys()
+                if field not in CONTENT_HASH_FIELDS
+                and row[field] != record["result"][field]
+            )
+            if differing:
+                record = None
+                reason = (
+                    f"its {UNIT_RECORD_FILENAME} disagrees with this row on "
+                    f"{', '.join(differing)}"
+                )
+        if record is None:
+            row.update(content_hashes(names))
+            row.setdefault("diagnostics", []).append(
+                {
+                    "severity": "warning",
+                    "code": CONTENT_HASHES_UNAVAILABLE,
+                    "message": f"the runner reported no content hashes and {reason}: "
+                    "output_sha256, input_sha256, include_sha256, stdout_sha256 and "
+                    "stderr_sha256 are null in this row",
+                }
+            )
+        else:
+            row.update(content_hashes(names, record))
