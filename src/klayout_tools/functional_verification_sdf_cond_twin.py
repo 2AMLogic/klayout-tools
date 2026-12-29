@@ -39,7 +39,6 @@ the same class.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
@@ -49,7 +48,6 @@ from .functional_verification_base import (
 )
 from .functional_verification_sdf import (
     _read_sdf_text,
-    _sdf_cell_celltype,
     _sdf_cell_delay_spans,
     _sdf_iopath_arc,
     _sdf_top_level_clauses,
@@ -63,7 +61,12 @@ from .functional_verification_sdf_steps import (
     _empty_iopath_arc,
     _sdf_cond_iopath_arc,
 )
-from .functional_verification_sdf_unit_syntax import _sdf_matching_paren
+from .functional_verification_sdf_unit_syntax import (
+    _SDF_CELL_RE,
+    _sdf_cell_target,
+    _sdf_matching_paren,
+    _sdf_syntax,
+)
 
 #: The ``vvp`` argument that makes Icarus print ``COND not supported.`` /
 #: ``CONDELSE not supported.`` for every conditional entry it discards. It is
@@ -94,17 +97,19 @@ SDF_COND_UNSUPPORTED_REASONS: dict[str, str] = {
 }
 
 
-def _sdf_cell_entry_texts(text: str, cell_start: int) -> list[str]:
+def _sdf_cell_entry_texts(text: str, syntax: str, cell_start: int) -> list[str]:
     """Every delay entry of the ``(CELL`` at ``cell_start``, across all of its
-    delay-type clauses -- the same entries the drop passes walk. Empty for a
-    cell with no ``DELAY`` clause or malformed text."""
-    spans = _sdf_cell_delay_spans(text, cell_start)
+    delay-type clauses -- the same entries the drop passes walk. Boundaries
+    are found in ``syntax`` (the escape- and comment-masked ``text``), so an
+    escaped ``)`` in a name ends no clause. Empty for a cell with no ``DELAY``
+    clause or malformed text."""
+    spans = _sdf_cell_delay_spans(syntax, cell_start)
     if spans is None:
         return []
     return [
         text[start:end]
         for type_start, type_end in spans[1]
-        for start, end in _sdf_top_level_clauses(text, type_start + 1, type_end - 1)
+        for start, end in _sdf_top_level_clauses(syntax, type_start + 1, type_end - 1)
     ]
 
 
@@ -169,15 +174,17 @@ def _sdf_cond_entries(text: str) -> list[_CondEntry]:
     order, each marked with whether its own ``(CELL`` holds a twin for its
     arc."""
     found: list[_CondEntry] = []
-    for cell in re.finditer(r"\(CELL\b", text):
-        entries = _sdf_cell_entry_texts(text, cell.start())
+    syntax = _sdf_syntax(text)
+    for cell in _SDF_CELL_RE.finditer(syntax):
+        entries = _sdf_cell_entry_texts(text, syntax, cell.start())
         omissions = [
             o for e in entries if (o := _sdf_cond_entry_omission(e)) is not None
         ]
         if not omissions:
             continue
         twins = {arc for e in entries if (arc := _sdf_twin_arc(e)) is not None}
-        celltype = _sdf_cell_celltype(text, cell.start()) or ""
+        end = _sdf_matching_paren(syntax, cell.start()) + 1
+        celltype = _sdf_cell_target(text, syntax, cell.start(), end)[0] or ""
         found.extend(
             _CondEntry(klass, celltype, arc, arc in twins) for klass, arc in omissions
         )

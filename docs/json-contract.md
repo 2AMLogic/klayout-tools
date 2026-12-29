@@ -566,6 +566,25 @@ dry run without a finding is byte-for-byte what it was. Under
 before. No existing member changes type or meaning, and neither `klt sim`'s
 `schema_version` nor the submit-only payload's (`1`) moves.
 
+A minimum `engine_version` pin (`">=MAJOR"` / `">=MAJOR.MINOR"`, issue #11215)
+adds a second pre-launch warning to the same optional `diagnostics[]`, on every
+one of those documents and on a collected corner or deck-list report alike
+(issue #11264): `batch_runner_lacks_engine_version_minimum` when a published
+candidate image runs a released `klt` known to predate the form (below
+`0.10.14`, the first supporting release),
+`batch_runner_engine_version_minimum_unverified` when support cannot be
+verified (no published identity, an unreadable version or a development
+build). Both are `severity: "warning"`, are emitted under either
+`runner_version_check`, carry `engine_version` (the pin), `first_supporting_release`
+(`"0.10.14"`), `images[]` (each old or unknown
+candidate with its `support`), `runner_klt_version`, `client_klt_version` and
+`source: "manifest"`, and never refuse: the entry is lifted out of
+`environment.remote.engine_minimum_diagnostic`, as the feature entry is out of
+`request_feature_diagnostic`. Exact pins and unpinned requests add nothing.
+The matching stderr line precedes the first S3 write, except under
+`--format json`, where it is deferred like any warning until the report is
+written; use `--dry-run` to read the finding before launching a job.
+
 `measurements[].on_unreached` (issue #3108) is the same shape: an optional
 request field (`"error"` default, `"null"` opt-in) whose default reproduces
 today's response byte-for-byte. Opting in adds a new measurement `status`
@@ -1224,7 +1243,11 @@ entries — which Icarus applies none of — were carried by a generated
 conditional-path wrapper: `[{instance, celltype, wrapper, arcs, netlist,
 file}]` per wrapped instance, `arcs` a list of `{from, to, paths}`, and
 `netlist`/`file` the `{path, scope, sha256}` envelopes of the build-dir
-netlist copy and of the wrapper module file. A carried entry is in no
+netlist copy and of the wrapper module file. `instance` is the SDF's own
+`INSTANCE` spelling, `\` escapes included (issue #11653: an instance the
+netlist declares by an escaped identifier is carried under that name, so it
+is never added to `renamed`); the field's shape and meaning do not change, so
+this widens no contract. A carried entry is in no
 `dropped` class and does not set `partial`; a run with no such instance has
 no key, so **no `schema_version` bump**, and a consumer must treat the key as
 optional. When the wrapper cannot carry an instance exactly, the #9513
@@ -1641,6 +1664,31 @@ finished run repeats its `status` and `libraries[]` hashes. Additive
 fields and two new diagnostic codes; no `schema_version` bump. Field-level
 record: [`docs/cli/sim.md`](cli/sim.md) "Wall-clock budget, orphan safety, and
 resume".
+
+**Which batch job ran a corner (issue #11576).** Every `corners[]` entry of
+a `klt sim` report whose `environment.backend` resolved to `batch` gains the
+additive `job_id` string: the fleet job the report came from -- the one that
+ran the corner, or the one whose failure, timeout or interruption the report
+describes. A split run (`batch.max_units_per_job`,
+`batch.job_ceiling_check: "split"` or `remote.hosts > 1`) used to record
+which job ran which units only in the `batch-shards.json` it drops on
+completion, and `environment.remote` names jobs at run level alone, so a
+corner could be attributed to its job only by parsing an `artifacts.*` path.
+The key is absent -- never `null`, never a sibling's job -- on a corner no
+job returned a report for (a lost shard, one never launched, one held back
+for capacity or refused for credentials) and on every other backend; an
+unsplit batch job's corners all carry that job's `environment.remote.job_id`.
+It rides unchanged in `checkpoint.json`, `batch-complete.json` and a
+`--resume` / `--attach` report, so a corner reused from an earlier run keeps
+the job that ran it even when that job is absent from the final `fleet[]`
+and `job_ids`. A completion record written before the field is reused with
+it absent. The rows the client writes itself for a failed or timed-out job
+name it only when the client can show the job was sent that unit and
+launched: a bare `--attach <job_id>` with no shard-map row reads this from
+the job's submit receipt, and without one those rows have no `job_id`.
+Additive field only; no `schema_version` bump. Field-level
+record: [`docs/cli/sim.md`](cli/sim.md) "Fleet sharding" and the `corners[]`
+table under "JSON schema (the contract)".
 
 **Capacity-wait provenance in `klt sim` batch reports (issue #9729).** For a
 corner-mode `batch` job that the reporting client launched,
@@ -2716,6 +2764,28 @@ stability statement, concrete precedents, and drift-detection guidance, and
     *effective* set: the gf180mcu family script's `variant`, and the
     `beol`/`offgrid` values the sky130A `--deck-var feol=true` opt-in supplies
     beside the caller's globals (issue #9294). See `docs/cli/drc.md`.
+  - A `klt drc --engine klayout` run given `--deck-define NAME=VALUE`
+    (request field `deck_defines`, issue #11721) adds `provenance.deck.defines`
+    — `{"source_content_hash", "launched_content_hash", "changes": [{"name",
+    "from", "to", "line"}]}` — and nothing else changes: `name` and
+    `content_hash` stay the **installed** deck's, so `--check`'s re-hash,
+    `--expect-deck-hash`, `klt deck resolve --content-hash` and the batch deck
+    pin keep naming the deck the request resolved. The flag overrides a
+    boolean constant the deck hard-codes as a Ruby literal (sky130A's
+    `sky130A.lydrc` ships `FEOL = false` and reads no `$feol`, so no
+    `--deck-var` reaches it); klt launches a scratch copy with that one
+    literal rewritten and never writes the installed deck.
+    `source_content_hash` equals `content_hash`; `launched_content_hash` is
+    the `sha256:` digest of the exact bytes `klayout -r` was given; each
+    `changes[]` entry records one rewrite with the 1-based `line` it was made
+    at (`from` is the deck's own literal, `to` the override — equal when the
+    override matches the deck). Absent when no `--deck-define` was given or
+    the run used the curated engine, so every earlier report is unchanged.
+    `--check --rerun` replays `changes` as `{name: to}` and re-derives the
+    copy; `--list-rule-categories` records the same block on its
+    `provenance.deck`. Under `--engine both` the block is on
+    `reports.native.provenance.deck`. See `docs/cli/drc.md`, "Overriding a
+    deck constant".
   A pinned `content_hash` can be turned back into the klayout-tools git
   tag/PyPI version that shipped it with `klt deck resolve --content-hash
   <hash>` (issue #623) — a resolve-only lookup against a generated
@@ -3509,7 +3579,7 @@ its handle in an ordinary checkout.
 | `synthesize` | `partial.netlist_path`, `partial.stats_path`, `netlist_path`, `script_path`, `run_script_path`, `restructuring.restructured_netlist_path`, `arithmetic.candidates[].measured.{netlist_path,script_path}` | 2 | #1844 |
 | `synthesize` | `sensitivity.variants[].{source_path,script_path,netlist_path}` — present only under `--order-sensitivity`; `netlist_path` is bare `null` for a variant whose run failed. The whole block is dropped from `--check --rerun`'s comparison (it is not replayed). Additive `sensitivity.variants[].source_paths` (one `{path, scope}` per rewritten source, in `sources` order; `source_path` is its first entry) and `sensitivity.modules_not_permuted` (names of used modules left out of the measurement) since #10756 | 2 | #10226 (#10756) |
 | `pex` | `layout`, `netlist`, `reference_netlist`, `testbenches[].{request,netlist,schematic_netlist}` | 2 | #1261 (`testbenches[].netlist` additionally #2875); additive `measurement.mode: "extract-only"` (`--extract-only`, #3739) carries `reference_netlist: {path: null, scope: "absent"}` and empty `testbenches[]`/`delta[]` |
-| `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on the `mode: "decks"` / `mode: "commands"` reports only (the artifacts directory, anchored to the checkout containing the request file; `{"path": null, "scope": "external"}` outside it or with no checkout) | 4 | #1261 (`models_lib` additionally #1274); #9226 (`outdir`, an output path moved under the #9187 ruling — see the note above the table) |
+| `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on deck-list, command-list and `--portable-paths` corner reports (the artifacts directory, anchored to the checkout containing the request file, or `{"path": null, "scope": "external"}` outside it or with no checkout). In a multi-shard merge with an external base or a mix of portable and unflagged reports, `corners[].outdir` and `plots[].outdir` carry the portable entries' source bases and the merged report omits top-level `outdir`. | 4 | #1261 (`models_lib` additionally #1274); #9226 (list `outdir`); #10968 (portable corner `outdir`) |
 | `sim-replay` | `reports.a.path`, `reports.b.path` (the two hashed input reports, each beside its `content_hash`; both anchored on the checkout containing report A, so `{"path": null, "scope": "external"}` outside it) | 1 | #11154 |
 | `size` | `models_lib` | 2 | #1274 |
 | `em` | `artifacts.{mesh,spec,report,log}` (retained layout runs also `layout`, `mesh_report`, `mesh_log`), each with additive `sha256` — the hashed envelope #4931 defines. All of them use the repo containing the request file (#6764): same request, same report from any invoking directory; present paths outside that repo (or no repo at all) have scope `external` | 1 | #5616 |
@@ -3538,6 +3608,7 @@ its handle in an ordinary checkout.
 |---|---|---|
 | `place-and-route` | `def_path`, `unrouted_def_path`, `gds_path`, `verilog_path`, `library_limit_report_path` (also in the route stage and per-corner entries, null when no report is available, additive in #7588), `antenna_report_path` (also in the route stage and per-corner entries, null when no report was written, additive in #11119) (plain strings by default; a request with `portable_paths: true` rewrites these and the other path fields to `{path, scope}` / `$PDK_ROOT/...` so the report is committable, issue #3820 — see `cli/place-and-route.md` → Response) | 1 |
 | `place-and-route` (nested `spef_sta` block) | `spef_path`, `sdf_path` | (parent's `SCHEMA_VERSION` = 1) |
+| `sim` | a corner report's `corners[].artifacts.*` (log, raw, waveform, deck, values, ...), `corners[].passes[].raw`, `corners[].artifacts.plots[].path`, top-level `plots[].path` and `measurements[].plot` (absolute by default, a relative `--plot` as given). A report written with `--portable-paths` writes them relative to `outdir`, using the entry's own `outdir` if present after a merge. With a repo-scoped `outdir`, a file outside the checkout has a `null` path (#10968). | 4 |
 | `equiv` | `artifacts.{script_path,netlist_path,log_path}`, `artifacts.stage2_{script_path,log_path}` | 1 |
 | `gen` | `gds_path` | 1 |
 | `gen-compose` | `gds_path` (top-level and per-block) | 1 |
@@ -3656,6 +3727,7 @@ ignored (issue #5586) — a per-list-entry exclusion belongs in a
 | `extract` | `spef_path` | `{path, scope}` of the written SPEF (`--spef`; a plain string in `schema_version` 4 reports), else `null`. Its sibling `spef_content_hash` is **not** path-only: it is a result, so a `--check --rerun` diff compares it like any other field |
 | `extract` | `spef_sha256` | additive (issue #9587): SHA-256 hex of the SPEF bytes written. The same digest of the same bytes as `spef_content_hash` without its `sha256:` prefix: a deliberate dual encoding (#9611), this bare-hex form being the one `--backend batch` verifies the collected SPEF against (as `netlist_sha256` is) and `spef_content_hash` the one `klt sta` records; both are `null` without `--spef`, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`); no `schema_version` bump |
 | `extract` | `subcircuit.path` | `{path, scope}` of the written sub-circuit netlist (`--subcircuit`; at `--subcircuit-output`, else derived from the flat netlist's path; a plain string in `schema_version` <= 6 reports). Its sibling `subcircuit.sha256` is **not** path-only: it binds the report to the written bytes whatever the scope |
+| `extract` | `resistance_subcircuit.path` | `{path, scope}` of the deck `--resistance-subcircuit` writes (issue #10677), present only when the flag was given and `null` when no net qualified. Its sibling `resistance_subcircuit.sha256` is **not** path-only: it binds the report to the written bytes whatever the scope |
 | `extract` | `abstracted_cells.*.lef_path` | `{path, scope}` of the LEF file an abstracted cell's pins came from (a plain string in `schema_version` <= 5 reports), `null` when no LEF supplied the cell's pins |
 | `extract` | `parasitics.coefficient_file.path` | `{path, scope}` of the `--parasitics-file` coefficient file (issue #11236), present only when the flag was given. Its sibling `parasitics.coefficient_file.sha256` is **not** path-only: it binds the report to the file's bytes whatever the scope |
 | `extract` | `pdk.root` | `{path, scope}` of the PDK install (never absolute, but host-dependent) |
@@ -4708,7 +4780,7 @@ attest`'s stream checks.
   | `sim` | `batch_concurrency_cap` | `--backend batch`: 2am's fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES` (after any `batch.capacity_wait_s` budget was spent). Transient slot contention, distinct from a Spot shortage; retrying later is reasonable. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_receipt_unwritable` | `--backend batch`, unsharded: the submit receipt (`batch-receipt.json`) could not be written to the artifacts directory before the launch, so the job was not launched and nothing was spent (issue #10567). Make the directory writable, with free space, and run again. See [docs/cli/sim.md](cli/sim.md#submit-receipt-and-client-termination-3065). |
   | `sim` | `batch_job_status_unreadable` | `--backend batch --resume`, unsharded: the receipt does not say whether the recorded job was launched, and the job's `status.json` could not be read to find out (issue #10567). The job was not launched again, since it may be running or finished. The message names it. Run `--resume` again later, or collect the job with `--attach`. See [docs/cli/sim.md](cli/sim.md#submit-receipt-and-client-termination-3065). |
-  | `sim` | `batch_receipt_unreadable` | `--backend batch --resume`: `batch-receipt.json` exists but cannot be read or parsed as a JSON object, so the job it records cannot be identified (issue #10663). Raised before dispatch: nothing is uploaded, launched or billed by this invocation, and a recorded job may still be running. Not retryable unchanged: restore read access or the file's contents, then `--resume`. Removing the file makes the next run submit afresh, which can pay twice for the same corners. |
+  | `sim` | `batch_receipt_unreadable` | `--backend batch --resume`: `batch-receipt.json` exists but cannot be read or parsed as a JSON object, so the job it records cannot be identified (issue #10663). Raised before dispatch: nothing is uploaded, launched or billed by this invocation, and a recorded job may still be running. Not retryable unchanged: restore read access or the file's contents, then `--resume`. Removing the file makes the next run submit afresh, which can pay twice for the same corners. A corner request submitted without `--resume` (blocking or `--submit-only`) raises it too, rather than replace such a receipt (issue #10591): its inputs are staged but nothing is launched. Restore the file, or move it away once its job is accounted for. |
   | `sim` | `batch_report_invalid` | `--backend batch`: the collected `report.json` is not valid JSON, not a JSON object, or is neither a report with a non-empty `corners` list of objects nor a klt error envelope (issue #10663). The job ran and was billed; no result is taken from it. Reading it again with `--attach` does not help. `--resume` of a recorded job replaces it with a new, billed job, at most once per invocation. A report that fails the runner option-echo or staged-netlist check keeps that check's diagnosis and is not replaced. |
   | `sim` | `batch_outputs_missing` | `--backend batch`: the job's outputs hold no `report.json` (issue #10663; this error had no `error.code` before). The job was billed. `--resume` of a recorded job replaces it with a new, billed job, at most once per invocation. A download failure that leaves the report's availability uncertain does not carry this code. `netlist`, `drc`, `lvs`, `extract` and `place-and-route` can also emit it, when a download fails only because the `report.json` object is missing. |
   | `sim` | `batch_submit_record_unwritable` | A single-job `--submit-only` could not write `batch-submit-<job-id>.json` into its artifacts directory, or could not sync it and its directory entry to disk (issue #10745). Refused before any upload or launch, so no job exists. Retry once the directory is writable. See [docs/cli/sim.md](cli/sim.md#submit-record). |
@@ -4723,6 +4795,8 @@ attest`'s stream checks.
   | `netlist` | `batch_no_capacity` | `--backend batch`: the fleet launcher refused the job for a temporary capacity limit, including Spot availability, the shared vCPU budget, or a profile’s vCPU slice. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
   | `sim` | `batch_runner_feature_unsupported` | `--backend batch` under `batch.runner_version_check: "enforce"`: the request uses a feature (currently `analysis_steps`) that every runner image the AMI manifest publishes predates. Refused once, before any upload or launch (issue #3249). The same code appears as `runner_code` on per-corner `batch_job_failed` diagnostics when the runner-side preflight finds it. Those diagnostics also carry additive `missing_features[]` (the request-feature keys the runner predates; issue #4863). See [docs/cli/sim.md](cli/sim.md) "Request-feature capability check". |
   | `sim` | `batch_runner_request_feature_predated` | A **warning** (top-level `diagnostics[]` entry, not an error code): `--backend batch` under `batch.runner_version_check: "warn"` and the request uses fields (`options.osdi_preload`, `measurements[].expr`, ...) the fleet runner `klt` predates. Lists `features[]`, `runner_klt_version`, `source` (`manifest` before launch, `runner` post-run). Carried by corner and deck-list reports and by a `--submit-only` payload alike, each only when an entry was lifted (issues #2901, #9040). See [docs/cli/sim.md](cli/sim.md) "Request-feature capability check". |
+  | `sim` | `batch_runner_lacks_engine_version_minimum` | A **warning** (top-level `diagnostics[]` entry, not an error code): `--backend batch` under either `batch.runner_version_check` and the request's `engine_version` pin is a minimum (`">=MAJOR"` / `">=MAJOR.MINOR"`) that at least one published candidate image's released `klt` is known to predate. Lists `engine_version`, `first_supporting_release` (`"0.10.14"`), `images[]` with per-image `support`, `runner_klt_version`, `client_klt_version`, `source: "manifest"`. The submission proceeds; a runner without the form would reject the pin after launch (issue #11264). Carried by corner and deck-list reports and by a `--submit-only` payload alike, only when there is one. See [docs/cli/sim.md](cli/sim.md) "Pinning the simulator version". |
+  | `sim` | `batch_runner_engine_version_minimum_unverified` | A **warning** (top-level `diagnostics[]` entry, not an error code): as above, but no candidate is known to predate the form and at least one's support cannot be verified -- no published runner identity (a failed pointer read, a separate image profile), an unreadable `klt` version or a development build. Same fields; `images[]` entries carry `support: "unknown"`, or the list is empty when nothing was published (issue #11264). |
   | `netlist` | `batch_concurrency_cap` | `--backend batch`: the fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES`. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
   | `sim` | `batch_runner_lacks_decks` | `--backend batch` with a deck-list (`decks[]`) request: the AMI manifest publishes only runner images whose `klt` predates `decks[]` support, so the request was refused once, before any upload or launch (issue #3303). Also the `error.code` of a runner-side preflight envelope (exit 87) when the runner's own `klt --version` lacks `decks[]`; `runner_version_check: "warn"` does not relax it. Not retryable without a rebuilt runner image. See [docs/cli/sim.md](cli/sim.md) "Runner support for `decks[]` on the batch backend". |
   | `sim` | `batch_shard_manifest_filename` | `--attach <path>` with a shard map (any `*.json` argument) whose basename is not exactly `batch-shards.json`. Refused before the file is opened, so a nonexistent path under the wrong name reports this code too. Distinct from `resume_fingerprint_mismatch`, which keeps its documented meaning (a `request_sha256` / fingerprint mismatch, or an unreadable correctly named map); `error.message` names the required basename, the offending one and the fix. Nothing is uploaded or launched. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel" (issue #8503). |

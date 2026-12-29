@@ -2,18 +2,22 @@
 
 The deck half of :mod:`klayout_tools.pdk_option_devices`: which device classes
 each ``case <option>`` branch declares, which of those declarations are plain
-ones that run whenever their branch does, and whether every
-``extract_devices`` call could be attributed to a class at all.
+ones that run whenever their branch does, and whether every ``extract_devices``
+call could be attributed to a class at all. The ``if``/``unless`` blocks gated
+on an option constant are read by :mod:`klayout_tools.pdk_option_gate`.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from .pdk_option_closure import runs_plainly
-from .pdk_option_ruby import strings_masked
+from .pdk_option_closure import open_blocks, own_statement, runs_plainly
+from .pdk_option_family import Arm, Family
+from .pdk_option_gate import Chain, option_gates, rebranches
+from .pdk_option_ruby import COMPUTED_RE, strings_masked
 
 # `POLY_RES = $poly_res || '1k'` -- a deck option constant and its default.
 _DECK_OPTION_RE = re.compile(
@@ -36,10 +40,6 @@ _EXTRACT_MODEL_RE = re.compile(
 )
 _EXTRACT_WORD_RE = re.compile(r"\bextract_devices\b")
 _QUOTED_RE = re.compile(r"""'[^']*'|"[^"]*\"""")
-# What makes a double-quoted literal other than its own text: interpolation
-# (`#{x}`, `#$x`, `#@x`) or an escape.
-_COMPUTED_RE = re.compile(r"""\\|#[{$@]""")
-
 # `=`, `||=`, `+=`, `[0] =` ... but no comparison, match or `=>`.
 _ASSIGNED = r"\s*(?:\[[^\]\n]*\]\s*)?(?:\|\||&&|\*\*|<<|>>|[-+*/%&|^])?=(?![=~>])"
 # `<< 'x'` and the methods that change a string in place.
@@ -93,69 +93,6 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-@dataclass
-class Arm:
-    """One ``when``/``else`` arm of an option ``case``."""
-
-    #: The ``when`` literals, ``None`` for ``else``.
-    values: list[str] | None
-    #: Lower-cased model -> whether a declaration of it here is a plain one,
-    #: which runs whenever the arm does.
-    models: dict[str, bool] = field(default_factory=dict)
-
-
-@dataclass
-class Family:
-    """One deck option: the device classes its ``case`` branches build."""
-
-    constant: str | None = None
-    #: The exact Ruby expressions each device-declaring case reads.
-    subjects: set[str] = field(default_factory=set)
-    #: Literal defaults for those subjects, with the files declaring them.
-    defaults: dict[str, list[str]] = field(default_factory=dict)
-    #: ``when`` value -> {model -> {rule deck: its declarations there}}.
-    values: dict[str, dict[str, Counter[str]]] = field(default_factory=dict)
-    #: The ``else`` branches' models.
-    else_models: dict[str, Counter[str]] = field(default_factory=dict)
-    #: The models of a branch whose ``when`` values could not be read.
-    unlisted: Counter[str] = field(default_factory=Counter)
-    #: Lower-cased models the deck also declares outside this option's
-    #: branches, so no value of it is shown to be exclusive.
-    elsewhere: set[str] = field(default_factory=set)
-    #: The arms of each ``case`` on the option, in order: one of each runs.
-    cases: list[list[Arm]] = field(default_factory=list)
-    #: Lower-cased models with a plain declaration in no block at all.
-    anywhere: set[str] = field(default_factory=set)
-    files: set[str] = field(default_factory=set)
-    ambiguous: bool = False
-    #: The deck writes the option's value itself.
-    rewritten: bool = False
-
-    @property
-    def default(self) -> str | None:
-        """The deck's default, ``None`` when it declares none or several:
-        which assignment runs last is not read."""
-        return next(iter(self.defaults)) if len(self.defaults) == 1 else None
-
-    def taken(self, value: str) -> tuple[set[str], set[str]]:
-        """The lower-cased models declared, and those declared plainly, by the
-        arm each ``case`` takes for ``value``: the first ``when`` listing it,
-        else the ``else``."""
-        declared: set[str] = set()
-        plain: set[str] = set()
-        for arms in self.cases:
-            listing = [a for a in arms if a.values is not None and value in a.values]
-            for arm in (listing or [a for a in arms if a.values is None])[:1]:
-                declared.update(arm.models)
-                plain.update(model for model, runs in arm.models.items() if runs)
-        return declared, plain
-
-    def models(self) -> set[str]:
-        """Every model the branches declare, as the deck spells it."""
-        branches = [*self.values.values(), self.else_models]
-        return set(self.unlisted).union(*branches)
-
-
 def deck_families(decks: list[tuple[str, str]]) -> dict[str, Family]:
     """``{option key: family}`` over the deck closure (``(code,
     variant-relative path)`` per file), keeping the options whose branches build
@@ -186,10 +123,13 @@ def deck_families(decks: list[tuple[str, str]]) -> dict[str, Family]:
             (s for s in sorted(family.subjects) if s in constants), None
         )
         family.defaults = _case_defaults(family.subjects, defaults)
+        # A gate that declares no device (gf180mcu's layer derivations are
+        # gated the same way its extractions are) says nothing about models.
+        family.gates = [gate for gate in family.gates if gate.models]
     families = {
         key: family
         for key, family in families.items()
-        if family.values or family.else_models or family.unlisted
+        if family.values or family.else_models or family.unlisted or family.gates
     }
     _mark_shared_models(families, texts)
     return families
@@ -206,7 +146,8 @@ def _mark_shared_models(families: dict[str, Family], texts: list[str]) -> None:
     )
     for family in families.values():
         attributed = Counter(model.lower() for model in family.unlisted.elements())
-        for branch in [*family.values.values(), family.else_models]:
+        branches = [*family.values.values(), family.else_models]
+        for branch in [*branches, *(gate.models for gate in family.gates)]:
             for model, decks in branch.items():
                 attributed[model.lower()] += sum(decks.values())
         family.elsewhere = set(declared - attributed)
@@ -242,20 +183,57 @@ def _plain_declarations(text: str) -> set[str]:
     }
 
 
+#: One ``extract_devices`` call: the model it names, whether it is a statement
+#: of its own, and the blocks open around it -- a declaration runs with a
+#: branch only as a statement of its own, and which blocks enclose it says
+#: whose it is.
+_Declaration = tuple[str, bool, list[tuple[int, str]]]
+
+
+def _line_starts(lines: list[str]) -> list[int]:
+    """The offset of each line of a text split on ``\n``, and of its end."""
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line) + 1)
+    return starts
+
+
+def _declarations(text: str, masked: str) -> dict[int, list[_Declaration]]:
+    """``{line: declarations}`` for the ``extract_devices`` calls of ``text``,
+    each with whether it is a statement of its own and the blocks open around
+    it. Matched over the whole text, as `_mark_shared_models` counts them, so
+    a call wrapped across lines belongs to the branch it starts in."""
+    declared: dict[int, list[_Declaration]] = {}
+    for match in _EXTRACT_MODEL_RE.finditer(text):
+        start = text.count("\n", 0, match.start())
+        declared.setdefault(start, []).append(
+            (
+                match["model"],
+                own_statement(masked, match.start()),
+                open_blocks(masked[: match.start()]),
+            )
+        )
+    return declared
+
+
 def _scan_cases(
     text: str, deck_file: str, families: dict[str, Family], constants: dict[str, str]
 ) -> None:
-    """Record the option branches of ``text``."""
-    # Matched over the whole text, as `_mark_shared_models` counts them, so a
-    # call wrapped across lines belongs to the branch it starts in.
+    """Record the option branches of ``text``: the arms of its ``case`` blocks
+    and the branches of the ``if``/``unless`` blocks it gates on an option."""
     masked = strings_masked(text)
-    declared: dict[int, list[tuple[str, bool]]] = {}
-    for match in _EXTRACT_MODEL_RE.finditer(text):
-        start = text.count("\n", 0, match.start())
-        plain = runs_plainly(masked, match.start(), cases=1)
-        declared.setdefault(start, []).append((match["model"], plain))
+    lines = text.split("\n")
+    starts = _line_starts(lines)
+    declared = _declarations(text, masked)
+    gates = option_gates(text, masked, lines, starts, families, constants)
     case: _Case | None = None
-    for number, line in enumerate(text.split("\n")):
+    for number, line in enumerate(lines):
+        at = starts[number]
+        if at in gates:
+            continue
+        _attribute(declared.get(number, ()), deck_file, case, gates)
+        if rebranches(masked[:at], line, gates):
+            continue
         header = _CASE_RE.match(line)
         if header is not None:
             key = _case_option(header["subject"], constants)
@@ -270,16 +248,31 @@ def _scan_cases(
         elif case.header(line):
             if case.closed:
                 case = None
-        else:
-            for model, plain in declared.get(number, ()):
-                case.record(model, deck_file, plain)
+
+
+def _attribute(
+    declarations: Sequence[_Declaration],
+    deck_file: str,
+    case: _Case | None,
+    gates: dict[int, Chain],
+) -> None:
+    """Give each declaration to the innermost option gate around it, else to
+    the ``case`` arm it is in; one in neither is the deck's own."""
+    for model, own, stack in declarations:
+        chain = next((gates[at] for at, _ in reversed(stack) if at in gates), None)
+        if chain is not None:
+            chain.record(model, deck_file, own and stack[-1][0] in gates)
+        elif case is not None:
+            case.record(
+                model, deck_file, own and [kind for _, kind in stack] == ["case"]
+            )
 
 
 def _literal_values(listed: str) -> list[str] | None:
     """The values of a ``when`` list, ``None`` when Ruby computes one of
     them, so the text is not what it compares."""
     quoted = _QUOTED_RE.findall(listed)
-    if any(one[0] == '"' and _COMPUTED_RE.search(one) for one in quoted):
+    if any(one[0] == '"' and COMPUTED_RE.search(one) for one in quoted):
         return None
     return [one[1:-1] for one in quoted]
 

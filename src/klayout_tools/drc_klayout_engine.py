@@ -31,9 +31,10 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._drc_gf180_3lm import prelude_files
-from ._layout import load_layout, select_top_cells
+from ._layout import load_layout
 from .coverage import coverage_rollup, rollup_status
-from .drc import CODE_MULTIPLE_TOP_CELLS, SCHEMA_VERSION, DrcError
+from .drc import SCHEMA_VERSION, DrcError
+from .drc_deck_define import derive_deck, validate_deck_defines
 from .drc_deck_includes import _deck_script_files as _deck_script_files
 from .drc_gf180_options import gf180_effective_options
 from .drc_klayout_abort import (
@@ -73,8 +74,10 @@ from .drc_klayout_launch import (
 )
 from .drc_klayout_launch import (
     _check_klayout_run,
+    _cleanup_klayout_drc_work_dir,
     _klayout_deck_output,
     deck_input,
+    deck_top_cells,
     launch_klayout_deck,
 )
 from .drc_klayout_preflight import _deck_tree_identity as _deck_tree_identity
@@ -111,12 +114,6 @@ from .pdk_root_token import deck_token_root, tokenise_pdk_path
 KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S = 300.0
 
 
-def _cleanup_klayout_drc_work_dir(work_dir: str) -> None:
-    import shutil
-
-    shutil.rmtree(work_dir, ignore_errors=True)
-
-
 def _resolve_provenance_pdk(
     pdk_variant: str | None, pdk_root: str | None, deck_name: str | None = None
 ) -> dict[str, Any] | None:
@@ -137,6 +134,7 @@ def run_drc_klayout_engine(
     top: str | None = None,
     timeout_s: float = KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S,
     deck_vars: dict[str, str] | None = None,
+    deck_defines: dict[str, str] | None = None,
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     allow_deck_errors: bool = False,
@@ -169,6 +167,9 @@ def run_drc_klayout_engine(
     after ``input`` and ``report``. Set the PDK wrapper's FEOL, BEOL or metal-stack
     globals when its deck gates rules on them. Missing toggles can leave a
     valid empty report. Self-contained decks such as sky130A need no extras.
+
+    ``deck_defines`` (--deck-define, issue #11721) overrides constants the deck
+    hard-codes rather than reads as globals (:mod:`klayout_tools.drc_deck_define`).
 
     ``negative_control`` (issue #3076, CLI ``--negative-control``) names a
     known-bad fixture the same deck must flag: run first with identical
@@ -289,6 +290,7 @@ def run_drc_klayout_engine(
 
     if not os.path.isfile(deck_file):
         raise DrcError(f"deck file not found: {deck_file}")
+    validate_deck_defines(deck_file, deck_defines)  # before the control runs it
 
     # Issue #2333: a vendor driver's host assumptions are not rule checking,
     # but they abort the deck all the same -- and the abort they produce
@@ -311,6 +313,7 @@ def run_drc_klayout_engine(
             deck_file=deck_file,
             timeout_s=timeout_s,
             deck_vars=deck_vars,
+            deck_defines=deck_defines,
             pdk_variant=pdk_variant,
             pdk_root=pdk_root,
             allow_deck_errors=allow_deck_errors,
@@ -328,23 +331,13 @@ def run_drc_klayout_engine(
     layout = load_layout(path, DrcError)
     dbu = layout.dbu
 
-    # Issue #3788: a deck reads `$input` as a single-top layout, so the
-    # stream handed to it must have exactly one top cell. Resolve that before
-    # launching KLayout rather than let the deck die with a generic message.
-    top_cells = select_top_cells(layout, top, DrcError)
-    if top is None and len(top_cells) > 1:
-        names = ", ".join(sorted(cell.name for cell in top_cells))
-        raise DrcError(
-            f"'{path}' has {len(top_cells)} top cells ({names}); the klayout "
-            "engine needs a single top cell -- pass --top to select one",
-            code=CODE_MULTIPLE_TOP_CELLS,
-        )
-
+    top_cells = deck_top_cells(layout, path, top)
     check_deck_artifact_paths(keep_deck_artifacts, path, deck_file, negative_control)
     work_dir = tempfile.mkdtemp(prefix="klt-drc-klayout-")
     try:
         report_path = os.path.join(work_dir, "report.lyrdb")
         input_path = deck_input(work_dir, path, layout, top_cells, top)
+        derived = derive_deck(deck_file, deck_defines, work_dir)
         with retained_deck_artifacts(
             keep_deck_artifacts,
             report_path,
@@ -353,7 +346,7 @@ def run_drc_klayout_engine(
         ) as (raw_log_dir, fields):
             completed = launch_klayout_deck(
                 klayout_exe,
-                deck_file,
+                derived.path,
                 input_path=input_path,
                 report_path=report_path,
                 prelude_files=prelude_files(native_deck),
@@ -386,7 +379,7 @@ def run_drc_klayout_engine(
                 klayout_app_version=klayout_app_version,
                 klayout_binary=klayout_binary,
             )
-            _with_deck_tree(provenance, deck_file, native_deck)
+            _with_deck_tree(provenance, deck_file, native_deck, derived)
             if effective := gf180_effective_options(deck_file, completed.stdout):
                 provenance["deck"]["options_effective"] = effective
             _warn_binary_mismatch(provenance)

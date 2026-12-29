@@ -195,6 +195,29 @@ def test_cli_forms_record_and_rerun_as_match(tmp_path, monkeypatch, capsys, form
     assert seen["ctl.gds"] == {"topcell": "NEGCTL"}
 
 
+def test_rerun_replays_a_deck_define_alongside_the_variable(
+    tmp_path, monkeypatch, capsys
+):
+    """Both are recorded native options (#11721, #11765); a rerun needs both."""
+    seen = _record_globals(monkeypatch)
+    real, control, deck = _inputs(tmp_path)
+    _write_deck_file(Path(deck), "FEOL = false\n")
+    argv = ["drc", real, "--engine", "klayout", "--deck-file", deck, "--top", "BLOCK"]
+    argv += ["--deck-var", "topcell=BLOCK", "--deck-define", "FEOL=true"]
+    argv += ["--negative-control", control, "--negative-control-top-var", "topcell"]
+
+    assert main([*argv, "--format", "json"]) == 4  # clean: coverage_unknown
+    saved = tmp_path / "report.json"
+    saved.write_text(capsys.readouterr().out, encoding="utf-8")
+    seen.clear()
+
+    assert main(["drc", "--check", str(saved), "--rerun", "--format", "json"]) == 0
+    fresh = json.loads(capsys.readouterr().out)["fresh"]
+    assert fresh["provenance"]["deck"]["defines"]["changes"][0]["to"] == "true"
+    assert fresh["negative_control"]["deck_vars"] == {"topcell": "NEGCTL"}
+    assert seen["ctl.gds"] == {"topcell": "NEGCTL"}
+
+
 def test_crosscheck_forwards_the_variable_to_the_native_side(
     tmp_path, monkeypatch, capsys
 ):
