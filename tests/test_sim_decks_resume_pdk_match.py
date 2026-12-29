@@ -168,18 +168,20 @@ def test_resume_submits_only_the_units_of_a_lost_shard(tmp_path, monkeypatch):
     assert second["status"] == "pass"
 
 
-def test_a_changed_pin_reruns_the_units(tmp_path, fleet, capsys):
-    request = _deck_request(tmp_path)
+@pytest.mark.parametrize("count", [2, 4], ids=["one-job", "shard-map"])
+def test_a_changed_pin_reruns_the_units(tmp_path, fleet, capsys, count):
+    request = _deck_request(tmp_path, count=count, max_units_per_job=2)
     _run(tmp_path, request)
-    fleet.take()
+    ids = fleet.take()
+    assert len(ids) == count
     request["models"]["pdk_expect"] = {"stamp_sha256": _OTHER_SHA}
     fleet.capture = _capture(_OTHER_SHA)
 
     report = _run(tmp_path, request, resume=True)
 
-    assert fleet.take() == ["d0", "d1"]
-    assert report["status"] == "pass" and _resumed(report) == [False, False]
-    assert "did not reuse 2 finished deck unit(s)" in capsys.readouterr().err
+    assert fleet.take() == ids
+    assert report["status"] == "pass" and _resumed(report) == [False] * count
+    assert f"did not reuse {count} finished deck unit(s)" in capsys.readouterr().err
     _run(tmp_path, request, resume=True)
     assert fleet.take() == []
 
