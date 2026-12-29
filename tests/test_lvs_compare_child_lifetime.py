@@ -18,6 +18,7 @@ from contextlib import suppress
 
 import pytest
 
+from klayout_tools import lvs_timeout
 from klayout_tools.lvs_base import LvsError
 from klayout_tools.lvs_timeout import CompareTimeout, run_with_deadline
 
@@ -60,6 +61,88 @@ def test_killed_caller_leaves_no_process_behind(signum):
     finally:
         caller.kill()
     assert caller.returncode != 0
+
+
+def test_interrupt_before_the_wait_begins_reaps_the_worker():
+    """A Ctrl-C can land once the supervisor's exit is registered but before
+    anything waits for the result (issue #11923). Raise it exactly there."""
+    script = """
+import contextlib
+import ctypes
+import os
+import signal
+from klayout_tools import lvs_timeout
+
+# Only a supervisor that is told to stop can end within the test's patience.
+lvs_timeout._TERMINATE_GRACE_S = 120
+# Ignored when the test run itself was started that way, as by `nohup ... &`.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+started, report = os.pipe()
+
+def compare():
+    os.write(report, str(os.getpid()).encode())
+    ctypes.PyDLL(None).sleep(60)
+
+enter_context = contextlib.ExitStack.enter_context
+
+def interrupt_after_registering(stack, context):
+    # Entering a generator context manager drops its ``func``.
+    forks = getattr(context, "func", None) is lvs_timeout._fork_child.__wrapped__
+    entered = enter_context(stack, context)
+    if forks:
+        print(os.read(started, 32).decode(), flush=True)  # the worker is up
+        signal.raise_signal(signal.SIGINT)
+    return entered
+
+contextlib.ExitStack.enter_context = interrupt_after_registering
+lvs_timeout.run_with_deadline(compare, 60, {})
+"""
+    caller = subprocess.Popen(
+        [sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    worker_pid = None
+    try:
+        readable, _, _ = select.select([caller.stdout], [], [], 15)
+        assert readable
+        worker_pid = int(caller.stdout.readline())
+        _, stderr = caller.communicate(timeout=20)
+        assert caller.returncode != 0
+        assert b"KeyboardInterrupt" in stderr
+        with pytest.raises(ProcessLookupError):
+            os.kill(worker_pid, 0)
+    finally:
+        caller.kill()
+        if worker_pid is not None:
+            with suppress(ProcessLookupError):
+                os.kill(worker_pid, signal.SIGKILL)
+        caller.wait()
+
+
+def test_a_supervisor_that_must_be_killed_takes_the_worker_with_it(monkeypatch):
+    monkeypatch.setattr(lvs_timeout, "_TERMINATE_GRACE_S", 0.2)
+    pids = multiprocessing.get_context("fork").Array("i", 2, lock=False)
+    alive, held = os.pipe()  # every process forked from here holds ``held``
+
+    def compare():
+        pids[:] = [os.getppid(), os.getpid()]
+        os.kill(os.getppid(), signal.SIGSTOP)  # deaf to "stop" from here on
+        return _native_compare()
+
+    try:
+        with pytest.raises(CompareTimeout):
+            run_with_deadline(compare, 1, {})
+        os.close(held)
+        held = None
+        # End of file: neither the supervisor nor the worker is left.
+        assert select.select([alive], [], [], 10)[0]
+    finally:
+        for pid in pids:
+            if pid > 0:
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        os.close(alive)
+        if held is not None:
+            os.close(held)
 
 
 def test_group_termination_with_a_host_handler_reaps_the_worker():
