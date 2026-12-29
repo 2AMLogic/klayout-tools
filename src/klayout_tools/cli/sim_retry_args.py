@@ -1,15 +1,32 @@
-"""``klt sim --retry-errored`` (issue #11689): the flag, kept out of
-:mod:`.parsers.sim` and :mod:`.sim_cmd`, which are at their size ceilings.
-Its misuse is refused by :func:`klayout_tools.sim.run_sim` rather than here,
-because ``--resume`` may come from the request's own ``options.resume``.
-"""
+"""Register the resume and retry flags for ``klt sim``."""
 
 from __future__ import annotations
 
 import argparse
 
 
-def add_retry_errored_arg(sim_parser: argparse.ArgumentParser) -> None:
+def add_resume_args(sim_parser: argparse.ArgumentParser) -> None:
+    sim_parser.add_argument(
+        "--resume",
+        dest="resume",
+        action="store_true",
+        default=None,
+        help=(
+            "resume from a matching on-disk checkpoint (--outdir/"
+            "checkpoint.json), skipping corners already completed by a "
+            "prior interrupted run of this same request; overrides the "
+            "request's own `options.resume` when given. For a `decks` "
+            "request, skips each unit whose <outdir>/<id>/unit.json "
+            "completion record still matches and verifies (local, "
+            "local-parallel, batch). On a sharded `batch` run, first "
+            "harvests the retained shard map (batch-shards.json): shards "
+            "whose jobs already finished are collected, and only the "
+            "unlaunched/unfinished/failed ones are submitted again. With "
+            "--batch-set, forwarded to every request the same way. Errored "
+            "units are reused as they are unless --retry-errored is given. "
+            "See docs/cli/sim.md."
+        ),
+    )
     sim_parser.add_argument(
         "--retry-errored",
         dest="retry_errored",

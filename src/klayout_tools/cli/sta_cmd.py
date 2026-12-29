@@ -245,6 +245,7 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     _print_instance_paths(fields, indent=indent)
     _print_selected_paths(fields, indent=indent)
     _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
+    _print_path_classes(fields.get("path_classes"), indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
@@ -360,6 +361,36 @@ def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:
                 f"{row['startpoint']} -> {row['endpoint']} "
                 f"slack_ns={row['slack_ns']}"
             )
+
+
+def _print_path_classes(block: dict | None, *, indent: str) -> None:
+    """Issue #11747: one line per class and side -- reachable, timed and
+    violating endpoint counts, then the worst path when there is one. An
+    ``inconsistent`` block prints its status and reason above its counts, an
+    ``unavailable`` one prints only that line, and nothing is printed for a
+    request without ``report_path_classes``."""
+    if not block:
+        return
+    if block["status"] != "ok":
+        print(f"{indent}path_classes: {block['status']} ({block['reason']})")
+        if block["status"] == "unavailable":
+            return
+    for name, sides in block.items():
+        if name in ("status", "reason"):
+            continue
+        for side, counts in sides.items():
+            summary = " ".join(
+                f"{key.removesuffix('_endpoints')}={value}"
+                for key, value in counts.items()
+                if key != "worst_path"
+            )
+            worst = counts["worst_path"]
+            if worst:
+                summary += (
+                    f" worst={worst['check_type']} {worst['startpoint']} -> "
+                    f"{worst['endpoint']} slack_ns={worst['slack_ns']}"
+                )
+            print(f"{indent}path_classes.{name}.{side}: {summary}")
 
 
 #: The completeness records in print order; a report written before the

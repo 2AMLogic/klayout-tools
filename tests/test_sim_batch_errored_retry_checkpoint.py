@@ -161,6 +161,43 @@ def test_unsharded_timeout_is_selected_before_dispatch(sweep, source):
     }
 
 
+@pytest.mark.parametrize("source", ["receipt", "completion-record"])
+def test_checkpoint_write_failure_returns_an_error_before_retry_submission(
+    sweep, capsys, source
+):
+    checkpoint = sweep.local / "checkpoint.json"
+    if source == "receipt":
+        _partial(sweep, "timeout")
+        retained = checkpoint.read_bytes()
+    else:
+        _timed_out_run(sweep, *SHARDED)
+        retained = None
+    launches = _launches(sweep.fleet)
+    # Force the atomic checkpoint write to fail even on a privileged worker.
+    checkpoint.with_suffix(".json.tmp").mkdir()
+    capsys.readouterr()
+
+    argv = [
+        "sim",
+        str(sweep.path),
+        "-o",
+        str(sweep.local),
+        "--resume",
+        "--retry-errored",
+    ]
+    assert main([*argv, "--format", "json"]) == 1
+
+    stderr = capsys.readouterr().err
+    error = json.loads(stderr[stderr.index("{") :])["error"]
+    assert error["code"] == "batch_retry_record_failed"
+    assert str(checkpoint) in error["message"]
+    assert _launches(sweep.fleet) == launches
+    if retained is None:
+        assert not checkpoint.exists()
+    else:
+        assert checkpoint.read_bytes() == retained
+
+
 def test_a_new_request_gets_its_own_retry_attempt(sweep):
     _partial(sweep, "sim_failed")
     first = _partial(sweep, "sim_failed", "--retry-errored")

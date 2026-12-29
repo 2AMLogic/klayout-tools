@@ -85,11 +85,10 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     # - rpm.3 and rpm.7 are transcribed (decks/sky130_resistor.py,
     #   issue #10367); poly.9, licon.1b/c and hvnwell.8 stay here for the
     #   operand, edge-length and net capabilities that module records.
-    # - rpm.4/.5/.8 and licon.2b/c/d are transcribed on clipped operands
-    #   (same module, issue #11358). licon.15 stays here until the generators
-    #   draw npc over every poly contact; licon.18's legacy line contradicts
-    #   the published text. The urpm forms of rpm.3/.7 have no published rule
-    #   or runset id to list (docs/cli/drc.md).
+    # - rpm.4/.5/.8, licon.2b/c/d and licon.15 are transcribed on clipped
+    #   operands (same module, issues #11358 and #11397). licon.18's legacy
+    #   line contradicts the published text. The urpm forms of rpm.3/.7 have
+    #   no published rule or runset id to list (docs/cli/drc.md).
     "MR_li.WID.4",
     "MR_licon.SP.1",
     "MR_lvtn.OVL.2",
@@ -157,7 +156,6 @@ _CORE_UNMODELED_RULES: tuple[str, ...] = (
     "licon.13",
     "licon.13_a",
     "licon.14",
-    "licon.15",
     "licon.16",
     "licon.17",
     "licon.18",

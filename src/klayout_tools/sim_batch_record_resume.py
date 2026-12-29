@@ -48,25 +48,31 @@ def prepare(
 ]:
     """Recover earlier results, select retries, and capture their report fields."""
     from .sim_batch_complete import reuse_or_harvest
-    from .sim_batch_errored_retry import environment, reopen
+    from .sim_batch_errored_retry import environment, record_error, reopen
+    from .sim_checkpoint_file import CheckpointWriteError
 
-    version, remote, record = reuse_or_harvest(
-        retry_errored=retry_errored,
-        dry_run=dry_run,
-        checkpoint=checkpoint,
-        artifacts_dir=artifacts_dir,
-        corner_points=corner_points,
-        pre_completed=pre_completed,
-        **resume_kwargs,
-    )
-    selected = reopen(
-        retry_errored,
-        dry_run,
-        pre_completed,
-        checkpoint,
-        corner_points,
-        harvested=remote,
-    )
+    try:
+        version, remote, record = reuse_or_harvest(
+            retry_errored=retry_errored,
+            dry_run=dry_run,
+            checkpoint=checkpoint,
+            artifacts_dir=artifacts_dir,
+            corner_points=corner_points,
+            pre_completed=pre_completed,
+            **resume_kwargs,
+        )
+        selected = reopen(
+            retry_errored,
+            dry_run,
+            pre_completed,
+            checkpoint,
+            corner_points,
+            harvested=remote,
+        )
+    except CheckpointWriteError as exc:
+        if retry_errored:
+            raise record_error(exc.filename, exc, "checkpoint") from exc
+        raise
     offline = _note_offline_replay(record, selected, len(corner_points), artifacts_dir)
     return (
         version,
@@ -106,11 +112,31 @@ def reuse_record(
             )
         return None
     corners, engine_version, remote, history, libraries, inits, attempts = loaded
+    # The record is rewritten before the checkpoint. If its flush failed,
+    # an older checkpoint can still contain the superseded result.
+    reopened_units = attempts.keys() - corners.keys()
+    current = {
+        unit
+        for unit in reopened_units
+        if unit in pre_completed
+        and checkpoint.retried_units.get(unit) == attempts[unit]
+    }
+    for unit in reopened_units - current:
+        pre_completed.pop(unit, None)
+        checkpoint.completed.pop(unit, None)
     pre_completed.update(corners)
-    # The record covers every corner, so it also replaces whatever a leftover
-    # checkpoint.json said about them (issue #10653).
-    checkpoint.worker_models_lib = libraries
-    checkpoint.worker_ngspice_init = inits
+    # A completed retry may be newer than the record. Keep its worker
+    # evidence alongside the record's evidence for all the other corners.
+    checkpoint.worker_models_lib = libraries | {
+        unit: value
+        for unit, value in checkpoint.worker_models_lib.items()
+        if unit in current
+    }
+    checkpoint.worker_ngspice_init = inits | {
+        unit: value
+        for unit, value in checkpoint.worker_ngspice_init.items()
+        if unit in current
+    }
     checkpoint.retried_units = attempts
     reopened = len(corner_points) - len(corners)
     if reopened:
@@ -240,8 +266,8 @@ def carry(
     from .sim_batch_resume import merge_resume_environment  # deferred
 
     remote = record.remote
-    if remote is not None:
-        remote = {**remote, "fleet": remote.get("fleet") or [remote]}
+    if remote is not None and "fleet" not in remote and remote.get("job_id"):
+        remote = {**remote, "fleet": [remote]}
     return (
         version or record.version,
         merge_resume_environment(remote, environment),

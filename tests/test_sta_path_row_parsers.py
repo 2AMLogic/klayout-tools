@@ -18,6 +18,7 @@ import pytest
 from klayout_tools import (
     post_route_sta_instance_paths,
     post_route_sta_path_groups,
+    post_route_sta_port_paths,
     post_route_sta_violating_endpoints,
 )
 from klayout_tools.post_route_sta_instance_paths import (
@@ -27,15 +28,17 @@ from klayout_tools.post_route_sta_instance_paths import (
     _parse_instance_path_rows,
 )
 from klayout_tools.post_route_sta_path_groups import (
-    _PORT_PATHS_BEGIN,
-    _PORT_PATHS_END,
     _WORST_PATHS_BEGIN,
     _WORST_PATHS_END,
-    _parse_port_path_rows,
     _parse_worst_path_rows,
-    _port_paths,
     parse_path_fields,
     parse_side_path_block,
+)
+from klayout_tools.post_route_sta_port_paths import (
+    _PORT_PATHS_BEGIN,
+    _PORT_PATHS_END,
+    _parse_port_path_rows,
+    _port_paths,
 )
 from klayout_tools.post_route_sta_violating_endpoints import (
     _VIOLATING_ENDPOINTS_BEGIN,
@@ -137,9 +140,9 @@ _SITES: dict[str, _Site] = {
         label="port path",
         begin=_PORT_PATHS_BEGIN,
         end=_PORT_PATHS_END,
-        row=lambda payload: "PATH\tp\t" + payload,
+        row=lambda payload: "PATH\tp\t" + payload + "\t" * 5,
         lead=("DIR\tp\tinput",),
-        extra={},
+        extra={"arrival": post_route_sta_port_paths.PORT_ARRIVAL_FIELDS},
         error_row="ERROR\tp\t" + _ENGINE_ERROR,
         error_reason="engine path introspection failed: " + _ENGINE_ERROR,
         absent="per-port path records absent from engine output",
@@ -362,7 +365,11 @@ def test_every_path_row_parser_goes_through_the_shared_field_parser(monkeypatch)
         labels.append(label)
         return real(fields, line, label=label, extra_keys=extra_keys)
 
-    for module in (post_route_sta_path_groups, post_route_sta_instance_paths):
+    for module in (
+        post_route_sta_path_groups,
+        post_route_sta_port_paths,
+        post_route_sta_instance_paths,
+    ):
         monkeypatch.setattr(module, "parse_path_fields", spy)
     for site in _SITES.values():
         assert site.rows(_block(site, site.row(GOOD))) is not None

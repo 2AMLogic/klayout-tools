@@ -9,7 +9,7 @@ import json
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch
+from klayout_tools import sim, sim_batch, sim_batch_shard_map
 from klayout_tools import sim_batch_errored_retry as retry
 from klayout_tools.sim_batch_complete import COMPLETE_FILENAME
 from klayout_tools.sim_checkpoint_file import _Checkpoint
@@ -149,11 +149,30 @@ def test_a_job_that_cannot_be_marked_superseded_stops_the_retry(tmp_path, name):
 def test_a_map_defers_to_the_receipt_only_once_its_jobs_are_superseded(tmp_path):
     path = tmp_path / "batch-shards.json"
     old = {"units": ["a", "b"], retry.SUPERSEDED_FIELD: "2026-01-01T00:00:00+00:00"}
-    other = {"units": ["c"]}
+    old["units_sha256"] = sim_batch._ids_digest(old["units"])
+    other = {"units": ["c"], "units_sha256": sim_batch._ids_digest(["c"])}
     path.write_text(json.dumps({"shards": [old, other]}))
 
     assert retry.map_defers_to_receipt(str(path), {"a"})
     assert not retry.map_defers_to_receipt(str(path), {"a", "c"})
     assert not retry.map_defers_to_receipt(str(path), {"d"})
+    other["units"] = ["edited"]
+    path.write_text(json.dumps({"shards": [old, other]}))
+    assert not retry.map_defers_to_receipt(str(path), {"a"})
     path.write_text("not json")
+    assert not retry.map_defers_to_receipt(str(path), {"a"})
+
+
+@pytest.mark.parametrize("stamp", [None, ""])
+def test_empty_supersession_stamp_keeps_a_job_available(tmp_path, stamp):
+    entry = {
+        "units": ["a"],
+        "units_sha256": sim_batch._ids_digest(["a"]),
+        "state": "launched",
+        retry.SUPERSEDED_FIELD: stamp,
+    }
+    path = tmp_path / "batch-shards.json"
+    path.write_text(json.dumps({"shards": [entry]}))
+
+    assert not sim_batch_shard_map.given_up(entry, {})
     assert not retry.map_defers_to_receipt(str(path), {"a"})

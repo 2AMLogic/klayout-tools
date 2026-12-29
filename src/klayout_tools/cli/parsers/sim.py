@@ -8,7 +8,7 @@ from typing import Any
 
 from .. import sim_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
-from ..sim_retry_args import add_retry_errored_arg
+from ..sim_retry_args import add_resume_args
 from ..sim_submit_args import add_submit_only_args
 from .sim_check import add_sim_check_args
 
@@ -199,6 +199,19 @@ def add_sim_parser(
         ),
     )
     sim_parser.add_argument(
+        "--adopt-legacy-fingerprint",
+        dest="adopt_legacy",
+        action="store_true",
+        default=False,
+        help=(
+            "recover a Monte Carlo shard map written before #8390 keyed the "
+            "drawn seeds (resume_fingerprint_mismatch on an unchanged request): "
+            "with --resume, verify its request digest and adopt it under the "
+            "current fingerprint; with --attach <shard map> --collect-partial, "
+            "report its finished units without writing it. See docs/cli/sim.md."
+        ),
+    )
+    sim_parser.add_argument(
         "--command-approvals",
         dest="command_approvals",
         metavar="FILE",
@@ -296,28 +309,7 @@ def add_sim_parser(
             "requests only. See docs/cli/sim.md."
         ),
     )
-    sim_parser.add_argument(
-        "--resume",
-        dest="resume",
-        action="store_true",
-        default=None,
-        help=(
-            "resume from a matching on-disk checkpoint (--outdir/"
-            "checkpoint.json), skipping corners already completed by a "
-            "prior interrupted run of this same request; overrides the "
-            "request's own `options.resume` when given. For a `decks` "
-            "request, skips each unit whose <outdir>/<id>/unit.json "
-            "completion record still matches and verifies (local, "
-            "local-parallel, batch). On a sharded `batch` run, first "
-            "harvests the retained shard map (batch-shards.json): shards "
-            "whose jobs already finished are collected, and only the "
-            "unlaunched/unfinished/failed ones are submitted again. With "
-            "--batch-set, forwarded to every request the same way. Errored "
-            "units are reused as they are unless --retry-errored is given. "
-            "See docs/cli/sim.md."
-        ),
-    )
-    add_retry_errored_arg(sim_parser)
+    add_resume_args(sim_parser)
     sim_parser.add_argument(
         "--dry-run",
         dest="dry_run",

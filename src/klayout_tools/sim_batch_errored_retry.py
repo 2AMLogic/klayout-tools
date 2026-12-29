@@ -50,8 +50,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_checkpoint_file import _Checkpoint
     from .sim_corner_point import CornerPoint
 
-#: ``error.code`` of a ``--retry-errored`` stopped because the completion
-#: record could not record the retry before a unit was submitted.
+#: A retained file could not record the retry before submission.
 RECORD_CODE = "batch_retry_record_failed"
 
 #: The ledger key of ``checkpoint.json`` and ``batch-complete.json``:
@@ -278,7 +277,7 @@ def _supersede_jobs(
                 continue
             _publish_batch_json(path, document)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise _record_error(path, exc, what) from exc
+            raise record_error(path, exc, what) from exc
 
 
 def map_defers_to_receipt(path: str, units: set[str]) -> bool:
@@ -286,11 +285,21 @@ def map_defers_to_receipt(path: str, units: set[str]) -> bool:
     are ones a retry superseded. A retry sent as a single job is recorded in
     the submit receipt alone, so a sharded ``--resume`` must consult that
     receipt although a map is on disk. ``False`` for any other map."""
+    from .sim_batch_shard_map import recorded_units  # deferred: it imports this module
+
     try:
         with open(path, encoding="utf-8") as handle:
             entries = json.load(handle)["shards"]
-        holding = [e for e in entries if not units.isdisjoint(e.get("units") or ())]
-        return bool(holding) and all(SUPERSEDED_FIELD in e for e in holding)
+        found = False
+        for entry in entries:
+            group = recorded_units(entry) if isinstance(entry, dict) else None
+            if group is None:
+                return False
+            if not units.isdisjoint(group):
+                if not entry.get(SUPERSEDED_FIELD):
+                    return False
+                found = True
+        return found
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -307,7 +316,7 @@ def _reopen_record(path: str, dropped: set[str], attempts: dict[str, int]) -> No
             document = json.load(handle)
         corners = [c for c in document["corners"] if c["corner_id"] not in dropped]
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise _record_error(path, exc) from exc
+        raise record_error(path, exc) from exc
     document["corners"] = corners
     document[ATTEMPTS_KEY] = dict(attempts)
     # Worker evidence goes with the report it describes (#10653, #11663).
@@ -320,10 +329,10 @@ def _reopen_record(path: str, dropped: set[str], attempts: dict[str, int]) -> No
     document.pop(RECORDED_NGSPICE_INIT, None)
     document.update(evidence)
     if not _write(path, document):  # it reports its own OSError
-        raise _record_error(path, None)
+        raise record_error(path, None)
 
 
-def _record_error(
+def record_error(
     path: str, exc: BaseException | None, what: str = "completion record"
 ) -> SimError:
     detail = f" ({exc})" if exc is not None else ""
@@ -334,7 +343,7 @@ def _record_error(
     )
     return SimError(
         f"--retry-errored: {what} {path} cannot record the retry{detail}; "
-        f"nothing was submitted. {remedy} and rerun with --resume",
+        f"nothing was submitted. {remedy} and rerun with --resume --retry-errored",
         code=RECORD_CODE,
         carried=(path,),
     )

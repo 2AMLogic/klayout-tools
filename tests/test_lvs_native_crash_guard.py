@@ -221,7 +221,9 @@ def test_worker_announces_effective_default_before_native_call(
 
     monkeypatch.setattr(kdb.NetlistComparer, "compare", check_stage)
     with reader, writer:
-        report, _ = _worker_report(request, request_dir, False, False, writer, False)
+        report, _ = _worker_report(
+            request, request_dir, False, False, False, writer, False
+        )
         assert report["status"] == "match"
         assert reader.poll(1)
         assert reader.recv() == "LVS report assembly"

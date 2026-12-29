@@ -235,12 +235,9 @@ def finish(
     record names the request only when every reused corner is known to come
     from it. An unsharded sweep whose checkpoint does not say leaves no record:
     a later resume runs it again rather than vouch for those corners.
-    ``checkpoint``, not yet cleared, supplies each corner's worker library
-    (#10653) and the retry ledger (issue #11689). Return False when the
-    checkpoint and last receipt are needed for a retry. A record already here
-    is the one this run replayed (a fresh run discards it first), so only the
-    map is left to remove, unless ``--retry-errored`` re-opened it: then write
-    the whole result, even if one job retried everything and some timed out.
+    The checkpoint supplies worker library evidence and retry attempts. Keep a
+    complete record on replay. Replace a reopened one with the whole result,
+    including timed-out retries. Return False if the last receipt is still needed.
     """
     if backend != "batch" or outstanding or attach_job_id is not None:
         return True
@@ -373,7 +370,10 @@ def reuse_or_harvest(
                 and row.get("job_id")
                 and not sim_batch_observer.is_retired_job(row["job_id"])
             ]
-            harvested = {"fleet": fleet} if fleet else None
+            from .sim_batch_legacy_fingerprint import merged_block
+
+            rows: dict[str, Any] = {"fleet": fleet} if fleet else {}
+            harvested = {**rows, **merged_block(remote)} or None  # #11555
             checkpoint.completed.clear()
             checkpoint.engine_version = version
             # An attempt with a checkpoint recorded what produced each retained

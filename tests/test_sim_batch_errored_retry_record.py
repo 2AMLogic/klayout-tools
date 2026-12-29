@@ -159,6 +159,39 @@ def test_carry_keeps_a_reopened_records_jobs_ahead_of_the_harvest():
     )
 
 
+@pytest.mark.parametrize("attempt", [0, 1], ids=["before-retry", "after-retry"])
+def test_reopened_record_uses_only_results_from_the_same_retry(tmp_path, attempt):
+    points = _points(2)
+    unit, other = (point.corner_id for point in points)
+    _record(
+        tmp_path, points, corners=[_corner(other, "pass")], retry_attempts={unit: 1}
+    )
+    checkpoint = _checkpoint(tmp_path, {unit: 1} if attempt else {})
+    checkpoint.completed[unit] = _corner(unit, "error", "timeout")
+    checkpoint.worker_models_lib[unit] = "a" * 64
+    checkpoint.worker_ngspice_init[unit] = {"source": "none"}
+    reused = dict(checkpoint.completed)
+
+    sim_batch_record_resume.reuse_record(
+        str(tmp_path), checkpoint, points, "net", {}, reused, retry_errored=True
+    )
+
+    assert (unit in reused) == bool(attempt)
+    assert (unit in checkpoint.completed) == bool(attempt)
+    assert (unit in checkpoint.worker_models_lib) == bool(attempt)
+    assert (unit in checkpoint.worker_ngspice_init) == bool(attempt)
+    assert other in reused
+    assert checkpoint.retried_units == {unit: 1}
+
+
+def test_single_job_record_keeps_its_job_in_the_retried_fleet():
+    from klayout_tools.sim_batch_resume_map import merge_resume_environment
+
+    old = {"job_id": "original"}
+    new = {"job_id": "retry"}
+    assert merge_resume_environment(old, new) == {"fleet": [old, new]}
+
+
 def test_reuse_or_harvest_keeps_a_reopened_record_outstanding_with_its_jobs(
     tmp_path, capsys
 ):

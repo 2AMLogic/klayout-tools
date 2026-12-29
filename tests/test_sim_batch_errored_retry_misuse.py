@@ -46,10 +46,16 @@ def test_retry_errored_misuse_is_refused_before_any_submission(
     assert not sweep.fleet.argvs_matching("launch")
 
 
-def test_retry_errored_is_refused_on_a_deck_list(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("mode", ["decks", "commands"])
+def test_retry_errored_is_refused_on_list_requests(tmp_path, monkeypatch, capsys, mode):
     write_stub_engine(tmp_path)
     install_fake_batch(monkeypatch, _DeckFleet({"state": "done"}))
-    path = write_request(tmp_path, batch_deck_request(tmp_path))
+    request = (
+        batch_deck_request(tmp_path)
+        if mode == "decks"
+        else {"backend": "batch", "commands": [{"id": "u", "argv": ["echo", "ok"]}]}
+    )
+    path = write_request(tmp_path, request)
     argv = [
         "sim",
         str(path),

@@ -20,7 +20,10 @@ the CLI adds them to the *live* ``--format json`` result only, after any
   (``launched_again``, issue #11132);
 - a warning a passing command printed (``warnings``, issue #10799): the
   whole merged output is read for it, where the tail above is kept for
-  failures only.
+  failures only;
+- the batch jobs the command's child ``klt`` processes published
+  (``batch_jobs``, issue #11686), read from the launch's batch job ledger
+  (:mod:`.signoff_attest_env`) once the command ended, a timed-out one too.
 
 None is ever written to an ``-o`` file, appears in a ``--check`` diff, or
 is produced by an attestation builder: a wall-clock value never repeats, so
@@ -40,7 +43,7 @@ from typing import Any
 from . import signoff_attest_ledger as ledger
 from . import signoff_attest_retry as retry
 from ._engine_proc import run_with_group_stop
-from .signoff_attest_env import command_env, scratch_argv
+from .signoff_attest_env import batch_job_ledger, command_env, scratch_argv
 from .signoff_attest_warnings import printed_warnings
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S, using_checkout_index
 
@@ -55,6 +58,7 @@ class CommandEvidence:
     carried: dict[str, Any] | None = None
     launched_again: dict[str, Any] | None = None
     warnings: tuple[dict[str, str], ...] = ()
+    batch_jobs: tuple[dict[str, Any], ...] = ()
 
 
 # Bounded tail of a failing command's captured output (issue #4698). Held out
@@ -295,6 +299,18 @@ def attach_launched_again(envelope: Mapping[str, Any]) -> None:
             check["launched_again"] = dict(bound.launched_again)
 
 
+def attach_batch_jobs(envelope: Mapping[str, Any]) -> None:
+    """Add the additive ``batch_jobs`` list to each command check of
+    ``envelope`` whose launch published batch jobs (in place, issue #11686),
+    passing, failing and timed-out alike; a skipped, carried or ledger-served
+    check launched nothing and keeps no such field. Live-result only: call
+    after the envelope has been written or diffed, never before."""
+    for check in (envelope.get("attestation") or {}).get("checks") or []:
+        bound = _bound_evidence(check)
+        if bound is not None and bound.batch_jobs:
+            check["batch_jobs"] = [dict(job) for job in bound.batch_jobs]
+
+
 def recorded_run(check: Mapping[str, Any]) -> dict[str, Any] | None:
     """The ledger write for the command ``check`` in the most recent run --
     the evidence :func:`attach_reuse` describes, or ``{"error": <reason>}``
@@ -376,28 +392,32 @@ def _launch(
     attestation would have run.
 
     A ``{klt_scratch}`` token in ``argv`` is substituted here and only here
-    (issue #11139); ``spec`` and ``key`` keep it verbatim."""
+    (issue #11139); ``spec`` and ``key`` keep it verbatim. The batch job ledger
+    (issue #11686) is read back however the launch ended."""
     global _last_evidence
     cwd = os.path.join(root, spec["cwd"]) if spec["cwd"] != "." else root
     started = time.monotonic()
-    try:
-        with scratch_argv(root, spec["argv"]) as argv:
-            completed = run_with_group_stop(  # issue #11165
-                argv,
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
-                check=False,
-                env=command_env(bool(spec.get("takes_candidate"))),
+    with batch_job_ledger() as ledger:
+        try:
+            with scratch_argv(root, spec["argv"]) as argv:
+                completed = run_with_group_stop(  # issue #11165
+                    argv,
+                    cwd=cwd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
+                    check=False,
+                    env=command_env(bool(spec.get("takes_candidate")), ledger),
+                )
+        except subprocess.TimeoutExpired:
+            _last_evidence = CommandEvidence(
+                duration_s=record_duration(key, started), batch_jobs=ledger.collect()
             )
-    except subprocess.TimeoutExpired:
-        _last_evidence = CommandEvidence(duration_s=record_duration(key, started))
-        return None, "timeout"
-    except OSError:
-        _last_evidence = CommandEvidence()
-        return None, "launch_failed"
+            return None, "timeout"
+        except OSError:
+            _last_evidence = CommandEvidence(batch_jobs=ledger.collect())
+            return None, "launch_failed"
     duration = record_duration(key, started)
     text = completed.stdout.decode("utf-8", errors="replace")
     tail = ""
@@ -408,8 +428,9 @@ def _launch(
     warnings = tuple(printed_warnings(text))
     if warnings:
         _warnings[key] = warnings
-    _last_evidence = CommandEvidence(
-        duration_s=duration, output_tail=tail, warnings=warnings
+    _last_evidence = replace(
+        CommandEvidence(duration_s=duration, output_tail=tail, warnings=warnings),
+        batch_jobs=ledger.jobs,
     )
     return completed.returncode, None
 

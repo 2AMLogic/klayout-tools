@@ -22,6 +22,18 @@ from .sim_batch_reuse import (
 #: (issue #11270). A file without it may have run under lines it does not show.
 INIT_KEYED = "fingerprint_keys_ngspice_init"
 
+#: Written into every checkpoint and shard map this client writes (issue
+#: #11555): the scheme that computed its ``fingerprint``. An artifact without
+#: it predates recorded schemes, so a hash mismatch cannot say whether the
+#: client or a fingerprinted input changed.
+FINGERPRINT_SCHEME_KEY = "fingerprint_scheme"
+#: The current scheme: keys the Monte Carlo drawn seeds (#8390), the netlist
+#: include closure (#8395) and ``options.ngspice_init`` (#11270).
+FINGERPRINT_SCHEME = 1
+#: The pre-#8390 scheme, which keyed none of those three. No artifact records
+#: it; a map of that scheme is recognised by recomputing under it.
+LEGACY_FINGERPRINT_SCHEME = 0
+
 
 class _LoadedCheckpoint(NamedTuple):
     """What a checkpoint file records; every per-corner map is keyed by id."""
@@ -67,6 +79,10 @@ def _load_checkpoint(path: str, fingerprint: str) -> _LoadedCheckpoint:
         recorded_ngspice_init(data),
         attempts_in(data),
     )
+
+
+class CheckpointWriteError(OSError):
+    """An atomic checkpoint write failed. filename names its final destination."""
 
 
 class _Checkpoint:
@@ -202,10 +218,10 @@ class _Checkpoint:
                 pass
 
     def _flush_locked(self) -> None:
-        os.makedirs(os.path.dirname(self._path), exist_ok=True)
         tmp_path = f"{self._path}.tmp"
         payload = {
             "fingerprint": self._fingerprint,
+            FINGERPRINT_SCHEME_KEY: FINGERPRINT_SCHEME,
             "engine_version": self.engine_version,
             "completed": self.completed,
             INIT_KEYED: True,
@@ -217,6 +233,12 @@ class _Checkpoint:
         payload.update(recorded_payload(self.worker_models_lib, self.completed))
         payload.update(recorded_init_payload(self.worker_ngspice_init, self.completed))
         payload.update(recorded_attempts(self))
-        with open(tmp_path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle)
-        os.replace(tmp_path, self._path)
+        try:
+            os.makedirs(os.path.dirname(self._path), exist_ok=True)
+            with open(tmp_path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle)
+            os.replace(tmp_path, self._path)
+        except OSError as exc:
+            raise CheckpointWriteError(
+                exc.errno, exc.strerror or str(exc), self._path
+            ) from exc
