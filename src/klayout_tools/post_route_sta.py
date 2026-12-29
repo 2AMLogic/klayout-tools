@@ -103,8 +103,8 @@ change every existing timing result, and propagating a pre-CTS DEF is
 honest but near-zero-delay (the clock reaches the flops through plain
 wires). The response always says which mode ran -- ``clock_mode``:
 ``"ideal"`` | ``"propagated"`` -- so a consumer never has to guess from
-``clock_skew_ns`` (a measured metric that is nonzero under ideal timing
-too, and therefore *not* evidence of propagation). The option is rejected
+``clock_skew_ns`` (a propagated figure even under ideal timing, which
+``clock_skew_basis`` labels; *not* evidence of the mode). The option is rejected
 for ``verilog`` mode outright: a linked netlist has no placed clock tree to
 propagate through. There is no engine query for the propagated flag itself
 on the pinned build (verified: no ``get_property`` clock attribute and no
@@ -412,6 +412,7 @@ from .post_route_sta_clock_propagation import (  # noqa: F401 -- re-exported nam
     _clock_latency_lines,
     _clock_sink_count_lines,
     _parse_clock_latency,
+    _propagated_clock_lines,
 )
 from .post_route_sta_completeness import (  # noqa: F401 -- re-exported names
     _COMPLETENESS_BEGIN,
@@ -468,6 +469,7 @@ from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _worst_paths,
     _worst_paths_by_group,
 )
+from .post_route_sta_port_check import clock_port_check_lines as _clock_port_check_lines
 from .post_route_sta_port_paths import (  # noqa: F401 -- re-exported names
     _PORT_PATHS_BEGIN,
     _PORT_PATHS_END,
@@ -802,6 +804,7 @@ def run_sta(
         hdl_toplevel=hdl_toplevel,
         geometry_source=geometry_source,
         clock_port=clock_port,
+        clock_port_fields=_domains.checked_clock_port_fields(request["constraints"]),
         constraints=constraints,
         wire_load_model=wire_load_model,
         wire_load_mode=wire_load_mode,
@@ -1043,6 +1046,7 @@ class _StaRunConfig:
     hdl_toplevel: str | None
     geometry_source: str
     clock_port: str
+    clock_port_fields: dict[str, str]  # port -> the request field naming it
     constraints: _StaConstraints
     wire_load_model: str | None
     wire_load_mode: str | None
@@ -1109,8 +1113,8 @@ def _response_header(
         # Additive field (issue #2739): which clock mode every analyzed
         # corner was timed with -- "ideal" (the default, this command's
         # pre-#2739 behaviour) or "propagated". Present on both response
-        # shapes; never infer it from clock_skew_ns, which is a measured
-        # metric that is non-zero under ideal timing too. Every per-corner
+        # shapes; never infer it from clock_skew_ns, which is a propagated
+        # figure under ideal timing too (`clock_skew_basis`). Every per-corner
         # session runs the same request-level `constraints.propagated_clock`,
         # so it is hoisted; each `corners[]` entry carries that session's own
         # `clock_propagation` evidence block (the network latencies it
@@ -1219,6 +1223,7 @@ def _dispatch_sta(
         # WNS when an async recovery check determines `worst_slack_ns`.
         "worst_paths_by_group": corner_fields["worst_paths_by_group"],
         "clock_skew_ns": corner_fields["clock_skew_ns"],
+        "clock_skew_basis": corner_fields["clock_skew_basis"],
         "estimated_power_mw": corner_fields["estimated_power_mw"],
         "power_basis": corner_fields["power_basis"],
         "power_breakdown_mw": corner_fields["power_breakdown_mw"],
@@ -1427,7 +1432,7 @@ def _run_corner_session(
         if port_errors:
             raise PostRouteStaError(
                 _generated.link_error(port_errors)
-                or _port_check_error_message(port_errors)
+                or _port_check_error_message(port_errors, run.clock_port_fields)
             )
         _reference_pin.check_errors(stdout, run.reference_objects)  # #11037
         _selected.check_selected_path_errors(stdout)
@@ -1454,7 +1459,6 @@ def _run_corner_session(
     worst_hold_slack = metrics.get("timing__hold__ws")
     hold_tns = metrics.get("timing__hold__tns")
     fmax_hz = metrics.get("timing__fmax")
-    clock_skew = metrics.get("clock__skew__setup")
     worst_setup_path, worst_hold_path = _worst_paths(
         stdout, worst_slack, worst_hold_slack
     )
@@ -1495,7 +1499,7 @@ def _run_corner_session(
         # those two records, unreduced -- the per-check-family slack the
         # single records cannot carry. See `_worst_paths_by_group`.
         "worst_paths_by_group": _worst_paths_by_group(completed.stdout or ""),
-        "clock_skew_ns": round(clock_skew, 5) if clock_skew is not None else None,
+        **_propagation.skew_fields(metrics, run.propagated_clock),  # issue #11856
     }
     corner_fields.update(  # issues #3744, #11113: total, its basis and breakdown
         _power_report.response_fields(
@@ -2218,11 +2222,6 @@ def _clock_lines(
     ]
 
 
-def _propagated_clock_lines(clock_port: str) -> list[str]:
-    """Quote the clock name so Tcl preserves literal bus brackets and spaces (#5708)."""
-    return [f"set_propagated_clock [get_clocks {_tcl_literal(clock_port)}]"]
-
-
 def _extra_clock_lines(clock_extras: dict[str, Any] | None) -> list[str]:
     """Declare secondary clocks and asynchronous groups before derived clocks."""
     if not clock_extras:
@@ -2461,11 +2460,12 @@ def _build_sta_session_lines(
         for path in [liberty_path, *(macro_liberty_paths or [])]
     ]
     lines = design.load_lines(lefs, liberties)
+    ports = _propagation.port_clocks(clock_port, clock_extras)
+    lines += _clock_port_check_lines(ports)  # issue #11853: before create_clock
     lines += _clock_lines(clock_port, clock_period_ns, clock_duty_pct)
     lines += _transition.transition_lines(clock_port, clock_transition)
     lines += _extra_clock_lines(clock_extras)
     # Propagate each clock before applying the I/O delays or reading SPEF.
-    ports = _propagation.port_clocks(clock_port, clock_extras)
     if isinstance(design, _DefStaInput) and design.propagated_clock:
         for name in ports + [
             g["name"] for g in (clock_extras or {}).get("generated_clocks", [])

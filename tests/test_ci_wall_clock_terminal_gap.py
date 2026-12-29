@@ -1,7 +1,7 @@
 """Replay the static-timing job from run 47185290689, attempt 1 (#8853)."""
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -18,7 +18,7 @@ from test_ci_wall_clock_checkout import (
 FIXTURE = (
     Path(__file__).parent / "fixtures/ci_wall_clock/static_timing_144535927672.json"
 )
-JOB_END = datetime(2026, 12, 3, 19, 31, 36, tzinfo=timezone.utc)
+JOB_END = datetime(2026, 12, 3, 19, 31, 36, tzinfo=UTC)
 
 
 @pytest.fixture

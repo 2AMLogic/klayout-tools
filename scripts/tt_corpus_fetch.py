@@ -49,7 +49,7 @@ import tarfile
 import time
 import urllib.request
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -303,7 +303,7 @@ def ingest_design(
     *,
     gds_url_template: str | None = None,
     shuttle_vars: dict[str, str] | None = None,
-    now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> dict[str, Any]:
     """Fetch one design's artifacts and return its manifest."""
     manifest: dict[str, Any] = {

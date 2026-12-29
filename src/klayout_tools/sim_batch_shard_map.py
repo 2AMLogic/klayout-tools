@@ -7,11 +7,12 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Collection, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import sim_batch, sim_batch_init_lines
 from ._batch_common import is_job_id
+from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
 from .sim_batch_legacy_fingerprint import ADOPTED_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
@@ -56,10 +57,10 @@ def attached(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
     dispatch keeps its job id and units and polls it instead of launching them
     again (issue #10613). ``False`` for a shard that never launched or was
     collected, one the harvest did not probe (nothing says the job is alive),
-    and one it read terminal. One it could not read counts: re-attaching is
-    what tells a slow job from a missing one, and a ``launching`` one is no
-    exception (issue #11574)."""
-    if entry.get("state") in _NOT_RUNNING:
+    one it read terminal, and one a retry superseded (#11689). One it could
+    not read counts: re-attaching is what tells a slow job from a missing one,
+    and a ``launching`` one is no exception (issue #11574)."""
+    if entry.get("state") in _NOT_RUNNING or entry.get(SUPERSEDED_FIELD):
         return False
     observed = probed.get(str(entry["job_id"]), _UNPROBED)
     return observed is not _UNPROBED and observed not in sim_batch.BATCH_TERMINAL_STATES
@@ -106,10 +107,7 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:
-    """The corner ids a shard map entry lists (``units``, issue #5775), or
-    ``None`` unless they are a non-empty list of strings that hashes to the
-    entry's own ``units_sha256`` -- an edited or truncated list is never
-    trusted (issue #8440)."""
+    """Return the recorded corner ids only if they match the shard digest (#8440)."""
     units = entry.get("units")
     if not (
         isinstance(units, list)
@@ -192,7 +190,7 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     field = stamps[state]
     # The latest paid attempt: --resume measures its grace from it (#10669).
     if state == "launching" or entry.get(field) is None:
-        updated[field] = datetime.now(timezone.utc).isoformat()
+        updated[field] = datetime.now(UTC).isoformat()
     return updated
 
 
@@ -213,7 +211,7 @@ def stamp_entry(manifest: sim_batch._ShardManifest, index: int, field: str) -> N
             return
         entry = manifest._entries.setdefault(key, dict(entry))
         if entry.get(field) is None:
-            entry[field] = datetime.now(timezone.utc).isoformat()
+            entry[field] = datetime.now(UTC).isoformat()
         manifest._flush_locked()
 
 
@@ -296,13 +294,14 @@ def dispatch_entries(
     reusable: dict[str, dict[str, Any]] = {}
     pending: dict[str, dict[str, Any]] = {}
     taken: set[str] = set()
+    live = {k: e for k, e in prior.items() if not e.get(SUPERSEDED_FIELD)}
     for index, points in enumerate(shards):
         if not points:
             continue
         key, units = str(index), [p.corner_id for p in points]
         digest = sim_batch._ids_digest(units)
         kept = _kept_entry(
-            prior, taken, probed or {}, key, units, digest, replacement_jobs
+            live, taken, probed or {}, key, units, digest, replacement_jobs
         )
         if kept is None:
             pending[key] = pending_entry(

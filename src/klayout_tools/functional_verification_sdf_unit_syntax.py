@@ -114,6 +114,33 @@ def _sdf_matching_paren(text: str, open_index: int) -> int:
     )
 
 
+#: What a wrapper clause holds besides its child clauses: its keyword, plus
+#: the ports of a ``PATHPULSE``.
+_SDF_WRAPPER_HEAD_RE = re.compile(
+    r"\(\s*(?:DELAY|ABSOLUTE|INCREMENT|PATHPULSE(?:PERCENT)?(?:\s+[^\s()]+){0,2})",
+    re.IGNORECASE,
+)
+
+
+def _sdf_is_bare_wrapper(
+    text: str, span: tuple[int, int], children: list[tuple[int, int]]
+) -> bool:
+    """Whether the clause at ``span`` is a recognized wrapper holding nothing
+    but ``children``, blanks and comments. Cutting any other clause would
+    hide a syntax error from Icarus and pass a malformed SDF (#12016)."""
+    start, end = span
+    syntax = _sdf_syntax(text[start:end])
+    head = _SDF_WRAPPER_HEAD_RE.match(syntax)
+    if head is None:
+        return False
+    cursor = head.end()
+    for child_start, child_end in children:
+        if syntax[cursor : child_start - start].strip():
+            return False
+        cursor = child_end - start
+    return not syntax[cursor:-1].strip()
+
+
 def _sdf_cell_target(
     text: str, syntax: str, start: int, end: int
 ) -> tuple[str | None, str]:

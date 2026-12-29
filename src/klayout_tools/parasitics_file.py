@@ -58,6 +58,7 @@ from .extract_preflight import extraction_deck_error
 from .extract_spef import ExtractError
 from .parasitics_file_path import selected_path_field
 from .parasitics_file_roles import (
+    ignored_correspondence_layers,
     reject_duplicate_layers,
     reject_occupied_layers,
     require_beol_roles,
@@ -93,6 +94,9 @@ class ParasiticsFile:
 
     extraction_deck: ExtractionDeck | None
     """The deck ``layers`` built, or ``None`` when the file carries none."""
+
+    correspondence_ignore_layers: tuple[tuple[int, int], ...] = ()
+    """Source layers declared as unread by an LVS runset (issue #11907)."""
 
     @property
     def name(self) -> str:
@@ -362,12 +366,10 @@ def load_parasitics_file(
         reject_duplicate_layers(extraction_deck)
     if layers is not None and extraction_deck is not None:
         require_devices(parasitics, extraction_deck)
-    return ParasiticsFile(
-        path=path,
-        sha256=digest,
-        parasitics=parasitics,
-        extraction_deck=extraction_deck,
-    )
+    effective = extraction_deck or deck
+    assert effective is not None  # no `deck` means `layers` built one
+    ignored = ignored_correspondence_layers(document, effective)
+    return ParasiticsFile(path, digest, parasitics, extraction_deck, ignored)
 
 
 def layer_source_file(deck_name: str | None, path: str | None) -> str | None:

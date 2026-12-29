@@ -41,7 +41,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "latest"
-          python-version: "3.10"
+          python-version: "3.11"
 
       # Issue #5005: generate the deck-history table for THIS tag into
       # $RUNNER_TEMP and let hatch_build.py force-include it as the packaged

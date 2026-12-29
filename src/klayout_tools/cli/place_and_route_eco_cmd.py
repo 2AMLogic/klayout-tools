@@ -29,6 +29,7 @@ _VALUE_CONFLICTS = (
     ("--wait-for-capacity", "wait_for_capacity"),
     ("--attach", "attach_manifest"),
     ("--job-status", "job_status"),
+    ("--route-checkpoint", "route_checkpoint"),
 )
 _SWITCH_CONFLICTS = (
     ("--rerun", "rerun"),

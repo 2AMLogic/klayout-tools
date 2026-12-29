@@ -1,0 +1,1 @@
+- **Longer batch routes** (#11988). `klt place-and-route --backend batch` accepts `batch.image_profile: "heavylong"` for 32-vCPU workers with an eight-hour ceiling. Set `batch.job_timeout_s` to `28800` to use all eight hours. The default profile is `heavy`.

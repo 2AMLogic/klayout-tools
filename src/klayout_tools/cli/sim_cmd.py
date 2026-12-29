@@ -15,11 +15,13 @@ Exit codes (see ``docs/cli/sim.md`` for the full table):
     4 - at least one corner errored (``status: "error"``), at least one
         corner was graded ``inconclusive`` (``status: "inconclusive"`` --
         ``options.fail_on_diagnostic`` named a code the solve emitted, issue
-        #2492, or a value fell outside a declared
+        #2492, a value fell outside a declared
         ``options.node_voltage_bounds``/``measurements[].plausible_range``,
-        issue #2493; either way a number exists but is not a real pass or
-        fail), or zero measurements/bounds were actually checked
-        (``status: "not_checked"``) -- the sweep is incomplete/untrustworthy
+        issue #2493, or an ``optional`` measurement that declared
+        ``on_absent: "inconclusive"`` was absent, issue #11903 -- either way
+        no real pass or fail can be claimed), or zero measurements/bounds
+        were actually checked (``status: "not_checked"``) -- the sweep is
+        incomplete/untrustworthy
 (2 is reserved for argparse usage errors, as with every other ``klt`` subcommand.)
 
 Exit codes 3/4 extend drc's precedent (0/1/2/3) rather than reusing 2 -- see
@@ -157,6 +159,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             hosts=args.hosts,
             budget_s=args.budget_s,
             resume=args.resume,
+            retry_errored=getattr(args, "retry_errored", False),
             plot_dir=args.plot,
             fail_fast_probe=args.fail_fast_probe,
             fail_on_diagnostic=args.fail_on_diagnostic,
@@ -301,6 +304,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             hosts=args.hosts,
             budget_s=args.budget_s,
             resume=args.resume,
+            retry_errored=getattr(args, "retry_errored", False),
             fail_fast_probe=args.fail_fast_probe,
             fail_on_diagnostic=args.fail_on_diagnostic,
             max_units_per_job=args.max_units_per_job,

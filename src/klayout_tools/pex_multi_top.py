@@ -61,6 +61,7 @@ from typing import Any
 from . import pex_runset
 from ._provenance import sha256_file
 from .extract import ExtractError, default_output_path
+from .extract_substrate_global import GlobalPortRenames, unshadow_global_ports
 from .pex_multi_top_flags import (
     MULTI_TOP_UNSUPPORTED_CODE,
 )
@@ -97,12 +98,31 @@ def _per_top_netlist_path(staging_dir: str, index: int, top: str) -> str:
 
 
 #: A SPICE ``.GLOBAL`` card (issue #5494). ``klt extract --parasitics``
-#: emits one per extraction for the substrate identities it synthesized
-#: (issue #1503), so concatenating two extractions of the same PDK repeats
-#: the identical card -- see :func:`_concatenate_extractions`.
+#: emits one per extraction for the synthesized substrate identities that are
+#: not ports (issues #1503, #11838), so concatenating two extractions of the
+#: same PDK can repeat the card -- see :func:`_concatenate_extractions`.
 _GLOBAL_CARD_RE = re.compile(r"^\s*\.global\b", re.IGNORECASE)
 #: A SPICE continuation line, which belongs to the card above it.
 _CONTINUATION_RE = re.compile(r"^\s*\+")
+
+
+def _read_per_top(
+    per_top_paths: Sequence[str], tops: Sequence[str]
+) -> tuple[list[str], list[GlobalPortRenames]]:
+    """Each top's extracted netlist text, with any port that another top's
+    ``.GLOBAL`` card would override renamed, and the renames per top
+    (:func:`~klayout_tools.extract_substrate_global.unshadow_global_ports`)."""
+    from .pex import PexError, _read_text
+
+    texts: list[str] = []
+    for path, top in zip(per_top_paths, tops, strict=True):
+        text = _read_text(path)
+        if text is None:
+            raise PexError(
+                f"--top {top}: extraction wrote no readable netlist at {path}"
+            )
+        texts.append(text)
+    return unshadow_global_ports(texts)
 
 
 def _concatenate_extractions(
@@ -111,7 +131,7 @@ def _concatenate_extractions(
     combined_path: str,
     *,
     private_path: str | None = None,
-) -> None:
+) -> GlobalPortRenames:
     """Write ``combined_path`` as the per-top extractions concatenated in
     ``--top`` order (issue #5494), with repeated ``.GLOBAL`` cards commented
     out rather than emitted twice.
@@ -119,10 +139,15 @@ def _concatenate_extractions(
     Each ``klt extract`` run writes exactly one ``.SUBCKT <top> ... .ENDS``
     block (`klt pex` never passes ``hierarchical_cells``), preceded by its
     header comments and -- when ``--parasitics`` synthesized a substrate
-    identity -- a ``.GLOBAL`` card naming it (issue #1503). Concatenating
-    two such files therefore yields two disjoint subcircuit definitions,
-    which is exactly what the one re-pointed DUT ``.include`` needs, plus
-    *the same* ``.GLOBAL vsubs`` card twice.
+    identity the top does not expose as a port -- a ``.GLOBAL`` card naming
+    it (issue #1503). Concatenating two such files therefore yields two
+    disjoint subcircuit definitions, which is exactly what the one re-pointed
+    DUT ``.include`` needs, plus *the same* ``.GLOBAL vsubs`` card twice.
+
+    Where one top declares a name ``.GLOBAL`` and another lists it as a port,
+    the card would override that port, so the port is renamed (issue #11838):
+    see :func:`~klayout_tools.extract_substrate_global.unshadow_global_ports`.
+    The renames are returned, keyed by subcircuit.
 
     **Why the de-duplication is here and not left to the simulator.** A
     repeated declaration of an already-global net is at best redundant and at
@@ -143,8 +168,9 @@ def _concatenate_extractions(
     ``private_path`` receives the same text, first, from memory rather than
     by copying ``combined_path`` -- see :func:`extract_every_top`.
     """
-    from .pex import PexError, _read_text
+    from .pex import PexError
 
+    texts, renames = _read_per_top(per_top_paths, tops)
     chunks: list[str] = [
         f"* combined extraction written by klt pex: "
         f"{len(per_top_paths)} extractions concatenated in --top order "
@@ -152,12 +178,7 @@ def _concatenate_extractions(
         f"parasitic coupling between tops is modelled"
     ]
     seen_global: set[str] = set()
-    for path, top in zip(per_top_paths, tops, strict=True):
-        text = _read_text(path)
-        if text is None:
-            raise PexError(
-                f"--top {top}: extraction wrote no readable netlist at {path}"
-            )
+    for text, top in zip(texts, tops, strict=True):
         chunks.append(f"\n* ---- klt pex --top {top} ----")
         kept: list[str] = []
         dropping = False
@@ -190,6 +211,7 @@ def _concatenate_extractions(
                 f"cannot write the combined extracted netlist {path}: {exc}",
                 carried=(path,),
             ) from exc
+    return {subckt: pins for deck in renames for subckt, pins in deck.items()}
 
 
 def _require_subckt_per_top(reference_netlist: str, tops: Sequence[str]) -> None:
@@ -241,6 +263,7 @@ def _per_top_preflight(
     schematic_netlist: str,
     reference_netlist: str,
     extracted_netlist: str,
+    port_renames: GlobalPortRenames | None = None,
 ) -> list[dict[str, Any]]:
     """The per-top ``.SUBCKT`` requirement plus the three static pre-flight
     diagnostics, once per ``--top`` (issue #5494), in ``--top`` order.
@@ -297,6 +320,7 @@ def _per_top_preflight(
             reference_netlist=reference_netlist,
             extracted_netlist=extracted_netlist,
             top_cell=top,
+            port_renames=port_renames,
         )
         entries.append(
             {
@@ -414,7 +438,7 @@ def extract_every_top(
         per_top_reports.append(report)
     work_dir = os.path.dirname(staging_dir)  # the run holds its lock on this
     private_netlist_path = os.path.join(work_dir, "extracted-dut.combined.spice")
-    _concatenate_extractions(
+    renames = _concatenate_extractions(
         [report["netlist_path"] for report in per_top_reports],
         tops,
         combined_netlist_path,
@@ -424,6 +448,7 @@ def extract_every_top(
         per_top_reports,
         netlist_path=private_netlist_path,
         netlist_sha256=sha256_file(private_netlist_path),
+        port_renames=renames,
     )
     combined_report["published_netlist_path"] = combined_netlist_path
     return combined_report, per_top_reports

@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -38,7 +38,7 @@ from ci_wall_clock_gh import (  # noqa: E402
 REPO = "owner/name"
 # The current run's `updated_at`, frozen as "now" so a still-running peer's
 # elapsed-so-far seconds (and `generated_at`) are the same in every collect.
-NOW = datetime(2026, 9, 29, 20, 0, 4, tzinfo=timezone.utc)
+NOW = datetime(2026, 9, 29, 20, 0, 4, tzinfo=UTC)
 SLOW_SECONDS = 0.5
 OPTS = {**fetcher.DEFAULTS, "workflow": "ci.yml"}
 

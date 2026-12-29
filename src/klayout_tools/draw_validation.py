@@ -20,7 +20,7 @@ from ._stream_dbu import stream_dbu_problem
 #: be given meaning by a future version. Every *other* unrecognised key is an
 #: application error (issue #950), so a typo in a real key (``rect_nm`` for
 #: ``rect_um``) is caught instead of silently dropped. Same posture as
-#: ``klt gen-compose``'s ``request.pdk`` (``gen_compose._ALLOWED_PDK_KEYS``).
+#: ``klt gen-compose``'s ``request.pdk`` (``gen_compose_request_keys``).
 ANNOTATION_KEY_PREFIX = "_"
 
 #: Inclusive ceiling on ``nx * ny`` for one ``shapes[].array``. ``draw`` inserts

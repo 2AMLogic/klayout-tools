@@ -305,8 +305,8 @@ def test_models_parameters_and_comments_stay_as_written(tmp_path):
 
 def test_parasitics_legs_hubs_and_instances_follow_their_nets(tmp_path):
     """A ``--parasitics`` deck moves terminals onto ``<net>__t<i>`` legs; the
-    legs, the hubs and the ``.GLOBAL`` net rename consistently with the net
-    they join, and every R/C/M instance token is safe."""
+    legs and the hubs rename consistently with the net they join, and every
+    R/C/M instance token is safe."""
     path = _write_gds(_make_inverter_layout(extra_a_label="B"), tmp_path / "inv.gds")
     report = _extract(
         path, tmp_path / "inv.spice", parasitics=True, safe_spice_names=True
@@ -314,7 +314,7 @@ def test_parasitics_legs_hubs_and_instances_follow_their_nets(tmp_path):
     text = (tmp_path / "inv.spice").read_text()
 
     assert [t for t in _name_tokens(text) if not SAFE_RE.match(t)] == []
-    assert ".GLOBAL vsubs" in text.splitlines()
+    assert ".GLOBAL" not in text  # `vsubs` is a port here (#11838)
     assert (
         "M_1 Y__t0 A_B__t0 VGND__t0 vsubs nfet L=0.4U W=1U AS=0.8P AD=0.8P PS=3.6U"
         in text.splitlines()

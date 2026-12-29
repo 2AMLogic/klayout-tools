@@ -178,6 +178,31 @@ def test_a_cancelled_job_that_may_have_an_instance_is_held(tmp_path, monkeypatch
     _assert_replaced(cloud, cloud.resume())
 
 
+def test_resume_replaces_only_the_cancelled_shard_without_an_instance(
+    tmp_path, monkeypatch
+):
+    cloud = _Cloud(tmp_path, monkeypatch)
+    cloud.cancel()
+    sibling = cloud.collected
+    cloud.fleet.scripts[sibling] = ["cancelled"]
+    cloud.listed.append(cloud.job)
+
+    (message,) = _lost_messages(cloud.resume())
+
+    assert f"job {cloud.job} was cancelled, but the fleet inventory" in message
+    (replacement,) = cloud.new_launches()
+    assert replacement not in (sibling, cloud.job)
+    assert cloud.fleet.submitted[2:] == [[_unit(0), _unit(1)]]
+    assert cloud.fleet.entry(cloud.job)["state"] == "launched"
+
+    cloud.listed.clear()
+    report = cloud.resume()
+
+    assert [c["status"] for c in report["corners"]] == ["pass"] * 4
+    assert len(cloud.new_launches()) == 2
+    assert cloud.fleet.submitted[2:] == [[_unit(0), _unit(1)], [_unit(2), _unit(3)]]
+
+
 def test_a_job_cancelled_during_this_runs_own_launch_is_not_submitted_again(
     tmp_path, monkeypatch
 ):

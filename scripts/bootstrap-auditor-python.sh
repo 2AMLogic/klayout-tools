@@ -69,7 +69,7 @@ UV_SHA256_X86_64="9167d72b3319674b6303c4cbe071854bba13ebdf3d76b1a7cbdc175471fb66
 UV_SHA256_AARCH64="6524bd338177ed50d035d39354e12545e993bbeba2ecbddf0480c5b3a81d313f"
 UV_RELEASE_BASE_URL="https://github.com/astral-sh/uv/releases/download"
 # Default interpreter: any X.Y at or above pyproject.toml's floor works;
-# 3.12 is inside CI's 3.10-3.14 matrix.
+# 3.12 is inside CI's 3.11-3.14 matrix.
 DEFAULT_PYTHON="3.12"
 
 EXIT_USAGE=2

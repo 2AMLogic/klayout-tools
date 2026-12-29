@@ -28,6 +28,7 @@ from ._provenance import (
 )
 from ._report_verify import (
     build_check_result,
+    build_input_check_result,
     get_path,
     hash_check,
     load_committed_report,
@@ -38,7 +39,8 @@ from .equiv_coverage import coverage_block
 from .equiv_elaboration import check_elaboration
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_option, separator_checks
-from .equiv_opaque import opaque_cut_checks
+from .equiv_opaque_buffers import recorded_assumptions
+from .equiv_opaque_request import opaque_cut_checks
 from .equiv_opaque_sources import recorded_input_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_rerun import tolerated_absent_paths
@@ -210,7 +212,7 @@ def _build_report(
     elapsed_s: float,
     counterexample: dict[str, Any] | None,
     diagnostics: list[dict[str, str]],
-    script_path: str,
+    script_path: str | None,
     netlist_path: str,
     log_path: str,
     resume: dict[str, Any] | None = None,
@@ -252,7 +254,8 @@ def _build_report(
         "elapsed_s": elapsed_s,
         "induction_depth": induction_depth,
         "counterexample": counterexample,
-        "diagnostics": diagnostics,
+        # Issue #11734: what the verdict assumed about an opaque cut's wiring.
+        "diagnostics": diagnostics + recorded_assumptions(gold, gate),
         # Issue #11252: what the verdict covered. `stage_coverage` is the
         # sequential engine's stage-1 half once its log exists; `null` for
         # every value a run did not establish.
@@ -342,6 +345,9 @@ def check_equiv_report_with(
     Verification checks any elaboration pin without running the solver and
     compares an opaque cut's discovered inputs and source selection.
 
+    An elaboration pin that cannot be recomputed makes ``status``
+    ``"unverifiable"`` (#12009).
+
     Re-resolves both sides with :func:`_resolve_side` (and a ``pdk``
     selector as the run did, issue #10194) and compares the current or legacy
     source digest to the committed pin. A missing digest fails the check; the
@@ -383,11 +389,15 @@ def check_equiv_report_with(
     )
     checks.extend(opaque_cut_checks(committed, request_doc))
     checks.extend(reset_checks(committed, request_doc))
+    build = build_check_result
     if all(check["match"] for check in checks):
         checks.extend(
             check_elaboration(committed, gold, gate, request_doc, request_dir)
         )
-    return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
+        # Only here, with every other check matched: an elaboration that
+        # could not run is ``unverifiable``, while a missing file stays drift.
+        build = build_input_check_result
+    return build(report_path=report_path, checks=checks, skipped=skipped)
 
 
 def rerun_equiv_report_with(
