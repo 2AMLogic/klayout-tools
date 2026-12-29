@@ -870,8 +870,8 @@ a cell (several sky130, gf180mcu and sg13g2 set/reset flops do): both sides and
 the replay shared the wrong model. Run `klt equiv <request>` again without
 `--resume`; `--check` compares input hashes and does not re-prove.
 
-Latches are not covered: Yosys ignores `clear_preset_var*` on a `latch` group
-and lets `preset` win.
+Latches are not covered (#12155): Yosys ignores `clear_preset_var*` on a
+`latch` group and lets `preset` win.
 
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 
@@ -1508,6 +1508,8 @@ at `0`. If the check falls back, stage 1 can reuse its usual verified record.
     run can reuse the checkpoint written by the current recipe. Version 2
     checks the declared input files before committing stage 1. A record from
     an earlier version could have fingerprinted different bytes than Yosys read.
+    Version 3 imports Liberty set/reset flip-flops as the file states them
+    (issue #12114).
     The **elaborated RTLIL digest** replaces the per-side fields when a proof
     has an FSM map (issue #10176) or when its run directory needs quoting
     and it has no opaque cut. A mapped proof also fingerprints the **map bytes**.
