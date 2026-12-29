@@ -34,8 +34,12 @@ Model
   also lie on the PDK manufacturing grid. The cut fixes the common centre
   lattice for the two wires and pads. Default widths and pitch round up to
   fit it, and an incompatible exact width or scale raises a named error.
-* **Not modelled.** Minimum area over a routed path (cited for the router),
-  same-net merging, via arrays, and every rule of any other layer.
+* **Area.** ``area`` is the minimum area of one merged shape on the metal
+  (sky130 ``m1.6`` / ``m2.6``; gf180mcu ``M1.3`` / ``M2.3``, 0.1444 um²),
+  rounded up to whole square DBU. The router checks it on the shapes it
+  draws together with the terminals it joins.
+* **Not modelled.** Same-net merging and via arrays, and every rule of any
+  layer other than the two metals and the cut.
 """
 
 from __future__ import annotations
@@ -90,6 +94,8 @@ class LayerRules:
     wide_space: int
     wide_threshold: Fraction
     pad: int
+    #: Minimum area of one merged shape, in square DBU.
+    area: int
 
     def gap(self, extent_dbu: int, other_dbu: int = 0) -> int:
         """Minimum space imposed by either metal shape's shorter side."""
@@ -127,7 +133,7 @@ class _Metal:
     wide: _Rule
     wide_threshold: str
     enclosures: tuple[_Rule, ...]
-    area: _Rule | None
+    area: _Rule
 
 
 @dataclass(frozen=True)
@@ -231,7 +237,9 @@ _GF180MCU = RowRuleFamily(
                     note="beside a side under 0.04 um; " + _PAD_NOTE,
                 ),
             ),
-            area=None,
+            area=_Rule(
+                "M1.3", f"{_GF_RUNSET}/metal.rb", value="0.1444", note=_AREA_NOTE
+            ),
         ),
         _Metal(
             layer=(36, 0),
@@ -260,7 +268,9 @@ _GF180MCU = RowRuleFamily(
                     note="beside a side under 0.04 um; " + _PAD_NOTE,
                 ),
             ),
-            area=None,
+            area=_Rule(
+                "M2.3", f"{_GF_RUNSET}/metal.rb", value="0.1444", note=_AREA_NOTE
+            ),
         ),
     ),
     via_layer=(35, 0),
@@ -321,8 +331,6 @@ def _values(family: RowRuleFamily, pdk: str) -> dict[_Rule, Fraction]:
             *metal.enclosures,
             metal.area,
         ):
-            if rule is None:
-                continue
             if rule.value is not None:
                 out[rule] = Fraction(rule.value)
             else:
@@ -410,8 +418,7 @@ def _refs(
         add(metal.wide, layers[role].wide_space, float(Fraction(metal.wide_threshold)))
         for rule in metal.enclosures:
             add(rule, to_dbu(values[rule], dbu))
-        if metal.area is not None:
-            add(metal.area, to_dbu(values[metal.area], dbu * dbu))
+        add(metal.area, to_dbu(values[metal.area], dbu * dbu))
     add(family.via_size, via)
     add(family.via_space, via_space)
     for rule in family.grids:
@@ -465,6 +472,7 @@ def resolve_row_rules(
             wide_space=to_dbu(values[metal.wide], dbu),
             wide_threshold=Fraction(metal.wide_threshold) / dbu,
             pad=max(width, via + 2 * _round_up(enclosure, step)),
+            area=to_dbu(values[metal.area], dbu * dbu),
         )
     pitch = max(
         via + via_space,

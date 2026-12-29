@@ -27,9 +27,10 @@ Model
   net. An exactly coincident cut may be reused by its owner.
 * **Crossings.** Wires on different metals never connect; the only M1-M2
   links are via edges.
-* **Not enforced.** Minimum area over a routed path (cited, for the router),
-  same-net merging and via arrays. Access, obstacles and widths on any layer
-  other than the two metals and the cut are rejected rather than ignored.
+* **Not enforced.** Minimum area over a merged shape (resolved per metal
+  for :mod:`klayout_tools.cmos_row_router`), same-net merging and via
+  arrays. Access, obstacles and widths on any layer other than the two
+  metals and the cut are rejected rather than ignored.
 """
 
 from __future__ import annotations
@@ -42,7 +43,13 @@ from typing import TypedDict
 
 from .cmos_row import RowError
 from .cmos_row_clearance import Box as _Box
-from .cmos_row_clearance import Obstacle, RowClearance
+from .cmos_row_clearance import (
+    Obstacle,
+    RowClearance,
+    inside_box,
+    square_box,
+    strip_box,
+)
 from .cmos_row_rules import (
     ROW_RULE_FAMILIES,
     ResolvedRules,
@@ -106,10 +113,31 @@ class RowGrid(TypedDict):
 
 
 @dataclass(frozen=True)
-class _Access:
+class Access:
     net: str
     role: str
     box: _Box
+
+
+@dataclass(frozen=True)
+class RowGridModel:
+    """One net's resolved rules, blocking conductors and track coordinates.
+
+    What :func:`build_row_grid` and the router's pad-to-track stubs share:
+    the validated handoff, the rules in the row's DBU, the clearance test
+    against every conductor that blocks ``net`` on each layer, and the
+    tracks. ``entries`` repeats ``access`` with each layer's role.
+    """
+
+    pdk: str
+    net: str | None
+    rules: ResolvedRules
+    names: dict[str, str]
+    bounds: _Box
+    blocking: RowClearance
+    entries: list[Access]
+    xs: list[int]
+    ys: list[int]
 
 
 def _box(raw: object, label: str, bounds: _Box | None = None) -> _Box:
@@ -156,14 +184,14 @@ def _owner(raw: object, label: str) -> str | None:
 
 def _access(
     entries: Sequence[Mapping], roles: dict[str, str], bounds: _Box
-) -> list[_Access]:
+) -> list[Access]:
     out = []
     for index, entry in enumerate(entries):
         label = f"access[{index}]"
         if not isinstance(entry, Mapping):
             raise RowError("invalid_geometry", f"{label} must be an object")
         out.append(
-            _Access(
+            Access(
                 net=_name(entry.get("net"), f"{label}.net"),
                 role=_role(entry.get("layer"), roles, f"{label}.layer", ("m1", "m2")),
                 box=_box(entry.get("box_dbu"), f"{label}.box_dbu", bounds),
@@ -227,28 +255,6 @@ def _axis(
     return sorted(kept + [c for c in uniform if all(abs(c - k) >= pitch for k in kept)])
 
 
-def _inside(rect: _Box, bounds: _Box) -> bool:
-    return (
-        bounds[0] <= rect[0]
-        and bounds[1] <= rect[1]
-        and rect[2] <= bounds[2]
-        and rect[3] <= bounds[3]
-    )
-
-
-def _square(x: int, y: int, side: int) -> _Box:
-    half = side // 2
-    return (x - half, y - half, x - half + side, y - half + side)
-
-
-def _strip(a: int, b: int, fixed: int, side: int, horizontal: bool) -> _Box:
-    """The wire rectangle between coordinates ``a`` and ``b`` at ``fixed``."""
-    half = side // 2
-    if horizontal:
-        return (a - half, fixed - half, b + side - half, fixed + side - half)
-    return (fixed - half, a - half, fixed + side - half, b + side - half)
-
-
 _NodeIndex = dict[tuple[str, int, int], int]
 
 
@@ -264,7 +270,7 @@ def _nodes(
         layer = rules.layers[role]
         for y in ys:
             for x in xs:
-                square = _square(x, y, layer.width)
+                square = square_box(x, y, layer.width)
                 if blocking.metals[role].clears(square, layer.width):
                     node_id[(role, x, y)] = len(node_id)
     return node_id
@@ -290,7 +296,7 @@ def _wire_edges(
                         ends = ((role, outer, a), (role, outer, b))
                     if ends[0] not in node_id or ends[1] not in node_id:
                         continue
-                    rect = _strip(a, b, outer, layer.width, horizontal)
+                    rect = strip_box(a, b, outer, layer.width, horizontal)
                     if blocking.metals[role].clears(rect, layer.width):
                         wires.append(WireEdge(a=node_id[ends[0]], b=node_id[ends[1]]))
     return sorted(wires, key=lambda edge: (edge["a"], edge["b"]))
@@ -310,13 +316,14 @@ def _via_edges(
         for x in xs:
             if ("m1", x, y) not in node_id or ("m2", x, y) not in node_id:
                 continue
-            if not blocking.cut_clear(_square(x, y, rules.via)):
+            if not blocking.cut_clear(square_box(x, y, rules.via)):
                 continue
             pads = [
-                (role, _square(x, y, layer.pad)) for role, layer in rules.layers.items()
+                (role, square_box(x, y, layer.pad))
+                for role, layer in rules.layers.items()
             ]
             if all(
-                _inside(pad, bounds)
+                inside_box(pad, bounds)
                 and blocking.metals[role].clears(pad, rules.layers[role].pad)
                 for role, pad in pads
             ):
@@ -336,6 +343,74 @@ def _layer_names(
         "via": deck_names[family.via_layer],
     }
     return names, {name: role for role, name in names.items()}
+
+
+def row_grid_model(
+    *,
+    pdk: str,
+    variant: str,
+    dbu_um: float,
+    bounds_dbu: Sequence[int],
+    access: Sequence[Mapping] = (),
+    obstacles: Sequence[Mapping] = (),
+    net: str | None = None,
+    wire_width_dbu: Mapping[str, int] | None = None,
+) -> RowGridModel:
+    """Resolve and validate what :func:`build_row_grid` builds on.
+
+    The arguments are ``build_row_grid``'s. Raise :class:`RowError` with
+    ``unsupported_pdk``, ``unsupported_variant``, ``invalid_dimension``,
+    ``invalid_net``, ``invalid_geometry``, ``unsupported_layer``,
+    ``deck_rule_mismatch``, ``invalid_width``, ``unsupported_scale`` or
+    ``no_room``.
+    """
+    family = ROW_RULE_FAMILIES.get(pdk)
+    if family is None:
+        raise RowError("unsupported_pdk", f"No row grid rules for {pdk!r}")
+    if variant not in family.variants:
+        raise RowError(
+            "unsupported_variant",
+            f"{pdk} row grid rules cover {', '.join(family.variants)}, not {variant!r}",
+        )
+    if type(dbu_um) not in (int, float) or not 0 < dbu_um <= sys.float_info.max:
+        raise RowError("invalid_dimension", "dbu_um must be positive and finite")
+    net = _owner(net, "net")
+    dbu = Fraction(str(dbu_um))
+    bounds = _box(bounds_dbu, "bounds_dbu")
+    names, roles = _layer_names(family, pdk)
+    rules = resolve_row_rules(family, pdk, dbu, variant, names, roles, wire_width_dbu)
+    entries = _access(access, roles, bounds)
+    static = _obstacles(obstacles, roles, bounds)
+    # A terminal's access box is metal its net owns: foreign to every other net.
+    static += [Obstacle(role=a.role, box=a.box, net=a.net) for a in entries]
+    blocking = RowClearance(rules, static, net)
+    # Inset the tracks by the widest wire. Every node square and the strip
+    # spanning two adjacent squares then fit inside the cell.
+    widths = [layer.width for layer in rules.layers.values()]
+    inset = (max(w // 2 for w in widths), max(w - w // 2 for w in widths))
+    return RowGridModel(
+        pdk=pdk,
+        net=net,
+        rules=rules,
+        names=names,
+        bounds=bounds,
+        blocking=blocking,
+        entries=entries,
+        xs=_axis(
+            bounds[0],
+            bounds[2],
+            rules,
+            inset,
+            [(a.box[0], a.box[2]) for a in entries],
+        ),
+        ys=_axis(
+            bounds[1],
+            bounds[3],
+            rules,
+            inset,
+            [(a.box[1], a.box[3]) for a in entries],
+        ),
+    )
 
 
 def build_row_grid(
@@ -362,44 +437,18 @@ def build_row_grid(
     the rule minimum and align its vertices with the fixed cut's lattice.
     Raise :class:`RowError` with a code from the contract's error table.
     """
-    family = ROW_RULE_FAMILIES.get(pdk)
-    if family is None:
-        raise RowError("unsupported_pdk", f"No row grid rules for {pdk!r}")
-    if variant not in family.variants:
-        raise RowError(
-            "unsupported_variant",
-            f"{pdk} row grid rules cover {', '.join(family.variants)}, not {variant!r}",
-        )
-    if type(dbu_um) not in (int, float) or not 0 < dbu_um <= sys.float_info.max:
-        raise RowError("invalid_dimension", "dbu_um must be positive and finite")
-    net = _owner(net, "net")
-    dbu = Fraction(str(dbu_um))
-    bounds = _box(bounds_dbu, "bounds_dbu")
-    names, roles = _layer_names(family, pdk)
-    rules = resolve_row_rules(family, pdk, dbu, variant, names, roles, wire_width_dbu)
-    entries = _access(access, roles, bounds)
-    static = _obstacles(obstacles, roles, bounds)
-    # A terminal's access box is metal its net owns: foreign to every other net.
-    static += [Obstacle(role=a.role, box=a.box, net=a.net) for a in entries]
-    blocking = RowClearance(rules, static, net)
-    # Inset the tracks by the widest wire. Every node square and the strip
-    # spanning two adjacent squares then fit inside the cell.
-    widths = [layer.width for layer in rules.layers.values()]
-    inset = (max(w // 2 for w in widths), max(w - w // 2 for w in widths))
-    xs = _axis(
-        bounds[0],
-        bounds[2],
-        rules,
-        inset,
-        [(a.box[0], a.box[2]) for a in entries],
+    model = row_grid_model(
+        pdk=pdk,
+        variant=variant,
+        dbu_um=dbu_um,
+        bounds_dbu=bounds_dbu,
+        access=access,
+        obstacles=obstacles,
+        net=net,
+        wire_width_dbu=wire_width_dbu,
     )
-    ys = _axis(
-        bounds[1],
-        bounds[3],
-        rules,
-        inset,
-        [(a.box[1], a.box[3]) for a in entries],
-    )
+    rules, blocking, bounds = model.rules, model.blocking, model.bounds
+    xs, ys = model.xs, model.ys
     node_id = _nodes(xs, ys, rules, blocking)
     wires = _wire_edges(xs, ys, rules, blocking, node_id)
     vias = _via_edges(xs, ys, bounds, rules, blocking, node_id)
@@ -410,7 +459,7 @@ def build_row_grid(
     reached = [
         GridAccess(
             net=a.net,
-            layer=names[a.role],
+            layer=model.names[a.role],
             nodes=sorted(
                 index
                 for (role, x, y), index in node_id.items()
@@ -419,15 +468,15 @@ def build_row_grid(
                 and a.box[1] < y < a.box[3]
             ),
         )
-        for a in entries
+        for a in model.entries
     ]
     return RowGrid(
         schema_version=SCHEMA_VERSION,
         pdk=pdk,
         variant=variant,
         dbu_um=dbu_um,
-        net=net,
-        layers=names,
+        net=model.net,
+        layers=model.names,
         bounds_dbu=list(bounds),
         pitch_dbu=rules.pitch,
         wire_width_dbu={layer.name: layer.width for layer in rules.layers.values()},
