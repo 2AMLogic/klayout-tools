@@ -20,7 +20,11 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
-from klayout_tools._sta_activity_file import load_power_activity, power_activity_lines
+from klayout_tools._sta_activity_file import (
+    activity_file_checks,
+    load_power_activity,
+    power_activity_lines,
+)
 from klayout_tools.cli import main
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from klayout_tools.post_route_sta_verify import check_sta_report
@@ -327,6 +331,12 @@ def test_check_detects_a_changed_activity_file(tmp_path, monkeypatch, multi):
         if multi
         else [field]
     )
+
+
+@pytest.mark.parametrize("constraints", ["nope", ["nope"], None])
+def test_check_of_a_non_object_constraints_is_not_a_traceback(constraints):
+    request = {"constraints": constraints}
+    assert activity_file_checks({}, request, "/nowhere") == []
 
 
 # -- live engine -------------------------------------------------------------#

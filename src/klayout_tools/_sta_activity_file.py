@@ -317,7 +317,9 @@ def activity_file_checks(
     against the one each corner of the committed report recorded. Empty for a
     request without the field."""
     constraints = request.get("constraints")
-    spec = constraints.get("power_activity_file") if constraints else None
+    # `--check` does not validate the constraints, so this may be any value.
+    given = constraints if isinstance(constraints, dict) else {}
+    spec = given.get("power_activity_file")
     if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
         return []
     current = content_hash(os.path.join(request_dir, spec["path"]))
