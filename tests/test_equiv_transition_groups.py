@@ -23,6 +23,7 @@ from klayout_tools import equiv, equiv_transition_groups
 from klayout_tools.equiv_rerun import tolerated_absent_paths
 from klayout_tools.equiv_transition import (
     ANALYSIS_SCRIPT,
+    MITER_JSON,
     PROOF_LOG,
     PROOF_SCRIPT,
     TransitionOutcome,
@@ -315,6 +316,21 @@ def test_a_group_that_cannot_be_written_ends_the_search(tmp_path, monkeypatch):
     assert outcome.status == "inconclusive"
     assert "could not write the proof artifacts (disk full)" in outcome.block["reason"]
     assert [name for name, _, _ in fake.queries] == [PROOF_SCRIPT]
+    assert set(outcome.block["unproven"]) == _EVERY_LABEL
+
+
+@pytest.mark.usefixtures("frozen_transition_clock")
+def test_a_circuit_that_cannot_be_written_still_reports_the_map(tmp_path):
+    (tmp_path / MITER_JSON).mkdir()
+    fake = _FakeYosys()
+
+    outcome = _run(tmp_path, fake)
+
+    assert outcome.status == "inconclusive"
+    assert outcome.block["reason"].startswith("could not write the proof artifacts")
+    assert outcome.log_path is None
+    assert fake.queries == []
+    assert outcome.block["registers"]["mapped"] == 8
     assert set(outcome.block["unproven"]) == _EVERY_LABEL
 
 

@@ -393,9 +393,10 @@ register pairs along with the false ones, and an equivalent pair ends
    bit (D, C, R, E, ...) of each pair becomes a case-equality assertion.
    One `sat -set-def-inputs -prove-asserts` run then proves them equal for
    *every* state and input, or, when that runs out of time, several runs over
-   parts of the circuit do ("Proving in groups" below). Matching types turn equal inputs into equal next
-   states, so by induction the designs are equivalent from every
-   corresponding initial state -- the claim stage 1 makes, without the names.
+   parts of the circuit do ("Proving in groups" below). Matching types turn
+   equal inputs into equal next states, so by induction the designs are
+   equivalent from every corresponding initial state -- the claim stage 1
+   makes, without the names.
    The startup check covers the base case for each joined group. Equal
    inputs preserve the equality of initialized members. For an uninitialized
    group, substituting the shared value for unread Qs preserves every output
@@ -414,8 +415,8 @@ all its flip-flop input assertions.
 - **If it runs out of time** (killed, or the solver's own `-timeout`), the
   bits are asked again in groups. Those needing no search go first, together;
   the others are ordered by the depth of their logic and then by bit position,
-  and at least halved, at most 256 bits to a group. Each group's circuit holds
-  only its assertions and the logic driving them.
+  and split into groups of at most half of them and at most 256 bits. Each
+  group's circuit holds only its assertions and the logic driving them.
 - **Sharing the budget.** Each query gets an equal share of what is left with
   the groups still queued (a group that can still be halved gets at most half),
   and at least a second while that much is left. A group that runs out of time
