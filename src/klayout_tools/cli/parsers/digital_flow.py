@@ -459,6 +459,24 @@ def add_place_and_route_parser(
             "See docs/cli/place-and-route.md, 'Resuming an interrupted run'"
         ),
     )
+    place_and_route_parser.add_argument(
+        "--route-checkpoint",
+        dest="route_checkpoint",
+        metavar="PASS",
+        type=int,
+        default=None,
+        help=(
+            "with --resume (issue #11979): finish the route stage from the "
+            "checkpoint an earlier run of this request wrote after "
+            "detailed_route pass PASS (<top>_route_pass_<PASS>.odb, listed in "
+            "the failed run's error.route_checkpoints) instead of routing "
+            "again: the repair passes after it and every finishing step run, "
+            "global_route and the earlier passes do not. Changed inputs "
+            "refuse the checkpoint. Not combinable with --check or "
+            "--backend batch. See docs/cli/place-and-route.md, 'Checkpoints "
+            "inside the route stage'"
+        ),
+    )
     _add_flow_verify_args(
         place_and_route_parser,
         verb="place-and-route",
