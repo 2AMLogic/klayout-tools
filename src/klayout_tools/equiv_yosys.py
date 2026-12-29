@@ -34,7 +34,7 @@ from ._verilog_params import (
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
-from .equiv_gold_x import bits_differ, miter_proof_lines
+from .equiv_gold_x import bits_differ
 
 #: Environment-variable overrides for this module's three wrapped engine
 #: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
@@ -89,8 +89,8 @@ def _resolve_yosys_binary(request_doc: dict[str, Any], request_dir: str) -> str:
 #: (``$dff``/``$adff``/``$sdff`` and their enable/async-reset/set-reset
 #: variants, all sharing these prefixes), latches, writable memories, Yosys's
 #: internal set/reset cell. Detected *before* the SAT run via a
-#: ``select -assert-none`` guard (see :func:`_write_script`) -- this MVP is
-#: combinational-only (see module docstring).
+#: ``select -assert-none`` guard (see ``equiv_combinational._write_script``) --
+#: this MVP is combinational-only (see module docstring).
 _SEQUENTIAL_CELL_GLOBS = (
     "$dff*",
     "$adff*",
@@ -203,8 +203,12 @@ def _engine_liberty_path(path: str) -> str:
     return yosys_filename(engine_liberty_target(path))
 
 
-def _side_read_lines(side: dict[str, Any]) -> list[str]:
-    """Read this side's sources, declarations and parameters in proof order."""
+def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
+    """Read this side's sources, declarations and parameters in proof order.
+
+    ``marker`` tags declared modules for the opaque-instance check.
+    """
+    mark = f" -setattr {marker}" if marker else ""
     lines: list[str] = []
     if side.get("liberty"):
         # No `-lib`: turns each cell's liberty `function` string into
@@ -227,9 +231,11 @@ def _side_read_lines(side: dict[str, Any]) -> list[str]:
     if side.get("liberty_fallback"):
         fallback = _engine_liberty_path(side["liberty_fallback"])
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += equiv_stub_lines(side)
     lines += [
-        f"read_liberty -lib {_engine_liberty_path(path)}"
+        line.replace(" -lib", f" -lib{mark}", 1) for line in equiv_stub_lines(side)
+    ]
+    lines += [
+        f"read_liberty -lib{mark} {_engine_liberty_path(path)}"
         for path in side.get("blackbox_liberty", ())
     ]
     # Issue #3466: optional top-level parameter overrides.
@@ -255,7 +261,8 @@ def _side_prep_lines(
     extra_opt: bool = False,
     coalesce: bool = True,
 ) -> list[str]:
-    """Elaborate one side, or load the already validated opaque-cut design.
+    """Elaborate one side, or load the design already validated for the
+    opaque cut or inspected by the opaque-instance check.
 
     The sequential stages map memories and normalize combinational logic with
     `opt -noff`; the combinational engine keeps its narrower dead-code-only
@@ -273,9 +280,12 @@ def _side_prep_lines(
             f"read_rtlil {yosys_path_token(cut.design if coalesce else cut.stored)}"
         ]
     else:
-        lines = _side_read_lines(side)
-        # Module-qualified overrides defer elaboration until hierarchy (#9770).
-        lines += [f"hierarchy -check -top {side['top']}", "proc"]
+        if design := side.get("checked_design"):
+            lines = [f"read_rtlil {yosys_filename(design)}"]
+        else:
+            lines = _side_read_lines(side)
+            # Module-qualified overrides defer elaboration until hierarchy (#9770).
+            lines += [f"hierarchy -check -top {side['top']}", "proc"]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs
@@ -294,64 +304,6 @@ def _side_prep_lines(
         lines += _port_rename_lines(label, side["top"], port_map)
     lines.append(f"design -stash {label}_design")
     return lines
-
-
-def _write_script(
-    *,
-    script_path: str,
-    gold: dict[str, Any],
-    gate: dict[str, Any],
-    port_map: dict[str, str],
-    netlist_path: str,
-    sat_timeout_s: int,
-    gold_x_miter_path: str | None = None,
-    sat_flags: str = "",
-    proof_lines: list[str] | None = None,
-) -> None:
-    """Generate the ``.ys`` equivalence-check script.
-
-    The recipe (canonical, from the Yosys manual's own equivalence-checking
-    worked example): read + ``hierarchy`` + ``proc`` + flatten each side into a single
-    module under its own design *stash* namespace (so both sides may
-    legally share a top-level module name, e.g. both called ``top``);
-    reject either side if it contains sequential cells (combinational-only
-    MVP -- see :data:`_SEQUENTIAL_CELL_GLOBS`); copy both stashed
-    top-modules into the current design as ``gold``/``gate``; write them
-    out as one combined, flattened Verilog file (reused for the
-    counterexample-confirmation testbench, see :func:`confirm_counterexample`);
-    build a ``miter -equiv`` circuit with an assertion that the two never
-    diverge; and ask ``sat -prove-asserts`` to prove or refute it.
-
-    ``gold_x_miter_path`` selects ``request.ignore_gold_x`` (#11742): see
-    :func:`~klayout_tools.equiv_gold_x.miter_proof_lines`.
-
-    Every path embedded in the script is absolute, so the script runs
-    correctly regardless of the invoking process's own working directory.
-
-    ``sat_flags`` adds ``sat`` options (``request.three_valued``);
-    ``proof_lines`` replaces the proof after the miter (``request.assume``).
-    """
-    lines: list[str] = []
-
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map)
-
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
-    lines.append(
-        "select -assert-none "
-        + " ".join(f"gold/t:{glob} gate/t:{glob}" for glob in _SEQUENTIAL_CELL_GLOBS)
-    )
-    lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
-    lines += miter_proof_lines(sat_timeout_s, gold_x_miter_path, sat_flags, proof_lines)
-
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise EquivError(
-            f"could not write equiv script '{script_path}': {exc}"
-        ) from exc
 
 
 def _sequential_error_message(stdout: str, stderr: str) -> str | None:

@@ -170,6 +170,34 @@ def test_component_unresolvable_shape(component, divider, expected):
     assert fvr._sdf_component_is_unresolvable(component, divider) is expected
 
 
+@pytest.mark.parametrize(
+    ("instance", "divider", "expected"),
+    [
+        # One escaped identifier: the Verilog name it spells (issue #11653).
+        ("u_blk\\/_1_", ".", "u_blk/_1_"),
+        ("q_reg\\[0\\]", ".", "q_reg[0]"),
+        ("u\\$1", ".", "u$1"),
+        ("\\u", ".", "u"),
+        ("g\\[0\\]\\/sub\\/u", ".", "g[0]/sub/u"),
+        # No escape: not this helper's business (plain, or not an identifier).
+        ("u1", ".", None),
+        ("u[0]", ".", None),
+        ("", ".", None),
+        # A hierarchical path: an unescaped divider.
+        ("sub.u", ".", None),
+        ("u_blk\\/_1_", "/", None),
+        # Icarus mis-splits these; the #2897 rename handles them first.
+        ("g\\[0\\]\\.sub\\.u1", ".", None),
+        ("g\\[0\\]\\.sub\\.u1", "/", None),
+        # Malformed.
+        ("u\\", ".", None),
+        ("u_blk\\/_1_", "..", None),
+    ],
+)
+def test_escaped_identifier_names_one_verilog_identifier(instance, divider, expected):
+    assert fvr._sdf_escaped_identifier(instance, divider) == expected
+
+
 def test_pins_are_never_instance_components():
     """Only an endpoint's leading components are instances; its final
     component is the pin (or a bare top-level port)."""

@@ -245,8 +245,8 @@ measured stable on this benchmark.
 ### Tolerance and metric
 
 Two independently-discretised numerical solvers, each with its own MVP-level
-approximation (`klt mom`'s thin-wire point-collocation Riemann sum vs.
-NEC2++'s own segment-basis MoM), are not expected to agree to the precision
+approximation (`klt mom`'s exact same-run kernel with midpoint-rule mutuals
+vs. NEC2++'s own segment-basis MoM), are not expected to agree to the precision
 either agrees with the underlying analytic closed form individually — each
 carries its own discretisation error budget, and those budgets can partially
 cancel or partially add depending on sign. Three metrics, each with its own
@@ -277,22 +277,29 @@ physical ends, 50 ohm reference:
 
 | Quantity | `klt mom` | NEC2++ (external oracle) | Difference |
 | -------- | --------- | ------------------------- | ---------- |
-| `Z0` | 452.367 − j3.4e-8 ohm | 446.053 − j1.0e-8 ohm | 1.42% rel. |
-| `S11` | 2.617e-3 + j5.047e-2 | 2.030e-3 + j4.444e-2 | both < 0.10 abs. |
-| `S21` | 0.99738 − j0.05172 | 0.99797 − j0.04558 | |
-| `\|S21\|` | 0.998722 | 0.999010 | 0.0288% rel. |
-| `phase(S21)` | −0.05182 rad | −0.04565 rad | 0.00617 rad abs. |
+| `Z0` | 417.880 − j3.7e-8 ohm | 446.053 − j1.0e-8 ohm | 6.32% rel. |
+| `S11` | 1.921e-3 + j4.317e-2 | 2.030e-3 + j4.444e-2 | both < 0.10 abs. |
+| `S21` | 0.99808 − j0.04442 | 0.99797 − j0.04558 | |
+| `\|S21\|` | 0.999066 | 0.999010 | 0.0056% rel. |
+| `phase(S21)` | −0.04448 rad | −0.04564 rad | 0.00116 rad abs. |
 
-All three metrics land well inside their stated tolerances (`Z0`: 1.42% of a
-20% budget; `|S21|`: 0.029% of 5%; `phase(S21)`: 0.006 rad of 0.05 rad) — a
-comfortable, not marginal, pass. As the "Tolerance and metric" section
-above anticipates, `Z0`'s relative error (1.4%) is noticeably tighter than
-either solver's own ~5-8% error against the pure analytic closed form
-(`docs/design/mom-validation.md`'s companion document) — the two numerical
-approximations happen to agree more closely with *each other* here than
-either does with the idealised infinite-line formula, itself a useful
-reality-grounding data point: two different finite-length, finite-cross-
-section models converging toward each other is exactly the kind of
+All three metrics land inside their stated tolerances (`Z0`: 6.32% of a
+20% budget; `|S21|`: 0.0056% of 5%; `phase(S21)`: 0.0012 rad of 0.05 rad).
+The S-parameters, which ride on the loop's total series impedance, agree
+better than before
+[#11726](https://github.com/2AMLogic/klayout-tools/issues/11726) (0.029%
+and 0.006 rad). `Z0` moved the other way, from 1.42% to 6.32%: that
+closeness was two coarse-mesh errors of the same sign. `klt mom`'s midpoint
+self term put its 5 µm-mesh `Z0` 8% above the model's own limit (452.37
+ohm), toward NEC2++'s 446.05 ohm, which is itself 4.3% above the
+infinite-line closed form at the finest segmentation its kernel tolerates
+on this benchmark. With the self term exact, `klt mom`'s `Z0` is converged
+at this mesh — 417.88 ohm, 2.3% under the closed form, which is the finite
+bar's end effect (`mom-validation.md`'s "Characteristic impedance" section)
+— so the pairwise difference now measures the oracle's own discretisation
+error: the "Tolerance and metric" section's point that the two budgets can
+add as well as cancel. Two different finite-length, finite-cross-section
+models still agree on the S-parameters to 0.006% in magnitude, the kind of
 independent-implementation agreement epic #701's Phase 0 section asks this
 cross-check to demonstrate.
 
@@ -398,13 +405,13 @@ convergence.
 
 | Quantity | `klt mom` | NEC2++ | rel. diff | Bound |
 |---|---|---|---|---|
-| `Z_in`, NEC segment 10 µm | 1.26e-10 + 2.2033j Ω | 1.54e-10 + 2.2596j Ω | **2.49%** | 15% |
-| `Z_in`, NEC segment 20 µm | 1.26e-10 + 2.2033j Ω | 1.51e-10 + 2.4463j Ω | **9.93%** | 15% |
-| control: return path co-directed (wrong polarity) | 5.0543j Ω | 2.2596j Ω | 124% | must exceed 45% |
+| `Z_in`, NEC segment 10 µm | 1.26e-10 + 2.2021j Ω | 1.54e-10 + 2.2596j Ω | **2.55%** | 15% |
+| `Z_in`, NEC segment 20 µm | 1.26e-10 + 2.2021j Ω | 1.51e-10 + 2.4463j Ω | **9.99%** | 15% |
+| control: return path co-directed (wrong polarity) | 5.0530j Ω | 2.2596j Ω | 124% | must exceed 45% |
 
 The real parts are radiation resistance only (≲1e-9 Ω, both lossless) and are
 asserted merely negligible against the reactance. The static PEEC loop
-reactance of the same request (measured once, not asserted) is 2.388j Ω; `klt mom`'s 2.203j Ω sits 7.7%
+reactance of the same request (measured once, not asserted) is 2.388j Ω; `klt mom`'s 2.202j Ω sits 7.8%
 below it for the thin-wire-kernel reason in `mom-validation.md` §3, and NEC2++
 straddles the two. The control shows the comparison is not vacuous: a solver
 that ignored the traversal direction (or mis-signed the antiparallel

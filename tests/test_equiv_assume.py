@@ -29,6 +29,7 @@ module m(input [1:0] sel, input [2:0] d, output y);
   assign y = {body};
 endmodule
 """
+_HARD = "(* blackbox *) module hard(input a, output y); endmodule\n"
 _BODIES = {
     "past": "d[sel]",
     "zero": "sel==2'd3 ? 1'b0 : d[sel]",
@@ -112,9 +113,11 @@ def test_assumption_that_cannot_be_applied_is_an_error(tmp_path, assume, message
 
 
 @needs_tools
-def test_assumption_reads_gold_ranges_and_signedness(tmp_path):
+@pytest.mark.parametrize("declared", [False, True])
+def test_assumption_reads_gold_ranges_and_signedness(tmp_path, declared):
     """A signed port with an offset range, an ascending one, and a port named
-    with a SystemVerilog keyword, which Verilog allows."""
+    with a SystemVerilog keyword, which Verilog allows. With a declared, unused
+    blackbox they are read from the design the opaque check inspected."""
     head = "module m(input signed [7:4] s, input [0:3] u, input logic, output y);"
     (tmp_path / "gold.v").write_text(
         f"{head}\n  assign y = (s < 0) ^ u[0] ^ logic;\nendmodule\n"
@@ -122,9 +125,11 @@ def test_assumption_reads_gold_ranges_and_signedness(tmp_path):
     (tmp_path / "gate.v").write_text(
         f"{head}\n  assign y = s[7] ^ u[0] ^ logic ^ (s == 4'sd2);\nendmodule\n"
     )
+    (tmp_path / "hard.v").write_text(_HARD)
+    extra = {"blackbox_verilog": ["hard.v"]} if declared else {}
     request = {
-        "gold": {"sources": ["gold.v"], "top": "m"},
-        "gate": {"sources": ["gate.v"], "top": "m"},
+        "gold": {"sources": ["gold.v"], "top": "m", **extra},
+        "gate": {"sources": ["gate.v"], "top": "m", **extra},
     }
 
     def _status(assume: str) -> str:
@@ -138,21 +143,63 @@ def test_assumption_reads_gold_ranges_and_signedness(tmp_path):
 
 
 @needs_tools
-def test_opaque_instance_stays_inconclusive_under_an_assumption(tmp_path):
-    (tmp_path / "hard.v").write_text(
-        "(* blackbox *) module hard(input a, output y); endmodule\n"
-    )
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"assume": "a"},
+        {"assume": "a", "ignore_gold_x": True},
+        {"three_valued": True},
+    ],
+)
+def test_opaque_instance_stays_inconclusive_under_a_policy(tmp_path, fields):
+    """The opaque-instance check (#10887) stops the run before any proof."""
+    (tmp_path / "hard.v").write_text(_HARD)
     (tmp_path / "m.v").write_text(
         "module m(input a, output y);\n  hard u(.a(a), .y(y));\nendmodule\n"
     )
     side = {"sources": ["m.v"], "top": "m", "blackbox_verilog": ["hard.v"]}
     path = tmp_path / "request.json"
-    path.write_text(json.dumps({"gold": side, "gate": side, "assume": "a"}))
+    path.write_text(json.dumps({"gold": side, "gate": side, **fields}))
 
     report = run_equiv(str(path))
 
     assert report["status"] == "inconclusive"
-    assert [d["code"] for d in report["diagnostics"]] == ["opaque_cell_unprovable"]
+    # One per side.
+    codes = [d["code"] for d in report["diagnostics"]]
+    assert codes == ["opaque_cell_unprovable"] * 2
+    assert report.items() >= fields.items()
+    assert report.get("gold_x_outputs") is None
+    assert report["artifacts"]["script_path"].endswith("equiv_opaque.ys")
+    assert report["artifacts"]["netlist_path"] is None
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("fields", "status"),
+    [
+        ({"assume": "sel != 3"}, "equivalent"),
+        ({"assume": "sel == 3", "three_valued": True}, "counterexample"),
+        ({"assume": "sel != 3", "ignore_gold_x": True}, "equivalent"),
+    ],
+)
+def test_policy_proof_reads_the_opaque_checked_design(tmp_path, fields, status):
+    """A declared, unused blackbox lets the proof run, on the designs the
+    opaque-instance check inspected rather than a second read of the sources."""
+    path = Path(_write_request(tmp_path, "one", "past", **fields))
+    (tmp_path / "hard.v").write_text(_HARD)
+    request = json.loads(path.read_text())
+    for side in ("gold", "gate"):
+        request[side]["blackbox_verilog"] = ["hard.v"]
+    path.write_text(json.dumps(request))
+
+    report = run_equiv(str(path))
+
+    assert report["status"] == status
+    script = Path(report["artifacts"]["script_path"])
+    ran = [script] + ([script.parent / "equiv_gold_ports.ys"] * ("assume" in fields))
+    for name in ran:
+        text = name.read_text()
+        assert "read_rtlil" in text and "read_verilog -sv" not in text
 
 
 @needs_tools
