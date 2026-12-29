@@ -1465,7 +1465,7 @@ allowed), so none of it is a stage artifact of the original run:
 `<top>_eco.odb`, `<top>_eco.def`, `<top>_eco.v`, `<top>_eco.guide`,
 `<top>_eco_before.guide`, `<top>_eco_route_drc.rpt`,
 `<top>_eco_before_route_antenna.rpt`, `<top>_eco_route_antenna.rpt`,
-`<top>_eco_route_maze.log`, `pnr_<top>_eco.tcl`, `pnr_<top>_eco_after.tcl`.
+`<top>_eco_route_maze.log`, `<top>_eco.tcl`, `<top>_eco_after.tcl`.
 The inputs are only ever read -- the container wrapper binds them read-only,
 the response carries their content hashes, and a run re-hashes them at the
 end. A repair whose output would overwrite its own input (a second round
