@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Collection
+from itertools import islice, product
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
 from . import sim_injected, sim_mismatch_scale
+from ._digest import sha256_file_required
 from ._jsonnum import is_finite_number
 from .sim_batch_contract import (
     BATCH_NETLIST_FILENAME,
@@ -41,6 +45,13 @@ if TYPE_CHECKING:
 
 #: One model section: the PDK it resolves under, its library and its name.
 _Section = tuple[tuple[str | None, str | None] | None, str | None, str]
+
+#: A directive naming another staged file, in the stager's quoted spelling.
+_STAGED_TARGET_RE = re.compile(
+    r'^([ \t]*\.(?:include|inc|lib)\b[^"\n]*")([^"\n]+)(")', re.I | re.M
+)
+#: Name choices tried per file when the worker holds identical copies.
+_RENAMINGS_MAX = 64
 
 
 def _pdk_context(
@@ -210,6 +221,73 @@ def _staged_names(
     return names
 
 
+def _respelled(text: str, files: Collection[str], choice: tuple[str, ...]) -> str:
+    """``text`` with its includes of ``files`` naming ``choice``, in order."""
+    names = iter(choice)
+    return _STAGED_TARGET_RE.sub(
+        lambda m: m[1] + next(names) + m[3] if m[2] in files else m[0], text
+    )
+
+
+def _held_under_other_names(
+    staged: StagedSimJob,
+    names: dict[str, set[str]],
+    sample: list[dict[str, str | None]],
+) -> bool:
+    """Whether the worker holds ``staged``'s libraries with only the names of
+    their dependencies changed. A dependency's staged name depends on which
+    other libraries the job staged, and its includer spells that name. So
+    respell each include with a name the worker holds those contents under and
+    require the includer's digest, up to each declared input's submitted name."""
+    files = {file.staged_name: file for file in staged.model_files}
+    captured: dict[str | None, set[str]] = {}
+    for entry in sample:
+        if name := entry.get("name"):
+            captured.setdefault(entry.get("sha256"), set()).add(name)
+    held: dict[str, set[str]] = {}
+
+    def holding(name: str) -> set[str]:
+        """The worker's names for a file with ``name``'s contents."""
+        if name not in held:
+            held[name] = set()  # an include cycle proves nothing
+            file = files[name]
+            text = file.content
+            if text is None:
+                assert file.local_path is not None
+                with open(file.local_path, "rb") as handle:
+                    text = handle.read().decode("utf-8", "surrogateescape")
+            children = [m[2] for m in _STAGED_TARGET_RE.finditer(text) if m[2] in files]
+            choices = product(*(sorted(holding(child)) for child in children))
+            for choice in islice(choices, _RENAMINGS_MAX):
+                body = _respelled(text, files, choice)
+                digest = hashlib.sha256(body.encode("utf-8", "surrogateescape"))
+                held[name] |= captured.get(digest.hexdigest(), set())
+        return held[name]
+
+    return all(
+        theirs <= holding(mine) for mine, theirs in names.items() if mine in files
+    )
+
+
+def _require_param_file(
+    job_id: str, points: list[CornerPoint], environment: Any
+) -> None:
+    """Raise unless an unstaged worker read this request's parameter file byte
+    for byte, or neither has one. A receipt or map fingerprints only its path,
+    and no row reports it."""
+    path = points[0].param_file if points else None
+    ran = (
+        environment.get("models_param_file_sha256")
+        if isinstance(environment, dict)
+        else None
+    )
+    if ran != (None if path is None else sha256_file_required(path)):
+        raise BatchError(
+            f"job {job_id!r} does not confirm the requested models.param_file",
+            code=BATCH_REPORT_INVALID_CODE,
+        )
+
+
 def _staged_inputs_match(
     config: BatchConfig,
     job_id: str,
@@ -217,7 +295,8 @@ def _staged_inputs_match(
     names: dict[str, set[str]],
 ) -> bool:
     """Whether the worker read the bytes of every file ``staged`` holds. The
-    job may hold more, such as the library of an excluded or another unit."""
+    job may hold more, such as the library of an excluded or another unit, and
+    so have named a dependency differently."""
     capture = _read_document(
         config, job_id, f"outputs/{BATCH_WORKER_ENVIRONMENT_FILENAME}"
     )
@@ -233,8 +312,10 @@ def _staged_inputs_match(
     )
     # The closure digest covers the whole job. A part of it is proven file by
     # file, which the worker's bounded sample limits to the files it lists.
-    return comparison["status"] == "match" or not _differing_staged_model_inputs(
-        selected, sample or [], require_all=True
+    return (
+        comparison["status"] == "match"
+        or not _differing_staged_model_inputs(selected, sample or [], require_all=True)
+        or _held_under_other_names(staged, names, sample or [])
     )
 
 
@@ -251,9 +332,9 @@ def verify_unit_evidence(
     tied: bool = False,
 ) -> None:
     """Check the worker's mismatch assignments and any settings that need the
-    submitted request as evidence before grading. Staged model inputs are
-    checked on a ``tied`` attach too: a receipt or map fingerprints the request,
-    not the bytes its library paths held when the job was submitted."""
+    submitted request as evidence before grading. Model files are checked on a
+    ``tied`` attach too: a receipt or map fingerprints the request, not the
+    bytes its paths held when the job was submitted."""
     scaled = [
         point for point in points if point.mc_seed and "mismatch_scale" in point.mc_seed
     ]
@@ -263,6 +344,8 @@ def verify_unit_evidence(
     from . import sim_staging
 
     stage_models = sim_staging.stage_model_inputs_requested(request)
+    if not stage_models:
+        _require_param_file(job_id, points, environment)
     needs_submitted = (stage_models and bool(points)) or (
         not tied
         and (

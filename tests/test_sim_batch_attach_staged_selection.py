@@ -56,8 +56,9 @@ class _Job:
             },
         }
 
-    def attach(self, request, points, where="fresh"):
-        self.runner.outputs = {"report.json": sim_report(points=points)}
+    def attach(self, request, points, where="fresh", **environment):
+        report = sim_report(points=points, **environment)
+        self.runner.outputs = {"report.json": report}
         self.runner._queue.clear()
         self.runner.queue(
             f"{self.job_id}/inputs/request.json -",
@@ -75,9 +76,9 @@ class _Job:
         assert len(self.runner.argvs_matching("launch", "--apply")) == 1
         return [row["corner_id"] for row in result["corners"]]
 
-    def refuses(self, request, points, where="fresh"):
+    def refuses(self, request, points, where="fresh", **environment):
         with pytest.raises(sim.SimError) as error:
-            self.attach(request, points, where)
+            self.attach(request, points, where, **environment)
         assert error.value.code == "batch_report_invalid"
 
 
@@ -183,3 +184,73 @@ def test_attach_resolves_sections_for_the_units_that_survived_exclusion(
     job = _Job(tmp_path, monkeypatch, request)
 
     assert job.attach(request, points, where) == [p.corner_id for p in points]
+
+
+@pytest.mark.parametrize("where", ["submit", "fresh"])
+def test_attach_refuses_an_unstaged_parameter_file_the_worker_did_not_read(
+    tmp_path, monkeypatch, where
+):
+    params, other = tmp_path / "bias.spice", tmp_path / "other.spice"
+    params.write_text(".param bias=1\n")
+    other.write_text(".param bias=2\n")
+    _library(tmp_path / "nominal.lib", 1.0)
+
+    def request(**param_file):
+        models = {"lib": "nominal.lib", **param_file}
+        return _batch_request(tmp_path, models=models, corners={"process": ["tt"]})
+
+    ran = request(param_file=params.name)
+    points = sim.expand_corners(ran["corners"], [])
+    job = _Job(tmp_path, monkeypatch, ran)
+    read = {"models_param_file_sha256": hashlib.sha256(params.read_bytes()).hexdigest()}
+
+    assert job.attach(ran, points, where, **read) == [points[0].corner_id]
+    # Another selection, or none, for a job that read this file.
+    job.refuses(request(param_file=other.name), points, **read)
+    job.refuses(request(), points, **read)
+    # A worker that recorded no parameter file read none.
+    job.refuses(ran, points, where)
+    params.write_text(".param bias=2\n")
+    job.refuses(ran, points, where, **read)
+
+
+def test_attach_follows_a_dependency_the_job_staged_under_another_name(
+    tmp_path, monkeypatch
+):
+    use = tmp_path / "use"
+    use.mkdir()
+    dependency, nominal = use / "params.spice", use / "nominal.lib"
+    dependency.write_text(".param bias=1\n")
+    body = '.lib tt\n.include "params.spice"\n.endl tt\n'
+    nominal.write_text(body)
+    selected = _bundle("tt", str(nominal))
+    # Declared first, so the excluded library takes the dependency's file name.
+    excluded = _bundle("ff", _library(tmp_path / "skip" / "params.spice", 3.0))
+    original = _batch_request(
+        tmp_path,
+        models={},
+        options=_STAGED,
+        corners={"process": [excluded, selected]},
+        exclude=[{"process": "ff"}],
+    )
+    reduced = _batch_request(
+        tmp_path,
+        models={},
+        options=_STAGED,
+        corners={"units": [{"process": selected}]},
+    )
+    points = sim.expand_corners(reduced["corners"], [])
+    job = _Job(tmp_path, monkeypatch, original)
+    staged = {entry["name"] for entry in job.capture["model_inputs"]}
+    assert "inc1_params.spice" in staged
+    attaches = [(original, "submit"), (reduced, "fresh")]
+
+    for request, where in attaches:
+        assert job.attach(request, points, where) == [points[0].corner_id]
+    dependency.write_text(".param bias=2\n")
+    for request, where in attaches:
+        job.refuses(request, points, where)
+    dependency.write_text(".param bias=1\n")
+    nominal.write_text(body + "* changed\n")
+    for request, where in attaches:
+        job.refuses(request, points, where)

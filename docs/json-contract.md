@@ -257,6 +257,29 @@ See
 [`docs/cli/sta.md`](cli/sta.md#register-to-register-paths-constraintsreport_reg_to_reg-issue-10955)'s
 "Register-to-register paths".
 
+`klt sta`'s per-path-class report is another (issue #11747): the additive
+request key `constraints.report_path_classes` (a boolean, `false` when
+omitted; an explicit `null` is a request error) and the additive response
+key `path_classes`, on the single-corner response and on every `corners[]`
+entry, with no `schema_version` bump. `path_classes` is
+`{status, reason, reg_to_reg, input_to_reg, input_to_async, reg_to_output,
+outside_classes}`, each bucket `{setup, hold}`, each side carrying
+`timed_endpoints`, `violating_endpoints` and `worst_path` (the
+`worst_paths_by_group` row, or `null`), the four classes also
+`reachable_endpoints`. `status` is `"ok"`, `"inconsistent"` (the engine's
+own figures disagree; counts reported) or `"unavailable"` (the query
+failed or its rows are missing or malformed), and an unavailable block has
+`null` in every count, never a zero. Omitting the key and setting it to
+`false` give identical Tcl and timing results; the request digest includes
+the explicit `false` (issue #11143); an older `klt` silently ignores the
+key. The classes can overlap (an endpoint launched from both a port and a
+register), so their counts do not sum to `setup_violation_count` /
+`hold_violation_count`; `outside_classes` is the complement, measured per
+launch kind, so it can share an endpoint with a class.
+See
+[`docs/cli/sta.md`](cli/sta.md#path-classes-constraintsreport_path_classes-issue-11747)'s
+"Path classes".
+
 `klt sta`'s endpoint-selected timing exceptions are another such case (issue
 #11551): the additive request keys `constraints.path_delays`
 (`{from, to, max, min?, ignore_clock_latency?}`, an absolute
@@ -278,6 +301,15 @@ request errors (exit 1) naming the field and entry index, never a silently
 widened selection. `klt place-and-route` rejects both keys by name. See
 [`docs/cli/sta.md`](cli/sta.md#a-cut-restricted-to-endpoints-false_paths-issue-11551)'s
 "A cut restricted to endpoints" and "A bound between two named ends".
+
+`klt place-and-route`'s `dont_touch` (issue #11745) is additive too: the
+request key `dont_touch` is an optional object with optional `instances` and
+`nets` arrays. An explicit `null` is a request error. The response key
+`applied.dont_touch` is present only when the request gave the field, with no
+`schema_version` bump. A name absent from the linked design or a protected
+net targeted by a global supply connection is a request error (exit 1).
+Older versions of `klt` reject the top-level key. See
+`docs/cli/place-and-route.md`'s "Protecting instances and nets".
 
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
@@ -396,6 +428,16 @@ comment/whitespace/path-insensitive netlist-closure hash; `null` plus
 refused before simulating (exit 1, usual error envelope) with both stamps in
 the message. No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s
 "`environment.netlist_identity`".
+
+Corner reports also gain an additive `environment.request_identity` (issue
+#11395): `"sha256:<hex>"` of the request as loaded, leaving out `corners`,
+`exclude`, `backend`, `remote`, `batch`, `options.require_pdk_match` and each
+`measurements[].on_unreached`. [`klt sim-reassess`](cli/sim-reassess.md)
+refuses a request with another identity. A corner of a `corners.process`
+bundle also gains an additive `corners[].process_sections`, the model sections
+its `process` name selected, and `corners[].process_section_lib_sha256`, the
+SHA-256 of the library each of those sections was read from, in the same order.
+No `schema_version` bump.
 
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on
@@ -627,7 +669,9 @@ class* (MOS: `w_um`/`l_um`/...; MiM capacitor: `c_f`/`area_um2`/
 `docs/cli/extract.md`'s `devices[]` schema table), so a new class simply
 adding its own key combination to that per-class map earns no
 `schema_version` bump. The concrete precedent: issue #1466's MoM capacitor
-devices (`cap_cmomi`/`cap_cmomf`) report only `w_um`/`l_um` — deliberately
+devices (`cap_cmomi`/`cap_cmomf`) report only `w_um`/`l_um` (for
+`cap_cmomi`, recognition-marker extents rather than the PCell's `w`/`l`,
+issue #11789 — see `docs/cli/extract.md`) — deliberately
 **no** `c_f`/`area_um2`/`perimeter_um` at all, since the real device's
 capacitance comes from its SPICE/Verilog-A model, not from LVS geometry —
 the same "some device classes simply have fewer of the common
@@ -1024,6 +1068,16 @@ it. A report whose fixture had the `--top` cell, or that ran without
 fixture run other than `negative_control_failed` keep their `error.code` and
 gain a `negative control '<path>': ` message prefix. `status` and the exit
 code are unchanged. See `docs/cli/drc.md`'s "Negative control".
+
+Issue #11765 likewise adds, with no `schema_version` bump, an optional
+`deck_vars` object (string values) to `klt drc`'s `negative_control` block
+(`--engine klayout` and `both` only). It is present only when
+`--negative-control-top-var NAME` (request field `negative_control_top_var`)
+made the fixture run with a value of the deck var `NAME` that differs from the
+real run's, and it holds that one entry, `{NAME: <fixture cell>}`. Every other
+deck var reached the fixture unchanged; the real run's values stay in
+`provenance.deck.options`. `status` and the exit code are unchanged. See
+`docs/cli/drc.md`'s "Negative control".
 
 Issue #9548 adds no field to `klt drc` and bumps no `schema_version`, but it
 changes the *value* of the existing `violations[].source_cell`/`source_path`
@@ -1568,11 +1622,38 @@ For corner-mode `batch` runs, the worker's own on-host report supplies
 `environment.remote.worker_environment.ngspice_init` (and the same field on
 each `fleet[]` member, issue #6045). It has the same `{source, lines, sha256}`
 shape and path-free labels; `home` always has `lines: null`. The client's
-`environment.ngspice_init` remains `source: "runner"`. Missing, legacy,
-Xyce or malformed worker observations are `null`; no client value is used
-as a fallback. This field comes from the collected simulation report,
-independently of the preflight capture's `capture` status. Additive; no
-`schema_version` bump.
+`environment.ngspice_init` remains `source: "runner"`, with `lines` and
+`sha256` still `null`. Missing, legacy, Xyce or malformed worker observations
+are `null`; no client value is used as a fallback. This field comes from the
+collected simulation report, independently of the preflight capture's
+`capture` status. Additive; no `schema_version` bump.
+
+That same `runner` block of a corner-mode `batch` run carries `observed`
+(issue #11663): the worker's `{source, lines, sha256}` when **every** job of
+the run -- the single job, or each `fleet[]` member -- reported the same
+observation, else `null`. A run where the jobs disagree, where any job is
+unobserved, or where `--collect-partial` left a shard uncollected
+(`unfinished_shards[]`) surfaces nothing at the top level rather than one
+member's value; the per-job blocks stay on `environment.remote`. "Every job"
+includes the earlier jobs of corners `--resume` reused, as kept by the
+checkpoint and completion record; a reused corner with no recorded observation
+also makes `observed` `null`, and so does a report with no job record and no
+reused corner. The block is
+bounded again on the way: `observed.source` is a path-free label and a `home`
+observation carries no contents. `observed.lines` of a `request` or
+`thread_pin` observation is the file's lines verbatim, which may name paths. The `remote` (SSH) backend collects no worker observation, so its
+`runner` block carries no `observed` key; deck-list reports are outside this
+field's scope. Additive; no `schema_version` bump.
+
+A collected corner-mode ngspice `batch` run where any job's worker (reused
+corners' jobs included) reported
+`source: "none"` on a request that declares no `options.ngspice_init` lines
+also emits one `klt: warning:` on stderr, naming `options.ngspice_init` and
+no path. `--batch-set` emits it once per member across automatic retries.
+Unit statuses, the exit code and stdout JSON are unchanged. The
+warning is absent when lines are declared, no job reported `none` (unknown,
+`home`, `thread_pin`, `request`), the engine is Xyce, or the backend is not
+`batch`.
 
 When a collected corner-mode ngspice batch request declares
 `options.ngspice_init`, top-level `diagnostics[]` includes a warning with
@@ -3595,6 +3676,7 @@ its handle in an ordinary checkout.
 | `pex` | `layout`, `netlist`, `reference_netlist`, `testbenches[].{request,netlist,schematic_netlist}` | 2 | #1261 (`testbenches[].netlist` additionally #2875); additive `measurement.mode: "extract-only"` (`--extract-only`, #3739) carries `reference_netlist: {path: null, scope: "absent"}` and empty `testbenches[]`/`delta[]` |
 | `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on deck-list, command-list and `--portable-paths` corner reports (the artifacts directory, anchored to the checkout containing the request file, or `{"path": null, "scope": "external"}` outside it or with no checkout). In a multi-shard merge with an external base or a mix of portable and unflagged reports, `corners[].outdir` and `plots[].outdir` carry the portable entries' source bases and the merged report omits top-level `outdir`. | 4 | #1261 (`models_lib` additionally #1274); #9226 (list `outdir`); #10968 (portable corner `outdir`) |
 | `sim-replay` | `reports.a.path`, `reports.b.path` (the two hashed input reports, each beside its `content_hash`; both anchored on the checkout containing report A, so `{"path": null, "scope": "external"}` outside it) | 1 | #11154 |
+| `sim-reassess` | `reassess.source_report.path`, `reassess.request.path` (the hashed source report and the request that produced it; both anchored on the checkout containing the source report, so `{"path": null, "scope": "external"}` outside it). The envelope is otherwise the source's own `klt sim` report | 1 (the additive `reassess` block) | #11395 |
 | `size` | `models_lib` | 2 | #1274 |
 | `em` | `artifacts.{mesh,spec,report,log}` (retained layout runs also `layout`, `mesh_report`, `mesh_log`), each with additive `sha256` — the hashed envelope #4931 defines. All of them use the repo containing the request file (#6764): same request, same report from any invoking directory; present paths outside that repo (or no repo at all) have scope `external` | 1 | #5616 |
 | `place-and-route`, `sta` | `provenance.derived_macro_lefs[]` for a bound vendor LEF. Each entry carries the request-repo-scoped path, its `content_hash`, and the run-directory `filename` for use even when the path is external. | 1 (P&R), 2 (STA) | #9326 |
@@ -4573,7 +4655,15 @@ no `schema_version` bump, and the classic envelope is unchanged:
 A `takes_candidate` command of a record-format attest is also handed
 `$KLT_ATTEST_CANDIDATE_RECORDS`, a scratch copy of the records about to be
 written. The two files are published together, and a destination that is an
-attested input is refused (exit `1`).
+attested input is refused (exit `1`). A plain or `--skip-local-only` refresh
+whose `-o` names a record-format envelope also exits `1` (issue #11724).
+For items 1, 8, 9 and 10, pass `--records <path>` to renew the pair.
+For item 2, name a different output, using its committed stream envelope
+with `--skip-local-only`. The error identifies the destination. The CLI
+checks its format before running inventory commands and again at
+publication. An unreadable destination also produces an error.
+An item-9 pin update with `--output` over a record-format envelope exits
+`2` and preserves the inventory and the pair.
 
 `--check` reads the format off the committed envelope, so a classic
 envelope is checked byte for byte as before. See
@@ -5017,6 +5107,20 @@ reports and grades whether they agree sample by sample. It exits `0`
 (`"inconclusive"`: not every selected value could be compared), `1` (could
 not compare, including a different or incomplete seed list; error envelope on
 stderr) or `2` (usage). See [`docs/cli/sim-replay.md`](cli/sim-replay.md).
+
+`klt sim-reassess` (issue #11395) reads a saved `klt sim` report and the
+request that produced it, and re-grades its archived corners offline under
+`on_unreached: "null"` for named top-level `.meas` cards; it starts no solver.
+It emits the `klt sim` report itself (`schema_version` `4`, unchanged: every
+aggregate is recomputed over the re-graded corners) plus one **additive**
+top-level `reassess` block (`schema_version` `1`) naming the source by
+`content_hash`, the applied policy, and each candidate's outcome; a report
+without `reassess` was not produced by this verb. It exits with `klt sim`'s
+own verdicts, taken from the derived report's `status` -- `0`, `3` (`fail`),
+`4` (`error`/`inconclusive`/`not_checked`) -- or `1` (could not reassess: a
+request that does not correspond to the report, an out-of-scope input; error envelope on stderr
+with `error.command: "sim-reassess"`) or `2` (usage). See
+[`docs/cli/sim-reassess.md`](cli/sim-reassess.md).
 
 `klt sim-plan` (issue #3423) writes the shard requests and `sim-merge` manifest
 beside a request and prints `{schema_version, axis, manifest, shard_count,

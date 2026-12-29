@@ -28,6 +28,7 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from test_sim_batch import _error_envelope, _status
 from test_sim_batch_receipt_before_launch import (
+    PAID_REPORT,
     _fail_receipt_writes,
     _FullDiskStderr,
 )
@@ -38,7 +39,7 @@ UNWRITABLE = "batch_receipt_unwritable"
 
 @pytest.fixture
 def fleet(monkeypatch):
-    return install(monkeypatch, PaidFleet(CORNER_ID))
+    return install(monkeypatch, PaidFleet(PAID_REPORT))
 
 
 @pytest.fixture

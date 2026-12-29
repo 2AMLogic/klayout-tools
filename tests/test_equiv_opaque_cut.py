@@ -1,10 +1,10 @@
 """The opt-in named opaque-instance cut of ``klt equiv`` (issue #10869):
 request validation, script, fingerprint and ``--check`` plumbing.
 
-``request.opaque_cut`` names one instance of a declared blackbox. Before any
-proof is built, one Yosys planning pass elaborates each side and the two
-declarations are compared; a mismatch is an ``EquivError``. The proofs the
-validated cut then produces live in ``tests/test_equiv_opaque_cut_proof.py``.
+``request.opaque_cut`` names one instance of a declared blackbox; a list of
+names is ``tests/test_equiv_opaque_cut_multi.py``. Before any proof is built,
+one planning pass elaborates each side and compares the two declarations; a
+mismatch is an ``EquivError``. The proofs live in ``..._cut_proof.py``.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv, equiv_opaque
-from klayout_tools.equiv_opaque_interface import read_side
+from klayout_tools.equiv_opaque_interface import DesignDump, read_side
 from klayout_tools.equiv_stage import stage_fingerprint
 from klayout_tools.equiv_yosys import _side_prep_lines, _YosysRunResult
 from test_synthesize_equiv_gate import _write, _write_request
@@ -217,7 +217,7 @@ def test_check_compares_the_echoed_selection(recorded, selected, expected):
 def test_unusable_plan_json_is_a_request_error(tmp_path, document):
     path = _write(tmp_path / "plan.json", json.dumps(document))
     with pytest.raises(equiv.EquivError, match="request.opaque_cut 'u_sram'"):
-        read_side(path, str(tmp_path / "plan.il"), "seq", "u_sram", "gold")
+        read_side(DesignDump((path, "unused.il"), "gold"), "seq", "u_sram")
 
 
 # --- request validation --------------------------------------------------------
@@ -229,7 +229,7 @@ _EN_IN = _BASE_PORTS + ", input wire en"
 @needs_yosys
 @pytest.mark.parametrize(
     "selection",
-    ["", "u_s*", "u_sram ", "u_sram\n", 3, ["u_sram"], ".u_sram", "u_sram."],
+    ["", "u_s*", "u_sram ", "u_sram\n", 3, ".u_sram", "u_sram.", {}],
 )
 def test_bad_selection_is_a_request_error(tmp_path, selection):
     with pytest.raises(equiv.EquivError, match=r"request\.opaque_cut must be"):
@@ -486,7 +486,7 @@ def test_a_different_module_on_one_side_is_rejected(tmp_path):
 def test_plan_pass_failures_are_request_errors(tmp_path, monkeypatch):
     request = _request(tmp_path, opaque_cut="u_sram")
     outcomes = [
-        (_YosysRunResult(True, None, "", "", 1.5), "did not complete within 60"),
+        (_YosysRunResult(True, None, "", "", 1.5), "planning.*process killed"),
         (_YosysRunResult(False, 1, "", "ERROR: boom", 0.1), "boom"),
         (
             _YosysRunResult(False, 0, "", "", 0.1),

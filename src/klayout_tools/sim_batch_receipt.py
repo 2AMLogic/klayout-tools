@@ -260,13 +260,11 @@ def bind_allocation_record(
         return
     if shard is None:
         persist = partial(_confirm_receipt, path, job_id)
+        after_run = partial(confirm_finished_allocation, path, job_id, sharded=False)
     else:
         manifest, index = shard
         persist = partial(manifest.mark, index, "allocated", job_id=job_id)
-    record_path = shard[0].path if shard is not None else path
-    after_run = partial(
-        confirm_finished_allocation, record_path, job_id, sharded=shard is not None
-    )
+        after_run = partial(manifest.confirm_finished_allocation, job_id)
     observer.on_allocation_record(config, job_id, AllocationRecord(persist, after_run))
 
 

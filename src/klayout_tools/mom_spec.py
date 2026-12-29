@@ -427,30 +427,27 @@ def _parse_ports(spec: dict[str, Any], spec_path: str) -> list[dict[str, float]]
     unaffected). Raises :class:`MomError` for a malformed entry -- the
     native solver is the source of truth for the *value* checks (position
     within the modeled bar span, port count, ascending order); this only
-    validates the JSON shape itself.
+    validates the JSON shape itself. A line's ports carry ``position_um``; a
+    lone winding's terminal ports (issue #10061) omit it.
     """
     raw = spec.get("ports", [])
     if not isinstance(raw, list):
         raise MomError(f"spec '{spec_path}': 'ports' must be an array")
     ports = []
     for i, entry in enumerate(raw):
-        if not isinstance(entry, dict) or "position_um" not in entry:
-            raise MomError(
-                f"spec '{spec_path}': ports[{i}] must be an object with a "
-                "'position_um' field"
-            )
+        if not isinstance(entry, dict):
+            raise MomError(f"spec '{spec_path}': ports[{i}] must be an object")
         reject_unknown_keys(entry, _PORT_KEYS, spec_path, f"ports[{i}]", MomError)
-        ports.append(
-            {
-                "position_um": float(entry["position_um"]),
-                "reference_impedance_ohm": float(
-                    entry.get(
-                        "reference_impedance_ohm",
-                        DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM,
-                    )
-                ),
-            }
+        port = {}
+        if "position_um" in entry:
+            port["position_um"] = float(entry["position_um"])
+        port["reference_impedance_ohm"] = float(
+            entry.get(
+                "reference_impedance_ohm",
+                DEFAULT_PORT_REFERENCE_IMPEDANCE_OHM,
+            )
         )
+        ports.append(port)
     return ports
 
 
