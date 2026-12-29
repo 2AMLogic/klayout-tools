@@ -20,12 +20,14 @@ from klayout_tools.sim import SimError
 from klayout_tools.sim_request_overrides import CAPACITY_WAIT_IGNORED_CODE
 from test_sim_batch import _write_body, _write_request
 from test_sim_decks import deck_request, write_request
+from test_sim_dry_run_instances_offhost import _request as _instances_request
 from test_sim_subckt_override import _request as _override_request
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
 _REFUSED = r"--wait-for-capacity requires backend 'batch' \(got 'local'\)"
 _NOTE = "--wait-for-capacity ignored: the single-unit rule"
+_RECOVERED = "--wait-for-capacity ignored: --resume found"
 
 
 @pytest.fixture(autouse=True)
@@ -88,7 +90,8 @@ def test_one_unit_run_ignores_the_wait_and_exits_as_without_it(
     assert report["status"] == plain["status"]
     (note,) = _notes(report)
     assert note["severity"] == "info"
-    assert "--backend batch" in note["message"]
+    # Advice to switch backends would be wrong for some requests.
+    assert "--backend" not in note["message"]
     assert _NOTE in err
     assert _notes(plain) == []
     assert _NOTE not in plain_err
@@ -118,7 +121,73 @@ def test_first_resumable_one_corner_run_ignores_the_wait(tmp_path, monkeypatch, 
     )
 
     assert report["environment"]["backend"]["resolved"] == "local"
+    (note,) = _notes(report)
+    assert note["message"].startswith(_NOTE)
+
+
+@pytest.mark.usefixtures("stub_sim_build")
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+def test_a_retained_local_checkpoint_is_not_reported_as_a_run(
+    tmp_path, monkeypatch, capsys, dry_run
+):
+    """The first run was explicitly local; the resume comes from a harness
+    under the ``batch`` host default, and finds the corner already done."""
+    path = _corner_request(tmp_path)
+    artifacts = str(tmp_path / "out")
+    _stub_subprocess_run(monkeypatch, log_text="v = 1.0\n")
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:  # stop after the checkpoint write
+        patch.setattr(sim, "close_resume_checkpoint", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            sim.run_sim(path, backend="local", resume=True, artifacts_dir=artifacts)
+    capsys.readouterr()
+
+    report = sim.run_sim(
+        path,
+        resume=True,
+        capacity_wait_s=600,
+        artifacts_dir=artifacts,
+        dry_run=dry_run,
+    )
+
+    (note,) = _notes(report)
+    assert note["message"].startswith(_RECOVERED)
+    assert _RECOVERED in capsys.readouterr().err
+    if not dry_run:
+        assert report["environment"]["resume"]["resumed_corners"] == 1
+
+
+@_REQUESTS
+@pytest.mark.parametrize("batch", ["bad config", 5, [1]])
+def test_a_batch_field_a_local_run_never_reads_does_not_fail_the_wait(
+    tmp_path, monkeypatch, capsys, make, batch
+):
+    path = make(tmp_path, batch=batch)
+    if make is _corner_request:
+        _stub_subprocess_run(monkeypatch, log_text="v = 1.0\n")
+
+    plain_code, plain, _ = _cli(capsys, path, tmp_path / "plain")
+    code, report, err = _cli(
+        capsys, path, tmp_path / "waited", "--wait-for-capacity", "600"
+    )
+
+    assert code == plain_code != 1, err
+    assert report["status"] == plain["status"]
     assert len(_notes(report)) == 1
+
+
+def test_the_note_does_not_send_a_local_only_request_to_batch(tmp_path, monkeypatch):
+    """``monte_carlo.instances`` runs on local backends only."""
+    path = _instances_request(tmp_path, monkeypatch, samples=1, exclude=["xm1"])
+    monkeypatch.setenv(sim.BACKEND_ENV, "batch")
+
+    report = sim.run_sim(path, dry_run=True, capacity_wait_s=600)
+
+    (note,) = _notes(report)
+    assert "--backend" not in note["message"]
 
 
 @_REQUESTS
@@ -181,8 +250,8 @@ def test_the_xyce_step_back_still_refuses_the_wait(tmp_path):
 
 
 def test_a_netlist_override_step_back_still_refuses_the_wait(tmp_path):
-    """The override keeps the run here even as ``--backend batch``, so the
-    note's advice would be wrong for it."""
+    """The override keeps the run here even as ``--backend batch``: it is
+    not the single-unit rule that moved it."""
     path = _override_request(tmp_path)
 
     with pytest.raises(SimError, match=_REFUSED):

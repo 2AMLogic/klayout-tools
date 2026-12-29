@@ -271,6 +271,7 @@ def test_outer_report_keeps_client_runner_label_and_worker_observation(
         "source": "runner",
         "lines": None,
         "sha256": None,
+        "observed": {"source": "home", "lines": None, "sha256": _sha("set wnflag=1\n")},
     }
     assert report["environment"]["remote"]["worker_environment"]["ngspice_init"] == {
         "source": "home",
@@ -356,7 +357,14 @@ def test_collected_init_diagnostic_by_job(
     report = sim.run_sim(str(request), hosts=len(observations))
     assert report["status"] == "not_checked"
     env = report["environment"]
-    assert env["ngspice_init"] == {"source": "runner", "lines": None, "sha256": None}
+    # No run here has every job reporting one observation, so none is surfaced
+    # (#11663).
+    assert env["ngspice_init"] == {
+        "source": "runner",
+        "lines": None,
+        "sha256": None,
+        "observed": None,
+    }
     warnings = [
         d
         for d in report.get("diagnostics", [])

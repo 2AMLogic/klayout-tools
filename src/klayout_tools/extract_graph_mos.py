@@ -142,6 +142,22 @@ def _mos_contacts(
         yield from _asymmetric_contacts(l2n, net, layer, layer_gates, contacts)
 
 
+def contacted_mos_diffusion(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    layers: MosLayers,
+    cuts: kdb.Region,
+) -> dict[str, kdb.Region]:
+    """The asymmetric devices' diffusion ``cuts`` land on, by role, resolved as
+    the graph does it (an LDMOS drain's stripes; others are terminal shapes)."""
+    import klayout.db as kdb
+
+    regions: dict[str, kdb.Region] = defaultdict(kdb.Region)
+    for group in _mos_contacts(l2n, net, layers._replace(direct={}), cuts.merged()):
+        regions[group.role].insert(group.diffusion)
+    return dict(regions)
+
+
 def mos_graph_inputs(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,

@@ -10,6 +10,13 @@ test -- the same accommodation gf180mcu's #2726 fixtures already make (see
 `helpers/gf180mcu_landings.py` and `tests/golden_deck/generate_golden_deck.py`'s
 `_add_cut_landings`).
 
+A licon landed on *poly* has one more landing (issue #11397): sky130's
+`licon.15` asks `npc` 0.1 um around every `licon & poly`, which the curated
+deck enforces as `licon.enclosed.npc.1`. `klt gen` caps the poly contacts it
+draws itself; a cut this helper lands on a bare-poly gate port is capped
+when `npc_idx` is passed -- the contract `docs/cli/gen.md`'s `gate_contact`
+note documents: whoever lands the contact draws its cap.
+
 The conductor sides per cut layer are read off the deck's own
 `require_containment` rows rather than copied here, so the table cannot drift
 from `decks/sky130.py`: `met3.enclosing.via3.1` and `met4.enclosing.via4.1`
@@ -25,6 +32,7 @@ import functools
 import klayout.db as kdb
 
 from klayout_tools.decks import get_deck
+from klayout_tools.gen_npc import _PDK_NPC_MARGIN_UM
 
 #: Grown around a fixture's cuts on every landing pad; clears every flipped
 #: rule's margin with room to spare (the largest is met5/via4's 310 dbu) and
@@ -90,6 +98,7 @@ def insert_licon_with_li1_landing(
     y_um: float,
     half_um: float,
     dbu: float,
+    npc_idx: int | None = None,
 ) -> None:
     """Draw one `licon1` contact square at `(x_um, y_um)` plus its li1 pad.
 
@@ -100,6 +109,11 @@ def insert_licon_with_li1_landing(
     full `contact_region_um` pad (0.10 um per side) is not -- at an unraised
     #461 gate landing pad it leaves a 0.15 um gap to the generator's S/D
     local-metal pads, under `li1.space.1`'s 0.17 um floor.
+
+    With `npc_idx` (issue #11397) the cut also gets its `npc` cap: the cut
+    grown by sky130's `licon.15` margin, the same box `klt gen` draws around
+    a poly contact of its own. Pass it for a cut on poly; a cut on diff or
+    tap is outside `licon.15` and takes none.
     """
     half_dbu = round(half_um / dbu)
     pad_half_dbu = round((half_um + LI1_LANDING_ENCLOSURE_UM) / dbu)
@@ -121,3 +135,13 @@ def insert_licon_with_li1_landing(
             y_dbu + pad_half_dbu,
         )
     )
+    if npc_idx is not None:
+        cap_half_dbu = half_dbu + round(_PDK_NPC_MARGIN_UM["sky130"] / dbu)
+        top.shapes(npc_idx).insert(
+            kdb.Box(
+                x_dbu - cap_half_dbu,
+                y_dbu - cap_half_dbu,
+                x_dbu + cap_half_dbu,
+                y_dbu + cap_half_dbu,
+            )
+        )

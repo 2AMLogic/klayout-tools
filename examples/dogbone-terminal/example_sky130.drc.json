@@ -115,6 +115,7 @@
       "hvtp.ongrid.1",
       "hvtr.angle.1",
       "hvtr.ongrid.1",
+      "licon.enclosed.npc.1",
       "licon.slot.separation.1",
       "licon.slot.separation.licon.1",
       "licon.slot_edge.space.1",
@@ -266,6 +267,7 @@
       "li1.ongrid.1": "x.1b",
       "li1.space.1": "li.3",
       "li1.width.1": "li.1",
+      "licon.enclosed.npc.1": "licon.15",
       "licon.slot.separation.1": "licon.2c",
       "licon.slot.separation.licon.1": "licon.2d",
       "licon.slot_edge.space.1": "licon.2b",
@@ -560,7 +562,6 @@
       "licon.13",
       "licon.13_a",
       "licon.14",
-      "licon.15",
       "licon.16",
       "licon.17",
       "licon.18",
@@ -931,6 +932,10 @@
       {
         "id": "hvtr.ongrid.1",
         "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "licon.enclosed.npc.1",
+        "reason": "inapplicable_empty_checked_region"
       },
       {
         "id": "licon.slot.separation.1",

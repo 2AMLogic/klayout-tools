@@ -28,7 +28,7 @@ from ..lvs import load_request_arg
 from ..lvs_base import LvsError
 from ..lvs_deck_module import merge_layout_deck
 from ..lvs_portable import portable_lvs_response
-from ..lvs_replay import _validate_omit_mismatches
+from ..lvs_replay import _validate_omit_mismatches, _validate_omit_net_correspondence
 from ..lvs_run_options import _validate_portable_paths, _validate_request_fields
 from .output import emit_error, emit_success
 
@@ -168,7 +168,7 @@ def _refuse_batch_only_flags(args: argparse.Namespace) -> None:
 def _loaded(args: argparse.Namespace) -> tuple[dict[str, Any], str, Any, bool]:
     """The request loaded by ``klt lvs``'s own loader (``batch`` popped,
     every other field validated here as a local run validates it, ``--deck``
-    and ``--omit-mismatches`` applied), its directory, the popped ``batch``
+    and compaction flags applied), its directory, the popped ``batch``
     block and whether ``portable_paths`` is set: sent by a submit, compared
     with what was sent by ``--attach``, rewritten by a collection."""
     request, base_dir = load_request_arg(args.request)
@@ -186,6 +186,11 @@ def _loaded(args: argparse.Namespace) -> tuple[dict[str, Any], str, Any, bool]:
     _validate_omit_mismatches(request.get("omit_mismatches"))
     if getattr(args, "omit_mismatches", False):
         request["omit_mismatches"] = True
+    # Issue #11147: the net-correspondence compaction travels the same way,
+    # and the collected report's own echo is bound to it (lvs_batch_echo).
+    _validate_omit_net_correspondence(request.get("omit_net_correspondence", False))
+    if getattr(args, "omit_net_correspondence", False):
+        request["omit_net_correspondence"] = True
     return request, base_dir, batch_spec, portable
 
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _warn, sim_closure_paths
+from . import _warn, sim_batch_legacy_fingerprint, sim_closure_paths
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
 
@@ -121,16 +121,17 @@ def _with_capacity_wait_override(
     ``request.batch.capacity_wait_s`` (issue #3564), leaving the loaded request
     untouched. The flag wins over the request field, and the value is validated
     by the one resolver the field uses, so a bad value is refused before any
-    S3 write."""
+    S3 write. A ``batch`` field that is not an object is left as it is: a
+    local run never reads it, so the flag must not fail there (#11793)."""
     if capacity_wait_s is None:
         return request
     from .sim_batch import resolve_capacity_wait_s
 
     value = resolve_capacity_wait_s({"capacity_wait_s": capacity_wait_s})
-    return {
-        **request,
-        "batch": {**(request.get("batch") or {}), "capacity_wait_s": value},
-    }
+    batch = request.get("batch") or {}
+    if not isinstance(batch, dict):
+        return request
+    return {**request, "batch": {**batch, "capacity_wait_s": value}}
 
 
 def _with_capacity_retries_override(
@@ -176,10 +177,13 @@ def refuse_corner_only_flags(
     pdk_root: str | None,
     timeout_s: float | None,
     collect_partial: bool,
+    adopt_legacy_fingerprint: bool = False,
 ) -> None:
     """Refuse the corner-request-only flags on a command-list or deck-list
     request (``--pdk-root`` #4758, ``--timeout-s`` #5036); ``--collect-partial``
     is refused on a command list only (a deck list shards since #5378).
+    ``--adopt-legacy-fingerprint`` (#11555) adopts a corner request's Monte
+    Carlo shard map only.
     ``--closure-ignored-paths`` (#10246) is read from the run's own binding
     (:func:`~klayout_tools.sim_closure_paths.ignored_paths_requested`): a
     list report records no ``environment.netlist_closure`` to name a file
@@ -196,6 +200,12 @@ def refuse_corner_only_flags(
         raise SimError("--pdk-root only applies to corner requests (with `models`)")
     if timeout_s is not None:
         raise SimError("--timeout-s only applies to corner requests (with `models`)")
+    if adopt_legacy_fingerprint:
+        raise SimError(
+            sim_batch_legacy_fingerprint.FLAG + " only applies to corner requests "
+            "(it adopts a Monte Carlo corner request's shard map)",
+            code="adopt_legacy_requires_corners",
+        )
     if collect_partial and "decks" not in request:
         raise SimError(
             "--collect-partial only applies to corner requests (with `models`) "
@@ -284,6 +294,7 @@ def _check_capacity_wait_applies(
     attach_job_id: Any,
     pre_yield: str | None = None,
     units: int = 1,
+    recovered: bool = False,
 ) -> list[dict[str, Any]]:
     """Refuse ``--wait-for-capacity`` where it has nothing to wait for.
 
@@ -294,13 +305,15 @@ def _check_capacity_wait_applies(
 
     ``pre_yield`` is the backend before that rule was applied (``None`` where
     another rule may also move the run) and ``units`` the run's unit count.
-    An explicit choice is never moved, so it is refused as before.
+    ``recovered`` says ``--resume`` found every unit in the local checkpoint,
+    so the note must not say anything ran. An explicit choice is never moved,
+    so it is refused as before.
     """
     if capacity_wait_s is None:
         return []
     single_unit = units == 1 and pre_yield == "batch" and backend == "local"
     if single_unit and attach_job_id is None:
-        return [_ignored_capacity_wait_note(capacity_wait_s)]
+        return [_ignored_capacity_wait_note(capacity_wait_s, recovered)]
     if backend != "batch":
         raise SimError(
             f"--wait-for-capacity requires backend 'batch' (got '{backend}')"
@@ -313,16 +326,24 @@ def _check_capacity_wait_applies(
     return []
 
 
-def _ignored_capacity_wait_note(capacity_wait_s: Any) -> dict[str, Any]:
+def _ignored_capacity_wait_note(
+    capacity_wait_s: Any, recovered: bool
+) -> dict[str, Any]:
     """The ``diagnostics[]`` entry for an ignored wait, also said on stderr.
     A bad value is still refused, by the resolver ``batch`` runs apply."""
     from .sim_batch import resolve_capacity_wait_s
 
     resolve_capacity_wait_s({"capacity_wait_s": capacity_wait_s})
+    # No `--backend batch` advice: not every one-unit request can run there.
+    reason = (
+        "--resume found this one-unit request's result in its local "
+        "checkpoint, so there is nothing to send to"
+        if recovered
+        else "the single-unit rule kept this one-unit request on this host "
+        "instead of sending it to"
+    )
     message = (
-        "--wait-for-capacity ignored: the single-unit rule ran this one-unit "
-        "request locally instead of on the $KLT_SIM_BACKEND=batch host default; "
-        "pass --backend batch to send it to the fleet"
+        f"--wait-for-capacity ignored: {reason} the $KLT_SIM_BACKEND=batch host default"
     )
     _warn.warn(f"klt sim: note: {message}")
     return {"severity": "info", "code": CAPACITY_WAIT_IGNORED_CODE, "message": message}
