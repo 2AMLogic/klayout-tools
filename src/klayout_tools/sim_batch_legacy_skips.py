@@ -13,7 +13,15 @@ import json
 import os
 from typing import Any
 
-from . import sim_batch, sim_batch_receipt, sim_batch_resume, sim_batch_reuse
+from . import (
+    sim_batch,
+    sim_batch_history,
+    sim_batch_receipt,
+    sim_batch_resume,
+    sim_batch_reuse,
+    sim_batch_shard_map,
+    sim_batch_shards,
+)
 from ._broken_pipe import print_diagnostic
 from .sim_batch_fleet_rollups import job_records
 from .sim_batch_shard_map import _publish_batch_json
@@ -49,6 +57,31 @@ def _names_request(path: str) -> bool:
         return "request_sha256" in json.load(handle)
 
 
+def _mapped_units(
+    directory: str,
+    checkpoint: Any,
+    corner_points: list[Any],
+    request: dict[str, Any],
+) -> set[str] | None:
+    """The units a retained shard map lists, or ``None`` without a usable map.
+    Refuses the maps the harvest refuses, before anything else is read."""
+    loaded = sim_batch_shards.load_resume_shard_map(
+        os.path.join(directory, sim_batch.BATCH_SHARDS_FILENAME),
+        checkpoint.fingerprint,
+        request,
+        run=getattr(checkpoint, "keyed_by", None),
+    )
+    if loaded is None:
+        return None
+    _, entries, hosts = loaded
+    sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
+    return {
+        unit
+        for entry in entries
+        for unit in sim_batch_shard_map.recorded_units(entry) or ()
+    }
+
+
 def restore_record(
     path: str,
     loaded: tuple[Any, ...] | None,
@@ -59,8 +92,9 @@ def restore_record(
 ) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None] | None:
     """Apply the completion record ``sim_batch_complete.load`` read and return
     the engine version, remote environment and history the resume reports, the
-    last only when every unit is accounted for. ``None`` when there is no record
-    or a retained shard map must be harvested before the dispatch is known."""
+    last marked when units are still to be dispatched. ``None`` when there is no
+    record or a retained shard map must be harvested before the dispatch is
+    known; the record still decides the skips of units that map does not list."""
     if loaded is None:
         return None
     corners, version, remote, history, libraries, inits = loaded
@@ -87,17 +121,19 @@ def restore_record(
         {u: libraries[u] for u, _ in recovered if u in libraries},
         inits,
     )
-    # A later retry may have published a new map. Harvest its jobs before
-    # deciding whether any of the old skips still applies.
+    # A later retry may have published a map. It is newer than the record, so
+    # its harvest decides the units it lists.
     directory = os.path.dirname(path)
-    if os.path.isfile(os.path.join(directory, sim_batch.BATCH_SHARDS_FILENAME)):
-        return None
-    retire_orphaned_job(directory, list(corners.values()), remote)
+    mapped = _mapped_units(
+        directory, checkpoint, corner_points, harvest_kwargs["request"]
+    )
+    if mapped is None:
+        retire_orphaned_job(directory, list(corners.values()), remote)
     # A later retry may already have finished a unit the record shows skipped.
-    unfinished = {u: c for u, c in corners.items() if u not in pre_completed}
+    decided = set(pre_completed) | (mapped or set())
     pre_completed.update(
         legacy_probe_skips(
-            unfinished,
+            {u: c for u, c in corners.items() if u not in decided},
             remote,
             history,
             harvest_kwargs["request"],
@@ -105,8 +141,11 @@ def restore_record(
             path,
         )
     )
-    whole = len(pre_completed) == len(corner_points)
-    return version, remote, history if whole else None
+    if mapped is not None:
+        return None
+    if len(pre_completed) < len(corner_points):
+        history = {**(history or {}), sim_batch_history.REDISPATCH: True}
+    return version, remote, history
 
 
 def retire_orphaned_job(
@@ -139,6 +178,7 @@ def note_skipped_retry(
     corners: list[dict[str, Any]],
     remote: dict[str, Any] | None,
     checkpoint: Any,
+    history: dict[str, Any] | None,
 ) -> None:
     """Save a retry the worker skipped again into the older record it came from.
 
@@ -161,6 +201,9 @@ def note_skipped_retry(
     if all(job.get("job_id") in known for job in job_records(remote) if job):
         return
     document.update(corners=corners, remote=remote)
+    if history is not None:
+        # A later retry under another limit cannot read this round's journal.
+        document["history"] = history
     if checkpoint is not None:
         units = {corner["corner_id"] for corner in corners}
         # Replace the evidence whole: an entry left from the earlier attempt

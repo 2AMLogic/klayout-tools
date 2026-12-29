@@ -8,6 +8,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools.cli import main
+from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_sim_batch import _status
 from test_sim_batch_corner_recovery import setup_job
 
@@ -22,6 +23,7 @@ pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
         ("timeout_budget_unreachable", 26, "timeout_s"),
         ("timeout_budget_unreachable", 24, "timeout_s"),
         ("budget_exceeded", 24, "wall_clock_budget_s"),
+        ("budget_exceeded", 26, "wall_clock_budget_s"),
     ],
 )
 def test_resume_wholly_skipped_shards(
@@ -79,10 +81,12 @@ def test_resume_wholly_skipped_shards(
     if legacy and code == "budget_exceeded":
         # Earlier clients included budget skips in the checkpoint.
         shard_map = json.loads((local / "batch-shards.json").read_bytes())
+        # The init marker is what makes the loader admit these entries.
         (local / "checkpoint.json").write_text(
             json.dumps(
                 {
                     "fingerprint": shard_map["fingerprint"],
+                    INIT_KEYED: True,
                     "completed": {c["corner_id"]: c for c in first},
                 }
             )

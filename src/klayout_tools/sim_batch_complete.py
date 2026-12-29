@@ -241,7 +241,9 @@ def finish(
     path = record_path(artifacts_dir)
     if outstanding:
         sim_batch_legacy_skips.retire_orphaned_job(artifacts_dir, corners, remote)
-        sim_batch_legacy_skips.note_skipped_retry(path, corners, remote, checkpoint)
+        sim_batch_legacy_skips.note_skipped_retry(
+            path, corners, remote, checkpoint, history
+        )
         return True
     map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     request_sha256 = (
@@ -249,9 +251,8 @@ def finish(
         if checkpoint is None
         else checkpoint.request_sha256
     )
-    # A record still here is the one this run replayed (a fresh run discards
-    # it first), so only the map is left to remove. The exception is an older
-    # client's record of skips this run has now retried: rewrite it (#10610).
+    # A record still here is the one this run replayed (a fresh run discards it
+    # first); rewrite it only if it is an older one with skips now retried (#10610).
     has_map = os.path.isfile(map_path)
     superseded = sim_batch_legacy_skips.holds_skips(path)
     if superseded or (

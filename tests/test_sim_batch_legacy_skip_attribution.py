@@ -36,14 +36,15 @@ def _setup(tmp_path, monkeypatch):
     return fleet, request, local, argv
 
 
-def _skip_at_60s(fleet, monkeypatch, temps):
-    """Probe-skip ``temps`` in any job whose submitted timeout is 60 s."""
+def _skip_at_60s(fleet, monkeypatch, temps, limits=(60,)):
+    """Probe-skip ``temps`` in any job whose submitted timeout is in ``limits``."""
     grade = fleet.grade
 
     def limited(*, point, measurements_spec, netlist_path, **kwargs):
         inputs = Path(netlist_path).with_name("request.json")
         submitted = json.loads(inputs.read_bytes())
-        if submitted["options"]["timeout_s"] == 60 and point.temperature_c in temps:
+        timeout = submitted["options"]["timeout_s"]
+        if timeout in limits and point.temperature_c in temps:
             return sim._unrun_corner_report(point, measurements_spec, _CODE), None
         return grade(
             point=point,
@@ -263,3 +264,96 @@ def test_rewritten_record_keeps_the_worker_evidence_of_recovered_corners(
     assert {unit: libraries.get(unit) for unit in ran} == dict.fromkeys(ran, library)
     assert inits.get(units[3]) != init
     assert libraries.get(units[3]) != library
+
+
+def test_record_decides_the_units_a_retry_map_does_not_list(tmp_path, monkeypatch):
+    fleet, request, local, argv = _setup(tmp_path, monkeypatch)
+    edit_options(request, timeout_s=120)
+
+    def skip(*, point, measurements_spec, **kwargs):
+        return sim._unrun_corner_report(point, measurements_spec, _CODE), None
+
+    with monkeypatch.context() as old:
+        _as_old_client(old)
+        old.setattr(fleet, "grade", skip)
+        assert main(argv) == 4
+    record = _record(local)
+    units = [corner["corner_id"] for corner in record["corners"]]
+    (local / "checkpoint.json").unlink(missing_ok=True)
+    # As if an earlier, shorter limit had skipped the first shard.
+    first = record["remote"]["fleet"][0]["job_id"]
+    edit_options(fleet.root / first / "inputs" / "request.json", timeout_s=60)
+
+    fleet.default = fake_completed(_status("done"))
+    assert main(argv) == 4
+    assert sorted(fleet.grades) == sorted(units[:2])
+    assert _launches(fleet) == 4
+    assert (local / "batch-shards.json").is_file()
+
+    # The retry map lists only the first two units; the record holds the rest.
+    fleet.grades.clear()
+    assert main(argv) == 4
+    assert not fleet.grades
+    assert _launches(fleet) == 4
+    corners = json.loads((local / "report.json").read_bytes())["corners"]
+    assert [c["status"] for c in corners] == ["pass", "pass", "error", "error"]
+
+    edit_options(request, timeout_s=999)
+    assert main(argv) == 0
+    assert sorted(fleet.grades) == sorted(units[2:])
+    assert _launches(fleet) == 6
+
+
+def _rounds(local):
+    report = json.loads((local / "report.json").read_bytes())
+    run = report["environment"]["remote"]["run"]
+    return run["observed_rounds"], run["rounds"], run["history_coverage"]
+
+
+@pytest.mark.parametrize("skipped_again", [False, True], ids=["passes", "skips-first"])
+def test_retry_of_an_older_record_is_counted_as_a_round(
+    tmp_path, monkeypatch, skipped_again
+):
+    fleet, request, local, argv = _setup(tmp_path, monkeypatch)
+    _skip_at_60s(fleet, monkeypatch, range(24, 28), limits=(60, 120))
+    with monkeypatch.context() as old:
+        _as_old_client(old)
+        assert main(argv) == 4
+    (local / "checkpoint.json").unlink(missing_ok=True)
+    assert _rounds(local) == (1, 1, "from_start")
+
+    fleet.default = fake_completed(_status("done"))
+    rounds = 2
+    if skipped_again:
+        # One job each time, so the record (not a shard map) carries the history.
+        argv = ["sim", str(request), "--resume", "-o", str(local)]
+        edit_options(request, timeout_s=120)
+        assert main(argv) == 4
+        assert _rounds(local) == (2, 2, "from_start")
+        rounds = 3
+
+    edit_options(request, timeout_s=999)
+    for _ in range(2):  # the second pass re-reports the finished record
+        assert main(argv) == 0
+        assert _rounds(local) == (rounds, rounds, "from_start")
+        assert _launches(fleet) == 4
+    history = _record(local)["history"]
+    assert history["observed_rounds"] == rounds
+    assert len(history["jobs"]) == 4
+
+
+def test_retry_of_a_record_without_history_is_partial(tmp_path, monkeypatch):
+    fleet, request, local, argv = _setup(tmp_path, monkeypatch)
+    _skip_at_60s(fleet, monkeypatch, range(24, 28))
+    with monkeypatch.context() as old:
+        _as_old_client(old)
+        assert main(argv) == 4
+    record = _record(local)
+    record["history"] = None
+    (local / sim_batch_complete.COMPLETE_FILENAME).write_text(json.dumps(record))
+    (local / "checkpoint.json").unlink(missing_ok=True)
+
+    edit_options(request, timeout_s=999)
+    fleet.default = fake_completed(_status("done"))
+    assert main(argv) == 0
+    assert _rounds(local) == (1, None, "partial")
