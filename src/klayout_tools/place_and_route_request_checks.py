@@ -30,6 +30,7 @@ from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_detailed_route import DetailedRouteSettings
+from .place_and_route_extract_deck import check_extract_deck_family
 from .place_and_route_layers import RouteLayerSettings, _signal_layer_range
 from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
 from .place_and_route_macro_pg_pins import check_stubs_have_power
@@ -392,7 +393,10 @@ def _validate_request_level(
         PlaceAndRouteError,
     )
     if post_route_spef:
-        _require_extract_deck_for_cell_library(cell_library)
+        _require_extract_deck_for_cell_library(cell_library, library)
+    check_extract_deck_family(
+        library, cell_library, requested_corner, variant=pdk_variant, root=pdk_root
+    )
     macro_views = validate_macro_views(request.get("macro_views"))
 
     return _RequestLevelChecks(

@@ -77,6 +77,7 @@ from .place_and_route_base import (  # noqa: F401 -- compatibility re-exports
     _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_BEGIN,
     _MAX_TRANSITION_LIBRARY_VIOLATIONS_BEGIN,
     PdnCoreFitError,
+    _extract_deck_for,
     reported_violation_count,
 )
 from .place_and_route_base import (
@@ -1285,13 +1286,8 @@ def _run_single_corner(
             out_path=gds_path,
             output_dbu_um=output_dbu_um,
         )
-        check = audit_pin_connectivity(
-            def_path,
-            gds_path,
-            hdl_toplevel,
-            _EXTRACT_DECK_FOR_CELL_LIBRARY.get(cell_library),
-            cell_lef,
-        )
+        deck = _extract_deck_for(cell_library, library)
+        check = audit_pin_connectivity(def_path, gds_path, hdl_toplevel, deck, cell_lef)
         route_open = apply_pin_connectivity(stages[-1], check)
         # Issue #10203: advisory -- the physical-only cells' N-well against each
         # macro, measured on the merged GDS this response points at.
@@ -1316,6 +1312,7 @@ def _run_single_corner(
                     gds_path=gds_path,
                     def_path=def_path,
                     cell_library=cell_library,
+                    library=library,
                     liberty_path=liberty_path,
                     macro_liberty_paths=macro_liberty_paths,
                     clocks=clocks,
