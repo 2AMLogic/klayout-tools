@@ -657,9 +657,8 @@ jobs:
         # (magic-oracle.yml's pattern) because it is cheap enough to gate
         # every PR: scripts/install-fastcap.sh is a ~7-second from-source
         # build of 23 dependency-free C files, and the tests themselves run
-        # in ~7 seconds. This leg's wall-clock budget
-        # (.github/ci-wall-clock-budget.json: 240s, p90 113s) absorbs both
-        # without a change.
+        # in ~7 seconds, which this leg's wall-clock budget
+        # (.github/ci-wall-clock-budget.json) absorbs.
         #
         # No extra `uv sync`: the oracle needs no Python dependency at all,
         # only the `fastcap` binary on $PATH and the klt_mom_native

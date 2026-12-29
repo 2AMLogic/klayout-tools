@@ -366,6 +366,18 @@ _WITHOUT_REGISTER_PINS = (
     "    return [list $klt_regs $klt_unclk $klt_pins]",
 )
 
+#: The timing preparation ahead of the resolution loop (issue #11865). On
+#: OpenROAD 26Q3-1510 a pin's ``clocks`` property is a search result: with
+#: no timing run yet every ``get_property <pin> clocks`` re-walks the clock
+#: network (about 0.3 ms a pin -- two ``*`` ends cost 40 s on a
+#: 4,000-register netlist), and after one timing search it is a lookup. The
+#: query is bounded and read-only, prints nothing, changes no constraint,
+#: and a failure is ignored: that only leaves the loop slow.
+_CLOCK_ARRIVALS_QUERY = (
+    "catch {find_timing_paths -path_delay max -group_path_count 1 "
+    "-endpoint_path_count 1}"
+)
+
 
 def resolution_lines(
     entries: list[dict[str, Any]],
@@ -395,7 +407,10 @@ def resolution_lines(
 
     ``register_pins`` (issue #11551), when false, keeps a selected register's
     own pins out of the pin result (:data:`_WITHOUT_REGISTER_PINS`); the
-    default keeps the #6921 block byte for byte."""
+    default keeps the #6921 block byte for byte. Issue #11865: one bounded
+    timing query (:data:`_CLOCK_ARRIVALS_QUERY`) precedes the loop, so the
+    ``clocks`` lookups inside it are lookups and not clock-network
+    searches; the loop itself is unchanged."""
     tcl, row = selection_field.tcl, selection_field.row
     registers = any(has_register_endpoint(entry) for entry in entries)
     qualified = is_qualified(entries) or registers
@@ -449,6 +464,7 @@ def resolution_lines(
             if registers
             else []
         ),
+        _CLOCK_ARRIVALS_QUERY,
         f"foreach {loop_vars} [list " + resolved + "] {",
         "    if {[catch {",
         *(

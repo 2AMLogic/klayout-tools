@@ -1,0 +1,1 @@
+- `klt equiv` sequential requests can set `"transition_first": true` to prove corresponding registers before spending the stage-1 budget (#11818). A timed-out Yosys process now leaves its captured output in the stage log.

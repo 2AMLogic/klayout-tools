@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_submit_fakes import FakeBucket, install
 from helpers.pdk_install_fixtures import scrub_pdk_search_space
 from helpers.subprocess_fakes import _stub_subprocess_run
 from klayout_tools import sim
@@ -20,6 +21,7 @@ from klayout_tools.cli import main
 from klayout_tools.sim import SimError
 from klayout_tools.sim_request_overrides import CAPACITY_WAIT_IGNORED_CODE
 from test_sim_batch import _write_body, _write_request
+from test_sim_batch_job_identity import _digest
 from test_sim_decks import batch_deck_request, deck_request, write_request
 from test_sim_dry_run_instances_offhost import _request as _instances_request
 from test_sim_subckt_override import _request as _override_request
@@ -121,6 +123,36 @@ def test_a_required_pdk_match_keeps_one_deck_on_batch(tmp_path, monkeypatch):
 
     assert report["backend"] == "batch"
     assert _notes(report) == []
+
+
+def test_a_gated_one_deck_submission_keeps_the_request_file_identity(
+    tmp_path, monkeypatch, capsys
+):
+    scrub_pdk_search_space(monkeypatch)
+    bucket = FakeBucket()
+    install(monkeypatch, bucket)
+    request = batch_deck_request(tmp_path)
+    del request["backend"]
+    request["decks"] = request["decks"][:1]
+    request["models"]["pdk_expect"] = {"stamp_sha256": "a" * 64}
+    path = write_request(tmp_path, request)
+
+    code, report, err = _cli(
+        capsys,
+        str(path),
+        tmp_path / "out",
+        "--submit-only",
+        "--require-pdk-match",
+        "--wait-for-capacity",
+        "600",
+    )
+
+    assert code == 0, err
+    assert report["status"] == "submitted"
+    assert _notes(report) == []
+    (job,) = bucket.jobs.values()
+    assert job["metadata"]["request-sha256"] == _digest(path)
+    assert job["metadata"]["unit-count"] == "1"
 
 
 @pytest.mark.parametrize("via", ["option", "argument"])
