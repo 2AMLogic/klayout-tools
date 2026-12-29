@@ -3925,7 +3925,9 @@ klt sim request.json --backend batch --attach klt-sim-0123456789ab -o out/
 It takes a request and no job id, and it finds finished jobs, which
 `--list-jobs` cannot (that lists jobs with a live instance). It is read only:
 nothing is launched, nothing is written to the store and no job's inputs are
-downloaded. It lists the jobs prefix once, then reads only the jobs that match
+downloaded. A job staged with a content identity is named
+`klt-sim-<first 16 hex of the identity>-<12 hex>`, so the lookup lists only
+that prefix, not the whole store, and reads only the jobs under it
 (`job.json`'s metadata, `status.json`, the runner identity file and whether
 `outputs/report.json` exists).
 

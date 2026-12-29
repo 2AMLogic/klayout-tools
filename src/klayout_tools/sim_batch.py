@@ -146,7 +146,7 @@ from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES as _BATCH_ENGINE_LOG_HEAD_BYTES,
 )
 from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
-from .sim_batch_job_identity import JobIdentityFields
+from .sim_batch_job_identity import JobIdentityFields, identified_job_id
 from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
@@ -1100,7 +1100,8 @@ def new_job_id() -> str:
     """A fresh job id. Constrained to ``[A-Za-z0-9._-]+`` because it becomes
     both an S3 prefix and an EC2 tag (``batch-fleet-provision.sh``'s
     ``cmd_launch`` refuses anything else)."""
-    return sim_batch_observer.planned_job_id(_batch_common.make_job_id("sim"))
+    fresh = identified_job_id(_batch_common.make_job_id("sim"))
+    return sim_batch_observer.planned_job_id(fresh)
 
 
 def _aws_argv(config: BatchConfig, *args: str) -> list[str]:
@@ -3176,9 +3177,9 @@ class _BatchFleetRun:
                 return _mark_resumed(result, True)
             job_id = None
         self.version_refusal.admit()
-        result = self._run_job(
-            shard_points, job_id or new_job_id(), attach=False, index=index
-        )
+        with self.config.noting_identity():
+            job_id = job_id or new_job_id()
+        result = self._run_job(shard_points, job_id, attach=False, index=index)
         _mark_collected(manifest, index, result)
         return _mark_resumed(result, False)
 

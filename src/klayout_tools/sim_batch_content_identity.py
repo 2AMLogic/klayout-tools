@@ -13,13 +13,10 @@ A request whose include closure holds a file only the worker reads has no
 identity: this host cannot say whether that file changed. What no identity
 establishes is in :data:`NOT_ESTABLISHED`.
 
-A submit stores the identity twice, with no extra request:
-
-* ``input-sha256`` in the metadata of ``job.json``, beside ``units-sha256``,
-  the digest of the unit ids the job runs;
-* an empty ``inputs/klt-input-identity-v1-<sha256>`` object, sent by the same
-  copy that sends the inputs, so one listing of the jobs prefix finds the
-  jobs without reading any of them.
+A submit stores it with no extra request: ``input-sha256`` in the metadata of
+``job.json``, beside ``units-sha256`` (the digest of the unit ids the job
+runs), and its start in the job id, so one prefix listing of the store finds
+the jobs (:func:`sim_batch_job_identity.identity_job_prefix`).
 
 ``units-sha256`` also lets ``--attach <job id>`` hold one shard of a split
 request to its own units when no shard map or receipt is at hand
@@ -30,7 +27,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -51,7 +47,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 #: Raise when the hashed document changes meaning, so old jobs stop matching.
 SCHEME = 1
-MARKER_PREFIX = f"klt-input-identity-v{SCHEME}-"
 
 #: Said with every lookup: what a match does not show.
 NOT_ESTABLISHED = (
@@ -158,20 +153,6 @@ def note_submission(
         return
     identity, _ = content_identity(resolved, fingerprint, netlist)
     sim_batch_job_identity.note_input_identity(identity)
-
-
-def write_marker(inputs_root: str, identity: str | None) -> None:
-    """Add the identity's marker object to a job's staged inputs."""
-    if identity is None:
-        return
-    path = os.path.join(inputs_root, MARKER_PREFIX + identity)
-    try:
-        with open(path, "w", encoding="utf-8"):
-            pass
-    except OSError as exc:
-        raise BatchError(
-            f"could not stage the content identity marker for upload: {exc}"
-        ) from exc
 
 
 def unit_slice(

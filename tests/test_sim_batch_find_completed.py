@@ -15,9 +15,7 @@ from helpers.batch_find_store import Store
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_content_identity as content
 from klayout_tools import sim_batch_find_completed as finder
-from klayout_tools.sim_batch_contract import BatchError
 from test_sim_batch import _batch_request, _write_body, _write_request
 
 
@@ -233,9 +231,9 @@ def test_a_worker_only_include_is_never_matched(tmp_path, store):
     reason = report["content_identity"]["unavailable_reason"]
     assert "$PDK_ROOT/sky130A/x.spice" in reason
     assert store.calls == []
-    # Nothing on the job claims a content identity either.
+    # Nothing on the job claims a content identity either, its id included.
     assert "input-sha256" not in store.metadata[f"jobs/{job_id}/job.json"]
-    assert not [k for k in store.objects if "klt-input-identity" in k]
+    assert job_id.count("-") == 2
 
 
 def test_an_unresolvable_include_has_no_identity(tmp_path, store):
@@ -252,10 +250,8 @@ def test_an_unresolvable_include_has_no_identity(tmp_path, store):
 
 
 def test_a_job_without_a_content_identity_is_never_matched(store, finished):
-    """As staged by an older klt: the request digest alone is not a match."""
+    """The request digest alone is not a match, whatever the job is named."""
     path, job_id = finished
-    for key in [k for k in store.objects if "klt-input-identity" in k]:
-        del store.objects[key]
     del store.metadata[f"jobs/{job_id}/job.json"]["input-sha256"]
 
     report = finder.find_completed(path)
@@ -459,6 +455,26 @@ def test_attach_reports_a_job_whose_metadata_cannot_be_read(tmp_path, store, fin
         sim.run_sim(path, attach_job_id=job_id, artifacts_dir=str(tmp_path / "o"))
 
 
-def test_a_marker_that_cannot_be_written_fails_the_submit(tmp_path):
-    with pytest.raises(BatchError, match="content identity marker"):
-        content.write_marker(str(tmp_path / "absent"), "a" * 64)
+def test_the_lookup_lists_only_the_identitys_job_prefix(store, finished):
+    """The store holds every job ever run: listing all of it is not an option."""
+    path, job_id = finished
+
+    identity = finder.find_completed(path)["content_identity"]["sha256"]
+
+    (listing,) = [c for c in store.calls if "list-objects-v2" in c]
+    prefix = listing[listing.index("--prefix") + 1]
+    assert prefix == f"jobs/klt-sim-{identity[:16]}-"
+    assert job_id.startswith(prefix.removeprefix("jobs/"))
+
+
+@pytest.mark.parametrize("hosts", [None, 2])
+def test_jobs_of_a_blocking_run_are_found_too(tmp_path, store, hosts):
+    """The blocking path names its jobs elsewhere, on shard threads included."""
+    path = _request(tmp_path / "req")
+    _edit(path, batch__poll_timeout_s=0.05)
+    sim.run_sim(path, hosts=hosts, artifacts_dir=str(tmp_path / "out"))
+
+    matches = finder.find_completed(path)["matches"]
+
+    assert len(matches) == (hosts or 1)
+    assert {m["shard_count"] for m in matches} == {hosts or 1}

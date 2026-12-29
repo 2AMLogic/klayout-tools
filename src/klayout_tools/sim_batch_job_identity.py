@@ -20,6 +20,10 @@ identity as object metadata on ``job.json``:
   ``input-sha256`` -- the content identity of the whole request, which does
   cover the netlist (:mod:`sim_batch_content_identity`, issue #12097).
 
+A job with a content identity also carries its start in the job id
+(:func:`identity_job_prefix`), so the jobs of an identity are found by one
+listing of that prefix, however many jobs the store holds.
+
 The metadata is written by the upload that stages the job, needs no S3
 permission beyond that upload's, and leaves the ``job.json`` body, which is
 2am's contract, as it is. A job staged before this carries none of it: the
@@ -111,6 +115,20 @@ def input_identity() -> str | None:
     return _INPUT.get()
 
 
+def identity_job_prefix(identity: str) -> str:
+    """The start of the id of every job staged for ``identity`` (#12097)."""
+    return f"klt-sim-{identity[:16]}-"
+
+
+def identified_job_id(fresh: str) -> str:
+    """The new job id ``fresh``, with the run's content identity in it when the
+    run has one."""
+    identity = _INPUT.get()
+    if identity is None or not fresh.startswith("klt-sim-"):
+        return fresh
+    return identity_job_prefix(identity) + fresh.removeprefix("klt-sim-")
+
+
 @dataclass(frozen=True)
 class JobIdentityFields:
     """What :class:`sim_batch.BatchConfig` carries of the run that built it,
@@ -124,6 +142,16 @@ class JobIdentityFields:
     input_identity_sha256: str | None = field(
         default_factory=input_identity, compare=False, kw_only=True
     )
+
+    @contextlib.contextmanager
+    def noting_identity(self) -> Iterator[None]:
+        """See the run's content identity again, on a shard thread that names
+        a job."""
+        token = _INPUT.set(self.input_identity_sha256)
+        try:
+            yield
+        finally:
+            _INPUT.reset(token)
 
 
 def metadata_args(metadata: Mapping[str, str]) -> tuple[str, ...]:

@@ -5,7 +5,6 @@ ever sees what the submit path wrote. No fleet call is made."""
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from helpers.subprocess_fakes import fake_completed
@@ -44,12 +43,13 @@ class Store:
 
     def _list(self, argv):
         prefix = argv[argv.index("--prefix") + 1]
-        query = argv[argv.index("--query") + 1]
-        suffix = re.search(r"ends_with\(Key, '(.*)'\)", query).group(1)
-        under = [key for key in self.objects if key.startswith(prefix)]
-        if not under:
-            return fake_completed("null\n")
-        return fake_completed(json.dumps([k for k in under if k.endswith(suffix)]))
+        assert argv[argv.index("--delimiter") + 1] == "/"
+        found = {
+            prefix + key[len(prefix) :].partition("/")[0] + "/"
+            for key in self.objects
+            if key.startswith(prefix) and "/" in key[len(prefix) :]
+        }
+        return fake_completed(json.dumps(sorted(found) or None))
 
     def _head(self, key):
         if key not in self.objects:

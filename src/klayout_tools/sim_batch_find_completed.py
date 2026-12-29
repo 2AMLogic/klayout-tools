@@ -2,8 +2,9 @@
 request, found by its content identity (issue #12097).
 
 Read only. It prepares the request the way a submit does, computes its
-identity (:mod:`sim_batch_content_identity`), lists the jobs prefix once for
-that identity's marker, and then reads only the matching jobs: ``job.json``'s
+identity (:mod:`sim_batch_content_identity`), lists the job prefixes that carry
+that identity (never the whole store, which holds tens of thousands of jobs),
+and then reads only those jobs: ``job.json``'s
 metadata, ``status.json`` and the runner identity file. No job's inputs are
 downloaded, nothing is written to the store and nothing is launched.
 
@@ -24,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 from . import sim, sim_batch, sim_batch_job_identity, sim_batch_pdk, sim_include_reader
 from ._batch_common import is_job_id
 from .sim_batch_content_identity import (
-    MARKER_PREFIX,
     NOT_ESTABLISHED,
     content_identity,
     unit_slice,
@@ -62,7 +62,7 @@ SCOPE_NOTE = (
     "established, carries none and is never reported"
 )
 
-#: Budget for the one listing of the jobs prefix.
+#: Budget for the listing of the identity's job prefix.
 _LIST_TIMEOUT_S = 600.0
 #: Matching jobs read at a time.
 _READ_WIDTH = 8
@@ -115,12 +115,12 @@ def _prepare(
     return resolved, identity, reason
 
 
-def _list_marked_jobs(
+def _list_identified_jobs(
     config: BatchConfig, identity: str, run: remote_transport.CommandRunner
 ) -> list[str]:
-    """The job ids under the jobs prefix that hold ``identity``'s marker."""
-    prefix = f"{config.jobs_prefix}/"
-    marker = f"/inputs/{MARKER_PREFIX}{identity}"
+    """The ids of the jobs whose id carries ``identity``."""
+    root = f"{config.jobs_prefix}/"
+    prefix = root + sim_batch_job_identity.identity_job_prefix(identity)
     argv = sim_batch._aws_argv(
         config,
         "--output",
@@ -131,26 +131,24 @@ def _list_marked_jobs(
         config.bucket,
         "--prefix",
         prefix,
+        "--delimiter",
+        "/",
         "--query",
-        f"Contents[?ends_with(Key, '{marker}')].Key",
+        "CommonPrefixes[].Prefix",
     )
-    what = "aws s3api list-objects-v2 (jobs prefix)"
+    what = "aws s3api list-objects-v2 (job prefixes)"
     result = _run_checked(run, argv, _LIST_TIMEOUT_S, what, redact=config.bucket)
     text = (result.stdout or "").strip()
     try:
-        # No object at all under the prefix gives ``null``, or no output.
-        keys = json.loads(text) if text else None
+        # No job under the prefix gives ``null``, or no output.
+        found = json.loads(text) if text else None
     except ValueError as exc:
         raise BatchError(f"{what} gave unreadable output") from exc
-    if keys is None:
+    if found is None:
         return []
-    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+    if not isinstance(found, list) or not all(isinstance(p, str) for p in found):
         raise BatchError(f"{what} gave unreadable output")
-    ids = {
-        key[len(prefix) : -len(marker)]
-        for key in keys
-        if key.startswith(prefix) and key.endswith(marker)
-    }
+    ids = {p[len(root) :].rstrip("/") for p in found if p.startswith(prefix)}
     return sorted(filter(is_job_id, ids))
 
 
@@ -286,7 +284,7 @@ def _search(
     """``(matches, not matched)``, newest match first."""
     examine = partial(_examine, config, identity, points, run)
     try:
-        job_ids = _list_marked_jobs(config, identity, run)
+        job_ids = _list_identified_jobs(config, identity, run)
         with ThreadPoolExecutor(max_workers=_READ_WIDTH) as pool:
             examined = list(pool.map(examine, job_ids))
     except BatchError as exc:
