@@ -403,7 +403,9 @@ listed in the budget file's `fixed_basis_jobs`: its `jobs` row is the limit
 whatever the history says, with no pool factor and no `UNCONFIRMED` downgrade.
 It still votes in the pool-contention estimate for the other jobs. A listed job
 does not absorb a justified cost increase by itself; re-measure it and edit the
-row.
+row. The field is optional. When present it must be an array of job names that
+each have a `jobs` row; anything else is a hard error (exit 2), so a typo cannot
+quietly unpin a job.
 
 | Measured 2026-12-29, `ubuntu-24.04`, successful runs | n | median | p90 | max | ceiling |
 |---|---:|---:|---:|---:|---:|

@@ -109,6 +109,25 @@ def clean_jobs(run, exclude: frozenset[str]) -> tuple[dict[str, int], bool]:
     return measured, not lower_bound
 
 
+def budget_jobs_problem(budget: dict) -> str | None:
+    """Why the budget's `jobs` / `fixed_basis_jobs` are unusable, or `None`.
+
+    `fixed_basis_jobs` is optional. When present it must be an array of names
+    that each have a `jobs` row: a bare string would be read as a set of
+    characters and pin nothing, and a name without a row would be held to the
+    default budget.
+    """
+    jobs = budget.get("jobs", {})
+    if not isinstance(jobs, dict):
+        return "has a non-object 'jobs' map"
+    fixed = budget.get("fixed_basis_jobs", [])
+    if not isinstance(fixed, list) or not all(isinstance(n, str) for n in fixed):
+        return "has a 'fixed_basis_jobs' that is not an array of job names"
+    if unknown := [name for name in fixed if name not in jobs]:
+        return f"has 'fixed_basis_jobs' entries with no 'jobs' row: {unknown}"
+    return None
+
+
 def drop_fixed_basis(baselines: dict, budget: dict) -> dict:
     """`baselines` minus the budget's `fixed_basis_jobs` (#11924).
 

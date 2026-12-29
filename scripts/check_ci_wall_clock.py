@@ -127,7 +127,7 @@ from ci_wall_clock_attempt import (
 )
 from ci_wall_clock_attempt import as_json as attempt_as_json
 from ci_wall_clock_guidance import breach_guidance
-from ci_wall_clock_samples import clean_jobs, drop_fixed_basis
+from ci_wall_clock_samples import budget_jobs_problem, clean_jobs, drop_fixed_basis
 from ci_wall_clock_steps import (
     UNMEASURABLE_CONCLUSIONS,
     measure_cache_miss,
@@ -362,8 +362,8 @@ def load_budget(path: str) -> dict:
         value = budget.get(key)
         if not isinstance(value, int) or value <= 0:
             raise CannotRun(f"budget file {path} is missing a positive {key!r}")
-    if not isinstance(budget.get("jobs", {}), dict):
-        raise CannotRun(f"budget file {path} has a non-object 'jobs' map")
+    if problem := budget_jobs_problem(budget):
+        raise CannotRun(f"budget file {path} {problem}")
     rolling = budget.get("rolling_window", {})
     if not isinstance(rolling, dict):
         raise CannotRun(f"budget file {path} has a non-object 'rolling_window' block")

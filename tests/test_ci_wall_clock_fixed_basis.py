@@ -36,9 +36,15 @@ WINDOWS = {
 }
 
 
-def _verdict(
-    tmp_path: Path, seconds: int, baseline: list[int], *, name: str = JOB
-) -> tuple[int, dict]:
+def _run(
+    tmp_path: Path,
+    seconds: int,
+    baseline: list[int],
+    *,
+    name: str = JOB,
+    budget: Path = BUDGET_FILE,
+    output: str = "json",
+) -> subprocess.CompletedProcess[str]:
     start = datetime.datetime(2026, 12, 29, 7, 0, 0)
     end = start + datetime.timedelta(seconds=seconds)
     job = {
@@ -56,7 +62,7 @@ def _verdict(
     ]
     history.write_text(json.dumps({"schema_version": 1, "runs": runs}))
     env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
-    result = subprocess.run(
+    return subprocess.run(
         [
             "python3",
             str(SCRIPT),
@@ -65,14 +71,20 @@ def _verdict(
             "--history-json",
             str(history),
             "--budget",
-            str(BUDGET_FILE),
+            str(budget),
             "--format",
-            "json",
+            output,
         ],
         capture_output=True,
         text=True,
         env=env,
     )
+
+
+def _verdict(
+    tmp_path: Path, seconds: int, baseline: list[int], *, name: str = JOB
+) -> tuple[int, dict]:
+    result = _run(tmp_path, seconds, baseline, name=name)
     assert result.returncode in (0, 1), result.stdout + result.stderr
     return result.returncode, json.loads(result.stdout)
 
@@ -101,10 +113,56 @@ def test_an_unlisted_job_with_history_is_still_judged_against_it(
     assert (job["basis"], job["budget_seconds"]) == ("rolling", 300)
 
 
-def test_every_fixed_basis_job_has_its_own_committed_row() -> None:
-    """Without a row a listed job would be held to the default budget, and a
-    misspelt name would pin nothing."""
+def _edited_budget(tmp_path: Path, **edits: object) -> Path:
+    budget = json.loads(BUDGET_FILE.read_text()) | edits
+    path = tmp_path / "budget.json"
+    path.write_text(json.dumps(budget))
+    return path
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [JOB, {JOB: True}, None, 1, [1], [[JOB]], [JOB, "Native engine (Rust)"]],
+    ids=[
+        "bare-string",
+        "object",
+        "null",
+        "number",
+        "non-string-entry",
+        "nested-array",
+        "no-jobs-row",
+    ],
+)
+def test_a_malformed_fixed_basis_list_cannot_run(
+    tmp_path: Path, listed: object
+) -> None:
+    """A bare string would otherwise pin nothing and pass the 632 s run."""
+    result = _run(
+        tmp_path,
+        2 * SLOWEST_OBSERVED,
+        WINDOWS["widely spread"],
+        budget=_edited_budget(tmp_path, fixed_basis_jobs=listed),
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "fixed_basis_jobs" in result.stderr
+
+
+def test_a_budget_without_the_optional_list_still_runs(tmp_path: Path) -> None:
     budget = json.loads(BUDGET_FILE.read_text())
-    listed = budget["fixed_basis_jobs"]
-    assert isinstance(listed, list) and listed
-    assert set(listed) <= set(budget["jobs"])
+    del budget["fixed_basis_jobs"]
+    path = tmp_path / "budget.json"
+    path.write_text(json.dumps(budget))
+    # 550 s is over the 480 s row, and inside both rolling limits (job, total).
+    result = _run(tmp_path, 550, WINDOWS["widely spread"], budget=path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    (job,) = json.loads(result.stdout)["jobs"]
+    assert (job["basis"], job["budget_seconds"]) == ("rolling", 651)
+
+
+def test_a_pinned_breach_does_not_infer_the_state_of_the_pool(tmp_path: Path) -> None:
+    """A pinned job gets no pool factor, so the advice under its breach must
+    not say the pool was quiet or that the limit was a rolling one."""
+    result = _run(tmp_path, 550, [600] * 5, output="text")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "took longer than its budget" in result.stdout
+    assert "not measurably busy" not in result.stdout
