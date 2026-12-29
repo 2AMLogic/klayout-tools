@@ -26,6 +26,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_decks, sim_decks_shard_map
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
+from klayout_tools import sim_batch_launch_record as sblr
 from klayout_tools import sim_batch_submit_record as sbr
 from klayout_tools import sim_decks_split_submit as split_submit
 from klayout_tools.cli import main
@@ -199,7 +200,9 @@ def test_the_token_changes_only_the_job_json_metadata(
         def now(cls, tz=None):
             return cls(2026, 12, 23, tzinfo=tz)
 
+    # The payload's `launched_at` is `sba`'s; the receipt's is the record's.
     monkeypatch.setattr(sba, "datetime", _Clock)
+    monkeypatch.setattr(sblr, "datetime", _Clock)
     fix_job_id(monkeypatch, "klt-sim-fixed")
     path = case(tmp_path)
     seen = []

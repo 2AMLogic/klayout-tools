@@ -346,10 +346,11 @@ def test_an_instance_left_out_of_the_list_still_stops_the_proof(tmp_path):
         INSTANCES_FIELD: [_entry("u_mem_b")],
         "assumes_same_macro": True,
     }
-    [diagnostic] = [
-        d for d in report["diagnostics"] if d["code"] == "opaque_cell_unprovable"
-    ]
-    assert "'u_mem_a_gate'" in diagnostic["message"]
+    gold, gate = report["diagnostics"]
+    for side, diagnostic in (("gold", gold), ("gate", gate)):
+        assert diagnostic["code"] == "opaque_cell_unprovable"
+        assert f"cell '{side}.u_mem_a' instantiates" in diagnostic["message"]
+    assert not _stage1_script(tmp_path).exists()
 
 
 @needs_yosys

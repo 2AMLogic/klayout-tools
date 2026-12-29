@@ -1,4 +1,4 @@
-"""A proof that stops at a declared opaque module (issue #9652).
+"""A proof that stops at a declared opaque module (issues #9652, #10887).
 
 An unmodelled blackbox makes a proof inconclusive. A named cut (issue #10869)
 validates one macro on both sides and exposes its pins before optimization;
@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import copy
 import os
-import re
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -24,6 +23,11 @@ from ._yosys_script import yosys_path_token
 from .equiv_artifacts import publish_cut_design
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
+from .equiv_opaque_check import (
+    check_planned_instances,
+    new_declaration_marker,
+)
+from .equiv_opaque_check import opaque_cell_diagnostic as opaque_cell_diagnostic
 from .equiv_opaque_interface import (
     DesignDump,
     Interface,
@@ -68,13 +72,6 @@ from .equiv_yosys import (
     _write_yosys_log,
 )
 
-#: Yosys's refusal to model a cell: ``<name>`` is the (miter-prefixed)
-#: instance, ``<type>`` the module it instantiates.
-_NO_SAT_MODEL_RE = re.compile(r"No SAT model available for cell (\S+) \((\S+)\)")
-
-#: The side fields that declare an opaque module.
-_BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
-
 _CUT_ENGINE = "yosys-sequential"
 _PLAN_NAME = "equiv_opaque_cut"
 _PROBE_NAME = "equiv_opaque_cut_probe"
@@ -94,31 +91,6 @@ class _PlanningBudget:
                 f"{CUT_FIELD}: planning exhausted its timeout before {phase}"
             )
         return remaining
-
-
-def opaque_cell_diagnostic(
-    stdout: str, stderr: str, gold: dict[str, Any], gate: dict[str, Any]
-) -> dict[str, str] | None:
-    """Return ``opaque_cell_unprovable`` for Yosys's failure to model a
-    declared opaque instance. Other failures remain application errors.
-    """
-    if not any(side.get(key) for side in (gold, gate) for key in _BLACKBOX_KEYS):
-        return None
-    for stream in (stderr, stdout):
-        match = _NO_SAT_MODEL_RE.search(stream)
-        if match:
-            cell, cell_type = match.groups()
-            return {
-                "severity": "error",
-                "code": "opaque_cell_unprovable",
-                "message": (
-                    f"cell '{cell}' instantiates '{cell_type}', a declared "
-                    "blackbox with no logic model (a hard macro): the proof "
-                    "cannot reason through it, so equivalence is neither "
-                    "proven nor refuted -- inconclusive, not 'equivalent'"
-                ),
-            }
-    return None
 
 
 def stage1_failure_report(
@@ -275,6 +247,10 @@ def _plan_in(
     yosys_binary: str,
 ) -> PlanningInputs:
     paths = {label: dump_paths(work_dir, _PLAN_NAME, label) for label in sides}
+    hierarchy = {
+        label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_hierarchy.json")
+        for label in sides
+    }
     originals = {
         label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_original.json")
         for label in sides
@@ -284,22 +260,32 @@ def _plan_in(
     logs: dict[str, list[Path]] = {}
     log_tokens: set[str] = set()
     lines: list[str] = []
+    marker = new_declaration_marker()
     for label, side in captured.items():
         budget.remaining(f"capturing {label} declarations")
         reads, logs[label] = capture_declarations(
-            _side_read_lines(side), work_dir, label
+            _side_read_lines(side, marker=marker), work_dir, label
         )
         log_tokens.update(map(yosys_path_token, logs[label]))
         lines.extend(reads)
         lines.extend(
-            inspect_lines(side, label, port_map, originals[label], paths[label])
+            inspect_lines(
+                side,
+                label,
+                port_map,
+                originals[label],
+                paths[label],
+                hierarchy[label],
+                marker,
+            )
         )
-    _run_plan(lines, _PLAN_NAME, work_dir, budget, yosys_binary)
-    # A header or data file which only the frontend can discover had no
-    # before-read identity. Repeat the read under its newly recorded identity.
-    if revision.discover(_PLAN_NAME, log_tokens):
+
+    def inspect() -> None:
         _run_plan(lines, _PLAN_NAME, work_dir, budget, yosys_binary)
-        revision.verify(_PLAN_NAME, log_tokens)
+
+    inspect()
+    if revision.discover(_PLAN_NAME, log_tokens):
+        revision.read(_PLAN_NAME, inspect, log_tokens)
     for label, side in captured.items():
         budget.remaining(f"checking {label} declarations")
         refuse_two_state(_side_read_lines(side), logs[label], label)
@@ -322,6 +308,9 @@ def _plan_in(
     for label, side in sides.items():
         cut = CutPlan(copy.deepcopy(plan), *ready[label])
         side["opaque_cut"] = captured[label]["opaque_cut"] = cut
+    revision.opaque_stop = check_planned_instances(
+        sides, hierarchy, Path(work_dir) / _PLAN_NAME, output_dir, frozenset(names)
+    )
     return revision
 
 
@@ -417,8 +406,10 @@ def _probe_interfaces(
         work_dir,
         _PROBE_NAME,
     )
-    _run_plan(lines, _PROBE_NAME, work_dir, budget, yosys_binary)
-    revision.verify(_PROBE_NAME)
+    revision.read(
+        _PROBE_NAME,
+        lambda: _run_plan(lines, _PROBE_NAME, work_dir, budget, yosys_binary),
+    )
     for label, selected in probed.items():
         budget.remaining(f"loading the {label} parameter probe")
         dump = DesignDump(dump_paths(work_dir, _PROBE_NAME, label), label)

@@ -22,11 +22,13 @@ from klayout_tools.cmos_row_stack_rules import stack_rules
 
 def test_named_errors():
     gf = fixture("gf180mcu")
+    other = schedule_row(gf, plan_row(gf))
+    gf["pdk"] = "sg13g2"
     with pytest.raises(RowError) as exc:
-        complete_row_geometry(gf, schedule_row(gf, plan_row(gf)))
+        complete_row_geometry(gf, other)
     assert (exc.value.code, str(exc.value)) == (
         "unsupported_pdk",
-        "No row stack rules for 'gf180mcu'; only sky130 is mapped",
+        "No CMOS row contract for 'sg13g2'",
     )
     row = sized(tied(cell({"N1": ("a", "A", "VSS")}, {"P1": ("c", "B", "VDD")})))
     row["devices"][0]["l_dbu"] = 155

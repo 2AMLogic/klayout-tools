@@ -654,7 +654,7 @@ def _split_sdf_bus_port_interconnects(
 
     sdfversion = _header_field(r'\(SDFVERSION\s+"([^"]*)"\)', "3.0")
     design = _header_field(r'\(DESIGN\s+"([^"]*)"\)', "")
-    divider = _header_field(r"\(DIVIDER\s+(\S+?)\)", ".")
+    divider = _sdf_divider(text)
 
     # Group deferred entries by the (celltype, instance) of the CELL block
     # they came from -- almost always exactly one group (the top design's
