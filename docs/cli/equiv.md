@@ -2242,7 +2242,9 @@ might be `z` or `x`:
 input (its clock included) and every flip-flop's data, clock and control
 inputs, and `"equivalent"` still requires a `"proven"` register-transition
 check, the stage that sees clocks. An inverter inserted on a clock-gate enable,
-or an AND replaced by an OR, is not `"equivalent"`.
+or an AND replaced by an OR, is not `"equivalent"`. As for any gated clock, the
+comparison is of Boolean functions: a glitch on a clock or reset is timing, and
+is not compared.
 
 **Everything else still refuses**: conflicting drivers; a macro input or design
 output fed through a tristate, undriven or `z` net, or through logic that can
