@@ -142,6 +142,7 @@ def harvest_resume_shard_map(
     request_dir: str | None,
     checkpoint: Any,
     pre_completed: dict[str, dict[str, Any]],
+    contested: frozenset[str] = frozenset(),
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Harvest the retained shard map into the live checkpoint (so an
     interrupted resumed run keeps the corners) and ``pre_completed`` (so
@@ -168,7 +169,8 @@ def harvest_resume_shard_map(
         measurements_spec=measurements_spec,
         request_dir=request_dir,
         fingerprint=checkpoint.fingerprint,
-        known=frozenset(pre_completed),
+        known=frozenset(pre_completed) - contested,
+        contested=contested,
         held=held,
         run=getattr(checkpoint, "keyed_by", None),
         on_collected=partial(_record_collected, checkpoint),
