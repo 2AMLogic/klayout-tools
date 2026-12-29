@@ -167,7 +167,7 @@ from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist, receipt
 from .sim_batch_paid_launch import run_paid_launch
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
-from .sim_batch_pdk import _compare_staged_model_inputs
+from .sim_batch_pdk_staged import _compare_staged_model_inputs
 from .sim_batch_prelaunch import (
     HeldWarning,
     _enforce_published_runner_features,
