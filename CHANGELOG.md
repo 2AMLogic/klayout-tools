@@ -15,6 +15,32 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt place-and-route` writes asap7 streams at the packaged FinFET deck's
+  `0.00025 µm` dbu by default** (#12081, additive — `schema_version`
+  unchanged). The pinned `asap7_tech.lef` declares `DATABASE MICRONS 1000`,
+  so an ASAP7 route with no `request.output_dbu_um` was written at
+  `0.001 µm` — a stream the packaged `asap7` extraction deck refuses
+  outright (`finfet_dbu_mismatch`) — and `klt extract`, `klt lvs` and the
+  request's own `post_route_spef` all failed until the request set
+  `output_dbu_um: 0.00025`. asap7 now declares its required stream dbu
+  (`0.00025`, `pdk_output_dbu._REQUIRED_STREAM_DBU_UM`), the same family
+  policy gf180mcu's `0.001` already uses: the DEF is still read and every
+  repair pass still runs at the tech LEF's dbu, and the finished stream is
+  refined onto the deck's grid in the `dbu_refine` pass — a lossless x4
+  integer refinement, so the default `gds_path` is byte-identical to the
+  one the explicit workaround produced. `gds_dbu_um` reports `0.00025` on
+  the route stage and `--from-def`; an explicit `output_dbu_um` still wins
+  (including `0.001`, which keeps writing the LEF-native stream the deck
+  refuses), and a non-integer ratio is still rejected before any repair
+  pass. Because the policy is shared, `klt gen` now writes every asap7
+  stream at `0.00025` even when the install ships a readable tech LEF
+  (before: the LEF's `0.001`, unreadable by the deck), and `klt
+  gen-compose` refines coarser blocks onto `0.00025` for asap7 instead of
+  inheriting the LEF's dbu. gf180mcu and undeclared families are unchanged.
+  See [`docs/cli/place-and-route.md`](docs/cli/place-and-route.md)
+  (`output_dbu_um`) and [`docs/cli/pdk.md`](docs/cli/pdk.md)
+  ("Stream vs. tech-LEF dbu resolution").
+
 - **`klt sim-reassess` re-grades an archived `klt sim` report offline after a
   `.meas` `on_unreached` policy change** (#11395, additive — the `klt sim`
   report's `schema_version` unchanged). A new verb takes the request that

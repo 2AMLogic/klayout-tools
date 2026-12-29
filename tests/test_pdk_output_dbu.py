@@ -5,11 +5,12 @@ ratchet (issue #2766), alongside its implementation in
 
 The family's entry in `_REQUIRED_STREAM_DBU_UM` wins when it declares one
 (gf180mcu -- its native runset's `DBU` rule is an exact equality that
-rejects 0.0005 whole-cell), falling through to `resolve_pdk_dbu`'s tech-LEF
-answer for every family with no declared requirement. Deliberately a
-different question than `resolve_pdk_dbu` answers (the LEF's `DATABASE
-MICRONS` truth, which a DEF *reader* must keep using), so the two coexist
-rather than one replacing the other.
+rejects 0.0005 whole-cell; asap7 -- its packaged FinFET extraction deck
+refuses the tech LEF's 0.001, issue #12081), falling through to
+`resolve_pdk_dbu`'s tech-LEF answer for every family with no declared
+requirement. Deliberately a different question than `resolve_pdk_dbu`
+answers (the LEF's `DATABASE MICRONS` truth, which a DEF *reader* must keep
+using), so the two coexist rather than one replacing the other.
 """
 
 from functools import partial
@@ -129,3 +130,37 @@ def test_required_stream_dbu_no_requirement_is_none_even_with_tech_lef(tmp_path)
     assert pdk.resolve_pdk_dbu(info) == pytest.approx(0.001)
     assert required_stream_dbu(info) is None
     assert resolve_output_dbu(info) == pytest.approx(0.001)
+
+
+def test_resolve_output_dbu_asap7_refines_onto_the_finfet_deck_grid(tmp_path):
+    """Issue #12081: the second declared requirement, and the first one in
+    the *refining* direction. The pinned `asap7_tech.lef` declares
+    `DATABASE MICRONS 1000` (=> 0.001, what `resolve_pdk_dbu` reports and
+    what the DEF reader must keep using), but the packaged FinFET
+    extraction deck measures gate length and fin pitch at 0.00025 and
+    refuses any other dbu (`finfet_dbu_mismatch`), so a stream for asap7 is
+    written at 0.00025 -- a lossless x4 refinement of the LEF grid."""
+    root = tmp_path / "install"
+    variant_dir = _make_install(root, "asap7A")
+    _write_tech_lef(variant_dir, "asap7sc7p5t_rvt", "nom", 1000)
+
+    info = pdk.find_pdk(variant="asap7A", root=str(root))
+
+    assert pdk.resolve_pdk_dbu(info) == pytest.approx(0.001)
+    assert resolve_output_dbu(info) == pytest.approx(0.00025)
+    assert required_stream_dbu(info) == pytest.approx(0.00025)
+
+
+def test_resolve_output_dbu_asap7_family_requirement_needs_no_tech_lef(tmp_path):
+    """Like gf180mcu's, asap7's requirement is a family fact rather than an
+    install-files fact: a variant shipping no readable tech LEF at all still
+    resolves 0.00025 through both accessors, where `resolve_pdk_dbu` alone
+    would have handed the caller its own default."""
+    root = tmp_path / "install"
+    _make_install(root, "asap7A")  # no techlef/ written
+
+    info = pdk.find_pdk(variant="asap7A", root=str(root))
+
+    assert pdk.resolve_pdk_dbu(info) is None
+    assert resolve_output_dbu(info) == pytest.approx(0.00025)
+    assert required_stream_dbu(info) == pytest.approx(0.00025)
