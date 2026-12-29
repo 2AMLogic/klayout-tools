@@ -1952,6 +1952,7 @@
         "klayout_tools.sim_batch_errored_retry",
         "klayout_tools.sim_batch_record_resume",
         "klayout_tools.sim_batch_history",
+        "klayout_tools.sim_batch_run_jobs",
         "klayout_tools.sim_batch_init_lines",
         "klayout_tools.sim_batch_job_lookup",
         "klayout_tools.sim_batch_legacy_skips",
