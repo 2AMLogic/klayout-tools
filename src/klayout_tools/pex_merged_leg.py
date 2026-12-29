@@ -41,6 +41,7 @@ from .extract_netlist_target import OutputPathError, resolve_netlist_target
 from .extract_netselect import split_exact_net_selectors
 from .extract_preflight import preflight_layout
 from .pex_errors import PexError
+from .pex_layer_roles import coincidence_warnings, format_layer
 from .pex_merged_cards import (
     MERGED_MODEL_RESISTANCE,
     _format_number,
@@ -366,11 +367,15 @@ def merged_runset_extract(
             runset_timeout_s=runset.runset_timeout,
             lvsdb_out=lvsdb_out,
         )
+        ignored = (
+            coefficient_file.correspondence_ignore_layers if coefficient_file else ()
+        )
         probes, incomplete = build_probes(
             lvsdb_out,
             source.top_cell,
             metals=source.deck.metals,
             contact=source.deck.contact,
+            ignored=ignored,
         )
         curated = run_extract(
             layout_path,
@@ -398,6 +403,11 @@ def merged_runset_extract(
             incomplete,
         )
         corr["deck"] = deck_name
+        if ignored:
+            corr["correspondence_ignore_layers"] = [
+                format_layer(pair) for pair in ignored
+            ]
+        report["warnings"].extend(coincidence_warnings(corr["incomplete_geometry"]))
         if "runset_node_renames" in report:
             corr["runset_node_renames"] = report.pop("runset_node_renames")
         runset_nets = [entry["name"] for entry in report["nets"]]
