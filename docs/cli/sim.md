@@ -18473,7 +18473,8 @@ command-list (`commands`) requests build no per-corner block: they neither
 read nor validate it. The `summary` counts are described as non-negative
 integers in [`coverage.schema.json`](../schemas/coverage.schema.json).
 `klt sim-merge` carries `capture_only` into the merged block, and refuses
-(`inconsistent_shards`) shards that disagree on it.
+(`inconsistent_shards`) shards that disagree on it. `klt sim-reassess` keeps
+the source report's form.
 
 ### Complex-valued (`ac`/`sp`) rawfiles
 

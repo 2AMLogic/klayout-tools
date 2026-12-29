@@ -12,7 +12,7 @@ that consumes the block.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, TypedDict
 
 from . import sim_derive, sim_derive_rollup, sim_probit_sigma, sim_supply_relative
 from .coverage import (
@@ -83,6 +83,21 @@ def summarise_coverage_requested(options: dict[str, Any]) -> bool:
             f"request.options.summarise_coverage must be a boolean (got {value!r})"
         )
     return value
+
+
+class _BlockOptions(TypedDict):
+    capture_only: bool
+    summarise: bool
+
+
+def block_options(block: dict[str, Any] | None) -> _BlockOptions:
+    """The :func:`build_coverage` options an emitted block records, so a
+    rebuild from a saved report keeps its intent and form."""
+    block = block or {}
+    return {
+        "capture_only": block.get("capture_only") is True,
+        "summarise": "summary" in block,
+    }
 
 
 def _measurement_coverage(
