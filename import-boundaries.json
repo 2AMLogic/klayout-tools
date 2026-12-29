@@ -1352,6 +1352,7 @@
         "klayout_tools.place_and_route_clock_request",
         "klayout_tools.place_and_route_asap7",
         "klayout_tools.place_and_route_base",
+        "klayout_tools.place_and_route_boundary",
         "klayout_tools.place_and_route_batch",
         "klayout_tools.place_and_route_batch_async",
         "klayout_tools.place_and_route_batch_failure",
@@ -2191,6 +2192,7 @@
       "modules": [
         "klayout_tools.cli.sta_cmd",
         "klayout_tools._sta_artifact_inputs",
+        "klayout_tools._sta_boundary",
         "klayout_tools._sta_clock_domains",
         "klayout_tools._sta_clock_transition",
         "klayout_tools._sta_clock_uncertainty",

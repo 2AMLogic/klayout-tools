@@ -16,6 +16,10 @@ LEAVES = {
 # None marks leaves with no validation call in this guard.
 CASES = {
     "_sta_artifact_inputs": ("resolve_geometry", ["def", False, "."]),
+    "_sta_boundary": (
+        "validate_input_transitions",
+        [{"input_transition_ns": -1}, "clk"],
+    ),
     "_sta_clock_domains": (
         "validate_virtual_clocks",
         [{"virtual_clocks": [{"name": "ext", "period_ns": 0}]}, ["clk"], []],
