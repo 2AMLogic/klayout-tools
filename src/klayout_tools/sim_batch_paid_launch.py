@@ -59,12 +59,12 @@ def run_paid_launch(
 ) -> bool:
     """Run the paid command once and report whether allocation is confirmed.
 
-    Only that command holds the launch gate (issue #11274): the gate is taken
-    before ``launching`` is recorded and released before the reads that
-    reconcile a timeout.
+    The command holds the launch gate (issues #11274, #11975), not the reads
+    that reconcile its timeout: the gate is taken before ``launching`` is
+    recorded and released before them.
     """
     try:
-        with hold_launch(abort), sim_batch_observer.launch_phase(on_phase):
+        with hold_launch(job_id, abort), sim_batch_observer.launch_phase(on_phase):
             try:
                 result = _run_checked(
                     run,
