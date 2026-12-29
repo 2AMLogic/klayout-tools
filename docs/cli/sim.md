@@ -3515,7 +3515,16 @@ live-only `batch_jobs` ([signoff](signoff.md)).
 
 Unsharded `--attach <job_id>` checks the supplied request against the
 `request_sha256` in `<artifacts_dir>/batch-receipt.json` when that receipt is
-for the same job id. New corner receipts also record `netlist_sha256`, the
+for the same job id. Corner receipts also record `attach_request_sha256`, the
+same digest without `batch.capacity_retries`, `batch.max_units_per_job`,
+`options.max_workers` and `options.wall_clock_budget_s`, and a request that
+matches it is accepted too. A `--batch-set` flag (`--capacity-retries`,
+`--max-units-per-job`, `--max-workers`, `--budget-s`) writes those settings
+into the request each member submits, so a member's job attaches in its own
+directory with the unchanged request file and no flags. A receipt without
+`attach_request_sha256` (written by an earlier `klt`) needs the original flags
+repeated ([#11816](https://github.com/2AMLogic/klayout-tools/issues/11816)).
+New corner receipts also record `netlist_sha256`, the
 SHA-256 of the top-level input deck before dispatch. Changing the request or
 the deck at the same path raises `resume_fingerprint_mismatch` before
 collection. The receipt's include closure is checked the same way, and a deck
@@ -3993,7 +4002,9 @@ until the launch succeeded),
 `allocation_confirmed` (present as `true` when the launch summary or the
 fleet inventory confirmed an instance for this job;
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
-`request_sha256`, `units_request_sha256` (the same digest without the fields
+`request_sha256`, `attach_request_sha256` (corner receipts only; see
+[Waiting, job id, and re-attaching](#waiting-job-id-and-re-attaching-2978)),
+`units_request_sha256` (the same digest without the fields
 that only group units into jobs: `remote.hosts`, `batch.max_units_per_job` and
 `batch.job_ceiling_check`;
 [#10663](https://github.com/2AMLogic/klayout-tools/issues/10663)),
