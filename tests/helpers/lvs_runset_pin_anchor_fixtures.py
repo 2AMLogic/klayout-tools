@@ -12,8 +12,8 @@ the extracted netlist (the issue's correction); this deck, metal and contact
 layers read first, is one that does, which the real-binary module asserts
 before anything else.
 
-Shared by the hermetic module and the real-binary module so neither carries a
-copy of the other's preamble.
+Shared by the hermetic modules and the real-binary module so none carries a
+copy of another's preamble.
 """
 
 from __future__ import annotations
@@ -58,6 +58,13 @@ M2 D2 G2 S B NFET L=0.5U W=1U
 """
 
 ANCHOR = {"anchor_top_level_pins": True}
+
+#: The wrapper's record for one anchored run of the fake runset: pins bound in
+#: two circuits, one declared on both sides that the wrapper could not bind.
+RECORD = {
+    "anchored": [["TOP", "G2"], ["TOP", "G1"], ["LEAF", "A"]],
+    "unbound": [["TOP", "VDD", "ambiguous_pin_name"]],
+}
 
 #: ``case`` -> the two gate texts. ``intact``: ``G1`` drives ``D1``. ``swap``:
 #: exchanged, the layout the reference disagrees with. ``case_swap``: the two
