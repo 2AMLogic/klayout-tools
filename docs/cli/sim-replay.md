@@ -55,10 +55,14 @@ seeds stay identical: on ngspice 47, seeded sky130 `tt_mm` samples moved by 1
 to 3 % with and without it. See "Seed contract" in
 [`sim.md`](sim.md#monte-carlo-sampling). So pairing also reads each report's
 `environment.ngspice_init` (its `observed` block on a batch report) and
-compares the physical lines of the init file ngspice read (an entry holding a
-newline is two lines; blank lines are left out). A `*` line is a comment,
-except that ngspice runs what follows `*#` in the first column, so such a line
-is read as a command.
+compares the physical lines of the init file ngspice read. An entry can hold
+several lines. Ngspice 47 executes the command after a `*#` prefix. The prefix
+must start in column one on the first physical line. On later lines it may be
+indented with spaces or tabs. A second `*` immediately after the recognized
+prefix starts a comment. For example, `  *#set ngbehavior=hsa` sets the
+mode even after a blank line. As the first line, it passes the literal command
+name `*#set` to the interpreter. Replay ignores blank lines in comparisons
+except when they change how ngspice interprets an indented `*` line.
 
 klt writes its own `set num_threads=N` pin as the first line, following the
 host's load rather than the request. That leading line is set aside only when

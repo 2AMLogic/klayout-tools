@@ -66,9 +66,12 @@ def refusal(tmp_path, a: dict, b: dict) -> SimReplayError:
 # --------------------------------------------------------------------------- #
 
 
-def test_a_different_ngbehavior_is_refused_as_different_draws(tmp_path):
+@pytest.mark.parametrize(
+    "hsa", [HSA, _block("request", ["set num_threads=1", "  *#set ngbehavior=hsa"])]
+)
+def test_a_different_ngbehavior_is_refused_as_different_draws(tmp_path, hsa):
     error = refusal(
-        tmp_path, with_init(two_samples(), HSA), with_init(two_samples(), PIN)
+        tmp_path, with_init(two_samples(), hsa), with_init(two_samples(), PIN)
     )
 
     assert error.code == INIT_SETTINGS_DIFFER
@@ -289,10 +292,13 @@ def test_a_report_without_an_environment_records_nothing():
         (["set noaskquit ; set ngbehavior=hsa"], "hsa"),
         (["set noaskquit\nset ngbehavior=hsa"], "hsa"),
         (["* set ngbehavior=hsa"], ""),
-        # ngspice runs ``*#`` lines, from the first column only.
+        # On the first physical line ngspice passes indentation to the interpreter.
         (["*#set ngbehavior=hsa"], "hsa"),
         (["*# set ngbehavior=hsa"], "hsa"),
-        (["  *#set ngbehavior=hsa"], ""),
+        (["  *#set ngbehavior=hsa"], None),
+        (["* comment", "  *#set ngbehavior=hsa"], "hsa"),
+        (["\n\t*#set ngbehavior=hsa"], "hsa"),
+        (["* comment", "  *#*#set ngbehavior=hsa"], ""),
         (["*#*#set ngbehavior=hsa"], ""),
         (["*#if 0", "*#set ngbehavior=hsa", "*#end"], None),
         ([], ""),
@@ -356,6 +362,7 @@ def _conditional(pin: int, *assignments: str, prefix: str = "") -> dict:
         (_conditional(1), _conditional(2)),
         # ngspice executes ``*#`` lines, so they read the pin too.
         (_conditional(1, prefix="*#"), _conditional(2, prefix="*#")),
+        (_conditional(1, prefix="  *#"), _conditional(2, prefix="  *#")),
         # An explicit assignment is part of the request even when unread.
         (
             _block("request", ["set num_threads=1", "set num_threads=2"]),

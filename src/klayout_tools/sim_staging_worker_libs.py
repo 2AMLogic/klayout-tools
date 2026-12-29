@@ -134,17 +134,25 @@ def _library_calls(lines: list[str], *, library: bool) -> dict[str | None, list[
     return calls
 
 
+def first_line_has_indented_star(entries: Sequence[str]) -> bool:
+    """Whether a preceding line could change how ngspice reads the first one."""
+    return bool(entries and re.match(r"[ \t\r]+\*", entries[0]))
+
+
 def init_lines(ngspice_init: Sequence[str]) -> Iterator[str]:
     """The lines of a .spiceinit that ngspice executes.
 
-    A ``*`` line is a comment, except that ngspice runs what follows ``*#``
-    when that starts in the first column.
+    Ngspice 47 strips indentation before recognizing comments and the
+    ``*#`` command prefix on every physical line after the first. On the
+    first it passes an indented ``*#set`` to the interpreter literally.
     """
-    for entry in ngspice_init:
-        for line in entry.splitlines():
-            line = line.removeprefix("*#")
-            if not line.lstrip().startswith("*"):
-                yield line
+    lines = (line for entry in ngspice_init for line in entry.split("\n"))
+    for index, line in enumerate(lines):
+        if index:
+            line = line.lstrip(" \t\r")
+        line = line.removeprefix("*#")
+        if not line.startswith("*"):
+            yield line
 
 
 def init_commands(ngspice_init: Sequence[str]) -> Iterator[str]:
@@ -195,7 +203,26 @@ def unverified_libraries(
     """
     # PSpice and LTspice compatibility read .lib as an inline include,
     # even if the card supplies an argument where a section would normally go.
-    inline_libraries = _inline_library_mode(ngspice_init)
+    modes = {_inline_library_mode(ngspice_init)}
+    if first_line_has_indented_star(ngspice_init):
+        # Staging sees the request. A worker may prepend its thread pin,
+        # which moves the first requested line past ngspice's exception.
+        modes.add(_inline_library_mode(("", *ngspice_init)))
+    unverified: dict[str, None] = {}
+    for inline in sorted(modes):
+        unverified.update(
+            _unverified_in_mode(top, files, include_limit, inline, keyed_includes)
+        )
+    return tuple(unverified)
+
+
+def _unverified_in_mode(
+    top: str,
+    files: dict[str, list[str]],
+    include_limit: int,
+    inline_libraries: bool,
+    keyed_includes: Collection[str],
+) -> dict[str, None]:
     sizes = {name: sum(map(len, lines)) for name, lines in files.items()}
 
     @cache
@@ -234,4 +261,4 @@ def unverified_libraries(
             unverified[f"{name} (cannot verify section {section!r})"] = None
             continue
         pending.extend(reversed(sections[section]))
-    return tuple(unverified)
+    return unverified

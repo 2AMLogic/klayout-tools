@@ -11,7 +11,9 @@ samples by seed only when both reports drew under the same settings.
 :func:`settings` reads a report's ``environment.ngspice_init`` -- the
 ``observed`` worker block of a corner-mode ``batch`` report when it has one
 -- as one of four kinds, comparing the physical lines of the file ngspice
-read. A leading ``set num_threads=N`` line may be klt's own pin
+read. Ngspice recognizes an indented ``*#`` command prefix after the first
+physical line, so a blank line or pin before it matters. A leading
+``set num_threads=N`` line may be klt's own pin
 (:func:`~klayout_tools.sim_spiceinit.with_thread_pin`), which follows the
 host's load, not the request, and the thread count does not change draws. It
 is set aside only when nothing after it could read the value: an init that
@@ -31,7 +33,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
-from .sim_staging_worker_libs import init_commands, init_lines, init_ngbehavior
+from .sim_staging_worker_libs import (
+    first_line_has_indented_star,
+    init_commands,
+    init_ngbehavior,
+)
 
 #: What a report records about its effective init settings.
 LINES = "lines"
@@ -81,6 +87,9 @@ class InitSettings:
     unpinned: tuple[str, ...] | str | None
     ngbehavior: str | None
     self_contained: bool
+    # Equal nonblank lines can execute differently when a blank line or
+    # thread pin precedes an indented star in just one file.
+    indented_star_on_first_line: bool = False
 
 
 _UNRECORDED_SETTINGS = InitSettings(UNRECORDED, None, None, None, False)
@@ -95,35 +104,28 @@ def _physical_lines(entries: list[str]) -> tuple[str, ...]:
 
 
 def _only(
-    lines: tuple[str, ...], verbs: frozenset[str], outside: re.Pattern[str]
+    commands: tuple[str, ...], verbs: frozenset[str], outside: re.Pattern[str]
 ) -> bool:
-    """Whether every executed line uses only ``verbs`` and none has ``outside``."""
-    if any(outside.search(line) for line in init_lines(lines)):
-        return False
+    """Whether every command uses one of the verbs and reads no outside input."""
     return all(
-        command.split()[0].lower() in verbs
-        for command in init_commands(lines)
-        if command.strip()
+        command.split()[0].lower() in verbs and not outside.search(command)
+        for command in commands
     )
 
 
-def _is_direct(lines: tuple[str, ...]) -> bool:
-    """Whether ``lines`` only set things: nothing branches or reads a variable."""
-    return _only(lines, _DIRECT_VERBS, _SUBSTITUTION)
-
-
-def _lines_settings(lines: tuple[str, ...]) -> InitSettings:
-    unpinned = lines
-    if lines and _PIN.fullmatch(lines[0]) and _is_direct(lines[1:]):
-        unpinned = lines[1:]
-    mode = None
-    if _is_direct(unpinned):
-        # ngspice reads names and values without regard to case.
-        mode = init_ngbehavior(unpinned).strip("\"'").lower()
+def _lines_settings(entries: list[str]) -> InitSettings:
+    # Interpret commands before omitting blanks or the pin from the identity.
+    commands = tuple(command for command in init_commands(entries) if command.strip())
+    lines = _physical_lines(entries)
     counted = bool(lines and _PIN.fullmatch(lines[0]))
+    direct = _only(commands, _DIRECT_VERBS, _SUBSTITUTION)
+    unpinned = lines[1:] if counted and direct else lines
+    mode = init_ngbehavior(entries).strip("\"'").lower() if direct else None
     outside = _OUTSIDE_INPUT if counted else _SUBSTITUTION
-    closed = _only(lines, _SELF_CONTAINED_VERBS, outside)
-    return InitSettings(LINES, lines, unpinned, mode, closed)
+    closed = _only(commands, _SELF_CONTAINED_VERBS, outside)
+    return InitSettings(
+        LINES, lines, unpinned, mode, closed, first_line_has_indented_star(entries)
+    )
 
 
 def settings(doc: Mapping[str, Any]) -> InitSettings:
@@ -140,7 +142,7 @@ def settings(doc: Mapping[str, Any]) -> InitSettings:
         lines = block.get("lines")
         if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
             return _UNRECORDED_SETTINGS
-        return _lines_settings(_physical_lines(lines))
+        return _lines_settings(lines)
     if source == "none":
         return InitSettings(NONE, (), (), "", True)
     digest = block.get("sha256")
@@ -157,9 +159,13 @@ def agree(a: InitSettings, b: InitSettings) -> bool:
     """Whether two recorded settings are the same, klt's pin aside.
 
     A leading ``set num_threads=N`` is spelled alike whether klt or the
-    request wrote it, so each report is read both ways.
+    request wrote it, so each report is read both ways. Moving an indented
+    star onto the first physical line changes its meaning even if the
+    remaining text matches.
     """
-    return bool({a.identity, a.unpinned} & {b.identity, b.unpinned})
+    return a.indented_star_on_first_line == b.indented_star_on_first_line and bool(
+        {a.identity, a.unpinned} & {b.identity, b.unpinned}
+    )
 
 
 def _mode(init: InitSettings) -> str:
@@ -196,6 +202,12 @@ def difference(a: InitSettings, b: InitSettings) -> str:
         )
     lines_a = cast(tuple[str, ...], a.unpinned)
     lines_b = cast(tuple[str, ...], b.unpinned)
+    if lines_a == lines_b:
+        return (
+            f"different ngspice init settings: {_line(lines_a, 0)} is the first "
+            "physical line of only one init file. Ngspice interprets its leading "
+            "whitespace differently, so the draws are not known to agree"
+        )
     index = next(
         i
         for i in range(max(len(lines_a), len(lines_b)))

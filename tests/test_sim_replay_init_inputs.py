@@ -23,6 +23,8 @@ def _request(*lines: str) -> dict:
     [
         "source other.spiceinit",
         "*#source other.spiceinit",
+        "*#if 1\n  *#source other.spiceinit\n*#end",
+        "\t*#set ngbehavior=$MODE",
         "set noaskquit ; source other.spiceinit",
         ".include other.spiceinit",
         # A script named as a command.
@@ -65,3 +67,27 @@ def test_a_thread_count_no_recorded_line_sets_is_not_confirmed(tmp_path):
     a = with_init(two_samples(), block)
 
     assert compare(tmp_path, a, a)["init_settings"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("preamble", ["", "set num_threads=1"])
+def test_moving_an_indented_command_off_the_first_line_changes_replay(
+    tmp_path, capsys, preamble
+):
+    line = "  *#set ngbehavior=hsa"
+    a = with_init(two_samples(), _request(line))
+    b = with_init(two_samples(), _request(preamble + "\n" + line))
+
+    code, out, err = run_cli(tmp_path, capsys, a, b, "--tolerance", "0")
+
+    assert (code, out) == (1, "")
+    error = json.loads(err)["error"]
+    assert error["code"] == "init_settings_differ"
+    assert "first" in error["message"]
+
+
+def test_leading_blank_and_pin_both_allow_indented_command(tmp_path):
+    line = "  *#set ngbehavior=hsa"
+    a = with_init(two_samples(), _request("\n" + line))
+    b = with_init(two_samples(), _request("set num_threads=1", line))
+
+    assert compare(tmp_path, a, b)["init_settings"]["status"] == "match"

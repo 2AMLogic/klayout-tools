@@ -8,4 +8,7 @@
   "init_settings_differ"`; settings a report does not record, or that depend
   on something it leaves out (a `source`d file, the environment), are reported
   as the additive `init_settings.status: "unknown"`, never as a match. The
-  seed contract in `docs/cli/sim.md` names the effect.
+  seed contract in `docs/cli/sim.md` names the effect. Batch library reuse
+  checks also honor `*#` compatibility commands, including indented commands
+  after the first physical line. If prepending a worker thread pin can switch
+  the library mode, batch staging verifies dependencies under both modes.
