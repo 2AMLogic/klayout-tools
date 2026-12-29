@@ -28,6 +28,14 @@ reported as unmapped and keeps its place on the hub: the device stays
 connected (no floating node), and the leg resistance the curated star gave
 its counterpart is simply not written (``unwritten_resistance_ohm``).
 
+A net with no mappable terminal at all gets one of two forms (issue
+#12071). The default ``shielding`` writes the net's whole R between its node
+and a fresh hub holding the capacitors: no signal crosses it at DC, but in
+AC and transient analysis the capacitors' current does, so above
+1 / (2 pi R C) the R screens the net's own capacitance and the net loads its
+driver as R rather than as C. ``unwritten`` leaves the R out and hangs the
+capacitors on the net's own node instead.
+
 Like the rest of the merged leg this is a **private implementation module,
 not part of the public API**.
 """
@@ -48,6 +56,11 @@ STAR = "star"
 #: No terminal could be mapped: the net's R sits between the node holding
 #: every terminal and the hub holding the capacitors, as before #11528.
 SHIELDING = "shielding"
+#: No terminal could be mapped and the caller asked for the R to be left out
+#: (issue #12071): the capacitors hang on the net's own node and the netlist
+#: carries no series R for the net. The ``shielding`` branch screens the
+#: net's capacitance in AC and transient analysis; this form does not.
+UNWRITTEN = "unwritten"
 #: The curated net carries no series resistance.
 NO_RESISTANCE = "none"
 
@@ -90,14 +103,19 @@ class NetResistance:
         """The series R the netlist carries for this net."""
         if self.topology == SHIELDING:
             return self.resistance_ohm
+        if self.topology == UNWRITTEN:
+            return 0.0
         return sum(leg.resistance_ohm for leg in self.legs)
 
     @property
     def unwritten_resistance_ohm(self) -> float:
         """The curated star's leg R left out: the legs of unmapped curated
-        terminals (the shielding form writes the net's whole R instead)."""
+        terminals, the net's whole R under ``unwritten`` (the shielding form
+        writes it instead)."""
         if self.topology == SHIELDING:
             return 0.0
+        if self.topology == UNWRITTEN:
+            return self.resistance_ohm
         return sum(
             float(row.get("resistance_ohm") or 0.0)
             for row in self.unmapped

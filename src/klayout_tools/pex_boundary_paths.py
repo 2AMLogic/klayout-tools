@@ -106,8 +106,11 @@ _MERGED_COUPLING_SCOPE = (
 #: The merged writer's R (issue #11528): a star over the runset device
 #: terminals the terminal join mapped -- each on its own leg node with the
 #: curated star's own per-terminal value back to the net, which is the hub
-#: -- or, for a net nothing mapped, the older node -> hub form with every
-#: terminal on the node.
+#: -- or, for a net nothing mapped, either the older node -> hub form with
+#: every terminal on the node (the default; the R screens the capacitance in
+#: AC and transient analysis, issue #12071) or, under
+#: ``--unmapped-net-resistance unwritten``, no R with the capacitors on the
+#: net's own node.
 _MERGED_RESISTANCE_SCOPE = (
     "per matched net, a star over the runset device terminals the terminal "
     "join mapped by connectivity (same terminal name, same device terminal "
@@ -119,12 +122,18 @@ _MERGED_RESISTANCE_SCOPE = (
     "lies between the net's terminals, and between a terminal and the port "
     "or testbench drive on the hub. A terminal that could not be mapped "
     "unambiguously is never guessed: it stays on the hub with no leg and "
-    "its share of R is left out. A net with no mappable terminal keeps one "
-    "lumped series resistance between the net's node, where every terminal "
-    "stays, and the hub holding its capacitors, which no signal crosses; "
-    "extraction.net_correspondence.series_resistance says, per matched net, "
-    "which form was written, which terminals stayed on the hub and why, and "
-    "how much R was left out. Counted from the sheet resistance of the net's "
+    "its share of R is left out. A net with no mappable terminal takes one "
+    "of two forms: by default one lumped series resistance between the net's "
+    "node, where every terminal stays, and the hub holding its capacitors "
+    "-- no signal crosses it at DC, but in AC and transient analysis the "
+    "capacitors' current does, so above 1/(2 pi R C) it screens the net's "
+    "own capacitance and the net loads its driver as R rather than C, which "
+    "is optimistic for stability and delay; or, with --unmapped-net-"
+    "resistance unwritten, no R at all and the capacitors on the net's own "
+    "node. extraction.net_correspondence.series_resistance says, per matched "
+    "net, which form was written, which terminals stayed on the hub and why, "
+    "and how much R was left out, and the report warns about every net left "
+    "in the screening form. Counted from the sheet resistance of the net's "
     "conductor fragments (poly and the metal stack) only, contact and via "
     "(cut) resistance not included; an unmatched net carries no R"
 )
@@ -136,8 +145,9 @@ _MERGED_NO_SHARED_IMPEDANCE = (
     "testbench's ideal source, so the taps share no impedance; a net whose "
     "terminals could not be mapped keeps every tap on one node, with the "
     "single R between that node and its capacitor hub -- not between the "
-    "taps -- so supply noise the digital block makes does not reach the "
-    "analog block through this model; not a power-grid solve"
+    "taps -- or, unwritten, with no R at all, so supply noise the digital "
+    "block makes does not reach the analog block through this model; not a "
+    "power-grid solve"
 )
 
 #: The merged leg's return node: the runset's substrate net where the
@@ -173,7 +183,9 @@ def merged_boundary_paths(
     - ``shared_supply_ground`` -- **not modelled**: a mapped terminal's leg
       R ends at the net's hub, which a supply or ground pin's ideal source
       holds, and an unmapped net's single R sits between its node and its
-      capacitor hub -- never between the blocks' taps (issue #11528).
+      capacitor hub (or is left out under ``--unmapped-net-resistance
+      unwritten``, issue #12071) -- never between the blocks' taps
+      (issue #11528).
       ``distributed_rc`` is always ``false`` (``--distributed-rc`` is
       refused on this route).
     - ``substrate`` -- **not modelled**: one return node. ``dc_tie`` is the

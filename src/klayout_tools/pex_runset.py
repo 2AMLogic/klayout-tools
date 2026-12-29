@@ -57,6 +57,7 @@ from .extract_runset_spice import DeviceParams
 from .extract_spef import ExtractError
 from .parasitics_file import layer_source_file
 from .pex_errors import PexError
+from .pex_merged_flags import refuse_unmapped_net_resistance
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,7 @@ class PexExtractOptions:
     mom_rlc_inductance_nh: float | None = None
     # Issue #11236: the `--parasitics-file` coefficient file, or `None`.
     parasitics_file: str | None = None
+    unmapped_net_resistance: str | None = None  # issue #12071, merged route only
 
     def run_extract_kwargs(self) -> dict[str, Any]:
         """The keyword arguments of the parasitics-path ``run_extract`` call
@@ -470,7 +472,8 @@ def run_extract_leg(
       selectors and supplies the R/C network attached to the runset nodes.
 
     Raises :class:`ExtractError` (the caller wraps it into a ``PexError``)
-    for every extraction-side failure and usage refusal.
+    for every extraction-side failure and usage refusal, and ``PexError`` for
+    ``--unmapped-net-resistance`` off the merged route (issue #12071).
     """
     if runset is not None and has_parasitic_source(deck_name, options.parasitics_file):
         from .pex_merged_leg import merged_runset_extract
@@ -482,6 +485,9 @@ def run_extract_leg(
             deck_name=deck_name,
             options=options,
         )
+    # Only the merged route honours --unmapped-net-resistance (issue #12071),
+    # so every other shape refuses it before extracting.
+    refuse_unmapped_net_resistance(options.unmapped_net_resistance, merged=False)
     return run_extract(
         layout_path,
         deck_name,

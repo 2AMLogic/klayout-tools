@@ -2444,10 +2444,13 @@ that terminal on the parasitic leg. The coefficient file supplies no resistor
 or capacitor device definitions. On a matched net with positive sheet R,
 `extraction.net_correspondence.series_resistance[].unmapped_terminals`
 reports `no_curated_terminal` when the parasitic leg has no same-named
-terminal on that net. If no terminal gets a leg, the topology is `shielding`.
-On a port net, the passive stays directly connected to the port. The
-written R runs from the port to a separate hub for the ground capacitor
-and any coupling capacitors between matched nets.
+terminal on that net. If no terminal gets a leg, the topology is `shielding`
+by default, or `unwritten` under `--unmapped-net-resistance unwritten`
+(below). On a port net, the passive stays directly connected to the port.
+Under `shielding` the written R runs from the port to a separate hub for
+the ground capacitor and any coupling capacitors between matched nets;
+under `unwritten` no R is written and the capacitors hang on the port
+itself.
 
 An internal wire joining two runset-only passives can also be lost *before*
 terminal mapping. With `--pins IN,OUT`, a middle wire with no device terminal
@@ -2588,7 +2591,8 @@ the route existed; `schema_version` stays `2`):
 | `extraction.engine` | `"klayout-runset"`. |
 | `extraction.parasitics_carried` | `false` for a plain runset leg (no R/C cards). For a merged leg (`--deck`, issue #6606): `true` exactly when the net correspondence attached at least one parasitic card; `klt signoff` refuses a `false` for item 7 (`no_parasitics`). |
 | `extraction.net_correspondence` | Merged legs only. Each `matched[]` row gives the runset node and `runset_cluster_id`, plus the curated label and `cluster_id` (the curated parasitic row’s `net_id`). `unmatched_runset_nets` and `unmatched_curated_nets` list names. `unmatched_curated_clusters[]` identifies each unmatched parasitic island by `{curated, cluster_id}`. Split disagreements include `curated_cluster_ids` in the same order as `curated_nets`. Merge disagreements include the curated `cluster_id`. `incomplete_geometry[]` names each affected `runset_net` and the reason (`ambiguous_layer`, `unidentified_layer`, `no_interior_probe`, `unresolved_probe` or `coordinate_mismatch`). Layer-specific entries also give the runset database's `layer_index` and `candidate_roles`. These nets receive no parasitic cards. The block also gives `probe_count`, `deck` and `attached_card_count`. |
-| `extraction.net_correspondence.series_resistance` | Merged legs only ([#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)). One row per matched net that the curated leg reports, in `matched[]` order: `{runset, runset_cluster_id, curated, cluster_id, resistance_ohm, topology, hub, written_resistance_ohm, unwritten_resistance_ohm, legs[], unmapped_terminals[]}`. `topology` is `"star"` when the net’s R was written over its runset device terminals, `"shielding"` when nothing mapped and the net kept one lumped R between its node and its capacitor hub (no signal crosses it), `"none"` when the curated net carries no series R. `hub` is the node the ground capacitor (and any coupling capacitor) hangs on — the net itself under `"star"`, `<net>__kltph` under `"shielding"`. `legs[]` is one `{device, terminal, node, resistance_ohm, curated_device, curated_terminal}` per mapped terminal: the runset `devices[]` name and terminal key, the leg node it was moved to (`<net>__kltt<i>`, `i` its index in the curated net’s `terminals[]`), and the curated star’s own per-terminal value, written as `R<net>_plt<i>`. A leg of a [group of parallel units](#parallel-units-pair-as-a-group) ([#11908](https://github.com/2AMLogic/klayout-tools/issues/11908)) also carries `group`: `{resistance_rule, resistance_ohm, curated_devices[], runset_devices[]}`. Its `resistance_rule` is `"even_share"`: the leg’s `resistance_ohm` is `group.resistance_ohm` (the sum of the curated legs of `curated_devices[]` on this net and terminal) divided by the number of `runset_devices[]`, and `curated_device` only names the leg slot, not the device this unit is. A leg without `group` was paired uniquely. `written_resistance_ohm` is the R the netlist carries for the net and `unwritten_resistance_ohm` the curated star’s leg R left out. `unmapped_terminals[]` identifies each unmapped terminal and gives the reason: `{"side": "runset", device, terminal, reason, candidates[]}` for a runset device terminal (`no_curated_terminal`: the curated star gives the net no terminal of that name; `no_resistance`: every same-named curated terminal carries no leg resistance (a `drop-r`-style variant, which this route refuses, is the only way the curated star makes one); `device_mismatch`: the runset device disagrees with every same-named curated terminal on a matched net, or declares a different terminal set; `ambiguous_device`: more than one pairing fits and the devices do not form [groups that pair](#parallel-units-pair-as-a-group), so none is taken; `card_mismatch`: the device’s `X` card does not carry the nodes the report names, so it was left as written; `child_circuit_pin`: an `X` instance of another circuit, whose terminal sits inside a child circuit the join does not enter), and `{"side": "curated", device, terminal, resistance_ohm, reason, candidates[]}` for a curated star leg with no runset terminal (`no_runset_terminal`, `device_mismatch`, `ambiguous_device`). `candidates[]` names the other side’s same-named terminals. Under `star`, an unmapped curated leg contributes to `unwritten_resistance_ohm`. Under `shielding`, the full net resistance is written on the capacitor branch. |
+| `extraction.net_correspondence.series_resistance` | Merged legs only ([#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)). One row per matched net that the curated leg reports, in `matched[]` order: `{runset, runset_cluster_id, curated, cluster_id, resistance_ohm, topology, hub, written_resistance_ohm, unwritten_resistance_ohm, legs[], unmapped_terminals[]}`. `topology` is `"star"` when the net’s R was written over its runset device terminals, `"shielding"` when nothing mapped and the net kept one lumped R between its node and its capacitor hub (the default; no signal crosses it at DC, but in AC and transient analysis it screens the net’s own capacitance — see [the form of a net nothing mapped](#a-net-no-terminal-of-which-could-be-mapped---unmapped-net-resistance)), `"unwritten"` when nothing mapped and `--unmapped-net-resistance unwritten` left the R out with the capacitors on the net’s own node ([#12071](https://github.com/2AMLogic/klayout-tools/issues/12071)), `"none"` when the curated net carries no series R. `hub` is the node the ground capacitor (and any coupling capacitor) hangs on — the net itself under `"star"` and `"unwritten"`, `<net>__kltph` under `"shielding"`. `legs[]` is one `{device, terminal, node, resistance_ohm, curated_device, curated_terminal}` per mapped terminal: the runset `devices[]` name and terminal key, the leg node it was moved to (`<net>__kltt<i>`, `i` its index in the curated net’s `terminals[]`), and the curated star’s own per-terminal value, written as `R<net>_plt<i>`. A leg of a [group of parallel units](#parallel-units-pair-as-a-group) ([#11908](https://github.com/2AMLogic/klayout-tools/issues/11908)) also carries `group`: `{resistance_rule, resistance_ohm, curated_devices[], runset_devices[]}`. Its `resistance_rule` is `"even_share"`: the leg’s `resistance_ohm` is `group.resistance_ohm` (the sum of the curated legs of `curated_devices[]` on this net and terminal) divided by the number of `runset_devices[]`, and `curated_device` only names the leg slot, not the device this unit is. A leg without `group` was paired uniquely. `written_resistance_ohm` is the R the netlist carries for the net and `unwritten_resistance_ohm` the curated star’s leg R left out. `unmapped_terminals[]` identifies each unmapped terminal and gives the reason: `{"side": "runset", device, terminal, reason, candidates[]}` for a runset device terminal (`no_curated_terminal`: the curated star gives the net no terminal of that name; `no_resistance`: every same-named curated terminal carries no leg resistance (a `drop-r`-style variant, which this route refuses, is the only way the curated star makes one); `device_mismatch`: the runset device disagrees with every same-named curated terminal on a matched net, or declares a different terminal set; `ambiguous_device`: more than one pairing fits and the devices do not form [groups that pair](#parallel-units-pair-as-a-group), so none is taken; `card_mismatch`: the device’s `X` card does not carry the nodes the report names, so it was left as written; `child_circuit_pin`: an `X` instance of another circuit, whose terminal sits inside a child circuit the join does not enter), and `{"side": "curated", device, terminal, resistance_ohm, reason, candidates[]}` for a curated star leg with no runset terminal (`no_runset_terminal`, `device_mismatch`, `ambiguous_device`). `candidates[]` names the other side’s same-named terminals. Under `star`, an unmapped curated leg contributes to `unwritten_resistance_ohm`. Under `shielding`, the full net resistance is written on the capacitor branch. Under `unwritten`, `written_resistance_ohm` is `0` and `unwritten_resistance_ohm` is the whole `resistance_ohm`. |
+| `extraction.net_correspondence.shielding_resistance_nets` | Merged legs only ([#12071](https://github.com/2AMLogic/klayout-tools/issues/12071)). The written node names of every matched net the netlist keeps in the `shielding` form, in the order the merge wrote them; `[]` when none. A non-empty list is what the run’s `warnings[]` entry about the form names: the R screens those nets’ capacitance in AC and transient analysis. Nets with no `series_resistance[]` row (no runset `devices[]` to join on) appear here too. |
 | `extraction.params_not_carried` | `{class: [PARAM, …]}` — the measured parameters the `X` cards do **not** carry, per device class, copied from `klt extract`'s own `params_not_carried`. `{}` once every parameter is declared with `--device-param`. |
 | `extraction.device_counts` | `{class: count}` — what the runset recognised, so a reader sees a family is present (or absent) without the extract JSON. Counted over the **instantiated hierarchy**, not the selected circuit alone: a hierarchical runset's top often holds no device itself (its devices sit in called cells), and the selected circuit's own count would read `{}` for a design full of them. Equal to `klt extract`'s `device_counts` for a flat runset, and to its `instantiated_device_counts` always. |
 | `extraction.device_count` | The total of `extraction.device_counts` — under this engine it replaces the echo of `klt extract`'s selected-circuit `device_count`, so the two never disagree. |
@@ -2627,8 +2631,12 @@ per matched net, a star over the device terminals the terminal join mapped
 per-terminal value, from the terminal's leg node `<net>__kltt<i>` back to the
 net, which is the hub), a ground `C` on the hub, matched coupling between
 hubs, and the substrate DC tie; a net no terminal of which could be mapped
-keeps one lumped series `R` between the net's node and a `<net>__kltph` hub
-that no signal crosses. The join is by evidence — same terminal name, same
+gets one of two forms
+([below](#a-net-no-terminal-of-which-could-be-mapped---unmapped-net-resistance)):
+one lumped series `R` between the net's node and a `<net>__kltph` hub
+holding the capacitors, which no signal crosses at DC, or — under
+`--unmapped-net-resistance unwritten` — no `R` and the capacitors on the
+net's own node. The join is by evidence — same terminal name, same
 device terminal set, and agreement on every terminal whose net the
 correspondence matched — and never by name or order, so a terminal that
 cannot be placed unambiguously stays on its original node, except for
@@ -2787,6 +2795,62 @@ paired as a group instead:
 Class names and parameters are compared within each extraction only: the two
 engines name device classes their own way. Fingers that read source and drain
 mirrored differ in a terminal net, so they form groups of their own.
+
+### A net no terminal of which could be mapped (`--unmapped-net-resistance`)
+
+When the terminal join maps no terminal of a matched net that carries series
+R, nothing says where that R would go, and the merged leg writes one of two
+forms for it ([#12071](https://github.com/2AMLogic/klayout-tools/issues/12071)):
+
+- `shielding` — **the default**, and the only form before #12071. One lumped
+  `R` from the net's node, where every terminal stays, to a fresh
+  `<net>__kltph` hub that holds the ground capacitor and any coupling
+  capacitor. No signal crosses the R at DC, so it puts no extracted R in a
+  signal path. But in AC and transient analysis the capacitors' current does
+  cross it: above 1 / (2 π R C) the R screens the net's own capacitance, and
+  the net loads its driver as R rather than as C. With R = 30 kΩ and
+  C = 100 fF that corner is about 53 MHz. A large or overstated lumped R
+  therefore makes a loop or an edge look *less* loaded than no R at all,
+  which is optimistic for stability and delay.
+- `unwritten` — under `--unmapped-net-resistance unwritten`. No `R` and no
+  hub: the ground capacitor hangs on the net's own node, every coupling
+  capacitor that involves the net attaches to that node (each exactly once,
+  including one between two such nets), and the net's `series_resistance[]`
+  row reports the R as not written: `topology` `"unwritten"`,
+  `written_resistance_ohm` `0`, `unwritten_resistance_ohm` equal to
+  `resistance_ohm`, `hub` the net itself. The net then loads its driver
+  with its full capacitance at every frequency, where the `shielding` form
+  loads it as R above the corner; like `shielding`, the form claims no wire
+  delay for the net. Nets with mapped terminals are written as a star
+  either way; port names and order do not change.
+
+```
+klt pex block.gds --engine klayout-runset --deck-file pdk.lvs --deck sky130 \
+    --unmapped-net-resistance unwritten --extract-only --format json
+```
+
+Whichever form was written, the report says so. `series_resistance[]` gives
+the `topology` per matched net (a net with no runset `devices[]` to join on
+publishes no row), `extraction.net_correspondence.shielding_resistance_nets`
+lists the written node names of every net left in the `shielding` form, and
+whenever that list is non-empty the run carries one `warnings[]` entry that
+names those nets and states the AC effect, so a reader of a report cannot
+mistake the form for a signal-path R. Under `unwritten` — or when every net
+mapped a terminal, or carries no R — the list is empty and the warning is
+absent. A merged leg whose only parasitic cards are these capacitors still
+counts them (`attached_card_count`, `extraction.parasitics_carried`).
+
+The flag is the merged route's alone: `--engine klayout-runset` with `--deck`
+or `--parasitics-file`. On the curated engine, on a plain runset leg and
+with `--dry-run` it is refused by name before anything is read, as a flag
+naming a form no other route writes would otherwise be silently dropped.
+
+The choice between the two is the caller's. `shielding` remains the default
+because switching it would change the simulated result of every run that has
+such a net, and a baseline measured against it should move deliberately: a
+loop or an edge whose stability or delay was measured in the `shielding` form
+is worth re-measuring under `unwritten`, which never under-reports the net's
+loading.
 
 ## ASAP7: the extracted legs are adapted to BSIM-CMG automatically (issue #5128)
 

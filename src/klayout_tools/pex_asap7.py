@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .pex_errors import PexError
+from .pex_merged_flags import shielding_resistance_warnings
 from .pex_runset import critical_net_warnings
 
 #: ``extraction.netlist_adaptation`` value for the asap7 deck.
@@ -59,14 +60,16 @@ def with_fidelity_warnings(
     """Return ``result`` with the additive ``warnings: array<string>`` field
     (issue #5203) set from ``fidelity_warnings_for_deck``, then ``extra`` --
     the run's own entries (issue #9443), appended after the deck's -- and
-    then the ``--critical-net*`` selector warnings of a merged runset leg
-    (issue #11075), read from ``extract_report`` the way ``klt pex`` reads
-    its other runset fields. Present only when non-empty, so a report with
-    nothing to warn about stays byte-identical."""
+    then the ``--critical-net*`` selector warnings (issue #11075) and the
+    ``shielding``-form warning (issue #12071) of a merged runset leg, read
+    from ``extract_report`` the way ``klt pex`` reads its other runset
+    fields. Present only when non-empty, so a report with nothing to warn
+    about stays byte-identical."""
     warnings = [
         *fidelity_warnings_for_deck(deck_name),
         *extra,
         *critical_net_warnings(extract_report or {}),
+        *shielding_resistance_warnings(extract_report or {}),
     ]
     if warnings:
         result["warnings"] = warnings

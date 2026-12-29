@@ -48,6 +48,7 @@ from ..pex_device_delta import (
     parse_device_equivalence,
 )
 from ..pex_dry_run import run_pex_dry_run
+from ..pex_merged_flags import refuse_unmapped_net_resistance
 from ..pex_progress_pipe import finish_progress_line
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._parsing import (
@@ -304,6 +305,11 @@ def run(args: argparse.Namespace) -> int:
                 "this engine does not use. Run `klt pex --extract-only` "
                 "to exercise the extraction without a measurement leg"
             )
+        # Issue #12071: `--unmapped-net-resistance` is the merged runset
+        # route's own, which a dry run never reaches (the refusal above), so
+        # it is refused here as `run_pex` refuses it off that route.
+        if dry_run:
+            refuse_unmapped_net_resistance(args.unmapped_net_resistance, merged=False)
         # Issue #7818: the keyword arguments `run_pex_dry_run` and
         # `run_pex` take identically, built once so a new `klt pex` flag is
         # threaded to both entry points exactly once. Built after the
@@ -448,6 +454,10 @@ def run(args: argparse.Namespace) -> int:
                 submit_request=_submit_request(args) if args.submit_only else None,
                 # `None` unless `--engine klayout-runset` (issue #6559).
                 runset=runset,
+                # `--unmapped-net-resistance` (issue #12071): the form a
+                # matched net nothing mapped takes, the merged runset route's
+                # own like `runset`; `None` when never given, its default.
+                unmapped_net_resistance=args.unmapped_net_resistance,
                 **shared_kwargs,
             )
     except PexError as exc:
