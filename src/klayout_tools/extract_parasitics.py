@@ -137,6 +137,7 @@ from .extract_poly_dead_end import poly_dead_end_ohm
 from .extract_resistance_network import reduced_network_plan
 from .extract_star_gate_poly import poly_dominance_fields
 from .extract_sub_metals import sub_metal_landings
+from .extract_substrate_global import substrate_net_scope, substrate_node_scope
 
 # Re-exported (issue #8384): these moved to `extract_terminal_topology` so the
 # emitters can import them without a cycle. `extract_subcircuit` and the tests
@@ -1769,11 +1770,10 @@ def _tie_substrate_nets_to_ground(
     #3089, overrides the value -- ``0`` is a hard tie, written as the 1 mohm
     floor because SPICE has no zero-ohm resistor), and report what was
     written (issue
-    #1263). The tied net names are also declared SPICE-global by the caller
-    (``run_extract``, via ``create_model_binding_delegate``'s ``global_nets``
-    -- see issue #1503 below): this function only builds the *name list* and
-    the shunt devices; the ``.GLOBAL`` card itself is written later, once per
-    netlist, by the SPICE writer delegate's ``write_header`` hook.
+    #1263). A tied net the circuit does not expose as a pin is also declared
+    SPICE-global, by the deck writer
+    (:mod:`~klayout_tools.extract_substrate_global`); this function writes no
+    card for that.
 
     **Why this is needed.** ``--parasitics`` hangs each net's lumped ground
     capacitance off the deck's ``substrate_net`` (``vsubs`` for sky130 and
@@ -1801,44 +1801,18 @@ def _tie_substrate_nets_to_ground(
     caller's testbench would float just the same regardless -- the missing
     DC path, not the pin-exposure status, is the defect this function fixes.
 
-    **Why a shunt resistor to node ``0``, plus ``.GLOBAL`` (issue #1503).**
-    Node ``0`` is SPICE's *global* ground: it means the same node inside a
-    subcircuit body as at the top level, needing no cooperation from the
-    instantiating testbench. That much was true before issue #1503 and still
-    holds -- the shunt itself needs nothing from the caller. What issue
-    #1503 fixes is the *other* end of the resistor: pre-#1503, the tied net
-    itself (``vsubs``, or a ``_iso<n>`` variant) was neither a pin nor
-    ``.global`` -- purely local to the ``.SUBCKT`` body -- so an
-    ``X``-instantiated testbench's own same-named node was a *different*,
-    electrically disconnected SPICE node from the instance's internal one
-    (``vsubs`` at the top level vs. ``x1.vsubs`` once flattened). The DC tie
-    kept the *instance's own* node from floating (no more singular-matrix
-    error), but the parasitic ground-capacitance model it anchors was then
-    silently computed against a node the testbench could not reach or drive.
-    Declaring the net ``.GLOBAL`` (written once, before the first
-    ``.SUBCKT``, by the SPICE writer's ``write_header`` hook -- see
-    ``create_model_binding_delegate``) makes every occurrence of that literal
-    net name, in every scope, refer to the *same* physical node: the
-    top-level testbench's own ``vsubs``, this ``.SUBCKT``'s internal
-    reference, and every other ``X``-instantiation of it, are now all one
-    node -- exactly the property a caller driving or measuring the substrate
-    reference at the top level needs. A ``.global`` card was previously
-    treated as conventionally top-level-only and rejected inside a
-    ``.SUBCKT`` body; per ngspice's own ``.global`` semantics (it may appear
-    anywhere and applies netlist-wide regardless of position) writing it once
-    at the top of the file -- not inside the body -- satisfies both: the
-    written file keeps a conventional top-level ``.global`` card, and the
-    coverage is netlist-wide.
+    **Why a shunt resistor to node ``0``.** Node ``0`` is SPICE's *global*
+    ground: it means the same node inside a subcircuit body as at the top
+    level, so the shunt needs no cooperation from the instantiating testbench.
 
-    **A declared pin's local formal-argument binding still wins.** Where a
-    synthesized substrate net *is* also a declared ``.SUBCKT`` pin (the MOS
-    body-terminal case above), each instantiation's own call-site argument
-    already gives that pin's local name a specific bound node distinct from
-    a global declaration -- SPICE resolves an occurrence against a
-    subcircuit's own formal pin list before falling back to a ``.global``
-    name, so declaring the same literal name ``.global`` alongside it is
-    inert for that one subcircuit (no conflict) while still applying to any
-    other scope that references the same name without binding it as a pin.
+    **Port or global, never both (issues #1503, #11838).** A tied net that is
+    no ``.SUBCKT`` pin is local to the body, so an ``X``-instantiating
+    testbench's own ``vsubs`` would be a different node; ``.GLOBAL`` (written
+    once, before the first ``.SUBCKT``) joins them. A tied net that *is* a pin
+    (a MOS body terminal strapped it before pin promotion) gets no card:
+    ngspice resolves a ``.global`` name ahead of a subcircuit's formal pin
+    list, so the card would silently override whatever the instance line
+    connects the port to. Each ``nets[]`` entry says which it is (``scope``).
 
     **Idempotent with a hand-authored tie.** A testbench that already
     supplies its own ``.global vsubs`` + ``Vsubs vsubs 0 DC 0`` (or
@@ -1846,8 +1820,9 @@ def _tie_substrate_nets_to_ground(
     parallel with an ideal 0 V source draws ~0 A and moves no node voltage;
     a duplicate ``.global vsubs`` declaration (this function's own, plus the
     testbench's) is itself idempotent -- ngspice tolerates re-declaring the
-    same name global. Existing fixtures that hand-author the workaround are
-    left in place for exactly that reason.
+    same name global. Such a testbench ``.global`` also overrides a ``vsubs``
+    port, by the precedence above. Existing fixtures that hand-author the
+    workaround are left in place.
 
     **Harmless where nothing floats.** On a net that already has a real DC
     path, adding a 1 Tohm leakage path to ground is below every simulator
@@ -1860,19 +1835,13 @@ def _tie_substrate_nets_to_ground(
     top_pins`` have already run, so it stays internal and the written
     ``.SUBCKT``'s declared pin count is unchanged -- which is what keeps
     ``klt pex``'s ``pin_count_mismatch``/``flat_dut_mismatch`` diagnostics
-    (issue #1258) reading the same interface they did before. The new
-    ``.GLOBAL`` card (issue #1503) does not change this either: it is a
-    top-of-file directive, not a pin declaration.
+    (issue #1258) reading the same interface they did before.
 
     Returns the additive ``parasitics.substrate_dc_tie`` report block:
-    ``{"resistance_ohm": float, "nets": [{"net": str, "device": str}, ...],
-    "node_scope": "global"}`` -- ``nets`` empty (and no card written, no
-    ``.GLOBAL`` line emitted) when this circuit carries no synthesized
-    substrate identity at all. ``node_scope`` is additive (issue #1503): a
-    constant ``"global"`` describing that every ``nets[].net`` identity is
-    declared SPICE-global (not merely tied to ground), so a caller can
-    detect the node-scoping guarantee programmatically instead of reading
-    the generated SPICE for a ``.GLOBAL`` card.
+    ``{"resistance_ohm": float, "mode": str, "nets": [{"net": str, "device":
+    str, "scope": "port" | "global"}, ...], "node_scope": "port" | "global" |
+    "mixed"}``. ``nets`` is empty (no card written) when this circuit carries
+    no synthesized substrate identity, and ``node_scope`` is then ``"global"``.
     """
     requested_ohms = (
         SUBSTRATE_DC_TIE_RESISTANCE_OHM
@@ -1909,6 +1878,8 @@ def _tie_substrate_nets_to_ground(
                     # spelling -- same convention as `nets[].net` above.
                     "net": spice_safe_net_name(identity),
                     "device": f"R{instance_name}",
+                    # Additive field (issue #11838): how the deck binds it.
+                    "scope": substrate_net_scope(net),
                 }
             )
     return {
@@ -1918,12 +1889,9 @@ def _tie_substrate_nets_to_ground(
         # 1 mohm floor actually written).
         "mode": substrate_tie_mode(requested_ohms),
         "nets": entries,
-        # Additive field (issue #1503): constant `"global"` -- every
-        # `nets[].net` identity above is also declared SPICE-global (see
-        # this function's own docstring), not merely tied to ground. Present
-        # even when `nets` is `[]` (nothing to scope, but the policy is
-        # still accurately described as "global" for this build).
-        "node_scope": "global",
+        # Additive field (issue #1503): the scope every `nets[]` entry
+        # shares, or `"mixed"` (issue #11838).
+        "node_scope": substrate_node_scope(entries),
     }
 
 

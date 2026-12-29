@@ -671,7 +671,7 @@ the output layout (`.klt/functional-verification/` or `-o/--outdir`).
 | `coverage.info` | lcov-format coverage, on coverage runs only (see below). |
 | `klt_sdf_annotate.v` | The generated `$sdf_annotate` elaboration root, on `options.sdf` runs only — kept, so the exact annotation call a run used is inspectable after the fact. |
 | `klt_sdf_dut_wrapper.v` | The generated transparent pass-through wrapper the DUT is nested under, on `options.sdf` runs only — works around Icarus's inability to resolve a bare top-level-port `INTERCONNECT` entry against a module elaborated as its own `-s` root (issue #1056). Kept alongside `klt_sdf_annotate.v` for the same reason. |
-| `klt_sdf_safe.sdf` / `klt_sdf_deferred_bus_ports.sdf` | Written only when the input SDF contains an `INTERCONNECT` entry touching a bit-selected top-level *vector* port (e.g. `y[0]`) — works around a second Icarus `INTERCONNECT`-resolution failure where such an entry can poison a same-net sibling entry annotated in the same `$sdf_annotate` call (issue #1619). `klt_sdf_safe.sdf` is the input SDF with every such entry removed (annotated first); `klt_sdf_deferred_bus_ports.sdf` holds only the removed entries (annotated second, via a later `$sdf_annotate` call in `klt_sdf_annotate.v`). Absent when the input SDF has no vector-port-touching `INTERCONNECT` entry, which is unchanged from before this issue. |
+| `klt_sdf_safe.sdf` / `klt_sdf_deferred_bus_ports.sdf` | Written only when the input SDF contains an `INTERCONNECT` entry touching a bit-selected top-level *vector* port (e.g. `y[0]`) — works around a second Icarus `INTERCONNECT`-resolution failure where such an entry can poison a same-net sibling entry annotated in the same `$sdf_annotate` call (issue #1619). `klt_sdf_safe.sdf` is the input SDF with every such entry removed, along with any delay-type clause or `DELAY` that empties (Icarus rejects an empty one, issue #12016; a malformed clause is kept so Icarus still rejects it) (annotated first); `klt_sdf_deferred_bus_ports.sdf` holds only the removed entries (annotated second, via a later `$sdf_annotate` call in `klt_sdf_annotate.v`). Absent when the input SDF has no vector-port-touching `INTERCONNECT` entry, which is unchanged from before this issue. |
 | `klt_sdf_renamed.sdf` / `klt_sdf_renamed_sources/<n>/<file>` | Written only when the input SDF names an instance whose escaped identifier contains a hierarchy divider (a flattened `generate` array's `\g[0].sub.u1`; issue #2897). The SDF copy and a copy of each request source declaring such an instance, with each one renamed to a plain identifier; `environment.sdf.renamed` lists the renames. The caller's own files are untouched. |
 | `klt_sdf_timing_checks.v` / `klt_sdf_timing_checks.log` | Written only with `options.sdf.timing_checks: true`: the generated elaboration root holding one monitor per SDF `TIMINGCHECK` entry (issue #10915), and what the monitors logged during the runs — one `E` line per check at its first comparison, one `V` line per violation, a `RUN` line per `vvp` run — which `environment.sdf.timing_checks` is built from. |
 | `klt_sdf_output_concat_sources/<n>/<file>` | Written only when the SDF carries a nonzero `INTERCONNECT` onto a bit of a top-level output port the netlist drives through separate per-bit assigns (issue #7534). A copy of each request source declaring such a port, with those assigns replaced by the equivalent whole-vector `assign y = {bN,…,b0};`; an escaped-identifier right-hand side — the `\sub.block_any` spelling a flattening P&R writer emits for every hierarchical net name — qualifies as the same scalar (issue #7693), its concat element keeping the terminating space (`assign y = {\sub.b1 ,\sub.b0 };`). `environment.sdf.output_assign_rewritten` lists `{port, bits, file}` per rewritten port. The caller's own files are untouched, and shapes the rewrite cannot prove equivalent are never copied (the #6937 refusal fires instead). |
@@ -1440,9 +1440,13 @@ as if it were annotated.
 ```
 
 Only the simulator's own line counts: a whole transcript line equal to
-`VPI error: Could not insert intermodpath!`. A test's own output that quotes
-the string inside a longer line is ordinary output and does not fail the
-run; a missing detail line still fails it. When Icarus prints both lines,
+`VPI error: Could not insert intermodpath!`, or one that ends with it and is
+followed, before any other line ending that way, by a line ending with Icarus's
+tab-indented `port1` detail (the record written among other output, including
+output from a process still writing while the SDF is annotated). The details are
+quoted only when they are directly below the head. A test's own output that
+quotes the string is ordinary output and does not fail the run; a missing detail
+line under a whole head line still fails it. When Icarus prints both lines,
 each is one diagnostic, and the message quotes the `<file>:<line>:` ones
 first: they are what finds the entry in a large SDF, where thousands of pins
 share a bare port name.
@@ -1457,25 +1461,42 @@ coverage. Ordinary runs without SDF do not acquire this requirement.
 An `SDF`-marked line counts only when it is **well-formed** — shaped
 `SDF WARNING:`/`SDF ERROR:` followed by Icarus's own `<file>:<line>:`
 locator. A marker-bearing line without that shape is a *corrupted* line, not
-a diagnostic, and is ignored: Icarus's C-level diagnostic output and cocotb's
-Python logging share one stdout file descriptor, so under a non-tty capture
-(a caller piping this verb's output without `PYTHONUNBUFFERED=1`) a flush
-from one can land mid-line inside a not-yet-flushed line from the other and
-splice them together. Before this check, such a splice could eat the
-`TIMINGCHECK` substring off a benign warning and fail a run whose annotation
-had applied perfectly. Ignoring the spliced line cannot hide a real problem:
-Icarus emits one diagnostic *per failing SDF entry*, so a real failure
-arrives in volume while a splice corrupts only the single line the
-interleaved flush landed in.
+a diagnostic, and is ignored. A diagnostic whose `<file>` is one `klt` gave
+`$sdf_annotate`, or the annotation module `klt` generated for this run, is the
+exception: it counts wherever it sits in a line. The match is on the exact
+path, so a quoted file of the same name in another directory does not.
 
-The splice does not reach the reported `timingcheck` count (issue #10257).
-Ignoring the spliced line used to drop it from the benign count as well, and
-since every warning echoes the SDF's absolute path, whether a line was split
-followed the length of the run directory: the same project reported 299 or
-300 of 300 sections depending only on where it sat. `count` is now the
-number of `TIMINGCHECK` sections in the files `$sdf_annotate` reads (see the
-class table below); the transcript's own warning count only raises it, and
-no `stdbuf` workaround is needed.
+**Icarus transcripts are written unbuffered, so lines stay whole (issue
+#11810).** `vvp`'s stdout, its stderr and, on the cocotb path, cocotb's
+embedded Python all write one file. Redirected stdout is block-buffered, so a
+stderr record such as `VPI error: Could not insert intermodpath!` used to land
+in the middle of whichever stdout line straddled a buffer boundary. That split
+diagnostics and bench `$display` output. Every Icarus run, on both paths, now
+gets `vvp -i` (unbuffered stdout), and a cocotb run also gets
+`PYTHONUNBUFFERED=1` in the simulator's environment unless `request.env` or
+the caller's own environment already sets that variable. Neither needs an
+external tool such as `stdbuf`, or anything from the caller. The cost is a
+write call per print, which only a bench printing a very large volume will
+notice.
+
+Other writers can still leave a line open in front of a diagnostic: `$write`,
+`print(end="")`, or a helper process the testbench starts, whose `print` writes
+its text and newline separately. Such a process can also write while the SDF is
+annotated. Icarus writes the `SDF ...: <file>:<line>:` head, the `VPI error:`
+head and the `port1` line in one call each, so the gate reads `klt`'s own diagnostics from that head
+(from the last one, if a line holds several). `klt` adds no output of its own
+to the transcript, so a bench's `pass_marker`/`fail_marker` text is not split
+by an annotation that reports nothing.
+
+The well-formed rule above stays as a guard against a line corrupted some
+other way. It does not by itself make a split line safe to ignore: a failure
+Icarus reports per SDF entry arrives in volume, but a single `VPI error:`
+rejection has no sibling, which is why the lines are kept whole at the source.
+
+The reported `timingcheck` count does not depend on the transcript (issue
+#10257): `count` is the number of `TIMINGCHECK` sections in the files
+`$sdf_annotate` reads (see the class table below), and the transcript's own
+warning count only raises it.
 
 **Known limitation, inherited from Icarus**: no `$setuphold`-driven `X`
 propagation on a violated flop — it models delays only, so this path is
@@ -1690,6 +1711,30 @@ ports and entirely resolvable endpoints: `(INSTANCE)` annotates and passes,
 the root cell as an empty `(INSTANCE)`, and sub-instance cells whose first
 path component is an instance of the scope's module. Same skip conditions as
 the endpoint check above.
+
+**A non-zero `INTERCONNECT` across one bit of an internal bus is rejected up
+front** (issue #11977). Icarus 13.0 applies no delay between two instance pins
+on such a net: it compiles and runs the test, then reports each entry as
+`Could not find intermodpath!`, so the run cannot produce a report. `klt`
+refuses before the build and names each arc and the shared bit (the first
+five). Any non-zero delay member counts, whatever `options.sdf.corner`
+selects. The refusal's `error.sdf.dropped` still counts the zero-delay
+entries on internal-bus nets
+(`zero_delay_internal_bus_net_interconnect`). **Workaround:** in the simulated
+netlist, connect every pin on that bit to a scalar wire and, if something else
+reads the bus, keep it driven with `assign <bus>[<bit>] = <wire>;`. The SDF
+names pins, so it needs no change.
+
+It applies when both endpoints are `<instance><DIVIDER><pin>` pins of the top
+cell whose nets, after `assign` aliases, are the same bit of an internal
+vector wider than one bit. Scalar nets (including an escaped scalar literally
+named `\nb[2] `), one-bit vectors, port bits and endpoints the netlist parse
+cannot resolve are not refused here, and neither is a netlist outside the
+gate-level grammar (ANSI header, behavioral RTL). The same is true when the
+netlist module (or a module on the `options.sdf.scope` path) has no single
+unconditional definition: defined more than once, or with an `` `ifdef `` /
+`` `ifndef `` around or inside it. Any of those that Icarus cannot annotate
+still fails on the post-run diagnostic gate.
 
 **A zero-delay `INTERCONNECT` onto an `assign`-aliased top-level port bit is
 dropped before annotation, and counted** (issue #2285). A P&R backend drives
@@ -2461,7 +2506,7 @@ the run and identify the affected cell arcs in `arcs`.
 | `zero_delay_alias_port_interconnect` | SDF-text normalization (issue #2285) | An `INTERCONNECT` entry whose destination is a top-level port bit the netlist drives through an `assign` alias, carrying zero delay at every corner, was removed before annotation because Icarus cannot insert an intermodpath across that join. |
 | `zero_delay_physical_only_interconnect` | SDF-text normalization (issue #2363) | An `INTERCONNECT` entry from a bit-selected top-level input port onto a physical-only instance was removed before annotation. Icarus can annotate only the last-declared load on the port bit's net. Zero delay at every corner makes the removal timing-neutral even when the physical-only instance is that load. |
 | `zero_delay_bus_port_source_interconnect` | SDF-text normalization (issue #2984) | An `INTERCONNECT` entry whose source is a bit-selected top-level **input** port (`ui_in[3] u1.A`), whatever its destination, carrying zero delay at every corner, was removed before annotation because Icarus can fail to insert an intermodpath from such a source (`Could not find intermodpath!`). Entries the `zero_delay_physical_only_interconnect` pass already removed are not counted again. A non-zero entry of the same shape is left in place and still fails the run. |
-| `zero_delay_internal_bus_net_interconnect` | SDF-text normalization (issue #6075) | An `INTERCONNECT` entry running across a bit-select of an **internal** wire — both endpoints ordinary instance pins whose parsed netlist connections resolve to the same bit-select of a wire that is not a top-level port — carrying zero delay at every corner, was removed before annotation. Measured live on Icarus 13.0: Icarus inserts **no** intermodpath for *every* entry on such a net (0-of-N at any fanout, unlike a port bit's last-declared-survivor rule), and the entry text is byte-identical to an entry on a scalar net that annotates cleanly, so the decision is made from the same gate-level parse the run already compiles, not from the SDF text. A non-zero entry on the identical net is left in place and still fails the run. |
+| `zero_delay_internal_bus_net_interconnect` | SDF-text normalization (issue #6075) | An `INTERCONNECT` entry running across a bit-select of an **internal** wire — both endpoints ordinary instance pins whose parsed netlist connections resolve to the same bit-select of a wire that is not a top-level port — carrying zero delay at every corner, was removed before annotation. Measured live on Icarus 13.0: Icarus inserts **no** intermodpath for *every* entry on such a net (0-of-N at any fanout, unlike a port bit's last-declared-survivor rule), and the entry text is byte-identical to an entry on a scalar net that annotates cleanly, so the decision is made from the same gate-level parse the run already compiles, not from the SDF text. A non-zero entry on the identical net is never dropped: the run is refused before the build (issue #11977, above). |
 | `iopath_interconnect_only` | Requested mode (issue #2364) | The request selected `options.sdf.entries: "interconnect"`, so every non-`INTERCONNECT` delay entry — on a real `write_sdf` output, the `IOPATH` module-path delays — was removed before annotation and counted here. Only ever present on a run that selected the mode. The cell models' own `specify` delays then apply unless `options.build_args` carries `-gno-specify`; see `model_path_delays_in_force` (issue #11383). |
 | `iopath_ifnone_edge_modpath` | SDF-text normalization (issue #2885) | An `IOPATH` entry onto a cell arc whose only module paths in the cell's own Verilog model are `ifnone` + edge-sensitive (gf180mcu XOR/XNOR/MUX-select/half-adder-sum arcs) was removed before annotation, because Icarus discards those paths at elaboration and no `IOPATH` can match them. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc, sorted — naming every arc that ran with no module-path delay. |
 | `iopath_bus_bit_modpath` | SDF-text normalization (issue #2958) | A bit-selected `IOPATH` entry (`IOPATH A_CLK A_DOUT[0]`) onto a bus output that the cell's own Verilog model reaches only through a whole-vector module path (a hard macro's `(A_CLK *> A_DOUT)`) was removed before annotation, because Icarus registers no per-bit modpath. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc (`to` is the bus, bit-select dropped), sorted. |
@@ -3302,6 +3347,14 @@ around `klt`:
 The bench reads `os.environ["EXPECTED_SUM"]`; the report's
 `environment.env` records `{"EXPECTED_SUM": "5"}`. Values are echoed
 verbatim, so keep credentials out of `env`.
+
+On `engine: "icarus"` the test process also sees `PYTHONUNBUFFERED=1`, which
+`klt` sets so each Python print reaches the transcript as it is made (issue
+#11810). This implicit default gives way to a value in `env`, or to a
+`PYTHONUNBUFFERED` already in the environment `klt` runs in. When both of
+those are set, cocotb applies the caller's environment over `env`.
+`environment.env` echoes only the request's `env`, so the default is not
+listed there, and an echoed value is not necessarily the one the bench read.
 
 ### External toolchains: `requires_tools`
 

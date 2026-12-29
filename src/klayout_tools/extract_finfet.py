@@ -1033,22 +1033,3 @@ def finfet_card(device: kdb.Device, format_name: Any, net_to_string: Any) -> str
         f"W={format_um(device.parameter('W'))} "
         f"NFIN={int(round(device.parameter(NFIN_PARAM)))}"
     )
-
-
-def spice_writer_delegate_for(deck_name: str, fallback: Any) -> Any:
-    """The SPICE writer delegate for ``deck_name``: a FinFET-card writer for
-    a FinFET deck (no ``--pdk`` binding or parasitics can apply to one), else
-    ``fallback()`` -- the planar model-binding delegate, unchanged."""
-    if not is_finfet_deck_name(deck_name):
-        return fallback()
-    import klayout.db as kdb
-
-    class _FinFETSpiceWriterDelegate(kdb.NetlistSpiceWriterDelegate):
-        def write_device(self, device: kdb.Device) -> None:
-            card = finfet_card(device, self.format_name, self.net_to_string)
-            if card is None:
-                super().write_device(device)
-            else:
-                self.emit_line(card)
-
-    return _FinFETSpiceWriterDelegate()

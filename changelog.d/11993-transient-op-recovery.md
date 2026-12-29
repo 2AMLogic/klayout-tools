@@ -1,0 +1,1 @@
+- **`klt sim` reports successful ngspice transient operating-point fallbacks** (#11993). Each affected analysis step is named. Select `--fail-on-diagnostic transient_op_recovery` to grade the corner `inconclusive`.

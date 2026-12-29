@@ -16,7 +16,7 @@ import shutil
 
 import pytest
 
-from klayout_tools import synthesize
+from klayout_tools import synthesize, synthesize_x_scan
 from klayout_tools.cli import main
 from klayout_tools.synthesize import run_synthesize
 from klayout_tools.synthesize_report_check import late_report_fields
@@ -225,6 +225,22 @@ def test_undriven_net_read_by_cells_is_reported_with_its_name(tmp_path, monkeypa
     }
 
 
+def test_dead_alias_does_not_make_synthesis_critical(tmp_path, monkeypatch, capsys):
+    text = """\
+module top(input a, output y);
+  wire [1:0] x;
+  wire unused_x = x[1];
+  assign y = a;
+endmodule
+"""
+    request_path = _setup(tmp_path, monkeypatch, text)
+    assert main(["synthesize", request_path, "--format", "json"]) == 0
+    structural = json.loads(capsys.readouterr().out)["structural"]
+    assert structural["undriven_nets"] == 0
+    assert structural["open_inputs"] == []
+    assert structural["has_critical"] is False
+
+
 def test_cells_the_liberty_does_not_describe_are_disclosed_not_guessed(
     tmp_path, monkeypatch
 ):
@@ -302,7 +318,24 @@ def test_scan_of_an_unreadable_netlist_is_empty(tmp_path):
         "open_input_pins": [],
         "undriven_nets": [],
         "unchecked_cells": [],
+        "undriven_outputs": [],
     }
+
+
+def test_scan_finds_undriven_output_without_a_liberty(tmp_path, monkeypatch):
+    netlist = tmp_path / "top.v"
+    _write(netlist, "module top(y);\n  output y;\nendmodule\n")
+
+    def reject_liberty_read(path):
+        pytest.fail(f"the generic target attempted to read Liberty {path!r}")
+
+    monkeypatch.setattr(
+        synthesize_x_scan, "liberty_pin_directions", reject_liberty_read
+    )
+
+    scan = open_input_scan(str(netlist), "", [], "top")
+
+    assert [finding["port"] for finding in scan["undriven_outputs"]] == ["y"]
 
 
 def test_macro_without_lef_takes_its_pins_from_its_liberty(tmp_path):
