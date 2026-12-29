@@ -1854,8 +1854,8 @@ from the completion key. A known empty map is `{}`.
 Resume and recovery report the runner's recorded evidence. An older version
 1 completion record supplies the output and closure digests and leaves the
 stream digests `null`. A collected report from an older runner is completed
-from the unit's verified completion record the same way, with a
-`content_hashes_unavailable` diagnostic on each row no verified record could
+from the unit's verified completion record in that job's own download the
+same way, with a `content_hashes_unavailable` diagnostic on each row no verified record could
 complete (#11902). For a unit without completion evidence, both stream
 digests and closure maps are `null`, and each declared output maps to `null`.
 This includes partial streams recovered after interruption. See

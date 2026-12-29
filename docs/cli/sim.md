@@ -7574,8 +7574,8 @@ completion record. A failed `remote` job can supply the same digests when
 its pulled unit tree verifies, and so does a report from a runner that
 predates these fields (before `0.10.11`,
 [#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)): the
-client completes each such row from the unit's collected `unit.json` when
-that record verifies, and otherwise emits `null` for both streams, both
+client completes each such row from the `unit.json` in this job's own
+download when that record verifies, and otherwise emits `null` for both streams, both
 closure maps and each declared output's digest, with a
 `content_hashes_unavailable` diagnostic saying so. For an unrun unit or a
 recovered tree without a verified record, the client emits the same `null`s.
@@ -7601,22 +7601,26 @@ each checked against the code:
 - **A runner that predates the content hashes** (before `0.10.11`). The
   worker's report carries none of the five fields, and the client completes
   the row from the record beside the collected outputs
-  ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)). When
-  that `unit.json` verifies -- this unit's, complete, still agreeing with the
-  files beside it -- and its `result` agrees with the row on every other
-  field both carry, the row takes the record's digests exactly: the recorded
-  `output_sha256` under `output_sha256` (one `null` per declared output the
-  record does not hash), `key.inputs` / `key.includes` under `input_sha256` /
-  `include_sha256`, and `null` under `stdout_sha256` and `stderr_sha256`,
-  which a record that old does not carry. No digest is computed on the
-  client. Otherwise -- no record, one that does not verify, or one that
-  disagrees with the row, as after a failed PDK revision check -- the client
-  adds all five as `null` (`output_sha256` one `null` per declared output,
-  `{}` when the unit declares none) and appends a `warning` diagnostic,
-  `content_hashes_unavailable`, whose message says which of the three it
-  was. Such a row carries no content hash at all: to bind a collected
-  output, a staged include or a declared input to that unit, read
-  `unit.json`, not the row. The record on disk is not rewritten either way.
+  ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)). It reads
+  that record from this job's own download, before the tree is installed
+  under `outdir`, so a `unit.json` an earlier run left there is never
+  consulted. When the record verifies -- this unit's, complete, still
+  agreeing with the files downloaded with it -- and its `result` agrees with
+  the row on every other field both carry, the row takes the record's digests
+  exactly: the recorded `output_sha256` under `output_sha256` (one `null` per
+  declared output the record does not hash), `key.inputs` / `key.includes`
+  under `input_sha256` / `include_sha256`, and `null` under `stdout_sha256`
+  and `stderr_sha256`, which a record that old does not carry. Verifying the
+  record rehashes its recorded outputs on the client; what the row publishes
+  is the worker's recorded digests, never one the client computed. Otherwise
+  -- no record, one that does not verify, or one that disagrees with the row
+  -- the client adds all five as `null` (`output_sha256` one `null` per
+  declared output, `{}` when the unit declares none) and appends a `warning`
+  diagnostic, `content_hashes_unavailable`, whose message says which of the
+  three it was. Such a row carries no content hash at all, and a `unit.json`
+  found at that unit's path under `outdir` is no substitute: do not use it to
+  bind a collected output, a staged include or a declared input to this run.
+  The record on disk is not rewritten either way.
 - **`--resume`.** Every row carries `resumed`, which the record does not, and
   a unit skipped on `batch` whose deck loads files only the worker can read
   also carries `unverified_files`. A skipped unit's row is its record's

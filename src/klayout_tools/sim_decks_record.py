@@ -239,12 +239,19 @@ CONTENT_HASHES_UNAVAILABLE = "content_hashes_unavailable"
 
 
 def fill_missing_row_hashes(
-    report: dict[str, Any], units: list[dict[str, Any]], *, outdir: str
+    report: dict[str, Any] | None,
+    units: list[dict[str, Any]],
+    *,
+    collected_root: str,
 ) -> None:
     """Add the five hash fields to every row of a collected ``report`` the
     worker gave without them: a runner that predates the content hashes
-    (before ``0.10.11``) reports paths alone. The row of a unit the request
-    declares takes the digests of its ``<outdir>/<id>/unit.json`` exactly as
+    (before ``0.10.11``) reports paths alone. ``collected_root`` is the fresh
+    directory holding only what this job's collection downloaded -- never the
+    reusable ``outdir``, where a unit tree an earlier run left (one that could
+    not be removed) would verify against its own files. The row of a unit the
+    request declares takes the digests of its
+    ``<collected_root>/<id>/unit.json`` exactly as
     :func:`content_hashes` projects them when that record verifies as
     :func:`verified_unit_record` requires and its ``result`` agrees with the
     row on every other field both carry -- so a stream digest the record
@@ -252,27 +259,23 @@ def fill_missing_row_hashes(
     verifying the record reads. Any other such row gets ``None`` throughout
     plus one ``warning`` diagnostic saying so: the row is never silently
     unverified. A row that already carries ``output_sha256`` is left alone,
-    and no unit's ``status`` changes."""
+    and no unit's ``status`` changes. ``report=None`` (a pull that recovers a
+    failed job's trees) has no rows to complete."""
     plans = {unit["id"]: unit for unit in units}
-    for row in report.get("units", []):
+    for row in (report or {}).get("units", []):
         if "output_sha256" in row:
             continue
         names = [*row.get("outputs", ()), *row.get("missing_outputs", ())]
         unit = plans.get(row.get("id"))
-        record = (
-            verified_unit_record(unit, unit_dir=os.path.join(outdir, unit["id"]))
-            if unit
-            else None
-        )
+        unit_dir = os.path.join(collected_root, unit["id"]) if unit else ""
+        record = verified_unit_record(unit, unit_dir=unit_dir) if unit else None
         reason = None
         if unit is None:
             reason = "the request does not declare this unit"
         elif record is None:
             reason = (
                 f"its {UNIT_RECORD_FILENAME} is missing from the collected tree"
-                if not os.path.isfile(
-                    os.path.join(outdir, unit["id"], UNIT_RECORD_FILENAME)
-                )
+                if not os.path.isfile(os.path.join(unit_dir, UNIT_RECORD_FILENAME))
                 else f"its {UNIT_RECORD_FILENAME} does not verify against the "
                 "collected tree"
             )
