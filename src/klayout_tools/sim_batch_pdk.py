@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from typing import Any
 
 from .pdk_store import STORE_LAYOUTS, client_pdk_stamp, install_facts
@@ -20,6 +21,8 @@ PDK_EXPECT_KEYS = ("stamp_sha256",)
 #: into the resume fingerprint; beside ``staged`` they are what a gated run's
 #: shard map records (issue #10900).
 _REQUIREMENT_TEXT_KEYS = ("variant", "scheme", "stamp_sha256")
+#: The worker ``pdk`` fields a deck unit record keeps (issue #11978).
+STAMP_KEYS = ("variant", "stamp_scheme", "stamp_sha256")
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
 
 
@@ -273,6 +276,29 @@ def mark_required(worker: dict[str, Any], request: dict[str, Any] | None) -> Non
         # so again the image stamp does not describe the model bytes it ran.
         comparison.pop("warning", None)
         comparison.update(status="not_comparable", reason="stamp_scope_image")
+
+
+def recorded_stamp_check(request: dict[str, Any]) -> Callable[[Any], bool]:
+    """A predicate for a gated ``request``: would the gate pass, today, the
+    worker stamp a deck unit record kept (issue #11978)? Same expectation and
+    rules as at collection. Anything but a whole stamp fails: a record is a
+    file anyone can edit."""
+    client = _client_pdk_stamp(request)
+    expected = pdk_expectation(request)
+    variant = (request.get("models") or {}).get("pdk")
+
+    def passes(stamp: Any) -> bool:
+        if not isinstance(stamp, dict) or not all(
+            isinstance(stamp.get(key), str) and stamp[key] for key in STAMP_KEYS
+        ):
+            return False
+        if not _SHA256_HEX.fullmatch(stamp["stamp_sha256"]):
+            return False
+        comparison = _compare_pdk_stamps(stamp, client, expected, variant)
+        mark_required({"pdk": stamp, "pdk_stamp_comparison": comparison}, request)
+        return comparison["status"] == "match"
+
+    return passes
 
 
 def failure_message(worker: dict[str, Any], client: dict[str, Any] | None) -> str:

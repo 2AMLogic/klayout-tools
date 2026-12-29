@@ -10,7 +10,7 @@ only matter if the corner already carries it by then. Two vocabularies follow
 * ``sim.DIAGNOSTIC_CODES`` lists the codes callers may select. An unknown
   code raises an application error so a typo cannot silently defeat grading.
 * ``sim._GRADING_MARKER_CODES`` lists emitted codes that cannot be selected.
-  The three grading markers describe an inconclusive result. The recovery,
+  The four grading markers describe an inconclusive result. The recovery,
   retry and waveform records arrive after the corner has been graded.
 
 ``_GRADING_MARKER_CODES`` is **hand-declared**. The drift guard
@@ -23,6 +23,9 @@ post-grading code must be added to the set by hand.
 from __future__ import annotations
 
 from .sim_errors import SimError
+
+#: Corner marker naming the fail_on_diagnostic codes that disqualified the solve.
+INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
 
 
 def require_selectable_code(code: str) -> None:

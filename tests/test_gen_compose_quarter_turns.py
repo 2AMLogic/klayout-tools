@@ -429,11 +429,14 @@ def test_layout_plan_spaces_a_turned_group_from_a_flipped_neighbour(
     assert [c for c in check["checks"] if c["status"] == "violation"] == []
 
 
-def test_layout_plan_without_a_quarter_turn_keeps_the_reports_own_bboxes():
+def test_layout_plan_without_a_quarter_turn_still_orients_each_bbox():
     bbox = {"x0": -0.5, "y0": 0.0, "x1": 2.0, "y1": 1.0}
     groups = [{"id": "a", "orientation": "mirror_x"}, {"id": "b"}]
     generated = {"a": {"bbox_um": bbox}, "b": {"bbox_um": bbox}}
-    assert placement_bboxes_um(groups, generated) == {"a": bbox, "b": bbox}
+    assert placement_bboxes_um(groups, generated) == {
+        "a": {"x0": -2.0, "y0": 0.0, "x1": 0.5, "y1": 1.0},
+        "b": bbox,
+    }
 
 
 def test_layout_plan_schema_enum_matches_orientations():

@@ -25,6 +25,7 @@ from .sim_measurement_grading import (
     NOT_REACHED_STATUS,
     _grade_measurement_value,
 )
+from .sim_on_absent import distrusts_measurements
 
 #: Why a group was not graded (its ``reason``); a graded group carries ``null``.
 REASON_MISSING_AXIS_POINTS = "missing_axis_points"
@@ -135,7 +136,7 @@ def _reduce_group(
 def _untrusted(points: list[Point], source: str) -> str | None:
     """Why the group's inputs cannot be reduced: a missing, errored,
     unreached, absent or non-finite source value (``source_unavailable``),
-    else a corner or source graded ``inconclusive`` (``source_inconclusive``);
+    else a distrusted corner or source (``source_inconclusive``);
     ``None`` when every input is trusted. An error outranks an inconclusive."""
     unavailable = ("error", NOT_REACHED_STATUS, _ABSENT_STATUS)
     inconclusive = False
@@ -148,9 +149,10 @@ def _untrusted(points: list[Point], source: str) -> str | None:
             or not is_finite_number(measurement.get("value"))
         ):
             return REASON_SOURCE_UNAVAILABLE
-        inconclusive = inconclusive or _INCONCLUSIVE_STATUS in (
-            corner.get("status"),
-            measurement.get("status"),
+        inconclusive = (
+            inconclusive
+            or measurement.get("status") == _INCONCLUSIVE_STATUS
+            or distrusts_measurements(corner)
         )
     return REASON_SOURCE_INCONCLUSIVE if inconclusive else None
 

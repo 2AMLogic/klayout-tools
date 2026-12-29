@@ -4,7 +4,7 @@ and in text (#11989)."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -30,7 +30,7 @@ def _pending_with_job_age(tmp_path, monkeypatch, written, now):
 
 
 def test_job_status_reports_never_started_past_provision_slack(tmp_path, monkeypatch):
-    now = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
     status = _pending_with_job_age(
         tmp_path, monkeypatch, "2026-11-11T10:00:00+00:00", now
     )
@@ -44,7 +44,7 @@ def test_job_status_reports_never_started_past_provision_slack(tmp_path, monkeyp
 def test_job_status_pending_within_provision_slack_has_no_diagnostic(
     tmp_path, monkeypatch
 ):
-    now = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
     status = _pending_with_job_age(
         tmp_path, monkeypatch, "2026-11-11T11:50:00+00:00", now
     )
@@ -58,7 +58,7 @@ def _job_status_text(tmp_path, monkeypatch, capsys, *, age_s, status_text=None):
     """Stdout of a text ``klt sim --job-status`` read of a job whose
     ``job.json`` is ``age_s`` old, with ``status_text`` as its ``status.json``
     (none when ``None``)."""
-    now = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
     written = (now - timedelta(seconds=age_s)).isoformat()
     runner = _FakeRunner()
     runner.queue(

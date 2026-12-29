@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_legacy_fingerprint, sim_batch_pdk
@@ -85,7 +85,7 @@ def _mark_map_collected(
             continue
         entry["state"] = "collected"
         if not entry.get("collected_at"):
-            entry["collected_at"] = datetime.now(timezone.utc).isoformat()
+            entry["collected_at"] = datetime.now(UTC).isoformat()
     publish_shard_map(path, document)
 
 

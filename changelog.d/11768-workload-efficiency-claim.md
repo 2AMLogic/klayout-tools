@@ -1,0 +1,1 @@
+- The digital pipeline design doc now defines an optional workload efficiency claim (metric, named baseline, named workload, estimate or measurement, design stage), kept separate from signoff (#11768).

@@ -24,7 +24,7 @@ Three tiers, mirroring `tests/test_synthesize.py`'s structure:
   These are **skipped, not failed, in CI**: neither `iverilog` nor
   `verilator` is installed on the CI runners today (the same posture
   `test_synthesize.py` takes toward `yosys` + a real sky130 install). cocotb
-  itself now installs on every leg of the matrix, 3.10 through 3.14 — the
+  itself now installs on every leg of the matrix, 3.11 through 3.14 — the
   extra's `python_version < "3.14"` marker was dropped in issue #2593 once
   cocotb 2.1.0 added 3.14 support. They run — and pass — on any machine with
   cocotb plus the simulator.
@@ -880,7 +880,7 @@ def _stub_cocotb_distribution(monkeypatch, wheel_text, *, version="2.0.1"):
 
 def test_cocotb_abi_mismatch_is_an_actionable_error(monkeypatch):
     """A `cp27` wheel tag can never match this repo's `requires-python >=
-    3.10` floor -- a deliberately unmistakable mismatch, so the test doesn't
+    3.11` floor -- a deliberately unmistakable mismatch, so the test doesn't
     depend on which CPython minor version actually runs it."""
     _stub_cocotb_distribution(
         monkeypatch,
@@ -1275,8 +1275,8 @@ def test_stubbed_run_reports_the_full_contract_shape(tmp_path, monkeypatch):
         "env": {},
         "parameters": {},  # default without request.parameters (#5697)
         "plusargs": [],  # default without testbench.plusargs (#6906)
-        # Additive (issue #1002): `null` without `options.sdf` -- never mistakable.
-        "sdf": None,
+        "public": "all",  # default without options.public (#11911)
+        "sdf": None,  # additive (#1002): `null` without `options.sdf`
         "initial_state": None,  # additive (#2998): null without initial_state
         "runs": None,  # additive (#11696): null without testbench.runs
         "sources": [_envelope(None, "external")],  # additive (#5771)
@@ -1617,7 +1617,7 @@ def test_stubbed_coverage_run_composes_build_args_with_coverage_args(
     """`options.coverage: true` + `options.build_args` -- the effective args
     are `COVERAGE_BUILD_ARGS + options.build_args`, in that order, so a
     user-supplied flag can still override a coverage default (see
-    `_resolve_build_args`'s docstring and this module's merge-order note)."""
+    `resolve_build_args`'s docstring and this module's merge-order note)."""
     _setup_inputs(tmp_path)
     request_path = _write_request(
         tmp_path / "request.json",

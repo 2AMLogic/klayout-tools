@@ -7,16 +7,22 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv, equiv_coverage, equiv_sequential
+from klayout_tools import equiv, equiv_aux, equiv_coverage, equiv_sequential
 from klayout_tools._digest import sha256_file
 from klayout_tools._verilog_params import yosys_filename
 from klayout_tools.equiv import check_equiv_report, run_equiv
-from klayout_tools.equiv_aux import REVISION_ATTEMPTS, read_at_one_revision
+from klayout_tools.equiv_aux import (
+    REVISION_ATTEMPTS,
+    input_revision,
+    read_at_one_revision,
+)
 from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_snapshot import InputSnapshot, PinnedReads
 
@@ -160,6 +166,60 @@ def test_an_input_edited_during_a_guarded_read_is_not_retried(tmp_path):
     with pytest.raises(EquivError, match="read at one revision"):
         read_at_one_revision([source], read)
     assert len(reads) == 1
+
+
+def _revision_around(tmp_path, change) -> tuple:
+    """Revisions of one input before and after ``change(tmp_path)``."""
+    source = _write(tmp_path / "project" / "inc" / "near.vh", "")
+    before = input_revision({source}, "test", None)
+    time.sleep(0.02)  # past one tick of a coarse file system clock
+    change(tmp_path)
+    return before, input_revision({source}, "test", None)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="strict off Linux, see equiv_aux")
+@pytest.mark.parametrize("level", [".", "project", "project/inc"])
+def test_a_sibling_entry_leaves_the_directories_held(tmp_path, level):
+    before, after = _revision_around(
+        tmp_path, lambda root: (root / level / "unrelated").mkdir()
+    )
+
+    assert after.directories != before.directories  # the stamp did move
+    assert after.directories_held_since(before)
+
+
+@pytest.mark.parametrize("moved", ["project", "project/inc"])
+def test_a_directory_moved_away_and_back_is_not_held(tmp_path, moved):
+    def move(root):
+        directory = root / moved
+        directory.rename(directory.with_name("parked")).rename(directory)
+
+    before, after = _revision_around(tmp_path, move)
+
+    assert after.files == before.files
+    assert not after.directories_held_since(before)
+
+
+def test_a_replaced_directory_around_the_same_input_is_not_held(tmp_path):
+    def replace(root):
+        parked = (root / "project").rename(root / "parked")
+        (root / "project").mkdir()
+        (parked / "inc").rename(root / "project" / "inc")
+
+    before, after = _revision_around(tmp_path, replace)
+
+    assert not after.directories_held_since(before)
+
+
+def test_any_directory_stamp_counts_where_a_rename_may_not_leave_one(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(equiv_aux, "_RENAME_STAMPS_DIRECTORY", False)
+    before, after = _revision_around(
+        tmp_path, lambda root: (root / "unrelated").mkdir()
+    )
+
+    assert not after.directories_held_since(before)
 
 
 @needs_yosys
