@@ -26,6 +26,11 @@ from ._provenance import content_hash
 from .extract import SPICE_GLOBAL_GROUND_NODE
 from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_runset_flags import RUNSET_ENGINE
+from .extract_substrate_global import (
+    GlobalPortRenames,
+    substrate_node_scope,
+    with_deck_nodes,
+)
 from .pex_body_bias import _COMBINED_BODY_BIAS, _body_bias_report, _combine_body_bias
 
 #: ``parasitics.integrity`` counters that are sums across extractions
@@ -118,10 +123,11 @@ def _combine_parasitics(blocks: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         block["substrate_dc_tie"] for block in blocks if block.get("substrate_dc_tie")
     ]
     if ties:
-        combined["substrate_dc_tie"] = {
-            **ties[0],
-            "nets": [net for tie in ties for net in tie["nets"]],
-        }
+        tied = [net for tie in ties for net in tie["nets"]]
+        combined["substrate_dc_tie"] = {**ties[0], "nets": tied}
+        if any("scope" in net for net in tied):
+            # Issue #11838: the tops can differ, so not the first top's value.
+            combined["substrate_dc_tie"]["node_scope"] = substrate_node_scope(tied)
     summaries = [
         block["integrity"]
         for block in blocks
@@ -144,6 +150,7 @@ def _combine_extract_reports(
     *,
     netlist_path: str,
     netlist_sha256: str | None,
+    port_renames: GlobalPortRenames | None = None,
 ) -> dict[str, Any]:
     """One synthetic ``run_extract`` report describing the *combined*
     extracted netlist a multi-top run simulated (issue #5494).
@@ -176,7 +183,8 @@ def _combine_extract_reports(
       clean first top and a flagged second top must not combine to a clean
       top-level field -- the combined netlist really is missing the second
       top's devices, and that limit disclosure is the field's whole job.
-    - ``parasitics`` is :func:`_combine_parasitics`.
+    - ``parasitics`` is :func:`_combine_parasitics`, after ``port_renames``
+      (per top) marks the ties whose deck node differs from their net name.
     - Everything else -- the flag echoes (``label_layers``,
       ``device_models``, ``rename_declared_pins``, ``pin_ties``, ``pdk``) and
       ``provenance`` -- is the first top's. Those are this run's own inputs,
@@ -204,9 +212,14 @@ def _combine_extract_reports(
         unsupported.extend(report.get("unsupported_devices") or [])
     if any("unsupported_devices" in report for report in reports):
         combined["unsupported_devices"] = unsupported
-    combined["parasitics"] = _combine_parasitics(
-        [report.get("parasitics") or {} for report in reports]
-    )
+    blocks = [report.get("parasitics") or {} for report in reports]
+    if port_renames:
+        combined["global_port_renames"] = port_renames
+        blocks = [
+            with_deck_nodes(block, port_renames.get(report["top"].lower(), {}))
+            for report, block in zip(reports, blocks, strict=True)
+        ]
+    combined["parasitics"] = _combine_parasitics(blocks)
     if any(report.get("engine") == RUNSET_ENGINE for report in reports):
         combined[_COMBINED_BODY_BIAS] = _combine_body_bias(
             [_body_bias_report(report) for report in reports]

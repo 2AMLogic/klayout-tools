@@ -39,25 +39,6 @@ def net_probe_regions(
     return regions
 
 
-def role_layers(
-    metals: Sequence[tuple[int, int]], poly: tuple[int, int] | None
-) -> dict[str, tuple[int, int]]:
-    """``{role: (layer, datatype)}`` of the metal roles and, when the deck
-    has one, ``poly``."""
-    gds_by_role = {f"metal{i}": pair for i, pair in enumerate(metals)}
-    if poly is not None:
-        gds_by_role["poly"] = poly
-    return gds_by_role
-
-
-def split_roles(roles: Mapping[int, str]) -> tuple[dict[int, str], dict[int, str]]:
-    """``(stack, poly)``: the identified metal layers apart from the
-    identified poly layers. Poly is a fallback for a net with no metal
-    (issue #11841), so the two are probed under different rules."""
-    stack = {layer: role for layer, role in roles.items() if role != "poly"}
-    return stack, {layer: "poly" for layer, role in roles.items() if role == "poly"}
-
-
 def join_probe_regions(
     lvs: Any,
     net: Any,
@@ -65,11 +46,18 @@ def join_probe_regions(
     uncertain: Mapping[int, Sequence[str]],
     landings: Mapping[int, Any],
     poly: Mapping[int, str],
+    channel: Any,
 ) -> dict[int, Any]:
     """The regions to probe for ``net``: its metal stack or, only when that
-    is empty, its identified poly. A bare poly gate line has nothing in the
-    stack; a net with metal is never probed on poly."""
+    holds nothing, its identified poly (issue #11841). A bare poly gate line
+    has nothing in the stack; a net with metal is never probed on poly.
+
+    No poly point is taken over ``channel``, the source's diffusion: the
+    geometry under a gate there belongs to the source, drain and substrate
+    nets as much as to the gate.
+    """
     regions = net_probe_regions(lvs, net, stack, uncertain, landings)
-    if not regions and poly:
-        regions = net_probe_regions(lvs, net, poly, {}, {})
+    if poly and all(region.is_empty() for region in regions.values()):
+        found = net_probe_regions(lvs, net, poly, {}, {})
+        regions = {layer: region - channel for layer, region in found.items()}
     return regions

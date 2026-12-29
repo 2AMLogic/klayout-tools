@@ -83,6 +83,16 @@ the circuit to omit whole islands. Containment of at least 99 % of the
 runset area identifies *candidate* metal roles. A match requires exactly one
 candidate, equal island geometry, and no equally good non-metal source.
 This distinguishes a via inside a pad from the metal that surrounds it.
+
+An exact copy of a metal on another layer/datatype is such an equally good
+source (issue #11907). Nothing in the database says which of the two an
+anonymous layer came from, and neither an unnamed source mask nor its absence
+as a named database layer is evidence, because derived layers lose that
+identity. The nets stay withheld, and the report names every fitting pair
+(`coincident_layers`). The one way to set a copy aside is the user's explicit
+`correspondence_ignore_layers` declaration in the parasitics file. It is
+refused for a pair the deck reads or the database itself connects (shapes or
+text labels), and it is echoed in the report.
 The deck also connects its contact layer directly to the first metal.
 For a runset contact with known stream provenance, probe the intersection
 of the contact and that metal landing. This exposes a missing contact
@@ -92,18 +102,22 @@ connection on the runset side, including a fragment with only a contact.
 line carries neither metal nor a contact landing, so the rule above gave it
 no probe, and a `--pins` port on it could never bind. Such a net — and only
 such a net — is probed on its **poly** instead: one strictly interior point
-on every polygon it holds on a runset layer identified as the deck's poly.
-A net with metal keeps its metal probes alone. This stays sound under R1,
-whose channel zone (`activ ∧ poly`) lies inside the gate and the substrate
-clusters of either engine by construction: that zone is carried on
-*device* layers (on the pinned IHP runset the substrate cluster holds the
-NMOS channel under the bar on its p-active layer), and those layers are
-never a source of points. Poly is identified as the metals are — stream
-layer/datatype, or an anonymous layer whose complete islands reproduce the
-source poly mask — and a layer that merely lies inside the mask without
-reproducing its islands (a derived gate strip, `GatPoly ∧ Activ`) is left
-unprobed rather than guessed. Poly geometry that disagrees with the source
-withholds poly alone, never the metal join. Measured on the pinned
+on every piece, outside the source's diffusion, of the polygons it holds on
+a runset layer identified as the deck's poly. A net with metal keeps its
+metal probes alone. This stays sound under R1, whose channel zone
+(`activ ∧ poly`) lies inside the gate and the substrate clusters of either
+engine by construction: that zone is carried on *device* layers (on the
+pinned IHP runset the substrate cluster holds the NMOS channel under the bar
+on its p-active layer), those layers are never a source of points, and no
+poly point is taken over diffusion either. Poly is identified by its stream
+layer/datatype, or as an anonymous layer that fits no metal and whose
+complete islands reproduce the source poly mask and no other source mask. A
+layer that merely lies inside the mask without reproducing its islands (a
+derived gate strip, `GatPoly ∧ Activ`) is left unprobed rather than guessed,
+and so is one that a second source layer fits equally. Poly geometry that
+disagrees with the source withholds poly alone, never the metal join.
+Metal identification is untouched: poly is never weighed as a metal
+candidate. Measured on the pinned
 `sg13cmos5l.lvs` (`0d91cb6e…`, KLayout 0.30.12), which stores all 117
 layers anonymously: the bare gate's layer is identified by its islands,
 its cluster matches `X` through poly alone, the substrate cluster is

@@ -24,6 +24,7 @@ from .sim_batch import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_capacity import CapacityWait
+from .sim_batch_job_timeout import deck_serial_ceiling_warning
 from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
 
 
@@ -152,21 +153,8 @@ def plan_batch_job(
             and job_ceiling["exceeds_ceiling"]
             and config.job_timeout_s is None
         ):
-            overhead = job_ceiling["overhead_s"]
-            ceiling = config.max_job_seconds
-            remedy = (
-                f"lower the sum of decks[].timeout_s to at most {ceiling - overhead:g}s"
-                if ceiling > overhead
-                else "the startup overhead alone leaves no time for decks[].timeout_s"
-            )
-            job_ceiling["warning"] = (
-                f"batch job bound {job_ceiling['job_bound_s']:g}s "
-                f"(serial upper bound: sum of decks[].timeout_s {timeout_s:g}s "
-                f"+ {overhead:g}s startup) "
-                f"exceeds the fleet's whole-job ceiling of {ceiling:g}s "
-                f"(max_job_seconds from {config.max_job_seconds_source}). A job still "
-                f"running at the ceiling is killed and reported batch_job_timeout. "
-                f"{remedy}"
+            job_ceiling["warning"] = deck_serial_ceiling_warning(
+                job_ceiling, config, timeout_s
             )
         job_ceiling["image_profile"] = config.image_profile or "sim"
         instance_memory = assess_instance_memory(

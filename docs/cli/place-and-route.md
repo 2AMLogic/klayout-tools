@@ -1209,7 +1209,10 @@ kept it, within one unit of the coarsest dbu; `pdn_missing_layers` lists the
 layers where it does not (`"<layer>/<datatype>"`), and any measured strap
 layer that could not be compared, by name. If the reader drops a declared
 via, the comparison reports the supply and missing cut. Use point-before-via
-syntax such as `NEW M2 100 + SHAPE STRIPE ( 200 2600 ) V1`.
+syntax such as `NEW M2 100 + SHAPE STRIPE ( 200 2600 ) V1`. DEF is
+token-based: `END <section>`, or the next section's header, may share a line
+with the statement before it. A section header itself (`SPECIALNETS 2 ;`)
+must be on one line.
 
 `verified_grid_nets` lists the special nets with a drawn strap extending
 beyond the via pads and a drawn via cut on a technology LEF `CUT` layer
@@ -10085,7 +10088,7 @@ fail not at all but silently:
 | A `signed` port/wire qualifier (`output signed [15:0] sample;`) | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's Verilog reader rejects the keyword outright, at the **floorplan** stage | The qualifier, the 1-based netlist line, the offending line, and the `$signed(...)`-cast fix |
 | A bare `x`-valued constant (`assign \foo$func$..o = 5'hxx;`) | `[ERROR DRT-0305] Net zero_ of signal type GROUND is not routable by TritonRoute` — after floorplan, placement **and** CTS have all already succeeded, so it costs a full route attempt to discover | The literal, the 1-based netlist line, the offending line, and the re-synthesize fix |
 | A behavioural statement — `reg`, `always`, or the SystemVerilog `always_ff` / `always_comb` / `always_latch` / `initial` (issues #5792, #6274). The headline case is how `write_verilog` renders a latch that survived synthesis unmapped because the library has no latch cell | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's structural reader cannot read behavioural statements, pointing at the offending line, at the **floorplan** stage | Always the construct, the 1-based netlist line and the offending line. The **cause** depends on the evidence: when the netlist carries Yosys's unmapped-latch rendering (an `always @*` block whose body is a bare `if (...)`, cited by line) it is the latch-has-no-library-cell cause (cross-referencing the synthesize response's `structural.unexpected_latches` / `instance_counts_by_type` `$_DLATCH_*_` counts) and its fix; otherwise it is the generic "behavioural Verilog, not a structural netlist — did you pass RTL instead of `klt synthesize`'s `netlist_path`?" |
-| An open input (issue #11674) — an instance **input** pin no connection names (the instantiation omits it, or writes `.PORT()`), or a net that cells read and nothing drives | Nothing fails: the pin has no net, so OpenROAD routes every other net and the report says `unrouted_net_count: 0` and `route_drc_violation_count: 0` while the pin floats. In a four-state gate simulation every reader of the net is `x`. | Every finding by module, instance, cell and port (or by net and its undriven bits), each with its 1-based netlist line, and the fix: connect the port in the RTL or tie it there on purpose, then re-run `klt synthesize` |
+| An open input (issue #11674) — an instance **input** pin no connection names (the instantiation omits it, or writes `.PORT()`), or an undriven bit that reaches a cell input or module output/inout directly or through assignments | Nothing fails: the pin has no net, so OpenROAD routes every other net and the report says `unrouted_net_count: 0` and `route_drc_violation_count: 0` while the pin floats. In a four-state gate simulation every reader of the net is `x`. | Every finding by module, instance, cell and port (or by net and its undriven bits), each with its 1-based netlist line, and the fix: connect the port in the RTL or tie it there on purpose, then re-run `klt synthesize` |
 
 The open-input scan runs where the first three do not: after the standard-cell
 and macro LEFs have resolved, because it needs each cell's pin directions,

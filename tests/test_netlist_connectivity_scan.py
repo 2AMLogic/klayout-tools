@@ -13,6 +13,8 @@ The netlists below are the shapes `write_verilog` and a hand edit produce;
 
 from __future__ import annotations
 
+import pytest
+
 from klayout_tools.netlist_connectivity_scan import (
     CellPins,
     describe_finding,
@@ -308,6 +310,91 @@ endmodule
 """
 
     assert _kinds(_scan(text)) == ([], [("top", "f", [])], ["mystery"])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "wire [1:0] x; wire unused_x; assign x[0] = a; assign unused_x = x[1];",
+        "wire g; wire d1 = g; wire d2; assign d2 = d1;",
+        "wire g, p, q; assign p = q & g; assign q = p;",
+        "wire [31:0] bar_ext; assign bar_ext[31:9] = {23{bar_ext[8]}};",
+        "wire [31:0] stored_d, live; wire [1:0] addr; "
+        "assign stored_d = {live[31:2], addr[1:0]};",
+    ],
+)
+def test_assigns_and_initializers_with_no_live_load_are_silent(body):
+    assert _kinds(
+        _scan(f"module top(input a, output y); {body} assign y = a; endmodule")
+    ) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    "sink",
+    ["inv u (.I(q), .O(y));", "assign y = q;", "assign io = q;"],
+)
+def test_only_live_reads_in_a_chain_or_cycle_count(sink):
+    text = f"""\
+module top(output y, inout io);
+  wire [3:0] source;
+  wire dead = source[1];
+  wire p, q;
+  assign p = q | source[1];
+  assign q = p;
+  {sink}
+endmodule
+"""
+    assert _scan(text)["undriven_nets"] == [
+        {
+            "kind": "undriven_net",
+            "module": "top",
+            "net": "source",
+            "bits": [1],
+            "line": 5,
+        }
+    ]
+
+
+def test_reading_a_different_bit_does_not_make_a_self_extension_live():
+    text = """\
+module top(input a, output y);
+  wire [31:0] bar_ext;
+  assign bar_ext[0] = a;
+  assign bar_ext[31:9] = {23{bar_ext[8]}};
+  assign y = bar_ext[0];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+    assert _kinds(_scan(text.replace("y = bar_ext[0]", "y = bar_ext[31]"))) == (
+        [],
+        [("top", "bar_ext", [8])],
+        [],
+    )
+
+
+def test_selected_bit_through_whole_bus_and_concatenation_aliases():
+    text = """\
+module top(output y);
+  wire [0:7] alias_bus = packed_bus;
+  wire [7:0] packed_bus;
+  wire [3:0] source;
+  assign packed_bus = {2{1'b0, source[1:0], source[3]}};
+  assign y = alias_bus[5];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "source", [1])], [])
+
+
+def test_unknown_pin_roles_keep_their_aliases_live():
+    text = """\
+module top();
+  wire g, alias1, alias2;
+  assign alias1 = g, alias2 = g;
+  mystery u (.P(alias1));
+  inv v (.I(1'b0), .O(), .EXTRA(alias2));
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "g", [])], ["mystery"])
 
 
 def test_only_modules_under_the_top_are_scanned():

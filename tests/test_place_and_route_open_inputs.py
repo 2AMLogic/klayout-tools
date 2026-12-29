@@ -120,7 +120,7 @@ def test_reject_names_the_omitted_pin_by_module_instance_and_line(
 
     message = str(excinfo.value)
     assert "has 1 input pin(s) with no connection" in message
-    assert "net(s) that cells read" not in message
+    assert "undriven net(s)" not in message
     assert (
         "module 'sub', instance 'u0' ('sky130_fd_sc_hd__nand2_1'), port 'B' (line 3)"
         in message
@@ -136,7 +136,7 @@ def test_reject_names_an_undriven_net_by_name(tmp_path, monkeypatch):
         reject_open_inputs(str(tmp_path / "gcd_synth.v"), "gcd", lef)
 
     message = str(excinfo.value)
-    assert "has 1 net(s) that cells read and nothing drives" in message
+    assert "has 1 undriven net(s) with live loads" in message
     assert "module 'gcd', net 'u_sub.n' (line 3)" in message
 
 
@@ -147,8 +147,7 @@ def test_reject_reports_both_kinds_in_one_message(tmp_path, monkeypatch):
         reject_open_inputs(str(tmp_path / "gcd_synth.v"), "gcd", lef)
 
     assert (
-        "has 1 input pin(s) with no connection and 1 net(s) that cells read "
-        "and nothing drives"
+        "has 1 input pin(s) with no connection and 1 undriven net(s) with live loads"
     ) in str(excinfo.value)
 
 
@@ -158,6 +157,23 @@ def test_connected_pins_and_supply_pins_omitted_pass(tmp_path, monkeypatch):
     _, lef = _setup(tmp_path, monkeypatch, _CLEAN_NETLIST)
 
     reject_open_inputs(str(tmp_path / "gcd_synth.v"), "gcd", lef)
+
+
+def test_dead_alias_passes_preflight_until_it_feeds_an_output(tmp_path, monkeypatch):
+    text = """\
+module gcd(input a, output y);
+  wire floating, unused_alias;
+  assign unused_alias = floating;
+  assign y = a;
+endmodule
+"""
+    _, lef = _setup(tmp_path, monkeypatch, text)
+    path = tmp_path / "gcd_synth.v"
+    reject_open_inputs(str(path), "gcd", lef)
+
+    _write(path, text.replace("y = a", "y = unused_alias"))
+    with pytest.raises(PlaceAndRouteError, match="net 'floating'"):
+        reject_open_inputs(str(path), "gcd", lef)
 
 
 def test_macro_pins_come_from_the_macro_lef_under_the_request_cell_name(

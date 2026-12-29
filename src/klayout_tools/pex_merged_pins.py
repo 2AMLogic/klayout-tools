@@ -90,8 +90,8 @@ _NO_PROBE = (
     "side. The correspondence probes a runset net on its identified metal, its "
     "contact landings, or, when it has neither, its identified poly. This net's "
     "runset counterpart has no metal or contact landing, and either no "
-    "identified poly or none the curated deck reads as a conductor. Give the "
-    "net a metal landing or a contact."
+    "identified poly outside the diffusion or none the curated deck reads as a "
+    "conductor. Give the net a metal landing or a contact."
 )
 
 _FRAME_MISMATCH = (
