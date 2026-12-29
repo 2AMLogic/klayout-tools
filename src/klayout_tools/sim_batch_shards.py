@@ -20,6 +20,7 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
 from .sim_batch_errored_retry import MAX_ATTEMPTS
 from .sim_batch_launch_seen import observed_state, record_observed_launch
+from .sim_batch_refusal import refuse_retired_map
 from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     _canonical_sha256,
     corner_request_sha256,
@@ -419,6 +420,7 @@ def attach_batch_shards(
         hosts = int(document["hosts"])
         stored = str(document["fingerprint"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        refuse_retired_map(manifest_path, exc, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
         raise SimError(
             sim_batch_shard_fingerprint.unreadable_message(
                 manifest_path, exc, attach=True

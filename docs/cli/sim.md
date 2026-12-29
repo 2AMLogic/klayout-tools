@@ -3147,6 +3147,15 @@ compared on attach, while a changed `remote.hosts` in the request file is a
 `request_sha256` mismatch naming `remote`. `--collect-partial` takes such a
 map too.
 
+A run that completes retires its shard map and keeps the results in
+`batch-complete.json` beside it. An `--attach` of that map's old path collects
+nothing ([#12139](https://github.com/2AMLogic/klayout-tools/issues/12139)): it
+fails with `error.code: "resume_fingerprint_mismatch"`, names the record, and
+gives the `--resume -o DIR` command that re-reports it for the same request,
+overrides and `--report-out`. That command reads the record locally and
+refuses one written for another request or circuit. Without a record beside it,
+a missing map is reported as unreadable.
+
 **Worked example: a 135-unit grid** ([#4878](https://github.com/2AMLogic/klayout-tools/issues/4878)).
 A job is capped by the whole-job ceiling (`max_job_seconds`, default `3600`
 s), and a job's units run back to back at up to `options.timeout_s` each, so

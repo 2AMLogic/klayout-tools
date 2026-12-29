@@ -138,6 +138,37 @@ class BatchLaunchUnknown(BatchError):
         )
 
 
+class ShardMapRetired(SimError):
+    """``--attach <shard map>`` of a map that is gone beside a completion record
+    (issue #12139). Attach reports nothing from the record: ``--resume`` does,
+    after checking that it was written for this request and circuit."""
+
+    def __init__(self, manifest_path: str, record: str, *, code: str) -> None:
+        self.directory = os.path.dirname(manifest_path) or "."
+        super().__init__(
+            f"--attach: shard map {manifest_path} does not exist, and {record} "
+            "holds the results of a completed run (a run that completes retires "
+            "its shard map); nothing was collected. Report them with --resume -o "
+            f"{self.directory}, which first checks that they belong to this "
+            "request and circuit.",
+            code=code,
+            carried=(manifest_path, record, self.directory),
+        )
+
+    def sim_recovery(self, request: str, options: Mapping[str, Any]) -> str:
+        return f"Run `{batch_resume_command(request, self.directory, options)}`."
+
+
+def refuse_retired_map(manifest_path: str, exc: Exception, *, code: str) -> None:
+    """Raise :class:`ShardMapRetired` when ``exc`` says ``manifest_path`` is
+    gone and its directory holds a completion record; else return."""
+    from .sim_batch_complete import record_path  # deferred: it imports the caller
+
+    record = record_path(os.path.dirname(manifest_path))
+    if isinstance(exc, FileNotFoundError) and os.path.isfile(record):
+        raise ShardMapRetired(manifest_path, record, code=code) from exc
+
+
 # Request overrides that an attach may need to match the submitted job.
 _ATTACH_FLAGS = (
     ("backend", "--backend"),
@@ -165,14 +196,32 @@ def batch_attach_command(
     if not target.endswith(".json"):
         # The request can declare more hosts even if the run followed one job.
         options = {**options, "hosts": 1}
-    for field, flag in _ATTACH_FLAGS:
+    argv.extend(_flag_argv(_ATTACH_FLAGS, options))
+    argv.extend(f"--attach-deck={deck_id}" for deck_id in deck_ids)
+    return shell_join(argv)
+
+
+def batch_resume_command(
+    request: str, directory: str, options: Mapping[str, Any]
+) -> str:
+    """The command that reports a completed run from the record in
+    ``directory``, with an attach's overrides and report destinations."""
+    options = {**options, "backend": "batch", "artifacts_dir": directory}
+    flags = (*_ATTACH_FLAGS, ("plot", "--plot"), ("report_out", "--report-out"))
+    return shell_join(["klt", "sim", request, "--resume", *_flag_argv(flags, options)])
+
+
+def _flag_argv(
+    flags: Sequence[tuple[str, str]], options: Mapping[str, Any]
+) -> list[str]:
+    argv: list[str] = []
+    for field, flag in flags:
         value = options.get(field)
         if value is True:
             argv.append(flag)
         elif value is not None and value is not False:
             argv.extend((flag, str(value)))
-    argv.extend(f"--attach-deck={deck_id}" for deck_id in deck_ids)
-    return shell_join(argv)
+    return argv
 
 
 def shell_arg(value: str) -> str:
@@ -234,6 +283,8 @@ def sim_launch_error(
     exc: BaseException, request: str, options: Mapping[str, Any]
 ) -> tuple[str, dict[str, Any]]:
     """Return the recovery suffix and additional ``error`` fields for sim."""
+    if isinstance(exc, ShardMapRetired):
+        return f" {exc.sim_recovery(request, options)}", refusal_fields(exc)
     cause: BaseException | None = exc
     while isinstance(cause, (SimError, BatchError)) and cause.code == LAUNCH_UNKNOWN:
         if isinstance(cause, BatchLaunchUnknown):
