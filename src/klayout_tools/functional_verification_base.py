@@ -40,7 +40,7 @@ SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
 SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
 
 
-def with_root_before_annotator(build_args: list[str], module: str) -> list[str]:
+def _with_root_before_annotator(build_args: list[str], module: str) -> list[str]:
     """``build_args`` with ``-s module`` placed ahead of the annotation shim's.
 
     Icarus 13.0 reads every annotated ``INTERCONNECT`` delay in the time unit of

@@ -19,7 +19,7 @@ from klayout_tools.cli.functional_verification_cmd import _print_text
 from klayout_tools.functional_verification import run_functional_verification
 from klayout_tools.functional_verification_base import (
     SDF_BUILD_ARGS,
-    with_root_before_annotator,
+    _with_root_before_annotator,
 )
 from klayout_tools.functional_verification_sdf_input_race import (
     INPUT_RACE_LOG,
@@ -255,7 +255,7 @@ def test_clock_is_traced_back_to_its_port(tmp_path: Path) -> None:
 
 
 def test_a_monitor_root_is_elaborated_before_the_annotation_shim() -> None:
-    args = with_root_before_annotator([*SDF_BUILD_ARGS, "-T", "typ"], "watch")
+    args = _with_root_before_annotator([*SDF_BUILD_ARGS, "-T", "typ"], "watch")
     assert args == [
         "-gspecify",
         "-ginterconnect",
@@ -266,7 +266,7 @@ def test_a_monitor_root_is_elaborated_before_the_annotation_shim() -> None:
         "-T",
         "typ",
     ]
-    assert with_root_before_annotator(["-s"], "watch") == ["-s", "-s", "watch"]
+    assert _with_root_before_annotator(["-s"], "watch") == ["-s", "-s", "watch"]
 
 
 # --------------------------------------------------------------------------- #

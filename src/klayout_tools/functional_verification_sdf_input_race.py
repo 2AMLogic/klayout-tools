@@ -29,7 +29,7 @@ from typing import Any
 
 from . import sdf_syntax
 from ._text import read_text
-from .functional_verification_base import with_root_before_annotator
+from .functional_verification_base import _with_root_before_annotator
 from .functional_verification_hdl_units import _verilog_time_units
 from .functional_verification_sdf_instance import _sdf_scope_and_ports
 from .functional_verification_sdf_rename import _sdf_divider, _split_sdf_path
@@ -377,7 +377,7 @@ def prepare_sdf_monitors(
     with open(module_path, "w", encoding="utf-8") as handle:
         handle.write(_monitor_text(samples, inputs, log_path))
     sdf["input_race_plan"] = (samples, log_path)
-    build_args = with_root_before_annotator(build_args, INPUT_RACE_MODULE)
+    build_args = _with_root_before_annotator(build_args, INPUT_RACE_MODULE)
     return [*sources, module_path], build_args
 
 
