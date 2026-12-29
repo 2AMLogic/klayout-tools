@@ -5,8 +5,9 @@ PDK variant's own LVS option selection does not build. The evidence is read
 from the variant itself -- the LVS runner's ``-rd`` switch bindings per
 variant and the option-controlled ``extract_devices`` declarations in the
 runset's rule decks -- so these builders fabricate that exact shape, trimmed
-to the two option families the installed gf180mcuD runset carries (the
-high-sheet-rho poly resistor and the MiM density).
+to the two ``case``-switched families of the installed gf180mcuD runset (the
+high-sheet-rho poly resistor and the MiM density); its ``unless``-gated metal
+resistors (#10341) are ``GATED_METAL_RESISTORS``, appended by the tests of them.
 """
 
 from __future__ import annotations
@@ -56,7 +57,7 @@ def build_switches(arguments, layout_path, netlist_path):
     elif arguments["--variant"] == "D":
         switches["metal_top"] = "11K"
         switches["mim_option"] = "B"
-        switches["metal_level"] = "5LM"
+        switches["metal_level"] = "{metal_level}"
         switches["poly_res"] = "{poly_res}"
         switches["mim_cap"] = "{mim_cap}"
     else:
@@ -160,6 +161,39 @@ RES_EXTRACTION = (
     "                { 'R' => rm1_res, 'C' => metal1_con })\n"
 )
 
+#: One intermediate-metal resistor of the installed ``res_extraction.lvs``
+#: (#10341): gated on the metal stack by an ``unless`` comparing ``METAL_LEVEL``
+#: to the stacks that stop below it, rather than switched by a ``case``.
+#: ``{excluded}`` is the condition after ``unless``.
+_GATED_RESISTOR = """\
+
+unless METAL_LEVEL == {excluded}
+  # RM{level}
+  logger.info('Extracting RM{level} device')
+  extract_devices(resistor('rm{level}', 0.09, NResistor),
+                  {{ 'R' => rm{level}_res, 'C' => metal{level}_con }})
+end
+"""
+
+#: ``rm2``..``rm5`` as the installed deck gates them, to follow ``RES_EXTRACTION``'s
+#: unconditional ``rm1``: a third option family, left out of the default
+#: install so the ``case``-only tests keep their two.
+GATED_METAL_RESISTORS = (
+    _GATED_RESISTOR.format(level=2, excluded="'2LM'")
+    + "\n"
+    + _GATED_RESISTOR.format(level=3, excluded="'3LM' || METAL_LEVEL == '2LM'")
+    + "\n"
+    + _GATED_RESISTOR.format(
+        level=4, excluded="'4LM' || METAL_LEVEL == '3LM' || METAL_LEVEL == '2LM'"
+    )
+    + "\n"
+    + _GATED_RESISTOR.format(
+        level=5,
+        excluded="'5LM' || METAL_LEVEL == '4LM' || METAL_LEVEL == '3LM'"
+        " || METAL_LEVEL == '2LM'",
+    )
+)
+
 #: One ``when`` value of the MiM-density case: the capacitor it extracts.
 _MIM_BRANCH = """\
 when '{value}'
@@ -192,13 +226,14 @@ end
 """
 
 
-def runner_with(**bindings: str) -> str:
+def runner_with(metal_level: str = "5LM", **bindings: str) -> str:
     """``RUNNER`` with variant D's bindings for the named options moved
-    (``runner_with(poly_res="2k")``); unbound options keep ``1k``/``2``."""
+    (``runner_with(poly_res="2k")``); unbound options keep ``1k``/``2``, and
+    variant D keeps ``metal_level=5LM`` unless ``metal_level`` says otherwise."""
     text = RUNNER
     for key, value in {"poly_res": "1k", "mim_cap": "2", **bindings}.items():
         text = text.replace("{" + key + "}", value)
-    return text
+    return text.replace("{metal_level}", metal_level)
 
 
 def wired(text: str, call: str = "build_switches(arguments)") -> str:

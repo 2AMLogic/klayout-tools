@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import (
     sim_batch_launch_record,
+    sim_batch_never_launched,
     sim_batch_observer,
     sim_batch_receipt,
 )
@@ -26,6 +27,7 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
+from .sim_batch_corner_jobs import AttachEvidence
 from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
 from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
 from .sim_batch_runner_version import newly_launched_version_refusal
@@ -416,7 +418,7 @@ def _resume_one_job(
             **job_kwargs,
         )
 
-    if sim_batch_launch_record.never_launched(config, resume_job):
+    if sim_batch_never_launched.never_launched(config, resume_job):
         result = sim_batch_launch_record.relaunch(
             os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
             resume_job,
@@ -436,6 +438,7 @@ def attach_recorded_job(
     *,
     config: _ConfigT,
     job_id: str,
+    attach_evidence: AttachEvidence,
     corner_points: list[Any],
     netlist_path: str,
     batch_netlist: BatchNetlist,
@@ -447,7 +450,7 @@ def attach_recorded_job(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """``--attach <job_id>`` on an unsharded request (issue #2978): verify the
+    """``--attach <job_id>`` on a job or shard (issue #2978): verify the
     request against the local submit receipt -- its request digest, top-deck
     digest and, since issue #8400, include-closure key, each before any poll,
     collection or launch -- then collect the job without submitting it.
@@ -480,6 +483,7 @@ def attach_recorded_job(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
             attach=True,
+            attach_evidence=attach_evidence,
             batch_netlist=batch_netlist,
             recorded_submission=mapped_submission(artifacts_dir, job_id),
         )

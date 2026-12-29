@@ -8,7 +8,7 @@ digital engine class — Yosys + OpenROAD — RTL→GDS as a first-class `klt`
 flow").
 
 ```
-klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--wait-for-capacity SECONDS] [--from-def DEF | --eco ECO] [--format text|json]
+klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--wait-for-capacity SECONDS] [--from-def DEF [--gds GDS] | --eco ECO] [--format text|json]
 ```
 
 This is the build phase carried by two accepted Phase 1 documents — read
@@ -45,6 +45,13 @@ Like `klt synthesize`/`klt lvs`/`klt sim`, `klt place-and-route` takes a
 - `--from-def <DEF>` — run *only* the DEF→GDS merge on an existing routed
   DEF (no OpenROAD stage). See
   [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def-issue-7721).
+- `--gds <GDS>` — with `--from-def`: the committed GDS the routed DEF is
+  asserted to describe, compared instance-by-instance so the response can
+  serve as T1 item 11's PDN evidence for that GDS. See
+  [T1 item-11 evidence from a committed routed DEF](#t1-item-11-evidence-from-a-committed-routed-def---gds-issue-11569).
+- `--erc-spec <SPEC>` — with `--from-def --gds`: the `klt erc` supply spec of
+  that GDS, used to record which supply each power strap is on. Item 11
+  requires it.
 - `--eco <ECO>` — apply a caller-listed edit set to an already-routed ODB or
   DEF incrementally and measure the repaired design (issue #11364). See
   [Incremental post-route repair (`--eco`)](#incremental-post-route-repair---eco-issue-11364).
@@ -1020,17 +1027,21 @@ stage's own OpenSTA checkpoint, which only a placement run produces. So is
 one setting `macro_views`: those views are written from the routed
 database.
 
-**Response.** `status`, `hdl_toplevel`, `def_path` (the supplied DEF),
-`gds_path`, `gds_dbu_um`, and the merge's own report fields — `layer_map`,
-`def_net_names`, `min_area_repair`, `via_pad_trim` (with
+**Response.** `status`, `hdl_toplevel`, `stage_reached` (`"merge"` — no
+flow stage ran), `def_path` (the supplied DEF), `gds_path`, `gds_dbu_um`,
+the `power` block measured from the DEF, and the merge's own report fields —
+`layer_map`, `def_net_names`, `min_area_repair`, `via_pad_trim` (with
 `tip_check.router_fill_scan`), `power_stack_repair`, `m4_grid_repair`,
 `pin_conductor` —
 all in the same shape a route-stage run reports them. The additive
 `from_def` block reports the actual merge inputs (`tech_lef`, `cell_lef`,
 `cell_gds`, `macro_lefs`, `macro_gds`) together with the supplied DEF's
 `def_content_hash`, so a consumer can pin which committed routing a report
-graded. Routing, stage timing and ODB metrics are absent: they exist only
-when a placement run produced them.
+graded, and — with `--gds` — its `gds` sub-block, the correspondence to the
+committed GDS (next section). Routing, stage timing and ODB metrics are
+absent: they exist only when a placement run produced them. The response is
+a `place-and-route` envelope (`stage_reached` + `power`), so `klt signoff`
+classifies it as that kind.
 
 **Errors** (exit 1, existing checks): a missing `--from-def` file, an
 unresolvable PDK/LEF pair, a missing standard-cell GDS view, or a DEF that
@@ -1039,7 +1050,10 @@ statement — a stray `;` with no tokens before it since the previous `;`,
 which the reference flow rejects — is refused before the merge with a
 message naming the DEF and the line, and no GDS is written; `;` inside a
 `#` comment or a `"…"` string does not count (issue #8289). `--from-def` is
-mutually exclusive with `--check`, `--rerun`, `--resume` and `--backend`.
+mutually exclusive with `--check`, `--rerun`, `--resume` and `--backend`;
+`--gds` requires `--from-def`, and refuses a missing file or the merge's own
+output path. `--erc-spec` requires `--gds`, and refuses a missing or invalid
+spec.
 
 **Comparing the original and regenerated stream with the same deck** — the
 post-hoc repair-validation workflow:
@@ -1072,6 +1086,171 @@ edit are in [ASAP7: deck violations that remain after a successful
 route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122).
 `tip_check` is a targeted measurement, not a deck run, so the packaged deck
 on the `_from_def` GDS remains the verdict.
+
+### T1 item-11 evidence from a committed routed DEF (`--gds`, issue #11569)
+
+An RTL-flow digital block routed by a standalone OpenROAD script — not by
+`klt place-and-route` — already has what T1 item 11 ("Power delivery
+(structural)", [`design-evidence-tiers.md`](../design-evidence-tiers.md))
+needs to see: a routed DEF carrying its PDN, the GDS merged from it, and —
+once `klt erc` and `klt lvs` have run on that GDS — the supply-ERC and
+gate-level LVS reports the item cites. What it lacked was the PDN citation:
+item 11 read those facts only from a native `klt place-and-route` response's
+`power` echo, which describes a run `klt` drove, so the only way to obtain
+one was to re-route. `--from-def --gds` collects them from the artifacts
+that already exist:
+
+```
+# the PDN facts, measured from the committed routing and tied to the committed GDS
+klt place-and-route request.json --from-def artifacts/gcd.def --gds artifacts/gcd.gds \
+    --erc-spec erc_supply_spec.json --format json > artifacts/gcd_pdn.json
+# the two reports item 11 cites beside it, on that same GDS
+klt erc artifacts/gcd.gds erc_supply_spec.json --format json > artifacts/gcd_erc.json
+klt lvs artifacts/gcd_lvs_request.json --format json > artifacts/gcd_lvs.json
+```
+
+`klt lvs` takes a request document. A gate-level one names the GDS as
+`layout.file` and the routed Verilog as a `gate-level-verilog` reference
+(its paths resolve against the request's directory; `pin_order_files` and
+`abstract_cells` are described in [`lvs.md`](lvs.md)):
+
+```json
+{
+  "layout": {"file": "gcd.gds", "deck": "sky130", "top": "gcd",
+             "abstract_cells": ["sky130_fd_sc_hd__*"]},
+  "reference": {"netlist": "golden.v", "top": "gcd", "form": "gate-level-verilog",
+                "pin_order_files": ["sky130_fd_sc_hd.cdl"]},
+  "options": {"supply_nets": ["VPWR", "VGND"]}
+}
+```
+
+`klt erc` exits `4` where the PDK has no antenna-ratio table for the run; its
+report still carries the connectivity verdict item 11 reads.
+
+and the signoff manifest cites the response as item 11's `place-and-route`
+part beside those two reports:
+
+```json
+{
+  "block": "gcd",
+  "kind": "digital",
+  "evidence": {
+    "11": ["artifacts/gcd_erc.json", "artifacts/gcd_lvs.json", "artifacts/gcd_pdn.json"]
+  }
+}
+```
+
+The merge writes its own `<top>_from_def.gds` without rerouting. It copies
+each input once into a private temporary directory. The merge, power audit,
+geometry checks and hashes use those copies. The response records the
+original paths, so signoff can detect a later replacement.
+
+**Required inputs.** The routed DEF (its `COMPONENTS` carry the library's
+tap master when the library has one; its `SPECIALNETS`, the grid), the
+committed GDS merged from it, and the request document of the original run —
+or a trimmed one naming `hdl_toplevel` and `pdk.cell_library`, which is all
+the merge needs. Two optional request fields scope the measurement, and are
+the only `power`/`library` fields `--from-def` reads: `power.power_net` /
+`power.ground_net` name the supplies to grade (defaulting to `VDD`/`VSS`
+as a native run does; with no `power` block every `SPECIALNETS` entry is
+graded, so a further special net that is not part of the grid must be
+excluded by naming the supplies), and `library.tapcell` names the tap master
+for a library outside the built-in tables
+(`{"master": "<cell>", "distance_um": <n>}`), or is `null` for a library
+documented tapless.
+
+**The measured `power` block.** Not an echo of `request.power` — the
+facts item 11 grades, counted from the DEF (`power.evidence: "def"`, the
+same vocabulary as `power.placed.evidence`):
+
+- `pdn` is `true` only when every graded supply net is in `SPECIALNETS` and
+  carries a positive-width `STRIPE` run between distinct points and a PDN
+  via. A one-point via attachment, repeated points or a rail-only DEF
+  leaves `pdn` false when a supply has no other strap. Item 11 renders
+  `no_pdn`.
+- `tapcell_master` is the library's master only when the merge of the DEF
+  places instances of it (an `UNPLACED` component record places none, and
+  `placed.tapcells`/`endcaps`/`fillers` count the same instances), so a
+  tap-less DEF on a tapped library names none and item 11
+  renders `no_tapcell_master`; `tapless` is `true` only for a library
+  documented tapless (`sg13g2_stdcell`, or `library.tapcell: null`).
+- `straps[]` lists the stripe layers, in the DEF's own order; item 11
+  requires each to be in the cited ERC spec's stackup, both by name and by the
+  GDS layer/datatype the strap is drawn on
+  (`from_def.gds.strap_gds_layers`).
+- `power.placed` is the audit block every native run reports
+  ("Measured power delivery" below). Its wiring statement counts can include
+  via attachments. The `pdn` and `straps` fields use the actual runs.
+
+**The `from_def.gds` correspondence.** The merge reads the DEF through
+KLayout's LEF/DEF reader, so its top cell's instances are the DEF's
+`COMPONENTS` as that reader placed them — orientation and LEF origin
+included. `--gds` reduces that and the committed GDS's top cell (the cell
+named `hdl_toplevel`, else the file's one top-level cell; reported as
+`top_cell`) to multisets of `(master cell, orientation, magnification, position)`,
+positions quantised to the coarser of the two files' dbu, each element of an
+array reference counted, and via/DEF-fill cells skipped as routing.
+A non-quarter-turn rotation or non-unit magnification gives a mismatch.
+`def_instances`/`gds_instances` are the counts, and up to five `def_only` /
+`gds_only` placements name what each side alone holds when they differ.
+
+The comparison reads each special net separately. On every layer the DEF's
+`SPECIALNETS` draws (straps, rails, via pads and cuts), the committed GDS must cover that geometry as far as the merge
+kept it, within one unit of the coarsest dbu; `pdn_missing_layers` lists the
+layers where it does not (`"<layer>/<datatype>"`), and any measured strap
+layer that could not be compared, by name. If the reader drops a declared
+via, the comparison reports the supply and missing cut. Use point-before-via
+syntax such as `NEW M2 100 + SHAPE STRIPE ( 200 2600 ) V1`.
+
+`verified_grid_nets` lists the special nets with a drawn strap extending
+beyond the via pads and a drawn via cut on a technology LEF `CUT` layer
+in the committed stream, **joined to each other**: the strap must reach another
+conductor layer and its `FOLLOWPIN` rails through the net's vias, and the
+committed stream must not split any connected piece of the DEF's grid. The
+`+ SHAPE FOLLOWPIN` rails are how the DEF says where the cells' supply pins
+are, so a net that annotates none (or only zero-width ones) is not listed. Continuity is not sized by the dbu tolerance, so a one-dbu gap separates.
+A net that fails is listed in `pdn_missing_layers` as
+`"<net>: strap continuity"`.
+
+`strap_gds_layers` lists the `{"layer", "gds_layer"}` of every strap run found.
+
+A net's own routing cannot show which supply it is on: a standard cell's rail,
+which the DEF does not draw, can join a strap recorded as `VPWR` to ground.
+`--erc-spec` therefore runs `klt erc`'s labelled connectivity over the whole
+committed stream (the spec's `stackup`, `vias` and `devices`).
+`supply_bound_nets` lists the verified nets with a strap on the conductor
+labelled with their own name or a `same_net_as` alias; a conductor that also
+carries another, unaliased supply's label binds neither.
+`erc_spec_content_hash` is the spec's byte hash. Without `--erc-spec` the list
+is empty and the hash is `null`. A `klt erc --deck` device carve-out is not
+applied here: declare such bodies in the spec's `devices[]`.
+
+`matches_def` is `true` only when
+the placement multisets agree, neither is empty, and `pdn_missing_layers` is
+empty. Signal routing is **not** compared. The limits follow — a committed
+GDS that was flattened, that renamed its cells, or that was merged from a
+different placement or grid does not correspond. The committed GDS's
+`content_hash` is the byte hash of the file.
+
+**What `klt signoff` then checks**
+([`signoff.md`](signoff.md), "Item 11 is compound"): the response must carry
+`from_def.gds` with `matches_def: true`, its `top_cell` must be the `top`
+**both** the cited `erc` and `lvs` parts checked, and that GDS's
+`content_hash` must be their layout hash (`provenance.input.content_hash`) —
+so an ERC or LVS citation for another stream or cell, a DEF paired with an
+unrelated GDS, or a `--from-def` run without `--gds` each refuse the item
+(`def_gds_mismatch` / `def_gds_unverified`), with the cause under
+`detail.routed_def`. Every supply the ERC spec declares must also have a
+measured grid in `supply_bound_nets`, under its own name or a
+`same_net_as` alias (`no_pdn`), and `erc_spec_content_hash` must equal the
+cited `erc` part's `provenance.spec.content_hash` (`def_gds_unverified` when
+absent, `def_gds_mismatch` when it differs). Regenerate older reports that lack
+these fields with `--from-def --gds --erc-spec`. The DEF and the committed GDS are re-read at
+grading time, and one that no longer hashes to its recorded value is
+`stale_evidence`; one that cannot be read keeps the grade, as an unreadable
+layout does for a `drc` citation. `portable_paths` responses are resolved
+against the checkout root, and a `$PDK_ROOT/` token against this host's install. With the tie proven, the branch's native rules
+apply unchanged to the measured facts.
 
 ### Bisecting a slow pass from a committed routed DEF (issue #10927)
 
@@ -1198,7 +1377,9 @@ the before/after numbers are measured the way the route stage measures its
 own. Only `hdl_toplevel` and `pdk.cell_library` are required -- the
 `--from-def` contract. `post_route_spef`, `macro_views` and
 `utilization_search` are refused by name: each names flow work a repair
-never does.
+never does. `route_detailed_iterations`, `route_disable_via_gen` and
+`route_pin_access` apply to the repair's one `detailed_route` exactly as to
+the route stage's passes.
 
 The ECO document names the database, the parasitics and the edits; relative
 paths resolve against the document's own directory:
@@ -1825,13 +2006,21 @@ klt place-and-route post-route: min_area_repair started (931s total)
 klt place-and-route post-route: min_area_repair still running (60s in stage, 991s total)
 klt place-and-route post-route: min_area_repair finished in 1204.7s (2136s total)
 klt place-and-route post-route: power_stack_repair started (2136s total)
+klt place-and-route post-route: m4_grid_repair started (2150s total)
+klt place-and-route post-route: m4_grid_repair found 1204 targets
+klt place-and-route post-route: m4_grid_repair still running (60s in stage, 2210s total) -- 412/1204 targets
+klt place-and-route post-route: m4_grid_repair finished in 96.3s (2246s total) -- 1204/1204 targets
 ...
-klt place-and-route post-route: gds_write finished in 14.9s (2151s total)
+klt place-and-route post-route: gds_write finished in 14.9s (2251s total)
 ```
 
 `total` counts from the start of the merge. A pass open for longer than 30 s
 gets a `still running` line per interval, naming it and the seconds it has
-taken. `def_read`, `library_merge`, `dbu_refine` and `gds_write` are native
+taken. A pass that learns the size of its job before doing it says so first
+(issue #11644): once its scan of the merged M4 is done, `m4_grid_repair`
+writes `m4_grid_repair found <n> targets` before it repairs the first, so a
+run ended inside the repairs still records how many there were, and its
+`still running` and `finished` lines then end in `-- <done>/<n> targets`: `def_read`, `library_merge`, `dbu_refine` and `gds_write` are native
 KLayout calls that hold the interpreter lock, so their `started` line says
 that no heartbeat is expected until they return: the silence is not a hang
 signal, and a `finished` line that never comes is. A pass that raises still
@@ -2236,6 +2425,12 @@ iteration finding below are the full record.
   `"route"` stage's `repair_antennas`/`detailed_route` reroute pair that
   many times, unconditionally (no Tcl-level early exit on a zero-violation
   `check_antennas` result).
+- **Inside** one `detailed_route` call, `-droute_end_iter` caps the router's
+  own optimization iterations, and `-disable_via_gen` turns off on-the-fly
+  via generation: `route_detailed_iterations` and `route_disable_via_gen`
+  (issue #11677) pass both to every pass. See
+  [Bounding detailed-route iterations](#bounding-detailed-route-iterations-route_detailed_iterations-route_disable_via_gen-issue-11677)
+  for how that bound composes with the two above.
 
 Each detailed-routing pass writes a separate DRC report and maze log (issue
 #2089). Intermediate passes use `<top>_route_pass_<n>_drc.rpt` and
@@ -4445,11 +4640,24 @@ each such net to a *point* and drawing the missing name carrier there:
 4. A marker box carries the DEF net name under the same shape property.
    For a coarser stream, the pass tries each one-output-dbu square on the
    **chosen stream grid** that contains or touches the pin centre. It
-   draws a marker only when the conductor covers the entire square. For a
-   native or finer stream, it first tries the 2 dbu square with even
-   source-dbu edges (issue #9197), then the box centred on the pin. Coverage
-   keeps the drawn metal unchanged and lets `LayoutToNetlist.probe_net`
-   resolve the marker to the real net.
+   draws a marker when KLayout's integer-region subtraction finds the
+   entire square covered. For a native or finer stream, it first tries the
+   2 dbu square with even source-dbu edges (issue #9197), then the box
+   centred on the pin.
+   `LayoutToNetlist.probe_net` can resolve the marker to the real net.
+
+**Scale** (issue #11673). The pass checks pins in DEF order. Each coverage
+test includes earlier accepted markers that touch the candidate on the same
+layer. This matters at diagonal conductor edges, where integer rounding can
+make even an edge-touching marker affect the next pin. The pass writes all
+markers after the last query, so KLayout can reuse the top cell's shape
+index throughout.
+
+On a synthetic layer read from GDS with KLayout 0.30.14, finding and
+writing 200 markers took 0.071, 0.082 and 0.087 ms per marker at 100,000,
+400,000 and 1,600,000 shapes, respectively. Inserting each marker immediately
+took 5.3, 19.4 and 87.7 ms per marker on the same inputs. These medians
+from three runs exclude the initial index build and the scan for routed names.
 
 The additive `def_net_names` response field reports what the pass did.
 Anything it could not resolve — no layer-map file to translate the `PORT`
@@ -5452,6 +5660,8 @@ live re-measurement above.
 | `max_antenna_repair_iterations` | integer \| omitted | 0–8, default `1`. Zero disables antenna repair/reroute passes; initial routing and the final antenna check still run. Repeats the `"route"` stage's `repair_antennas`/`detailed_route` reroute pair this many times (issue #939), a bounded flow-level generalisation of the single pass issue #759 shipped. No early exit on a zero-violation `check_antennas` result — every pass runs unconditionally. |
 | `antenna_repair_ratio_margin` | integer \| omitted | Additive field (issue #11366). `0..99`, default `0` (no flag, Tcl unchanged). Passed to every `repair_antennas` pass as `-ratio_margin <m>`: the percentage by which the pass lowers each LEF antenna ratio limit before choosing nets to protect, so it acts on nets a signoff deck with a lower diffusion weight fails but the LEF's `ANTENNAGATEPLUSDIFF` credit spares (`100 * (1 - 2 / 15)` rounds up to `87` for gf180mcu's 15-vs-2 gap). One global value: nets without diffusion are tightened equally. `check_antennas` has no margin, so `antenna_violation_count` and `antenna_violations` stay judged at the unmargined LEF limit, and router-model clean is not deck clean. Refused with `max_antenna_repair_iterations: 0` or `library.antenna_diode: null`. Echoed in `applied.antenna_repair_ratio_margin`. See [Antenna repair's ratio margin](#antenna-repairs-ratio-margin-antenna_repair_ratio_margin-issue-11366). |
 | `route_pin_access` | object \| omitted | Additive field (issue #10349). Opt-in OpenROAD `detailed_route` pin-access arguments, passed to the initial pass and every antenna-repair reroute: `via_access_layer`, `via_in_pin_bottom_layer`, `via_in_pin_top_layer` (routing-layer names), `min_access_points` (integer `1..2147483647`) and `no_pin_access` (boolean). Unknown keys, a malformed value, a layer outside the routing stack or a one-sided via-in-pin range are request errors naming the field. Omitted, the Tcl is unchanged. These controls steer the router only; packaged-deck clearance still depends on the exported geometry. See [Detailed-route pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349). |
+| `route_detailed_iterations` | integer \| omitted | Additive field (issue #11677). `0..64`; omitted emits no flag (the engine's own default, every pass). Passed as `detailed_route -droute_end_iter <n>` on every `detailed_route` call: the initial pass, each antenna-repair reroute and the `--eco` route. The last repair iteration the router runs -- iteration 0 is the initial route -- so `4` is the initial pass plus four optimization iterations and `0` is the initial pass alone. A bounded run that still has violations is `status: "ok"` with `route_drc_violation_count` nonzero and `congestion.detailed_route.converged: false`. A non-integer (a boolean included) or a value outside `0..64` is a request error naming the field. Echoed in `applied`. See [Bounding detailed-route iterations](#bounding-detailed-route-iterations-route_detailed_iterations-route_disable_via_gen-issue-11677). |
+| `route_disable_via_gen` | boolean \| omitted | Additive field (issue #11677). Default `false` (no flag). `true` adds `detailed_route -disable_via_gen` to the same calls, turning off on-the-fly via generation. A non-boolean is a request error naming the field. Echoed in `applied`. |
 | `library` | object \| omitted | Additive field (issue #4086): per-library inputs for a standard-cell library with no built-in table, or an override of a built-in entry. Unknown keys are rejected. All keys optional: `cts_buffer` (non-empty string, the `clock_tree_synthesis` buffer cell); `power_pins` (list of `{"net_role": "power"\|"ground", "pattern": str, "primary": bool}`, exactly one primary per role, emitted as the `add_global_connection` lines a table entry would produce); `wire_rc` (`{"resistance_ohm_per_um": >0, "capacitance_pf_per_um": >0}`, emitted as `set_wire_rc -signal`/`-clock -resistance … -capacitance …` in place of `set_wire_rc -layer <io.layer_v>` in the `place`, `cts` and post-route STA scripts; values are passed to OpenROAD verbatim. Capacitance is always pF/um: the scripts emit `set_cmd_units -time ns -capacitance pF` before `set_wire_rc`, independent of the Liberty `capacitive_load_unit`, so convert from fF first, e.g. ASAP7's 0.16579 fF/um is `0.00016579`. The resistance unit is not pinned: OpenROAD reads it in the first Liberty file's resistance unit (ASAP7 `report_units` prints `resistance 1kohm`), so convert if that is not what you supply). For `asap7sc7p5t_rvt` and `asap7sc7p5t_28_R`, omitted keys inherit the seven [ASAP7 RVT defaults and pinned sources](#pdk--lef--liberty-resolution) above. A powered route can omit the entire `library` object. Routing and power inputs (issue #4127): `route_layers` (`{"low": str, "high": str}`, emitted as `set_routing_layers`'s `low-high` range at `route`; it also **caps the signal routing layers** (issue #4802), e.g. `{"low": "Metal2", "high": "Metal4"}` for `gf180mcu_fd_sc_mcu7t5v0` to reserve the top metal for power/clock, and a cap that excludes `io.layer_h`/`io.layer_v` is rejected at request time naming the cap and the layer; the resolved range is echoed in `applied.signal_layers`. A cap that starts two or more layers above the cells' pin layer is warned about before any stage runs -- see "Standard-cell pin access below the signal range" (#10010); it is not rejected); `antenna_diode` (`{"cell": str, "pin": str}`, the `repair_antennas` diode, or JSON `null` (issue #4274) to state the library has no antenna diode and no antenna rules, e.g. ASAP7: the `route` stage then emits no `repair_antennas` call and no reroute pass, exactly like `max_antenna_repair_iterations: 0`, while the initial `detailed_route`, `check_antennas` and routing-completeness still run, and the response `warnings` states that antenna repair did not run; distinct from omitting the key, i.e. "unverified", which is still rejected at `route` for a library with no built-in entry); `tapcell` (`{"master": str, "endcap": str\|null, "distance_um": >0}` for the `request.power` `tapcell` call, or JSON `null` to state the library has no tap/endcap cells, which is distinct from omitting it, i.e. "unverified"; issue #10203 adds one optional key, `row_cut_halo` (`{"x_um": >=0, "y_um": >=0}`, either axis omittable, in µm) — the distance `tapcell` keeps between a hard macro's outline and the rows it cuts, passed as `-halo_width_x`/`-halo_width_y`; an explicit object replaces the per-library default whole, `endcap: null` still disables end caps and `null` still declares the library tapless. Validation rejects a non-object, an unknown key, an empty object, or a value that is not a finite nonnegative number. See "Row cut around a hard macro" below); `filler` (non-empty list of filler master names for `filler_placement` and the power audit). Together with `cts_buffer`, `power_pins` and `wire_rc` these let a library with no built-in table reach `route` with a `power` block. A supplied key overrides a built-in entry. A request missing several per-library inputs is rejected up front with **one** error listing all of them, each naming the `library` field that supplies it (`[supply request.library.<key>]`). For a library with no built-in CTS/power table, a tech-LEF `io.layer_v` without `RESISTANCE RPERSQ` is also reported (it otherwise fails at `place` with OpenROAD `RSZ-0089`). |
 | `library.dont_use` | non-empty array of strings | Additional case-sensitive Liberty cell patterns to exclude in OpenROAD. See “Library cell exclusions” below. |
 | `post_route_spef` | boolean \| omitted | Default `false`. Opts in to the real-parasitics A/B pass described in "Post-route SPEF STA" above — populates the response's `spef_sta` field. Off by default (real added wall-clock cost); has no effect unless `target_stage` reaches `"route"` (issue #948). With `request.macros`, that pass abstracts every macro whose pins resolve in its own extraction (issue #9312), and it abstracts the platform's standard cells (issue #9324) — see "Hard macros are abstracted" above; on a FinFET deck (`asap7`) `klt extract` refuses both abstractions and the pass extracts flat (issue #10309). Changing this field preserves the [`--resume` stage hashes](#skipping-the-post_route_spef-pass-on-resume-issue-11401) (issue #11401). |
@@ -5506,7 +5716,7 @@ and the request file (exit 1, nothing written), instead of being dropped in
 silence — a misspelt `post_route_spef` can no longer pass for a deliberate
 default. Recognised keys: `schema`, `engine`, `netlist`, `hdl_toplevel`, `pdk`,
 `floorplan`, `io`, `macros`, `power`, `constraints`, `seed`, `target_stage`,
-`route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `fail_on_skipped_lef_rule`, `route_layer_adjustments`, `route_clock_layers`, `route_pin_access`, `max_antenna_repair_iterations`, `antenna_repair_ratio_margin`, `library`,
+`route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `fail_on_skipped_lef_rule`, `route_layer_adjustments`, `route_clock_layers`, `route_pin_access`, `route_detailed_iterations`, `route_disable_via_gen`, `max_antenna_repair_iterations`, `antenna_repair_ratio_margin`, `library`,
 `post_route_spef`, `post_route_sdf`, `post_route_sdf_time_unit`, `portable_paths`, `output_dbu_um`, `backend`, `batch`, `outputs`,
 `instance_groups`, `macro_views`, `utilization_search`; the `_comment` annotation is also accepted (its contents are never read). The same
 check applies to `--check` and `pdk.rebuild_corners`. Nested objects (`pdk`,
@@ -5826,6 +6036,104 @@ ORFS flow given `-via_access_layer bogus` printed `[WARNING DRT-0609] via
 access layer bogus not found.` and routed on. The ASAP7 residual counts are
 the reporter's.
 
+### Bounding detailed-route iterations (`route_detailed_iterations`, `route_disable_via_gen`, issue #11677)
+
+`detailed_route` ends when its violation count reaches 0 or its repair
+iterations run out, and the engine's own table holds 64 of them after the
+initial pass. On a design whose route plateaus, every `detailed_route` call
+ran all 64, and each antenna-repair reroute ran them again: a gf180mcuC block
+of about 1.2k cells spent more than two hours in one call and still ended
+with about 29 Metal1 `Short` violations. Two optional top-level fields bound
+the call instead, so a non-converging route returns a report of what remains:
+
+```json
+{
+  "route_detailed_iterations": 4,
+  "route_disable_via_gen": false
+}
+```
+
+| Key | Type | `detailed_route` argument | What it does |
+|---|---|---|---|
+| `route_detailed_iterations` | integer `0..64` \| omitted | `-droute_end_iter` | The last repair iteration the router runs. Iteration 0 is the initial route and iterations 1..64 its optimization passes, so `4` is the initial pass plus four optimization iterations and `0` is the initial pass alone. A pass still ends early when its violations reach 0; the bound only shortens a route that would otherwise run on. Omitted emits no flag, which is the engine's own default: every pass. |
+| `route_disable_via_gen` | boolean \| omitted | `-disable_via_gen` | Bare switch. `true` turns off on-the-fly via generation for the call, so the router uses only the tech LEF's via definitions; `false` or omitted adds nothing. |
+
+Every `detailed_route` call the flow emits gets the same arguments, after
+the seed and after any [pin-access flag](#detailed-route-pin-access-controls-route_pin_access-issue-10349):
+the initial pass, each `max_antenna_repair_iterations` reroute, and the
+`--eco` repair's route.
+
+```tcl
+detailed_route -output_drc <output_dir>/<top>_route_pass_0_drc.rpt -output_maze <output_dir>/<top>_route_pass_0_maze.log -or_seed <seed> -droute_end_iter 4 -disable_via_gen
+```
+
+With both fields omitted the Tcl is byte-identical to the one the command
+emitted before they existed. The response's `applied` block echoes both
+(`null` and `false` when omitted).
+
+**Errors, before OpenROAD runs.** Each is a `PlaceAndRouteError` naming the
+field. For `--backend batch` the submitter raises it before any upload, and
+the two fields reach each worker's request document verbatim.
+
+- `route_detailed_iterations` is not an integer (a boolean, a float such as
+  `1.5`, a string) or is outside `0..64`. The engine's wrapper accepts `0`
+  and rejects a negative or non-integer with `[ERROR STA-0574]`, but it
+  clamps anything above 64 to 64 with `[WARNING DRT-0518]` rather than
+  failing; the request range stops at 64 so a value is never silently clamped.
+- `route_disable_via_gen` is not a boolean.
+
+**What a bounded run reports.** The bound changes how long the router runs,
+not what the report means. A route that still has violations at its last
+iteration is `status: "ok"` with a nonzero `route_drc_violation_count` and
+`congestion.detailed_route.converged: false` -- `drc_violations_per_iteration`
+is the first `detailed_route` pass's series and `iteration_count` its length
+-- exactly as an unbounded route that plateaued reports itself. It is not an
+engine error. A run that would converge inside the bound converges as before.
+
+Measured 2026-12-28 (OpenROAD `26Q3-1510-g6cb3f2b704`, sky130A, the 12-stage
+feedback fixture in a 100 µm square, `max_antenna_repair_iterations: 0`;
+wall clock for the floorplan-to-route run on this host):
+
+| Request | `drc_violations_per_iteration` | `converged` | Whole run |
+|---|---|---|---|
+| both omitted | `[3, 0]` | `true` | 27 s |
+| `route_detailed_iterations: 0` | `[3]` | `false`, `route_drc_violation_count: 3` | 14 s |
+| `route_detailed_iterations: 2`, `route_disable_via_gen: true` | `[3, 0]` | `true` | 15 s |
+
+The transcript of the bounded run holds one `DRT-0199` violation count and
+no `DRT-0518`, `STA-0574` or `STA-0564`. The gf180mcuC block was not
+reproduced here: whether a bound, a seed or a pin-access change yields a
+clean route on that 7-track library remains open.
+
+**Relation to the other bounds.** Three fields bound different things and
+compose:
+
+- `route_detailed_iterations` bounds the work inside one `detailed_route`
+  call. It is the only one that shortens the router's own optimization.
+- `max_antenna_repair_iterations` bounds how many
+  `repair_antennas`/`detailed_route` pairs follow the initial route (default
+  `1`; `0` none). Each reroute is a full `detailed_route` call under the same
+  `route_detailed_iterations`, so a stage runs at most
+  `(1 + max_antenna_repair_iterations) × (route_detailed_iterations + 1)`
+  router iterations -- `65` per call when the bound is omitted.
+- `stage_timeout_s` bounds the wall clock of a whole stage invocation. It is
+  a backstop for a run that is still too long, not a way to learn what
+  remains: an expired stage is a CLI error with partial logs, not a report,
+  and it says nothing about the violations left behind.
+
+**Engine semantics, read at the pinned commit.** `src/drt/src/TritonRoute.tcl`
+(`6cb3f2b704`) checks `-droute_end_iter` with `sta::check_positive_integer`
+(`string is integer` and `>= 0`), clamps a larger value to 64 with `DRT 518`,
+and passes `-1` when the flag is absent, which leaves the engine's own
+`END_ITERATION = 80` (`src/drt/src/drt-global.h`). `FlexDR::main`
+(`src/drt/src/dr/FlexDR.cpp`) walks the 65-entry `strategy()` table under
+`if (iter_ > END_ITERATION) break`: entry 0 is the initial route and entries
+1..64 the optimization passes, so the default reaches the table's end and
+`-droute_end_iter 64` is the same work. `-disable_via_gen` is parsed as a
+flag with no value (`detailed_route -disable_via_gen true` is `STA-0564`).
+Neither option detects a plateau: the engine has no "stop when the violation
+count stalls" argument.
+
 ### `io.layer_h`/`io.layer_v` and downstream `klt extract`/`klt lvs` (#1385)
 
 `io.layer_h`/`io.layer_v` are otherwise passed straight through to OpenROAD's
@@ -5876,6 +6184,8 @@ be within the target `--deck`'s own label-layer coverage (cross-check with
     "placement_density": 0.6,
     "route_congestion_iterations": null,
     "route_allow_congestion": false,
+    "route_detailed_iterations": null,
+    "route_disable_via_gen": false,
     "antenna_repair_ratio_margin": 0,
     "signal_layers": "met1-met5"
   },
@@ -6132,11 +6442,11 @@ uncapped.
 | `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. When no clocks are declared the count includes all linked registers. Both fields are `null` when the engine omits the measurement. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
 | `input_delays` | object | Additive field (issue #10678), present only when the request gave `constraints.input_delays`: the applied map in the request's shape, each port with the bounds and `clock` its entry gave and an omitted bound still omitted. Absent for a request without the map or with `{}`, which then also generates the previous Tcl byte for byte. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
 | `output_delays` | object | Additive field (issue #10678): the same echo of `constraints.output_delays`, under the same rule. |
-| `stage_reached` | string | The last stage this run actually completed. Always equal to or beyond the request's own `target_stage` in a successful response. |
+| `stage_reached` | string | The last stage this run actually completed. Always equal to or beyond the request's own `target_stage` in a successful response. A `--from-def` merge-only response reports `"merge"`: no flow stage ran (issue #11569). |
 | `seed` | integer | Echo of the request. |
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |
 | `interconnect_corner` | string | Additive field (issue #1100). The tech-LEF parasitic-extraction corner actually resolved (`"min"`/`"nom"`/`"max"`) — echo of `request.pdk.interconnect_corner`, or `"nom"` when omitted. Distinct from the liberty (device) corner, which `provenance.deck.name` encodes; the two can differ in the same response (e.g. `interconnect_corner: "max"` alongside a `deck.name` ending in `__ss_125C_3v00`). |
-| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `antenna_repair_ratio_margin` (integer, additive issue #11366: the request's margin, `0` when omitted), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. |
+| `applied` | object | Additive field (issue #4716). The resolved global-placement / global-route knobs actually applied, defaults included: `placement_density` (number), `route_congestion_iterations` (integer or `null` when no flag was emitted), `route_allow_congestion` (boolean), `route_detailed_iterations` (integer or `null` when no flag was emitted) and `route_disable_via_gen` (boolean), both additive issue #11677: the request's detailed-route bound, `null`/`false` when omitted, `antenna_repair_ratio_margin` (integer, additive issue #11366: the request's margin, `0` when omitted), `signal_layers` (string `"<low>-<high>"`, additive, issue #4802: the range passed to `set_routing_layers -signal`, i.e. `library.route_layers` if supplied, else the built-in per-library range; `null` only for a library with neither). When specified, `route_clock_layers` and nonempty `route_layer_adjustments` echo the validated settings. |
 | `timing_repair` | object | Additive field (issue #8464); no `schema_version` bump. `{"setup_margin_ns": number\|null, "hold_margin_ns": number\|null, "parasitic_basis": "placement"\|null}` — the `constraints.setup_margin_ns`/`hold_margin_ns` actually passed to `repair_timing` (`null` when omitted), next to the parasitic basis that repair decision was made against. `parasitic_basis` is `"placement"` whenever `repair_timing` ran — a constrained run whose `stage_reached` is `place` or later, where every repair pass runs right after `estimate_parasitics -placement` — and `null` when no repair ran (`target_stage: "floorplan"`, or an unconstrained run). It names the basis, never a different one: no repair runs at `route` or against the `post_route_spef` SPEF, so `corners[]` and `spef_sta` slacks can read worse than this basis by the estimate's own optimism. Each rebuilt corner carries its own block. See [Timing-repair margins](#timing-repair-margins). |
 | `die_area_um2` / `core_area_um2` / `utilization_pct` | number | From `initialize_floorplan`/`report_design_area_metrics`, at `stage_reached`. |
 | `wirelength_um` | number \| null | HPWL at `stage_reached`; `null` before placement. |
@@ -6177,12 +6487,12 @@ uncapped.
 | `via_pad_trim.tip_check` | object | Additive sub-object (issue #4495), always present whenever `via_pad_trim` is. The **deck-vs-router disagreement, reported**: a count of the packaged ASAP7 deck's length-conditioned tip rules (`M1`–`M3` `S.2`–`S.5`, Table 3.12.1) in the merged GDS, and of how many of those hits touch router-inserted `VIA_*` landing geometry. `route_drc_violation_count` cannot report them — it is TritonRoute's own count, and TritonRoute's ASAP7 rule set does not carry those rules — so a routed block can read `route_drc_violation_count: 0` while the deck flags hundreds of tip violations against the geometry the router inserted. Measured inside `trim_via_pads` — **after** the trim, **before** `_refine_dbu` — i.e. on the in-memory layout at its native dbu rather than on the written `gds_path` at `gds_dbu_um` (the dbu refinement is a lossless integer scale whose class bounds land in the same inter-multiple gaps, so no count changes), and it writes no geometry: the merged GDS is byte-identical whether this pass runs or not, on every PDK. `status` — `"violations"`, `"clean"` (ran, none) or `"skipped"` (`reason` says why; every non-ASAP7 PDK reports `"skipped"`). `violations` / `via_pad_violations` / `router_fill_violations` (issue #5740, additive) — totals over every rule: all hits, the `VIA_*`-attributed subset, and the subset attributable to the router's own `SHAPE DRCFILL` patch metal — the min-area patches OpenROAD's PDN builder inserts on via-stack intermediate layers (`pdn/src/via.cpp`), which KLayout's reader draws into the merged GDS without preserving the SHAPE annotation. The patch region is reconstructed from the routed DEF's own text (`place_and_route_def_drcfill.scan_def_drcfill`, the same targeted-text-scan convention as the die-area parse) whenever the merge runs on ASAP7; a pair touching both a landing pad and a patch counts in both subsets, and the total is unchanged by the attribution. A DEF whose router wrote no DRCFILL, a scan that could not run, and a run with no DEF at all all read `router_fill` 0 — `router_fill_scan` (issue #6100, additive; no `schema_version` bump) is what tells them apart: the DEF scan's own `status` (`"scanned"`, or `"skipped"` with `reason` saying why — unreadable file, no `UNITS DISTANCE MICRONS` statement), `reason` and `unresolved` (items the scan saw but could not reconstruct into geometry — e.g. a width-less `NETS`-section item, which this pass never supplies tech-LEF widths for) whenever the scan was attempted, and `null` when it was not — no DEF was handed in, or the PDK family is not ASAP7 (`status`/`reason` above then say so), so "measured, zero patches" stays distinguishable from "never measured" the way `min_area_repair` keeps a `"skipped"` pass from reading as clean. `rules` — one entry per deck rule id with a non-zero count: `rule`, `layer`, `threshold_nm`, `violations`, the `via_pads`/`router_fill` subsets, and `markers`/`markers_truncated` (issue #7405, additive; no `schema_version` bump, the same additive-field precedent as `router_fill`/`router_fill_scan`): one marker per hit — `box_um` (`[left, bottom, right, top]`: the edge pair's bounding box, clipped by the check's own projection metric to the fragments that face each other, in **microns** in top-cell coordinates and therefore independent of the layout dbu) plus that pair's own `via_pad`/`router_fill` flags, evaluated by the same interacting predicates as the subset counts so per-marker flags and counts cannot disagree — sorted by box for determinism and capped at 200 per rule entry, with `markers_truncated: true` when the cap cut the list; `violations` and the subset counts stay full and uncapped, so a hit-heavy report carries a bounded, attributable sample instead of a bare count. This is a **targeted measurement, not a deck run** (it loads no `.drc` script and needs no `klayout` binary): only `M1`–`M3` and only the tip family — not `S.1` (side-to-side), `S.6` (corner-to-corner), widths, areas or enclosures — and attribution is geometric, so it cannot tell a pad's own tip edge from a routed wire edge abutting that pad. The packaged ASAP7 deck ([`drc.md`](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)) stays the signoff verdict; the two agree rule-for-rule on the tip family (`tests/test_place_and_route_via_tip.py` runs the real deck as the oracle). Cost is a few edge checks per layer: 2.1 s on the in-repo ASAP7 canary block (`blocks/asap7-ucie-phy`, 23 x 44 um, 52,747 instances), where it counts 142 tip violations, 135 of them on `VIA_*` landing pads — the same counts the real deck reports for those four rules on that layout. Because the rules are conditioned on a 36.25 nm edge length, a layout coarser than the deck's own 0.25 nm dbu cannot express the bound exactly — request `output_dbu_um: 0.00025` (issue #4482) for counts that match a deck run exactly. |
 | `pin_conductor` | object \| null | Additive field (issue #5700); no `schema_version` bump. `null` unless `stage_reached` is `"route"`. Reports whether the DEF→GDS merge drew each top-level DEF `PINS` rectangle on its routing layer's **conductor** `(layer, datatype)` as well as its pin purpose — see "Top-level pins on the conductor layer" below. `status` — `"staged"` (a derived layer map was applied; `layers[]` lists each affected layer as `layer_name`, `layer`, `datatype` — the conductor pair the pin is now also drawn on), `"unchanged"` (no layer declares `NET` and `PIN` purposes on separate lines, so the PDK map was applied as-is) or `"skipped"` (`reason` says why, e.g. no layer map resolved). The derived map is a throwaway file: `layer_map.path`/`resolution` keep naming the PDK's own map, byte-identical to before, and no host path is added to the response, so `--portable-paths` needs no rewriting for this field. |
 | `power_stack_repair` | object \| null | Additive field (issue #6909); no `schema_version` bump. `null` unless `stage_reached` is `"route"`. Reports the merge's **ASAP7-only** post-pdngen repair of the `asap7sc7p5t` power stack's three deck-measured residual families — `V4.M4.EN.1` (the wide-V4 cut's zero-enclosure M4 landing), `V4.M5.EN.2` (the endmost cut of each M5 strap sitting flush with the strap end) and `M3.S.2` (the stack stub's ≤ 36 nm side edge making the adjacent 36 nm track's 18 nm gap a tip-to-side case) — none of which any `power.*` request field reaches. `status` — `"violations"` (one or more targets remain, including after a partial repair), `"repaired"` (patches drawn and no targets left), `"clean"` (ran and found no targets) or `"skipped"` (`reason` says why; every non-ASAP7 PDK reports `"skipped"` and its GDS is **byte-identical** to before — the pass touches nothing off ASAP7). `patches` — total rectangles drawn. Three count triples, one per family: `targets` (geometry in the deck rule's firing class), `repaired`, and `left` (not safely repairable — an M4/M5 patch's new metal or its family spacing ring contained another same-layer polygon, or no M3 stub strip was safe (see below) — reported, never forced; `left` is the honest remainder the packaged ASAP7 deck ([`drc.md`](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)) still flags). The M4 landing extension is horizontal (12 nm each side), so every across-track M4 rule the landing already satisfied (width, `W.3`, `AUX.1`, `AUX.2`) is untouched; the M5 strap extension is 12 nm past the endmost cut along the grid-free strap direction; the M3 stub is lengthened to 44 nm, moving its side edges into the deck's long-edge class where the 18 nm adjacent-track gap is legal without moving any edge in x. An M4/M5 patch is drawn only when the region it adds plus the spacing ring around it holds no other polygon of the same layer; an M3 stub strip only when the 32 nm band past its new end edge holds no other M3 polygon **and** re-running the deck's M1–M3 spacing rules (`S.1`–`S.6`, including the 20 nm corner-to-corner `S.6`) on the local M3 with and without the strip shows no violation the layout did not already have — it extends upward when downward would add one, and leaves the stub (counted in `left`) when neither direction is safe. So a patch can only merge with the conductor it repairs — no short, no open — and cannot trade one spacing violation for another (`tests/test_place_and_route_power_stack.py` runs the real deck as the oracle and the live before/after is recorded in "Platform PDN presets"). Runs after `min_area_repair` and before `via_pad_trim`, so that pass's `tip_check` measures the repaired geometry. |
-| `m4_grid_repair` | object \| null | Additive field (issue #7817); no `schema_version` bump. `null` unless `stage_reached` is `"route"`. Reports the merge's **ASAP7-only** post-route M4 track-grid repair of the router's own off-grid M4 — the `M4.AUX.1` (horizontal edge off the 24 nm grid), `M4.AUX.2` (a 24 nm rectangle off the 48 nm routing-track grid) and `M4.W.3` (an across-track width that is an *even* integer multiple of 24 nm: 48, 96, … 480) markers no `request.*` field reaches (see the [residual subsection](#asap7-track-alignment-residual-router-m4-stub-ends)) — none of which any router option places or snaps (read 2026-11-18). `status` — `"violations"` (targets remain in `left`), `"repaired"` (patches drawn and no targets left), `"clean"` (ran and found no targets) or `"skipped"` (`reason` says why; every non-ASAP7 PDK reports `"skipped"` and its GDS is **byte-identical** to before — the pass touches nothing off ASAP7). `patches` — total polygons drawn. `targets` (merged M4 polygons a family rule flags) / `repaired` / `left` (not safely repairable — reported, never forced; `left` is the honest remainder the packaged ASAP7 deck ([`drc.md`](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)) still flags). Each repair draws **one grow-only band per target polygon**: the polygon's own x-extent over the smallest containing y-band whose edges sit on the 24 nm grid and whose height is an odd multiple of it (≤ 456 nm, so `W.1`/`W.2` stay clear and `W.3`'s even-multiple classes are escaped; a 24 nm band must additionally sit on the 48 nm track grid so `AUX.2` clears) — metal is only added, never removed or moved in x, so no open and no shrunk via enclosure, and a notched or pad-merged polygon stops bending (`M4.AUX.3`) as a side effect. A band is drawn only when it plus the `M4.S.1`/`S.2` spacing ring around it holds no other M4 polygon (a patch can only merge with the conductor it repairs — never bridge two nets) **and** re-running the deck's whole M4 width/space/grid family (`W.1`-`W.3`, `W.5`, `S.1`, `S.2`, `AUX.1`, `AUX.2`) plus the `V3.M4.AUX.2` exact-width rule on the local M4 and V3 with and without the patch shows no violation the layout did not already have — the V3 mirror is what leaves an off-grid wire carrying its own V3 in `left`, because growing M4 past the cut's coincident edges would newly flag that rule, and repairing it needs via geometry this pass deliberately does not touch. Runs after `power_stack_repair` (so it measures the stack's own M4 patches too) and before `via_pad_trim`, keeping that pass's `tip_check` measuring the final geometry (`tests/test_place_and_route_m4_grid.py` runs the real deck as the oracle). |
+| `m4_grid_repair` | object \| null | Additive field (issue #7817); no `schema_version` bump. `null` unless `stage_reached` is `"route"`. Reports the merge's **ASAP7-only** post-route M4 track-grid repair of the router's own off-grid M4 — the `M4.AUX.1` (horizontal edge off the 24 nm grid), `M4.AUX.2` (a 24 nm rectangle off the 48 nm routing-track grid) and `M4.W.3` (an across-track width that is an *even* integer multiple of 24 nm: 48, 96, … 480) markers no `request.*` field reaches (see the [residual subsection](#asap7-track-alignment-residual-router-m4-stub-ends)) — none of which any router option places or snaps (read 2026-11-18). `status` — `"violations"` (targets remain in `left`), `"repaired"` (patches drawn and no targets left), `"clean"` (ran and found no targets) or `"skipped"` (`reason` says why; every non-ASAP7 PDK reports `"skipped"` and its GDS is **byte-identical** to before — the pass touches nothing off ASAP7). `patches` — total polygons drawn. `targets` (merged M4 polygons a family rule flags) / `repaired` / `left` (not safely repairable — reported, never forced; `left` is the honest remainder the packaged ASAP7 deck ([`drc.md`](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)) still flags). Each repair draws **one grow-only band per target polygon**: the polygon's own x-extent over the smallest containing y-band whose edges sit on the 24 nm grid and whose height is an odd multiple of it (≤ 456 nm, so `W.1`/`W.2` stay clear and `W.3`'s even-multiple classes are escaped; a 24 nm band must additionally sit on the 48 nm track grid so `AUX.2` clears) — metal is only added, never removed or moved in x, so no open and no shrunk via enclosure, and a notched or pad-merged polygon stops bending (`M4.AUX.3`) as a side effect. A band is drawn only when it plus the `M4.S.1`/`S.2` spacing ring around it holds no other M4 polygon (a patch can only merge with the conductor it repairs — never bridge two nets) **and** re-running the deck's whole M4 width/space/grid family (`W.1`-`W.3`, `W.5`, `S.1`, `S.2`, `AUX.1`, `AUX.2`) plus the `V3.M4.AUX.2` exact-width rule on the local M4 and V3 with and without the patch shows no violation the layout did not already have — the V3 mirror is what leaves an off-grid wire carrying its own V3 in `left`, because growing M4 past the cut's coincident edges would newly flag that rule, and repairing it needs via geometry this pass deliberately does not touch. Runs after `power_stack_repair` (so it measures the stack's own M4 patches too) and before `via_pad_trim`, keeping that pass's `tip_check` measuring the final geometry (`tests/test_place_and_route_m4_grid.py` runs the real deck as the oracle). Each candidate is judged from an index of the M4, V3, V4 and M4.pin near its band rather than from a boolean over the whole layer, so the pass no longer costs targets x layer size on a large block (issue #11644; the drawn geometry and the counts are the whole-layer implementation's, `tests/test_place_and_route_m4_grid_equivalence.py`), and it says its target count on the merge's log before the first repair ([progress lines](#passes-progress-lines-and-the-record-file-issue-10927)). |
 | `physical_only_well_overlap` | object \| null | Additive field (issue #10203); no `schema_version` bump. `null` unless `stage_reached` is `"route"`. What was measured, on the merged GF180 `gds_path` once the DEF→GDS merge wrote it, of the run's **physical-only cells** (the tap, end-cap and filler masters it inserted) against each `macros[]` footprint: every such instance's transformed N-well (21/0) intersected with the macro's placed outline (the `place_macro` location and LEF `SIZE`, whatever the macro's orientation), so a mirrored or rotated placement is measured as placed. `status` is `"overlap"` (at least one positive-area intersection), `"clear"` (measured, none) or `"skipped"` with a `reason` naming what was missing — another PDK family, no macro with a LEF `SIZE`, no physical-only cell inserted, no Nwell layer in the merged GDS, or a master that draws no well; a check that did not run never reads as clean. `layer` is `[21, 0]`, `count` the total, and `overlaps[]` up to 32 entries of `{macro, cell, master, overlap_um2, bbox_um}` — a GDS carries no instance names, so an overlap is located by its `bbox_um`. It is advisory: the GDS is not touched, `status` and `route_drc_violation_count` keep their meanings, and a well that merely merges with the macro's own is legal — `klt drc --deck gf180mcu` on `gds_path` is the verdict. See "Row cut around a hard macro" below. |
 | `macro_views` | object \| null \| absent | Additive field (issue #11141), present only with `request.macro_views: true`; `null` unless `stage_reached` is `"route"`. `cell_name`, `lef` (`{path, content_hash}`), `lib` (`{path, content_hash, liberty_check}`), `liberty_corner`, `parasitics_source` and `timing_models[]` (one `{corner, lib, parasitics_source, liberty_check}` per swept corner, issue #11290) — see [Abstract LEF and timing model of the routed block](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141). |
 | `verilog_path` | string \| null | Additive field (issue #996). The **as-built** gate-level Verilog netlist — OpenROAD's own `write_verilog` output, written from the same linked design `write_def` dumped, so it describes the exact design state `def_path`/`gds_path` implement (CTS buffers, `repair_design`/`repair_timing` resizes, and `repair_antennas` diodes all included). Populated once the `"route"` stage has run (i.e. `stage_reached` is `"route"`); `null` otherwise, exactly like `def_path`. See "As-built netlist (`verilog_path`)" below. |
-| `spef_sta` | object \| null | Additive field (issue #948; `design_nets_*` added by #951). `null` unless `post_route_spef: true` **and** `stage_reached` is `"route"`. `spef_path` — the written SPEF file. `sdf_path` (issue #1002) — the written IEEE-1497 SDF file, or `null` unless `post_route_sdf: true`; see "SDF export". `sdf_time_unit`/`sdf_converted_from`/`sdf_content_hash` (issue #8332) — present only with `post_route_sdf_time_unit`: the delivered file's unit, the unit OpenSTA wrote, and the `sha256:` digest of the delivered bytes. `sdf_interconnect_delays` (issue #11383; additive, present whenever `sdf_path` is) — `{total, non_zero, unclassified}` over the written SDF's `INTERCONNECT` entries: how many there are, how many carry a non-zero delay at any corner, and how many could not be read, so an all-zero population — which makes a downstream `entries: "interconnect"` simulation apply no net delay — is visible as `0 of N` before that run is launched; see "SDF export". `worst_slack_ns`/`total_negative_slack_ns`/`setup_violation_count`/`hold_violation_count` — the `read_spef`-fed re-report, directly comparable to the top-level fields above (same design, same checkpoint, different parasitics source); the two counts are `null` when this session's stdout does not carry the violator report between both of its markers (issue #11363). `timing_status` (issue #1865) — the same constrained/unconstrained verdict the top-level field carries, computed from this block's own `worst_slack_ns`. `clock_mode` (issue #10681) — the clock mode of this session, always the `route` stage's. `nets_annotated`/`nets_total` — SPEF-side correlation (`get_nets -quiet` against every SPEF-declared net name, run before `read_spef`); the parasitics report also carries unlabelled kept-metal islands that an abstracted cell's pins land on (issue #9324), which the gate-level design never had, so this ratio is reported for completeness and is not a quality signal. `design_nets_annotated`/`design_nets_total` — design-side correlation: how many of the nets OpenSTA times the SPEF names at all, excluding confirmed empty internal nets and internal nets with just one output pin and no port (the same `klt sta` definition, #6970/#7267/#7367; connectivity OpenSTA cannot establish keeps the net counted); this pair is a name-match count, not evidence that parasitics were applied. `annotation_complete` — `true` only when the design-side pair is equal and non-zero (name correlation only; `klt sta`'s `spef_annotation.annotation_complete` is the machine-checkable four-check signal). `annotation_warning` — `null` when complete, otherwise a sentence naming the shortfall and stating that the timing values are not a real-parasitics measurement to the extent annotation is missing. |
-| `power` | object | Additive field (issue #1091). Always present (never `null`) so a caller can tell a signal-only "route" result from a power-complete one without parsing the DEF for a missing `SPECIALNETS` section — see "Power delivery" below. `connects_overridden` — additive (issue #4348): `true` only when the request supplied `power.connects` alongside `power.preset`, else `false`. `preset` — additive (issue #2123): the `request.power.preset` name this run's `straps`/`connects` were resolved from, or `null` for a hand-written block (and for a `request.power`-less run). Because a preset resolves into the *same* validated values an explicit request produces, `straps`/`connects` alone cannot say which of the two a response describes; this field can. `pdn`/`global_connect` — `false`/`false` unless `request.power` was given, in which case both are `true` (they always run together, at the end of the `"floorplan"` stage). `power_net`/`ground_net` — echo of the request (or its `"VDD"`/`"VSS"` defaults), `null` when `request.power` was omitted. `tapcell_master`/`endcap_master` — the per-library masters `tapcell` actually used, `null`/`null` when `request.power` was omitted. `tapless` — additive (issue #4199): `true` for a powered run whose effective tap master is null. An explicit `request.library.tapcell: null` declares the library tapless. A named override takes precedence over a built-in tapless default. With no `request.power`, `tapless` is `false`. Lets `klt signoff` tell "tapless by design" from "tap step never ran". `tapcell_distance_um` — additive (issue #3051): the effective `tapcell -distance` pitch in µm (`power.tapcell.distance_um`, then `library.tapcell.distance_um`, then the built-in library pitch, in order of precedence), `null` when `request.power` was omitted or the library places no tapcells. `row_cut_halo_um` — additive (issue #10203): the row-cut halo the `tapcell` call applied around `macros[]` — `request.library.tapcell.row_cut_halo` when declared, else the per-library default (gf180mcu 9-track: `{"x_um": 4.0, "y_um": null}` for the library's own end-cap master) — as `{x_um, y_um}` in µm, an axis left to OpenROAD's own default being `null`; `null` when `request.power` was omitted or no halo applies (no macro, another end-cap master, `endcap: null`). See "Row cut around a hard macro" below. `filler_masters` — the per-library masters the `"route"` stage's own `filler_placement` call used; `[]` unless `request.power` was given **and** `stage_reached` is `"route"` (`filler_placement` is a `"route"`-stage-only call). **Not** a live placed-instance count — see "Power delivery" below. `straps`/`connects` — additive (issue #1133); `[]`/`[]` when `request.power` was omitted. Each `straps[]` entry is the whole validated strap, in request or resolved-preset order (issue #10704): `layer`, `width_um`, `pitch_um`, `offset_um` (the default echoed as `0.0`), `spacing_um` (the applied `-spacing` value, `null` when not given), `followpins` and `extend_to_boundary` (each `false` unless applied), so a preset run's geometry is readable from the response alone. `connects[]` lists one entry per consecutive `power.straps` pair (regardless of whether the caller's own `request.power.connects[]` tuned it) with the `max_columns`/`ongrid`/`split_cuts` actually applied to that pair's `add_pdn_connect` call — `null` for any flag not applied. Lets a caller citing a real platform PDN config confirm whether its request reproduced that config's via-stack tuning or silently fell back to this command's plain defaults, without re-deriving it from the request document itself. `row_rail` — additive (issue #1442): the separate, `request.power`-*independent* row-rail obstruction fallback (`emitted`/`layer`/`power_net`/`ground_net`/`filler_masters`) — see "Row-rail fallback" below. `emitted` is `true` only once a run both omitted `request.power` *and* reached the `"route"` stage on a `cell_library` this defect affects (`sky130_fd_sc_hd` today). `filler_masters` mirrors `power.filler_masters`'s own shape: the per-library masters this fallback's own `filler_placement` call used, `[]` whenever `emitted` is `false`. `placed` — additive (issue #2086): what the run's own DEF says was actually *placed*, as opposed to every field above, which reports what it was *configured* with. `evidence` is `"def"` (the DEF was read and parsed — every count below is a measurement, and a `0` means zero) or `"unavailable"` (no DEF at this stage, unreadable, or no `COMPONENTS` section — every count is `null` and `unavailable_reason` says why; never a fabricated `0`). `def_path` names the DEF graded (the routed `def_path` at `"route"`, `unrouted_def_path` at `"place"`/`"cts"`, `null` at `"floorplan"`). `components`/`tapcells`/`endcaps`/`fillers` are instance counts by master. `tapcells_in_blockage`/`endcaps_in_blockage` — additive (issue #10925) — count the tap/endcap instances whose footprint (DEF placement point plus the master's LEF `SIZE`) has a positive-area overlap with a `macros[].halo`/`keepout` blockage rectangle, the one the floorplan Tcl's `create_blockage` drew; a cell that only abuts it is outside. Both are `0` only when measured as zero — a request with no blockage and a library with no such master read `0`, as `tapcells`/`endcaps` do — and `null` when they cannot be measured: no DEF at this stage, a DEF without `UNITS` or with an untrustworthy `COMPONENTS` section, or a cell LEF that cannot be read or declares an instanced master without `SIZE`. `special_nets` is one entry per DEF `SPECIALNETS` net — `{name, use, followpin_segments, stripe_segments, other_segments, stripe_layers, vias}` — i.e. the PDN's rails, straps and vias. `status` is `"complete"`/`"partial"`/`"absent"`/`"unknown"`, and `missing` names every failed check (`tapcells`, `endcaps`, `fillers`, `power_special_net`, `ground_special_net`, `special_nets`, `followpin_segments`, `stripe_segments`, `pdn_vias`) — a check that cannot apply (no endcap master in this library, a pre-`"route"` DEF that cannot yet carry fillers) is omitted, not failed. See "Measured power delivery" below. `global_connections` — additive (issue #10923): the caller's `request.power.global_connections[]` rules as applied — `{net_role, pin_pattern, inst_pattern}`, the instance pattern spelled out even at its default — in request order; `[]` when none were given or `request.power` was omitted. `unconnected_supplies` — additive (issue #10923): the `"floorplan"` stage's count of instance supply pins (signal type POWER/GROUND) with no net after `global_connect` and `pdngen`, as `{count, sample, reason}`; `sample` names at most 20 `<instance>/<pin>` of them. `count` is `null` with a `reason` when the probe failed inside the engine, and the whole field is `null` when `request.power` was omitted (nothing connects supplies at that stage, so there is nothing to measure) — never a fabricated `0`. The same block is on the floorplan stage entry. `crossed_supplies` — additive (issue #10923): the same probe's count of POWER terminals on `ground_net` and GROUND terminals on `power_net`, with the same shape, `null` cases and stage-entry copy. See "Hard-macro supply pins" below. `macro_pg_pins` — additive (issue #11122): the macro supply-pin contact check and stub outcomes, `null` without `request.power` or without macros — see "Macro supply pins" above. |
+| `spef_sta` | object \| null | Additive field (issue #948; `design_nets_*` added by #951). `null` unless `post_route_spef: true` **and** `stage_reached` is `"route"`. `spef_path` — the written SPEF file. `sdf_path` (issue #1002) — the written IEEE-1497 SDF file, or `null` unless `post_route_sdf: true`; see "SDF export". `sdf_time_unit`/`sdf_converted_from`/`sdf_content_hash` (issue #8332) — present only with `post_route_sdf_time_unit`: the delivered file's unit, the unit OpenSTA wrote, and the `sha256:` digest of the delivered bytes. `sdf_interconnect_delays` (issue #11383; additive, present whenever `sdf_path` is) — `{total, non_zero, unclassified}` over the written SDF's `INTERCONNECT` entries: how many there are, how many carry a non-zero delay at any corner, and how many could not be read, so an all-zero population — which makes a downstream `entries: "interconnect"` simulation apply no net delay — is visible as `0 of N` before that run is launched; see "SDF export". `worst_slack_ns`/`total_negative_slack_ns`/`setup_violation_count`/`hold_violation_count` — the `read_spef`-fed re-report, directly comparable to the top-level fields above (same design, same checkpoint, different parasitics source); the two counts are `null` when this session's stdout does not carry the violator report between both of its markers (issue #11363). `timing_status` (issue #1865) — the same constrained/unconstrained verdict the top-level field carries, computed from this block's own `worst_slack_ns`. `clock_mode` (issue #10681) — the clock mode of this session, always the `route` stage's. `nets_annotated`/`nets_total` — SPEF-side correlation (`get_nets -quiet` against every SPEF-declared net name, run before `read_spef`); the parasitics report also carries unlabelled kept-metal islands that an abstracted cell's pins land on (issue #9324), which the gate-level design never had, so this ratio is reported for completeness and is not a quality signal. `design_nets_annotated`/`design_nets_total` — design-side correlation: how many of the nets OpenSTA times the SPEF names at all, excluding supply nets (OpenDB type `POWER`/`GROUND`), confirmed empty internal nets, internal nets with just one output pin and no port, and loadless input ports — a single top-level input port on a net with no instance terminal and no other port (the same `klt sta` definition, #6970/#7267/#7367/#11618; connectivity, direction or supply type OpenSTA cannot establish keeps the net counted); this pair is a name-match count, not evidence that parasitics were applied. `annotation_complete` — `true` only when the design-side pair is equal and non-zero (name correlation only; `klt sta`'s `spef_annotation.annotation_complete` is the machine-checkable four-check signal). `annotation_warning` — `null` when complete, otherwise a sentence naming the shortfall and stating that the timing values are not a real-parasitics measurement to the extent annotation is missing. |
+| `power` | object | Additive field (issue #1091). Always present (never `null`) so a caller can tell a signal-only "route" result from a power-complete one without parsing the DEF for a missing `SPECIALNETS` section — see "Power delivery" below. `connects_overridden` — additive (issue #4348): `true` only when the request supplied `power.connects` alongside `power.preset`, else `false`. `preset` — additive (issue #2123): the `request.power.preset` name this run's `straps`/`connects` were resolved from, or `null` for a hand-written block (and for a `request.power`-less run). Because a preset resolves into the *same* validated values an explicit request produces, `straps`/`connects` alone cannot say which of the two a response describes; this field can. `pdn`/`global_connect` — `false`/`false` unless `request.power` was given, in which case both are `true` (they always run together, at the end of the `"floorplan"` stage). `power_net`/`ground_net` — echo of the request (or its `"VDD"`/`"VSS"` defaults), `null` when `request.power` was omitted. `tapcell_master`/`endcap_master` — the per-library masters `tapcell` actually used, `null`/`null` when `request.power` was omitted. `tapless` — additive (issue #4199): `true` for a powered run whose effective tap master is null. An explicit `request.library.tapcell: null` declares the library tapless. A named override takes precedence over a built-in tapless default. With no `request.power`, `tapless` is `false`. Lets `klt signoff` tell "tapless by design" from "tap step never ran". `tapcell_distance_um` — additive (issue #3051): the effective `tapcell -distance` pitch in µm (`power.tapcell.distance_um`, then `library.tapcell.distance_um`, then the built-in library pitch, in order of precedence), `null` when `request.power` was omitted or the library places no tapcells. `row_cut_halo_um` — additive (issue #10203): the row-cut halo the `tapcell` call applied around `macros[]` — `request.library.tapcell.row_cut_halo` when declared, else the per-library default (gf180mcu 9-track: `{"x_um": 4.0, "y_um": null}` for the library's own end-cap master) — as `{x_um, y_um}` in µm, an axis left to OpenROAD's own default being `null`; `null` when `request.power` was omitted or no halo applies (no macro, another end-cap master, `endcap: null`). See "Row cut around a hard macro" below. `filler_masters` — the per-library masters the `"route"` stage's own `filler_placement` call used; `[]` unless `request.power` was given **and** `stage_reached` is `"route"` (`filler_placement` is a `"route"`-stage-only call). **Not** a live placed-instance count — see "Power delivery" below. `straps`/`connects` — additive (issue #1133); `[]`/`[]` when `request.power` was omitted. Each `straps[]` entry is the whole validated strap, in request or resolved-preset order (issue #10704): `layer`, `width_um`, `pitch_um`, `offset_um` (the default echoed as `0.0`), `spacing_um` (the applied `-spacing` value, `null` when not given), `followpins` and `extend_to_boundary` (each `false` unless applied), so a preset run's geometry is readable from the response alone. `connects[]` lists one entry per consecutive `power.straps` pair (regardless of whether the caller's own `request.power.connects[]` tuned it) with the `max_columns`/`ongrid`/`split_cuts` actually applied to that pair's `add_pdn_connect` call — `null` for any flag not applied. Lets a caller citing a real platform PDN config confirm whether its request reproduced that config's via-stack tuning or silently fell back to this command's plain defaults, without re-deriving it from the request document itself. `row_rail` — additive (issue #1442): the separate, `request.power`-*independent* row-rail obstruction fallback (`emitted`/`layer`/`power_net`/`ground_net`/`filler_masters`) — see "Row-rail fallback" below. `emitted` is `true` only once a run both omitted `request.power` *and* reached the `"route"` stage on a `cell_library` this defect affects (`sky130_fd_sc_hd` today). `filler_masters` mirrors `power.filler_masters`'s own shape: the per-library masters this fallback's own `filler_placement` call used, `[]` whenever `emitted` is `false`. `placed` — additive (issue #2086): what the run's own DEF says was actually *placed*, as opposed to every field above, which reports what it was *configured* with. `evidence` is `"def"` (the DEF was read and parsed — every count below is a measurement, and a `0` means zero) or `"unavailable"` (no DEF at this stage, unreadable, or no `COMPONENTS` section — every count is `null` and `unavailable_reason` says why; never a fabricated `0`). `def_path` names the DEF graded (the routed `def_path` at `"route"`, `unrouted_def_path` at `"place"`/`"cts"`, `null` at `"floorplan"`). `components`/`tapcells`/`endcaps`/`fillers` are instance counts by master. `tapcells_in_blockage`/`endcaps_in_blockage` — additive (issue #10925) — count the tap/endcap instances whose footprint (DEF placement point plus the master's LEF `SIZE`) has a positive-area overlap with a `macros[].halo`/`keepout` blockage rectangle, the one the floorplan Tcl's `create_blockage` drew; a cell that only abuts it is outside. Both are `0` only when measured as zero — a request with no blockage and a library with no such master read `0`, as `tapcells`/`endcaps` do — and `null` when they cannot be measured: no DEF at this stage, a DEF without `UNITS` or with an untrustworthy `COMPONENTS` section, or a cell LEF that cannot be read or declares an instanced master without `SIZE`. `special_nets` is one entry per DEF `SPECIALNETS` net — `{name, use, followpin_segments, stripe_segments, other_segments, stripe_layers, vias}` — i.e. the PDN's rails, straps and vias. `status` is `"complete"`/`"partial"`/`"absent"`/`"unknown"`, and `missing` names every failed check (`tapcells`, `endcaps`, `fillers`, `power_special_net`, `ground_special_net`, `special_nets`, `followpin_segments`, `stripe_segments`, `pdn_vias`) — a check that cannot apply (no endcap master in this library, a pre-`"route"` DEF that cannot yet carry fillers) is omitted, not failed. See "Measured power delivery" below. `global_connections` — additive (issue #10923): the caller's `request.power.global_connections[]` rules as applied — `{net_role, pin_pattern, inst_pattern}`, the instance pattern spelled out even at its default — in request order; `[]` when none were given or `request.power` was omitted. `unconnected_supplies` — additive (issue #10923): the `"floorplan"` stage's count of instance supply pins (signal type POWER/GROUND) with no net after `global_connect` and `pdngen`, as `{count, sample, reason}`; `sample` names at most 20 `<instance>/<pin>` of them. `count` is `null` with a `reason` when the probe failed inside the engine, and the whole field is `null` when `request.power` was omitted (nothing connects supplies at that stage, so there is nothing to measure) — never a fabricated `0`. The same block is on the floorplan stage entry. `crossed_supplies` — additive (issue #10923): the same probe's count of POWER terminals on `ground_net` and GROUND terminals on `power_net`, with the same shape, `null` cases and stage-entry copy. See "Hard-macro supply pins" below. `macro_pg_pins` — additive (issue #11122): the macro supply-pin contact check and stub outcomes, `null` without `request.power` or without macros — see "Macro supply pins" above. In a `--from-def` response the block is instead **measured** from the supplied DEF (`evidence: "def"`, `pdn`, the placed `tapcell_master`, `straps[]`, `placed`) — see "T1 item-11 evidence from a committed routed DEF" above (issue #11569). |
 | `power.split_cuts_drc` | object \| null | Additive field (issue #9239). `null` unless `stage_reached` is `"route"`, the `cell_library` is `gf180mcu_fd_sc_mcu7t5v0` or `gf180mcu_fd_sc_mcu9t5v0`, and an effective `power.connects[].split_cuts` (a preset's `connects` override included) names `Metal3`. Otherwise the seven `klt drc --deck gf180mcu` rules the reported `-split_cuts {Metal3 0.128}` run trips — `via2.width.1`, `via3.width.1`, `metal2.ongrid.1`, `metal3.ongrid.1`, `metal4.ongrid.1`, `via2.ongrid.1`, `via3.ongrid.1` — are run on the final merged `gds_path` (routed top cell, counts only), across the whole routed top **including the PDN**: `deck` (`"gf180mcu"`), `rules_selected`, `rules_checked` (the subset that ran, same order), `rule_counts` (one entry per checked rule, zeros included), `violation_count` (their sum; `null` when no rule ran), `status` and `reason`. `status` is `"violations"` when any rule counted a hit (a `split_cuts deck warning (issue #9239)` entry carries the same counts), `"clean_partial"` when all seven ran and counted none — a selected-rule result, never `"clean"` — and otherwise `"not_checked"` with a `reason` saying what was not covered: a split on another layer, a rule whose layer the GDS does not draw, or a deck error. Whatever was measured is still disclosed. Counts are layout-level and equal a standalone `klt drc <gds_path> --deck gf180mcu --rules <those seven>` on the same GDS. `route_drc_violation_count` is unchanged: still TritonRoute's signal-routing count. See "Split-cut pitch and deck checks" below. |
 | `warnings` | array\<string\> | Additive field (issue #2086). Non-fatal conditions a caller must see before trusting this run's numbers; `[]` when there are none, never `null`. Today's producers are the power-delivery audit, the layer-map caveat (issue #4481: `layer_map.resolution == "none"`), the physical-only well overlap (issue #10203: `physical_only_well_overlap.status == "overlap"`, one entry per macro and master naming the count and the first overlap's extent, and pointing at `library.tapcell.row_cut_halo`), the tap and end-cap cells inside a macro `halo`/`keepout` blockage (issue #10925: `power.placed.tapcells_in_blockage` or `endcaps_in_blockage` nonzero, one entry naming both counts, stating that the blockage does not bind `tapcell`, and pointing at `library.tapcell.row_cut_halo`), the row-rail fallback caveat (issue #1985), the supply pins the `"floorplan"` stage left without a net or on the opposite rail (issue #10923: `power.unconnected_supplies.count` or `power.crossed_supplies.count` nonzero, one entry each, naming the count and a bounded sample of `<instance>/<pin>`, or a count unmeasured, naming the reason; like the pin-access caveat it is also written to stderr as the floorplan stage ends, so it is visible when a later stage fails), the Liberty-model caveat (issue #7411), the skipped technology-LEF rules (issue #10982: one entry, when `lef_rule_coverage.skipped_rules` is non-empty, naming them and pointing to the coverage block), the unresolved engine version (issue #10155: `engine_version` is `null` either because no stage log opened with the `OpenROAD <version>` banner and the `openroad -version` probe failed, timed out or printed no version — `engine version unresolved: …` — or because the stage logs name more than one build — `engine version mixed: …`, naming each build and its stage scripts; one entry, appended last, so a driver can refuse a report that does not name a single engine. A `--check --rerun` excludes `engine_version` but not `warnings`, so a fresh run that cannot name its engine where the committed one could shows this entry as drift) and the pin-access caveat (issue #10010: the signal range closes every layer between itself and the cells' pin layer; unlike the others it is also written to stderr **before** the first stage runs, so it is visible when `detailed_route` aborts), the tap-cell gap caveat (issue #10883: a `request.power` run whose tap pitch leaves a gap narrower than selectable standard-cell masters; it is written to stderr before the first stage runs too, so it is visible when the `place` stage's legalizer aborts, and a `--format json` failure then carries it as `error.tap_gap_risk`, issue #11402 — see "Masters wider than the tap-cell gap") and the clock findings — the skipped passes of an unconstrained run (issue #5672), the registers no declared clock reaches (issue #10034) and a generated clock's own feedback path, changed by its tree or still violated after repair (issue #10098): a run with no `request.power` (0 tapcells, 0 PDN, 0 fillers), a run whose *supplied* `request.power` produced an incomplete grid, a run whose `power.row_rail.emitted` is `true`, and a run where any stage's Liberty read discarded a timing model (`[WARNING STA-1253]`/`[WARNING STA-1311]`, deduplicated across stages) all warn here — the first two quoting the measured counts, the third stating that the row-rail fallback's horizontal rails are not a complete PDN, the fourth stating that timing groups without a delay model were discarded so the timing numbers may omit the paths launched through them (typically every register-launched path), and the fifth naming the closed layer, an example pin and the range that restores pin access. The macro pin gap warning (issue #10486) adds one entry per gap whose wired macro pins outnumber its routing tracks, naming the edges, the gap in whole GCell rows or columns and the track count; it is written to stderr when the floorplan stage finishes, so it is visible when the route later fails (see "Macro pin gaps"). This is a warning, not a refusal — `status` stays `"ok"` and the exit code stays `0`; the same strings are also written to **stderr** by the CLI in both `--format json` and `--format text`, so stdout stays a single parseable document. See "Measured power delivery" and "Row-rail fallback" below, and `sta.md`'s "Liberty model warnings" for the per-corner `liberty_warnings` block `klt sta` carries. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `netlist`, with `input.role: "netlist"` (issue #2027 — this verb pins the gate-level netlist it placed, never a layout stream). |
@@ -8911,7 +9221,24 @@ reports retention problems in its `engine_logs` entry.
 The runner retains raw captured bytes after the process returns. Diagnostic
 parsers decode UTF-8 with replacement for invalid bytes; the retained logs
 keep those bytes and original line endings intact. Launch
-failures retain empty streams and a `launch_failed` metadata record. The
+failures retain empty streams and a `launch_failed` metadata record. That
+includes a script path holding whitespace or a Tcl metacharacter (`;`, `$`,
+`[`, `\`; issue #11679): OpenROAD splices its script argument into Tcl
+source instead of opening it as a file, so rather than let the engine fail
+on it with `wrong # args: should be "sta::include_file filename echo
+verbose"`, `klt` refuses before launching anything, with `could not launch
+openroad: the script path '<path>' contains ' ', which OpenROAD
+re-evaluates as Tcl in its script argument; keep the run's files in a
+directory whose path has no whitespace or Tcl metacharacters ...`. Keep
+`.klt/place-and-route/` (or the request's `outputs.dir`) under a path free
+of those characters; the request's own inputs may stay where they are. A
+script `klt` names itself is never refused: a `hdl_toplevel` holding a
+metacharacter (a Yosys `$paramod\...` escaped identifier) or `%` is
+percent-encoded in `pnr_<top>_<stage>.tcl` and the route-SPEF, corner, ECO and
+macro-model scripts (`$` as `%24`, `\` as `%5C`, `%` as `%25`). The corner,
+ECO and macro-model sessions name their other per-session files after the same
+encoded spelling; the stage netlists, checkpoints and DEF keep the caller's.
+The
 driver waits at most one second at a time so it can handle Ctrl-C, SIGTERM
 or SIGHUP during a stage (#9715). When a configured `stage_timeout_s`
 expires, the driver stops the engine process group and cleans up its recorded
@@ -9068,6 +9395,28 @@ one going `null` ↔ path (missing or newly appearing), still reports
 `power.placed.unavailable_reason` strings that name a DEF (and the
 `warnings[]` that quote them) use its file name only (issue #6146), so a
 lint-clean report is not made to drift by prose.
+
+A [batch](#single-unit-batch-run-issue-5799) report also carries values that
+differ from one fleet job to the next. These are excluded too (issue #11718):
+
+- In `environment.remote`, and in each `environment.remote.fleet[]` entry of a
+  multi-corner report: `job_id` and `elapsed_seconds` (the job itself);
+  `region`, `instance_type`, `lifecycle` and `spot` (where the fleet placed
+  it); `client_klt_version` (the submitting build, excluded like
+  `provenance.klt_version`) and `runner_compatibility_warning` (prose that
+  quotes it).
+- `corner_runs[].job_id`.
+
+Everything else in the block is compared, including `provider`,
+`image_profile`, `runner_klt_version`, `runner_compatibility`, `concurrency`
+and `physical_cores`. A re-run that lands on a different instance shape can
+therefore still drift on the last two. A corner that failed as a batch unit
+keeps its `error` message compared, job id included.
+
+Re-run a single-unit batch report with `--backend batch` (or set
+`request.backend`). A host-default `$KLT_SIM_BACKEND=batch` keeps one unit
+[local](#single-unit-batch-run-issue-5799); a local re-run carries no
+`environment.remote`, so it reports `drifted` on `environment`.
 
 **`--rerun` overwrites this request's own artifacts.** Unlike `klt
 synthesize`'s retained per-`run_id` directories, the output directory is
@@ -9262,13 +9611,28 @@ ties" section. The diagnosis remains for netlists produced by anything else.
 
 Before any OpenROAD subprocess runs, `request.netlist` is scanned for three
 constructs that fail deterministically several stages in, each with a
-diagnostic that points at a generated file the caller never wrote:
+diagnostic that points at a generated file the caller never wrote — and,
+once the LEFs have resolved the pin directions, for the open inputs that
+fail not at all but silently:
 
 | Construct | Without the pre-flight | Pre-flight `error.message` names |
 |---|---|---|
 | A `signed` port/wire qualifier (`output signed [15:0] sample;`) | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's Verilog reader rejects the keyword outright, at the **floorplan** stage | The qualifier, the 1-based netlist line, the offending line, and the `$signed(...)`-cast fix |
 | A bare `x`-valued constant (`assign \foo$func$..o = 5'hxx;`) | `[ERROR DRT-0305] Net zero_ of signal type GROUND is not routable by TritonRoute` — after floorplan, placement **and** CTS have all already succeeded, so it costs a full route attempt to discover | The literal, the 1-based netlist line, the offending line, and the re-synthesize fix |
 | A behavioural statement — `reg`, `always`, or the SystemVerilog `always_ff` / `always_comb` / `always_latch` / `initial` (issues #5792, #6274). The headline case is how `write_verilog` renders a latch that survived synthesis unmapped because the library has no latch cell | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's structural reader cannot read behavioural statements, pointing at the offending line, at the **floorplan** stage | Always the construct, the 1-based netlist line and the offending line. The **cause** depends on the evidence: when the netlist carries Yosys's unmapped-latch rendering (an `always @*` block whose body is a bare `if (...)`, cited by line) it is the latch-has-no-library-cell cause (cross-referencing the synthesize response's `structural.unexpected_latches` / `instance_counts_by_type` `$_DLATCH_*_` counts) and its fix; otherwise it is the generic "behavioural Verilog, not a structural netlist — did you pass RTL instead of `klt synthesize`'s `netlist_path`?" |
+| An open input (issue #11674) — an instance **input** pin no connection names (the instantiation omits it, or writes `.PORT()`), or a net that cells read and nothing drives | Nothing fails: the pin has no net, so OpenROAD routes every other net and the report says `unrouted_net_count: 0` and `route_drc_violation_count: 0` while the pin floats. In a four-state gate simulation every reader of the net is `x`. | Every finding by module, instance, cell and port (or by net and its undriven bits), each with its 1-based netlist line, and the fix: connect the port in the RTL or tie it there on purpose, then re-run `klt synthesize` |
+
+The open-input scan runs where the first three do not: after the standard-cell
+and macro LEFs have resolved, because it needs each cell's pin directions,
+and still before any stage. Supply pins (LEF `USE POWER`/`GROUND`) are never
+findings — every gate-level netlist leaves them to the power grid — nor are
+unconnected outputs or `inout` pins. A cell no LEF describes is neither
+checked nor trusted, and the run is not refused on its account. `klt
+synthesize` reports the same findings on the netlist it writes
+(`structural.open_inputs`, exit `3`), so this is the net for a netlist that
+reached P&R without them. The scan is the shared `netlist_connectivity_scan`;
+["Open inputs"](synthesize.md#open-inputs) in `docs/cli/synthesize.md` says
+exactly what is and is not a finding.
 
 The scan is comment-aware (a construct quoted inside Yosys's own `/* ... */`
 header banner or a `//` comment is prose, not a construct), and the `signed`
@@ -9292,7 +9656,9 @@ synthesize`** (hand-written, third-party, or post-edited). `klt synthesize`
 prevents the first two at the source — see its own "Constant ties" and
 "`signed` stripping" sections — and for the third it warns up front via its
 `netlist_behavioural_latch` warning (the library having no latch cell is not
-something synthesize can fix on its own) before P&R refuses the netlist.
+something synthesize can fix on its own) before P&R refuses the netlist, and
+for the fourth it reports `structural.open_inputs` with exit `3` before P&R
+refuses the netlist.
 RTL-side, the constructs that produce them are covered by
 [`docs/guides/digital-review/rtl-style-guide.md`](../guides/digital-review/rtl-style-guide.md)'s
 "Flow compatibility" rules.

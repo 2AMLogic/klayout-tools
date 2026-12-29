@@ -117,6 +117,7 @@ _REQUEST_FIELD_DESTS = {
             "resistance_graph_max_edges",
             "resistance_graph_max_net_seconds",
             "resistance_ports",
+            "resistance_subcircuit",
             "distributed_rc",
             "substrate_tie_ohms",
             "resistance_paths",
@@ -165,9 +166,10 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
     Relative paths inside the document (``file``, ``output``, ``spef``,
     ``def_pins``, ``def_net_connections``, ``net_names_from_lvs``,
     ``abstract_cell_lef``, ``subcircuit_output``, ``parasitics_file``,
-    ``pdk_root``) resolve against the document's own directory for the file
-    form, or the current working directory for the stdin/inline forms --
-    ``klt lvs``'s convention, implemented by the same shared helper.
+    ``resistance_subcircuit``, ``pdk_root``) resolve against the document's
+    own directory for the file form, or the current working directory for the
+    stdin/inline forms -- ``klt lvs``'s convention, implemented by the same
+    shared helper.
 
     Structured fields are normalized back into the exact argv encodings
     (``deck_options`` -> ``["KEY=VALUE", ...]``, ``matched_groups`` ->
@@ -271,6 +273,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
                 "resistance_graph_max_net_seconds"
             ),
             "resistance_ports": request.get("resistance_ports"),
+            "resistance_subcircuit": _path("resistance_subcircuit"),
             "distributed_rc": _bool("distributed_rc"),
             "substrate_tie_ohms": _number("substrate_tie_ohms"),
             "resistance_paths": _request_resistance_paths(request),

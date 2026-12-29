@@ -17,6 +17,7 @@ from . import sim_batch, sim_batch_init_lines
 from ._batch_common import is_job_id
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
+from .sim_batch_shard_nonce import CLOSURE_KEY
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): each launched
 #: shard's probed ``status.json`` state, or ``None`` if unreadable, by job id.
@@ -94,6 +95,7 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         "request_sha256",
         "request_sections",
         "pdk_requirement",
+        CLOSURE_KEY,
         DISPATCH_DIGEST_FIELD,
     )
     kept = {key: stored[key] for key in fields if key in stored}

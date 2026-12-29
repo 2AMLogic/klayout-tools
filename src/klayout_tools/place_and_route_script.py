@@ -11,14 +11,13 @@ which re-exports the still-referenced helpers so
 from __future__ import annotations
 
 import os
-from functools import partial
 from typing import Any
 
 from ._dont_use import effective_patterns
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
-from .place_and_route_antenna import antenna_check_lines, repair_pass_lines
+from .place_and_route_antenna import antenna_check_lines
 from .place_and_route_base import (
     _GLOBAL_PLACEMENT_DENSITY,
     _HOLD_VIOLATIONS_BEGIN,
@@ -43,6 +42,10 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
+from .place_and_route_detailed_route import (
+    DetailedRouteSettings,
+    detailed_route_pass_lines,
+)
 from .place_and_route_detour import finish_detour_lines
 from .place_and_route_fence_audit import fence_audit_lines
 from .place_and_route_fences import placement_fence_lines
@@ -70,7 +73,7 @@ from .place_and_route_pdn_script import (
 from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_power_supplies import global_connection_lines, supply_probe_lines
 from .place_and_route_preplaced_pins import place_pins_lines
-from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
+from .place_and_route_reports import routing_completeness_lines
 from .place_and_route_row_cut_halo import (
     _effective_row_cut_halo as _effective_row_cut_halo,
 )
@@ -674,6 +677,7 @@ def _stage_script_lines(
     route_allow_congestion: bool = False,
     route_layers: RouteLayerSettings | None = None,
     route_pin_access: PinAccessSettings | None = None,
+    route_detailed: DetailedRouteSettings | None = None,
     library: dict[str, Any] | None = None,
     macro_liberty_paths: list[str] | None = None,
     instance_groups: list[dict[str, Any]] | None = None,
@@ -830,35 +834,16 @@ def _stage_script_lines(
             route_congestion_iterations,
             route_allow_congestion,
         )
-        route_pass = partial(  # every pass: initial route and each reroute
-            detailed_route_lines,
+        lines += detailed_route_pass_lines(
+            output_dir,
+            hdl_toplevel,
+            seed,
             final_pass=max_antenna_repair_iterations,
+            diode_cell=diode_cell,
+            ratio_margin=antenna_repair_ratio_margin,
             pin_access=route_pin_access,
+            detailed=route_detailed,
         )
-        lines += route_pass(output_dir, hdl_toplevel, seed, 0)
-        # Post-route antenna repair (survey section 2.7/3.3): inserting a
-        # diode instance on a violating net changes that net's routing,
-        # so -- mirroring ORFS's own `flow/scripts/detail_route.tcl`,
-        # which re-runs `detailed_route` immediately after
-        # `repair_antennas` to route/legalize each new diode instance --
-        # this repeats the `repair_antennas`/`detailed_route` pair
-        # `max_antenna_repair_iterations` times (issue #939; default `1`,
-        # keeping the original single repair+reroute pass). `repair_antennas`
-        # itself is never called with `-iterations`
-        # here -- OpenROAD's own `GlobalRouter.cpp` explicitly warns against
-        # `-iterations != 1` once `detailed_route` has already run, exactly
-        # this stage's own call pattern (see the module docstring for the
-        # full citation) -- so the bounded multi-pass behaviour is built at
-        # the flow level instead, mirroring ORFS's own opt-in
-        # `MAX_REPAIR_ANTENNAS_ITER_DRT` loop shape (unset, and therefore
-        # inactive/single-pass, in ORFS's own default flow).
-        # Record each pass's candidates in the preceding route's metrics (#10015).
-        # Recheck detour guides before reporting final antenna violations (#10002).
-        margin = antenna_repair_ratio_margin
-        for pass_index in range(1, max_antenna_repair_iterations + 1):
-            assert diode_cell is not None  # no diode: zero passes
-            lines += repair_pass_lines(diode_cell, margin, pass_index)
-            lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
         # Issue #11364: then the as-built guides `--eco` reads back with a DEF.
         lines += finish_detour_lines(max_antenna_repair_iterations) + [
             f"write_guides {_tcl_literal(route_guides_path(output_dir, hdl_toplevel))}"

@@ -160,6 +160,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "resistance_graph_r_cut_ohm": "--resistance-graph-r-cut",
     "resistance_graph_caps": RESISTANCE_GRAPH_LIMIT_FLAGS,
     "resistance_ports": "--resistance-port",
+    "resistance_subcircuit": "--resistance-subcircuit",
     "emit_selected_resistance": "--emit-selected-resistance",
     "emit_resistance_network": "--resistance-network",
     "distributed_rc": "--distributed-rc",
