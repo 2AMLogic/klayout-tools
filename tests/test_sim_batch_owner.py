@@ -7,11 +7,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from helpers.batch_owner_fakes import FakeRecords, Gate, held_run, wait_for
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import output_lock, output_lock_identity, sim, sim_batch_owner
 from klayout_tools import sim_batch as sb
 from test_sim_batch import _launches
@@ -136,6 +139,11 @@ def test_attach_leaves_an_unlaunched_shard_to_a_live_submitter(tmp_path, monkeyp
         remote = report["environment"]["remote"]
         assert [s["state"] for s in remote["unfinished_shards"]] == ["unlaunched"]
         assert remote["submitter"]["liveness"] == "live"
+
+    (copy / _MAP).write_text(json.dumps(document))  # once the owner is gone
+    after = run(outdir=copy, attach_job_id=str(copy / _MAP))
+    assert _all_passed(after)
+    assert _submitter(after)["liveness"] == "exited"
 
 
 @pytest.mark.parametrize(
@@ -418,3 +426,47 @@ def test_lock_identities_are_withheld_where_they_prove_nothing(tmp_path, monkeyp
         missing = str(tmp_path / "boot_id")
         monkeypatch.setattr(output_lock_identity, "BOOT_ID_PATH", missing)
         assert held() == []
+
+
+_TOKEN = "0" * 32
+_BUCKET_CONFIG = SimpleNamespace(
+    aws_binary="aws", region=None, profile="p", bucket="b", jobs_prefix="jobs"
+)
+
+
+@pytest.mark.parametrize(
+    ("replies", "detail"),
+    [
+        (["{}"], "no submitter record was found"),
+        (["not json"], "a submitter record could not be read"),
+        (
+            ['{"Contents": [{"Key": "k"}]}', "{}"],
+            "a submitter record could not be read",
+        ),
+        ([OSError("no aws")], "a submitter record could not be read"),
+        ([subprocess.TimeoutExpired("aws", 1)], "a submitter record could not be read"),
+    ],
+    ids=["empty", "bad-listing", "bad-record", "no-cli", "timeout"],
+)
+def test_a_bucket_that_answers_badly_reads_as_unknown(monkeypatch, replies, detail):
+    def transport(_argv, _timeout):
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return fake_completed(reply)
+
+    monkeypatch.setattr(sb, "_run_subprocess", transport)
+
+    found = sim_batch_owner.observe(_BUCKET_CONFIG, _TOKEN)
+
+    assert (found.liveness, found.detail) == ("unknown", detail)
+
+
+def test_an_interrupt_while_reading_records_still_stops_the_run(monkeypatch):
+    def transport(_argv, _timeout):
+        raise sb.BatchClientInterrupted("stop", job_id="", signum=2)
+
+    monkeypatch.setattr(sb, "_run_subprocess", transport)
+
+    with pytest.raises(sb.BatchClientInterrupted):
+        sim_batch_owner.observe(_BUCKET_CONFIG, _TOKEN)
