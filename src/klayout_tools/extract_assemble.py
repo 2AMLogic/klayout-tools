@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import env_provenance, env_provenance_repo
+from . import env_provenance, env_provenance_repo, extract_unread_labels
 from ._digest import content_hash
 from ._provenance import build_provenance, sha256_file
 from .decks import FinFETExtractionDeck
@@ -144,7 +144,7 @@ def assemble_extract_report(
         "device_classes": bound_device_classes(deck),
         "devices": devices,
         "nets": nets,
-        "warnings": warnings,
+        "warnings": extract_unread_labels.reconcile_zero_label_warnings(warnings, nets),
         # Additive field (issue #293): always a list, empty when the layout
         # draws no reserved-annotation-layer geometry -- see run_extract's
         # docstring for the field's full meaning.
