@@ -2363,6 +2363,7 @@
         "klayout_tools.synthesize_equiv_declarations",
         "klayout_tools.synthesize_generic",
         "klayout_tools.synthesize_genlib",
+        "klayout_tools.synthesize_genlib_checks",
         "klayout_tools.synthesize_latch_map",
         "klayout_tools.synthesize_liberty_facts",
         "klayout_tools.synthesize_library_hint",
