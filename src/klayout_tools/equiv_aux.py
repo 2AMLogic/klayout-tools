@@ -30,10 +30,10 @@ from ._verilog_params import engine_liberty_target
 from .equiv_coverage import source_hashes_by_side
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
-from .equiv_snapshot import InputSnapshot
+from .equiv_snapshot import InputSnapshot, PinnedReads, file_identity
 
 _T = TypeVar("_T")
-#: Reads tried before a directory that keeps changing ends the run.
+#: Reads tried before an input that keeps being substituted ends the run.
 REVISION_ATTEMPTS = 9
 
 _AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
@@ -151,17 +151,13 @@ def _link_states(path: str) -> tuple[int, ...]:
 
 def _file_state(path: str) -> tuple[int, ...]:
     try:
-        stat = os.stat(path)
-        return (
-            stat.st_dev,
-            stat.st_ino,
-            stat.st_size,
-            stat.st_mtime_ns,
-            stat.st_ctime_ns,
-            *_link_states(path),
-        )
+        return (*file_identity(os.stat(path)), *_link_states(path))
     except OSError as exc:
         raise EquivError(f"could not verify equivalence input '{path}': {exc}") from exc
+
+
+def _file_revisions(paths: Iterable[Path]) -> dict[str, tuple[int, ...]]:
+    return {str(path): _file_state(str(path)) for path in paths}
 
 
 def read_dependencies(
@@ -211,7 +207,7 @@ def input_revision(
     Check the directory chain too: moving a directory away and back can
     substitute every file underneath without modifying the original files.
     """
-    files = {str(path): _file_state(str(path)) for path in paths}
+    files = _file_revisions(paths)
     try:
         locations = paths | {path.resolve(strict=True) for path in paths}
         locations.update(link for path in paths for link in _link_paths(str(path)))
@@ -246,21 +242,24 @@ def input_revision(
 
 
 def read_at_one_revision(
-    paths: Iterable[str | Path], private_root: str | None, read: Callable[[], _T]
+    paths: Iterable[str | Path], read: Callable[[PinnedReads], _T]
 ) -> _T:
-    """``read``'s result, repeated until ``paths`` and their directories held
-    still around it. A directory swapped away and back between two files of
-    one read leaves each file's own identity intact (#10887)."""
+    """``read``'s result, repeated until it opened every input as the file its
+    path names before and after, and no input itself changed. ``read`` opens
+    each input through the :class:`PinnedReads` it is given, so a directory
+    swapped away and back around one open (#10887) shows in the identity
+    actually read, while an entry created in a shared ancestor (#11850)
+    does not."""
     watched = {Path(path).absolute() for path in paths}
-    before = input_revision(watched, "equivalence inputs", private_root)
+    before = _file_revisions(watched)
     for _ in range(REVISION_ATTEMPTS):
-        result = read()
-        after = input_revision(watched, "equivalence inputs", private_root)
-        if after == before:
-            return result
-        if after.files != before.files:
+        opened = PinnedReads()
+        result = read(opened)
+        after = _file_revisions(watched)
+        if after != before:
             break  # an input itself changed: no retry
-        before = after
+        if opened.named_by(after):
+            return result
     raise EquivError(
         "an equivalence input changed during the proof: the inputs could not be "
         "read at one revision"
@@ -319,7 +318,7 @@ class ProofInputs:
         states = {path: _file_state(path) for path in dict.fromkeys(paths)}
         files = [os.path.abspath(p) for p in _input_files(gold) + _input_files(gate)]
         snapshot = InputSnapshot(
-            files, scratch_dir, partial(read_at_one_revision, files, None)
+            files, scratch_dir, partial(read_at_one_revision, files)
         )
         copies = _mirrored_side(gold, snapshot), _mirrored_side(gate, snapshot)
         try:
