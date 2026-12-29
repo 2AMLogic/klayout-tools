@@ -49,11 +49,7 @@ _DIODE_CLASS = "DANTENNA"
 #: The sentence that attributes an empty ``compared`` to every parameter being
 #: secondary -- true for a diode under the default scope, and for no resistor
 #: or capacitor, whose primary is only ever empty because it was *excluded*.
-_EVERY_PARAMETER_SECONDARY = (
-    "No parameter of this class was compared at all: every parameter this "
-    "class declares is secondary, so the two sides were paired on topology "
-    "alone."
-)
+_EVERY_PARAMETER_SECONDARY = "Every parameter is secondary in this comparison scope."
 
 #: The sentence reserved for the other cause of an empty ``compared``: a
 #: primary parameter excluded from this run, with a ``mismatches[]`` entry of
@@ -131,12 +127,26 @@ def test_diode_area_difference_matches_but_is_now_disclosed(tmp_path):
         "reference_devices": 1,
     }
     assert "['A', 'P'] parameter(s)" in entry["description"]
-    assert "this diode's geometry" in entry["description"]
+    assert "diode class 'DANTENNA'" in entry["description"]
     assert "NOT verified" in entry["description"]
 
     assert report["mismatch_count"] == 1
     assert report["category_counts"] == {"device.geometry_not_compared": 1}
     assert report["category_error_counts"] == {}
+
+
+def test_unmatched_diode_warning_describes_only_parameter_scope(tmp_path):
+    reference = ".subckt dio A K\nD1 A A dantenna A=1P P=6U\n.ends\n"
+    report = run_lvs(_diode_request(tmp_path, reference))
+
+    assert report["status"] == "mismatch"
+    assert report["counts"]["devices"] == {"layout": 1, "reference": 1, "matched": 0}
+    assert report["category_counts"]["device.unmatched"] > 0
+    (warning,) = _geometry_entries(report)
+    assert warning["details"]["not_compared_parameters"] == ["A", "P"]
+    assert _EVERY_PARAMETER_SECONDARY in warning["description"]
+    assert "were paired" not in warning["description"]
+    assert "would still report 'match'" not in warning["description"]
 
 
 def test_diode_parameter_coverage_agrees_with_what_was_compared(tmp_path):
@@ -235,7 +245,7 @@ def test_compare_parameters_naming_only_area_keeps_perimeter_secondary(tmp_path)
     assert warning["details"]["compared_parameters"] == ["A"]
     assert warning["details"]["not_compared_parameters"] == ["P"]
     assert "['P'] parameter(s)" in warning["description"]
-    assert "The compared parameter(s) were ['A']." in warning["description"]
+    assert "Parameters enabled for comparison: ['A']." in warning["description"]
     assert (
         "No parameter of this class was compared at all" not in (warning["description"])
     )

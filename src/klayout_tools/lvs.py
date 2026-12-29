@@ -239,9 +239,15 @@ from .lvs_committed_verdict import with_committed_verdict
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_composite_reference import read_netlist
 from .lvs_coverage import (
+    PARAMETER_NOT_COMPARED_COMPARE_PARAMETERS,  # noqa: F401
+    PARAMETER_NOT_COMPARED_DECK,  # noqa: F401
+    PARAMETER_NOT_COMPARED_PLACEHOLDER_VALUE,  # noqa: F401
+    PARAMETER_NOT_COMPARED_SECONDARY,  # noqa: F401
     _coverage_kind,
+    _coverage_parameters,
     _geometry_disclosure_kind,
-    _geometry_warning_scope,
+    _geometry_warning_description,
+    _paired_diode_layouts,
     _warning_absent,
 )
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
@@ -4348,37 +4354,6 @@ def _apply_short_nets_hint(
 # say which of a resistor/capacitor/diode class's parameters the compare covered
 # --------------------------------------------------------------------------- #
 
-#: Issue #2461: the stable ``device_parameter_coverage[].not_compared[].reason``
-#: values -- why one declared parameter of a participating class took no part
-#: in the compare.
-#:
-#: * ``"secondary"`` -- the class's own built-in definition marks it
-#:   non-primary (``is_primary == False``) and nothing in the request changed
-#:   that, so ``kdb.NetlistComparer`` never compares it. This is the case
-#:   issue #2461 was filed about: it has no other disclosure anywhere in the
-#:   report, which is why it also yields a
-#:   :data:`CATEGORY_DEVICE_GEOMETRY_NOT_COMPARED` warning. Issue #2654: this
-#:   covers a parameter ``options.compare_parameters`` *disabled* while
-#:   scoping a class to a different subset, too -- the option can only
-#:   narrow, so enabling one parameter necessarily disables the siblings the
-#:   caller did not name, and a sibling that was already secondary was never
-#:   in the compare for the option to remove it from.
-#: * ``"placeholder_value"`` -- excluded by
-#:   :func:`_apply_reference_placeholder_values` (issue #1907); already
-#:   disclosed as :data:`CATEGORY_DEVICE_PLACEHOLDER_VALUE`.
-#: * ``"deck"`` -- excluded by the layout deck's ignored parameters (#4312).
-#: * ``"compare_parameters"`` -- *narrowed away* by
-#:   :func:`apply_compare_parameters` (issue #1928): it was being compared
-#:   (``is_primary == True``) until that option scoped the class to a subset
-#:   that does not name it. Already disclosed as
-#:   :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED`. Reserved for exactly that
-#:   case since issue #2654 -- never a parameter the class itself declared
-#:   secondary.
-PARAMETER_NOT_COMPARED_SECONDARY = "secondary"
-PARAMETER_NOT_COMPARED_PLACEHOLDER_VALUE = "placeholder_value"
-PARAMETER_NOT_COMPARED_DECK = "deck"
-PARAMETER_NOT_COMPARED_COMPARE_PARAMETERS = "compare_parameters"
-
 
 def _participating_device_classes(netlist: Any) -> dict[str, tuple[Any, int]]:
     """``{<lower-cased class name>: (<class object>, <instance count>)}`` for
@@ -4408,6 +4383,7 @@ def _device_parameter_coverage(
     placeholder_excluded: AbstractSet[tuple[str, str]],
     deck_narrowed: AbstractSet[tuple[str, str]],
     compare_scoped_narrowed: AbstractSet[tuple[str, str]],
+    class_pairs: Sequence[tuple[Any, Any]] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Which parameters of each participating resistor/capacitor/diode class
     this compare actually covered (issue #2461; diode by issue #12000).
@@ -4464,6 +4440,9 @@ def _device_parameter_coverage(
 
     layout_classes = _participating_device_classes(layout_netlist)
     reference_classes = _participating_device_classes(reference_netlist)
+    paired_layouts = _paired_diode_layouts(
+        class_pairs, layout_classes, reference_classes
+    )
 
     entries: list[dict[str, Any]] = []
     coverage: list[dict[str, Any]] = []
@@ -4479,25 +4458,15 @@ def _device_parameter_coverage(
         warns = _geometry_disclosure_kind(device_class, kdb) is not None
 
         class_name = device_class.name
-        compared: list[str] = []
-        not_compared: list[dict[str, str]] = []
-        secondary: list[str] = []
-        for param in device_class.parameter_definitions():
-            pair = (key, param.name.lower())
-            if pair in placeholder_excluded:
-                reason = PARAMETER_NOT_COMPARED_PLACEHOLDER_VALUE
-            elif pair in deck_narrowed:
-                reason = PARAMETER_NOT_COMPARED_DECK
-            elif pair in compare_scoped_narrowed:
-                reason = PARAMETER_NOT_COMPARED_COMPARE_PARAMETERS
-            elif param.is_primary:
-                compared.append(param.name)
-                continue
-            else:
-                reason = PARAMETER_NOT_COMPARED_SECONDARY
-                secondary.append(param.name)
-            not_compared.append({"parameter": param.name, "reason": reason})
-
+        scope_classes = paired_layouts.get(key, [device_class])
+        compared, not_compared = _coverage_parameters(
+            scope_classes, placeholder_excluded, deck_narrowed, compare_scoped_narrowed
+        )
+        undisclosed = sorted(
+            p["parameter"]
+            for p in not_compared
+            if p["reason"] in ("secondary", "varies_by_layout_class")
+        )
         coverage.append(
             {
                 "class": class_name,
@@ -4506,11 +4475,11 @@ def _device_parameter_coverage(
                 "reference_devices": reference_entry[1] if reference_entry else 0,
                 "compared": compared,
                 "not_compared": not_compared,
-                **_warning_absent(kind, compared, secondary, warns),
+                **_warning_absent(kind, compared, undisclosed, warns),
             }
         )
 
-        if not secondary or not warns:
+        if not undisclosed or not warns:
             # Every uncompared parameter of this class is already disclosed
             # by its own, more specific warning -- nothing left to say.
             continue
@@ -4519,16 +4488,9 @@ def _device_parameter_coverage(
             _mismatch(
                 CATEGORY_DEVICE_GEOMETRY_NOT_COMPARED,
                 "warning",
-                f"device class '{class_name}' is a {kind} class, whose "
-                f"{sorted(secondary)} parameter(s) KLayout declares "
-                f"*secondary*: kdb.NetlistComparer compares primary "
-                f"parameters only, so none of them took part in this compare "
-                f"and each is NOT verified -- this {kind}'s geometry could "
-                f"differ between the two sides by any amount and this run "
-                f"would still report 'match'. "
-                f"{_geometry_warning_scope(compared, secondary, not_compared)}"
-                + "Name them in options.compare_parameters to compare them "
-                "(see docs/cli/lvs.md, 'device.geometry_not_compared')",
+                _geometry_warning_description(
+                    class_name, kind, compared, not_compared, undisclosed
+                ),
                 "both",
                 device={
                     "layout": None,
@@ -4538,7 +4500,7 @@ def _device_parameter_coverage(
                 details={
                     "device_kind": kind,
                     "compared_parameters": compared,
-                    "not_compared_parameters": sorted(secondary),
+                    "not_compared_parameters": undisclosed,
                     "layout_devices": layout_entry[1] if layout_entry else 0,
                     "reference_devices": reference_entry[1] if reference_entry else 0,
                 },

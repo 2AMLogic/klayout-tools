@@ -13,7 +13,7 @@ warning. Split out of ``lvs.py`` (the same decomposition as
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence, Set
 from typing import TYPE_CHECKING, Any
 
 from .lvs_base import CATEGORY_DEVICE_IMPLAUSIBLE_DIMENSIONS
@@ -148,36 +148,168 @@ def _warning_absent(
     return {WARNING_ABSENT_REASON: text}
 
 
-def _geometry_warning_scope(
-    compared: list[str], secondary: list[str], not_compared: list[dict[str, str]]
-) -> str:
-    """The sentence in the ``device.geometry_not_compared`` warning that says
-    what *this run* compared (issue #12000).
+#: Issue #2461: the stable ``device_parameter_coverage[].not_compared[].reason``
+#: values -- why one declared parameter of a participating class took no part
+#: in the compare.
+#:
+#: * ``"secondary"`` -- the class's own built-in definition marks it
+#:   non-primary (``is_primary == False``) and nothing in the request changed
+#:   that, so ``kdb.NetlistComparer`` never compares it. This is the case
+#:   issue #2461 was filed about: it has no other disclosure anywhere in the
+#:   report, which is why it also yields a
+#:   :data:`CATEGORY_DEVICE_GEOMETRY_NOT_COMPARED` warning. Issue #2654: this
+#:   covers a parameter ``options.compare_parameters`` *disabled* while
+#:   scoping a class to a different subset, too -- the option can only
+#:   narrow, so enabling one parameter necessarily disables the siblings the
+#:   caller did not name, and a sibling that was already secondary was never
+#:   in the compare for the option to remove it from.
+#: * ``"placeholder_value"`` -- excluded by
+#:   :func:`_apply_reference_placeholder_values` (issue #1907); already
+#:   disclosed as :data:`CATEGORY_DEVICE_PLACEHOLDER_VALUE`.
+#: * ``"deck"`` -- excluded by the layout deck's ignored parameters (#4312).
+#: * ``"compare_parameters"`` -- *narrowed away* by
+#:   :func:`apply_compare_parameters` (issue #1928): it was being compared
+#:   (``is_primary == True``) until that option scoped the class to a subset
+#:   that does not name it. Already disclosed as
+#:   :data:`CATEGORY_DEVICE_PARAMETER_EXCLUDED`. Reserved for exactly that
+#:   case since issue #2654 -- never a parameter the class itself declared
+#:   secondary.
+PARAMETER_NOT_COMPARED_SECONDARY = "secondary"
+PARAMETER_NOT_COMPARED_PLACEHOLDER_VALUE = "placeholder_value"
+PARAMETER_NOT_COMPARED_DECK = "deck"
+PARAMETER_NOT_COMPARED_COMPARE_PARAMETERS = "compare_parameters"
 
-    ``compared`` non-empty names it, so a class narrowed by
-    ``options.compare_parameters`` is described as it was compared. An empty
-    ``compared`` has two causes and the sentence must name the true one. A
-    resistor under ``reference.form: "subckt-call"`` compares nothing because
-    its one *primary* parameter was excluded from this run, and that
-    exclusion has its own ``mismatches[]`` entry to point at. A diode
-    compares nothing because *every* parameter ``kdb.DeviceClassDiode``
-    declares is secondary (``secondary`` then covers ``not_compared``
-    entirely): no other entry names them, so the warning is their only
-    disclosure and must not send the reader looking for one.
+
+def _paired_diode_layouts(
+    class_pairs: Sequence[tuple[Any, Any]],
+    layout_classes: Mapping[str, tuple[Any, int]],
+    reference_classes: Mapping[str, tuple[Any, int]],
+) -> dict[str, list[Any]]:
+    """Layout classes that supply a participating reference diode's parameter scope.
+
+    The comparer seeds a declared pair from the layout class. A registered
+    class outside the selected top can affect option resolution but contributes
+    neither a device count nor a scope here. A name used on both sides still
+    has a single report row, which must cover its own layout devices as well.
     """
-    if compared:
-        return f"The compared parameter(s) were {compared}. "
-    if len(secondary) == len(not_compared):
-        return (
-            "No parameter of this class was compared at all: every "
-            "parameter this class declares is secondary, so the two sides "
-            "were paired on topology alone. "
+    from klayout.db import DeviceClassDiode
+
+    partners: dict[str, dict[str, Any]] = {}
+    for layout, reference in class_pairs:
+        key = reference.name.lower()
+        if layout.name.lower() not in layout_classes or key not in reference_classes:
+            continue
+        if not isinstance(layout, DeviceClassDiode) or not isinstance(
+            reference, DeviceClassDiode
+        ):
+            continue
+        own_layout = layout_classes.get(key)
+        if own_layout and not isinstance(own_layout[0], DeviceClassDiode):
+            continue
+        sources = partners.setdefault(key, {})
+        sources[layout.name] = layout
+        if own_layout:
+            sources[own_layout[0].name] = own_layout[0]
+    return {key: list(sources.values()) for key, sources in partners.items()}
+
+
+def _parameter_scope(
+    device_class: Any,
+    placeholder_excluded: Set[tuple[str, str]],
+    deck_narrowed: Set[tuple[str, str]],
+    compare_scoped_narrowed: Set[tuple[str, str]],
+) -> dict[str, str]:
+    scope = {}
+    for param in device_class.parameter_definitions():
+        key = (device_class.name.lower(), param.name.lower())
+        if key in placeholder_excluded:
+            reason = PARAMETER_NOT_COMPARED_PLACEHOLDER_VALUE
+        elif param.is_primary:
+            reason = "compared"
+        elif key in deck_narrowed:
+            reason = PARAMETER_NOT_COMPARED_DECK
+        elif key in compare_scoped_narrowed:
+            reason = PARAMETER_NOT_COMPARED_COMPARE_PARAMETERS
+        else:
+            reason = PARAMETER_NOT_COMPARED_SECONDARY
+        scope[param.name] = reason
+    return scope
+
+
+def _coverage_parameters(
+    scope_classes: Sequence[Any],
+    placeholder_excluded: Set[tuple[str, str]],
+    deck_narrowed: Set[tuple[str, str]],
+    compare_scoped_narrowed: Set[tuple[str, str]],
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """A class-wide guarantee; retain each layout scope where partners differ."""
+    scopes = {
+        dc.name: _parameter_scope(
+            dc, placeholder_excluded, deck_narrowed, compare_scoped_narrowed
         )
-    return (
-        "No parameter of this class was compared at all: the remaining "
+        for dc in scope_classes
+    }
+    compared = []
+    not_compared = []
+    for name, reason in next(iter(scopes.values())).items():
+        if any(scope[name] != reason for scope in scopes.values()):
+            not_compared.append(
+                {
+                    "parameter": name,
+                    "reason": "varies_by_layout_class",
+                    "by_layout_class": {dc: scopes[dc][name] for dc in sorted(scopes)},
+                }
+            )
+        elif reason == "compared":
+            compared.append(name)
+        else:
+            not_compared.append({"parameter": name, "reason": reason})
+    return compared, not_compared
+
+
+def _geometry_warning_description(
+    class_name: str,
+    kind: str,
+    compared: list[str],
+    not_compared: list[dict[str, Any]],
+    undisclosed: list[str],
+) -> str:
+    if kind == "diode":
+        varying = any("by_layout_class" in p for p in not_compared)
+        if varying:
+            scope = "See device_parameter_coverage for the scope of each layout class."
+        elif compared:
+            scope = f"Parameters enabled for comparison: {compared}."
+        elif len(undisclosed) == len(not_compared):
+            scope = "Every parameter is secondary in this comparison scope."
+        else:
+            scope = "The remaining parameters were separately excluded from this run."
+        extent = " in at least one participating layout scope" if varying else ""
+        return (
+            f"The {undisclosed} parameter(s) of diode class '{class_name}' "
+            f"are NOT verified{extent}. {scope} "
+            "Name them in options.compare_parameters for the participating layout "
+            "class to compare them (see docs/cli/lvs.md, "
+            "'device.geometry_not_compared')"
+        )
+
+    scope = (
+        f"The compared parameter(s) were {compared}. "
+        if compared
+        else "No parameter of this class was compared at all: the remaining "
         "parameter(s) were separately excluded from this run (see the "
         "device.placeholder_value/device.parameter_excluded entries), so the "
         "two sides were paired on topology alone. "
+    )
+    return (
+        f"device class '{class_name}' is a {kind} class, whose "
+        f"{undisclosed} parameter(s) KLayout declares *secondary*: kdb.NetlistComparer "
+        f"compares primary parameters only, so none of them took part in this compare "
+        f"and each is NOT verified -- this {kind}'s geometry could "
+        "differ between the two sides by any amount and this run "
+        "would still report 'match'. "
+        f"{scope}Name them in options.compare_parameters to compare them "
+        "(see docs/cli/lvs.md, 'device.geometry_not_compared')"
     )
 
 

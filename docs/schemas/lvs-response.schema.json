@@ -233,7 +233,7 @@
     },
     "device_parameter_coverage": {
       "type": ["array", "null"],
-      "description": "Per resistor/capacitor class parameter coverage; null for the netgen engine.",
+      "description": "Parameter comparison scope per participating resistor, capacitor, diode or MOS class. Null for the netgen engine.",
       "items": {"$ref": "#/$defs/device_parameter_coverage_entry"}
     },
     "reference_parameter_coverage": {
@@ -1019,8 +1019,16 @@
             "required": ["parameter", "reason"],
             "properties": {
               "parameter": {"type": "string"},
-              "reason": {"enum": ["secondary", "placeholder_value", "compare_parameters", "deck"]}
+              "reason": {"enum": ["secondary", "placeholder_value", "compare_parameters", "deck", "varies_by_layout_class"]},
+              "by_layout_class": {
+                "type": "object",
+                "minProperties": 2,
+                "description": "For varies_by_layout_class, each participating layout diode class maps to compared or the reason this parameter was outside its scope.",
+                "additionalProperties": {"enum": ["compared", "secondary", "placeholder_value", "compare_parameters", "deck"]}
+              }
             },
+            "if": {"properties": {"reason": {"const": "varies_by_layout_class"}}},
+            "then": {"required": ["by_layout_class"]},
             "additionalProperties": true
           }
         },
