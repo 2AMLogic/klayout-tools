@@ -116,6 +116,68 @@ def test_ngspice_init_suppressed_home_warning(tmp_path, monkeypatch, capsys):
     assert "replaces" in err
 
 
+@pytest.mark.parametrize(
+    "load", ["missing", "unavailable", "at_capacity", "unknown_cpus"]
+)
+def test_lone_corner_keeps_ambient_without_evidence_of_overload(
+    tmp_path, monkeypatch, load
+):
+    def loadavg():
+        if load == "unavailable":
+            raise OSError("load unavailable")
+        return (4.0, 8.0, 8.0)
+
+    monkeypatch.setattr(os, "getloadavg", loadavg)
+    if load == "missing":
+        monkeypatch.delattr(os, "getloadavg")
+    monkeypatch.setattr(os, "cpu_count", lambda: None if load == "unknown_cpus" else 4)
+    report = _init_report(tmp_path, monkeypatch, home_init="set wnflag=1\n")
+    assert "threads_per_worker" not in report["environment"]
+    assert report["environment"]["ngspice_init"]["source"] == "home"
+
+
+@pytest.mark.parametrize("backend", ["local", "local-parallel"])
+def test_busy_host_pins_lone_corner_and_probe(tmp_path, monkeypatch, capsys, backend):
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(os, "getloadavg", lambda: (4.1, 2.0, 1.0))
+    monkeypatch.setenv("OMP_NUM_THREADS", "8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".spiceinit").write_text("set wnflag=1\n")
+    _write_body(tmp_path)
+    request = _write_request(
+        tmp_path,
+        {
+            "netlist": "body.spice",
+            "backend": backend,
+            "analysis": {"kind": "tran", "args": "1n 1u"},
+            "options": {"fail_fast_probe": True},
+        },
+    )
+    _stub_subprocess_run(monkeypatch)
+    stub = sim.subprocess.run
+    launches = []
+
+    def capture(cmd, **kwargs):
+        if "-b" in cmd:
+            init = Path(kwargs["cwd"], ".spiceinit")
+            env = kwargs.get("env") or os.environ
+            launches.append(
+                (init.read_text() if init.exists() else None, env["OMP_NUM_THREADS"])
+            )
+        return stub(cmd, **kwargs)
+
+    monkeypatch.setattr(sim.subprocess, "run", capture)
+    report = sim.run_sim(str(request))
+
+    assert launches == [("set num_threads=1\n", "1")] * 2
+    assert report["environment"]["threads_per_worker"] == 1
+    assert report["environment"]["ngspice_init"]["source"] == "thread_pin"
+    assert (
+        "replaces (does not merge with) the ambient init file ~/.spiceinit"
+        in capsys.readouterr().err
+    )
+
+
 def test_ngspice_init_env_null_for_xyce_and_runner_offhost():
     from klayout_tools import sim_spiceinit
 

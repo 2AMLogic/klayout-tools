@@ -66,7 +66,8 @@ def add_erc_parser(
         "--pdk",
         help=(
             "PDK antenna-ratio limit table to check each level's "
-            "antenna_ratio against (currently: sky130, ihp-sg13g2, gf180mcu). "
+            "antenna_ratio against (currently: sky130, ihp-sg13g2, "
+            "ihp-sg13cmos5l, gf180mcu). "
             "Only roles the table names are graded: a role it has no limit "
             "for (e.g. sky130 met3 and above) stays 'unchecked' unless the "
             "spec's antenna_limits array supplies one -- see docs/cli/erc.md, "

@@ -299,7 +299,10 @@ def test_post_route_spef_abstracts_the_macro_and_keeps_its_pins_in_the_spef(
     script = (tmp_path / "out" / "pnr_TOP_route_spef.tcl").read_text(encoding="utf-8")
     lines = script.splitlines()
     read_spef = lines.index(f"read_spef {spef_sta['spef_path']}")
-    assert lines[read_spef + 1] == write_sdf_line(spef_sta["sdf_path"])
+    marker, write = lines[read_spef + 1 : read_spef + 3]
+    assert marker.startswith("catch {close [open ")  # #11743
+    assert marker.endswith("/started w]}")
+    assert write == write_sdf_line(spef_sta["sdf_path"])
 
 
 def _assert_macro_pins_in_spef(spef_text: str) -> None:
