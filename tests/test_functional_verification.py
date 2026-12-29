@@ -1275,8 +1275,8 @@ def test_stubbed_run_reports_the_full_contract_shape(tmp_path, monkeypatch):
         "env": {},
         "parameters": {},  # default without request.parameters (#5697)
         "plusargs": [],  # default without testbench.plusargs (#6906)
-        # Additive (issue #1002): `null` without `options.sdf` -- never mistakable.
-        "sdf": None,
+        "public": "all",  # default without options.public (#11911)
+        "sdf": None,  # additive (#1002): `null` without `options.sdf`
         "initial_state": None,  # additive (#2998): null without initial_state
         "runs": None,  # additive (#11696): null without testbench.runs
         "sources": [_envelope(None, "external")],  # additive (#5771)
@@ -1617,7 +1617,7 @@ def test_stubbed_coverage_run_composes_build_args_with_coverage_args(
     """`options.coverage: true` + `options.build_args` -- the effective args
     are `COVERAGE_BUILD_ARGS + options.build_args`, in that order, so a
     user-supplied flag can still override a coverage default (see
-    `_resolve_build_args`'s docstring and this module's merge-order note)."""
+    `resolve_build_args`'s docstring and this module's merge-order note)."""
     _setup_inputs(tmp_path)
     request_path = _write_request(
         tmp_path / "request.json",

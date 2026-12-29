@@ -439,6 +439,7 @@ def _run_verilog_top(
                 "source_defines": _source_defines_envelope(source_defines, repo_root),
                 "parameters": {},  # issue #5697; always `{}` -- rejected upstream
                 "plusargs": plusargs,  # issue #5006; `[]` when absent
+                "public": "all",  # issue #11911; "top" is Verilator-only
                 "initial_state": _fv._initial_state_echo(
                     initial_state,
                     initial_state_info or {},
