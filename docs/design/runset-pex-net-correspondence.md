@@ -191,6 +191,16 @@ choices, and what they rest on:
   share keeps the group's total, is independent of device order, and is
   marked on each leg (`group.resistance_rule`).
 
+**Explaining a refusal (issue #12072).** An `ambiguous_device` row carries
+`ambiguity`: the groups the allowed pairs link to its device, a `cause`
+(`multiple_partner_groups`, `group_size_mismatch`, `group_not_whole`) and the
+`unverified_nets[]` that kept the join from checking them against each other
+(field reference in
+[`../cli/pex.md`](../cli/pex.md#why-a-terminal-is-ambiguous_device)). It adds
+no pairing rule, and the netlist is unchanged by it. In particular, groups that
+differ only in size on the same nets are still refused: pairing them would mean
+comparing parameters across the two extractions, which this join does not do.
+
 The selected subcircuit owns these cards. A cluster ID joins each probe match
 to the curated R/C row even when disconnected islands share a label.
 Coupling rows identify their endpoints by label alone. Ambiguous pairs appear

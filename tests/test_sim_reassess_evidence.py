@@ -5,8 +5,20 @@ from pathlib import Path
 
 import pytest
 
-from helpers.sim_reassess_bench import OTHER, TCROSS
+from helpers.sim_reassess_bench import (
+    OTHER,
+    PLAIN_LOG,
+    STEPPING_LOG,
+    TCROSS,
+    archive,
+    grade_view,
+    opt_in,
+    oracle,
+    stub_engine,
+    write_request,
+)
 from klayout_tools import sim_portable
+from klayout_tools.sim_reassess import reassess_report
 from test_sim_reassess_inputs import _archive, _cli, _edit, _error
 
 pytestmark = pytest.mark.usefixtures(
@@ -158,3 +170,42 @@ def test_portable_report_artifacts_resolve_below_its_outdir(
 
     (row,) = json.loads(out)["reassess"]["candidates"]
     assert (code, row["outcome"]) == (0, "regraded")
+
+
+@pytest.mark.parametrize("codes", [[], ["singular_matrix"]])
+def test_legacy_archive_counts_recovery_for_missed_and_reached_corners(
+    tmp_path, monkeypatch, codes
+):
+    reached = STEPPING_LOG.removesuffix(PLAIN_LOG) + "tcross = 2e-8\nother = 1.5e-9\n"
+    stub_engine(monkeypatch, {"1.8": STEPPING_LOG, "1.62": reached})
+    corners = {"supply_v": {"vvdd": [1.8, 1.62]}}
+    options = {"fail_on_diagnostic": codes}
+    request = write_request(tmp_path, [TCROSS, OTHER], corners=corners, options=options)
+    report = archive(tmp_path, request)
+    archived = json.loads(report.read_text())
+    for corner in archived["corners"]:
+        corner["diagnostics"] = [
+            d for d in corner["diagnostics"] if d["code"] != "transient_op_recovery"
+        ]
+    # Even older reports can corroborate the miss from its card and log.
+    del archived["corners"][0]["log_sha256"]
+    report.write_text(json.dumps(archived))
+
+    derived = reassess_report(str(request), str(report), ["tcross"])
+    assert derived["reassess"]["regraded"] == 1
+    assert derived["diagnostic_counts"]["by_code"]["transient_op_recovery"] == 2
+    fresh = oracle(tmp_path, opt_in(TCROSS, OTHER), corners=corners, options=options)
+    assert grade_view(derived) == grade_view(fresh)
+
+
+def test_reached_corner_ignores_recovery_from_a_replaced_log(tmp_path, monkeypatch):
+    stub_engine(monkeypatch, "tcross = 2e-8\nother = 1.5e-9\n")
+    request = write_request(tmp_path, [TCROSS, OTHER])
+    report = archive(tmp_path, request)
+    archived = json.loads(report.read_text())
+    log = Path(archived["corners"][0]["artifacts"]["log"])
+    log.write_text(log.read_text() + "Note: Transient op finished successfully\n")
+
+    derived = reassess_report(str(request), str(report), ["tcross"])
+    assert derived["corners"] == archived["corners"]
+    assert derived["diagnostic_counts"] == archived["diagnostic_counts"]

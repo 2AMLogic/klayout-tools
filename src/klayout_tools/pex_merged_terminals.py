@@ -24,7 +24,8 @@ A pairing is used only when it is unique on both sides -- or, for parallel
 units nothing can tell apart, when their whole group pairs uniquely with a
 group of the same size, each unit then taking an even share of the group's leg
 R (:mod:`klayout_tools.pex_merged_groups`, issue #11908). Everything else is
-reported as unmapped and keeps its place on the hub: the device stays
+reported as unmapped (an ambiguous one with the devices it could not be told
+from, issue #12072) and keeps its place on the hub: the device stays
 connected (no floating node), and the leg resistance the curated star gave
 its counterpart is simply not written (``unwritten_resistance_ohm``).
 
@@ -47,7 +48,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .pex_merged_groups import Group, group_devices, group_shares, pair_groups
+from .pex_merged_groups import (
+    Group,
+    explain_refusals,
+    group_devices,
+    group_shares,
+    pair_groups,
+)
 from .pex_merged_unmapped import curated_rows, leg_resistance, runset_rows
 
 #: The merged leg puts R in a signal path: every mapped terminal sits on its
@@ -361,9 +368,15 @@ class _NetJoin:
             for index, runset_terminal in self.pairs
         ]
 
-    def assign(self, pairings: Sequence[tuple[Group, Group]]) -> None:
+    def assign(
+        self,
+        pairings: Sequence[tuple[Group, Group]],
+        curated_why: Mapping[str, Mapping[str, Any]],
+        runset_why: Mapping[str, Mapping[str, Any]],
+    ) -> None:
         """Set the net's legs -- the unique pairings and the paired groups'
-        even shares -- and list every terminal left out."""
+        even shares -- and list every terminal left out, the ambiguous ones
+        with their device's ``*_why`` record."""
         legs = _mapped_legs(
             self.curated_terms, self.pairs, self.by_curated, self.by_runset
         )
@@ -385,13 +398,18 @@ class _NetJoin:
         self.net.legs = sorted(legs, key=lambda leg: leg.index)
         taken = {(leg.device, leg.terminal) for leg in self.net.legs}
         self.net.unmapped = runset_rows(
-            self.curated_terms, self.runset_terminals, taken, self.by_runset
+            self.curated_terms,
+            self.runset_terminals,
+            taken,
+            self.by_runset,
+            runset_why,
         )
         self.net.unmapped += curated_rows(
             self.curated_terms,
             self.runset_terminals,
             {leg.index for leg in self.net.legs},
             self.by_curated,
+            curated_why,
         )
 
 
@@ -442,11 +460,18 @@ def map_terminals(
             joins.append(_NetJoin.over(join, net, entry, terminals))
     # Groups pair once over every net, so a unit never takes one group's value
     # on one net and another's on the next.
-    pairings = pair_groups(
-        group_devices(curated_devices, join.curated_cluster),
-        group_devices(runset_devices, join.runset_cluster),
-        (pair for joined in joins for pair in joined.allowed_devices()),
+    curated_groups = group_devices(curated_devices, join.curated_cluster)
+    runset_groups = group_devices(runset_devices, join.runset_cluster)
+    allowed = [pair for joined in joins for pair in joined.allowed_devices()]
+    pairings = pair_groups(curated_groups, runset_groups, allowed)
+    why = explain_refusals(
+        curated_groups,
+        runset_groups,
+        allowed,
+        curated_side=(join.curated_by_name, join.curated_cluster),
+        runset_side=(join.runset_by_name, join.runset_cluster),
+        matched=join.curated_to_runset,
     )
     for joined in joins:
-        joined.assign(pairings)
+        joined.assign(pairings, *why)
     return plan

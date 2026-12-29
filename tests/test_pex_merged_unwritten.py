@@ -104,6 +104,31 @@ def test_the_default_form_names_the_screened_nets_and_the_unwritten_form_does_no
     assert unwritten["series_resistance"][0]["topology"] == UNWRITTEN
 
 
+@pytest.mark.parametrize("form", [SHIELDING, UNWRITTEN])
+def test_ambiguous_terminals_keep_their_explanation_under_either_form(tmp_path, form):
+    """Two runset drivers fit the single curated driver on N."""
+    _, corr, _ = _write(
+        tmp_path,
+        runset=_runset_devices(("$1", DRIVER["nets"]), ("$2", DRIVER["nets"])),
+        leg=LEG.replace("X$1 VGND N P", "X$1 VGND M N"),
+        overrides={"unmapped_net_resistance": form},
+    )
+    (net,) = [row for row in corr["series_resistance"] if row["runset"] == "N"]
+    assert net["topology"] == form
+    ambiguous = [
+        row for row in net["unmapped_terminals"] if row["reason"] == "ambiguous_device"
+    ]
+    assert {(row["side"], row["device"]) for row in ambiguous} == {
+        ("curated", "DRV"),
+        ("runset", "$1"),
+        ("runset", "$2"),
+    }
+    for row in ambiguous:
+        assert row["ambiguity"]["cause"] == "group_size_mismatch"
+        assert row["ambiguity"]["curated_groups"] == [["DRV"]]
+        assert row["ambiguity"]["runset_groups"] == [["$1", "$2"]]
+
+
 def test_mapped_terminals_are_written_as_a_star_either_way(tmp_path):
     """A net with mapped terminals is a star under both forms, byte for
     byte, and the ports keep their names and order."""

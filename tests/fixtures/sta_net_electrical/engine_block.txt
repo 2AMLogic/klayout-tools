@@ -1,0 +1,91 @@
+===KLT_STA_NET_ELECTRICAL_BEGIN===
+KLT_NET	0	net	ctrl_a
+KLT_NET	0	cap	0.3499899765508753
+KLT_NET	0	pin	load_a0/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	load_a1/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	load_a2/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	load_a3/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	load_a4/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	load_a5/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	load_a6/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	load_a7/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	load_a8/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	load_a9/A	0	1	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	pin	u_a/X	1	0	0	X	4.014251267236352	1.774759833772963
+KLT_NET	0	done
+KLT_NET	1	net	ctrl_b
+KLT_NET	1	cap	0.0023900000319839643
+KLT_NET	1	pin	load_b/A	0	1	0	X	0.025863412837886672	0.02261642499793776
+KLT_NET	1	pin	u_b/X	1	0	0	X	0.025863412837886672	0.02261642499793776
+KLT_NET	1	done
+KLT_NET	2	net	ctrl
+KLT_NET	2	cap	0.002523999797742084
+KLT_NET	2	pin	ctrl	1	0	0	X	0.0	0.0
+KLT_NET	2	pin	u_root/A	0	1	0	X	0.0	0.0
+KLT_NET	2	done
+KLT_NET	3	net	clk_b
+KLT_NET	3	cap	0.0018770000311437076
+KLT_NET	3	pin	ff_c/CLK	0	1	1	X	0.03530763281681686	0.021668417673463194
+KLT_NET	3	pin	u_cb/X	1	0	1	X	0.03530763281681686	0.021668417673463194
+KLT_NET	3	done
+KLT_NET	4	net	tie_hi
+KLT_NET	4	cap	0.001491999944034839
+KLT_NET	4	pin	u_and/A	0	1	0	1	0.0	0.0
+KLT_NET	4	pin	u_tie/HI	1	0	0	1	0.0	0.0
+KLT_NET	4	done
+KLT_NET	5	net	unused_in
+KLT_NET	5	cap	0.0
+KLT_NET	5	pin	unused_in	1	0	0	X	0.0	0.0
+KLT_NET	5	done
+KLT_NET	6	status	not_found
+KLT_NET	6	done
+KLT_NET	7	status	not_a_driver
+KLT_NET	7	done
+KLT_NET	8	net	floating
+KLT_NET	8	cap	0.0015599999610703655
+KLT_NET	8	pin	u_and/B	0	1	0	X	0.0	0.0
+KLT_NET	8	done
+KLT_NET	9	net	contended
+KLT_NET	9	cap	0.0
+KLT_NET	9	pin	u_m0/X	1	0	0	X	0.014377512608248136	0.011882360882944854
+KLT_NET	9	pin	u_m1/X	1	0	0	X	0.014377512608248136	0.011882360882944854
+KLT_NET	9	done
+KLT_NET	10	net	contended
+KLT_NET	10	cap	0.0
+KLT_NET	10	pin	u_m0/X	1	0	0	X	0.014377512608248136	0.011882360882944854
+KLT_NET	10	pin	u_m1/X	1	0	0	X	0.014377512608248136	0.011882360882944854
+KLT_NET	10	done
+KLT_NET	11	status	unconnected
+KLT_NET	11	done
+KLT_NET	*	row	cap	max capacitance
+KLT_NET	*	row	cap	Pin                                       Limit        Cap      Slack
+KLT_NET	*	row	cap	---------------------------------------------------------------------
+KLT_NET	*	row	cap	u_a/X                                   0.13002    0.34999   -0.21997 (VIOLATED)
+KLT_NET	*	row	cap	u_m0/X                                  0.13002    0.00000    0.13002 (MET)
+KLT_NET	*	row	cap	u_m1/X                                  0.13002    0.00000    0.13002 (MET)
+KLT_NET	*	row	cap	u_b/X                                   0.31587    0.00239    0.31348 (MET)
+KLT_NET	*	table	cap
+KLT_NET	*	row	slew	max slew
+KLT_NET	*	row	slew	Pin                                       Limit       Slew      Slack
+KLT_NET	*	row	slew	---------------------------------------------------------------------
+KLT_NET	*	row	slew	load_a0/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	load_a1/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	load_a2/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	load_a3/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	load_a4/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	load_a5/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	load_a6/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	load_a7/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	load_a8/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	load_a9/A                               1.50000    4.01425   -2.51425 (VIOLATED)
+KLT_NET	*	row	slew	u_a/X                                   1.50610    4.01425   -2.50815 (VIOLATED)
+KLT_NET	*	row	slew	u_tie/HI                                1.00000    0.00000    1.00000 (MET)
+KLT_NET	*	row	slew	load_b/A                                1.50000    0.02586    1.47414 (MET)
+KLT_NET	*	row	slew	u_b/X                                   1.51039    0.02586    1.48453 (MET)
+KLT_NET	*	row	slew	u_m0/X                                  1.50610    0.01438    1.49173 (MET)
+KLT_NET	*	row	slew	u_m1/X                                  1.50610    0.01438    1.49173 (MET)
+KLT_NET	*	row	slew	u_and/A                                 1.50000    0.00000    1.50000 (MET)
+KLT_NET	*	row	slew	u_and/B                                 1.50000    0.00000    1.50000 (MET)
+KLT_NET	*	row	slew	u_root/A                                1.50000    0.00000    1.50000 (MET)
+KLT_NET	*	table	slew
+===KLT_STA_NET_ELECTRICAL_END===

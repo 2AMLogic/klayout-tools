@@ -9,6 +9,16 @@ from .equiv_errors import EquivError
 
 CUT_FIELD = "request.opaque_cut"
 
+#: The opt-in that lifts the cut's released-value refusals (issue #12039),
+#: its key in the report's ``opaque_cut`` echo, and how a refusal it lifts
+#: points to it.
+TWO_STATE_FIELD = "opaque_cut_two_state_outputs"
+TWO_STATE_ECHO = "assumes_two_state_outputs"
+TWO_STATE_HINT = (
+    f". If every cut macro always drives its outputs 0 or 1, request."
+    f"{TWO_STATE_FIELD}: true states that assumption and compares this logic"
+)
+
 _PARAMETER = re.compile(r"parameter (?:(signed|real) )?(\S+)(?: (.+))?")
 # Isolate preprocessed HDL tokens. Quoted strings, comments and escaped
 # identifiers can all contain text that looks like a keyword or declaration.
