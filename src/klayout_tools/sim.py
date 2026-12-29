@@ -224,6 +224,7 @@ from .sim_batch_features import (
     worker_ngspice_binary,
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
+from .sim_batch_job_identity import submission_scope, submitting
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
@@ -1318,6 +1319,7 @@ def _ngspice_options_card(ngspice_options: dict[str, Any] | None) -> str | None:
 
 
 @output_lock.owns_run
+@submission_scope()
 def run_sim(
     request_path: str,
     *,
@@ -1476,12 +1478,11 @@ def run_sim(
     assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_batch_pdk.apply_request_gate(
-        load_request(request_path), require_pdk_match
+        submitting(load_request(request_path)), require_pdk_match
     )
     if attach_decks is not None:
         request = _select_attach_decks(request, attach_job_id, attach_decks)
-    # Deck dispatch resolves its output root separately so it also has the
-    # original -o spelling the CLI uses for the implicit attach report.
+    # Decks resolve their own root, from the -o spelling an implicit attach uses.
     absolute_artifacts_dir = (
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
@@ -1671,10 +1672,9 @@ def _dispatch_deck_request(
             f"unsupported backend '{resolved_backend}'{source} "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    # Deck engines are always ngspice (plan_deck_units enforces it). A single
-    # deck is one unit: like a one-corner request it stays local under a host
-    # default rather than waiting on a Spot instance -- unless a required PDK
-    # match (issue #9399) keeps it on batch, or is refused.
+    # Deck engines are always ngspice (plan_deck_units enforces it). A single deck
+    # is one unit, so like a one-corner request it stays local under a host default
+    # (no Spot wait), unless a required PDK match (#9399) keeps or refuses batch.
     resolved_backend = yield_host_default_backend(
         resolved_backend,
         sim_batch_pdk.allow_backend_fallback(

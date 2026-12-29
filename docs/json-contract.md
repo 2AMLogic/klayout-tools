@@ -549,6 +549,24 @@ the start time. The record stays until launch succeeds and the receipt names
 that job. A deck list writes its receipt before launch. See
 [`docs/cli/sim.md`](cli/sim.md#submit-record).
 
+`klt sim --list-jobs` and `--job-status` carry each job's request identity
+(issue #11675): `request_sha256` (the digest of the request file as loaded,
+before any flag or preparation step rewrites it; not the digest a
+`batch-shards.json` or `--submit-only` payload records, which hashes the request
+as dispatched), `unit_count`, `shard_index` and `shard_count`, stored as object metadata on
+`job.json` by every `klt sim` staging upload. The `job.json` body, which is
+2am's contract, is unchanged. On `--list-jobs` the four fields are additive on
+each `jobs[]` group (the untagged group included) and null for a job staged
+without them; `identity_error`
+(present only when that job's read failed) tells a failed read from a job that
+has none, and one job's failure never fails the listing. Given a request,
+`--list-jobs` also adds a top-level `request_sha256` and a per-job `own_request`
+(`true` / `false` / `null`). On `--job-status` they are additive and absent for
+a job without them or when the read failed (a stderr warning), like
+`submit_token`. A listed job is one with an instance: a job missing from the
+result may be waiting, finished or never launched. `schema_version` is unchanged
+on both payloads. See [`docs/cli/sim.md`](cli/sim.md)'s "List jobs on the fleet".
+
 `klt sim --job-status`'s optional `stale` / `stale_seconds` (issue #4616)
 account for the job's own budget (issue #9712). A `running` / `executing`
 record is stale only once its `updated_at` is older than the later of 900 s

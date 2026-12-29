@@ -10,6 +10,7 @@ from typing import Any
 from . import remote_transport, sim_batch
 from ._jsonnum import is_int
 from .sim_batch_contract import BatchClientInterrupted, BatchError
+from .sim_batch_job_identity import annotate_jobs, mark_own_jobs
 from .sim_errors import SimError
 
 _UNREADABLE = "batch_fleet_status_unreadable"
@@ -205,9 +206,17 @@ def _inventory_payload(inventory: Any) -> dict:
 
 
 def list_fleet_jobs(
-    request: dict[str, Any], *, runner: remote_transport.CommandRunner | None = None
+    request: dict[str, Any],
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+    request_sha256: str | None = None,
 ) -> dict:
-    """Use the configured profile and region for a single read-only fleet command."""
+    """Use the configured profile and region for a single read-only fleet command.
+
+    Every listed job then carries the identity its ``job.json`` was staged
+    with (issue #11675), read from the fleet. ``request_sha256`` is the digest
+    of the request the caller gave; with it the payload names that digest and
+    each job says whether it is that request's (``own_request``)."""
     try:
         config = sim_batch.resolve_batch_config(
             request,
@@ -218,7 +227,13 @@ def list_fleet_jobs(
         )
     except SimError as exc:
         raise SimError(str(exc), code=exc.code or _UNREADABLE) from exc
-    return read_fleet_inventory(config, runner=runner)
+    payload = read_fleet_inventory(config, runner=runner)
+    run = runner if runner is not None else sim_batch._run_subprocess
+    annotate_jobs(config, payload["jobs"], run)
+    if request_sha256 is not None:
+        payload["request_sha256"] = request_sha256
+        mark_own_jobs(payload["jobs"], request_sha256)
+    return payload
 
 
 def read_fleet_inventory(

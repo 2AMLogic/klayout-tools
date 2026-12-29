@@ -3266,7 +3266,8 @@ backend" for the resolution order and the no-bucket error):
 | `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted |
 | `stale`, `stale_seconds` | Derived by `klt`, present only when a non-terminal job's `updated_at` is older than its staleness threshold: `stale: true` and the age of `updated_at` in seconds — the age itself, never the amount past the threshold. The threshold is 900 s (`STALE_AFTER_S`, three heartbeat periods), except for a `running` / `executing` record. The harness writes that record right before it starts the job command, and nothing rewrites it until the command ends, so a unit that legitimately outlives 900 s is the normal reading of a healthy job; for that record — and only once the 900 s rule would already flag it — `klt` reads the job's `job.json` once (bounded, best-effort) and uses the later of 900 s and the submitted `timeout_seconds` plus the harness's 30 s kill grace ([#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The budget counts from the record's own `updated_at`, so time spent in the queue, an earlier attempt or a long input fetch spends none of it. A missing, unreadable or malformed `job.json`, or one whose `timeout_seconds` is not a positive integer, keeps the 900 s rule and never fails the status read. `state` is never rewritten — it stays the runner's own value. Absent for terminal and `pending` jobs and when `updated_at` is missing or unparseable; additive, so callers must treat both as optional ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)) |
 | `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job (no `status.json`) whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and the same "never started" message `--attach` prints. Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332)) |
-| `submit_token` | The `--submit-token` the job was staged with, for a job in any state, `pending` included. Additive: absent for a job staged without one. A token read that fails does not fail the status read; the field is then absent too, and a stderr warning (`could not read the submit token of batch job ...`) tells the two apart ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)) |
+| `submit_token` | The `--submit-token` the job was staged with, for a job in any state, `pending` included. Additive: absent for a job staged without one. A token read that fails does not fail the status read; the field is then absent too, and a stderr warning (`could not read metadata for batch job ...`) tells the two apart ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)) |
+| `request_sha256`, `unit_count`, `shard_index`, `shard_count` | The job's request identity as stored with its `job.json` ([#11675](https://github.com/2AMLogic/klayout-tools/issues/11675)), the same fields `--list-jobs` reports per job: the digest of the request file, the units the job runs, and which shard of the shard map it is (`0` of `1` for a whole-request job). Read from the same `job.json` head as `submit_token`; additive and absent for a job staged before klt recorded one, by another verb, or when that read failed (the same stderr warning). See "List jobs on the fleet". |
 | `progress` | Optional object the runner publishes into `status.json` while a job runs, e.g. `{"sim_time_s": 1.5e-6, "stop_time_s": 1e-5}` (simulated time reached, and the target stop time when known). Passed through verbatim and additive: omitted when the runner publishes none, so callers must treat it as optional ([#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)) |
 | `instance` | `instance_type`, `region`, `lifecycle`, `spot`, ... when published. The instance's cloud identity (`instance_id`, `availability_zone`, `ami_id`) is never forwarded, and there is no `instance` block at all when `status.json` carries none of these fields ([#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)) |
 | `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
@@ -3487,8 +3488,64 @@ instance terminated. A `request` hold its launch left behind goes as follows
 - A hold without that evidence still takes an operator.
 
 The command calls the provisioner's `status --json` once, using the same fleet
-configuration as `--job-status`. An optional request supplies batch configuration.
-A staged job without an instance is invisible until the fleet allocates one.
+configuration as `--job-status`. An optional request supplies batch configuration
+and, beyond that, names the submission to look for (next section). A staged job
+without an instance is invisible until the fleet allocates one.
+
+**Finding a submission's live jobs**
+([#11675](https://github.com/2AMLogic/klayout-tools/issues/11675)). A client
+that was stopped or moved can no longer read its scratch directory, so its
+`batch-shards.json` and submit receipt are gone and the fleet is the only place
+its campaign still exists. Every `klt sim` batch job therefore carries its
+identity as object metadata on `job.json`, written by the upload that stages it
+(the `job.json` body is untouched), and `--list-jobs` reads it back for every
+listed job:
+
+| Field | Meaning |
+| --- | --- |
+| `jobs[].request_sha256` | The digest of the request file the job was submitted from (see "What the digest covers" below). Null for a job staged before klt recorded one, by another verb, or whose `job.json` is gone. |
+| `jobs[].unit_count` | The units the job runs (corners × samples, or decks), so the live jobs can be counted against the whole request. Null as above. |
+| `jobs[].shard_index`, `jobs[].shard_count` | Which shard of the shard map the job is: `0` of `1` for a job that is the whole request. Null as above. |
+| `jobs[].submit_token` | Present when the job was staged with a `--submit-token`. |
+| `jobs[].identity_error` | Present only when the `job.json` read failed for that job (the detail, with the bucket redacted); its identity fields are then null. One job's failed read does not fail the listing, and this field tells it apart from a job that has no identity. |
+| `request_sha256` (top level) | Only when a request is given: the digest of that request file. |
+| `jobs[].own_request` | Only when a request is given: `true` when the job's `request_sha256` is that digest, `false` for another request's job, `null` when the job's identity is unknown or could not be read. |
+
+Without a job tag there is nothing to read, so the untagged group has the four
+identity fields null. Output from the read that cannot be parsed is an
+`identity_error`, like any other failed read.
+
+```bash
+klt sim request.json --list-jobs --format json        # own_request marks the caller's jobs
+```
+
+**What the digest covers.** It is taken from the request file as loaded
+(measurement templates expanded), before any command-line flag or preparation
+step rewrites it, and `--list-jobs` takes it the same way. Submission flags
+therefore do not change it and need not be repeated: `--max-units-per-job`,
+`--capacity-retries`, `--wait-for-capacity`, `--timeout-s`, `--pdk-root` and the
+rest. A `--resume` that submits only some units still stores the whole request's
+digest, with the new job's own `unit_count`. `batch.capacity_wait_s`,
+`batch.max_concurrent_jobs` and an empty `batch` object are excluded. It covers
+the document only, not the netlist's contents or the flags, and the paths
+written in the request count. It is not the `request_sha256` of a submit payload
+or shard map, which hashes the request as dispatched; the two can differ. An
+edited request does not match, and the listing says so with
+`own_request: false`, never by failing. In text output each
+job line says `this request`, `another request` or `request unknown`, and a
+summary line counts the caller's live jobs.
+
+A corner submit retry can reuse jobs after a change to the split settings. Each
+job keeps the digest of the request that uploaded it. List with the original
+settings to find reused jobs and with the revised settings to find new uploads.
+
+The listing is read-only: it uploads and launches nothing, and makes one
+`job.json` head per listed job after the inventory read. It shows only jobs with
+an instance. **A job of the request missing from the result may be waiting for an
+instance, finished, or never launched** -- the listing cannot tell which; a
+resubmission doubles the cost of one that is alive. `--job-status <job-id>`
+returns the same four identity fields (absent for a job without them) and
+`submit_token` for any job, `pending` included.
 
 | Field | Meaning |
 | --- | --- |
@@ -3498,7 +3555,7 @@ A staged job without an instance is invisible until the fleet allocates one.
 | `fleet` (waiting) | `vcpus_waiting` and `waiting_launch_count` are the part of `vcpus_reserved` and `reservation_count` held by launches still waiting for admission. Both are null when the provisioner omits them or reports them as null, which is what a provisioner older than the split does, and whenever `vcpus_reserved` is null. |
 | `fleet` (vCPU) | `vcpus_in_use`, `vcpu_budget` and `vcpu_headroom` describe the shared vCPU budget. The headroom is `vcpu_budget - vcpus_in_use - vcpus_reserved` and can be negative. It is null when `vcpu_budget` is null (no budget is configured) or when `vcpus_reserved` is null (reservations were not reported). |
 | `fleet.reservations` | The holds one by one (above), `[]` for a successfully read empty ledger. Null, never `[]`, when the provisioner omits it or reports it as null (an older provisioner, or a ledger it could not read), and whenever `vcpus_reserved` is null. |
-| `jobs[]` | Each group has a `job_id`, an `instance_count`, its earliest `launched_at` and the individual `instances`. Instances without a job tag appear together under a null job ID. |
+| `jobs[]` | Each group has a `job_id`, an `instance_count`, its earliest `launched_at` and the individual `instances`. Instances without a job tag appear together under a null job ID. Since [#11675](https://github.com/2AMLogic/klayout-tools/issues/11675) each group also carries the identity its `job.json` was staged with, read from the fleet: `request_sha256`, `unit_count`, `shard_index` and `shard_count` (see "Finding a submission's live jobs" below), and `submit_token` when the job was named with one. |
 | `jobs[].instances[]` | Each row gives the instance `id`, `type`, `az`, `state`, `lifecycle`, `launch_time` and nullable `image_profile`. |
 
 In text output the `Launch reservations:` line is followed by the waiting
