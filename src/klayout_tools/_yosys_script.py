@@ -28,6 +28,10 @@ _TOKEN_SPLIT_RE = re.compile(r"[\s;#]")
 _SCRIPT_UNSAFE_RE = re.compile(r'["\r\n]')
 _UNESCAPED_UNSAFE_RE = re.compile(r'["\r\n\\*?\[]')
 
+#: Above any ``$...$<n>`` name an earlier run can have made up, with room below
+#: the 32-bit limit for the names the current run adds.
+_RESERVED_AUTOIDX = 1_000_000_000
+
 _UNSAFE_NAMES = {
     '"': "a double quote",
     "\n": "a line feed",
@@ -52,6 +56,23 @@ def yosys_path_token(path: object) -> str:
     is written."""
     text = str(path)
     return f'"{text}"' if yosys_path_needs_quoting(text) else text
+
+
+def read_json_lines(path: object) -> list[str]:
+    """Load the design JSON at ``path`` for passes that make up new names.
+
+    Yosys numbers those names (``$auto$...$<n>``) from a counter. Yosys 0.72's
+    JSON reader does not move it past the numbers it imports, so a later pass
+    can make the same name again and abort on ``Assert `count_id(id) == 0'``
+    (issue #11953). An RTLIL ``autoidx`` statement raises the counter and never
+    lowers it.
+    """
+    return [
+        f"read_json {yosys_path_token(path)}",
+        "read_rtlil <<EOT",
+        f"autoidx {_RESERVED_AUTOIDX}",
+        "EOT",
+    ]
 
 
 def literal_path_problem(path: str, *, allow_patterns: bool = False) -> str | None:

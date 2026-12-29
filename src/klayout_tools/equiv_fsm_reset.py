@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import equiv_fsm_sync
 from ._yosys_error_messages import yosys_error_message
-from ._yosys_script import yosys_path_token
+from ._yosys_script import read_json_lines, yosys_path_token
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
 from .equiv_fsm_design import MAP_MODULE, MODULE, STATES, ProofPlan, plan_proof
@@ -187,7 +187,7 @@ def _proof_lines(
         [f"{start} -prove-skip 1{active} {timeout} {MODULE}"] if active else []
     )
     return [
-        f"read_json {yosys_path_token(json_path)}",
+        *read_json_lines(json_path),
         f"sat -enable_undef -set-def-inputs {faithful} {timeout} {MAP_MODULE}",
         "clk2fflogic",
         *implication,
