@@ -1780,7 +1780,8 @@ see the `met5` discussion above) rather than sourced from this flavour table.
 
 ### `cap_array` (MiM capacitor array, issue #1117)
 
-A row of `num` matched unit MiM (Metal-Insulator-Metal) capacitor cells, each
+A row of `num` matched unit MiM (Metal-Insulator-Metal) capacitor cells (or,
+for a `connect: "parallel"` bank, a `sites` grid of them), each
 a top-plate-metal-over-bottom-plate-metal stack (sky130's `capm` top-plate
 mark over a `met3` bottom-plate conductor; sg13g2's `MIM` top-plate mark over
 a `Metal5` bottom-plate conductor, issue #1455; gf180mcu's `FuseTop` top
@@ -1871,9 +1872,10 @@ drawn geometry at one of the PDK's other two MiM densities).
 Neither `rows` folding (`res_array`'s own boustrophedon fold, issue #415) nor
 `dummy` padding elements are implemented yet — both are natural `res_array`-
 parity follow-ups, not correctness gaps for a first `cap_array` `num`-only
-generator (two-dimensional placement exists only as the gf180mcuD parallel
-bank's `sites`, below). There is also no `flavor` param (`res_array`'s own #463) — sky130's
-second MiM stack (`capm2`/`met4`) is only drawn by the opt-in `stack: 2` below,
+generator (two-dimensional placement exists for `connect: "parallel"` banks
+only, through `sites` on sky130 and gf180mcuD, below). There is also no `flavor`
+param (`res_array`'s own #463) — sky130's second MiM stack (`capm2`/`met4`) is
+drawn alone with `level: 2` or over the first with `stack: 2`, both below,
 and sg13g2's RF variant (`rfcmim`) is out of this generator's initial scope;
 otherwise every family's drawn output classifies as its base flavour
 (`sky130_fd_pr__model__cap_mim`/`cap_cmim`/`cap_mim_2f0_m4m5_noshield`), never
@@ -1884,14 +1886,15 @@ three are the identical drawn geometry, selected at extraction time with
 
 | `params` field | Type   | Default | Description |
 | -------------- | ------ | ------- | ----------- |
-| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. |
-| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Minimum 0.42 µm, or 1.06 µm for the gf180mcuD parallel bank. |
-| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above. The gf180mcuD parallel bank needs at least 1.34 µm for its Metal5 routing. `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
+| `plate_w_um`   | double | `5.0`   | Unit top-plate width (µm). Minimum 0.42 µm, 1.06 µm for the gf180mcuD parallel bank, or 1.2 µm with `level: 2`. |
+| `plate_h_um`   | double | `5.0`   | Unit top-plate height (µm). Minimum 0.42 µm, 1.06 µm for the gf180mcuD parallel bank, or 1.2 µm with `level: 2`. |
+| `spacing_um`   | double | `0.5`   | Spacing between unit capacitors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected). On a family with its own MiM-capacitor spacing rule (gf180mcu's `mim.space.1`, 1.2µm) a smaller value is widened to that rule instead — see the gf180mcu note above. Independent `level: 2` units are widened to 1.2 µm (see `level: 2` below). The gf180mcuD parallel bank needs at least 1.34 µm for its Metal5 routing. `drc_hints.min_spacing_um` always reports the spacing actually drawn. This is an **intra-array pitch**: a deliberately wide value (to open a span for other blocks to sit between the units) is not a keep-out radius around the array — `drc_hints.foreign_clearance_um` reports that separately (#2638). |
 | `num`          | int    | `4`     | Number of matched unit capacitors. Must be `>= 1`. With `sites` (gf180mcuD bank below, #8882) it defaults to the number of sites, and an explicit value must equal that count. |
 | `connect`      | string | `"independent"` | `"independent"` draws `num` separate capacitors (the output described above, unchanged). `"parallel"` draws one capacitor of `num × C_unit` — see below (#3022). |
 | `stack` | int | `1` | `1` draws one MiM level (unchanged). `2` (sky130 only, requires `connect: "parallel"`) stacks the `capm2`/met4 level over the `capm`/met3 one — see below (#3332). Other values and other families are rejected with a `GenError`. |
-| `top_via_pitch_um` | double | `0.0` | `connect: "parallel"` only: pitch (µm) of the top-plate via grid over each unit. `0.0` uses the PDK default. The default and minimum pitch are 0.44 µm on sky130 and 0.76 µm on gf180mcuD. |
-| `sites` | array\<array\<int\\>\\> | `[]` | `connect: "parallel"` on PDK variant `gf180mcuD` only (#8882): the units' grid positions as `[column, row]` pairs of non-negative integers, one unit per site at the pitch described under "gf180mcuD: separate-plate bank and `sites`" below. The bounding grid can contain up to 4,096 positions including vacancies. `[]` (the default) places `num` units in a row. Rejected with a `GenError`: a malformed or negative pair, a duplicate site, a `num` that disagrees with the site count, or `sites` with `connect: "independent"`, with `stack: 2`, or on any other PDK. |
+| `level` | int | `1` | Which MiM level is drawn. `1` is the PDK's base MiM (unchanged). `2` (sky130 only) draws the upper `capm2`/met4 level alone — see below (#11775). Rejected with a `GenError`: other values, `2` on another PDK family, or `level` given together with `stack: 2` (an explicit `1` included). |
+| `top_via_pitch_um` | double | `0.0` | `connect: "parallel"` only: pitch (µm) of the top-plate via grid over each unit. `0.0` uses the PDK default. The default and minimum pitch are 0.44 µm on sky130 (1.6 µm with `level: 2`) and 0.76 µm on gf180mcuD. |
+| `sites` | array\<array\<int\\>\\> | `[]` | `connect: "parallel"` with `stack: 1`, on sky130 (#11775) and on PDK variant `gf180mcuD` (#8882): the units' grid positions as `[column, row]` pairs of non-negative integers, one unit per site at a pitch of the unit's bottom-plate extent plus the effective spacing on each axis. The bounding grid can contain up to 4,096 positions including vacancies. `[]` (the default) places `num` units in a row. Rejected with a `GenError`: a malformed or negative pair, a duplicate site, a `num` that disagrees with the site count, or `sites` with `connect: "independent"`, with `stack: 2`, or on any other PDK. |
 
 #### Landing a terminal on another routing level (#5556)
 
@@ -1906,7 +1909,8 @@ while every sibling analog generator (`mos_array`, `diff_pair`, `res_array`,
 | `gf180mcu` | Metal4 `46/0` | Metal5 `81/0` |
 | `sg13g2` | Metal5 `67/0` | TopMetal1 `126/0` |
 
-(On sky130, `connect: "parallel"` reports the same two levels as `C_BOT`/`C_TOP`;
+(On sky130, `level: 2` moves both up one: met4 `71/20` for `C<i>_BOT` and met5
+`72/20` for `C<i>_TOP`. `connect: "parallel"` reports the same two levels as `C_BOT`/`C_TOP`;
 `stack: 2` reports met5 `72/20` for `C_OUTER` and met4 `71/20` for `C_MID`.
 The gf180mcuD separate-plate bank reports Metal5 `81/0` for **both**
 `C_BOT` and `C_TOP` — see "gf180mcuD: separate-plate bank and `sites`"
@@ -2032,6 +2036,45 @@ request is rejected with a `GenError` when `plate_w_um`/`plate_h_um` is outside
 the characterised 2–30 µm unit range. `gf180mcuD` draws the separate-plate bank
 of the next section instead of a shared plate; every other PDK is rejected. A
 stacked two-level MiM is the separate `stack: 2` option below.
+
+On **sky130**, `sites` places the units in two dimensions (#11775), at either
+`level`. A 2 × 2 bank has four times the unit capacitance:
+
+```sh
+klt gen cap_array --pdk sky130A \
+  --params '{"connect":"parallel","sites":[[0,0],[1,0],[0,1],[1,1]]}' -o bank.gds
+```
+
+The shared bottom plate spans the grid's bounding box and one top-plate-metal
+rectangle spans every via grid, so the report keeps the same two ports: `C_BOT`
+on the plate's west edge and `C_TOP` north of the bank. A position left vacant
+inside the grid holds no unit but is still covered by the bottom plate (and, between
+units, by the top metal), so it is noted in `drc_hints.notes` and is not listed
+in `navigable_regions`. The top metal also crosses the gaps between units over
+the bottom plate: a small parasitic between the same two nets, not included in
+`expected`. `sites` with `stack: 2` is rejected.
+
+#### `level: 2` — the upper MiM level alone (#11775)
+
+On sky130, `level: 2` draws the upper MiM capacitor without the lower one:
+`capm2` `97/44` over a `met4` bottom plate, `via4` and `met5`, with no `capm`
+or `met3` shapes. `klt extract` reports
+`sky130_fd_pr__model__cap_mim_m4` devices only, and `expected` (parallel mode)
+is computed from that device. Both `connect` modes and `sites` work as on
+level 1, with each terminal one metal level up (bottom met4, top met5). The
+differences follow from the upper level's coarser rules:
+
+- the `via4` is a fixed 0.8 µm cut, so each plate side must be at least 1.2 µm
+  (`cap2m.4`), the landing metal is at least 1.6 µm wide, and the parallel
+  via grid's default and minimum pitch is 1.6 µm;
+- `independent` units have one met4 bottom plate each, which the PDK's
+  `cap2m.2b_a` requires to be 1.2 µm apart. A smaller `spacing_um` (the
+  default included) is widened to 1.2 µm and noted. A parallel bank shares one
+  plate and is not widened;
+- `drc_hints.foreign_clearance_um` is 1.6 µm, `met5`'s own spacing rule.
+
+`cap2m.2b_a` is not in the curated `klt drc --deck sky130` deck; a clean
+curated run alone does not show it is met in geometry drawn around this block.
 
 #### gf180mcuD: separate-plate bank and `sites` (#8882)
 

@@ -74,7 +74,7 @@ from .gen_cap_bank import (
     cap_bank_layout,
     cap_bank_spacing,
 )
-from .gen_cap_describe import cap_sites_default_num
+from .gen_cap_level import cap_array_resolve_request
 from .gen_cap_parallel import _cap_parallel_layout
 from .gen_cap_vpp import (
     _cap_vpp_array_describe,
@@ -1871,12 +1871,12 @@ def _cap_array_layout(
     bank_geometry: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """``num`` matched unit MiM capacitors (see :func:`_cap_unit_layout`) in
-    a single row, spaced ``spacing_um`` apart -- the capacitor sibling of
-    :func:`_res_array_layout`'s own (unfolded, single-row) layout. No
-    ``rows`` folding or ``dummy`` padding yet (issue #1117 scopes this
-    generator's first increment to the core plate/via geometry; both are
-    natural `res_array`-parity follow-ups, not correctness gaps -- a MiM
-    cap array with only a handful of matched units rarely needs either).
+    a single row (or a bank's ``sites`` grid), ``spacing_um`` apart -- the
+    capacitor sibling of :func:`_res_array_layout`'s own (unfolded,
+    single-row) layout. No ``rows`` folding or ``dummy`` padding yet (issue
+    #1117 scopes this generator's first increment to the core plate/via
+    geometry; both are natural `res_array`-parity follow-ups, not correctness
+    gaps -- a MiM cap array with few matched units rarely needs either).
 
     The unit and parallel layouts use the same via, bottom-plate and escape
     clearance floors. The stacked bank uses the parallel escape for C_MID.
@@ -3183,7 +3183,7 @@ def _resolve_params(
         _res_runs_defaults(raw_params, resolved)  # issue #8605
         _res_width_default(raw_params, resolved, pdk_info)  # issue #10168
     if spec.name == "cap_array":
-        cap_sites_default_num(raw_params, resolved)  # issue #8882
+        cap_array_resolve_request(raw_params, resolved)  # issues #8882, #11775
     if spec.name in ("guard_ring", "well_island"):
         _validate_standalone_ring_implant_gap(spec.name, resolved, pdk_info, spec.dbu)
     if spec.name == "diode":
