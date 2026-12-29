@@ -1202,6 +1202,16 @@ and likewise **forces** `status: "mismatch"`: a layout whose top-cell labels
 connect two separate reference ports can flip from `"match"` (exit 0) to
 `"mismatch"` (exit 3) on upgrade (see `docs/cli/lvs.md`, "`pin.short`").
 
+Issue #12104's `klt lvs` categories `pin.grouping` (with
+`details.reference_ports`, `details.layout_groups` and
+`details.layout_wired`) and
+`pin.grouping_unchecked` (with `details.reference_ports`,
+`details.missing_ports` and `details.repeated_ports`) are additive in the same
+way. `pin.grouping` **forces** `status: "mismatch"`, so a layout that left or
+swapped wire-joined ports and reported `"match"` now fails, while one carrying
+both labels of each wire on one net changes from `"mismatch"` to `"match"`
+(see `docs/cli/lvs.md`, "Pins joined only by a wire").
+
 `klt lvs`'s `body_verification` block gains an `inspected_count` integer
 (issue #5749): how many MOS devices the body check actually examined, across
 every eligible class (generic and `compare_mos_flavour`-flavoured), present

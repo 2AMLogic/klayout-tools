@@ -867,8 +867,8 @@ def _aggregate_lvs_findings(
     # `NetlistComparer` event (it tolerates the pin), so it is applied to
     # `status` after the combine downgrade: combining cannot change a stub's pins.
     mismatches.extend(abstract_cell_pin_findings)
-    # Issues #9194/#11759: same rationale -- an open layout pin, or reference
-    # ports shorted on one layout net, is a determination about the compared
+    # Issues #9194/#11759/#12104: same rationale -- an open layout pin, or
+    # reference ports shorted or regrouped, is a determination about the compared
     # circuits, not a `NetlistComparer` event, so it is appended here and
     # applied to `status` below, after the combine downgrade: combining devices
     # cannot change drawn wiring. `[]` on the netgen engine.
@@ -1483,15 +1483,15 @@ def _run_loaded_lvs(
         layout_abstracted_cells,
         pre_flatten=(layout_declared_cell_pins, ref_stage.declared_cell_pins),
     )
-    # Issues #9194/#9246: open layout pins, read before the aggregation extends
-    # `comparison.mismatches` (the helper reads its `hints.rejected` entries);
-    # #11759: reference ports the drawn layout shorts. `"klayout"` engine only.
+    # Pin findings (#9194/#9246/#11759/#12104), `"klayout"` only, read before
+    # aggregation extends `comparison.mismatches` (`hints.rejected` is read).
     pin_net_findings = _open_pin_findings(
         engine, comparison, layout_circuit, reference_circuit, subcircuit_wired_pins
     )
     pin_net_findings += port_short_findings(
         port_label_nets, reference_circuit, comparison.status
     )
+    pin_net_findings += comparison.grouping_findings
     (
         status,
         mismatches,

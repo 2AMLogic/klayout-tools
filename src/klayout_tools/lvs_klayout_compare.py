@@ -20,6 +20,7 @@ from .lvs_device_class_pairs import (
 )
 from .lvs_device_correspondence import build_device_correspondence
 from .lvs_mom_size import apply_mom_size_compare, mom_size_disclosures
+from .lvs_pass_through import pass_through_findings, split_pass_through_pins
 from .lvs_placeholder_values import _apply_layout_placeholder_values
 from .lvs_progress import COMPARE, staged
 from .lvs_resistor_bends import enable_bend_parameter_comparison
@@ -67,6 +68,8 @@ class _CompareResult:
     derived_anchors: _DerivedAnchors | None = None
     #: Issue #10568: ``None`` on the netgen engine, whose report pairs no devices.
     device_correspondence: list[dict[str, Any]] | None = None
+    #: Issue #12104: `pin.grouping` errors, which `run_lvs` forces `mismatch` on.
+    grouping_findings: list[dict[str, Any]] = field(default_factory=list)
 
 
 @staged(COMPARE)
@@ -218,6 +221,10 @@ def _run_klayout_compare(
     # Issue #11197: `None` for `layout.netlist`, which has no drawn labels.
     label_positions = (
         None if layout_net_locations is None else layout_net_locations.label_positions
+    )
+    # Issue #12104: before any comparer pass reads the pins.
+    split_pass_through_pins(
+        layout_circuit, reference_circuit, enabled=reference.anchor_top_level_pins
     )
     compare_started = time.monotonic()
     (
@@ -421,6 +428,13 @@ def _run_klayout_compare(
             "matched": logger.matched_pins,
         },
     }
+    grouping_findings = pass_through_findings(
+        layout_circuit,
+        reference_circuit,
+        mismatches,
+        enabled=reference.anchor_top_level_pins,
+        status=status,
+    )
     passive_pairing = curated_pairing(
         (layout_deck_name, reference_deck_name),
         logger,
@@ -456,4 +470,5 @@ def _run_klayout_compare(
         passive_pairing=passive_pairing,
         derived_anchors=derived,
         device_correspondence=build_device_correspondence(logger),
+        grouping_findings=grouping_findings,
     )
