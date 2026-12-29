@@ -39,6 +39,8 @@ _HIDDEN_PARAM_CASES = [
     ("res_array", "res_head_len_um"),  # #5704
     ("res_array", "res_poly_heads_only"),  # #2679
     ("res_array", "res_poly_min_space_um"),  # #8651
+    # The npc cap of its poly end contacts (#11397).
+    ("res_array", "npc_layer"),
 ]
 
 

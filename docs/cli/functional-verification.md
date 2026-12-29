@@ -100,9 +100,10 @@ This check covers input freshness. Tool binaries, cocotb module contents,
 transitive includes, mutation proposals, seed replay, and simulation outputs
 are outside its scope. The request document itself is validated offline with
 the same shape rules a run applies — including `testbench.plusargs` and its
-`klt_init_seed` reservation (issue #6906) — so a malformed field is exit 1
-here too, and any edit to the plusargs (like any request edit) surfaces as
-`provenance.request_sha256` drift.
+`klt_init_seed` reservation (issue #6906) and every `testbench.runs[]` entry
+with its refused combinations (issue #11696) — so a malformed field is exit 1
+here too, and any edit to the plusargs or the run list (like any request
+edit) surfaces as `provenance.request_sha256` drift.
 
 `klt signoff --manifest` makes the per-source comparison itself when it grades
 a cited report (issue #10460): an `environment.sources[]` file that no longer
@@ -431,7 +432,9 @@ PASS/FAIL, `$finish`) can run through the same verb — including gate-level
 with `options.sdf`, and from a seeded power-up state with
 `options.initial_state` — without a cocotb port. Give `testbench.verilog_top`
 (a module declared in `sources`) **instead of** `testbench.module`; giving
-both, or neither, is a request error (exit 1).
+both, or neither, is a request error (exit 1). The cocotb-only fields —
+`testbench.search_path`, `testbench.testcase` and the `testbench.runs` list
+(issue #11696) — are exit 1 here rather than ignored.
 
 ```json
 {
@@ -634,6 +637,7 @@ requests in an ignored `scratch/` sweep directory or in a `.git`-less copy of
 a checkout staged under an unrelated repository. The report uses
 `{"path": null, "scope": "external"}` for `environment.results_xml`,
 `test_log`, `build_log`, `coverage.info_path`, `initial_state.runs[].results_xml`,
+`runs[].results_xml`, `runs[].test_log`,
 `sdf.timing_checks.log`, the generated files in `sdf.output_assign_rewritten[]`
 and `sdf.cond_path_wrappers[]`, and each mutation `log_path`. Each withheld
 envelope also carries `request_dir_path`, a POSIX path relative to the base
@@ -659,7 +663,8 @@ the output layout (`.klt/functional-verification/` or `-o/--outdir`).
 
 | Artifact | What it is |
 | --- | --- |
-| `results_<engine>.xml` | The raw cocotb results file every count in the response is derived from (echoed as `environment.results_xml`). |
+| `results_<engine>.xml` | The raw cocotb results file every count in the response is derived from (echoed as `environment.results_xml`). On a `testbench.runs` request (issue #11696) there is no such file: each run writes its own `results_<engine>_run<i>.xml` instead, and `environment.results_xml` names the first run's. |
+| `results_<engine>_run<i>.xml` / `test_<engine>_run<i>.log` | One pair per `testbench.runs` entry, `<i>` its zero-based position: that run's own results file and transcript, echoed as that run's `environment.runs[i].results_xml` / `test_log`. A leftover from a prior invocation is removed before its run, so a run that writes nothing cannot pass on stale evidence. |
 | `test_<engine>.log` / `build_<engine>.log` | The simulator and cocotb console transcript (the bench's `dut._log.info(...)` lines) and the build transcript, echoed as `environment.test_log` / `environment.build_log`. Overwritten by the next run; copy out to keep as evidence. |
 | `sim_build_<engine>/` | cocotb's build directory (the compiled model / `.vvp`). |
 | `build_<engine>.log` / `test_<engine>.log` | The engine's own transcripts. These are captured to files rather than inherited, so simulator chatter can never corrupt `--format json`'s stdout. |
@@ -688,7 +693,9 @@ same repo-relative-or-`null` rule the `{path, scope}` envelopes above follow.
 
 `options.coverage: true` **requires `engine: "verilator"`** — Icarus has no
 coverage path through this flow at all, so the combination is rejected with
-exit 1 rather than silently ignored.
+exit 1 rather than silently ignored. It is also exit 1 with `testbench.runs`
+(issue #11696): every run would overwrite the one `coverage.dat` the report
+is derived from, so the report would describe the last run alone.
 
 A coverage run adds Verilator's `--coverage --trace` build args, then
 post-processes the emitted `coverage.dat` with two `verilator_coverage`
@@ -920,6 +927,121 @@ any seed failed, and the counts sum across seeds. `environment.results_xml`,
 `environment.test_log` and `environment.random_seed` describe the first run.
 A worked example is
 [`examples/functional-verification/initial-state/`](../../examples/functional-verification/initial-state/).
+
+## Several runs on one build: `testbench.runs`
+
+A request builds the simulator **once** and, until now, ran it once — or once
+per `options.initial_state` seed. A matrix such as *N* testcases × *M* runtime
+seeds, each in a fresh simulator process, therefore needed *N* × *M* requests
+and *N* × *M* builds (`Runner.build(always=True)`), and with Verilator on a
+flat gate-level netlist a build takes minutes while a run takes seconds.
+`testbench.runs` (issue #11696) names the runs explicitly so one request
+builds once and launches one process per entry, on the ordinary cocotb path:
+
+```json
+{
+  "engine": "verilator",
+  "sources": ["counter.v"],
+  "hdl_toplevel": "counter",
+  "testbench": {
+    "module": "test_counter",
+    "runs": [
+      {"testcase": "test_counts_from_zero_after_reset",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+1"]},
+      {"testcase": "test_counts_from_zero_after_reset",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+2"]},
+      {"testcase": "test_counts_from_zero_after_reset",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+3"]},
+      {"testcase": "test_wraps_at_255",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+1"]},
+      {"testcase": "test_wraps_at_255",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+2"]},
+      {"testcase": "test_wraps_at_255",
+       "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+3"]}
+    ]
+  },
+  "options": {"build_args": ["--x-initial", "unique"]}
+}
+```
+
+Six entries, one build, six fresh processes. The request supplies the
+entries; `klt` does not expand a cross product. Each run receives **only** its
+entry's testcase selection and plusargs (caller plusargs forwarded verbatim,
+one argv element each), with `request.env` in its environment. This is
+Verilator's own `+verilator+rand+reset+2` / `+verilator+seed+<n>` randomisation
+at run time; cocotb's own seed (`options.random_seed`) is a separate knob and
+is the same for every run. A worked example lives in
+[`examples/functional-verification/run-matrix/`](../../examples/functional-verification/run-matrix/).
+
+| Key | Meaning |
+| --- | --- |
+| `testcase` | Optional. Same shapes as `testbench.testcase`: a name, a non-empty array of names, or `null` for every test. |
+| `plusargs` | Optional. Same rules as `testbench.plusargs` — non-empty strings each starting with `+`, one argv element each — including the `klt_init_seed` reservation. |
+| `env` | Optional. Same rules as `request.env` (`PYTHONPATH` is exit 1). |
+
+`runs` is an ordered, **non-empty** array of objects; any other shape, an
+unknown key, or an invalid selection, plusarg or env is exit 1 naming the
+entry — `request.testbench.runs[3].plusargs[0] must start with '+' …` — before
+any build. `--check` applies the same validation offline.
+
+**How the request-level selectors interact with a run's own.**
+`testbench.testcase` and `testbench.plusargs` are the **defaults** every run
+inherits when its entry omits the key. A key that is present in an entry
+**replaces** the request-level value for that run alone, wholesale — it is
+never merged with it — and `null` means what it means at request level:
+`"testcase": null` runs every test, `"plusargs": null` adds nothing. So a
+request with `"plusargs": ["+rom=rom.hex"]` and an entry `{"testcase": "test_a"}`
+runs `test_a` with `+rom=rom.hex`, and an entry
+`{"testcase": "test_b", "plusargs": ["+rom=other.hex"]}` runs `test_b` with
+`+rom=other.hex` alone. `env` is the one exception in form: an entry's `env`
+is laid over `request.env` key by key, so the request's variables stay
+visible. `environment.plusargs` and `environment.env` echo the request-level
+values as given; each run's entry in `environment.runs` echoes what that run
+effectively used.
+
+**Response.** `environment.runs` is `null` unless `testbench.runs` was given;
+otherwise it is one entry per run in request order:
+
+```json
+"runs": [
+  {
+    "index": 0,
+    "testcase": "test_counts_from_zero_after_reset",
+    "plusargs": ["+verilator+rand+reset+2", "+verilator+seed+1"],
+    "env": {},
+    "status": "pass",
+    "passed_count": 1, "failed_count": 0, "skipped_count": 0,
+    "results_xml": {"path": ".klt/functional-verification/results_verilator_run0.xml",
+                    "scope": "repo", "sha256": "sha256:…"},
+    "test_log":    {"path": ".klt/functional-verification/test_verilator_run0.log",
+                    "scope": "repo", "sha256": "sha256:…"}
+  }
+]
+```
+
+`index` is the entry's zero-based position, `testcase` / `plusargs` / `env`
+its effective values, and `results_xml` / `test_log` the `{path, scope}`
+envelopes of its own artifacts (see "Artifacts"). Every `tests[]` entry of a
+run carries `run_index`, so repeated test names stay attributable to their
+runs, and `test_count` / `passed_count` / `failed_count` / `skipped_count`
+are the sums over the runs. A normal test failure in one entry is not an
+error: the other runs still run and produce their evidence, the report's
+`status` is `"fail"` and the CLI exits 3. `environment.results_xml`,
+`environment.test_log` and `environment.random_seed` describe the **first**
+run, as they do for the seed sweep. A run that produced no trustworthy
+evidence — no `results.xml`, zero registered tests, every test skipped — is
+exit 1 naming the entry (`request.testbench.runs[2]: …`), like the same
+condition on an ordinary request. `--format text` tags each test row with its
+`run:` and prints one `run[i]:` line per run.
+
+**Not combinable**, and refused with exit 1 before any build rather than
+silently ignored: `options.initial_state` (its seed sweep is a run list of
+its own), `options.trace` and `options.coverage` (every run would overwrite
+the one waveform file / `coverage.dat` the report names, so the report would
+describe the last run alone), `testbench.verilog_top`, `testbench.command`
+and `--mutations`. `options.sdf` composes: its `vvp` arguments ride ahead of
+every run's own plusargs, and the SDF diagnostic gate reads every run's
+transcript.
 
 ## SDF back-annotation: `options.sdf`
 
@@ -2534,6 +2656,9 @@ exactly.
   same divergence, one layer down (issue #5782): the baseline resolves and
   elaborates the block's cell models while every per-mutant build would not,
   so it is a request error.
+- **`testbench.runs` + `--mutations` together.** The baseline must be one
+  verdict and every isolated variant would need the same run list (issue
+  #11696); a request error before the baseline runs.
 
 ## `options.from_synthesize`: re-simulate what `klt synthesize` just produced
 
@@ -2746,12 +2871,13 @@ per-mutant builds do not resolve the block's models) — the same posture as
 | `testbench.module` | string | The Python test module **name** (`"test_gcd"`, not `"test_gcd.py"`), resolved as `<module>.py` in the first `testbench.search_path` entry (in list order) that contains it, else the request's own directory. Required for the cocotb form. This verb does not synthesize testbenches; the module is human- or generator-authored. |
 | `testbench.search_path` | string \| array of strings | Optional. Directory (or ordered list of directories) to resolve `testbench.module` against, instead of the request's own directory — each entry absolute, or relative to the request, with `~` and `$VAR` expanded when running (the same convention `sources` entries already use). With a list, the first entry containing `<module>.py` supplies the module, and **every** entry goes on the bench's Python import path in list order (so a helper module the testbench imports can live in a later entry); resolved duplicates collapse to their first occurrence. `[]`, empty or non-string entries are exit 1 naming `request.testbench.search_path`. Lets one unmodified testbench module be shared by several requests (e.g. RTL, gate-level netlist, and layout-extracted views of the same design) that live in different directories. Omitted: unchanged default behavior — the module is resolved next to the request. |
 | `testbench.testcase` | string \| array\<string\> \| null | Optional testcase-name filter; `null`/omitted runs every `@cocotb.test()` in the module. Under cocotb ≥ 2.1 (the pinned line, issue #2583) filtered-out tests are **deselected, not skipped** — the runner compiles the names into a `COCOTB_TEST_FILTER` regex, and a deselected test does not appear in the report at all (`test_count` counts only selected tests). Cocotb 2.0.x instead recorded each filtered-out test as a `skipped` entry; `skipped_count` remains live for tests that *ran* and skipped themselves. |
-| `testbench.plusargs` | array\<string\> | Optional (issue #6906), default `[]`. Plusargs forwarded to the simulator run (`Runner.test(plusargs=...)`; for Icarus they land after the `.vvp` path on the `vvp` argv), so a DUT reading `$value$plusargs` / `$test$plusargs` runs unedited — the cocotb counterpart of the Verilog-bench field added in #5006. Non-empty strings each starting with `+`, one argv element per entry (no shell: values may contain `=` or spaces); a bad shape is exit 1 with the same messages the Verilog-bench path reports. A plusarg whose *name* (text after `+`, up to the first `=`) is `klt_init_seed` is exit 1 naming the entry on the cocotb path, whether or not `initial_state` is set: that name belongs to `options.initial_state`'s own `+klt_init_seed=<n>`. With `initial_state.mode: "random"`, each per-seed run receives the user entries followed by its own seed plusarg. **File arguments:** entries are not path-rewritten, and the simulator's cwd is the output directory (`<request_dir>/.klt/functional-verification` by default; `-o/--outdir` moves it) — use an absolute path or one relative to that directory (e.g. `+lut=../../rom.hex` for a file next to the request), and remember `-o` moves the relative anchor. Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. Works with `options.sdf` (a run-time argument composes with any elaboration root) and applies to `--mutations` baseline and variants alike. The echo is the plusargs' only footprint in the report: `provenance.input.content_hash` stays RTL-sources-only, and a file a plusarg points at is **not** hashed — a different `+lut=` file is a different run only insofar as the request document (and its `request_sha256`) differs. `--check` validates the field offline like every other request field. |
+| `testbench.plusargs` | array\<string\> | Optional (issue #6906), default `[]`. Plusargs forwarded to the simulator run (`Runner.test(plusargs=...)`; for Icarus they land after the `.vvp` path on the `vvp` argv), so a DUT reading `$value$plusargs` / `$test$plusargs` runs unedited — the cocotb counterpart of the Verilog-bench field added in #5006. Non-empty strings each starting with `+`, one argv element per entry (no shell: values may contain `=` or spaces); a bad shape is exit 1 with the same messages the Verilog-bench path reports. A plusarg whose *name* (text after `+`, up to the first `=`) is `klt_init_seed` is exit 1 naming the entry on the cocotb path, whether or not `initial_state` is set: that name belongs to `options.initial_state`'s own `+klt_init_seed=<n>`. With `initial_state.mode: "random"`, each per-seed run receives the user entries followed by its own seed plusarg. **File arguments:** entries are not path-rewritten, and the simulator's cwd is the output directory (`<request_dir>/.klt/functional-verification` by default; `-o/--outdir` moves it) — use an absolute path or one relative to that directory (e.g. `+lut=../../rom.hex` for a file next to the request), and remember `-o` moves the relative anchor. Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. Works with `options.sdf` (a run-time argument composes with any elaboration root) and applies to `--mutations` baseline and variants alike. The echo is the plusargs' only footprint in the report: `provenance.input.content_hash` stays RTL-sources-only, and a file a plusarg points at is **not** hashed — a different `+lut=` file is a different run only insofar as the request document (and its `request_sha256`) differs. `--check` validates the field offline like every other request field. With `testbench.runs`, this list is the default each run inherits when its entry omits `plusargs` (see "Several runs on one build"). |
+| `testbench.runs` | array\<object\> | Optional (issue #11696), default none. An ordered, non-empty list of simulator runs that share the **one** build, each in a fresh process: `{"testcase"?, "plusargs"?, "env"?}`, the three keys taking the same shapes and rules as `testbench.testcase`, `testbench.plusargs` and `request.env`. An N tests × M runtime seeds matrix is N × M entries and one build instead of N × M requests. The request-level `testbench.testcase` / `testbench.plusargs` are the defaults a run inherits when its entry omits the key; a key present replaces them for that run alone (`null` = every test / no plusargs); an entry's `env` is laid over `request.env`. A malformed list or entry is exit 1 naming the entry before any build. Report: `environment.runs` (one entry per run) and `tests[].run_index`. Cocotb path only — exit 1 with `testbench.verilog_top`, `testbench.command`, `options.initial_state`, `options.trace`, `options.coverage` or `--mutations`. See "Several runs on one build". |
 | `options.coverage` | boolean | Defaults to `false`. `true` requires `engine: "verilator"` (see "Coverage"). |
 | `options.timescale` | `[string, string]` | `[unit, precision]`, defaulting to `["1ns", "1ps"]`. Passed to **both** the build and test steps — Icarus elaboration otherwise fails the moment a testbench's `Clock(..., unit="ns")` meets an unset (default 1 s) simulator precision. |
 | `options.random_seed` | integer \| null | Optional. Pinned to `Runner.test()`'s own `seed` parameter (`COCOTB_RANDOM_SEED`) when given; omitted/`null` lets cocotb generate its own. Either way the seed actually used is echoed in `environment.random_seed` (see "Reproducibility: `random_seed`"). |
 | `options.defines` | object | Optional. String key -> string \| null value. A string value is raw macro text, passed to the simulator as a `-DNAME=VALUE` build arg with no quoting or escaping (issue #11146); a string macro needs its own double quotes in the value. A `null` value defines the macro with no value (e.g. `` `define USE_POWER_PINS ``), passed as `-DNAME`. Defaults to `{}` (see "Compile-time defines, build args, and includes"). |
-| `env` | object | Optional (issue #4338). String key -> string value, forwarded to `Runner.test(extra_env=...)` so each entry is visible in `os.environ` inside the cocotb test process (the test step only, not the build). Keys must be non-empty and contain no `=`; `PYTHONPATH` is exit 1 (cocotb overwrites it from `sys.path`, so it could never apply — use `testbench.search_path`); any non-string value is exit 1 naming `request.env`. Echoed verbatim as `environment.env` (`{}` when absent), so **never put credentials in it**. Applied to `--mutations` runs and `options.initial_state` runs too. Non-empty together with `testbench.verilog_top` is exit 1 (no cocotb process to apply it to). A key that collides with a `COCOTB_*` variable is not special-cased; cocotb's own `Runner` decides which wins. The ambient host environment is not filtered or allow-listed. |
+| `env` | object | Optional (issue #4338). String key -> string value, forwarded to `Runner.test(extra_env=...)` so each entry is visible in `os.environ` inside the cocotb test process (the test step only, not the build). Keys must be non-empty and contain no `=`; `PYTHONPATH` is exit 1 (cocotb overwrites it from `sys.path`, so it could never apply — use `testbench.search_path`); any non-string value is exit 1 naming `request.env`. Echoed verbatim as `environment.env` (`{}` when absent), so **never put credentials in it**. Applied to `--mutations` runs and `options.initial_state` runs too, and to every run of a `testbench.runs` list, where an entry's own `env` is laid over it. Non-empty together with `testbench.verilog_top` is exit 1 (no cocotb process to apply it to). A key that collides with a `COCOTB_*` variable is not special-cased; cocotb's own `Runner` decides which wins. The ambient host environment is not filtered or allow-listed. |
 | `requires_tools` | array | Optional (issue #4473), default `[]`. Build-time tools the suite needs beyond cocotb and the simulator, each `{"name": str, "version": str\|null, "sha256": str\|null}`. Before any build, each `name` is resolved with `shutil.which` on `request.env["PATH"]` when set (else the ambient `PATH`). `version` (optional) is a substring match on the first line of the tool's version probe — `--version` for every executable except `iverilog`, which rejects `--version` and is probed with `-V` instead (issue #7094), so a pin such as `{"name": "iverilog", "version": "13.0"}` matches its `Icarus Verilog version 13.0 (stable) …` banner; `sha256` (optional) is compared with the resolved binary's digest. A bad shape (non-array, entry without `name`, non-string fields, unknown fields) is exit 1 naming `request.requires_tools`; any unmet tool is exit 1 with `error.code: "missing_tool"` (see "Exit codes"). Applied to `--mutations` runs too. See "External toolchains". |
 | `options.source_defines` | object | Optional (issue #3290). Key = an entry of `request.sources` (matched after the same path resolution; an unknown key is exit 1), value = a defines object with the same `string -> string \| null` rules as `options.defines`. For each named source a wrapper is generated under the output directory (`` `define K [V] `` / `` `include "<abs path>" `` / `` `undef K ``) and substituted for that source in the same list position, so the defines reach that one file and cannot leak into later sources; the source's own directory is added to the include path for nested relative `` `include ``s. If a name is also in `options.defines`, the scoped value wins inside that source. Echoed as `environment.source_defines` (schema_version 3, #5784): a list of
 `{"source": <path envelope>, "defines"}`, one per named source, so no
@@ -2766,8 +2892,8 @@ absolute path enters the report; `[]` when absent. Works with `--mutations`. Def
 | `pdk.cell_library` | string | Required when a `pdk` block is present (issue #5782). The standard-cell library whose behavioural Verilog models (`libs.ref/<cell_library>/verilog/`) are prepended to `sources` in dependency order — see "Gate-level cell models: `request.pdk`". |
 | `pdk.variant` | string \| null | Optional. PDK variant to resolve the install for (e.g. `sky130A`); `--pdk` overrides it. |
 | `pdk.root` | string \| null | Optional. Explicit install root, resolving against the request's own directory when relative (the same base every other path field uses); `--pdk-root` overrides it (resolved against the cwd, the sibling-verb convention). Pinning it is also the fix the `pdk_ambiguous_install` refusal's own message names. |
-| `options.initial_state` | object | Optional. Gate-level power-up state control, Icarus only (`mode`, `seeds`, `netlist`, `clock`) — see "Gate-level power-up state: `options.initial_state`". Works with `options.sdf` and on a Verilog bench (`testbench.verilog_top`, issue #9111). Not combinable with `--mutations` (exit 1). |
-| `options.trace` | boolean | Defaults to `false`. `true` turns on cocotb's own `Runner(waves=True)` on both the build and test steps for whichever engine ran — Icarus dumps `<hdl_toplevel>.fst`, Verilator dumps `dump.vcd` — and the resulting file is contracted in the response's `trace` field, ready to hand to [`klt wave build`](wave.md). Not engine-restricted, unlike `options.coverage`/`options.sdf`: both engines have a waveform-dump path through cocotb. Not currently combinable with `--mutations` (exit 1) — see "Mutation testing: `--mutations`" → "Out of scope". |
+| `options.initial_state` | object | Optional. Gate-level power-up state control, Icarus only (`mode`, `seeds`, `netlist`, `clock`) — see "Gate-level power-up state: `options.initial_state`". Works with `options.sdf` and on a Verilog bench (`testbench.verilog_top`, issue #9111). Not combinable with `--mutations` (exit 1) nor with `testbench.runs` (exit 1, issue #11696). |
+| `options.trace` | boolean | Defaults to `false`. `true` turns on cocotb's own `Runner(waves=True)` on both the build and test steps for whichever engine ran — Icarus dumps `<hdl_toplevel>.fst`, Verilator dumps `dump.vcd` — and the resulting file is contracted in the response's `trace` field, ready to hand to [`klt wave build`](wave.md). Not engine-restricted, unlike `options.coverage`/`options.sdf`: both engines have a waveform-dump path through cocotb. Not currently combinable with `--mutations` (exit 1) — see "Mutation testing: `--mutations`" → "Out of scope" — nor with `testbench.runs` (exit 1, issue #11696: every run would overwrite the one waveform file). |
 | `parameters` | object | Optional. String key -> scalar value (integer, float, string, or boolean), forwarded unchanged to both `Runner.build(parameters=...)` and `Runner.test(parameters=...)`. Overrides Verilog `parameter` (or VHDL `generic`) values at elaboration time -- e.g. `{"WIDTH": 8}` to elaborate a design's `#(parameter WIDTH = 16)` at 8 bits instead of its default. cocotb's own per-engine backend translates each entry into the right flag (Icarus: `-P<toplevel>.<name>=<value>`; Verilator: `-G<name>=<value>`) -- this verb never needs to know that syntax itself. Omitted/empty is a no-op, identical to today's behavior. Non-empty together with `options.sdf` on Icarus is exit 1 (see "How the annotation is wired") -- the SDF top-level-port workaround elaborates a generated wrapper as the new `-s` root, and cocotb's parameter-override syntax would then silently target that wrapper instead of the real DUT. Echoed verbatim as `environment.parameters` (`{}` when absent; issue #5697), so a stored envelope states which parameterization it is evidence for -- a parameterized DUT swept over several sizes produces reports that differ in this field, not only in log hashes. On `--mutations` runs the echo rides the baseline report the mutation envelope reuses. Whether a future `run_identity` digest (issue #2097) folds in `parameters` is explicitly left to that design's follow-up; nothing here changes it. |
 
 Every path field above whose description says "resolved relative to the
@@ -2843,12 +2969,12 @@ finding in a serialized report.
 | `hdl_toplevel` / `testbench` | string | DUT and bench identifiers. For a scoring command, `testbench` is the executable in `argv[0]`. |
 | `status` | string | `"pass"` (`passed_count > 0` and `failed_count == 0`) or `"fail"` (`failed_count > 0` or a nonzero scoring-command exit). A scoring command must also exit zero to pass. Skips alongside executed tests are allowed. Never `"error"` in-band — a run that failed to *run*, including zero executed tests, emits no envelope at all (see "Exit codes"). |
 | `test_count` / `passed_count` / `failed_count` / `skipped_count` | integer | Nonnegative counts validated against the scoring-command summary, or derived from `results.xml`'s own `<testcase>`/`<failure>`/`<skipped>` structure, matching the individual `tests` records. `test_count` includes skipped tests, so `passed + failed + skipped == test_count == len(tests)`. |
-| `tests` | array\<object\> | One entry per `@cocotb.test()`, in the order cocotb ran them. `status` is `"passed"`/`"failed"`/`"skipped"`; `sim_time_ns`/`real_time_s` are `null` when the simulator did not report them. `sim_time_ns` is read from whichever shape the installed cocotb writes into `results.xml` — the `<testcase sim_time_ns="...">` attribute cocotb 2.0.x emitted, or the `<properties>` block (`sim_time_duration` scaled by the reported `sim_time_unit`, never assumed to be `ns`) cocotb 2.1.0 replaced it with (issue #2592) — so the field carries the same nanosecond value either way. `error_type` and `error_message` appear only on `"failed"` entries. The message comes from the JUnit `error_msg` attribute, then `message`, then the failure element’s text. If all are empty, the value is `null`. |
+| `tests` | array\<object\> | One entry per `@cocotb.test()`, in the order cocotb ran them. `status` is `"passed"`/`"failed"`/`"skipped"`; `sim_time_ns`/`real_time_s` are `null` when the simulator did not report them. `sim_time_ns` is read from whichever shape the installed cocotb writes into `results.xml` — the `<testcase sim_time_ns="...">` attribute cocotb 2.0.x emitted, or the `<properties>` block (`sim_time_duration` scaled by the reported `sim_time_unit`, never assumed to be `ns`) cocotb 2.1.0 replaced it with (issue #2592) — so the field carries the same nanosecond value either way. `error_type` and `error_message` appear only on `"failed"` entries. The message comes from the JUnit `error_msg` attribute, then `message`, then the failure element’s text. If all are empty, the value is `null`. On a `testbench.runs` request (issue #11696) every entry also carries `run_index`, the zero-based position of the run it came from, so repeated test names stay attributable to their runs. |
 | `coverage` | object \| null | `null` unless `options.coverage: true`; otherwise `line_pct`/`toggle_pct`/`branch_pct`/`expr_pct` (numbers, or `null` for a category `verilator_coverage` did not report) plus `info_path`, a hashed `{path, scope, sha256}` envelope for the LCOV file. An artifact inside the request repository carries a relative path. An external artifact carries `path: null` and its digest. Text output prints the local absolute filename. |
 | `trace` | object \| null | `null` unless `options.trace: true` (Epic #1585 Phase 3, issue #1845); otherwise `path` (absolute), `format` (`"vcd"` or `"fst"` — resolved from which engine ran, never a request choice), and `size_bytes`. Copy `path` and `format` into the [wave-build request](wave.md). `options.trace: true` with no waveform file produced by the run is exit 1, not a silent `null` (indistinguishable from "not requested" otherwise). |
 | `provenance` | object | The shared [`provenance`](../json-contract.md) block (issue #5550): `klt_version`/`klt_git_commit`/`klt_reinstall_spec`/`klayout_version`, with `deck` always `null` (this verb resolves no deck) and `pdk` `null` unless a `pdk` input was given (issue #9591) — then it names the install the cell models resolved from, as `klt drc` does; see "Gate-level cell models: `request.pdk`". `input.content_hash` digests the RTL `request.sources` as resolved **before** the SDF/initial-state shims, escaped-divider renames, and scoped-define wrappers are substituted, under the `source` role and the same content-only combined scheme `klt synthesize`/`klt equiv` use — so the digest is byte-identical for the same RTL contents under a different checkout path or `-o` directory, excludes the cocotb testbench, the SDF file, `options.initial_state.netlist`, and every generated wrapper written into `output_dir`, and a `klt signoff` manifest can bind an FV citation to the very sources a cited synthesis run checked. A run whose sources cannot all be hashed records `content_hash: null`, never a crash. An `options.from_synthesize` run records `input: null` instead: its design input is the synthesized netlist, already pinned by the `from_synthesize.netlist_sha256` block. |
 | `from_synthesize` | object | Additive (issue #5684); present only when `options.from_synthesize` was used: the report and netlist `{path, scope}` envelopes, the verified `netlist_sha256`, and the `hash_check` entry (`{field, expected, actual, match}`, always `match: true` here — a mismatch is exit 1 before any build). |
-| `environment` | object | Reproducibility block: `engine`, `engine_version` (the simulator's own version token, `null` if unresolvable), `tools` (issue #4473; additive) — one `{name, path, version, sha256}` per `request.requires_tools` entry as resolved (`version` is the first non-empty line of the version probe — `--version`, or `-V` for `iverilog`, e.g. `Icarus Verilog version 13.0 (stable) (v13_0)` — `null` if it printed nothing; `[]` when the field is omitted), `cocotb_version`, `results_xml` — the `{path, scope}` envelope of the raw evidence this report was derived from, so a stored verdict can be re-checked against it — `test_log` and `build_log` (issue #3013), the envelopes of the simulator/cocotb console transcript and the build transcript the run wrote (paths only, never inlined; see [`docs/json-contract.md`](../json-contract.md); `--format text` prints `test_log:` and, on a failed run, its tail) — and `random_seed` (the effective seed cocotb used, `null` only if `results.xml` lacked the property; see "Reproducibility: `random_seed`"), plus `parameters` (issue #5697; additive) — the resolved `request.parameters` map the run elaborated with, `{}` when absent, so a stored envelope states which parameterization it is evidence for, plus `plusargs` (issue #6906; additive) — `testbench.plusargs` as given (`[]` when absent; the same echo the Verilog-bench path reports), plus `initial_state` (issue #2998; additive) — `null` unless `options.initial_state` was requested, else the echo described in "Gate-level power-up state" (`mode`, effective `seeds`, `netlist` as its `{path, scope, sha256}` envelope (#5784), `clock`, `state_elements`, `d_nets`, per-seed `runs`) — plus `sdf` (issue #1002) — `null` on an ordinary run, an object on an SDF-annotated one, so an annotated verdict is never mistakable for a zero-delay one from the JSON alone: `file` as its `{path, scope, sha256}` envelope (#5784), `corner`, `annotated: true`, plus `partial` and `dropped` (issue #1102) — `partial` is `true` whenever `dropped` is nonempty. `dropped` maps each counted class to `{count, reason}` and includes `arcs` for classes that record affected cell arcs, including `iopath_cond_expression` (issue #5296) and `iopath_cond_unsupported` (issue #9917). The `sdf` object also carries `renamed` (issue #2897, additive, present only when non-empty) — `[{from, to}]`, each escaped-divider instance renamed to a plain identifier for annotation — and `output_assign_rewritten` (issue #7534, additive, present only when non-empty) — `[{port, bits, file}]` per top-level output port whose separate per-bit assigns were replaced by the whole-vector concat in a build-dir copy, `bits` counting the folded bits and `file` the copy's `{path, scope, sha256}` envelope; it never sets `partial` and adds no `dropped` class (no timing is discarded) — and `cond_path_wrappers` (issue #11246, additive, present only when non-empty) — `[{instance, celltype, wrapper, arcs, netlist, file}]` per instance whose `COND`-wrapped `IOPATH` delays a generated conditional-path wrapper carries (the SDF entries removed from the annotation copy, the instance retyped in a build-dir copy of the netlist; `instance` is the SDF's own `INSTANCE` spelling, `\` escapes included — such an instance keeps its name and is never in `renamed`, issue #11653), `arcs` one `{from, to, paths}` per SDF arc with `paths` the conditional paths carried on it, `netlist` and `file` the `{path, scope, sha256}` envelopes of that copy and of the wrapper module file; it never sets `partial` and adds no `dropped` class either (the state-dependent delays are simulated). `timescale` and `time_unit` (issue #7983, additive) record the pre-build time-unit check's outcome — the SDF file's own `TIMESCALE` unit, and the HDL unit Icarus uses for the retained delays, which must be the same length of time for the run to have been built (`time_unit` is `null` when the SDF carries no delay entry; when every delay entry was carried by a wrapper, whose own `timeunit` is the SDF's, that unit stands in). `interconnect_delays` (issue #11383, additive) — `{total, non_zero, unclassified}` over the `INTERCONNECT` entries of the files `$sdf_annotate` reads: how many there are, how many carry a non-zero delay at any corner, and how many could not be read, so an all-zero population — which makes `entries: "interconnect"` apply no net delay — is visible as `0 of N`. `model_path_delays_in_force` (issue #11383, additive) — under `entries: "interconnect"`, whether the cell models' own `specify` path delays stayed in the compile (`null` under `entries: "all"`). See [SDF back-annotation](#sdf-back-annotation-optionssdf) for the class list and report shape. |
+| `environment` | object | Reproducibility block: `engine`, `engine_version` (the simulator's own version token, `null` if unresolvable), `tools` (issue #4473; additive) — one `{name, path, version, sha256}` per `request.requires_tools` entry as resolved (`version` is the first non-empty line of the version probe — `--version`, or `-V` for `iverilog`, e.g. `Icarus Verilog version 13.0 (stable) (v13_0)` — `null` if it printed nothing; `[]` when the field is omitted), `cocotb_version`, `results_xml` — the `{path, scope}` envelope of the raw evidence this report was derived from, so a stored verdict can be re-checked against it — `test_log` and `build_log` (issue #3013), the envelopes of the simulator/cocotb console transcript and the build transcript the run wrote (paths only, never inlined; see [`docs/json-contract.md`](../json-contract.md); `--format text` prints `test_log:` and, on a failed run, its tail) — and `random_seed` (the effective seed cocotb used, `null` only if `results.xml` lacked the property; see "Reproducibility: `random_seed`"), plus `parameters` (issue #5697; additive) — the resolved `request.parameters` map the run elaborated with, `{}` when absent, so a stored envelope states which parameterization it is evidence for, plus `plusargs` (issue #6906; additive) — `testbench.plusargs` as given (`[]` when absent; the same echo the Verilog-bench path reports), plus `initial_state` (issue #2998; additive) — `null` unless `options.initial_state` was requested, else the echo described in "Gate-level power-up state" (`mode`, effective `seeds`, `netlist` as its `{path, scope, sha256}` envelope (#5784), `clock`, `state_elements`, `d_nets`, per-seed `runs`) — plus `runs` (issue #11696; additive) — `null` unless `testbench.runs` was requested, else one `{index, testcase, plusargs, env, status, passed_count, failed_count, skipped_count, results_xml, test_log}` per run in request order, its effective selectors and its own `{path, scope}` envelopes (see "Several runs on one build"); the three envelopes above and `random_seed` then describe the first run — plus `sdf` (issue #1002) — `null` on an ordinary run, an object on an SDF-annotated one, so an annotated verdict is never mistakable for a zero-delay one from the JSON alone: `file` as its `{path, scope, sha256}` envelope (#5784), `corner`, `annotated: true`, plus `partial` and `dropped` (issue #1102) — `partial` is `true` whenever `dropped` is nonempty. `dropped` maps each counted class to `{count, reason}` and includes `arcs` for classes that record affected cell arcs, including `iopath_cond_expression` (issue #5296) and `iopath_cond_unsupported` (issue #9917). The `sdf` object also carries `renamed` (issue #2897, additive, present only when non-empty) — `[{from, to}]`, each escaped-divider instance renamed to a plain identifier for annotation — and `output_assign_rewritten` (issue #7534, additive, present only when non-empty) — `[{port, bits, file}]` per top-level output port whose separate per-bit assigns were replaced by the whole-vector concat in a build-dir copy, `bits` counting the folded bits and `file` the copy's `{path, scope, sha256}` envelope; it never sets `partial` and adds no `dropped` class (no timing is discarded) — and `cond_path_wrappers` (issue #11246, additive, present only when non-empty) — `[{instance, celltype, wrapper, arcs, netlist, file}]` per instance whose `COND`-wrapped `IOPATH` delays a generated conditional-path wrapper carries (the SDF entries removed from the annotation copy, the instance retyped in a build-dir copy of the netlist; `instance` is the SDF's own `INSTANCE` spelling, `\` escapes included — such an instance keeps its name and is never in `renamed`, issue #11653), `arcs` one `{from, to, paths}` per SDF arc with `paths` the conditional paths carried on it, `netlist` and `file` the `{path, scope, sha256}` envelopes of that copy and of the wrapper module file; it never sets `partial` and adds no `dropped` class either (the state-dependent delays are simulated). `timescale` and `time_unit` (issue #7983, additive) record the pre-build time-unit check's outcome — the SDF file's own `TIMESCALE` unit, and the HDL unit Icarus uses for the retained delays, which must be the same length of time for the run to have been built (`time_unit` is `null` when the SDF carries no delay entry; when every delay entry was carried by a wrapper, whose own `timeunit` is the SDF's, that unit stands in). `interconnect_delays` (issue #11383, additive) — `{total, non_zero, unclassified}` over the `INTERCONNECT` entries of the files `$sdf_annotate` reads: how many there are, how many carry a non-zero delay at any corner, and how many could not be read, so an all-zero population — which makes `entries: "interconnect"` apply no net delay — is visible as `0 of N`. `model_path_delays_in_force` (issue #11383, additive) — under `entries: "interconnect"`, whether the cell models' own `specify` path delays stayed in the compile (`null` under `entries: "all"`). See [SDF back-annotation](#sdf-back-annotation-optionssdf) for the class list and report shape. |
 
 In cocotb failure messages, an absolute RTL input filename such as
 `/work/chip/rtl/gcd.v:17` appears as `rtl/gcd.v:17` when the request is in

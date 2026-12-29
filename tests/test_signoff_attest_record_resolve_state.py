@@ -89,7 +89,7 @@ def test_merge_identity_is_checked_again_at_publication(
     )
     assert git(repo, "checkout", "-q", "left").returncode == 0
     merge_conflicting(repo, "right")
-    original = signoff_publish._lock_directories
+    original = signoff_publish.lock_publication_directories
     restored = []
 
     def abort_before_lock(files, artifacts):
@@ -99,7 +99,9 @@ def test_merge_identity_is_checked_again_at_publication(
         restored.extend(_bytes(repo))
         original(files, artifacts)
 
-    monkeypatch.setattr(signoff_publish, "_lock_directories", abort_before_lock)
+    monkeypatch.setattr(
+        signoff_publish, "lock_publication_directories", abort_before_lock
+    )
 
     code, _, err = _resolve(repo, inventory, capsys, "covered/a.md")
 

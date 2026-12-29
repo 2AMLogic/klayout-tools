@@ -24,6 +24,7 @@ from helpers.sky130_resistor_fixtures import (
     NPC_RULE,
     OTHER_LICON_RULE,
     POLY,
+    POLY_LICON_RULE,
     POLY_RS,
     PSDM,
     PSDM_RULE,
@@ -36,6 +37,7 @@ from helpers.sky130_resistor_fixtures import (
     resistor,
     run_boxes,
     slot,
+    square,
 )
 from klayout_tools.decks import get_deck, get_unmodeled_rules
 from klayout_tools.drc import run_drc
@@ -262,6 +264,10 @@ def test_approximations_are_declared_for_the_checked_rules(tmp_path):
     slots = declared(resistor([slot(0, 0)]))
     assert slots[SLOT_RULE] == slots[OTHER_LICON_RULE] == "published_semantics"
     assert slots[SHORT_EDGE_RULE] == "source_operand"
+    assert (
+        declared([square(0, 0), (POLY, kdb.Box(-200, -200, 400, 400))])[POLY_LICON_RULE]
+        == "source_operand"
+    )
 
 
 @pytest.mark.parametrize("dbu", [0.001, 0.038], ids=["1nm", "38nm"])
@@ -311,7 +317,7 @@ def test_transcribed_rules_leave_the_unmodeled_list():
 
 @pytest.mark.parametrize(
     "rule_id",
-    ["rpm.1h", "rpm.1i", "licon.15", "licon.18", "licon.1b/c", "urpm.3", "urpm.7"],
+    ["rpm.1h", "rpm.1i", "licon.18", "licon.1b/c", "urpm.3", "urpm.7"],
 )
 def test_not_enforced_rules_are_neither_checked_nor_cited(rule_id):
     cited = {r.provenance.rule_id for r in get_deck("sky130") if r.provenance}
@@ -331,12 +337,21 @@ def pdk_root(tmp_path):
     return root
 
 
-@pytest.mark.parametrize("flavor", ["high", "xhigh"])
-def test_generated_resistor_is_clean_under_the_new_rules(tmp_path, pdk_root, flavor):
-    """`klt gen res_array` draws psdm 0.11um and npc 0.095um around body and
-    heads and keeps its head slots at the unit pitch: a `high` cell (rpm) is
-    checked by all six rules and an `xhigh` cell (urpm) by none of them,
-    and neither reports a finding."""
+@pytest.mark.parametrize(
+    ("flavor", "checked_by"),
+    [
+        ("generic", {POLY_LICON_RULE}),  # no marker: only the npc cap is measured
+        ("high", set(NEW_RULES)),  # rpm
+        ("xhigh", {POLY_LICON_RULE}),  # urpm: outside every rpm.* operand
+    ],
+)
+def test_generated_resistor_is_clean_under_the_new_rules(
+    tmp_path, pdk_root, flavor, checked_by
+):
+    """`klt gen res_array` draws psdm 0.11um and npc 0.095um around the body
+    and heads of a precision flavour, and caps every end contact of every
+    flavour with npc 0.1um (issue #11397), so each cell is clean and checked
+    by exactly the rules whose operand it enters."""
     output = tmp_path / f"res_{flavor}.gds"
     generate(
         {
@@ -351,6 +366,4 @@ def test_generated_resistor_is_clean_under_the_new_rules(tmp_path, pdk_root, fla
     checked = set(report["coverage"]["rules_checked"])
 
     assert report["status"] == "clean", report["rule_counts"]
-    assert {rule for rule in NEW_RULES if rule in checked} == (
-        set(NEW_RULES) if flavor == "high" else set()
-    )
+    assert {rule for rule in NEW_RULES if rule in checked} == checked_by
