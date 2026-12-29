@@ -20,7 +20,8 @@ backend and composes with corners, ``monte_carlo``, ``limits`` and
 the predicate evaluated at the last point of its vector. Both bracket ends are
 probed first; the endpoint outcomes must differ. The loop's state lives in the
 ``const`` plot (every probe starts from ``setplot const`` so a failed analysis
-can never be read as the previous probe's plot) and is printed once at the end::
+can never be read as the previous probe's plot) and is printed once at the end
+(see :mod:`.sim_search_progress` for the begin marker ahead of each loop)::
 
     klt_s<k>_lo = ...   klt_s<k>_hi = ...   klt_s<k>_n = ...
     klt_s<k>_st = ...   klt_s<k>_x = ...
@@ -49,6 +50,7 @@ from .sim_errors import SimError
 from .sim_forms import other_forms, validate_exclusive_form
 from .sim_search_analysis import no_control_chars, validate_analysis
 from .sim_search_param import TARGET_KEYS, target_name
+from .sim_search_progress import begin_line, is_complete, parse_state
 
 #: Reason tokens a failed ``search`` entry's diagnostic message leads with.
 ERROR_CODES = (
@@ -81,11 +83,6 @@ _OPERATORS = (
 )
 _OPERATOR_RE = re.compile("|".join(re.escape(op) for op, _ in _OPERATORS))
 _OPERATOR_WORDS = dict(_OPERATORS)
-
-_PRINT_RE = re.compile(
-    r"^\s*klt_s(\d+)_(lo|hi|n|st|x)\s*=\s*([-+0-9.eE]+(?:inf|nan)?)\s*$",
-    re.MULTILINE,
-)
 
 
 def is_search(spec: dict[str, Any]) -> bool:
@@ -342,6 +339,7 @@ def control_lines(
         pre = f"klt_s{k}"
         lines.extend(
             [
+                begin_line(k),
                 "setplot const",
                 f"let {pre}_lo = {body['lo']!r}",
                 f"let {pre}_hi = {body['hi']!r}",
@@ -441,20 +439,9 @@ class SearchOutcome:
         }
 
 
-def _parse_state(log_text: str) -> dict[int, dict[str, float]]:
-    states: dict[int, dict[str, float]] = {}
-    for match in _PRINT_RE.finditer(log_text):
-        try:
-            number = float(match.group(3))
-        except ValueError:
-            continue
-        states.setdefault(int(match.group(1)), {})[match.group(2)] = number
-    return states
-
-
 def _outcome(spec: dict[str, Any], state: dict[str, float] | None) -> SearchOutcome:
     name = spec["name"]
-    if state is None or not {"lo", "hi", "n", "st"} <= set(state):
+    if state is None or not is_complete(state):
         return SearchOutcome(
             code="search_no_result",
             error=(
@@ -508,7 +495,7 @@ def extract_corner_searches(
     declared = search_measurements(measurements_spec)
     if not declared:
         return {}
-    states = _parse_state(log_text)
+    states = parse_state(log_text)
     outcomes: dict[int, SearchOutcome] = {}
     for position, spec in enumerate(measurements_spec):
         if is_search(spec):

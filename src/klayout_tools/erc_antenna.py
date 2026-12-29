@@ -203,7 +203,7 @@ _ANTENNA_SOURCE_URL_BY_PDK: dict[str, str] = {
     "gf180mcu": _gf180.ANTENNA_SOURCE_URL,
 }
 
-#: Tail of `levels[].antenna_ratio_source`: the limit used (always no-diode).
+#: Tail of `levels[].antenna_ratio_source` for the table's (no-diode) limit.
 _ANTENNA_SOURCE_NOTE_BY_PDK: dict[str, str] = {
     "sky130": "'Max EA/A w/o diode' column",
     "ihp-sg13g2": _ihp.SG13G2_ANTENNA_SOURCE_NOTE,

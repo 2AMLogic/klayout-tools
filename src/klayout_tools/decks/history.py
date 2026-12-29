@@ -541,27 +541,12 @@ def deck_devices(name: str, device_class: str | None = None) -> dict[str, Any]:
     per-terminal ``requires``/``excludes`` narrowing -- as structured data,
     without reading the deck module's Python source (issue #2365).
 
-    ``klt deck info``'s ``device_classes`` answers "can this deck recognise a
-    ``diode_pd2nw_06v0`` at all"; it does **not** say what has to be *drawn*
-    for one to be recognised. That gap is expensive: most of a deck's device
-    families (MOS, and every markerless class) are driven off drawn geometry
-    alone, but a minority are gated on a dedicated device-recognition marker
-    layer *and* on per-terminal implant predicates -- e.g. gf180mcu's
-    ``diode_pd2nw_06v0`` needs ``diode_mk`` (115/5) over the junction **and**
-    ``Pplus`` (31/0) + ``Dualgate`` (55/0) over its anode. A layout missing
-    any single member of that set extracts as ``device_count: 0``, which
-    reads exactly like "this layout legitimately contains no diodes", so the
-    only way to find out which member was missing used to be reading
-    ``decks/gf180mcu.py`` field by field. This answers it in one query.
-
-    ``name`` selects the extraction deck
-    (:class:`~klayout_tools.decks.UnknownExtractionDeckError`, surfaced as
-    :class:`DeckHistoryError`, for an unregistered name). ``device_class``
-    narrows to a single entry by exact ``name`` -- a class the deck does not
-    declare is a :class:`DeckHistoryError`, never an empty list (a silent
-    empty result reads as "that class has no drawn-layer requirements",
-    which is a materially different claim from "you asked for a class that
-    does not exist"), mirroring :func:`deck_rules`' ``rule_id`` contract.
+    For example, gf180mcu's diode_pd2nw_06v0 needs diode_mk at the junction
+    and both Pplus and Dualgate at the anode. CMOS5L's MOS capacitors need
+    specific text on their marker layer. A supplied class name matches
+    exactly. A missing class or unknown deck raises :class:`DeckHistoryError`,
+    never an empty list: an empty result would read as "this class has no
+    drawn-layer requirements", not "this class does not exist".
 
     Returns a flat envelope:
 
@@ -591,25 +576,14 @@ def deck_devices(name: str, device_class: str | None = None) -> dict[str, Any]:
       nested node of the same shape. Its leaves are folded into
       ``required_layers`` (under an even number of ``"not"`` subtractions)
       or ``excluded_layers`` (under an odd number).
-    - ``marker_gated`` / ``predicate_gated`` -- booleans, so "which classes
-      need something beyond their own conductor/diffusion geometry" is
-      answerable by filtering rather than by prose. ``marker_gated`` is
-      ``True`` when ``marker`` or ``marker_expression`` is set;
-      ``predicate_gated`` is ``True`` when any terminal declares a non-empty
-      ``requires``.
-    - ``terminals`` -- one entry per recognised terminal, each
-      ``{name, layer, requires, excludes, relation}``. ``layer`` is ``None``
-      for a terminal formed by the substrate rather than by a drawn mask
-      (e.g. ``diode_nd2ps_06v0``'s anode). ``relation`` (issue #2863) is
-      ``None`` unless the terminal is selected by geometric interaction with
-      another terminal of the same device, then ``{"source", "op",
-      "extents"}`` -- see :class:`~klayout_tools.decks.TerminalRelation`.
-    - ``required_layers`` / ``excluded_layers`` -- the flattened union, in
-      first-mention order: every layer that must be drawn over the geometry
-      for this class to be recognised, and every layer whose presence
-      disqualifies it. ``required_layers`` is the "what am I missing?" list
-      the near-miss diagnostic in ``klt extract``'s ``warnings[]`` names
-      entries from.
+    - ``marker_gated`` indicates a marker layer or expression. Text-gated
+      devices also report ``marker_text``. ``predicate_gated`` indicates at
+      least one required layer on a terminal.
+    - ``terminals`` -- the ordered terminal descriptions. Each reports its
+      name, layer (possibly substrate), requires/excludes and optional
+      geometric relation (source, operation and extents).
+    - ``required_layers`` / ``excluded_layers`` -- the first-mention-order
+      union of the marker and terminal predicates.
     - ``provenance`` -- the entry's structured upstream PDK-LVS citation
       (:class:`~klayout_tools.decks.rules.RuleProvenance` as a dict), or
       ``None`` when it carries none yet.
@@ -824,12 +798,7 @@ def _project_device_classes(
     """
     entries: list[dict[str, Any]] = []
 
-    # MOS. Markerless by construction: recognition is the deck's own
-    # active/poly/nwell stack, split by which side of the well the active
-    # island sits on (see `ExtractionDeck`'s docstring). Reported anyway --
-    # "this class needs no marker" is a fact a caller comparing against a
-    # marker-gated class needs to see, and the `nwell` require/exclude
-    # asymmetry tells NMOS from PMOS (`pfet` is `predicate_gated` on `nwell`).
+    # Markerless MOS gates and diffusion share the same well predicate.
     for class_name, in_well in ((deck.nfet_class, False), (deck.pfet_class, True)):
         entries.append(
             _device_class_entry(
@@ -838,19 +807,16 @@ def _project_device_classes(
                 marker=None,
                 terminals=[
                     _terminal_entry(
-                        "source_drain",
-                        deck.active,
+                        term,
+                        layer,
                         (deck.nwell,) if in_well else (),
                         () if in_well else (deck.nwell,),
                         layer_names,
-                    ),
-                    _terminal_entry(
-                        "gate",
-                        deck.poly,
-                        (deck.nwell,) if in_well else (),
-                        () if in_well else (deck.nwell,),
-                        layer_names,
-                    ),
+                    )
+                    for term, layer in (
+                        ("source_drain", deck.active),
+                        ("gate", deck.poly),
+                    )
                 ],
                 layer_names=layer_names,
                 provenance=(deck.pfet_provenance if in_well else deck.nfet_provenance),
@@ -977,6 +943,38 @@ def _project_device_classes(
                 ],
                 layer_names=layer_names,
                 provenance=mos_cap.provenance,
+            )
+        )
+
+    for cap in deck.labelled_mos_capacitors:
+        gate_requires = (
+            (deck.active, cap.pplus, deck.nwell) if cap.in_well else (deck.active,)
+        )
+        gate_excludes = (
+            cap.excludes if cap.in_well else (*cap.excludes, cap.pplus, cap.nplus_block)
+        )
+        entries.append(
+            _device_class_entry(
+                name=cap.name,
+                kind="mos_capacitor",
+                marker=cap.text_layer,
+                extra={"marker_text": cap.label},
+                terminals=[
+                    _terminal_entry(
+                        "G", deck.poly, gate_requires, gate_excludes, layer_names
+                    ),
+                    _terminal_entry(
+                        cap.body_terminal,
+                        deck.metals[0],
+                        (deck.contact, deck.nwell)
+                        if cap.in_well
+                        else (deck.contact, cap.pplus),
+                        (cap.pplus, cap.nplus_block) if cap.in_well else (deck.nwell,),
+                        layer_names,
+                    ),
+                ],
+                layer_names=layer_names,
+                provenance=cap.provenance,
             )
         )
 

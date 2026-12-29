@@ -44,6 +44,7 @@ from . import (
     sim_decks,
     sim_decks_pool_width,
     sim_decks_resume,
+    sim_decks_thread_pin,
     sim_remote,
     sim_staging,
 )
@@ -89,7 +90,9 @@ def _deck_batch_command(
     documents for any ``batch`` job; one that states it is forwarded as is,
     and the host and memory caps stay the worker's. The worker records its
     pool in the job's output root, beside the report it may not live to
-    write."""
+    write. A job in scope of the implicit thread pin also carries the step
+    that supplies it to a runner predating it (issue #11748,
+    :func:`sim_decks_thread_pin.job_step`)."""
     return (
         sim_batch._job_stderr_capture_prefix()
         + sim_batch.runner_preflight_script(
@@ -99,6 +102,7 @@ def _deck_batch_command(
             required_features=tuple(sim_batch._request_features(worker_request)),
         )
         + sim_batch._deck_preflight_lines()
+        + sim_decks_thread_pin.job_step(worker_request, version_check)
         + f'{sim_decks_pool_width.POOL_RECORD_DIR_ENV}="$EDA_OUTPUT_DIR" '
         + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
         "--backend local-parallel --format json"
@@ -165,6 +169,12 @@ def assess_deck_list(
     sim_batch._assess_deck_support(request, config)
     sim_deck_init_provenance.from_config(request, config)
     slices = balanced_slices(config, units)
+    config = sim_decks_thread_pin.assess_prelaunch(
+        config,
+        request.get("options") or {},
+        slices,
+        lambda ref: sim_decks_thread_pin.read_file(ref["staged"]),
+    )
     # Ceiling and memory policy are common to all slices. Match the receipt:
     # take the first slice with the greatest job_bound_s. Adding startup slack
     # can make different serial sums tie, and a stated timeout ties every slice.
@@ -290,6 +300,13 @@ def _prepare_decks_batch(
     )
     sim_batch._assess_deck_support(request, config)
     sim_deck_init_provenance.from_config(request, config)
+    local_paths = {item.staged_name: str(item.local_path) for item in files}
+    config = sim_decks_thread_pin.assess_prelaunch(
+        config,
+        request.get("options") or {},
+        [units],
+        lambda ref: sim_decks_thread_pin.read_file(local_paths[ref["staged"]]),
+    )
     job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
     expected = sim_decks_resume.tracked_source_digests()
     spec = sim_batch.BatchJobSpec(

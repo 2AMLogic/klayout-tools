@@ -88,7 +88,7 @@ def _lib_cells_arg(glob: str) -> str:
     # and doesn't collapse consecutive stars. Pass Liberty cell handles to the
     # resizer, matched by a regex that agrees with validation's fnmatch. Not
     # ``fnmatch.translate``: its output is a CPython detail that Tcl cannot
-    # always compile (3.10 emits named groups).
+    # always compile (it emits atomic groups).
     body = "".join(map(_token_regex, _GLOB_TOKEN.findall(glob)))
     return rf"[get_lib_cells -regexp {{\A(?:{body})\Z}}]"
 
