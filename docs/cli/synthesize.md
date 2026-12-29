@@ -194,6 +194,25 @@ liberty. Raising `yosys_timeout_s` is unlikely to help in this case.
 Other timeouts suggest raising `--yosys-timeout-s`, `KLT_YOSYS_TIMEOUT_S`, or
 `request.yosys_timeout_s` to allow more time.
 
+### When ABC fails (issue #12100)
+
+An error raised by an `abc` pass ends with the module ABC was mapping and
+ABC's own last diagnostic lines (at most six, separated by ` | `):
+
+```
+yosys synthesis failed: ERROR: ABC script did not complete successfully --
+ABC failed while mapping module 'sub': ** cmd error: unknown command 'bogus_cmd'
+```
+
+The module is named as Yosys names it, without the leading backslash. The
+lines are what ABC wrote to stderr, then its `Error:` lines, each preceded by
+the failing command's output (`map`, for one, explains itself there); a crash
+that prints neither gives the last command's output. A constrained run `tee`s
+the `abc` pass into `<top>_abc.log`, so both are read from that file, which
+holds only this run's output; an unconstrained run reads the process streams.
+The text is part of `error.message`: there is no separate field, and the
+wording of ABC's lines is ABC's, not a contract.
+
 ## Generated `.ys` script
 
 Per the Yosys survey's own recommendation, `klt synthesize` generates a
@@ -1019,6 +1038,7 @@ generated from this liberty's area/function attributes instead
 mapping against this liberty, which is what its mapper does on a library with
 no buffer or constant gate rather than refusing it. -- hint: …`; any other
 ABC failure quotes ABC's own `Error:` line, which used to be left in the log).
+Each then ends with the [failing module and ABC's lines](#when-abc-fails-issue-12100).
 
 ```json
 {"synthesis": {"abc_genlib": true}}

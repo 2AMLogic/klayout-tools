@@ -222,13 +222,18 @@ def write_mapping(
 
 
 def run_mapping(
-    scripts: StagedMapping | str, *, cwd: str | None = None
+    scripts: StagedMapping | str,
+    *,
+    cwd: str | None = None,
+    abc_log_path: str | None = None,
 ) -> tuple[str, str]:
-    """Return the mapped-output script and the logs from the executed stages."""
+    """Return the mapped-output script and the logs from the executed stages.
+
+    ``abc_log_path`` belongs to the stage that runs the liberty ``abc`` pass."""
     from .synthesize import _run_yosys
 
     if isinstance(scripts, str):
-        return scripts, _run_yosys(scripts, cwd=cwd)
+        return scripts, _run_yosys(scripts, cwd=cwd, abc_log_path=abc_log_path)
 
     frontend_log = _run_yosys(scripts.frontend, cwd=cwd)
     scripts.check_checkpoint()
@@ -241,5 +246,5 @@ def run_mapping(
         if isinstance(output, bytes):
             output = output.decode("utf-8", errors="replace")
         raise AbcTimeout(scripts, frontend_log + "\n" + output) from exc
-    tail_log = _run_yosys(scripts.tail, cwd=cwd)
+    tail_log = _run_yosys(scripts.tail, cwd=cwd, abc_log_path=abc_log_path)
     return scripts.tail, "\n".join([frontend_log, generic_log, tail_log])
