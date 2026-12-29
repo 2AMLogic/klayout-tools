@@ -129,6 +129,8 @@ def test_item_11_met_for_an_existing_gds_through_the_documented_workflow(
     report = _report(
         capsys, request_path, def_path, "--gds", gds_path, "--erc-spec", spec
     )
+    # The default merge dbu differs from the committed 0.001 stream (#12081).
+    assert report["gds_dbu_um"] == pytest.approx(0.00025)
     assert report["from_def"]["gds"]["matches_def"] is True, report["from_def"]
     assert report["from_def"]["gds"]["supply_bound_nets"] == ["VPWR", "VGND"]
     item = _grade_real_reports(tmp_path, capsys, report, gds_path, spec, lvs_request)

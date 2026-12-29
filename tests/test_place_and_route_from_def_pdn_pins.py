@@ -91,7 +91,9 @@ def test_cli_signal_pins_are_not_required_as_grid_geometry(
     merged.read(str(tmp_path / "artifacts" / "top_from_def.gds"))
     index = merged.find_layer(*_M2)
     drawn = kdb.Region(merged.cell("top").shapes(index))
-    assert not (drawn & kdb.Region(kdb.Box(*_PIN_BOX))).is_empty()
+    # `_PIN_BOX` is in the fixtures' 0.001 units; the merge writes a finer dbu.
+    pin = kdb.DBox(*(value * 0.001 for value in _PIN_BOX)).to_itype(merged.dbu)
+    assert not (drawn & kdb.Region(pin)).is_empty()
 
 
 def test_cli_routing_blockages_are_not_required_as_grid_geometry(

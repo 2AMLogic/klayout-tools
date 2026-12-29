@@ -248,6 +248,25 @@ def _extent_corners(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
             yield what, box.p2
 
 
+def _stored_scalars(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
+    """Each path's width and end extensions and each text's size across
+    ``cells``, as a ``(value, 0)`` point, with a description of it."""
+    import klayout.db as kdb
+
+    flags = kdb.Shapes.SPaths | kdb.Shapes.STexts
+    for cell in cells:
+        for layer_index in layout.layer_indexes():
+            for shape in cell.shapes(layer_index).each(flags):
+                info = layout.get_info(layer_index)
+                where = f"on layer {info.layer}/{info.datatype} in cell '{cell.name}'"
+                if shape.is_text():
+                    yield f"a text size {where}", kdb.Point(shape.text.size, 0)
+                    continue
+                path = shape.path
+                for value in (path.width, path.bgn_ext, path.end_ext):
+                    yield f"a path width or extension {where}", kdb.Point(value, 0)
+
+
 def assert_scale_fits(layout: Any, top_cell: Any, factor: int) -> None:
     """Raise :class:`DbuReconcileError` if multiplying the stored values under
     ``top_cell`` by ``factor`` would leave the signed 32-bit coordinate range,
@@ -255,12 +274,15 @@ def assert_scale_fits(layout: Any, top_cell: Any, factor: int) -> None:
 
     Each cell is measured in its own coordinates: a far-off child can sit
     under an opposite displacement, so the top cell's bounding box alone does
-    not bound what is stored. Text sizes are not measured because
-    ``Layout.scale_and_snap`` does not scale them."""
+    not bound what is stored. ``Layout.transform`` also scales path widths,
+    extensions and text sizes, which an outline does not bound, so those are
+    measured too."""
     limit = MAX_DBU_FACTOR // factor
     cells = _reachable_cells(layout, top_cell)
     for what, point in chain(
-        _instance_vectors(layout, cells), _extent_corners(layout, cells)
+        _instance_vectors(layout, cells),
+        _extent_corners(layout, cells),
+        _stored_scalars(layout, cells),
     ):
         if max(abs(point.x), abs(point.y)) > limit:
             raise DbuReconcileError(

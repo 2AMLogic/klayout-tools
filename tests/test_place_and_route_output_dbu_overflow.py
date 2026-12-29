@@ -94,3 +94,54 @@ def test_refinement_measures_each_cells_own_coordinates():
 
     assert layout.dbu == pytest.approx(0.0005)
     assert child.bbox() == box
+
+
+def test_refinement_keeps_one_master_per_name_across_orientations():
+    """A row-flipped master stays one cell (issue #12081): a split into
+    ``<name>$VAR<n>`` copies breaks the DEF <-> GDS correspondence."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("top")
+    child = layout.create_cell("child")
+    layer = layout.layer(*_METAL1)
+    child.shapes(layer).insert(kdb.Path([kdb.Point(0, 0), kdb.Point(50, 0)], 18, 3, 5))
+    child.shapes(layer).insert(kdb.Text("A", kdb.Trans(kdb.Vector(7, 9)), 11, 0))
+    for trans in (kdb.Trans(100, 200), kdb.Trans(kdb.Trans.M0, 100, 800)):
+        top.insert(kdb.CellInstArray(child.cell_index(), trans))
+
+    _refine_dbu(layout, top, 4, 0.001)
+
+    assert layout.dbu == pytest.approx(0.00025)
+    assert sorted(cell.name for cell in layout.each_cell()) == ["child", "top"]
+    assert sorted(str(inst.trans) for inst in top.each_inst()) == sorted(
+        str(trans)
+        for trans in (kdb.Trans(400, 800), kdb.Trans(kdb.Trans.M0, 400, 3200))
+    )
+    path, text = sorted(child.shapes(layer).each(), key=lambda shape: shape.is_text())
+    assert (path.path.width, path.path.bgn_ext, path.path.end_ext) == (72, 12, 20)
+    assert (text.text.x, text.text.y, text.text.size) == (28, 36, 44)
+
+
+@pytest.mark.parametrize(
+    "shape,what",
+    [
+        (
+            kdb.Text("A", kdb.Trans(), 1_500_000_000, 0),
+            "a text size",
+        ),
+        (
+            kdb.Path([kdb.Point(0, 0), kdb.Point(0, 0)], 1_500_000_000),
+            "a path width or extension",
+        ),
+    ],
+)
+def test_refinement_measures_stored_values_no_outline_bounds(shape, what):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("top")
+    top.shapes(layout.layer(*_METAL1)).insert(shape)
+
+    with pytest.raises(PlaceAndRouteError, match=rf"{what} on layer 34/0 in cell"):
+        _refine_dbu(layout, top, 2, 0.001)
+
+    assert layout.dbu == pytest.approx(0.001)

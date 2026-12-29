@@ -28,7 +28,11 @@ not `klt --version`, if you need to detect this kind of drift. See
   repair pass still runs at the tech LEF's dbu, and the finished stream is
   refined onto the deck's grid in the `dbu_refine` pass — a lossless x4
   integer refinement, so the default `gds_path` is byte-identical to the
-  one the explicit workaround produced. `gds_dbu_um` reports `0.00025` on
+  one the explicit workaround produced. The refinement (this default, and
+  any finer explicit `output_dbu_um`) keeps every cell's name: a master
+  placed in several orientations is no longer split into `<name>$VAR<n>`
+  copies, which `--from-def --gds` read as a DEF/GDS mismatch, and stored
+  paths stay paths. `gds_dbu_um` reports `0.00025` on
   the route stage and `--from-def`; an explicit `output_dbu_um` still wins
   (including `0.001`, which keeps writing the LEF-native stream the deck
   refuses), and a non-integer ratio is still rejected before any repair
