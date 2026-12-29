@@ -518,8 +518,9 @@ A pattern matching no instance keeps the stock path
 runset does its own extraction and the reference must be in the runset's SPICE
 dialect), and so is every `hints` entry except `hints.short_nets.nets` (issue
 #9731, "Reference net ties" below), which is applied to the reference *text*,
-and `hints.layout_short_nets.nets` (issue #11557, "Layout ties" below), which
-is applied to the extracted *layout* netlist before the runset compares.
+and `hints.layout_short_nets` (`nets`, issue #11557, and `taps`, issue #12166;
+"Layout ties" below), which is applied to the extracted *layout* netlist before
+the runset compares.
 `reference.form` accepts `plain-element` (the default), `subckt-call`, which
 converts the reference into that dialect first (issue #4805), and
 `gate-level-verilog`, converted as the `"klayout"` engine converts it (issue
@@ -636,6 +637,55 @@ runset is launched. A tap no asserted pair covers is left for the compare to
 report, so an unasserted tie still reads `mismatch`. The request's groups are
 echoed verbatim as the report's top-level `hints` beside any `short_nets`
 groups, which `--check --rerun` replays, recomputing the warnings.
+
+**Unlabelled body nets: `hints.layout_short_nets.taps` (issue #12166).** A
+well or substrate that carries no label has no name a `nets` group can use.
+KLayout shows such a net as `$<n>` in the database and the extracted netlist,
+but that is not a stored name, so `["vss", "$9"]` reads "names no net". Select
+the tie by the tap devices the extraction found instead:
+
+```json
+"hints": {
+  "layout_short_nets": {
+    "taps": [
+      {"rail": "vss", "device_class": "ptap1"},
+      {"rail": "vdd", "device_class": "ntap1"}
+    ]
+  }
+}
+```
+
+- **Shape.** `taps` is a non-empty list of objects with exactly the two
+  non-empty strings `rail` and `device_class`. It may stand alone or beside
+  `nets`. A repeated selector (compared case-insensitively), a missing or
+  extra key, or an empty list is an error before the runset is launched.
+- **Resolution.** In every circuit of the extracted layout netlist where
+  `rail` names one net (looked up as a `nets` member is), the selector takes
+  **every** other net that a two-terminal resistor-class device of class
+  `device_class` (matched case-insensitively) connects to that rail. Each is
+  one `[rail, body_net]` tie, labelled or not. Only devices of the selected
+  class are removed for it; a `nets` group removes tap devices of every class,
+  and a tie named both ways is applied once, as the group.
+- **Scope.** One selector covers all bodies of its class on its rail; it
+  cannot pick one of two unlabelled wells. Label a well and use `nets` for
+  that. Name only a tap class: every device of that class on the rail is taken
+  for a tie, so naming a real two-terminal resistor class would remove real
+  resistors. The warnings disclose each removal.
+- **Errors (exit 1).** `rail` names no net of any circuit; no device of
+  `device_class` connects it to another net anywhere (a wrong class, or a well
+  or substrate with no such tap to that rail -- nothing is joined); or `rail`
+  is carried by two nets and the selector applies nowhere else. Ties of one
+  circuit that would join a body net into two rails, or make one net both a
+  rail and a body, are refused whether they came from `taps`, `nets` or both,
+  since the result would depend on their order. All ties are resolved against
+  the netlist as extracted, before any join.
+- **Body identities.** A selected tie's warning reports the body by its stored
+  name, or by `$<n>` when it has none. `$<n>` identifies a net of one
+  extraction only: a rerun on unchanged inputs reproduces it, but a change to
+  the layout, the runset or the KLayout version can renumber it. The request
+  itself carries no such identifier.
+
+The `klayout` engine's hint of the same name refuses `taps`.
 
 #### Top-level pin anchoring under a runset (`options.anchor_top_level_pins`, issue #11984)
 
@@ -7166,7 +7216,7 @@ section this engine buckets rather than fully structures:
 | `options` | object | Echo of every request option that shapes *what was compared*, as resolved (issue #1205): `combine_devices` (boolean, or the normalised array of device-class names when the array shape was used — issue #1370), `combine_devices_max_attempts` (positive integer, issue #2682 — the resolved retry budget, the default `25` when the option was omitted), `combine_devices_per_circuit` (object \| `null`, issue #1552 — the resolved `{"<circuit-name-glob>": <boolean>}` mapping, or `null` when the option was omitted), `flatten_layout`, `flatten_reference` (booleans), `netgen_setup` (string \| `null`, echoed exactly as given, not resolved against the request file's directory), `parameter_tolerance` (number \| `null`, the same value as the top-level field above, repeated here so this block is a complete request-side view), `compare_parameters` (object \| `null`, issue #1928 — the resolved `{"<device-class>": [<parameter>, ...]}` mapping, or `null` when the option was omitted; an empty list per class means topology only, issue #9361), `device_class_pairs` (object, issue #9361 — the resolved `{"<layout class>": "<reference class>"}` mapping; present only when the option was given, so a request without it produces a byte-identical report), and `power_connectivity` (boolean \| object \| `null`, issue #1952 — the caller's own `options.power_connectivity` value verbatim, or `null` when the option was omitted; note that `null` here means the check ran under its default-on setting, *not* that it was skipped — read `power_connectivity.status` for that), and `anchor_top_level_pins` (boolean \| `null`, issue #2692 — the caller's own value verbatim, or `null` when the option was omitted, which means the form-dependent default applied: on for `reference.form: "gate-level-verilog"`, off for every other form). That key is the request echo, **not** the effective value: read the top-level `top_level_pin_anchoring` block (issue #8197) for whether anchoring ran and how many pins it asserted, and the `topology.top_level_pins_anchored` entry in `mismatches[]` for which pins it anchored. Every key is always present, never omitted — so a consumer reading only the response can tell which compare the verdict belongs to, and `--check --rerun` can re-run *that* compare rather than a differently-shaped one whose difference it would then report as drift. `options.keep_extracted` is deliberately not echoed here (it is an output-side flag that cannot change a verdict, and is already visible as `environment.extracted_netlist`), nor is `options.netgen_timeout_s` (a runtime guard, not a compare input), nor `options.netgen_binary` (issue #2373 — host-side binary selection, already visible in its *resolved* form as `environment.netgen_binary`, which is strictly more informative than an echo of the raw request value; `--rerun` re-resolves it on the verifying host rather than replaying a path that may not exist there, and `environment.netgen_binary` is excluded from that mode's drift diff for the same reason — see "Full mode (`--rerun`)" below).  Also echoes the resolved `supply_nets` list, including `[]`, so `--rerun` preserves the chosen supply-name policy, and `finfet_bulk` (object \| `null`, issue #2813 — the resolved FinFET bulk-tie policy), and `normalize_stacks` (boolean, issue #8191 — the effective value, `false` when omitted), and `derive_net_anchors` (`true` only when the option was on, issue #9146 — omitted when off, the convention `compare_timeout_s` follows), and `apply_resistor_fixed_offset` (`false` only when the caller switched the resistor fixed-offset correction off, issue #9923 — omitted when it ran, the same convention). |
 | `constant_nets_applied` | object\<string, string\> \| `null` | Issue #3014. The `hints.constant_nets` bindings this run applied, as `{"<reference constant net>": "<layout net>"}`; `null` when none were declared. The echo `--check --rerun` replays the bindings from. |
 | `same_nets_applied` | array\<[string \| object, string]\> | Issue #8670. Present only when the request declared `hints.same_nets` pairs: those `[layout_net, reference_net]` pairs in declaration order, by resolved net name (an unnamed layout net by its `$<cluster id>` expanded name, issue #5322; a position selector as written, `{"net", "at_um"}`, issue #11197), whether the comparer confirmed each one or refused it (a refusal is a `hints.rejected` entry in `mismatches[]`). Omitted when no pair was declared and on `"engine": "netgen"` / `"klayout-runset"`, so those reports are byte-identical to before; `hints_applied` above stays the `hints.equivalent_pins`-only echo. The echo `--check --rerun` replays the pairs from — the internal anchors an `options.parameter_tolerance` retry pass needs to pair rounded devices. |
-| `hints` | object | Issue #9731. `"klayout-runset"` engine only, and only when the request declared `hints.short_nets.nets` (issue #9731) and/or `hints.layout_short_nets.nets` (issue #11557): `{"short_nets": {"nets": [...]}}`, `{"layout_short_nets": {"nets": [...]}}` or both, the request's own groups echoed verbatim. The echo `--check --rerun` replays: it re-applies the `short_nets` groups to the reference text and recomputes `reference_conversion.net_ties`, which it never reads back, and re-asserts the `layout_short_nets` groups as tap-device ties of the extracted layout, recomputing their `hints.layout_short_nets_applied` warnings. Omitted on every other request and on the `"klayout"` and `"netgen"` engines, so those reports are byte-identical to before. |
+| `hints` | object | Issue #9731. `"klayout-runset"` engine only, and only when the request declared `hints.short_nets.nets` (issue #9731) and/or `hints.layout_short_nets` (`nets`, issue #11557; `taps`, issue #12166): `{"short_nets": {"nets": [...]}}`, `{"layout_short_nets": {"nets": [...], "taps": [...]}}` (each inner key only when given) or both, the request's own groups and selectors echoed verbatim. The echo `--check --rerun` replays: it re-applies the `short_nets` groups to the reference text and recomputes `reference_conversion.net_ties`, which it never reads back, and re-asserts the `layout_short_nets` groups and selectors as tap-device ties of the extracted layout, recomputing their `hints.layout_short_nets_applied` warnings. Omitted on every other request and on the `"klayout"` and `"netgen"` engines, so those reports are byte-identical to before. |
 | `hints_applied` | object\<string, array\<array\<string\>\>\> \| `null` | Issue #1998. Every `hints.equivalent_pins` grouping actually passed to `NetlistComparer.equivalent_pins()` for this run, keyed by the (reference-side) subcircuit name it was declared against, with each group echoed verbatim as the caller wrote it — e.g. `{"ota_5t": [["inp", "inn"]]}`. `null` when the request supplied no `hints.equivalent_pins` (including a request with only a `hints.same_nets` hint, or no `hints` at all) — the same always-present-but-nullable convention `options.compare_parameters` follows for an optional dict-shaped echo, never a spuriously present empty `{}`. This is the only visibility a report gives into an applied `equivalent_pins` hint: unlike `hints.same_nets` (a hard assertion the comparer can refuse, surfaced as a `hints.rejected` mismatch entry — see below), a swappable-pin group has no "rejected" outcome, so without this field a reader could not tell whether — or how broadly — an `equivalent_pins` hint reshaped the verdict. Does not itself change `status`, `mismatch_count`, or any other verdict field; it only discloses that the hint was applied. A request naming an unknown subcircuit or pin fails the run outright (`LvsError`, exit 1, per `hints.equivalent_pins`'s own field description above) before any report is produced, so this field is never populated with a partial or invalid entry from a failed application. |
 | `status` | `"match"` \| `"mismatch"` \| `"inconclusive"` | `"match"` when `NetlistComparer.compare()` reports the netlists equivalent; `"mismatch"` otherwise. `"inconclusive"` (issue #1370) is the third outcome: the compare the request asked for could **not** be performed, so this run reached no verdict about the design. It has exactly one cause today — `options.combine_devices` was requested and `combine_devices()` exhausted its retry budget on at least one side, so both sides were rolled back to their uncombined state (the symmetric degrade described under `options.combine_devices`) and the resulting engine `"mismatch"` was downgraded. A `"match"` is never downgraded, and neither is a run carrying a `pin.count` error (`options.strict_top_level_pin_count`, issue #2845): device combining cannot change declared pins, so that mismatch is real regardless. A run carrying a `reference.unresolved_subckt_call` error (issue #2952) is always `"mismatch"`, whatever the engine concluded (and never downgraded to `"inconclusive"`): a reference instance the reader could only satisfy with an empty placeholder circuit means the compare did not see the whole reference. So is a run carrying an abstracted-cell `pin.unmatched` error (issue #9149, see "Mixed-level LVS" above): the stub's declared pins are the same whatever the compare concluded and whatever `combine_devices` did. So is a run carrying a `pin.open` error (issue #9194, see "`pin.open`" below) for the same reason: an open top-level layout pin is a property of the compared circuits, and combining devices cannot wire it. So is a run carrying a `pin.short` error (issue #11759, see "`pin.short`" below): combining devices cannot separate two shorted ports. This mirrors `klt equiv`'s own `"inconclusive"` vocabulary and gets its own exit code (`4`, the same value `klt equiv` uses) so an automation gate can tell "the design differs" from "the comparison could not be performed". Never `"error"` in-band — a failed run does not emit this envelope at all (see "Exit codes"). This is always the engine's own verdict, including when `options.parameter_tolerance` is in force — that option is implemented by re-running a real `compare()` on values snapped into agreement, never by re-deriving the verdict from this command's own findings (see "`device.parameter_tolerated`" below). |
 | `power_connectivity` | object | Issue #1952. The **power/ground half** of the verdict, reported beside `status` rather than folded into it — see "Power/ground connectivity" above for the full field table, what the check verifies, and the invariant it rests on. Always present, for every `reference.form`: `status` is `"match"`/`"mismatch"` when the check ran, and `"unchecked"` (with a human-readable `reason`) when it did not, so "was power connectivity verified by this run?" is answerable from any `klt lvs` report on its own. **A caller wanting full LVS on a digital block gates on both `status == "match"` and `power_connectivity.status == "match"`** — this field never changes `status`, `mismatch_count`, `error_count`, `category_counts` or `category_error_counts`, all of which stay exactly the signal-connectivity compare's own results. |
@@ -10865,9 +10915,11 @@ Notes on the semantics:
   `docs/cli/extract.md`, "Cell-level (black-box + pins) abstraction") is
   what points a caller at this hint in the first place.
 - **On `"klayout-runset"` (issue #11557) the entry discloses a tap-device
-  tie, not an unconditional merge.** One entry per `[rail, body_net]` pair
+  tie, not an unconditional merge.** One entry per `[rail, body_net]` tie
   the comparison wrapper applied in a circuit of the extracted layout
-  netlist, in netlist and request order; the runset then compared. The
+  netlist: per circuit, the `nets` pairs in request order, then the bodies
+  each `taps` selector resolved (issue #12166; `members` then holds the rail
+  and the resolved body, `$<n>` when unlabelled). The runset then compared. The
   `description` names the circuit, the nets and the tap classes removed;
   `details` adds `taps` (`{<tap class>: <devices removed>}`) beside the
   `klayout`-engine keys:
@@ -10888,9 +10940,9 @@ Notes on the semantics:
   ```
 
   Nothing is joined that a tap device (a two-terminal resistor-class
-  device) does not already bridge; a pair no tap bridges, or a name no
-  circuit resolves, is an application error (exit 1), and a tap no asserted
-  pair covers is left for the compare to report.
+  device) does not already bridge; a pair or selector no tap answers, or a
+  name no circuit resolves, is an application error (exit 1), and a tap no
+  asserted tie covers is left for the compare to report.
 
 #### `reference.source_card_applied`: an independent source card was removed from the reference before it was read
 
@@ -11904,8 +11956,8 @@ before the echo existed carries no `same_nets_applied` and replays without
 the hints, exactly as it did before. `hints.equivalent_pins`, `short_nets`
 and `layout_short_nets` are not echoed and stay best-effort on the
 `"klayout"` engine; a `"klayout-runset"` report echoes its
-`short_nets.nets` and `layout_short_nets.nets` groups as its top-level
-`hints` (issues #9731, #11557) and replays both. The
+`short_nets.nets` groups and `layout_short_nets` groups and selectors as its
+top-level `hints` (issues #9731, #11557, #12166) and replays both. The
 `reference.source_cards` policy **is** replayed too (issue #9183), from
 `reference_conversion.source_cards` on either SPICE form, so a reference that
 only parses because its source cards were filtered re-reads the same way
