@@ -35,6 +35,7 @@ from ._c_stdout import native_stdout_to_stderr
 from .pdk_families import pdk_variant_family
 from .place_and_route_cell_libraries import _ROW_RAIL_STRAP
 from .place_and_route_macro_halo import _macro_footprint
+from .place_and_route_post_route import post_route_step
 from .place_and_route_script import (
     _filler_masters,
     _power_physical_only_masters,
@@ -237,6 +238,7 @@ def _unmeasurable(
     return None
 
 
+@post_route_step("well_overlap_check")  # a pass of the post-route log (#11743)
 def merged_gds_well_overlap(
     gds_path: str,
     top: str,

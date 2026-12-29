@@ -4108,11 +4108,9 @@ def test_spef_sta_script_omits_write_sdf_unless_requested():
 
 
 def test_spef_sta_script_writes_sdf_immediately_after_read_spef():
-    """Survey section 4.3's own sequencing: the SDF must be written *after*
-    section 4.1's `read_spef`, so its delays reflect the real extracted
-    routed parasitics rather than the `estimate_parasitics -global_routing`
-    estimate -- and before any report command, so nothing can sit between the
-    parasitics and the delays derived from them."""
+    """Survey 4.3's sequencing: the SDF must be written *after* 4.1's
+    `read_spef`, so its delays reflect the extracted routed parasitics, not the
+    global-routing estimate, and before any report. #11743's marker is between."""
     lines = place_and_route._spef_sta_script_lines(
         checkpoint_in="/tmp/x.odb",
         liberty_path="/tmp/x.lib",
@@ -4121,11 +4119,13 @@ def test_spef_sta_script_writes_sdf_immediately_after_read_spef():
         spef_path="/tmp/x.spef",
         net_names=["_019_"],
         sdf_path="/tmp/gcd_route.sdf",
+        sdf_markers=("/tmp/m/started", "/tmp/m/finished"),
     )
     write_index = next(
         index for index, line in enumerate(lines) if line.startswith("write_sdf")
     )
-    assert lines[write_index - 1] == "read_spef /tmp/x.spef"
+    assert lines[write_index - 2] == "read_spef /tmp/x.spef"
+    assert lines[write_index - 1] == "catch {close [open /tmp/m/started w]}"
     # `-divider .` (a Verilog simulator's hierarchy separator, not OpenSTA's
     # own `/` default) and `-include_typ` (Icarus's default `-T typ` selects
     # the triplet's typ member, which OpenSTA leaves empty by default) are

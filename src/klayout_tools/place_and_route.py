@@ -172,14 +172,11 @@ from .place_and_route_pin_connectivity import (
 )
 from .place_and_route_pins import netlist_top_ports, pin_abutment, read_def_pins
 from .place_and_route_portable import finish_response as _finish_response
+from .place_and_route_post_route import post_route_scope
 
 # The power-delivery audit (issue #2086): reads the DEF this run wrote and
-# reports what was actually *placed* (tapcells/endcaps/fillers, PDN
-# special-net structure), plus the loud `warnings` strings an absent or
-# partial power delivery earns. Kept in its own module for the same reason
-# `place_and_route_sta.py` is -- a self-contained, single-purpose subsystem
-# (DEF text parsing + grading) that does not belong in this file's stage
-# orchestration.
+# reports what was actually *placed* (tapcells/endcaps/fillers, PDN special
+# nets), with loud `warnings` for an absent or partial power delivery.
 from .place_and_route_power_audit import (
     audit_power_delivery as audit_power_delivery,
 )
@@ -447,8 +444,9 @@ def load_request(
     )
     validate_threads(request, threads)
     validate_dont_touch(request)  # issue #11745, also `--check`
-    if "stage_timeout_s" in request:
-        _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
+    for key in ("stage_timeout_s", "pin_audit_timeout_s"):
+        if key in request:
+            _positive_number(request[key], f"request.{key}")
     _validate_outputs(request, request_path)
     return request
 
@@ -819,6 +817,7 @@ def _validate_stage_prerequisites(
         )
 
 
+@post_route_scope  # the merge's progress log also covers the steps after it (#11743)
 def _run_single_corner(
     request_path: str,
     request: dict[str, Any],
@@ -1293,6 +1292,7 @@ def _run_single_corner(
             hdl_toplevel,
             _EXTRACT_DECK_FOR_CELL_LIBRARY.get(cell_library),
             cell_lef,
+            request.get("pin_audit_timeout_s"),
         )
         route_open = apply_pin_connectivity(stages[-1], check)
         # Issue #10203: advisory -- the physical-only cells' N-well against each

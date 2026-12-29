@@ -901,7 +901,7 @@ resumes can reuse the new checkpoints and their recorded scans.
 
 The input hash covers the previous stage's hash (so a change invalidates all
 later stages), the request document except `target_stage`, `threads`,
-`stage_timeout_s`, `fail_on_skipped_lef_rule` and the `post_route_spef`
+`stage_timeout_s`, `pin_audit_timeout_s`, `fail_on_skipped_lef_rule` and the `post_route_spef`
 pass's own keys (`post_route_spef`, `post_route_sdf`,
 `post_route_sdf_time_unit`), the stage's generated Tcl script text, and the content hashes of the netlist, tech/cell
 LEF, liberty, and any macro LEF/liberty. For the `floorplan` stage of a
@@ -949,8 +949,8 @@ Before resuming after a kill, check the newest
 * A [failure in a post-route step](#failures-after-the-route-stage-issue-9493)
   leaves every stage commit in place: `--resume` re-enters at the DEF→GDS
   merge without re-routing (`resume.resumed_stages` lists every stage).
-* A merge killed inside a pass leaves `<top>_post_route_progress.json`
-  naming that pass: see [Passes, progress lines and the record
+* A run killed inside a merge pass or a later step leaves
+  `<top>_post_route_progress.json` naming it: see [Passes, progress lines and the record
   file](#passes-progress-lines-and-the-record-file-issue-10927). `--resume`
   re-enters at the merge.
 * Out of scope: resuming inside a stage, and the `--backend batch` path.
@@ -2036,7 +2036,8 @@ now names every pass twice: on stderr as it runs, and in a record file it
 writes ahead of each pass. Neither needs a flag, and neither changes stdout,
 the report, the exit codes or the merged GDS.
 
-**The passes**, in the order a merge runs them:
+**The passes of the merge**, in the order it runs them (a full `route` run
+[goes on to name the steps after it](#after-the-merge-issue-11743)):
 
 | Pass | What runs |
 | --- | --- |
@@ -2127,12 +2128,13 @@ place, so a kill mid-write leaves the previous record intact:
 
 | Field | Meaning |
 | --- | --- |
-| `current_pass` | The pass that is running; `null` before the first pass starts, and once the merge has returned. |
-| `passes[]` | The finished passes, in order, each with its `elapsed_s`. |
-| `status` | `in_progress` until the merge returns; then `complete`, or `failed` with an `error` message when it raised, before its first pass included. |
+| `current_pass` | The pass that is running; `null` between passes, and once the run has returned. |
+| `passes[]` | The finished passes, in the order they finished, each with its `elapsed_s`. |
+| `status` | `in_progress` until the merge returns (`--from-def`) or the whole run does (a full `route`); then `complete`, or `failed` with an `error` message when it raised, before its first pass included. |
 | `pid` | The process that wrote the record. |
 | `gds` | The file the record describes, by name, in the record's own directory. |
 | `started_at`, `updated_at`, `elapsed_s` | When the merge started, when the record was last rewritten (UTC), and the seconds between the two. |
+| `step` | Always `def_to_gds_merge`, the step that opens the record; `current_pass` says what is running. |
 
 A record a merge cannot write is dropped, never raised: the merge ends as a
 merge whose record was written does.
@@ -2145,14 +2147,52 @@ inside one long native KLayout call it would wait for the call to return, and
 `timeout`'s SIGTERM would no longer end the process at once. `pid` tells a
 later reader whether that process is still alive.
 
-Such a run does not read as success. The report is written only after the
-merge returns: killed inside a pass, `klt` has printed nothing on stdout, so
-there is no report to read, and before `gds_write`, the last pass, no GDS
-either. The shell sees the signal (`timeout` reports exit `124`). A wrapper
+Such a run does not read as success. The report is written only after every
+pass has returned: killed inside one, `klt` has printed nothing on stdout, so
+there is no report to read, and before `gds_write`, the merge's last pass, no
+GDS either. The shell sees the signal (`timeout` reports exit `124`). A wrapper
 around `klt` that writes its own report on any exit writes it from an empty
 stdout; check the exit status and the record before reading such a file.
 [`--resume`](#resuming-an-interrupted-run---resume-issue-4411) re-enters at
 the merge, which rewrites the record from its first boundary.
+
+#### After the merge (issue #11743)
+
+A full `route` run has more work after its merge, and one reported run spent
+7 h 17 min there on one thread with nothing on stderr until a job ceiling ended
+it. These steps are passes of the same record and the same stderr lines, after
+`gds_write`. The merge's passes and their times stay in the record.
+
+| Pass | Runs when | What runs |
+| --- | --- | --- |
+| `pin_connectivity_audit` | Every `route` run | The [pin connectivity audit](#pin-audit-time-limit), within its time limit. |
+| `well_overlap_check` | Every `route` run | [`physical_only_well_overlap`](#response); returns at once when it is `"skipped"`. |
+| `spef_extraction` | `post_route_spef` | `klt extract --parasitics` on the merged GDS, with its own `klt extract: <stage> started` / `finished` lines and heartbeats ([stages](extract.md#progress-and-timing-issue-3181)). |
+| `spef_sta` | `post_route_spef` | The second OpenROAD session: `read_spef`, the reports and any `sdf_time_unit` conversion. |
+| `sdf_write` | `post_route_sdf` | `write_sdf`, inside `spef_sta`, including the delay calculation it triggers. It finishes, and is listed, before `spef_sta`. |
+| `split_cuts_drc` | `power.split_cuts_drc` applies | The split-cut DRC rules on the merged GDS. |
+| `timing_models` | `request.macro_views` with swept corners or boundary data constraints | One OpenROAD session per swept corner, plus a clean `pdk.corner` session when the run uses boundary data constraints. |
+
+A step that does not run is not listed. `--from-def` returns after its merge:
+its record holds the merge's passes only. A step that raises is left as
+`current_pass` in a `failed` record, and the error envelope carries it as
+[`error.step`](#failures-after-the-route-stage-issue-9493) (for `sdf_write`,
+`error.step` is `spef_sta`).
+
+`klt` sees `write_sdf` begin and end through two files the session's script
+creates in a hidden `.klt-markers-*` directory made for that session beside the
+SDF, and removed when it returns. The pass's `elapsed_s` is the time between
+the two files' own timestamps. Failing to create one loses the narration, never
+the SDF. The engine's own output stays in its
+[retained log](#retained-openroad-logs).
+
+**A job ceiling must allow for all of it.** The GDS exists when `gds_write`
+finishes, but the run is not done: budget the audit (up to its limit), then,
+with `post_route_spef`, the extraction and the timing session, which have **no
+time limit** (`stage_timeout_s` bounds the four stages only). **There is no
+measured SPEF runtime at the reported size** (3.46 mm square, 607,305
+polygons, 58,227 routed signal nets). The record of a run ended at its ceiling
+says which of these steps it was in and how long the earlier ones took.
 
 ## Hard-macro placement (`request.macros`)
 
@@ -3813,7 +3853,8 @@ the engine's raw values:
   `def_wired_signal_net_count` comparison expects the wired nets alone.
   Without the measurement both fields are `null`, with the reason in
   `null_reasons`, and every wireless net stays in `unrouted_net_count`.
-  After the DEF-to-GDS merge, `pin_connectivity` compares every
+  After the DEF-to-GDS merge, `pin_connectivity` (the
+  [time-limited](#pin-audit-time-limit) pin audit) compares every
   intended terminal on each wired, multi-terminal signal or clock net against
   the metal and via islands in the final stream. Top-level ports count as
   peers. Intentionally unused single-terminal outputs are excluded.
@@ -3842,6 +3883,24 @@ the engine's raw values:
     signal nets, with the OpenDB counters, counting an abutted net as
     unwired on both sides. Confirmed
     opens on other nets still fail the run.
+  - <a id="pin-audit-time-limit"></a>**Time limit (issue #11743).** The audit
+    reads the GDS, extracts one flat connectivity graph and probes it, all in a
+    child process that is killed after `request.pin_audit_timeout_s` seconds of
+    wall time (default `3600`). The limit covers the extraction as well as the
+    probing. An audit it ends is `unchecked`, with `time_limit_exceeded: true`,
+    a `reason` naming the limit and what it was doing, and a `warnings[]`
+    entry. No net verdict is reported for it, and the run's `status` does not
+    fail on its account, so do not cite such a run as free of opens. Every
+    result also carries `elapsed_s`, `time_limit_s` and `workload`
+    (`def_bytes`, `gds_bytes`, `routed_signal_net_count`, `terminal_count`,
+    `instance_count`, as far as the audit got), and the counts are on stderr
+    while it runs. A platform without `os.fork` (Windows) runs the audit in
+    `klt`'s own process with no limit, and reports `time_limit_s: null`.
+    `elapsed_s`, `time_limit_s` and `workload` describe the run, so
+    `--check --rerun` leaves them out of its comparison.
+    On the reported 607,305-polygon stream (58,227 routed signal nets, 198,958
+    terminals, 294,529 instances) the audit completed `checked` in 3 to 10
+    minutes on a shared 16-vCPU host, depending on its load.
   - On the archived GF180 `ext_mem_instr` stream, the `I` labels on
     `_10285_`, `clkload1`, `clkload2` and `clkload3` lie on pads with no
     Via1. Each master connects that pad internally to another Metal1 pad
@@ -5787,6 +5846,7 @@ live re-measurement above.
 | `seed` | integer | Placement/routing seed. **Required** — P&R is genuinely stochastic; a stored result must be reproducible. Echoed unchanged in the response. |
 | `target_stage` | string | One of `"floorplan"`, `"place"`, `"cts"`, `"route"` (default) — how far this run is asked to go. See "Partial completion" below. |
 | `stage_timeout_s` | number, optional | Wall-clock limit in seconds for each floorplan, place, CTS and route OpenROAD invocation. Use a positive finite number, such as `600`. Omit it for unlimited stage time. |
+| `pin_audit_timeout_s` | number, optional | Wall-clock limit in seconds for the post-route [pin connectivity audit](#pin-audit-time-limit) (issue #11743), default `3600`. A positive finite number. An audit that reaches it is `unchecked`. Changing it does not invalidate `--resume` records. |
 | `route_critical_nets_percentage` | integer \| omitted | 0–100, default `0` (no flag emitted). Percentage of worst-slack nets `global_route` treats as timing-critical during congestion-removal iterations (`-critical_nets_percentage`, issue #939). `0` reproduces this command's prior behaviour exactly — the A/B disable path. Not evaluated with a real OpenROAD A/B run as of this field's introduction; see "Timing-driven/repair-iteration routing flags" for the audit methodology and its limitations. |
 | `placement_density` | number \| omitted | `0 < x <= 1`, default `0.6`. Target density for `global_placement -density` (issue #4716). Omitted reproduces the prior fixed `0.6` exactly. Lower values spread cells and can relieve localized congestion; not evaluated against any specific failing design. |
 | `route_layer_adjustments` | object \| omitted | Map a layer or inclusive layer range to a fractional reduction in global routing capacity. For example, `{"met1-met5": 0.2}` reserves 20% of the capacity on each layer from `met1` through `met5`. See [Global routing layers](#global-routing-layers). |
@@ -9777,7 +9837,10 @@ report:
 | `def_to_gds_merge` | The DEF→GDS merge outside the passes below: reading the DEF/LEF/GDS views, the cell and `DIEAREA` checks, writing the stream. |
 | `min_area_repair`, `power_stack_repair`, `m4_grid_repair`, `via_pad_trim` | That merge-time repair pass (the pass, not "the merge"). |
 | `route_artifacts` | The merge reported success but the merged GDS is missing or empty. Checked before the pin connectivity audit, which would otherwise record the unreadable stream as `unchecked` and let the run succeed with a `gds_path` naming nothing. |
-| `pin_connectivity_audit` | An *unexpected* failure of the audit (see below for the expected ones). |
+| `pin_connectivity_audit` | An *unexpected* failure of the audit, its child process ending without a result included (see below for the expected ones). |
+| `well_overlap_check` | An unexpected failure of the physical-only well check. |
+| `spef_extraction`, `spef_sta` | The `post_route_spef` extraction, or its timing session (`sdf_write` included). The cause keeps its own `request.post_route_spef:` or engine message. |
+| `timing_models` | A `request.macro_views` timing-model session. |
 
 ```json
 {
@@ -9806,8 +9869,8 @@ Three things are deliberately *not* failures of this kind:
 * **`pin_connectivity.status: "unchecked"`.** The audit's own expected
   failures (an unreadable stream, a deck or DEF gap) end as an evidence gap
   with a `reason`; the run completes and says so in its report.
-* **`post_route_spef`** failures keep their own messages and are not
-  step-named.
+* **A pin audit ended by its time limit** is `unchecked` with a warning, as
+  [above](#pin-audit-time-limit).
 * **`--from-def`** keeps the messages of its input checks (a stray `;` in the
   DEF you passed, …); only the repair passes inside the merge are named there.
 
