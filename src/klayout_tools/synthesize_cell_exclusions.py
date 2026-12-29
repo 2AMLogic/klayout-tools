@@ -15,8 +15,32 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from .synthesize_driving_cell import ABC_DONT_USE_GLOBS
+
 #: ``warnings.by_category`` key of the dropped-exclusion disclosure.
 DONT_USE_UNSUPPORTED_CATEGORY = "dont_use_unsupported"
+
+#: Exclusions ``klt synthesize`` adds to the shared ``ABC_DONT_USE_GLOBS``
+#: table and ``klt place-and-route`` must **not** read (issue #12036): that
+#: table also becomes OpenROAD ``set_dont_use``, which binds
+#: ``repair_timing -hold``, the step delay cells exist for.
+#:
+#: gf180mcu's ``__dly*`` cells (``dlya``..``dlyd`` at ``_1``/``_2``/``_4``, 12
+#: per track variant) are logically buffers, so ABC could take one as an
+#: ordinary buffer. The PDK's LibreLane ``synth_exclude.cells`` does not list
+#: them; its sky130_fd_sc_hd counterpart does exclude that library's delay
+#: buffers from synthesis.
+SYNTH_ONLY_DONT_USE_GLOBS: dict[str, tuple[str, ...]] = {
+    library: (f"{library}__dly*",)
+    for library in ("gf180mcu_fd_sc_mcu7t5v0", "gf180mcu_fd_sc_mcu9t5v0")
+}
+
+
+def synthesis_library_defaults(cell_library: str) -> tuple[str, ...]:
+    """The built-in exclusions of a ``klt synthesize`` run on
+    ``cell_library``: the shared table's, then the synthesis-only ones."""
+    shared = ABC_DONT_USE_GLOBS.get(cell_library, ())
+    return shared + SYNTH_ONLY_DONT_USE_GLOBS.get(cell_library, ())
 
 
 def resolve_cell_exclusions(

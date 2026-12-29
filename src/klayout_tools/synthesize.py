@@ -315,6 +315,7 @@ from .synthesize_cell_exclusions import (
 from .synthesize_cell_exclusions import (
     resolve_cell_exclusions as _resolve_cell_exclusions,
 )
+from .synthesize_cell_exclusions import synthesis_library_defaults
 from .synthesize_constrained_timing import (
     _period_to_ps,
     constrained_timing_fields,
@@ -325,7 +326,7 @@ from .synthesize_constrained_timing import (
     _resolve_clocks as _resolve_clocks,
 )
 from .synthesize_driving_cell import (
-    ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,
+    ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,  # noqa: F401 -- re-export
 )
 from .synthesize_driving_cell import (
     DONT_USE_PATTERN_RE as _DONT_USE_PATTERN_RE,
@@ -994,7 +995,7 @@ def run_synthesize(
     dont_use_validated = _validate_dont_use_against_liberty(
         dont_use_requested, liberty_path
     )
-    library_defaults = _ABC_DONT_USE_GLOBS.get(cell_library, ())
+    library_defaults = synthesis_library_defaults(cell_library)
     resolved_globs = resolve_dont_use_globs(
         library_defaults, dont_use_requested, dont_use_mode
     )
@@ -2445,10 +2446,9 @@ def _validate_dont_use_against_liberty(
     response discloses as ``cell_exclusions.validated`` rather than passing
     off an unchecked list as a checked one.
 
-    Only *request-supplied* patterns are checked. The built-in
-    :data:`_ABC_DONT_USE_GLOBS` entries deliberately are not: each was already
-    cross-checked against its library's real installed liberty when it was
-    added (see that table's docstring), and they are library-scoped by
+    Only *request-supplied* patterns are checked. The built-in entries (shared
+    and synthesis-only) deliberately are not: each was cross-checked against its
+    library's installed liberty when added, and they are library-scoped by
     construction, so re-deriving them per run would only add a way for a
     partial liberty read to fail a run that is correct.
 

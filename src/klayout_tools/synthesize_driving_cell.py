@@ -33,8 +33,9 @@ from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 #:   ``abc -dont_use`` supports them ("supports simple glob patterns in the
 #:   cell name", ``help abc``) and because they stay correct if a future
 #:   open_pdks release adds another ``lpflow_``/``probe`` cell.
-#: - ``gf180mcu_fd_sc_mcu9t5v0`` -> **deliberately absent**, and this is the
-#:   one place this table does not simply mirror ORFS. That platform's
+#: - ``gf180mcu_fd_sc_mcu9t5v0`` -> **deliberately absent** (its delay cells
+#:   are excluded by ``synthesize_cell_exclusions.SYNTH_ONLY_DONT_USE_GLOBS``),
+#:   and this is the one place this table does not mirror ORFS. That platform's
 #:   ``DONT_USE_CELLS = *_1`` (``platforms/gf180/config.mk``) excludes every
 #:   *minimum-drive* cell in the library -- 62 of the installed
 #:   ``gf180mcu_fd_sc_mcu9t5v0__tt_025C_5v00.lib``'s 229 cells -- which is a

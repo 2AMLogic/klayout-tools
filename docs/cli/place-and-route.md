@@ -5936,6 +5936,10 @@ pass its name or a glob in `library.dont_use`. For example,
 `{"library": {"dont_use": ["sky130_fd_sc_hd__a21oi_*"]}}` excludes that family.
 The same list can be passed to `klt synthesize` as `constraints.dont_use`.
 Supply it in each request to apply it to both tools.
+`klt synthesize` also has a synthesis-only default that this command does not
+apply: it keeps gf180mcu's `__dly*` delay cells out of mapping (issue #12036),
+while hold repair here may still use them (see
+[`synthesize.md`](synthesize.md)).
 
 Patterns match case-sensitively and can contain letters, digits, underscores,
 periods, hyphens, and the glob characters `*`, `?`, `[`, `]`, and `!`.
