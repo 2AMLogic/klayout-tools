@@ -10082,7 +10082,9 @@ synthesize` reports the same findings on the netlist it writes
 (`structural.open_inputs`, exit `3`), so this is the net for a netlist that
 reached P&R without them. The scan is the shared `netlist_connectivity_scan`;
 ["Open inputs"](synthesize.md#open-inputs) in `docs/cli/synthesize.md` says
-exactly what is and is not a finding.
+exactly what is and is not a finding. A control pin `klt synthesize`'s
+`latch_map` tied on a latch cell (issue #11883) is connected — a tie cell
+drives it — so it passes here like any other driven input.
 
 The scan is comment-aware (a construct quoted inside Yosys's own `/* ... */`
 header banner or a `//` comment is prose, not a construct), and the `signed`
