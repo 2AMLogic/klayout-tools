@@ -226,7 +226,10 @@ this document (and the code) win.
   [Previewing what a job would ship](#previewing-what-a-job-would-ship---dry-run)),
   and `warnings[]` (unknown top-level request keys; a warning only, never an
   error; on `remote`/`batch` with `models.pdk` set, also one entry per
-  staged include read from another PDK tree, see the same section), plus a
+  staged include read from another PDK tree, see the same section; on
+  `remote`/`batch`, also one entry per runner-resolved `options.osdi_preload`
+  string, see
+  [Image-baked `.osdi` resolve on the runner](#image-baked-osdi)), plus a
   top-level `diagnostics[]` when a report-level finding applies (the runner
   and save/warning entries above, and `monte_carlo_instances_offhost` when
   the resolved `remote`/`batch` backend would refuse an ihp-sg13g2
@@ -4605,8 +4608,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `status: "dry_run"` entry per member. For a valid request, its `plan.unit_count`
   counts the expanded corners, decks or command units. `plan.shard_count` is the
   number of planned batch jobs, including a single job for a command list.
-  `plan.warnings` lists the member's ceiling advisories and is empty when there
-  are none. Text output shows the counts and warnings below each member.
+  `plan.warnings` lists the member's ceiling advisories, plus one entry per
+  [runner-resolved `options.osdi_preload` string](#image-baked-osdi), and is
+  empty when there are none. Text output shows the counts and warnings below each member.
   It never contacts the fleet and writes
   no `set-manifest.json` or output directory. A failing member exits `1` with
   `batch_set_preflight_failed`, as without the flag.
@@ -14630,7 +14634,13 @@ them with the job
   files where they are.
 - **What is staged.** `models.lib`, every per-section `lib` of a
   `corners.process` bundle (and the same refs inside a fleet shard's
-  internal `_explicit_points`), and every `options.osdi_preload` entry.
+  internal `_explicit_points`), and every `options.osdi_preload` entry
+  **except** the runner-resolved strings: a literal `$PDK_ROOT/<rel>` (or
+  `${PDK_ROOT}/<rel>`), or a path under `models.pdk_root`. Those are **not
+  staged**, even with this option on -- the runner reads its own copy. To
+  stage this host's copy of a PDK `.osdi`, set `models.pdk` and write the
+  entry as `{"pdk_relative": "<path inside the variant>"}` (see
+  [Image-baked `.osdi` resolve on the runner](#image-baked-osdi)).
   Sources are resolved **on the submitting host** with the same rules a
   local run uses — a relative `lib` joins the PDK variant directory when
   `models.pdk`/`models.pdk_root` is set, otherwise the request file's
@@ -15009,14 +15019,25 @@ loads the staged filename. Lists preserve order and repeated entries.
   off-host backend came from the host default (`$KLT_SIM_BACKEND`), the run
   steps back to `local` instead, like every other "this run cannot leave
   this host" case. Run OSDI-model sweeps on `local`/`local-parallel`.
-- **Image-baked `.osdi` resolve on the runner.** An entry written as a
+- <a id="image-baked-osdi"></a>**Image-baked `.osdi` resolve on the runner.** An entry written as a
   literal `$PDK_ROOT/<rel>` (or `${PDK_ROOT}/<rel>`), or an absolute path
   under `models.pdk_root`, names a file the fleet image already carries, so
   on `remote`/`batch` it is *runner-resolved* — the same two reasons the
   `.include` rule uses (`env_var`, `pdk_root`). It is not existence-checked,
   staged or hashed on the submitting host, is forwarded to the worker
   unexpanded in declared order, and neither triggers the refusal above nor
-  makes a host-default off-host backend step back to `local`. When some
+  makes a host-default off-host backend step back to `local`. Because
+  nothing here knows whether the image has the file, klt names each such
+  string entry
+  ([#11825](https://github.com/2AMLogic/klayout-tools/issues/11825)), saying
+  it resolves on the runner and is not staged or checked, plus the
+  `pdk_relative` remedy when `options.stage_model_inputs` is on. A
+  `--dry-run` lists them in `warnings[]`, or in each member's `plan.warnings`
+  under `--batch-set` (`warning:` lines under `--format text`). A real run,
+  `--submit-only` and `--batch-set` included, prints one `klt sim: notice:`
+  line per entry to stderr before submitting, under `--format json` too. It
+  changes no status, exit code, `staged_files[]` or worker request. A run
+  that executes on this host says nothing. When some
   *other* reason steps that host default back to `local` anyway — a
   single-unit run, or `options.resume` recovering a local checkpoint — the
   list is re-settled against the backend that actually executes (issue #5492):
@@ -19023,7 +19044,7 @@ the *response* echoes back.
 | `options.fail_fast_probe` | boolean          | Two-pass fail-fast probe (issue #1694): run a bounded calibration `tran` slice on the grid's first corner before dispatching any real corner, and abort the whole grid if the measured rate implies `options.timeout_s` cannot plausibly cover the full analysis window. Defaults to `false`. Overridable with the `--fail-fast-probe` CLI flag. Only applies to `kind: "tran"` analyses on the `local`/`local-parallel` backends. See "Timeout-budget preflight" above. |
 | `options.fail_on_diagnostic` | array\<string\> | Issue #2492. Diagnostic `code`s whose presence makes a corner `status: "inconclusive"` rather than `pass`/`fail` — matched on the code *before* the recovered-stepping severity downgrade, so it is how a caller says they do not trust a solve that needed gmin/source stepping to converge. Defaults to unset/`[]` (no behavior change: every count, status and statistic is exactly as before). An unrecognized code is an application error (exit 1), and so is any code marked **Emitted, never selectable** in the classification table above (issue #8552); a valid code this run never emits is a no-op. Repeatable `--fail-on-diagnostic <code>` CLI flag overrides it. See "Grading a recovered diagnostic as inconclusive" above. |
 | `options.osdi_preload`   | array\<string or {pdk_relative}\>   | Issue #2513. Compiled OSDI (Verilog-A) shared libraries to load with `pre_osdi`, emitted in declared order at the top of the generated `.control` block. `$VAR`/`~` expand; relative paths resolve against the request file's directory. Each must exist (checked before any corner runs; exit 1 otherwise). Refused for `backend: "remote"`/`"batch"` unless `options.stage_model_inputs` is `true` — except runner-resolved entries (literal `$PDK_ROOT/<rel>` or under `models.pdk_root`, issue #3819), which are forwarded unchecked — and always for `engine: "xyce"`. Defaults to unset (no `pre_osdi` lines — the deck is unchanged). See "OSDI (Verilog-A) model preload" above. |
-| `options.stage_model_inputs` | boolean       | Issue #2668. For `backend: "remote"`/`"batch"`, upload `models.lib`, per-section corner libraries and `options.osdi_preload` binaries — with their full `.include`/file-bearing `.lib` closure — and point the worker request at the staged copies. Defaults to `false` (models resolve on the runner image, unchanged). A non-boolean is an application error (exit 1); no effect on `local`/`local-parallel`. See "Staging the request's model inputs" above. |
+| `options.stage_model_inputs` | boolean       | Issue #2668. For `backend: "remote"`/`"batch"`, upload `models.lib`, per-section corner libraries and `options.osdi_preload` binaries — with their full `.include`/file-bearing `.lib` closure — and point the worker request at the staged copies. String `$PDK_ROOT/<rel>` (or `${PDK_ROOT}/<rel>`) and under-`models.pdk_root` OSDI entries are **not** staged: the runner resolves them, and klt names each one (issue #11825); use the `{"pdk_relative": …}` object to stage the file. Defaults to `false` (models resolve on the runner image, unchanged). A non-boolean is an application error (exit 1); no effect on `local`/`local-parallel`. See "Staging the request's model inputs" above. |
 | `options.pdk_revision`   | string            | Issue #5325. Caller-asserted PDK revision/stamp for a run with `options.stage_model_inputs` on an off-host backend; echoed as `environment.pdk_revision_asserted` (`{value, scope: "caller-asserted"}`), separate from the worker-observed `worker_environment.pdk`. The value is **validated on every run** — a non-string, empty or whitespace-only value is an application error (exit 1) whatever the backend and whether or not staging is on — but it is only *echoed* by a run that actually stages model inputs off-host; on any other run (staging off, or a `local`/`local-parallel` backend) a valid value is **accepted and ignored**, exactly as `options.stage_model_inputs` itself is a no-op on-host, and the report carries no `pdk_revision_asserted` field. Unset: no field. Issue #5593: on the `batch` backend, a declared value additionally yields the advisory `environment.pdk_revision_comparison` (see "Staging the request's model inputs" above) whenever a worker stamp is readable — matched by `stamp_sha256`, the `SOURCES` revision token or the `open_pdks <token>` revision line carrying it when it is the whole value (issue #10978), `mismatch` otherwise, `not_comparable` without a readable stamp; it never changes the run's outcome. |
 | `options.ngspice_binary` | string            | Issue #2423. Explicit `ngspice` binary name or path, overriding `$KLT_NGSPICE_BINARY` and the bare `ngspice` name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. Only read for `engine: "ngspice"` (the default) — see "Which ngspice binary is run" above. |
 | `options.save_mode`      | string            | Issue #2732. `"all"` (default; omitted means the same) keeps the generated `save all`; `"netlist"` suppresses it so the netlist's own `.save` cards decide the resident vector set, and the caller owns measurement/waveform coverage. Any other value (including `null`) is an application error (exit 1); an explicit value is refused for `engine: "xyce"`. Off-host workers must include this implementation. See "Opting out: `options.save_mode`" above. |

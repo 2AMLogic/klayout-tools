@@ -4778,7 +4778,9 @@ on `--from-def` alike, ahead of the envelope when a pass fails; see
 [`klt place-and-route`](cli/place-and-route.md) → "Passes, progress lines
 and the record file") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
-and so do the `--resume` recovery hints (`_warn_unlaunched`,
+as does the `klt sim: notice:` line naming a runner-resolved
+`options.osdi_preload` entry, which has to reach the submitter before the
+result (issue #11825), and so do the `--resume` recovery hints (`_warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
 stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as

@@ -361,8 +361,10 @@ from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_inc
 from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
 from .sim_osdi_settle import (
+    disclose_runner_resolved_osdi,
     finalize_osdi_preload,
     osdi_runner_environment_fields,
+    refuse_unstaged_offhost_osdi,
     resettle_osdi_preload_for_local,
 )
 from .sim_pdk_ambiguity import warn_pdk_ambiguity as _warn_pdk_ambiguity
@@ -2044,18 +2046,9 @@ def _prepare_sim_request(
         backend_from_host_default,
         reason_ok=not osdi_preload or stage_model_inputs,
     )
-    if osdi_preload and backend in OFFHOST_BACKENDS and not stage_model_inputs:
-        raise SimError(
-            f"options.osdi_preload is not supported for backend {backend!r}: "
-            "an `.osdi` file is a host-architecture shared library compiled "
-            "against this host's ngspice, so it is neither staged to nor "
-            "resolved on the off-host instance -- run OSDI-model sweeps with "
-            "backend 'local' or 'local-parallel', or set "
-            "options.stage_model_inputs: true to upload binaries built for "
-            "the runner's platform and ngspice OSDI ABI, or name an "
-            "image-baked `.osdi` as `$PDK_ROOT/<rel>` (or under "
-            "models.pdk_root) so the runner resolves it"
-        )
+    refuse_unstaged_offhost_osdi(
+        osdi_preload, backend, backend in OFFHOST_BACKENDS, stage_model_inputs
+    )
     osdi_preload, osdi_runner_environment = finalize_osdi_preload(
         options,
         request_dir,
@@ -3006,6 +2999,10 @@ def _run_sim_corners(
     save_diagnostic = sim_save_diagnostic.preflight(
         netlist_path, engine, save_mode, save_vectors, want_waveforms
     )
+    # Issue #11825: said after preflight and before anything is submitted.
+    osdi_notices = disclose_runner_resolved_osdi(
+        osdi_runner_environment, stage_model_inputs, dry_run
+    )
     if dry_run:
         published_runner: dict[str, Any] = {}
         prelaunch_diagnostics: list[dict[str, Any]] = []
@@ -3027,6 +3024,7 @@ def _run_sim_corners(
             save_diagnostic=save_diagnostic,
             published_runner=published_runner or None,
             report_warnings=report_warnings,
+            request_notices=osdi_notices,
             engine=engine,
             backend=backend,
             hosts=hosts,
@@ -3593,6 +3591,7 @@ def _build_dry_run_report(
     published_runner: dict[str, Any] | None = None,
     report_warnings: Sequence[dict[str, Any]] = (),
     instance_refusal: dict[str, Any] | None = None,
+    request_notices: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The ``klt sim --dry-run`` response (issue #3064): the request as
     :func:`_run_sim_corners` expanded it, with nothing simulated or submitted.
@@ -3628,6 +3627,7 @@ def _build_dry_run_report(
         units.append(unit)
     warnings = unknown_key_warnings(request, _KNOWN_REQUEST_KEYS)
     warnings += staged_model_environment.get("closure_warnings", [])
+    warnings += request_notices
     report: dict[str, Any] = {
         "dry_run": True,
         "status": "valid",
