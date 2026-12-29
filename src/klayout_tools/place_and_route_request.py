@@ -50,6 +50,10 @@ from .place_and_route_asap7 import RVT_LIBRARIES, RVT_LIBRARY_DEFAULTS
 from .place_and_route_base import STAGE_ORDER
 from .place_and_route_base import PlaceAndRouteError as PlaceAndRouteError
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_extract_deck import (
+    check_extract_deck_matches_table,
+    validate_extract_deck_name,
+)
 from .place_and_route_hints import NETLIST_HINT
 from .place_and_route_layers import (
     _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK,
@@ -952,16 +956,8 @@ def _validate_library_filler(raw: Any) -> tuple[str, ...]:
     return tuple(_library_name(item, f"{where}[{i}]") for i, item in enumerate(raw))
 
 
-def _validate_library_cts_buffer(buf: Any) -> str:
-    if not isinstance(buf, str) or not buf.strip():
-        raise PlaceAndRouteError(
-            "request.library.cts_buffer must be a non-empty string"
-        )
-    return buf
-
-
 _LIBRARY_VALIDATORS: dict[str, Callable[[Any], Any]] = {
-    "cts_buffer": _validate_library_cts_buffer,
+    "cts_buffer": partial(_library_name, where="request.library.cts_buffer"),
     "dont_use": partial(validate_patterns, error_cls=PlaceAndRouteError),
     "power_pins": _validate_library_power_pins,
     "wire_rc": _validate_library_wire_rc,
@@ -969,6 +965,7 @@ _LIBRARY_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "antenna_diode": _validate_library_antenna_diode,
     "tapcell": _validate_library_tapcell,
     "filler": _validate_library_filler,
+    "extract_deck": validate_extract_deck_name,
 }
 
 
@@ -983,11 +980,9 @@ def _validate_library(library: Any, cell_library: str = "") -> dict[str, Any] | 
     )
     if cell_library in RVT_LIBRARIES:
         raw = RVT_LIBRARY_DEFAULTS | raw
-    return {
-        key: validate(raw[key])
-        for key, validate in _LIBRARY_VALIDATORS.items()
-        if key in raw
-    }
+    inputs = {k: check(raw[k]) for k, check in _LIBRARY_VALIDATORS.items() if k in raw}
+    check_extract_deck_matches_table(cell_library, inputs.get("extract_deck"))
+    return inputs
 
 
 def _validate_seed(seed: Any) -> int:

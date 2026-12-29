@@ -27,12 +27,16 @@ from typing import Any
 from . import sdf_syntax
 from ._text import read_text
 from ._verilog_text import split_top_level, strip_verilog_comments
-from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_base import (
+    FunctionalVerificationError,
+    _with_root_before_annotator,
+)
 from .functional_verification_hdl_units import (
     _ModuleTimeUnits,
     _verilog_time_units,
 )
 from .functional_verification_sdf_rename import _sdf_divider, _split_sdf_path
+from .functional_verification_sdf_timing_windows import apply_negative_limits
 from .functional_verification_sdf_unit_syntax import (
     _SDF_CELL_RE,
     _sdf_cell_target,
@@ -100,7 +104,12 @@ class _Declared:
     """One ``TIMINGCHECK`` entry of the annotated SDF, as the report names
     it: monitorable once ``refs`` (full hierarchical references, one per
     pin) is set, else unevaluated for ``reason``, with the specific
-    ``detail``."""
+    ``detail``. ``limits_fs`` are signed and rounded up to whole
+    femtoseconds; ``exact_fs`` are the same before rounding, which alone
+    decide a limit's sign and a pair's sum. ``window`` is the ``(before,
+    after)`` pair of a window a negative limit shifts off the clock edge, on
+    the entry whose monitor evaluates it, and ``carried_by`` the number of
+    that entry on any other one it covers (issue #11858)."""
 
     ident: int
     kind: str
@@ -110,7 +119,10 @@ class _Declared:
     detail: str = ""
     pins: tuple[_Pin, ...] = ()
     limits_fs: tuple[int, ...] = ()
+    exact_fs: tuple[Decimal, ...] = ()
     refs: tuple[str, ...] = ()
+    window: tuple[int, int] | None = None
+    carried_by: int | None = None
 
 
 def _items(text: str, syntax: str, start: int, end: int) -> list[tuple]:
@@ -150,13 +162,17 @@ def _corner_member(rvalue: str, corner: str) -> Decimal | None:
     return Decimal(chosen) if _NUMBER_RE.fullmatch(chosen) else None
 
 
-def _limit_fs(rvalue: str, corner: str, unit_fs: int) -> int | None:
-    """The selected member in integer femtoseconds, rounded up so a
-    separation shorter than the limit can never read as meeting it."""
+def _limit_fs(rvalue: str, corner: str, unit_fs: int) -> Decimal | None:
+    """The selected member, sign included, in femtoseconds, not yet rounded."""
     member = _corner_member(rvalue, corner)
-    if member is None or member < 0:
-        return None
-    return int((member * unit_fs).to_integral_value(rounding=ROUND_CEILING))
+    return None if member is None else member * unit_fs
+
+
+def _whole_fs(limit: Decimal) -> int:
+    """``limit`` rounded up: a separation shorter than a limit can never read
+    as meeting it, and the near edge of a window a negative limit bounds only
+    moves outwards."""
+    return int(limit.to_integral_value(rounding=ROUND_CEILING))
 
 
 def _ports_and_limits(items: list[tuple]) -> tuple[list[_Pin], list[str]] | None:
@@ -227,16 +243,21 @@ def _parse_entry(
     limits = [
         _limit_fs(rvalue, context["corner"], context["unit_fs"]) for rvalue in rvalues
     ]
+    # Only a pair of limits can shift a window: a negative width means nothing.
+    if kind == "WIDTH" and limits[0] is not None and limits[0] < 0:
+        limits = [None]
     if None in limits:
         unreadable = rvalues[limits.index(None)]
         return _unimplemented(
             f"limit ({unreadable}) defines no non-negative value "
             f"at corner {context['corner']}"
         )
+    exact = tuple(limit for limit in limits if limit is not None)
     return replace(
         head,
         pins=tuple(pin for pin in plain if pin is not None),
-        limits_fs=tuple(limit for limit in limits if limit is not None),
+        limits_fs=tuple(map(_whole_fs, exact)),
+        exact_fs=exact,
     )
 
 
@@ -277,10 +298,12 @@ def _declare_timing_checks(sdf_paths: Sequence[str], corner: str) -> list[_Decla
 
 
 def _instance_component(component: str) -> tuple[str, str]:
-    """The identifier for lookup and its Verilog reference spelling."""
+    """The identifier for lookup and its Verilog reference spelling. A name
+    the SDF escapes is referenced as an escaped identifier, escaped brackets
+    included: ``ff\\[0\\]`` is the one instance ``\\ff[0] `` (issue #11880),
+    and a bare ``ff[0]`` would index an ``ff``."""
     plain = re.sub(r"\\(.)", r"\1", component)
-    escaped = "\\" in component and not re.search(r"\\[\[\]]", component)
-    return plain, f"\\{plain} " if escaped else plain
+    return plain, f"\\{plain} " if "\\" in component else plain
 
 
 def _port_declarations(items: list[str]) -> dict[str, _PortShape]:
@@ -437,10 +460,12 @@ def prepare_timing_checks(
         source_texts, hdl_toplevel, sdf.get("scope")
     )
     divider = _sdf_divider(read_text(annotated[0]) or "") if annotated else "."
-    checks = [
+    resolved = [
         _resolve_check(sources, source_texts, units, scope_module, divider, check)
         for check in declared
     ]
+    # Negative limits pair across entries, so only once their pins resolve.
+    checks = apply_negative_limits(resolved, sdf["corner"], UNSUPPORTED_FORM)
     prefix = _sdf_annotate_scope(verilog_tb, sdf.get("scope"))
     checks = [
         replace(check, refs=tuple(f"{prefix}.{ref}" for ref in check.refs))
@@ -454,4 +479,5 @@ def prepare_timing_checks(
     with open(module_path, "w", encoding="utf-8") as handle:
         handle.write(_monitor_text(checks, log_path))
     sdf["timing_checks_plan"] = (checks, log_path)
-    return [*sources, module_path], [*build_args, "-s", TIMING_CHECKS_MODULE]
+    build_args = _with_root_before_annotator(build_args, TIMING_CHECKS_MODULE)
+    return [*sources, module_path], build_args

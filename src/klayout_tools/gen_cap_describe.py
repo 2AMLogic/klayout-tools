@@ -29,6 +29,7 @@ from .gen_cap_level import (
     shared_plate_vacancy_notes,
     widened_spacing_reason,
 )
+from .gen_cap_unit import cap_top_contact_array, cap_top_contact_warnings
 from .gen_layer_params import (
     _PDK_CAP_STACK_GEOMETRY_UM,
     PDK_ROLE_LAYERS,
@@ -181,6 +182,7 @@ def _cap_array_describe(
         floors["cap_top_escape_clearance_min_um"],
         params.get("sites") or [],
         bank_geometry,
+        cap_top_contact_array(family),
     )
     unit = info["unit"]
     bottom_pair = layers["cap_bottom_plate"]
@@ -353,13 +355,13 @@ def _cap_array_describe(
             }
         )
 
-    # The effective spacing actually drawn -- the requested `spacing_um`,
-    # floored under this family's own minimum (issue #1555; only gf180mcu
-    # sets one today, so every other family's effective spacing is exactly
-    # what was asked for).
     effective_spacing_um = info["spacing_um"]
     if effective_spacing_um > params["spacing_um"]:
-        reason = widened_spacing_reason(params, bank is not None)
+        reason = widened_spacing_reason(
+            params,
+            bank is not None,
+            contact_limited=unit["min_spacing_um"] == effective_spacing_um,
+        )
         notes.append(
             f"spacing_um was widened from {params['spacing_um']}um to "
             f"{effective_spacing_um}um {reason}"
@@ -403,7 +405,8 @@ def _cap_array_describe(
             ["one or more dimensions were rounded to the technology grid"]
             if snapped
             else []
-        ),
+        )
+        + cap_top_contact_warnings(family, params["plate_w_um"], params["plate_h_um"]),
     }
     if banked:
         described["expected"] = _cap_parallel_expected(family, params)

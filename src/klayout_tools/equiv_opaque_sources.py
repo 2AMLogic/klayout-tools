@@ -288,11 +288,10 @@ class PlanningInputs:
         """Pin discovered inputs and the request file selection that led to them."""
         mirror = Path(self.inputs.snapshot.root)
         external = sorted(self.pinned - self.declared)
-
-        def hashes() -> dict[Path, str | None]:
-            return {path: content_hash(str(path)) for path in external}
-
-        digests = read_at_one_revision(external, str(mirror), hashes)
+        digests = read_at_one_revision(
+            external,
+            lambda pinned: {path: pinned.digest(str(path)) for path in external},
+        )
         found = [
             {
                 "path": _lookup_path(
@@ -352,9 +351,7 @@ class PlanningInputs:
                 f"{min(unknown)}"
             )
         previous, self.revision = self.revision, self.check_revision()
-        return (
-            opened <= self.declared or self.revision.directories == previous.directories
-        )
+        return opened <= self.declared or self.revision.directories_held_since(previous)
 
     def check_revision(self) -> DependencyRevision:
         self.inputs.verified_hashes()

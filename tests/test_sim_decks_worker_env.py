@@ -329,7 +329,6 @@ class TestDeckPdkMatch:
         [
             (_PDK_SHA, None, "match"),  # a pin alone, no local install
             (_OTHER_SHA, None, "mismatch"),
-            (None, None, "not_comparable"),  # nothing to compare against
             (_PDK_SHA, "open_pdks other", "match"),  # the pin wins over the tree
             (_OTHER_SHA, _TREE_TEXT, "mismatch"),
             (None, _TREE_TEXT, "match"),  # the client-resolved stamp
@@ -357,7 +356,7 @@ class TestDeckPdkMatch:
             assert diagnostic["severity"] == "error"
             # The message names the observed stamp and the expected one.
             assert f"worker stamp_sha256: {_PDK_SHA}" in diagnostic["message"]
-            expected = pin or (_tree_sha(tree) if tree else "none available")
+            expected = pin or _tree_sha(tree)
             assert f"expected stamp_sha256: {expected}" in diagnostic["message"]
             assert _comparison(report) is comparison  # retained, not replaced
         # The policy is the submitter's: it never reaches the worker request.

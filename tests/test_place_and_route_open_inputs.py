@@ -211,6 +211,137 @@ def test_a_cell_no_lef_describes_is_not_refused(tmp_path, monkeypatch):
     reject_open_inputs(str(netlist), "gcd", lef)
 
 
+#: A cell LEF for the latch cells of issue #11883: IHP sg13g2's
+#: `sg13g2_dllrq_1` (`enable : "!GATE_N"`, `clear : "!RESET_B"`), its tie
+#: cell and a NAND, each with its Liberty pin directions.
+_LATCH_LEF = """\
+VERSION 5.8 ;
+MACRO sg13g2_dllrq_1
+  CLASS CORE ;
+  PIN D
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+  END D
+  PIN GATE_N
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+  END GATE_N
+  PIN RESET_B
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+  END RESET_B
+  PIN Q
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+  END Q
+  PIN VPWR
+    DIRECTION INPUT ;
+    USE POWER ;
+  END VPWR
+END sg13g2_dllrq_1
+MACRO sg13g2_tiehi
+  CLASS CORE ;
+  PIN L_HI
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+  END L_HI
+END sg13g2_tiehi
+MACRO sg13g2_nand2_1
+  CLASS CORE ;
+  PIN A
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+  END A
+  PIN B
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+  END B
+  PIN Y
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+  END Y
+END sg13g2_nand2_1
+END LIBRARY
+"""
+
+#: The netlist `klt synthesize` writes for issue #11883's reproducer once
+#: `latch_map` ties the control: `sg13g2_tiehi.L_HI` drives `RESET_B`.
+_TIED_LATCH_NETLIST = """\
+module latch_demo(input gate_n, input d, output q);
+  wire _0_;
+  sg13g2_dllrq_1 _1_ (
+    .D(d),
+    .GATE_N(gate_n),
+    .Q(q),
+    .RESET_B(_0_)
+  );
+  sg13g2_tiehi _2_ (
+    .L_HI(_0_)
+  );
+endmodule
+"""
+#: The same latch before the tie: no connection names `RESET_B`.
+_UNTIED_LATCH_NETLIST = """\
+module latch_demo(input gate_n, input d, output q);
+  sg13g2_dllrq_1 _0_ (
+    .D(d),
+    .GATE_N(gate_n),
+    .Q(q)
+  );
+endmodule
+"""
+
+
+def _latch_lef(tmp_path) -> str:
+    return _write(tmp_path / "sg13g2_stdcell.lef", _LATCH_LEF)
+
+
+def test_a_tied_latch_control_pin_passes_the_preflight(tmp_path, monkeypatch):
+    """The `latch_map` tie of issue #11883 as `klt synthesize` writes it: the
+    control pin is driven by the tie cell, so nothing is open."""
+    _setup_success_env(tmp_path, monkeypatch)
+    netlist = _write(tmp_path / "latch_demo_synth.v", _TIED_LATCH_NETLIST)
+
+    reject_open_inputs(netlist, "latch_demo", _latch_lef(tmp_path))
+
+
+def test_a_latch_control_pin_left_unconnected_is_still_named(tmp_path, monkeypatch):
+    """The control: without the tie the pin is an open input, refused by pin
+    -- the tie cleared the finding, it did not silence the check."""
+    _setup_success_env(tmp_path, monkeypatch)
+    netlist = _write(tmp_path / "latch_demo_synth.v", _UNTIED_LATCH_NETLIST)
+
+    with pytest.raises(PlaceAndRouteError) as excinfo:
+        reject_open_inputs(netlist, "latch_demo", _latch_lef(tmp_path))
+
+    assert "instance '_0_' ('sg13g2_dllrq_1'), port 'RESET_B' (line 2)" in str(
+        excinfo.value
+    )
+
+
+def test_an_unrelated_omitted_input_is_still_refused_beside_a_tie(
+    tmp_path, monkeypatch
+):
+    """The tie covers the one pin it names: a NAND missing its `B` in the
+    same netlist is still refused, and only it."""
+    _setup_success_env(tmp_path, monkeypatch)
+    netlist = _write(
+        tmp_path / "latch_demo_synth.v",
+        _TIED_LATCH_NETLIST.replace(
+            "endmodule",
+            "  sg13g2_nand2_1 u_n (.A(d), .Y(q));\nendmodule",
+        ),
+    )
+
+    with pytest.raises(PlaceAndRouteError) as excinfo:
+        reject_open_inputs(netlist, "latch_demo", _latch_lef(tmp_path))
+
+    message = str(excinfo.value)
+    assert "has 1 input pin(s) with no connection" in message
+    assert "instance 'u_n' ('sg13g2_nand2_1'), port 'B' (line 12)" in message
+    assert "RESET_B" not in message
+
+
 def test_unreadable_netlist_is_not_an_error(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch, _CLEAN_NETLIST)
 

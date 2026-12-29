@@ -155,6 +155,7 @@ from .netlist_search_path import (
     symbol_search_path,
 )
 from .netlist_short_records import check_no_short_record
+from .netlist_subckt import omit_black_box_definitions
 from .netlist_symbol_content import (
     check_no_missing_schematic,
     check_symbol_content,
@@ -272,16 +273,16 @@ def run_netlist(
     canonical_wrap: bool = False,
     provenance_header: bool = True,
     subckt: str | None = None,
+    black_box: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Export ``schematic`` to a SPICE netlist at ``output`` via xschem.
 
     With ``output_dir``, local generation publishes the raw top-level and split
     SPICE files and returns their sorted basenames in ``produced_files``.
 
-    ``check=True`` does not write ``output``: it regenerates into a temp
-    directory and compares, reporting ``status: "match"`` or ``"drifted"``
-    (with a capped unified diff under ``drift``). This is the staleness gate
-    a repo runs in CI over a committed netlist.
+    ``check=True`` compares the regenerated deck with ``output`` and returns
+    ``match`` or ``drifted`` with a capped diff. In both modes, ``black_box``
+    omits the definitions of named child subcircuits supplied externally.
 
     ``block=True`` post-processes the export into an includable block (issues
     #2680 edge 1, #5439): see :func:`apply_block_mode`. The transform runs
@@ -325,7 +326,13 @@ def run_netlist(
     netlist directory among them), or an unwritable ``output``.
     """
     output = export_destination(
-        output, output_dir, check, block, relative_paths, canonical_wrap
+        output,
+        output_dir,
+        check,
+        block,
+        relative_paths,
+        canonical_wrap,
+        black_box=bool(black_box),
     )
     _validate_run_inputs(
         schematic, check, ignore_comments, timeout_s, rcfile, block=block, subckt=subckt
@@ -371,7 +378,7 @@ def run_netlist(
         check_no_dropped_instance(stderr, schematic, work_dir, fresh, layer_count)
         check_no_short_record(stderr, schematic, work_dir, fresh, layer_count)
         with open(produced, "rb") as handle:
-            fresh_data = handle.read()
+            raw_top = omit_black_box_definitions(handle.read(), black_box)
         check_no_record_without_braces(schematic, work_dir, fresh, layer_count)
 
         top = os.path.basename(produced)
@@ -379,6 +386,7 @@ def run_netlist(
             name for name in fresh if name != top and name.lower().endswith(".spice")
         ]
         check_no_empty_symbol_reference(schematic, work_dir, [top, *siblings])
+        fresh_data = raw_top
         block_info = None
         if output_dir is not None:
             output = os.path.join(output_dir, top)
@@ -409,7 +417,9 @@ def run_netlist(
         if output_dir is None:
             check_run()  # A split export runs it after its sibling decks.
         check_symbol_content(work_dir)
-        check_no_missing_schematic(stdout, stderr, work_dir, [top, *siblings])
+        check_no_missing_schematic(
+            stdout, stderr, work_dir, siblings, raw_top=raw_top, black_box=black_box
+        )
         if pdk_block is not None and pdk_block["unestablished_warning"] is not None:
             warnings.append(pdk_block["unestablished_warning"])
 

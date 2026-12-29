@@ -305,6 +305,14 @@ def test_eco_repairs_the_routed_odb(routed, tmp_path, capsys):
     assert routing["route_drc_violation_count"] == 0
     assert routing["unrouted_net_count"] == 0
 
+    # Both checks ran in the real engine and wrote their own reports.
+    antennas = report["eco"]["antenna_checks"]
+    for side in ("before", "after"):
+        assert antennas[side]["antenna_violation_count"] is not None
+        assert antennas[side]["antenna_violations"] is not None
+        assert Path(antennas[side]["antenna_report_path"]).is_file()
+    assert antennas["new_violating_nets"] is not None
+
     assert {path: _sha256(path) for path in inputs} == hashes
     assert report["eco"]["input"]["content_hash"] == f"sha256:{hashes[routed['odb']]}"
 
@@ -365,6 +373,8 @@ def test_eco_reads_a_def_with_its_guides(routed, tmp_path, capsys):
     assert report["status"] == "ok"
     assert report["eco"]["input"]["kind"] == "def"
     assert report["eco"]["routing"]["route_drc_violation_count"] == 0
+    before = report["eco"]["antenna_checks"]["before"]
+    assert before["antenna_violation_count"] is not None
 
 
 def test_eco_unknown_instance_is_rejected(routed, tmp_path, capsys):

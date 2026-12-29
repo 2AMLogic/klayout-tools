@@ -10,6 +10,7 @@ use crate::layered::Layer;
 
 mod cross_layer;
 mod eddy;
+mod eddy_cells;
 mod eddy_mesh;
 mod eddy_spectral;
 

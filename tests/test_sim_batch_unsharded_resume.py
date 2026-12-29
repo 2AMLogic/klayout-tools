@@ -199,6 +199,110 @@ def edit_options(request, **options):
     request.write_text(json.dumps(spec))
 
 
+@pytest.fixture
+def legacy_unsharded_probe_record(partial_unsharded_resume, monkeypatch):
+    fleet, request, local, resume = partial_unsharded_resume
+    fleet.keep_report = True
+    fleet.default = fake_completed(_status("done", exit_code="4"))
+
+    def skip(*, point, measurements_spec, **kwargs):
+        return sim._unrun_corner_report(
+            point, measurements_spec, "timeout_budget_unreachable"
+        ), None
+
+    with monkeypatch.context() as old_client:
+        # This writer treated probe-skipped corners as finished on a subset run.
+        old_client.setattr(sim, "_split_unrun", lambda corners: (0, []))
+        old_client.setattr(sim_batch_shards, "stopped_by_limit", lambda corner: False)
+        old_client.setattr(fleet, "grade", skip)
+        report = resume()
+
+    record = json.loads((local / sim_batch_complete.COMPLETE_FILENAME).read_bytes())
+    assert record["corners"] == report["corners"]
+    assert [c["status"] for c in record["corners"]] == ["pass"] * 3 + ["error"]
+    assert "fleet" not in record["remote"]
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+    return fleet, request, local, record
+
+
+@pytest.mark.parametrize("explicit_points", [True, False])
+def test_resume_legacy_single_job_probe_skip(
+    legacy_unsharded_probe_record, explicit_points
+):
+    fleet, request, local, record = legacy_unsharded_probe_record
+    if not explicit_points:
+        # An unsplit job can receive axes to expand instead of an explicit list.
+        submitted = fleet.root / record["remote"]["job_id"] / "inputs" / "request.json"
+        inputs = json.loads(submitted.read_bytes())
+        (point,) = inputs.pop("_explicit_points")
+        inputs["corners"] = {"temperature_c": [point["temperature_c"]]}
+        submitted.write_text(json.dumps(inputs))
+    argv = ["sim", str(request), "--resume", "-o", str(local)]
+    report = local / "report.json"
+    assert main(argv) == 4
+    unchanged = json.loads(report.read_bytes())
+    assert unchanged["corners"] == record["corners"]
+    assert unchanged["environment"]["remote"]["job_id"] == record["remote"]["job_id"]
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+    edit_options(request, timeout_s=999)
+    fleet.default = fake_completed(_status("done"))
+    assert main(argv) == 0
+    recovered = json.loads(report.read_bytes())
+    corners = recovered["corners"]
+    assert corners[:-1] == record["corners"][:-1]
+    assert corners[-1]["status"] == "pass"
+    assert list(fleet.grades) == [record["corners"][-1]["corner_id"]]
+    jobs = [job["job_id"] for job in recovered["environment"]["remote"]["fleet"]]
+    assert jobs == [record["remote"]["job_id"], list(fleet.contracts)[-1]]
+    assert len(set(jobs)) == 2
+
+    assert main(argv) == 0
+    assert json.loads(report.read_bytes())["corners"] == corners
+    assert len(fleet.argvs_matching("launch", "--apply")) == 3
+
+
+@pytest.mark.parametrize("invalid_points", [False, True], ids=["missing", "malformed"])
+def test_legacy_probe_skip_without_unit_evidence_names_the_job(
+    legacy_unsharded_probe_record, capsys, invalid_points
+):
+    fleet, request, local, record = legacy_unsharded_probe_record
+    job = record["remote"]["job_id"]
+    del record["remote"]["corner_ids"]  # Older records did not carry these.
+    (local / sim_batch_complete.COMPLETE_FILENAME).write_text(json.dumps(record))
+    submitted = fleet.root / job / "inputs" / "request.json"
+    inputs = json.loads(submitted.read_bytes())
+    if invalid_points:
+        inputs["_explicit_points"] = "unreadable"
+    else:
+        del inputs["_explicit_points"]
+    submitted.write_text(json.dumps(inputs))
+
+    capsys.readouterr()
+    assert main(["sim", str(request), "--resume", "-o", str(local)]) == 1
+    err = capsys.readouterr().err
+    assert job in err and "_explicit_points" in err
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+
+def test_orphaned_legacy_corner_can_retry_without_the_old_request(
+    legacy_unsharded_probe_record,
+):
+    fleet, request, local, record = legacy_unsharded_probe_record
+    record["corners"][-1]["diagnostics"].append(
+        {"code": "orphaned", "severity": "error", "message": "launcher exited"}
+    )
+    (local / sim_batch_complete.COMPLETE_FILENAME).write_text(json.dumps(record))
+    # A transferred completion record can outlive both the receipt and inputs.
+    (local / sim_batch.BATCH_RECEIPT_FILENAME).unlink()
+    (fleet.root / record["remote"]["job_id"] / "inputs" / "request.json").unlink()
+    fleet.default = fake_completed(_status("done"))
+
+    assert main(["sim", str(request), "--resume", "-o", str(local)]) == 0
+    assert list(fleet.grades) == [record["corners"][-1]["corner_id"]]
+    assert len(fleet.argvs_matching("launch", "--apply")) == 3
+
+
 def test_partial_corners_of_another_request_are_not_completed_or_replayed(
     partial_unsharded_resume, capsys
 ):

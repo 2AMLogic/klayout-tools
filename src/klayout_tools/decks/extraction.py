@@ -207,18 +207,17 @@ class ResistorDevice:
     ``deck_options`` key no entry declares is itself an
     :class:`InvalidDeckOptionError`, not a silent no-op.
 
-    ``ignored_parameters`` (issue #4312): parameters the PDK's own LVS deck leaves out
-    of its compare (``ignore_parameter``), the eFuse's ``R``. ``klt lvs`` excludes them
-    by default and discloses it; naming the class in ``options.compare_parameters``
-    compares it as asked.
+    ``ignored_parameters`` (issue #4312): parameters the PDK's own LVS deck leaves
+    out of its compare (``ignore_parameter``), the eFuse's ``R``. ``klt lvs``
+    excludes and discloses them unless ``options.compare_parameters`` names them.
 
-    ``bend_kappa`` (issue #9428) declares the IHP folded-resistor bend model
-    (``None``: none); see ``extract_resistor_bends`` for the formula.
+    ``bend_kappa`` (issue #9428) declares the IHP folded-bend model (``None``:
+    none); ``bend_width_offset_um`` (#11970) is what that model's ``weff`` adds
+    to ``W`` at the deck's PDK pin. See ``extract_resistor_bends``.
 
-    ``provenance`` (issue #868) cites the upstream PDK-LVS-deck source this
-    entry's ``sheet_rho_ohm_sq`` (and ``fixed_offset_ohm``) came from, as
-    :class:`DrcRule.provenance` does (see :class:`RuleProvenance`); ``None``
-    leaves only the deck module's inline prose citation.
+    ``provenance`` (issue #868) cites the upstream PDK-LVS-deck source of
+    ``sheet_rho_ohm_sq``/``fixed_offset_ohm``, as :class:`DrcRule.provenance` does
+    (see :class:`RuleProvenance`); ``None`` leaves only the inline prose citation.
     """
 
     name: str
@@ -241,6 +240,7 @@ class ResistorDevice:
     ignored_parameters: tuple[str, ...] = ()
     well: ResistorWell | None = None
     bend_kappa: float | None = None
+    bend_width_offset_um: float = 0.0
 
     def __post_init__(self) -> None:
         check_resistor_well(self)
@@ -443,36 +443,14 @@ class MOSFlavour:
 
 @dataclass(frozen=True)
 class MosCapacitorDevice:
-    """One MOS-capacitor recognition entry for an :class:`ExtractionDeck`'s
-    optional ``mos_capacitors`` field (issue #2919) -- gf180mcu's
-    ``cap_nmos_*``/``cap_pmos_*`` family, drawn as an ordinary poly-over-COMP
-    gate under a marker layer (``MOS_CAP_MK``, 166/5) rather than with a
-    purpose-drawn plate layer the way :class:`CapacitorDevice` expects.
+    """A marker-scoped poly-over-active capacitor (gf180mcu, issue #2919).
 
-    Recognition mirrors the PDK's own LVS runset
-    (``moscap_derivations.lvs``/``moscap_extraction.lvs``) at the granularity
-    the MOS recogniser already uses for :class:`MOSFlavour`: an active
-    (``COMP``) *island* that ``interacting``-overlaps ``marker`` and carries a
-    poly gate is a capacitor, never a transistor -- the island is removed
-    from the MOS source/drain/gate split before it runs, exactly as the PDK
-    removes ``mos_cap_mk`` shapes from its MOS derivations. The two device
-    terminals are the gate poly and the (merged) source/drain diffusion; the
-    well/body is not a terminal. Capacitance parameters ``A``/``P`` are the
-    gate region's area and perimeter, as the runset reports them.
-
-    An island is claimed by the first entry (declaration order) for which
-    every test below holds: it ``interacting``-overlaps ``marker`` and
-    ``implant``; it overlaps *every* ``requires`` layer and *none* of the
-    ``excludes`` layers; and ``in_well`` equals whether it overlaps the
-    deck's ``nwell``. ``requires``/``excludes`` carry the voltage-domain
-    (``Dualgate``) and deep-well (``DNWELL``) splits plus the PDK's
-    ``moscap_exclude`` marker set; ``implant`` is the doping (``Nplus`` for an
-    NMOS-style gate, ``Pplus`` for a PMOS-style one).
-
-    ``name`` is the extracted device-class name and the PDK model name
-    (e.g. ``cap_nmos_03v3_b``); ``area_cap_f_um2`` is the runset's
-    ``capacitor(<name>, <area_cap>, MosCap)`` coefficient in F/um^2 -- the
-    reported ``C`` is ``area_cap_f_um2 * A``.
+    The first matching entry claims the active island before the MOS split.
+    Poly must cross the island. It must touch the marker, implant and
+    every required layer, avoid every exclusion, and overlap NWell exactly
+    when ``in_well`` is set. Voltage and deep-well variants use these same
+    predicates. The gate and merged S/D diffusion are the two plates. Gate
+    area and perimeter supply A/P, and C is gate area times ``area_cap_f_um2``.
     """
 
     name: str
@@ -483,6 +461,30 @@ class MosCapacitorDevice:
     requires: tuple[tuple[int, int], ...] = ()
     excludes: tuple[tuple[int, int], ...] = ()
     provenance: RuleProvenance | None = None
+
+
+@dataclass(frozen=True)
+class LabelledMosCapacitor:
+    """A poly/active core identified by text, with a contacted body terminal.
+
+    The well variant uses p+ active inside NWell and an n+ well tie.
+    The substrate variant uses n+ active and a p+ substrate tie. Both
+    measure the gate bounding box and leave capacitance to the model.
+    """
+
+    name: str
+    label: str
+    text_layer: tuple[int, int]
+    pplus: tuple[int, int]
+    nplus_block: tuple[int, int]
+    in_well: bool
+    excludes: tuple[tuple[int, int], ...]
+    tie_reach_um: float
+    provenance: RuleProvenance
+
+    @property
+    def body_terminal(self) -> str:
+        return "NW" if self.in_well else "SUB"
 
 
 @dataclass(frozen=True)
@@ -754,18 +756,10 @@ class ExtractionDeck:
     the signature is flagged exactly as it was before this field existed, no
     behaviour change for a deck/layout that declares or draws no marker.
 
-    ``unsupported_device_markers`` (issue #2919) is an optional tuple of
-    :class:`UnsupportedDeviceMarker` entries naming marker layers that flag a
-    device class the deck cannot yet extract; shapes on one are reported in
-    ``unsupported_devices[]``/``warnings[]``. Empty (the default) reports
-    nothing. A marker component that an entry of ``mos_capacitors`` (below)
-    recognised is *not* reported -- only the residue the deck could not
-    classify stays loud.
-
-    ``mos_capacitors`` (issue #2919) is an optional tuple of
-    :class:`MosCapacitorDevice` entries recognising marker-scoped MOS
-    capacitors (gf180mcu's ``cap_nmos_*``/``cap_pmos_*``). Empty (the
-    default) recognises none, leaving MOS recognition untouched.
+    ``unsupported_device_markers`` report unclaimed marker shapes via
+    ``unsupported_devices[]`` and ``warnings[]``. ``mos_capacitors`` recognises
+    marker-scoped capacitors, and ``labelled_mos_capacitors`` recognises
+    text-labelled gate/body capacitors. Both default to empty.
     """
 
     active: tuple[int, int]
@@ -803,6 +797,7 @@ class ExtractionDeck:
     capacitor_variants: tuple[CapacitorVariant, ...] = ()
     capacitor_variant_selected: str | None = None
     inductors: tuple[InductorDevice, ...] = ()
+    labelled_mos_capacitors: tuple[LabelledMosCapacitor, ...] = ()
 
     @property
     def unselected_capacitors(self) -> tuple[tuple[str, CapacitorDevice], ...]:
@@ -845,6 +840,7 @@ class ExtractionDeck:
             (capacitor.name for capacitor in self.capacitors),
             (mom_capacitor.name for mom_capacitor in self.mom_capacitors),
             (mos_capacitor.name for mos_capacitor in self.mos_capacitors),
+            (cap.name for cap in self.labelled_mos_capacitors),
             ("resistor",) if self.resistors else (),
             (diode.name for diode in self.diodes),
             (inductor.name for inductor in self.inductors),
@@ -989,6 +985,8 @@ class ExtractionDeck:
             layers.add(mos_capacitor.implant)
             layers.update(mos_capacitor.requires)
             layers.update(mos_capacitor.excludes)
+        for cap in self.labelled_mos_capacitors:
+            layers.update((cap.text_layer, cap.pplus, cap.nplus_block, *cap.excludes))
         for mos_flavour in self.mos_flavours:
             layers.add(mos_flavour.marker)
         layers.update(chain.from_iterable(i.recognition_layers for i in self.inductors))

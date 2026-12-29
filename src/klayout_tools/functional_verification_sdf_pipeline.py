@@ -48,8 +48,6 @@ from .functional_verification_sdf import (
     _drop_sdf_zero_delay_physical_only_interconnects,
     _parse_toplevel_parameters,
     _parse_toplevel_ports,
-    _reject_sdf_escaped_divider_interconnects,
-    _reject_sdf_mis_scoped_top_cell,
     _sdf_scope_reference,
     _split_sdf_bus_port_interconnects,
     _write_sdf_annotate_shim,
@@ -58,13 +56,14 @@ from .functional_verification_sdf import (
 from .functional_verification_sdf_cond_twin import SDF_COND_UNSUPPORTED_REASONS
 from .functional_verification_sdf_cond_wrapper import _carry_cond_paths
 from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics
-from .functional_verification_sdf_instance import (
-    _reject_sdf_unresolvable_scopes,
-    _sdf_scope_and_ports,
-)
+from .functional_verification_sdf_instance import _sdf_scope_and_ports
 from .functional_verification_sdf_internal_bus import (
     SDF_INTERNAL_BUS_NET_REASONS,
     _apply_sdf_internal_bus_net_drop,
+)
+from .functional_verification_sdf_preflight import (
+    _reject_sdf_bus_port_fanout_interconnects,
+    _reject_unannotatable_sdf,
 )
 from .functional_verification_sdf_rename import _apply_sdf_escaped_divider_rename
 from .functional_verification_sdf_steps import (
@@ -129,10 +128,9 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "back-annotation only), so every non-INTERCONNECT delay entry -- on a real "
         "write_sdf output, the IOPATH module-path delays -- was removed from the SDF "
         "text before annotation and counted here. This drop is requested, not derived "
-        "from an Icarus limitation: on a timing-clean design (positive setup/hold "
-        "slack at the SDF's own corner) IOPATH annotation on the sky130 specify-branch "
-        "models kills the design in Icarus even at a 10x-relaxed clock period, while "
-        "INTERCONNECT-only annotation simulates correctly (issue #2364). The cell "
+        "from an Icarus limitation (issue #2364). It also removes the clock tree's "
+        "insertion delay, so it does not show a failure under 'all' to be an "
+        "annotation fault; see environment.sdf.input_race (issue #11859). The cell "
         "models' own specify path delays then stay in force unless options.build_args "
         "carries -gno-specify; model_path_delays_in_force says which (issue #11383). "
         "A run that did not select the mode never carries this class"
@@ -248,7 +246,7 @@ class _PreparedSdf:
 def _capture_sdf(sdf: dict[str, Any], output_dir: str) -> str:
     """Pin the caller's bytes before any validation or transformation reads them."""
     source = sdf["file"]
-    snapshot = os.path.join(output_dir, "klt_sdf_snapshot.sdf")
+    snapshot = sdf["snapshot"] = os.path.join(output_dir, "klt_sdf_snapshot.sdf")
     try:
         os.makedirs(output_dir, exist_ok=True)
         shutil.copyfile(source, snapshot)
@@ -258,33 +256,6 @@ def _capture_sdf(sdf: dict[str, Any], output_dir: str) -> str:
             f"Cannot capture SDF {source!r} for annotation: {exc}"
         ) from exc
     return snapshot
-
-
-def _reject_unannotatable_sdf(
-    snapshot: str,
-    sdf: dict[str, Any],
-    sources: list[str],
-    hdl_toplevel: str,
-    parameters: dict[str, Any],
-) -> None:
-    """Refuse, before generating the build scaffolding, what would otherwise
-    abort ``vvp`` rather than read as a request error: an escaped-divider
-    pin/port in an ``INTERCONNECT`` (#1890; an *instance* of that shape is
-    renamed instead, #2897), an SDF rooted below the annotation scope
-    (#4521), an endpoint naming an instance the netlist lacks (#3740), and
-    ``request.parameters``, whose override would silently target the
-    generated wrapper instead of the real DUT (#1056)."""
-    _reject_sdf_escaped_divider_interconnects(snapshot)
-    _reject_sdf_mis_scoped_top_cell(snapshot, sources, hdl_toplevel, sdf.get("scope"))
-    _reject_sdf_unresolvable_scopes(snapshot, sources, hdl_toplevel, sdf.get("scope"))
-    if parameters:
-        raise FunctionalVerificationError(
-            "request.parameters cannot currently be combined with "
-            "options.sdf on Icarus: the top-level-port workaround "
-            "(issue #1056) elaborates a generated wrapper module as the "
-            "new -s root, and cocotb's own parameter-override syntax "
-            "would then target that wrapper instead of the real DUT"
-        )
 
 
 def _write_annotation_shim(
@@ -441,6 +412,15 @@ def prepare_sdf_annotation(
     )
     annotate_source_path = _apply_sdf_internal_bus_net_drop(
         annotate_source_path, output_dir, sources, sdf_module, pre_dropped_counts
+    )
+    # What the drops left is nonzero: refuse what cannot annotate (#11990).
+    _reject_sdf_bus_port_fanout_interconnects(
+        annotate_source_path,
+        sources,
+        sdf_module,
+        sdf_ports,
+        renamed,
+        _sdf_dropped_report(pre_dropped_counts, pre_dropped_arcs),
     )
     sdf_paths, shim_path = _write_annotation_shim(
         output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports

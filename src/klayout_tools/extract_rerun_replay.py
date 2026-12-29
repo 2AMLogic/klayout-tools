@@ -200,8 +200,11 @@ def _replay_coefficient_file(
     ``--parasitics-file`` (issue #11236), or ``{}`` for a report without one.
     A changed file then shows as drift through its recorded digest. A report
     without a ``parasitics`` block names a ``sub_metals`` file under
-    ``provenance.deck`` (issue #11529): replayed without ``--parasitics``."""
-    parasitics = isinstance(committed.get("parasitics"), Mapping)
+    ``provenance.deck`` (issue #11529): replayed without ``--parasitics``.
+    ``--parasitics-exclude-mom-cap-metal`` (issue #11794) is replayed with the
+    file when the report records that treatment."""
+    block = committed.get("parasitics")
+    parasitics = isinstance(block, Mapping)
     keys = ("parasitics",) if parasitics else ("provenance", "deck")
     record: Any = committed
     for key in (*keys, "coefficient_file"):
@@ -214,7 +217,13 @@ def _replay_coefficient_file(
             f"committed report's '{'.'.join(keys)}.coefficient_file' names no "
             f"file to rerun: {report_path}"
         )
-    return {"parasitics": parasitics, "parasitics_file": path}
+    mom = block.get("mom_capacitor_metal") if isinstance(block, Mapping) else None
+    excluded = isinstance(mom, Mapping) and mom.get("treatment") == "excluded"
+    return {
+        "parasitics": parasitics,
+        "parasitics_file": path,
+        "parasitics_exclude_mom_cap_metal": excluded,
+    }
 
 
 def _replay_deck_args(committed: dict[str, Any], report_path: str) -> dict[str, Any]:

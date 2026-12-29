@@ -547,15 +547,41 @@ covers the raw-simulator verdicts and the end-to-end run that previously
 refused with "did not fully apply" and four diagnostics. The run now
 completes and reports the count under this class.
 
+**§3.7.2 Which load on a port bit survives** (2026-12-29, issue #11990).
+Same method (raw `iverilog`/`vvp` 13.0, one non-zero entry per sink, verdict
+read from the waveform and the transcript). The bit's one modpath goes to the
+last load elaborated on it:
+
+| loads on `in[0]`, in netlist order | what annotates |
+|---|---|
+| instance, instance | the second |
+| two pins of one instance | the pin the **cell module** declares last, whatever the connection order |
+| instance, then a diode, an instance whose pin is unused, or a sub-module | not the first instance |
+| instance, then an `assign` alias or output pass-through declared **after** it | not the instance |
+| `assign` alias declared **before** the instance | the instance |
+| instance, then a whole-bus connection (`.D(in)`) | the instance |
+| instance, then a concatenation (`.D({z, in[0]})`) | not the instance |
+| instance, then a load on the escaped scalar `\in[0] ` | the instance |
+
+Nested scopes (`options.sdf.scope`) and a surrounding bench followed the same
+order. `klt` now refuses before the build the one shape that needs only
+instance order to prove: a non-zero entry onto an instance that a
+later-declared instance shares the bit with
+(`_reject_sdf_bus_port_fanout_interconnects`). Every other shape still
+reaches the post-run gate.
+`tests/test_functional_verification_sdf_bus_port_fanout.py` pins both
+directions against the simulator.
+
 ### 3.8 The "constant-zero on every test case" shape is a timing outcome, not a broken annotation
 
 > **Scope (2026-09-23, issue #2364):** this attribution was measured on — and
 > holds for — the **timing-violating** design class the section's own run was
 > built from. On **timing-clean** designs (positive setup/hold slack at the
-> SDF's own corner) the same shape is **annotation-class-dependent**: dead
-> under any `IOPATH`-bearing SDF at any clock period, correct under
-> `INTERCONNECT`-only annotation. See the dated addendum at this section's
-> end before applying this section's conclusion to a design whose STA closes.
+> SDF's own corner) the same shape can survive any clock period: the
+> 2026-09-23 addendum at this section's end saw it under any `IOPATH`-bearing
+> SDF, and the 2026-12-29 addendum (issue #11859) shows the cause, a bench
+> racing the annotated clock tree. Read both before applying this section's
+> conclusion to a design whose STA closes.
 
 Found live during issue #1854, closing out the question §3.7 deferred. The
 claim under test, from #1619's own report:
@@ -733,28 +759,21 @@ clock-period sweep on the violating design, where relaxation revived it at
 clock-period-sweep evidence is real but only discriminates on the
 timing-violating class it was measured on.
 
-**Suspected mechanism** (consistent with #1854's original hypothesis, not
-proven here): the sky130 specify-branch models wire each cell's functional
-UDP through `*_delayed` nets driven only by `$setuphold`/`$recrem`
-delayed-signal outputs, which Icarus replaces with "copies of the original
-signals" (a warning per cell at build). With `IOPATH` module-path delays
-annotated on top, the copies and the path-delay scheduling interact so some
-cells' outputs settle to stale values — run-to-run nondeterministically in a
-driven testbench, an analogy to the §3.7 shape-(b) testbench-sensitivity
-#1619 recorded through cocotb (an observation #5705 superseded as shape
-(b)'s mechanism — shape (b) itself is deterministic on a plain bench — so
-this cites the historical record, not a confirmed shared mechanism).
-`INTERCONNECT`-only annotation never touches a module path and is
-stable.
+**Mechanism.** This addendum first suspected the sky130 models' `*_delayed`
+nets interacting with Icarus's module-path scheduling. That was not proven,
+and it is **wrong**: see the 2026-12-29 addendum below.
 
 **Consequences.**
 
 - The §3.8 reading guidance ("a uniform every-case failure is usually not a
   broken annotation — check `dropped`, the testbench clock, and re-run
-  slower") keeps its step 1 and gains a step 0 on timing-clean designs:
-  **which entry classes does the SDF carry?** On a design whose STA closes,
-  the constant-zero shape is the *expected* outcome of annotating `IOPATH`
-  onto the sky130 specify-branch models in Icarus, at any clock period.
+  slower") gains a step 0 on timing-clean designs: a failure that survives a
+  relaxed clock is not a path that is too slow. What it is, on the design
+  measured here, is in the 2026-12-29 addendum. (An earlier wording of this
+  bullet called the constant-zero shape the *expected* outcome of annotating
+  `IOPATH` on these models at any clock period. It is not: the same
+  annotation simulates correctly when the bench drives inputs after the
+  clock.)
 - The supported, honestly-reported configuration for net-delay
   back-annotation on this design class is `options.sdf.entries:
   "interconnect"` (issue #2364): every non-`INTERCONNECT` delay entry is
@@ -770,6 +789,42 @@ stable.
   isolation table above is reproduced by the `entries` mode's own
   integration coverage, not by a sky130 CI fixture (PDK-scale gate-level
   runs stay out of CI for the same cost reasons §1 recorded).
+
+#### §3.8 addendum (2026-12-29, issue #11859): the timing-clean shape is a stimulus race
+
+The 2026-09-23 recipe was run again (`gcd`, 402 cells, 10 ns, seed 7,
+post-route SDF with 1064 `INTERCONNECT`, 1043 `IOPATH` and 50 `TIMINGCHECK`
+entries, the same counts; STA worst slack +6.37 ns, no violation; OpenROAD
+26Q3-1510, Icarus 13.0, cocotb 2.0.1; rows b and e also on cocotb 2.1.0). It
+reproduces, and the cause is that
+`test_gcd.py` changes `a_in`, `b_in` and `start` on the port's rising edge
+while the annotated clock tree delivers that edge 0.29 ns later **[RUN]**:
+
+| # | SDF (`IOPATH` on) | bench drives inputs on | outcome |
+|---|---|---|---|
+| a | none | rising edge | 2 pass / 1 deliberate fail |
+| b | every cell, `min` and `max` | rising edge | all 3 fail, `result` 0 |
+| c | every cell, no `INTERCONNECT` | rising edge | all 3 fail |
+| d | none (`INTERCONNECT` only) | rising edge | same as (a) |
+| e | every cell, `min` and `max` | **falling edge** (the only change) | same as (a) |
+| f | the 8 clock-tree cells alone (plain Verilog bench) | rising edge | hang, `result` 0 |
+| g | all 388 other cells, no clock tree (same bench) | rising edge | correct |
+
+The flip-flop that races is `busy`: it samples `start` one cycle early, the
+`a`/`b` load enable and `busy` then never agree, and the next cycle's
+`a == 0` exit publishes `result` 0. The models are not involved beyond
+carrying the delay. Reduced to two cells, `sky130_fd_sc_hd__clkbuf_1` into
+`sky130_fd_sc_hd__dfrtp_1` with one `IOPATH` on the buffer: `d` changed on
+the rising edge reads out as `q` = 1 (the new value) instead of 0. A PDK-free
+version is in `tests/test_functional_verification_sdf_input_race.py`.
+
+STA reported no violation because the run had no `set_input_delay`, so no
+input path was checked. In hardware terms the bench violates the inputs' hold
+time. `klt` now reports the event as `environment.sdf.input_race`; see
+[`docs/cli/functional-verification.md`](../cli/functional-verification.md)
+§"SDF back-annotation". The netlist, SDF and bench behind the field report
+are not attached to the issue, so that the reporter's run is this same race
+is an inference from the matching signature.
 
 #### GF180 bit-counter capture at 10 ns
 
