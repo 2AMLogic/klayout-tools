@@ -12,7 +12,7 @@ import threading
 import pytest
 
 from helpers.batch_owner_fakes import FakeRecords, Gate, held_run, wait_for
-from klayout_tools import output_lock_identity, sim, sim_batch_owner
+from klayout_tools import output_lock, output_lock_identity, sim, sim_batch_owner
 from klayout_tools import sim_batch as sb
 from test_sim_batch import _launches
 from test_sim_batch_resume_harvest_run import _harvest_run_fixture
@@ -401,3 +401,20 @@ def test_a_live_submit_only_refuses_a_retry_from_a_copied_map(tmp_path, monkeypa
     run(outdir=copy, submit_only=True)
     assert len(bucket.records()) == 2
     assert len(_launches(runner)) == launched
+
+
+def test_lock_identities_are_withheld_where_they_prove_nothing(tmp_path, monkeypatch):
+    """Inherited ownership, a lock file that cannot be read, or no boot id: a
+    held lock must not read as proof that an earlier run has ended."""
+    held = output_lock_identity.held_lock_identities
+    with output_lock.hold_output_dir(tmp_path):
+        assert len(held()) == int(_HAS_BOOT_ID)
+        with monkeypatch.context() as inherited:
+            inherited.setenv(output_lock.INHERIT_ENV, str(tmp_path / "parent"))
+            assert held() == []
+        with monkeypatch.context() as moved:
+            moved.setenv(output_lock.LOCK_DIR_ENV, str(tmp_path / "no-registry"))
+            assert held() == []
+        missing = str(tmp_path / "boot_id")
+        monkeypatch.setattr(output_lock_identity, "BOOT_ID_PATH", missing)
+        assert held() == []
