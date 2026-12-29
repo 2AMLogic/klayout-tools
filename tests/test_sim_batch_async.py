@@ -730,18 +730,15 @@ def test_attach_shard_map_equals_the_synchronous_sharded_report(tmp_path, monkey
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     request, payload = _submit_shards(tmp_path)
     launches_before = len(runner.argvs_matching("launch"))
-
     corners, _, environment = _attach_shards(
         tmp_path, request, payload["manifest_path"]
     )
-
     assert [c["corner_id"] for c in corners] == [f"tt_1.800_{i}" for i in range(10)]
     assert [f["job_id"] for f in environment["fleet"]] == [
         s["job_id"] for s in payload["shards"]
     ]
     # Attach launches and uploads nothing new.
     assert len(runner.argvs_matching("launch")) == launches_before
-
     sync_corners, _, _ = sb._run_batch(
         corner_points=_corner_points(10),
         netlist_path=str(_write_body(tmp_path)),
@@ -750,7 +747,10 @@ def test_attach_shard_map_equals_the_synchronous_sharded_report(tmp_path, monkey
         request=request,
         **_SHARD_KW,
     )
-    assert corners == sync_corners
+    # Each corner names the job that ran it (#11576); the fresh run minted others.
+    assert [c | {"job_id": None} for c in corners] == [
+        c | {"job_id": None} for c in sync_corners
+    ]
 
 
 def test_attach_shard_map_with_a_different_request_is_refused(tmp_path, monkeypatch):

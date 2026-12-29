@@ -17,7 +17,8 @@ from . import (
     sim_batch_shard_nonce,
 )
 from ._broken_pipe import print_diagnostic
-from .sim_batch_attach_scope import entry_matches_units, map_entry_for, note_shard_scope
+from .sim_batch_attach_scope import map_entry_for, note_shard_scope
+from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
 from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     _canonical_sha256,
@@ -129,33 +130,65 @@ def shard_map_mismatch(
     return f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
 
 
-def shard_points_for_job(
-    artifacts_dir: str, job_id: str, corner_points: list[Any], request: dict[str, Any]
-) -> list[Any] | None:
-    """The points of ``corner_points`` one shard job of a sharded submit ran,
-    read from the shard map in ``artifacts_dir`` (issue #4878); ``None`` when
-    no map there lists ``job_id`` (a plain single-job attach).
-
-    The row's digest-checked ``units`` name them, in the job's order; a resumed
-    map's jobs need not be slices of the request. A row of an older map records
-    only their digest, which is matched against the ``hosts`` balanced slices.
-    A map counts only when it fingerprints this request (issue #11633)."""
-    try:
-        found = map_entry_for(artifacts_dir, job_id, request)
-        if found is None:
-            return None
-        document, entry = found
-        hosts = int(document["hosts"])
-        units = sim_batch_shard_map.recorded_units(entry)
-    except (KeyError, ValueError, TypeError):
+def _map_scope(
+    artifacts_dir: str, job_id: str, points: list[Any], request: dict[str, Any]
+) -> tuple[list[Any], AttachEvidence] | None:
+    """The units and evidence of ``job_id``'s shard map row; ``None`` when no
+    map fingerprinting this request lists it (issue #11633)."""
+    found = map_entry_for(artifacts_dir, job_id, request)
+    if found is None:
         return None
-    by_id = {point.corner_id: point for point in corner_points}
-    if units and all(unit in by_id for unit in units):
-        return [by_id[unit] for unit in units]
-    for points in sim_batch._shard_corner_points(corner_points, hosts):
-        if points and entry_matches_units(entry, points):
-            return points
-    return None
+    document, entry = found
+    if "units" not in entry:
+        try:
+            hosts = min(int(document["hosts"]), len(points))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            hosts = 0
+        if hosts > 0:
+            sim_batch_shard_map.recover_legacy_units([entry], points, hosts)
+    by_id = {point.corner_id: point for point in points}
+    scoped = sim_batch_shard_map._entry_points(entry, by_id, set())
+    if scoped is None:
+        path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+        raise SimError(
+            f"--attach {job_id}: cannot recover the shard's units from {path}",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    launched = entry.get("state") in ("launched", "collected") or (
+        entry.get("allocation_confirmed") is True
+    )
+    return scoped, AttachEvidence(launched=launched)
+
+
+def shard_attach_scope(
+    resolved: Any, attach_job_id: str | None
+) -> tuple[list[Any], AttachEvidence]:
+    """Points for a bare attach and what can be shown about its job.
+
+    A resumed map may list uneven shards. Use the matched job's validated
+    units, reconstructing from the old partition only for a legacy entry.
+    Without a map row the job's receipt answers (:func:`receipt_scope`). A
+    narrowing is said aloud and recorded for the report (issue #11633).
+    """
+    points = resolved.corner_points
+    scoped, evidence, from_map = points, AttachEvidence(), False
+    if (
+        resolved.backend == "batch"
+        and attach_job_id is not None
+        and not attach_job_id.endswith(".json")
+        and resolved.artifacts_dir is not None
+    ):
+        found = _map_scope(
+            resolved.artifacts_dir, attach_job_id, points, resolved.request
+        )
+        from_map = found is not None
+        scoped, evidence = found or receipt_scope(
+            resolved.artifacts_dir, points, attach_job_id
+        )
+    note_shard_scope(
+        attach_job_id, points, scoped, resolved.artifacts_dir, from_map=from_map
+    )
+    return scoped, evidence
 
 
 def unlisted_shard_hint(artifacts_dir: str, job_id: str) -> str | None:
@@ -174,32 +207,6 @@ def unlisted_shard_hint(artifacts_dir: str, job_id: str) -> str | None:
         "a split request, pass the -o directory of the submitting run, whose "
         f"shard map names the units that shard ran (or `--attach <that dir>/{name}`)"
     )
-
-
-def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
-    """``resolved.corner_points`` narrowed to one shard's slice when
-    ``--attach`` names a shard job of a sharded submit: a bare shard job
-    returns only its own corners, so the echo is compared against that slice
-    (issue #4878). Otherwise unchanged. A narrowing is recorded for the
-    report (issue #11633)."""
-    points = resolved.corner_points
-    shard = (
-        None
-        if resolved.backend != "batch"
-        or attach_job_id is None
-        or attach_job_id.endswith(".json")
-        or resolved.artifacts_dir is None
-        else shard_points_for_job(
-            resolved.artifacts_dir, attach_job_id, points, resolved.request
-        )
-    )
-    note_shard_scope(
-        attach_job_id,
-        points,
-        points if shard is None else shard,
-        resolved.artifacts_dir,
-    )
-    return points if shard is None else shard
 
 
 def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> None:

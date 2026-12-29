@@ -6,7 +6,8 @@ worker's own. A matching receipt or shard map says which units the job was
 sent, not what its report measured, so it lifts only the check of the job's
 submitted request (process sections and mismatch settings absent from the
 report). Staged model files are checked either way: their bytes can change
-under an unchanged request. The report records any narrowing by the shard map.
+under an unchanged request. The report records any narrowing by the shard map
+or a submit receipt.
 
 Covering by unit says which units the rows are, not what order they came in:
 rows are passed on in the worker's report order. A row matched under a
@@ -17,8 +18,8 @@ Both facts travel by context, like a followed receipt
 (:mod:`sim_batch_reattach`): collection runs synchronously in the thread
 that decided them.
 
-Split out of :mod:`sim_batch_corner_recovery` and :mod:`sim_batch_shards`,
-which are at their file-size ceilings.
+Split out of :mod:`sim_batch_corner_recovery`, :mod:`sim_batch_shards` and
+:mod:`sim_batch_reattach`, which are at their file-size ceilings.
 """
 
 from __future__ import annotations
@@ -28,9 +29,13 @@ import contextvars
 import json
 import os
 from collections.abc import Callable, Iterator
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
+from . import sim_batch_receipt
 from ._broken_pipe import print_diagnostic
+from .sim_batch_contract import BatchError
+from .sim_batch_corner_jobs import AttachEvidence
 from .sim_batch_reattach import followed_job
 from .sim_corner_point import CornerPoint
 from .sim_corner_report import (
@@ -39,6 +44,12 @@ from .sim_corner_report import (
     note_row_units,
     unit_report_fields,
 )
+from .sim_errors import SimError
+from .sim_netlist_scope import UNVERIFIED_CLOSURE
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .sim_batch import BatchConfig
+    from .sim_batch_netlist import BatchNetlist
 
 #: The direct attach's verifier for settings the row does not report. ``None`` selects
 #: the fresh-submit/resume rules. Any thread-pool handoff must propagate this
@@ -216,17 +227,17 @@ def report_scope_problem(
 def map_entry_for(
     artifacts_dir: str, job_id: str, request: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Find a shard entry for this job in a map fingerprinting this request."""
+    """Find a shard entry for this job in a map fingerprinting this request: a
+    submit-only map's request digest, or a blocking run's dispatch digest."""
     from . import sim_batch, sim_batch_shards
 
     try:
         path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
-        if (
-            not isinstance(document, dict)
-            or document.get("request_sha256") is None
-            or sim_batch_shards.shard_map_mismatch(document, request) is not None
+        if not isinstance(document, dict) or (
+            sim_batch_shards.shard_map_mismatch(document, request, require_digest=True)
+            is not None
         ):
             return None
         return document, next(
@@ -244,9 +255,14 @@ def map_ties_units(
     corner_points: list[CornerPoint],
     request: dict[str, Any],
 ) -> bool:
-    """Match the original request fingerprint as well as the shard's unit IDs."""
+    """Match the original request fingerprint as well as the shard's unit IDs.
+    A dispatch digest alone narrows the request but does not tie the job."""
     found = map_entry_for(artifacts_dir, job_id, request)
-    return found is not None and entry_matches_units(found[1], corner_points)
+    return (
+        found is not None
+        and found[0].get("request_sha256") is not None
+        and entry_matches_units(found[1], corner_points)
+    )
 
 
 def entry_matches_units(entry: dict[str, Any], points: list[CornerPoint]) -> bool:
@@ -265,11 +281,14 @@ def note_shard_scope(
     request_points: list[CornerPoint],
     corner_points: list[CornerPoint],
     artifacts_dir: str | None,
+    *,
+    from_map: bool = True,
 ) -> None:
-    """Record that the shard map narrowed ``attach_job_id``'s request from
-    ``request_points`` to the job's own ``corner_points``, saying so on
-    stderr; nothing to record when no job is attached or the job is held to
-    the whole request."""
+    """Record that a record in ``artifacts_dir`` (the shard map if
+    ``from_map``, else the job's submit receipt) narrowed ``attach_job_id``'s
+    request from ``request_points`` to the job's own ``corner_points``, saying
+    so on stderr; nothing to record when no job is attached or the job is held
+    to the whole request."""
     # No reset token, unlike `direct_attach_scope`: the record is read after
     # this call's caller returns, so each attach clears the last one here.
     _SHARD_SCOPE.set(None)
@@ -287,12 +306,17 @@ def note_shard_scope(
         if first is None
         else f"units {first}-{first + scope['unit_count'] - 1} of the request"
     )
+    record = "the shard map" if from_map else "the job's submit receipt"
+    whole = (
+        f"; --attach a {sim_batch.BATCH_SHARDS_FILENAME} there collects the whole "
+        "request"
+        if from_map
+        else ""
+    )
     print_diagnostic(
-        f"klt sim: notice: --attach {attach_job_id}: the shard map in "
+        f"klt sim: notice: --attach {attach_job_id}: {record} in "
         f"{artifacts_dir} narrows this request's {scope['request_unit_count']} "
-        f"units to the {scope['unit_count']} that job was sent ({where}); "
-        "--attach a "
-        f"{sim_batch.BATCH_SHARDS_FILENAME} there collects the whole request"
+        f"units to the {scope['unit_count']} that job was sent ({where}){whole}"
     )
     _SHARD_SCOPE.set((attach_job_id, scope))
 
@@ -326,3 +350,81 @@ def shard_environment(
     if environment is None or recorded is None or recorded[0] != job_id:
         return environment
     return {**environment, "shard": recorded[1]}
+
+
+def attach_recorded_job(
+    *,
+    config: BatchConfig,
+    job_id: str,
+    attach_evidence: AttachEvidence,
+    corner_points: list[Any],
+    netlist_path: str,
+    batch_netlist: BatchNetlist,
+    timeout_s: float,
+    keep_artifacts: bool,
+    want_waveforms: bool,
+    artifacts_dir: str,
+    request: dict[str, Any],
+    measurements_spec: list[dict[str, Any]],
+    request_dir: str | None,
+) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
+    """``--attach <job_id>`` on a job or shard (issue #2978): verify the
+    request against the local submit receipt -- its request digest, top-deck
+    digest and, since issue #8400, include-closure key, each before any poll,
+    collection or launch -- then collect the job without submitting it.
+    A closure that only the nonces of worker-read includes keep from the
+    receipt's is collected too, and the report names those entries as
+    unverified (issue #11346).
+    ``BatchError`` becomes the ``SimError`` every backend entry point raises.
+    """
+    from .sim_batch import _run_batch_job
+    from .sim_batch_attach_process import verify_unit_evidence
+    from .sim_batch_submit_contract import mapped_submission
+
+    checked = sim_batch_receipt.check_attach_receipt(
+        artifacts_dir,
+        job_id,
+        request,
+        batch_netlist.sha256,
+        batch_netlist.closure_key(),
+    )
+    tied = checked.receipt_matched or map_ties_units(
+        artifacts_dir, job_id, corner_points, request
+    )
+    verify_evidence = partial(
+        verify_unit_evidence,
+        config,
+        job_id,
+        request,
+        netlist_path,
+        request_dir,
+        batch_netlist,
+        tied=tied,
+    )
+    try:
+        with direct_attach_scope(verify_evidence):
+            corners, engine_version, environment = _run_batch_job(
+                config=config,
+                job_id=job_id,
+                corner_points=corner_points,
+                netlist_path=netlist_path,
+                timeout_s=timeout_s,
+                keep_artifacts=keep_artifacts,
+                want_waveforms=want_waveforms,
+                artifacts_dir=artifacts_dir,
+                request=request,
+                measurements_spec=measurements_spec,
+                request_dir=request_dir,
+                attach=True,
+                attach_evidence=attach_evidence,
+                batch_netlist=batch_netlist,
+                recorded_submission=mapped_submission(artifacts_dir, job_id),
+            )
+    except BatchError as exc:
+        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    environment = shard_environment(job_id, environment)
+    if checked.closure_verified:
+        sim_batch_receipt.note_closure_verification(environment, "receipt")
+    elif checked.unverified and environment is not None:
+        environment[UNVERIFIED_CLOSURE] = list(checked.unverified)
+    return corners, engine_version, environment

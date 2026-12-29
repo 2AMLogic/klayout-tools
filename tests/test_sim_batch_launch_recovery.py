@@ -51,8 +51,9 @@ def _corner_request(tmp_path, monkeypatch, *, two_hosts=False):
 
 
 @pytest.mark.parametrize("visible_after_s", [45, None], ids=["late", "still-unknown"])
+@pytest.mark.parametrize("submit_only", [False, True], ids=["blocking", "submit-only"])
 def test_matching_receipt_never_repeats_timed_out_paid_launch(
-    tmp_path, monkeypatch, capsys, visible_after_s
+    tmp_path, monkeypatch, capsys, visible_after_s, submit_only
 ):
     path, fleet = _corner_request(tmp_path, monkeypatch)
     outdir = tmp_path / "out"
@@ -61,7 +62,8 @@ def test_matching_receipt_never_repeats_timed_out_paid_launch(
     pending = []
     fleet.on_launch = pending.append
 
-    assert main(args) == 1
+    submit = [*args, "--submit-only"] if submit_only else args
+    assert main(submit) == 1
     error = _stderr_json(capsys)["error"]
     (job_id,) = pending
     assert error["code"] == "batch_launch_unknown" and error["job_id"] == job_id

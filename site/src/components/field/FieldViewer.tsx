@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
+import { startPointerDrag } from "@/lib/startPointerDrag";
 import type { FieldFrame, FieldViewerData } from "./types";
 import {
   clamp,
@@ -282,10 +283,7 @@ export function FieldViewer({ data, parameterIndex, onParameterIndexChange, widt
   }, [mesh, frame, triangleIndices, orbit, bounds, width, height]);
 
   function handlePointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
-    dragRef.current = { x: event.clientX, y: event.clientY };
-    if (typeof event.currentTarget.setPointerCapture === "function") {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    }
+    dragRef.current = startPointerDrag(event);
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLCanvasElement>) {
@@ -301,15 +299,9 @@ export function FieldViewer({ data, parameterIndex, onParameterIndexChange, widt
     }));
   }
 
-  function handlePointerUp(event: ReactPointerEvent<HTMLCanvasElement>) {
+  function endDrag() {
+    // The browser releases pointer capture on pointerup and pointercancel.
     dragRef.current = null;
-    if (
-      typeof event.currentTarget.hasPointerCapture === "function" &&
-      typeof event.currentTarget.releasePointerCapture === "function" &&
-      event.currentTarget.hasPointerCapture(event.pointerId)
-    ) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
   }
 
   function handleWheel(event: ReactWheelEvent<HTMLCanvasElement>) {
@@ -402,8 +394,9 @@ export function FieldViewer({ data, parameterIndex, onParameterIndexChange, widt
         className="w-full cursor-grab touch-none rounded-[3px] border border-border bg-night active:cursor-grabbing"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerLeave={handlePointerUp}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onPointerLeave={endDrag}
         onWheel={handleWheel}
       />
       {legend}

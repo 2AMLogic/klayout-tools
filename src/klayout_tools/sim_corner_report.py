@@ -40,6 +40,16 @@ def note_row_units(pairs: list[tuple[dict[str, Any], str]]) -> None:
     _ROW_UNITS.set({id(row): (row, corner_id) for row, corner_id in pairs})
 
 
+def carry_row_unit(row: dict[str, Any], copied: dict[str, Any]) -> dict[str, Any]:
+    """``copied``, the row that replaces ``row`` in a report, holding the same
+    recorded unit."""
+    units = _ROW_UNITS.get() or {}
+    held = units.get(id(row))
+    if held is not None and held[0] is row:
+        units[id(copied)] = (copied, held[1])
+    return copied
+
+
 def requested_corner_id(corner: dict[str, Any]) -> Any:
     """The requested unit ``corner`` measured, to join it to the request on.
     The row keeps its own ``corner_id`` in the report."""

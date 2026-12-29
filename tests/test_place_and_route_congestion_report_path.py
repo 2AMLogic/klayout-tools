@@ -162,20 +162,25 @@ def test_global_route_flags_follow_the_variable_unchanged(tmp_path, monkeypatch)
 def test_congestion_report_path_is_tcl_quoted_as_one_word(tmp_path, monkeypatch):
     """A Tcl-special character in the output path reaches the engine as one
     word: the ``set`` line carries the quoted literal, and ``global_route``
-    reads the decoded path back through the variable."""
-    request_path = _setup_success_env(tmp_path, monkeypatch, outputs={"dir": "out$dir"})
+    reads the decoded path back through the variable. The directory holds
+    braces rather than a ``$``: OpenROAD splices its script argument into
+    Tcl source, so a script under ``out$dir/`` is refused before launch
+    (issue #11679), braces are not."""
+    request_path = _setup_success_env(
+        tmp_path, monkeypatch, outputs={"dir": "out{dir}"}
+    )
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
     place_and_route.run_place_and_route(request_path)
 
-    (script_path,) = (tmp_path / "out$dir").rglob("pnr_gcd_route.tcl")
+    (script_path,) = (tmp_path / "out{dir}").rglob("pnr_gcd_route.tcl")
     script = script_path.read_text(encoding="utf-8")
 
     assert _set_line(script) == (
-        f"{_SET_LINE}{tmp_path}/out\\$dir/gcd_route_congestion.rpt"
+        f"{_SET_LINE}{tmp_path}/out\\{{dir\\}}/gcd_route_congestion.rpt"
     )
     assert _report_path(script) == str(
-        tmp_path / "out$dir" / "gcd_route_congestion.rpt"
+        tmp_path / "out{dir}" / "gcd_route_congestion.rpt"
     )
     assert _VARIABLE_CALL in script.splitlines()
 

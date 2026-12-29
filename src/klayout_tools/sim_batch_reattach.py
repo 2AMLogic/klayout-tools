@@ -30,12 +30,10 @@ from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE
 from .sim_errors import SimError
-from .sim_netlist_scope import UNVERIFIED_CLOSURE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
     from .sim_batch import BatchConfig, _ShardManifest
-    from .sim_batch_netlist import BatchNetlist
 
 #: Grace applied to a resumed re-attach (issue #5371): the prior run already
 #: waited out ``interrupted_grace_s``, so a job still ``interrupted`` is
@@ -429,72 +427,3 @@ def _resume_one_job(
     if result is not None and resume_job.closure_verified:
         sim_batch_receipt.note_closure_verification(result[2], "receipt")
     return result
-
-
-def attach_recorded_job(
-    *,
-    config: _ConfigT,
-    job_id: str,
-    corner_points: list[Any],
-    netlist_path: str,
-    batch_netlist: BatchNetlist,
-    timeout_s: float,
-    keep_artifacts: bool,
-    want_waveforms: bool,
-    artifacts_dir: str,
-    request: dict[str, Any],
-    measurements_spec: list[dict[str, Any]],
-    request_dir: str | None,
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """Collect the job after checking its receipt and evidence for its units."""
-    from . import sim_batch_attach_scope
-    from .sim_batch import _run_batch_job
-    from .sim_batch_attach_process import verify_unit_evidence
-    from .sim_batch_submit_contract import mapped_submission
-
-    checked = sim_batch_receipt.check_attach_receipt(
-        artifacts_dir,
-        job_id,
-        request,
-        batch_netlist.sha256,
-        batch_netlist.closure_key(),
-    )
-    tied = checked.receipt_matched or sim_batch_attach_scope.map_ties_units(
-        artifacts_dir, job_id, corner_points, request
-    )
-    verify_evidence = partial(
-        verify_unit_evidence,
-        config,
-        job_id,
-        request,
-        netlist_path,
-        request_dir,
-        batch_netlist,
-        tied=tied,
-    )
-    try:
-        with sim_batch_attach_scope.direct_attach_scope(verify_evidence):
-            corners, engine_version, environment = _run_batch_job(
-                config=config,
-                job_id=job_id,
-                corner_points=corner_points,
-                netlist_path=netlist_path,
-                timeout_s=timeout_s,
-                keep_artifacts=keep_artifacts,
-                want_waveforms=want_waveforms,
-                artifacts_dir=artifacts_dir,
-                request=request,
-                measurements_spec=measurements_spec,
-                request_dir=request_dir,
-                attach=True,
-                batch_netlist=batch_netlist,
-                recorded_submission=mapped_submission(artifacts_dir, job_id),
-            )
-    except BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    environment = sim_batch_attach_scope.shard_environment(job_id, environment)
-    if checked.closure_verified:
-        sim_batch_receipt.note_closure_verification(environment, "receipt")
-    elif checked.unverified and environment is not None:
-        environment[UNVERIFIED_CLOSURE] = list(checked.unverified)
-    return corners, engine_version, environment

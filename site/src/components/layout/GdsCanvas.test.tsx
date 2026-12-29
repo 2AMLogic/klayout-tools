@@ -411,7 +411,11 @@ describe("GdsCanvas", () => {
     });
   });
 
-  it("pans on pointer drag", async () => {
+  // jsdom recognizes its simulated mouse (1) and rejects an inactive pointer (42).
+  it.each([
+    { pointerId: 1, expectedPan: 60, description: "pans on pointer drag" },
+    { pointerId: 42, expectedPan: 0, description: "ignores a drag whose pointer is no longer active" },
+  ])("$description", async ({ pointerId, expectedPan }) => {
     stubFixtureFetch();
     render(<GdsCanvas fileUrl="/blocks/demo/demo.gds" displayName="Demo" pdkFamily="sky130" />);
     const surface = await screen.findByTestId("gds-canvas-surface");
@@ -426,11 +430,12 @@ describe("GdsCanvas", () => {
     await waitFor(() => expect(recording.calls.length).toBeGreaterThan(0));
     const before = translationOf(recording);
 
-    fireEvent.pointerDown(surface, { clientX: 100, clientY: 100, pointerId: 1 });
-    fireEvent.pointerMove(surface, { clientX: 160, clientY: 100, pointerId: 1 });
-    fireEvent.pointerUp(surface, { clientX: 160, clientY: 100, pointerId: 1 });
+    fireEvent.pointerDown(surface, { clientX: 100, clientY: 100, pointerId });
+    fireEvent.pointerMove(surface, { clientX: 160, clientY: 100, pointerId });
+    fireEvent.pointerUp(surface, { clientX: 160, clientY: 100, pointerId });
+    fireEvent.pointerMove(surface, { clientX: 180, clientY: 100, pointerId });
 
-    await waitFor(() => expect(translationOf(recording)).toBeCloseTo(before + 60, 6));
+    await waitFor(() => expect(translationOf(recording)).toBeCloseTo(before + expectedPan, 6));
   });
 
   it("shows a readable error (and points at the download) when the file can't be fetched", async () => {

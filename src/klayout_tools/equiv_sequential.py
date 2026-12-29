@@ -29,6 +29,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
 from .equiv_elaboration import ELABORATION_HASH, prepare_sequential_inputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput
+from .equiv_opaque_check import OpaqueStop, opaque_check
 from .equiv_opaque_sources import PlanningInputs
 from .equiv_paths import engine_run_kwargs
 from .equiv_pdk import _PdkLiberty
@@ -235,12 +236,28 @@ def _run_sequential(
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
     started = time.monotonic()
-    encoding_digest = fsm_encoding.digest if fsm_encoding else None
+    encoding_digest = fsm_encoding.digest if fsm_encoding is not None else None
+    stop: OpaqueStop | None
     if planning_inputs is None:
         inputs = ProofInputs.capture(
             gold, gate, encoding_digest, scratch_dir=output_dir
         )
         run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
+        # The check has a separate budget from mapped elaboration.
+        check_started = time.monotonic()
+        stop = opaque_check(
+            inputs.gold,
+            inputs.gate,
+            output_dir,
+            effective_timeout_s,
+            yosys_binary,
+            sequential=True,
+            private_root=inputs.snapshot.root,
+            run_yosys=run_yosys,
+        )
+        started += time.monotonic() - check_started
+        read_gold, read_gate = stop.proof_sides(inputs.gold, inputs.gate)
+        inputs = replace(inputs, gold=read_gold, gate=read_gate)
     else:
         inputs = planning_inputs.inputs
         hashes = {**inputs.hashes, **planning_inputs.provenance(request_dir)}
@@ -248,6 +265,7 @@ def _run_sequential(
         # All cut proof stages consume the private, validated RTLIL.
         inputs = replace(inputs, hashes=hashes, file_states={})
         run_yosys = _run_yosys_subprocess
+        stop = planning_inputs.opaque_stop
     report_ctx = _SequentialReportContext(
         inputs=inputs,
         engine=engine,
@@ -271,10 +289,11 @@ def _run_sequential(
         reset=reset,
     )
     report_ctx, preparation_elapsed, stopped = prepare_sequential_inputs(
-        report_ctx, output_dir, started
+        report_ctx, output_dir, started, stop
     )
     if stopped is not None:
         return stopped
+    checked_s = stop.elapsed_s if stop else 0.0
     elaboration_hash = report_ctx.inputs.hashes.get(ELABORATION_HASH)
     fingerprint = stage_fingerprint(
         gold=inputs.gold,
@@ -285,7 +304,7 @@ def _run_sequential(
         engine_version=engine_version,
         induction_depth=induction_depth,
         sim_backend=sim_backend,
-        fsm_encoding_digest=fsm_encoding.digest if fsm_encoding else None,
+        fsm_encoding_digest=encoding_digest,
         elaboration_hash=elaboration_hash,
         reset=reset,
         source_hashes=report_ctx.inputs.hashes["source_hashes"],
@@ -302,13 +321,10 @@ def _run_sequential(
         else {},
     )
 
-    # Stage 1, run as a bounded cut-point refinement loop: each pass drops the
-    # wrongly-paired *internal* wires the previous pass could not prove (never a
-    # top-level port) from `equiv_make`'s matching, so their false cut points
-    # stop poisoning every downstream proof (module docstring, issue #1353).
+    # Stage 1 refines only internal cut points (#1353).
     blacklisted: set[str] = set()
     refinements = 0
-    total_elapsed_s = round(preparation_elapsed, 3)
+    total_elapsed_s = round(preparation_elapsed + checked_s, 3)
     active_blacklist_path: str | None = None
 
     if stage1_record is not None:
@@ -354,7 +370,7 @@ def _run_sequential(
             protected=frozenset(fsm_encoding.encoding.signals if fsm_encoding else ()),
             run_yosys=run_yosys,
         )
-        total_elapsed_s = round(total_elapsed_s + preparation_elapsed, 3)
+        total_elapsed_s = round(total_elapsed_s + preparation_elapsed + checked_s, 3)
 
         refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
             refinements, blacklisted

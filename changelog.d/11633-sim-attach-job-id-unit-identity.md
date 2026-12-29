@@ -27,4 +27,5 @@
   Monte Carlo statistics. Missing, duplicate or surplus rows raise
   `error.code: "batch_report_invalid"`. When the shard map narrows the request,
   `environment.remote.shard` gives `unit_start`, `unit_count` and
-  `request_unit_count`, and stderr names the map.
+  `request_unit_count`, and stderr names the map. A narrowing read from the
+  job's submit receipt is reported the same way.

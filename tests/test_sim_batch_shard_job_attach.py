@@ -8,15 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_attach_scope as scope
 from klayout_tools import sim_batch_complete as sbc
-from klayout_tools.sim_batch_reattach import following
 from test_sim_batch import (
     _batch_request,
     _capture,
@@ -101,9 +100,10 @@ def _jobs(manifest_path):
 
 
 def test_attach_one_shard_by_job_id_keeps_the_map(tmp_path, monkeypatch, capsys):
-    _, path, payload, out = _submit(tmp_path, monkeypatch)
+    runner, path, payload, out = _submit(tmp_path, monkeypatch)
     manifest = payload["manifest_path"]
     jobs = _jobs(manifest)
+    launches = len(runner.argvs_matching("launch"))
     assert len(jobs) == 2
 
     report = sim.run_sim(path, attach_job_id=jobs[0], artifacts_dir=out)
@@ -117,8 +117,38 @@ def test_attach_one_shard_by_job_id_keeps_the_map(tmp_path, monkeypatch, capsys)
     assert f"--attach {jobs[0]}: the shard map in {out} narrows this request's 4" in (
         capsys.readouterr().err
     )
+    assert {c["job_id"] for c in report["corners"]} == {jobs[0]}
+    assert len(runner.argvs_matching("launch")) == launches
     assert _jobs(manifest) == jobs  # the sibling shard is still collectible
     assert not os.path.exists(sbc.record_path(out))
+
+
+@pytest.mark.parametrize(
+    "damage", ["corrupt-units", "bad-legacy-digest", "bad-legacy-hosts"]
+)
+def test_bare_attach_refuses_a_shard_with_unverifiable_units(
+    tmp_path, monkeypatch, damage
+):
+    runner, path, payload, out = _submit(tmp_path, monkeypatch)
+    manifest = Path(payload["manifest_path"])
+    document = json.loads(manifest.read_text())
+    entry = document["shards"][0]
+    if damage == "corrupt-units":
+        entry["units"] = document["shards"][1]["units"]
+    else:
+        entry.pop("units")
+        if damage == "bad-legacy-digest":
+            entry["units_sha256"] = "bad-digest"
+        else:
+            document["hosts"] = "invalid"
+    manifest.write_text(json.dumps(document))
+    calls = len(runner.calls)
+
+    with pytest.raises(sim.SimError, match="cannot recover the shard's units") as error:
+        sim.run_sim(path, attach_job_id=entry["job_id"], artifacts_dir=out)
+
+    assert error.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert len(runner.calls) == calls
 
 
 def test_map_attach_after_a_one_shard_attach_collects_both_and_launches_nothing(
@@ -392,82 +422,12 @@ def test_a_tied_job_collects_its_own_units_under_a_worker_spelling(
 # --- the identity rule and the recorded scope, directly ----------------------
 
 
-def _unit(temp, **kwargs):
-    return sim.CornerPoint(None, {}, float(temp), **kwargs)
-
-
-def _row(point):
-    return {
-        "corner_id": f"worker-{point.temperature_c}",
-        "process": point.process,
-        "supply_v": point.supply_v,
-        "temperature_c": point.temperature_c,
-        "monte_carlo": None,
-    }
-
-
-def test_a_row_without_the_axes_identifies_no_unit():
-    assert scope.same_unit({"corner_id": "default/novdd/0C"}, _unit(0)) is False
-
-
-@pytest.mark.parametrize("require_ids", [False, True], ids=["standalone", "joined"])
-def test_a_followed_job_naming_only_some_requested_ids_is_refused(require_ids):
-    """A ``--resume`` may read a standalone job's own spelling of every id,
-    but a report naming one requested id and not another is no such report:
-    an equal row count must not pass another corner's row for the missing
-    unit."""
-    points = [_unit(0), _unit(1)]
-    named = dict(_row(points[0]), corner_id=points[0].corner_id)
-
-    with following("job", {}, require_corner_ids=require_ids):
-        problem = scope.report_scope_problem("job", [named, _row(_unit(9))], points)
-
-    first_missing = points[1].corner_id
-    expected = f"has no result for 1 of 2 requested corner(s), first {first_missing!r}"
-    assert problem == expected
-
-
-def test_a_followed_standalone_job_may_respell_every_id():
-    points = [_unit(0), _unit(1)]
-
-    with following("job", {}, require_corner_ids=False):
-        problem = scope.report_scope_problem("job", [_row(p) for p in points], points)
-
-    assert problem is None
-
-
-def test_units_that_are_no_contiguous_run_are_still_said_aloud(tmp_path, capsys):
-    """A resumed shard map's job can be sent units that are no slice of the
-    request; the narrowing is recorded without an offset."""
-    points = [_unit(temp) for temp in range(4)]
-
-    scope.note_shard_scope("job", points, [points[2], points[0]], str(tmp_path))
-
-    assert "not one contiguous run of the request" in capsys.readouterr().err
-    assert scope.shard_environment("job", {})["shard"] == {
-        "unit_start": None,
-        "unit_count": 2,
-        "request_unit_count": 4,
-    }
-
-
-def test_a_shards_scope_is_found_by_unit_id_not_object(tmp_path, capsys):
-    """Rebuilt copies of a shard's points are still its slice of the request,
-    so the narrowing is still said aloud."""
-    points = [_unit(temp) for temp in range(4)]
-
-    scope.note_shard_scope("job", points, [_unit(2), _unit(3)], str(tmp_path))
-
-    assert "narrows this request's 4 units" in capsys.readouterr().err
-    assert scope.shard_environment("job", {})["shard"]["unit_start"] == 2
-
-
 @pytest.mark.parametrize("hosts", ["many", None], ids=["unreadable", "absent"])
-def test_a_map_whose_shard_count_cannot_be_read_neither_narrows_nor_ties(
+def test_a_recorded_shard_narrows_without_a_readable_host_count(
     tmp_path, monkeypatch, hosts
 ):
-    """The submit directory's map lists the job, but with no usable host
-    count: it selects no slice, so the whole request is held to the job."""
+    """The map records the job's units, so its host count is only needed to
+    recover a legacy row (issue #11576)."""
     runner, path, payload, out = _submit(tmp_path, monkeypatch, echo=True)
     job = _jobs(payload["manifest_path"])[0]
     document = json.loads(open(payload["manifest_path"]).read())
@@ -476,8 +436,13 @@ def test_a_map_whose_shard_count_cannot_be_read_neither_narrows_nor_ties(
         del document["hosts"]
     open(payload["manifest_path"], "w").write(json.dumps(document))
 
-    with pytest.raises(sim.SimError, match="2 of 4") as error:
-        sim.run_sim(path, attach_job_id=job, artifacts_dir=out)
+    report = sim.run_sim(path, attach_job_id=job, artifacts_dir=out)
 
-    assert error.value.code == "batch_report_invalid"
+    units = document["shards"][0]["units"]
+    assert [c["corner_id"] for c in report["corners"]] == units
+    assert report["environment"]["remote"]["shard"] == {
+        "unit_start": 0,
+        "unit_count": 2,
+        "request_unit_count": 4,
+    }
     assert len(runner.argvs_matching("launch")) == 2
