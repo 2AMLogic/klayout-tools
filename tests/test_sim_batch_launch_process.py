@@ -16,12 +16,14 @@ import signal
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from helpers import batch_launch_harness as harness
 from helpers.batch_launch_harness import (
     GRACE_S,
+    WAIT_S,
     _assert_launchers_end,
     _assert_no_later_launch,
     _Client,
@@ -266,6 +268,77 @@ def test_launcher_progress_names_each_pid_or_why_it_cannot(fleet):
     assert fleet.progress() == [
         "launcher state unavailable: invalid literal for int() with base 10: 'half'"
     ]
+
+
+# The launcher was not read as gone, and has exited by the time it is killed.
+def test_fleet_teardown_kills_past_a_pid_gone_at_the_kill(tmp_path, monkeypatch):
+    teardown = harness.fleet._get_wrapped_function()(tmp_path)
+    fake = next(teardown)
+    sleeper = subprocess.Popen(["sleep", "300"])
+    (fake.root / "pids.job-1").write_text(f"{_NO_PID} {sleeper.pid}")
+    monkeypatch.setattr(harness, "_proc_state", lambda pid: "unknown")
+    try:
+        assert next(teardown, None) is None
+        assert sleeper.wait(timeout=WAIT_S) == -signal.SIGKILL
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+def test_fleet_teardown_lets_a_permission_error_through(tmp_path, monkeypatch):
+    def refuse(pid, signum):
+        raise PermissionError(errno.EPERM, "not ours")
+
+    teardown = harness.fleet._get_wrapped_function()(tmp_path)
+    (next(teardown).root / "pids.job-1").write_text(str(_NO_PID))
+    monkeypatch.setattr(harness, "os", SimpleNamespace(kill=refuse))
+    with pytest.raises(PermissionError):
+        next(teardown)
+
+
+def _stub_probes(monkeypatch, signal_0: list, stat) -> None:
+    """Make signal 0 raise ``signal_0`` in turn (``None``: it answers) and the
+    ``/proc`` read return ``stat``, or raise it."""
+    answers = iter(signal_0)
+
+    def kill(pid, signum):
+        error = next(answers)
+        if error is not None:
+            raise error
+
+    def read_text():
+        if isinstance(stat, str):
+            return stat
+        raise stat
+
+    monkeypatch.setattr(harness, "os", SimpleNamespace(kill=kill))
+    monkeypatch.setattr(
+        harness, "Path", lambda path: SimpleNamespace(read_text=read_text)
+    )
+
+
+# ``/proc/<pid>/stat`` fails with ENOENT once reaped, ESRCH if opened just before.
+@pytest.mark.parametrize("read_error", [FileNotFoundError, ProcessLookupError])
+@pytest.mark.parametrize(
+    "second_answer, state",
+    [(ProcessLookupError, "gone"), (None, "unknown"), (PermissionError, "unknown")],
+)
+def test_a_failed_stat_read_asks_the_process_again(
+    monkeypatch, read_error, second_answer, state
+):
+    _stub_probes(monkeypatch, [None, second_answer], read_error)
+
+    assert _proc_state(_NO_PID) == state
+
+
+@pytest.mark.parametrize(
+    "kernel_state, state",
+    [("X", "gone"), ("Z", "zombie"), ("S", "running (S)")],
+)
+def test_proc_state_reads_the_kernel_state(monkeypatch, kernel_state, state):
+    _stub_probes(monkeypatch, [None], f"1 (a) b) {kernel_state} 0")
+
+    assert _proc_state(_NO_PID) == state
 
 
 @pytest.mark.parametrize(
