@@ -120,8 +120,6 @@ def _replace_master(
             else None
         )
         for i, (point, role) in enumerate(points):
-            if role == "nwell_body":
-                role = "nwell"
             conductor, label_layer = layers.get(role or "", (None, None))
             if conductor is None or label_layer is None:
                 source_layer = boxes[i]["layer"] if boxes else role

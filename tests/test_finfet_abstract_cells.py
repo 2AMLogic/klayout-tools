@@ -347,3 +347,35 @@ def test_parent_interface_reads_a_shared_child_before_its_own_abstraction(tmp_pa
         for line in out.read_text().splitlines()
         if line.startswith("X")
     ) == [["P0", "Z"], ["P1000", "A"]]
+
+
+def test_labelled_gate_stops_at_cut_and_well_uses_its_own_layer(tmp_path):
+    layout = kdb.Layout()
+    layout.dbu = 0.00025
+    top = layout.create_cell("TOP")
+    master = layout.create_cell("RAM")
+    top.insert(kdb.CellInstArray(master.cell_index(), kdb.Trans()))
+    # The well and gate labels have the same coordinates. The gate cut
+    # separates the right-hand parent route from the labelled left gate.
+    for layer, name in [(1, "WELL"), (7, "GATE")]:
+        master.shapes(layout.layer(layer, 0)).insert(kdb.Box(0, 0, 300, 60))
+        master.shapes(layout.layer(layer, 251)).insert(
+            kdb.Text(name, kdb.Trans(50, 30))
+        )
+    master.shapes(layout.layer(10, 0)).insert(kdb.Box(140, -20, 160, 80))
+    for layer, x, name in [(1, 40, "BIAS"), (7, 40, "CTRL"), (7, 240, "OTHER")]:
+        top.shapes(layout.layer(layer, 0)).insert(kdb.Box(x, 30, x + 20, 180))
+        top.shapes(layout.layer(layer, 251)).insert(
+            kdb.Text(name, kdb.Trans(x + 10, 150))
+        )
+    out = tmp_path / "top.spice"
+    run_extract(
+        _write(layout, tmp_path),
+        "asap7",
+        output=str(out),
+        abstract_cell_patterns=("RAM",),
+    )
+    lines = out.read_text().upper().splitlines()
+    pins = next(line.split()[2:] for line in lines if line.startswith(".SUBCKT RAM "))
+    nets = next(line.split()[1:-1] for line in lines if line.startswith("X"))
+    assert dict(zip(pins, nets, strict=True)) == {"GATE": "CTRL", "WELL": "BIAS"}
