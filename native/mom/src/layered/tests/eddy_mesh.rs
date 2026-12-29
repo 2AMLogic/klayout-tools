@@ -42,6 +42,7 @@ fn sweep(
             s_parameters: None,
             substrate_impedance_real_ohm: None,
             substrate_impedance_imag_ohm: None,
+            winding_two_port: None,
         })
         .collect();
     let mut points = points;
@@ -165,6 +166,7 @@ fn vertical_bars_and_conductors_inside_a_conductive_layer_are_refused() {
         s_parameters: None,
         substrate_impedance_real_ohm: None,
         substrate_impedance_imag_ohm: None,
+        winding_two_port: None,
     };
     let via = bar("via", [0.0, 0.0, 1.0, 2.0, 2.0, 11.0]);
     let grounded = medium(vec![layer(0.0, f64::INFINITY, EPS_OX)], true);

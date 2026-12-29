@@ -46,7 +46,11 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._jsonnum import is_int
-from ._verilog_params import chparam_lines, synthesize_source_lines
+from ._verilog_params import (
+    chparam_lines,
+    macro_blackbox_lines,
+    synthesize_source_lines,
+)
 from .synthesize_abc import synth_flags
 
 #: The memory outcome vocabulary, per module and overall. Fixed (a caller may
@@ -148,13 +152,7 @@ def memory_evidence_script_text(
                 f"tee -q -o {rel(library_cells_path)} select -list =A:blackbox"
             )
     lines += synthesize_source_lines(sources, defines, parameters, spell=rel)
-    for macro_input in macro_inputs:
-        reader = (
-            "read_liberty -lib"
-            if macro_input["source"] == "liberty"
-            else "read_verilog -lib"
-        )
-        lines.append(f"{reader} {rel(macro_input['path'])}")
+    lines += macro_blackbox_lines(macro_inputs, spell=rel)
     lines += chparam_lines(parameters or {}, hdl_toplevel)
     lines.append(f"hierarchy -check -top {hdl_toplevel}")
     lines.append(f"tee -q -o {blackbox_list_path} select -list =A:blackbox =A:whitebox")

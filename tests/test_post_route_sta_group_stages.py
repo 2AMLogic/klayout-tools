@@ -18,7 +18,8 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
-from klayout_tools.cli import main, sta_cmd
+from klayout_tools.cli import main
+from klayout_tools.cli.sta_group_stages_text import print_path_group_stages
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from klayout_tools.post_route_sta_group_stages import (
     GROUP_STAGES_BEGIN,
@@ -421,7 +422,7 @@ def test_print_text_renders_one_line_per_group_row(capsys):
         | {"stages": {"status": "unavailable", "reason": "why", "stages": None}}
     ]
 
-    sta_cmd._print_path_group_stages(block, indent="  ")
+    print_path_group_stages(block, indent="  ")
 
     gate = "path_group=gated clock"
     setup, hold = block["setup"][0], block["hold"][0]
@@ -435,8 +436,8 @@ def test_print_text_renders_one_line_per_group_row(capsys):
 
 
 def test_print_text_renders_the_reason_when_no_row_was_read(capsys):
-    sta_cmd._print_path_group_stages(_path_group_stages("no markers here"), indent="")
-    sta_cmd._print_path_group_stages(None, indent="")
+    print_path_group_stages(_path_group_stages("no markers here"), indent="")
+    print_path_group_stages(None, indent="")
 
     assert capsys.readouterr().out == (
         "path_group_stages: unavailable "

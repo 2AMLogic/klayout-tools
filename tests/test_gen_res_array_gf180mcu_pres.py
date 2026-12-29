@@ -32,6 +32,7 @@ import pytest
 from helpers.pdk_install_fixtures import make_install
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.cli import main
+from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
 from klayout_tools.gen_res_sab import _res_sab_geometry_um
 from klayout_tools.gen_res_width import _res_width_default
@@ -203,6 +204,50 @@ def test_only_gf180mcu_generic_changes_the_default_width(
     params = {"width_um": 0.42, **resolved}
     _res_width_default(raw, params, {"variant": variant})
     assert params["width_um"] == expected_um
+
+
+# --- the curated deck's own `PRES.*` rules (issue #11191) --------------------- #
+
+PRES_RULES = (
+    "pres.width.poly2.1",
+    "pres.space.poly2.1",
+    "pres.separation.comp.1",
+    "pres.separation.poly2.1",
+    "pres.enclosing.pplus.poly2.1",
+    "pres.enclosing.sab.poly2.1",
+    "pres.separation.sab.contact.1",
+    "pres.coverage.res_mk.1",
+)
+
+
+@SHAPES
+def test_curated_deck_reports_no_pres_rule(tmp_path, gf180mcu_root, extra):
+    """The curated deck checks `PRES.*` itself since issue #11191: the default
+    and folded cells add no `pres.*` finding to their `clean` status, with
+    every body rule checked rather than inapplicable."""
+    output, _ = _generate(tmp_path, gf180mcu_root, extra)
+
+    report = run_drc(str(output), "gf180mcu")
+
+    assert not {rule for rule in report["rule_counts"] if rule.startswith("pres.")}, (
+        report["rule_counts"]
+    )
+    assert set(PRES_RULES) <= set(report["coverage"]["rules_checked"])
+
+
+def test_curated_deck_reports_pres1_on_a_narrow_unit(tmp_path, gf180mcu_root):
+    """Negative control for the test above: an explicit 0.42um width is drawn
+    as asked and `PRES.1` fires once per unit, as the runset does."""
+    output, _ = _generate(tmp_path, gf180mcu_root, {"width_um": 0.42})
+
+    report = run_drc(str(output), "gf180mcu")
+
+    assert report["rule_counts"]["pres.width.poly2.1"] == 6
+    assert not {
+        r
+        for r in report["rule_counts"]
+        if r.startswith("pres.") and r != "pres.width.poly2.1"
+    }
 
 
 # --- the real runset (PRES.* / PP.9 / SB.*) ---------------------------------- #

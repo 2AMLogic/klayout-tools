@@ -7,7 +7,9 @@ oversized file the per-file size ratchet (``scripts/README.md``) does not
 let grow, so :func:`_lvs_reference_carries_supplies` -- the
 analog/full-custom branch's LVS half -- moved here together with the
 extension that issue gives it, keeping its signature (the optional third
-argument aside) and its behaviour.
+argument aside) and its behaviour. Issue #11147 adds the analog branch that
+reads it (:func:`_analog_branch_reason`) and the two reasons that branch
+renders.
 
 `docs/cli/erc.md` documents ``nets[].same_net_as`` as *the* way to declare a
 deliberate tie between a sub-block's supply port name and the assembly's
@@ -127,6 +129,63 @@ def _paired_through_same_net_as(
     return _closed_over_tie_groups(paired, same_net_as)
 
 
+#: Issue #2025: the LVS half of T1 item 11 is not proven -- with a PDN
+#: citation the same report's ``power_connectivity.status`` is not
+#: ``"match"`` (``"unchecked"`` satisfies item 4, not item 11); without one
+#: its ``net_correspondence`` does not pair every declared supply net to a
+#: reference-side net, so the supplies were not part of the compare.
+_REASON_LVS_SUPPLY_UNPROVEN = "lvs_supply_unproven"
+
+#: Issue #11147: the cited `klt lvs` report was produced with
+#: `--omit-net-correspondence`, so its ``net_correspondence`` is ``[]``
+#: because the rows were *dropped*, not because the compare paired nothing.
+#: Analog branch only -- the PDN branch reads ``power_connectivity``, which
+#: the compaction keeps. Kept distinct from :data:`_REASON_LVS_SUPPLY_UNPROVEN`
+#: because the remedy differs: cite an LVS report produced without the flag,
+#: never touch the netlist.
+_REASON_LVS_NET_CORRESPONDENCE_OMITTED = "lvs_net_correspondence_omitted"
+
+
+def _lvs_net_correspondence_omitted(envelope: dict[str, Any]) -> bool:
+    """Whether a `klt lvs` report dropped its ``net_correspondence[]`` rows
+    (``net_correspondence_omitted: true``, the echo of ``klt lvs
+    --omit-net-correspondence``, issue #11147) -- read off the report's own
+    echo, never inferred from an empty list, which a genuinely pairing-free
+    report (every ``"engine": "netgen"`` one included) also carries."""
+    return envelope.get("net_correspondence_omitted") is True
+
+
+def _analog_branch_reason(
+    envelope: dict[str, Any], supply_spec: dict[str, Any]
+) -> tuple[str | None, dict[str, Any]]:
+    """T1 item 11's **analog branch** -- without a `place-and-route`
+    citation (an analog block, or the doc's full-custom digital sub-case):
+    ``(None, {})`` when the cited LVS report proves the reference carried the
+    supply nets (:func:`_lvs_reference_carries_supplies`), otherwise the
+    ``reason`` that does not and the ``detail`` qualifying it.
+
+    A report compacted with ``klt lvs --omit-net-correspondence`` (issue
+    #11147) proves nothing here: its ``net_correspondence`` is ``[]``
+    because the rows were *dropped*, so reading it as "the supplies never
+    paired" would render :data:`_REASON_LVS_SUPPLY_UNPROVEN` and send the
+    reader to fix a netlist that is not at fault. It renders
+    :data:`_REASON_LVS_NET_CORRESPONDENCE_OMITTED` instead, the report's own
+    ``net_correspondence_count`` under ``detail``, so the remedy the reason
+    names -- cite an uncompacted report -- is the right one. The PDN branch
+    is untouched: it reads ``power_connectivity``, which the compaction keeps.
+    """
+    if _lvs_net_correspondence_omitted(envelope):
+        return _REASON_LVS_NET_CORRESPONDENCE_OMITTED, {
+            "net_correspondence_omitted": True,
+            "net_correspondence_count": envelope.get("net_correspondence_count"),
+        }
+    if _lvs_reference_carries_supplies(
+        envelope, supply_spec["supply_nets"], supply_spec["same_net_as"]
+    ):
+        return None, {}
+    return _REASON_LVS_SUPPLY_UNPROVEN, {}
+
+
 def _lvs_reference_carries_supplies(
     envelope: dict[str, Any],
     supply_nets: list[str],
@@ -195,7 +254,16 @@ def _lvs_reference_carries_supplies(
     :func:`_paired_through_same_net_as`. ``None``, or a spec declaring no
     tie, is the pre-#9563 reading: every declared name must pair under
     itself.
+
+    **A compacted report proves nothing** (issue #11147): one produced with
+    ``klt lvs --omit-net-correspondence`` carries ``net_correspondence:
+    []`` because its rows were *dropped*, and that is ``False`` whatever
+    the supplies -- never a reading of the empty list, which for no declared
+    supply would otherwise pass vacuously. The caller names that case with
+    its own reason (:func:`_analog_branch_reason`).
     """
+    if _lvs_net_correspondence_omitted(envelope):
+        return False
     if (envelope.get("options") or {}).get("power_connectivity") is False:
         return False
     paired: set[str] = set()

@@ -42,7 +42,14 @@ def _cap_parallel_layout(
     The via grid is ``top_via_pitch_um`` apart (``0.0`` = twice the drawn via
     side), inset :data:`CAP_PARALLEL_VIA_EDGE_INSET_UM` from the plate edge and
     centred on the plate, so every unit has the same grid and the strap is one
-    rectangle at the plate's mid-height."""
+    rectangle over all of them.
+
+    ``cells`` may be a single row or any ``sites`` grid (issue #11775). The
+    bottom plate spans the grid's bounding box, vacant positions included, and
+    the one strap rectangle spans every via grid, so no row or unit can be left
+    open and the top metal has no notches between rows. It also crosses the
+    gaps between units over the bottom plate, a small parasitic between the
+    same two nets."""
     margin = max(CAP_BOTTOM_PLATE_MARGIN_UM, bottom_plate_margin_min_um)
     via_side = max(CONTACT_SIZE_UM, top_via_min_w_um)
     pad_side = max(via_side + 2 * ENCLOSURE_MARGIN_UM, top_via_metal_min_w_um)
@@ -53,36 +60,38 @@ def _cap_parallel_layout(
     nx = max(1, int(room_x / pitch + 1e-9) + 1)
     ny = max(1, int(room_y / pitch + 1e-9) + 1)
 
-    bank_w = cells[-1]["x0_um"] + unit["total_w_um"]
-    bottom_h = unit["total_h_um"]
+    centres = [
+        (c["x0_um"] + unit["total_w_um"] / 2.0, c["y0_um"] + unit["total_h_um"] / 2.0)
+        for c in cells
+    ]
+    bank_w = max(c["x0_um"] for c in cells) + unit["total_w_um"]
+    bottom_h = max(c["y0_um"] for c in cells) + unit["total_h_um"]
     cy = bottom_h / 2.0
     half = via_side / 2.0
     vias: list[tuple[float, float, float, float]] = []
     top_plates: list[tuple[float, float, float, float]] = []
-    for c in cells:
-        ucx = c["x0_um"] + unit["total_w_um"] / 2.0
+    for c, (ucx, ucy) in zip(cells, centres, strict=True):
         top_plates.append(
             (
                 c["x0_um"] + margin,
-                margin,
+                c["y0_um"] + margin,
                 c["x0_um"] + margin + plate_w_um,
-                margin + plate_h_um,
+                c["y0_um"] + margin + plate_h_um,
             )
         )
         for ix in range(nx):
             for iy in range(ny):
                 vx = ucx + (ix - (nx - 1) / 2.0) * pitch
-                vy = cy + (iy - (ny - 1) / 2.0) * pitch
+                vy = ucy + (iy - (ny - 1) / 2.0) * pitch
                 vias.append(_snap_square_box_um(vx, vy, half, _GRID_DBU_UM))
-    first_cx = cells[0]["x0_um"] + unit["total_w_um"] / 2.0
-    last_cx = cells[-1]["x0_um"] + unit["total_w_um"] / 2.0
+    xs, ys = zip(*centres, strict=True)
     grid_half_w = ((nx - 1) * pitch) / 2.0 + half + enc
     grid_half_h = ((ny - 1) * pitch) / 2.0 + half + enc
     strap = (
-        first_cx - grid_half_w,
-        cy - grid_half_h,
-        last_cx + grid_half_w,
-        cy + grid_half_h,
+        min(xs) - grid_half_w,
+        min(ys) - grid_half_h,
+        max(xs) + grid_half_w,
+        max(ys) + grid_half_h,
     )
 
     cxb = bank_w / 2.0
