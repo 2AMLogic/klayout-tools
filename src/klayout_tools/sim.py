@@ -116,11 +116,11 @@ from . import (
     sim_homotopy,
     sim_injected,
     sim_list_report,
-    sim_mc_frozen_stat,
     sim_mismatch_declarations,
     sim_mismatch_scale,
     sim_mismatch_sensitivity,
     sim_model_bins,
+    sim_model_warnings,
     sim_noise,
     sim_noise_mechanism,
     sim_noise_spectrum,
@@ -668,7 +668,7 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "mismatch_scale_unreached_family",
         # Report-level (top-level `diagnostics[]`, #9441 and #9655); warnings.
         "mc_no_spread",
-        sim_mc_frozen_stat.FROZEN_STAT_CODE,
+        *sim_model_warnings.CODES,
         # Report-level (top-level `diagnostics[]`, issue #6720); a warning.
         "batch_convergence_all_failed",
         # Report-level (`diagnostics[]`, #9463): near-miss supply_v key over
@@ -2372,8 +2372,8 @@ def _prepare_sim_request(
         netlist_path, corner_points, library_context
     )
     report_warnings = _validate_supply_override_targets(*checked)
-    # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
-    report_warnings += sim_mc_frozen_stat.warnings_for(
+    # Issues #9655 and #11914: static model-library checks ride the same list.
+    report_warnings += sim_model_warnings.warnings_for(
         request, request_dir, corner_points, provenance_pdk, repo_root, netlist_path
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
