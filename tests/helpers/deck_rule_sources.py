@@ -34,7 +34,7 @@ _NON_DRC = {
         "gf180mcu_untranscribed",
         "variant_rules",
     },
-    "sg13cmos5l": {"sg13cmos5l_unmodeled"},
+    "sg13cmos5l": {"sg13cmos5l_moscap", "sg13cmos5l_unmodeled"},
     "sg13g2": {
         "sg13g2_inductor",
         "sg13g2_parasitics",

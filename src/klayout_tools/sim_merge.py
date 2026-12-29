@@ -93,6 +93,7 @@ _SPEC_FIELDS = (
     "derived_from",
     "spec_row",
     "case",
+    "on_absent",
 )
 
 

@@ -26,6 +26,7 @@ from .sim_measurement_grading import (
     _INCONCLUSIVE_STATUS,
     _evaluate_limits,
 )
+from .sim_on_absent import distrusts_measurements
 
 
 def _quantile_key(percentile: float) -> str:
@@ -264,7 +265,7 @@ def _monte_carlo_rollup(
         conclusive = [
             (c, m)
             for c, m in pairs
-            if c.get("status") != _INCONCLUSIVE_STATUS
+            if not distrusts_measurements(c)
             and m["status"] not in (_INCONCLUSIVE_STATUS, _ABSENT_STATUS)
         ]
         values = [m["value"] for _, m in conclusive if m["value"] is not None]

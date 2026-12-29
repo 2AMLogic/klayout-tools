@@ -210,7 +210,7 @@ def _build_report(
     elapsed_s: float,
     counterexample: dict[str, Any] | None,
     diagnostics: list[dict[str, str]],
-    script_path: str,
+    script_path: str | None,
     netlist_path: str,
     log_path: str,
     resume: dict[str, Any] | None = None,
