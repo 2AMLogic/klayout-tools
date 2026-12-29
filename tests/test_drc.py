@@ -8309,13 +8309,10 @@ def _antenna_layout(tmp_path, name, *, protection: bool, width_dbu: int = 400):
 
 def test_run_drc_full_coverage_is_an_unconditional_clean(tmp_path):
     """Control: every rule that applies to the drawn geometry ran, so the
-    rollup row is `full` -- an earned, *unconditional* `clean` at exit 0.
-
-    The sky130 deck's other 50 rules are inapplicable here rather than
-    skipped (this stream draws none of the layers they constrain), and
-    inapplicable work never makes an otherwise complete run partial. Before
-    #2110 they were all recorded as skipped *requests*, which is what would
-    have made this -- and every other ordinary run -- `partial`.
+    rollup row is `full` -- an earned, *unconditional* `clean` at exit 0. The
+    deck's other rules are inapplicable rather than skipped (this stream draws
+    none of their layers), and inapplicable work never makes a complete run
+    partial; before #2110 they were skipped *requests*, making it `partial`.
     """
     from klayout_tools.coverage import (
         coverage_qualification_reason,
@@ -8330,9 +8327,12 @@ def test_run_drc_full_coverage_is_an_unconditional_clean(tmp_path):
     assert coverage_state(report) == "full"
     assert report["coverage"]["skipped"] == []
     assert report["coverage"]["inapplicable"]  # the rules with nothing to check
-    # Absent layers, except diff.angle.2: no diff inside `areaid_en & uhvi` (#10366).
+    # Absent layers, except the two rules whose layers are drawn but never together:
+    # diff.angle.2 (no diff in `areaid_en & uhvi`, #10366), licon.enclosed.npc.1
+    # (no licon on poly, #11397). Both have an empty checked region instead.
     assert all(
-        record["reason"] == "no_applicable_geometry" or record["id"] == "diff.angle.2"
+        record["reason"] == "no_applicable_geometry"
+        or record["id"] in ("diff.angle.2", "licon.enclosed.npc.1")
         for record in report["coverage"]["inapplicable"]
     )
     rollup = coverage_rollup(report)
@@ -10270,8 +10270,8 @@ def test_run_drc_gf180mcu_coverage_names_unmodeled_thick_metal_families(tmp_path
 
     assert {"MT30.1a", "MT30.2", "MT30.3", "MT30.4", "MSLOT.1"} <= set(unmodeled)
     assert "MT30.1a" not in run_drc(str(path), "sky130")["coverage"]["unmodeled_rules"]
-    # Issue #3968 ids are disclosed; V2.3d/V2.4c left the list with #10348.
-    assert {"M2.2b", "CO.6a", "CO.6b", "V2.3c", "V2.4b"} <= set(unmodeled)
+    listed, modeled = {"M2.2b", "V2.3c", "V2.4b"}, {"CO.6a", "CO.6b", "V2.3d", "V2.4c"}
+    assert listed <= set(unmodeled) and not modeled & set(unmodeled)  # 3968/10348/11309
     assert "M2.2b" not in run_drc(str(path), "sky130")["coverage"]["unmodeled_rules"]
 
 

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+from ..gen_npc import declare_npc_params
 from ._common_params import declare_cut_and_metal_params, declare_dummy_marker_params
 from ._res_array_attrs import _ResArrayAttrs, declare_res_flavor_params
 
@@ -78,6 +79,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _DEFAULT_RES_FLAVOR,
         _MAX_RES_FLAVOR_LAYERS,
         _clamp_cut_boxes,
+        _draw_pcell_npc,
         _insert_boxes,
     )
     from klayout_tools.gen_res_head import _res_flavor_mask_boxes_um
@@ -350,6 +352,9 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     default=0.0,
                     hidden=True,
                 )
+            # Appended for the same reason (issue #11397): the npc a poly
+            # licon needs on sky130 (licon.15), absent for metal_level.
+            declare_npc_params(self, kdb)
 
         def display_text_impl(self) -> str:
             return (
@@ -451,5 +456,11 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.contact_fixed_size_um,
                 self.mfg_grid_um,
             )
+
+            # Issue #11397: cap every end contact on the poly body with npc
+            # (sky130 licon.15), after the clamp so it is the drawn cut that
+            # is enclosed. The precision flavours' whole-unit npc box
+            # (issue #3077) already covers theirs; this merges into it.
+            _draw_pcell_npc(self, li_contact, li_poly, dbu)
 
     return {"res_array": _ResArrayPCell}

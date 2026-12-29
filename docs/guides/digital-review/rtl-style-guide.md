@@ -64,9 +64,9 @@ on top of this table.
 
 ## 6. Flow compatibility
 
-Local addition (not ported from booley). These three rules exist because
+Local addition (not ported from booley). These four rules exist because
 each one produces RTL that synthesizes cleanly and then fails — or silently
-wastes area — downstream in `klt place-and-route`. Each failure is
+wastes area, or silently floats — downstream in `klt place-and-route`. Each failure is
 deterministic, invisible until place-and-route, and recurs for every RTL
 block that carries the construct.
 
@@ -75,13 +75,17 @@ block that carries the construct.
 | No `signed` port or wire declarations (`output signed [15:0] sample;`, `wire signed [7:0] mid;`) — use `$signed()` casts at the two or three places arithmetic actually needs them. Yosys preserves the `signed` qualifier through to its emitted netlist, and OpenSTA's Verilog reader (`klt place-and-route`'s floorplan stage) rejects the keyword outright: `[ERROR STA-0171] <netlist> line N, syntax error`, pointing at a generated file you did not write | CRITICAL |
 | No Verilog `function`s in synthesizable code — write ROMs and decoders as `always @*` case blocks instead. A function's argument wire is what gets left dangling and assigned `x` by yosys (`assign \data_len$func$…o = 5'hxx;`); OpenSTA reads that bare `x` constant as an empty net it types `GROUND` (conventionally `zero_`), and TritonRoute refuses it: `[ERROR DRT-0305] Net zero_ of signal type GROUND is not routable by TritonRoute`. This one costs a **full route attempt** to discover — floorplan, placement and CTS all succeed first | CRITICAL |
 | No `integer` loop variables in synthesizable code — use a sized `genvar` or an explicit fixed-width sum. An `integer` survives synthesis as a 32-bit wire driven entirely by tie cells (one real run: 36 wasted `conb_1` instances). Not a hard failure — pure wasted area, and invisible unless you read the netlist | MAJOR |
+| Every input port of every instantiation is connected or tied on purpose — `leaf u_leaf(.a(a), .b(1'b0), .y(y));`, never a port left out of the list and never `.b()`. Yosys elaborates an unconnected input as a constant `x` driver, so nothing in synthesis complains (its own `check -assert` passes) and the netlist keeps the instance without the port; OpenROAD links the pin unconnected, routes every other net and reports `unrouted_net_count: 0` while the pin floats. Invisible until a four-state gate simulation reads `x` on every reader of that net | CRITICAL |
 
 `klt` defends against the first two rather than relying on them: `klt
 synthesize` strips `signed` declarations from its emitted netlist and runs
 `setundef -zero` ahead of its `hilomap` tie-cell pass so no bare `x`
 constant survives, and `klt place-and-route` rejects either construct up
 front, naming the construct and its netlist line, rather than passing
-OpenSTA's or TritonRoute's raw error through. Following these rules is still
+OpenSTA's or TritonRoute's raw error through. For the fourth, `klt
+synthesize` reports every open input as `structural.open_inputs` (exit `3`)
+and `klt place-and-route` refuses the netlist before any stage, naming the
+instance and the port. Following these rules is still
 better: the netlist stays readable, the area stays honest, and RTL that
 obeys them needs no post-editing in any flow.
 

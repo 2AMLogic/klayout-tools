@@ -204,6 +204,7 @@ import subprocess
 import sys
 from typing import Any
 
+from . import _verilog_top
 from ._artifact_envelope import ANCHOR_CWD as ANCHOR_CWD
 from ._artifact_envelope import RepoRoot, hashed_output_envelope
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
@@ -470,26 +471,11 @@ def _resolve_testbench(
         testbench.get("search_path"), request_dir, module, require_module=require_module
     )
 
-    testcase = testbench.get("testcase")
-    if testcase is not None:
-        if isinstance(testcase, str):
-            if not testcase:
-                raise FunctionalVerificationError(
-                    "request.testbench.testcase must be a non-empty string when given"
-                )
-        elif isinstance(testcase, list):
-            if not testcase or not all(
-                isinstance(entry, str) and entry for entry in testcase
-            ):
-                raise FunctionalVerificationError(
-                    "request.testbench.testcase array entries must be non-empty strings"
-                )
-        else:
-            raise FunctionalVerificationError(
-                "request.testbench.testcase must be a string, an array of "
-                "strings, or null"
-            )
-
+    testcase = _verilog_top.testcase(
+        testbench.get("testcase"),
+        "request.testbench.testcase",
+        FunctionalVerificationError,
+    )
     return module, module_dirs, testcase
 
 
@@ -868,19 +854,17 @@ def _write_initial_state_shim(
 
 
 def _resolve_source_defines(
-    options: Any, sources: list[str], request_dir: str
+    options: Any, sources: list[str], request_dir: str, moved: dict | None = None
 ) -> dict[str, dict[str, str | None]]:
     """Validate ``request.options.source_defines`` (issue #3290) and return it
-    keyed by the **resolved absolute path** of the ``request.sources`` entry
-    it names (``{}`` when omitted).
-
-    Each key must name an entry of ``request.sources`` (matched after the same
-    path resolution :func:`_resolve_sources` applies); each value is validated
-    like ``options.defines``. The defines apply to that one source only, via a
-    generated wrapper (:func:`_write_scoped_define_wrappers`), so a vendor
-    hard-macro model can take ``FUNCTIONAL`` while the PDK std-cell sources --
-    and the ``options.sdf`` + global ``FUNCTIONAL`` rejection that protects
-    them -- are untouched.
+    keyed by the **resolved absolute path** of the compiled source it names
+    (``{}`` when omitted). Each key must name a ``request.sources`` entry
+    (resolved as :func:`_resolve_sources` does); ``moved`` carries an entry that
+    ``request.pdk`` folded into a cell model onto that model (#11760). Values
+    are validated like ``options.defines`` and apply to that one source, via a
+    wrapper (:func:`_write_scoped_define_wrappers`), so a hard-macro model can
+    take ``FUNCTIONAL`` while the PDK std-cell sources -- and the
+    ``options.sdf`` + global ``FUNCTIONAL`` rejection -- are untouched.
     """
     raw = (options or {}).get("source_defines") if isinstance(options, dict) else None
     if raw is None:
@@ -899,7 +883,7 @@ def _resolve_source_defines(
         path = os.path.abspath(
             _rpath(key, request_dir, "request.options.source_defines key")
         )
-        if path not in sources:
+        if (path := (moved or {}).get(path, path)) not in sources:
             raise FunctionalVerificationError(
                 f"request.options.source_defines names '{key}', which is not "
                 f"an entry of request.sources"
@@ -920,7 +904,7 @@ def _resolve_source_defines(
                     f"request.options.source_defines[{key!r}][{name!r}] must "
                     f"be a string or null -- got a {type(define_value).__name__}"
                 )
-        resolved[path] = value
+        resolved[path] = {**resolved.get(path, {}), **value}
     return resolved
 
 
@@ -1082,10 +1066,13 @@ def _resolve_parameters(parameters: Any) -> dict[str, Any]:
     return parameters
 
 
-def _resolve_env(env: Any, *, verilog_top: bool = False) -> dict[str, str]:
+def _resolve_env(
+    env: Any, *, verilog_top: bool = False, where: str = "request.env"
+) -> dict[str, str]:
     """Validate the optional ``request.env`` object and return it unchanged
     (or ``{}`` when omitted). ``verilog_top`` rejects a non-empty env: the
-    Verilog-bench path has no cocotb test process to apply it to.
+    Verilog-bench path has no cocotb test process to apply it to. ``where``
+    names the field in errors (a ``testbench.runs[i].env``, issue #11696).
 
     Forwarded to ``Runner.test(extra_env=...)`` so the cocotb test process
     sees each entry in ``os.environ`` (issue #4338). Echoed verbatim as
@@ -1095,20 +1082,20 @@ def _resolve_env(env: Any, *, verilog_top: bool = False) -> dict[str, str]:
         return {}
     if not isinstance(env, dict):
         raise FunctionalVerificationError(
-            "request.env must be a JSON object (string key -> string value)"
+            f"{where} must be a JSON object (string key -> string value)"
         )
 
     for key, value in env.items():
         if not isinstance(key, str) or not key or "=" in key:
             raise FunctionalVerificationError(
-                "request.env keys must be non-empty strings without '='"
+                f"{where} keys must be non-empty strings without '='"
             )
         if not isinstance(value, str):
             raise FunctionalVerificationError(
-                f"request.env[{key!r}] must be a string -- got a {type(value).__name__}"
+                f"{where}[{key!r}] must be a string -- got a {type(value).__name__}"
             )
 
-    _reject_env_pythonpath(env)
+    _reject_env_pythonpath(env, where)
 
     if verilog_top and env:
         raise FunctionalVerificationError(
@@ -1697,10 +1684,13 @@ def run_functional_verification(
     defines = {**run_inputs.pdk_defines, **defines}
     _check_verilog_top_sdf(verilog_tb, sdf, request_doc.get("parameters"))
     initial_state = _resolve_initial_state(options, engine, request_dir)
+    runs = resolve_runs(request_doc["testbench"], options)
     parameters = _resolve_parameters(request_doc.get("parameters"))
     env = _resolve_env(request_doc.get("env"), verilog_top=verilog_tb is not None)
     tools = _resolve_requires_tools(request_doc.get("requires_tools"), env)
-    source_defines = _resolve_source_defines(options, sources, request_dir)
+    source_defines = _resolve_source_defines(
+        options, sources, request_dir, run_inputs.moved_sources
+    )
 
     build_dir = os.path.join(output_dir, f"sim_build_{engine}")
     results_xml = os.path.join(output_dir, f"results_{engine}.xml")
@@ -1829,13 +1819,17 @@ def run_functional_verification(
         log_path=build_log,
         waves=trace_requested,
     )
-    run_specs = _initial_state_run_specs(
+    run_specs = resolve_run_specs(
+        runs,
         initial_state,
-        [*sdf_vvp_args, *plusargs],
+        testcase=testcase,
+        plusargs=plusargs,
+        env=env,
         engine=engine,
         output_dir=output_dir,
         results_xml=results_xml,
         test_log=test_log,
+        vvp_args=sdf_vvp_args,
     )
     for spec in timing_check_runs(sdf, build_dir, run_specs):
         _run_spec_test(
@@ -1845,13 +1839,13 @@ def run_functional_verification(
             module=module,
             module_dirs=module_dirs,
             hdl_toplevel=build_hdl_toplevel,
-            testcase=testcase,
+            testcase=spec.get("testcase", testcase),
             random_seed=random_seed,
             build_dir=build_dir,
             test_dir=output_dir,
             timescale=timescale,
             parameters=parameters,
-            extra_env=env,
+            extra_env=spec.get("env", env),
             waves=trace_requested,
         )
     results_xml = run_specs[0]["results_xml"]
@@ -1868,7 +1862,7 @@ def run_functional_verification(
         sdf_pre_dropped_arcs,
     )
 
-    tests, (passed_count, failed_count, skipped_count), run_reports = (
+    tests, (passed_count, failed_count, skipped_count), run_reports, runs_reports = (
         _collect_run_results(
             run_specs,
             engine=engine,
@@ -1934,6 +1928,7 @@ def run_functional_verification(
                 "initial_state": _initial_state_echo(
                     initial_state, initial_state_info, run_reports, repo_root
                 ),
+                "runs": None if runs is None else runs_reports,
                 # `null` identifies an unannotated run (issue #1002).
                 # `annotated: true` means there were no actionable diagnostics.
                 # `partial` flags benign exclusions such as Icarus dropping
@@ -1992,6 +1987,11 @@ from .functional_verification_mutation_variant import (  # noqa: E402, F401
 )
 from .functional_verification_run_results import (  # noqa: E402
     _collect_run_results,
+)
+from .functional_verification_runs import (  # noqa: E402, F401
+    reject_runs_with_mutations,
+    resolve_run_specs,
+    resolve_runs,
 )
 from .functional_verification_search_path import (  # noqa: E402
     _reject_env_pythonpath,

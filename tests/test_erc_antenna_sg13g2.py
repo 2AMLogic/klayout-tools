@@ -278,3 +278,30 @@ def test_cli_text_output_names_why_evidence_is_unavailable(tmp_path, capsys):
 
     out = capsys.readouterr().out
     assert "antenna_diode=unavailable (active_layer_not_activ)" in out
+
+
+@pytest.mark.parametrize(
+    ("metal_um2", "max_ratio", "gate_verdict", "metal_verdict"),
+    [(250.0, 5.0, "violate", "pass"), (20500.0, 10.0, "pass", "violate")],
+)
+def test_credit_composes_with_the_gate_perimeter_rule(
+    tmp_path, metal_um2, max_ratio, gate_verdict, metal_verdict
+):
+    """(#11774) The gate level keeps its own limit and is never a jump target."""
+    gate_antenna = {"thickness_um": 1.0, "max_ratio": max_ratio, "source": "test"}
+    spec = _spec_dict(gate_antenna=gate_antenna)
+    report = _case(tmp_path, spec=spec, metal_um2=metal_um2)
+
+    gate_level = _level(report, "GatPoly")
+    assert gate_level["antenna_ratio"] == pytest.approx(6.4)
+    assert gate_level["antenna_ratio_max"] == max_ratio
+    assert gate_level["verdict"] == gate_verdict
+    metal = _level(report)
+    assert metal["antenna_ratio_max"] == 20000.0
+    assert metal["verdict"] == metal_verdict
+    if metal_verdict == "violate":
+        assert metal["remedy"]["type"] == "area_reduction"
+    else:
+        assert gate_level["remedy"]["type"] == "perimeter_reduction"
+    assert _gate(report)["antenna_verdict"] == "violate"
+    assert report["status"] == "violations"

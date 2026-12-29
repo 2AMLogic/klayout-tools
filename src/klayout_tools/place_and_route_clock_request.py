@@ -2,7 +2,8 @@
 single-clock shorthand (``clock_port`` / ``clock_period_ns``, and issue
 #11014's ``clock_duty_pct``), the ``constraints.clocks`` root list with its
 asynchronous ``clock_groups``, and -- in ``klt sta``'s shape, so the two verbs
-accept the same request -- ``generated_clocks`` and the per-port I/O delays.
+accept the same request -- ``generated_clocks``, the per-port I/O delays and
+the boundary data constraints (:mod:`klayout_tools.place_and_route_boundary`).
 Every refusal is this verb's own request error naming the field, raised before
 OpenROAD launches.
 
@@ -19,6 +20,10 @@ from . import _sta_generated_clocks as _generated
 from ._jsonnum import is_finite_number
 from ._sta_clock_domains import clock_fall_ns
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_boundary import (
+    BOUNDARY_CONSTRAINT_KEYS,
+    validate_boundary_constraints,
+)
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_io_delays import validate_io_delays
 from .post_route_sta_errors import PostRouteStaError
@@ -34,6 +39,7 @@ CLOCK_CONSTRAINT_KEYS = frozenset(
         "generated_clocks",
         "input_delays",
         "output_delays",
+        *BOUNDARY_CONSTRAINT_KEYS,
     }
 )
 
@@ -170,4 +176,9 @@ def validate_clock_constraints(constraints: dict[str, Any]) -> ClockConstraints:
     generated = _generated_clocks(constraints, clocks.ports)
     clocks = replace(clocks, generated=generated) if generated else clocks
     input_delays, output_delays = validate_io_delays(constraints, clocks)
-    return replace(clocks, input_delays=input_delays, output_delays=output_delays)
+    return replace(
+        clocks,
+        input_delays=input_delays,
+        output_delays=output_delays,
+        boundary=validate_boundary_constraints(constraints, clocks.ports),
+    )

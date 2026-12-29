@@ -347,6 +347,15 @@ def _print_antenna_tables_omitted(report: dict) -> None:
         )
 
 
+def _print_unevaluated_gate_rules(report: dict) -> None:
+    """Name an unevaluated ``--pdk`` gate-layer rule (issue #11774)."""
+    for entry in report.get("antenna_rules_not_evaluated") or []:
+        print(
+            f"antenna rule not evaluated: {entry['rule']} "
+            f"on {escaped(entry['layer'])} ({entry['reason']})"
+        )
+
+
 def _print_compact_note(report: dict) -> None:
     """The ``--compact`` note (issue #2965), printed only when the payload
     carries the top-level ``compact`` block."""
@@ -385,12 +394,12 @@ def _print_text(report: dict) -> None:
     print(f"gate_role: {escaped(report['gate_role'])}")
     _print_gate_count(report)
     _print_compact_note(report)
+    _print_unevaluated_gate_rules(report)
 
     for gate in report["gates"]:
         print()
         label = gate["net"] if gate["net"] else gate["gate_id"]
-        # (issue #9453) A declared-supply gate is exempt from grading; say
-        # so on the gate line rather than leaving a bare `unchecked`.
+        # (issue #9453) An exempt gate says why, not just `unchecked`.
         exemption = gate.get("antenna_exemption")
         exempt = (
             f" antenna_exemption={exemption['reason']} "

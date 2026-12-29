@@ -22,7 +22,8 @@ from klayout_tools.equiv_fsm_reset import (
     _analysis_lines,
     _proof_lines,
 )
-from klayout_tools.equiv_opaque import CutPlan, _dump_lines
+from klayout_tools.equiv_opaque import CutPlan
+from klayout_tools.equiv_opaque_scripts import dump_lines
 from klayout_tools.equiv_opaque_sources import capture_declarations, probe_reads
 from klayout_tools.equiv_paths import (
     engine_run_kwargs,
@@ -273,7 +274,7 @@ def test_opaque_planning_lines_quote_their_work_files(tmp_path):
     work = tmp_path / "work dir"
     work.mkdir()
     dumps = (str(work / "plan_gold.json"), str(work / "plan_gold.il"))
-    assert _dump_lines(dumps) == [
+    assert dump_lines(dumps) == [
         f'write_json "{dumps[0]}"',
         f'write_rtlil "{dumps[1]}"',
     ]
