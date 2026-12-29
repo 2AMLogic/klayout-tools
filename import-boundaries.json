@@ -370,6 +370,7 @@
         "klayout_tools.equiv_replay_backends",
         "klayout_tools.equiv_replay_testbench",
         "klayout_tools.equiv_report",
+        "klayout_tools.equiv_request",
         "klayout_tools.equiv_rerun",
         "klayout_tools.equiv_reset_start",
         "klayout_tools.equiv_resume_inputs",
