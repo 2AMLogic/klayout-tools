@@ -970,6 +970,7 @@
         "klayout_tools.lvs_base",
         "klayout_tools.lvs_checkpoint",
         "klayout_tools.lvs_body",
+        "klayout_tools.lvs_body_hierarchy",
         "klayout_tools.lvs_ignore_devices",
         "klayout_tools.lvs_combine",
         "klayout_tools.lvs_combine_attempts",

@@ -8750,16 +8750,29 @@ field:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `status` | string | `"verified"` — a deck was given, at least one MOS device was eligible for the check, and every inspected MOS body terminal in the layout's top circuit resolved to a real drawn/derived net (`inspected_count` states how many were examined, so a `"verified"` is self-evidencing rather than inferred from the absence of findings). `"unverified"` — at least one inspected terminal did not (the `device.body_unverified` condition above). `"unchecked"` — this run verified nothing about the bodies: either no `request.layout.deck` was given (the pre-extracted `request.layout.netlist` form, so nothing establishes this layout's tap convention), or the layout's top circuit extracted **no** MOS device eligible for the check (issue #5749 — e.g. a passives-only layout, or a `compare_mos_flavour` run whose flavoured classes are the only ones present is now inspected rather than skipped, so this arm fires mainly for genuinely device-less layouts); the `reason` names which. |
+| `status` | string | `"verified"` — a deck was given, at least one MOS device was eligible for the check, and every inspected MOS body terminal under the layout's selected top circuit resolved to a real drawn/derived net (`inspected_count` states how many were examined, so a `"verified"` is self-evidencing rather than inferred from the absence of findings). `"unverified"` — at least one inspected terminal did not (the `device.body_unverified` condition above). `"unchecked"` — this run verified nothing about the bodies: either no `request.layout.deck` was given (the pre-extracted `request.layout.netlist` form, so nothing establishes this layout's tap convention), or neither the layout's selected top circuit nor any subcircuit it instantiates holds a MOS device eligible for the check (issue #5749 — e.g. a passives-only layout, or a `compare_mos_flavour` run whose flavoured classes are the only ones present is now inspected rather than skipped, so this arm fires mainly for genuinely device-less layouts); the `reason` names which. |
 | `reason` | string \| `null` | Why the question could not be answered, for `status: "unchecked"`; `null` otherwise. |
 | `device_classes` | array\<string\> | The extracted device-class names with unverified bodies (e.g. `["nfet"]`, a flavoured class such as `"nfet__nvt"` when `options.compare_mos_flavour` is on), sorted. Empty for `"verified"`/`"unchecked"`. |
-| `device_count` | integer | Total unverified device count across those classes. `0` for `"verified"`/`"unchecked"`. |
-| `inspected_count` | integer | Issue #5749. How many MOS devices the body check actually examined, across all eligible classes (generic and flavoured). Present in every branch — `0` for `"unchecked"` — so `"verified"` states its own coverage instead of a consumer inferring it from the absence of findings. |
+| `device_count` | integer | Total unverified device count across those classes, one per device placement (see below). `0` for `"verified"`/`"unchecked"`. |
+| `inspected_count` | integer | Issue #5749. How many MOS device placements the body check actually examined, across all eligible classes (generic and flavoured). Present in every branch — `0` for `"unchecked"` — so `"verified"` states its own coverage instead of a consumer inferring it from the absence of findings. |
 | `findings` | array\<object\> | One `{"class", "device_count"}` entry per affected device class, class-sorted. |
 | `finding_count` | integer | `len(findings)`. |
 
 It is rendered from the *same* determination as the `device.body_unverified`
 warnings above, so the two can never disagree.
+
+**Which devices are counted (issue #12083).** The selected top circuit's own
+devices and the devices of every subcircuit it instantiates, at any depth, in
+the layout netlist as prepared for the compare. A device is counted once per
+*placement*: a cell holding two MOS devices and instantiated three times
+contributes six. A circuit definition the top does not reach contributes
+nothing. Each placement's body is judged by the net it reaches after following
+pins up the hierarchy, so a leaf net wired to the parent's substrate global is
+the substrate global, whatever the leaf calls it. A net that never leaves its
+subcircuit is judged by its own label. The tallies therefore match what
+`options.flatten_layout` gives when both modes retain the same devices and body
+connectivity. These counts are independent of `counts.devices`, which stays a
+count of the top circuit's own devices.
 
 **It also agrees with `klt pex`'s `body_bias` block** (issue #2048). Both
 now apply the same per-device test to the same layout — a PMOS body on an
