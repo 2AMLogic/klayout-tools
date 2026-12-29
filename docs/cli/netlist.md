@@ -796,11 +796,15 @@ directory is not on `XSCHEM_LIBRARY_PATH`: the entry names the directory
 xschem fell back to. `klt netlist` does not change how xschem resolves an
 include, and does not recover an order from the file.
 
-Two cases get no entry. xschem prints `has_included_subcircuit: <symbol>: no
-matching .subckt found in spice_sym_def. Ignore` when the file opens but holds
-no `.subckt` of the symbol's name; it keeps the symbol's pin order there too,
-and that report is not read. Under `--backend batch` the client's payload
-carries no `warnings`, so the entry does not reach the caller.
+If xschem opens the file and finds no `.subckt` matching the symbol's name,
+it prints `has_included_subcircuit: <symbol>: no matching .subckt found in
+spice_sym_def. Ignore` and keeps the symbol's pin order. This case produces
+no `include_not_opened` warning.
+
+Under `--backend batch`, the client forwards the runner's `warnings` unchanged
+in generate and `--check` modes. If the runner reports `include_not_opened`,
+the client prints its message on stderr. Its `file` field names the path xschem
+tried to open on the runner.
 
 ## `diagnostics` and `--erc`
 
@@ -1448,8 +1452,9 @@ outside the tree, such as PDK symbols, are left as the runner wrote them.
 Then it is written to `-o`, or under `--check` compared **on this host** with
 the committed file, path-independently as described in
 [`--check`](#--check-the-staleness-gate). The payload is the same
-`schema_version: 1` shape as a local run. `xschem`, `block` and `pdk` are the
-runner's own, and there is one additional `environment.remote` object (below).
+`schema_version: 1` shape as a local run. `xschem`, `block`, `pdk` and
+`warnings` are the runner's own, and there is one additional
+`environment.remote` object (below).
 
 ## Not in this slice
 

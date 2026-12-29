@@ -218,8 +218,8 @@ def resolve_resistance_ports(
     for port in ports:
         if port.layer is not None and port.layer not in roles:
             raise ExtractError(
-                f"{FLAG} {port.name!r}: this deck has no sheet resistance for "
-                f"layer {port.layer!r} (available: {', '.join(roles)})"
+                f"{FLAG} {port.name!r}: unsupported measurement port layer "
+                f"{port.layer!r} (available: {', '.join(roles)})"
             )
     return ports
 
@@ -445,7 +445,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         self._terminal_owners = device_terminal_owners(
             [port for named in self._ports.values() for port in named],
             measured_nets,
-            self._deck,
+            has_diffusion_contacts=self._sd_layers is not None,
         )
 
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
@@ -461,7 +461,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         per-net budget (issue #11175)."""
         ports = self._ports[spice_safe_net_name(entry["net"])]
         note_graph_size(len(ports))
-        contacts, vias = self._landings[net]
+        contacts, vias, sub_metals = self._landings[net]
         # Only the selected terminals keep a source/drain role: its zero sheet
         # resistance stands for the way to a device face, and under any other
         # contact it would short the rail between its own diffusion contacts.
@@ -469,14 +469,16 @@ class DeclaredPortCollector(ResistanceGraphCollector):
             self._l2n,
             net,
             self._sd_layers,
-            contacts,
+            self._diffusion_contacts(net, contacts, sub_metals),
             dbu,
             ports,
             self._terminal_owners,
         )
         roles = diffusion + self._roles[net]
         resolver = cut_resistance_resolver(self._r_cut_ohm, self._deck)
-        joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolver)
+        joins = _graph_landings_and_ports(
+            roles, contacts, vias, dbu, resolver, sub_metals
+        )
         entry["resistance_graph"] = declared_port_report(
             roles,
             joins.landings,

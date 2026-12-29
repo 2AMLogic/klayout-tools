@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -52,6 +51,7 @@ from .pex_merged_cards import (
     shielding_resistance,
     write_legs,
 )
+from .pex_merged_coupling import _coupling_cards, _substrate_references
 from .pex_merged_names import fresh_name, instance_names
 from .pex_merged_pins import bind_declared_ports
 from .pex_merged_terminals import NetResistance
@@ -86,42 +86,6 @@ def _substrate_return(
         else fresh_name(substrate, used),
         "tie_resistance_ohm": tie["resistance_ohm"],
     }
-
-
-def _coupling_cards(
-    parasitic_nets: Sequence[Mapping[str, Any]],
-    hubs: Mapping[int, str],
-    nodes: Mapping[int, str],
-    instances: set[str],
-) -> tuple[list[str], list[dict[str, Any]]]:
-    """Coupling rows name labels only. Both ends must resolve uniquely across
-    the full curated report, including islands outside the matched set."""
-    ids: dict[str, list[int]] = defaultdict(list)
-    pairs: dict[tuple[str, str], float] = {}
-    for entry in parasitic_nets:
-        name = entry["net"]
-        ids[name].append(entry["net_id"])
-        for other in entry.get("coupled", []):
-            a, b = sorted((name, other["net"]))
-            pairs[a, b] = float(other["capacitance_ff"])
-
-    cards = []
-    omitted = []
-    for (a, b), capacitance in sorted(pairs.items()):
-        if len(ids[a]) != 1 or len(ids[b]) != 1:
-            reason = "ambiguous_label"
-        elif ids[a][0] not in hubs or ids[b][0] not in hubs:
-            reason = "unmatched_endpoint"
-        else:
-            i, j = ids[a][0], ids[b][0]
-            # Joined node names can repeat: (A, B_C) and (A_B, C).
-            instance = fresh_name(f"C{nodes[i]}_{nodes[j]}_plcc", instances)
-            cards.append(
-                f"{instance} {hubs[i]} {hubs[j]} {_format_number(capacitance * 1e-15)}"
-            )
-            continue
-        omitted.append({"curated_nets": [a, b], "reason": reason})
-    return cards, omitted
 
 
 def merge_parasitics(
@@ -211,7 +175,12 @@ def merge_parasitics(
     for net in plan.values():
         net.hub = hubs[net.cluster_id]
     report_block["series_resistance"] = [net.report() for net in plan.values()]
-    coupled, omitted = _coupling_cards(parasitic_nets, hubs, nodes, instances)
+    references = _substrate_references(
+        curated_nets, parasitic_nets, substrate, nodes, hubs
+    )
+    coupled, omitted = _coupling_cards(
+        parasitic_nets, hubs, nodes, instances, references
+    )
     cards.extend(coupled)
     report_block["omitted_couplings"] = omitted
     global_node = None

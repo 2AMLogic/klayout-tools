@@ -525,6 +525,8 @@ from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
 from .sim_slug import refuse_shared_corner_dirs
 from .sim_slug import write_corner_manifest as _write_corner_manifest
+from .sim_staging_data import DataFileLink, data_file_links, link_data_files
+from .sim_staging_data import mark_data_files as _mark_data_files
 from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_param_targets,
@@ -1916,6 +1918,7 @@ def _prepare_sim_request(
     netlist_path = resolve_relative(netlist_ref, request_dir)
     if not os.path.isfile(netlist_path):
         raise SimError(f"netlist not found: {netlist_path}", carried=(netlist_path,))
+    request = _mark_data_files(request, netlist_path, backend)
 
     netlist_source = request.get("netlist_source")
     if netlist_source is not None and netlist_source not in SUPPORTED_NETLIST_SOURCES:
@@ -3205,6 +3208,14 @@ def _run_sim_corners(
     remote_environment = sim_batch_history.finish(
         history, remote_environment, corners, len(corner_points)
     )
+    ngspice_init_env = sim_spiceinit.observe_batch_init(  # Issue #11663
+        ngspice_init_env,
+        resolved,
+        backend,
+        remote_environment,
+        pre_completed,
+        checkpoint,
+    )
     # Issue #10653: the worker libraries, read before the checkpoint is cleared.
     reuse = sim_batch_reuse.models_lib_reuse(
         resolved, backend, corners, pre_completed, remote_environment, checkpoint
@@ -3243,17 +3254,9 @@ def _run_sim_corners(
         signals_by_name, hints_by_signal = sim_plot.prepare_annotations(
             measurements_spec
         )
-        os.makedirs(plot_dir, exist_ok=True)
-        for corner in corners:
-            corner_plots = sim_plot.write_corner_plots(
-                corner=corner,
-                plot_dir=plot_dir,
-                analysis_kind=analysis.get("kind"),
-                hints_by_signal=hints_by_signal,
-            )
-            if corner_plots:
-                corner["artifacts"]["plots"] = corner_plots
-                plots_by_corner[corner["corner_id"]] = corner_plots
+        plots_by_corner = sim_plot.write_all_corner_plots(
+            corners, plot_dir, analysis.get("kind"), hints_by_signal
+        )
 
     measurements_rollup = _rollup_measurements(
         measurements_spec, corners, monte_carlo_stats
@@ -3536,7 +3539,7 @@ _KNOWN_REQUEST_KEYS = frozenset(
         " schema_version target_ci_halfwidth _explicit_points _regrade"
     ).split()
     + [sim_staging.STAGED_MODEL_INPUTS_FIELD, sim_stimulus.REQUEST_KEY]
-    + [sim_mismatch_sensitivity.REQUEST_KEY]
+    + [sim_mismatch_sensitivity.REQUEST_KEY, "_staged_data_files"]
 )
 
 
@@ -4143,9 +4146,8 @@ def _run_local(
     """The ``local`` backend -- and, since issue #6896, the one shared local
     entry point both local backends bind their corner runner at.
 
-    Both schedulers call the same runner with the resolved options. A batch
-    worker publishes each graded result after its convergence retries finish.
-    A calibration probe may cancel the sweep before scheduling.
+    Both schedulers share the resolved options and filesource links. A batch
+    worker publishes each result after retries. A probe may cancel the sweep.
     """
     workers = sim_memory_cap.resolve_max_workers(max_workers) if parallel else 1
     if probe_abort is not None:
@@ -4164,7 +4166,7 @@ def _run_local(
 
     measure_peak_rss = not concurrent_shards and min(workers, len(corner_points)) <= 1
     memory_kill_context = sim_memory_kill.bind_context(workers, request)
-
+    data_links = data_file_links(netlist_path)
     identity = os.environ.get(corner_recovery.IDENTITY_ENV)
 
     def run_corner(point: CornerPoint) -> tuple[dict[str, Any], str | None]:
@@ -4172,6 +4174,7 @@ def _run_local(
             point=point,
             measure_peak_rss=measure_peak_rss,
             memory_kill_context=memory_kill_context,
+            data_links=data_links,
             netlist_path=netlist_path,
             models_lib=models_lib,
             analysis=analysis,
@@ -4816,13 +4819,12 @@ def _run_corner(
     threads_per_worker: int | None = None,
     pdk_root: str | None = None,
     memory_kill_context: sim_memory_kill.Context | None = None,
+    data_links: Sequence[DataFileLink] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Run one corner point through the selected engine's batch binary and
-    classify the result.
-
-    Returns ``(corner_report, engine_version_or_none)``. A missing executable,
-    timeout or unsuccessful engine exit is recorded in the corner report.
-    Unexpected exceptions propagate after the scratch directory is released.
+    """Run one corner point through the selected engine's batch binary, classify
+    the result, and return ``(corner_report, engine_version_or_none)``. A missing
+    executable, timeout or unsuccessful engine exit is recorded in the corner
+    report. Unexpected exceptions propagate after the scratch directory is released.
 
     ``ngspice -b`` reads a deck with a control block from ``_write_corner_deck``.
     Xyce accepts ``-b`` for compatibility and reads ``_write_xyce_deck``'s
@@ -4833,21 +4835,17 @@ def _run_corner(
     ``fail_on_diagnostic`` (issue #2492, the already-validated
     ``options.fail_on_diagnostic`` codes -- see
     :func:`_validate_fail_on_diagnostic`) grades this corner
-    ``status: "inconclusive"`` when it emitted any listed code. The match is
-    taken on the diagnostic's ``code`` **before** the recovered-stepping
-    severity downgrade below, so a ``singular_matrix`` that ngspice's own
-    gmin/source stepping recovered from -- and which is therefore about to
-    be demoted to ``severity: "warning"`` and would otherwise grade
-    ``pass`` -- still counts. That is the whole point of the option: it is
-    how a caller says "I do not trust a solve that needed stepping to
-    converge". Empty (the default) leaves grading byte-identical to before.
+    ``status: "inconclusive"`` when it emitted any listed code. The match is taken
+    on the diagnostic's ``code`` **before** the recovered-stepping severity
+    downgrade below, so a ``singular_matrix`` that ngspice's own gmin/source
+    stepping recovered from -- about to be demoted to ``severity: "warning"``
+    and otherwise grading ``pass`` -- still counts. That is the whole point of
+    the option: it is how a caller says "I do not trust a solve that needed
+    stepping to converge". Empty (the default) leaves grading byte-identical.
 
-    ``_prepare_corner_run`` writes the validated ``ngspice_init`` lines to
-    the ngspice corner's ``.spiceinit`` (#2520). The simulator runs with
-    that directory as its cwd, so init and relative include paths resolve
-    there for both retained artifacts and temporary runs.
-
-    ``memory_kill_context`` (issue #8357): see :mod:`sim_memory_kill`.
+    The corner directory is the simulator's cwd for retained and temporary
+    runs alike. It holds ``.spiceinit`` (#2520) and the ``filesource`` data
+    links (#11656). For ``memory_kill_context`` see :mod:`sim_memory_kill` (#8357).
     """
     measurements_spec, limit_echoes = sim_supply_relative.resolve_limits(
         measurements_spec, point.supply_v
@@ -4864,6 +4862,7 @@ def _run_corner(
         run_netlist_path, supply_waveform_report = scale_supply_waveforms(
             run_netlist_path, netlist_path, corner_dir, point, pdk_root
         )
+        link_data_files(netlist_path, corner_dir, links=data_links)
         command, log_path, raw_path, deck_path = _prepare_corner_run(
             corner_dir=corner_dir,
             netlist_path=run_netlist_path,
