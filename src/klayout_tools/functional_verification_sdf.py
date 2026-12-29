@@ -76,6 +76,8 @@ from .functional_verification_sdf_rename import (
 )
 from .functional_verification_sdf_timing_monitors import _resolve_sdf_extras
 from .functional_verification_sdf_unit_syntax import (
+    _sdf_cell_target,
+    _sdf_is_bare_wrapper,
     _sdf_matching_paren,
     _sdf_syntax,
     _sdf_timescale,
@@ -678,11 +680,9 @@ def _split_sdf_bus_port_interconnects(
     for cell_match in re.finditer(r"\(CELL\b", syntax):
         cell_start = cell_match.start()
         cell_end = _sdf_matching_paren(syntax, cell_start) + 1
-        cell_text = text[cell_start:cell_end]
-        celltype_match = re.search(r'\(CELLTYPE\s+"([^"]*)"\)', cell_text)
-        instance_match = re.search(r"\(INSTANCE\s*([^)]*)\)", cell_text)
-        celltype = celltype_match.group(1) if celltype_match else ""
-        instance = instance_match.group(1).strip() if instance_match else ""
+        # Read on the mask, so a commented-out declaration is not the target.
+        declared, instance = _sdf_cell_target(text, syntax, cell_start, cell_end)
+        celltype = declared or ""
 
         entries: list[str] = []
 
@@ -943,7 +943,9 @@ def _sdf_cell_entry_removals(
     delay-type clause returns *that clause's* span instead (Icarus rejects a
     ``(DELAY (ABSOLUTE))`` with no entries as ``Invalid/malformed delay
     type``), and emptying every delay-type clause of a ``(DELAY ...)``
-    returns the ``(DELAY ...)`` span. The ``(CELL ...)`` itself is never
+    returns the ``(DELAY ...)`` span. A clause that is not a bare wrapper
+    (:func:`_sdf_is_bare_wrapper`) is kept and only its entries are cut, so
+    Icarus still diagnoses it. The ``(CELL ...)`` itself is never
     returned: a cell carrying only ``CELLTYPE``/``INSTANCE`` annotates
     cleanly, while a ``(DELAYFILE ...)`` with no ``CELL`` at all is
     ``Invalid DELAYFILE format``. The count is always the number of
@@ -965,14 +967,18 @@ def _sdf_cell_entry_removals(
         if not doomed:
             continue
         dropped += len(doomed)
-        if len(doomed) == len(entry_spans):
+        if len(doomed) == len(entry_spans) and _sdf_is_bare_wrapper(
+            text, (type_start, type_end), entry_spans
+        ):
             emptied_type_spans.append((type_start, type_end))
         else:
             removals.extend(doomed)
 
     if not emptied_type_spans:
         return removals, dropped
-    if len(emptied_type_spans) == len(type_spans):
+    if len(emptied_type_spans) == len(type_spans) and _sdf_is_bare_wrapper(
+        text, delay_span, type_spans
+    ):
         removals.append(delay_span)
     else:
         removals.extend(emptied_type_spans)
