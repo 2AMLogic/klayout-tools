@@ -13,7 +13,7 @@ extract-specific:
 1. **What is uploaded.** One ``tree.tar.gz`` of the git-tracked files under
    the layout's repository (``--batch-root`` to narrow), plus a generated
    ``request.json`` -- a ``klt.extract.request/1`` document the runner executes
-   verbatim. The layout and every input-file field (``def_pins``,
+   verbatim. The layout and every input-file field (``def_pins``, ``load_solve``,
    ``def_net_connections``, ``net_names_from_lvs``, ``abstract_cell_lef``)
    must be tracked files under the root. ``pdk_root``, ``subcircuit*`` and
    ``resistance_subcircuit`` need the local backend; ``spef`` is accepted and
@@ -76,8 +76,7 @@ from .extract_spef import ExtractError
 BACKEND_ENV = "KLT_EXTRACT_BACKEND"
 SUPPORTED_BACKENDS = ("local", "batch")
 
-#: Default ``--timeout-s``: 50 minutes, so the default job (timeout plus the
-#: batch overhead) fits the fleet's default 3600 s whole-job ceiling.
+#: Default ``--timeout-s`` (50 min): plus batch overhead, within 3600 s per job.
 DEFAULT_TIMEOUT_S = 3000.0
 
 BATCH_TREE_FILENAME = "tree.tar.gz"
@@ -85,7 +84,8 @@ BATCH_REQUEST_FILENAME = "request.json"
 BATCH_JOB_TOOL = "klayout"
 
 #: Request fields that name an input file: must be git-tracked under the root.
-_INPUT_FILE_FIELDS = ("def_net_connections", "def_pins", "net_names_from_lvs")
+_INPUT_FILE_FIELDS = ["def_net_connections", "def_pins", "net_names_from_lvs"]
+_INPUT_FILE_FIELDS.append("load_solve")
 _INPUT_FILE_LIST_FIELDS = ("abstract_cell_lef",)
 #: Request fields that require the local backend.
 _LOCAL_ONLY_FIELDS = (

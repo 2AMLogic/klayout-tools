@@ -559,6 +559,10 @@
         "klayout_tools.extract_declared_port_geometry",
         "klayout_tools.extract_declared_port_terminals",
         "klayout_tools.extract_declared_ports",
+        "klayout_tools.extract_load_solve",
+        "klayout_tools.extract_load_solve_network",
+        "klayout_tools.extract_load_solve_report",
+        "klayout_tools.extract_load_solve_solver",
         "klayout_tools.extract_label_scope",
         "klayout_tools.extract_unread_labels",
         "klayout_tools.extract_layer_coverage",
@@ -2711,7 +2715,7 @@
     {
       "consumer": "extract",
       "exporter": "power",
-      "reason": "Issue #2981: the terminal-pair effective-resistance adapter in extract_resistance_graph is deliberately built on the public ir_solver.solve_ir_drop, so extraction and klt power share one resistor-network solver. Issue #11174 adds ir_factor.FactoredNetwork beside it, in the same group, for the many injections of one terminal matrix."
+      "reason": "Issue #2981: the terminal-pair effective-resistance adapter in extract_resistance_graph is deliberately built on the public ir_solver.solve_ir_drop, so extraction and klt power share one resistor-network solver. Issue #11174 adds ir_factor.FactoredNetwork beside it, in the same group, for the many injections of one terminal matrix. Issue #12099: extract_load_solve_solver uses both for the one load vector of --load-solve."
     },
     {
       "consumer": "functional_verification",
