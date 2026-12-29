@@ -1,4 +1,5 @@
-"""Complete a scheduled complementary CMOS row as physical sky130 geometry.
+"""Complete a scheduled complementary CMOS row as physical geometry, on sky130
+or gf180mcu.
 
 :func:`complete_row_geometry` takes a ``RowInput`` and the strip schedule
 ``cmos_row_schedule.schedule_row`` returns, and gives back the completed
@@ -20,22 +21,28 @@ Model
   that met1 pad is the access point the router sees. A gate is one continuous
   poly shape from its bottom endcap to its top endcap through a landing pad
   between the strips; a paired gate shares that pad and shape. The pad carries
-  a licon, its npc and the same licon-mcon-met1 stack.
+  a licon, its npc and the same licon-mcon-met1 stack. gf180mcu has no local
+  interconnect and no npc: a Contact lands directly on a Metal1 pad, which is
+  the access point, and the rails are Metal1 too.
 * **Ties and rails.** A rail is a met1 bar over a local-interconnect stripe
   joined by mcons. A tie band is a full-width tap under its implant with
   licons on the rail's own stripe; it joins the rail's stripe when the body
   net is the rail net, and otherwise keeps its own met1 access. The n-well
   encloses the p strip and the n+ band; the n strip keeps the well's distance.
+  gf180mcu draws a tie on the device's ``Comp`` layer under the other implant,
+  with one Metal1 bar over its contacts.
 * **Grid.** Every vertex lies on the manufacturing grid. A device whose L is
   not a multiple of two grids, or whose W is not a multiple of one, cannot be
   drawn on it and is ``offgrid_dimension``.
-* **npc.** Gate contacts nearer than the npc spacing share one merged npc shape.
+* **npc.** On sky130, gate contacts nearer than the npc spacing share one
+  merged npc shape.
 * **Rejected.** A schedule that is not what ``schedule_row`` gives for the row
-  is ``invalid_geometry``, and a gate narrower than ``difftap.2`` allows is
-  ``narrow_width``. Two gates closer than their poly shapes need are a ``gate_conflict``
-  unless they share a column and a net: the scheduler constrains columns
-  through shared strips only, so unpaired gates of the two strips can land on
-  one column.
+  is ``invalid_geometry``, as is a channel shorter than the family's gate
+  length minimum (``poly.1a``; gf180mcu ``PL.2``). A gate narrower than
+  ``difftap.2`` (gf180mcu ``DF.2a``) allows is ``narrow_width``. Two gates
+  closer than their poly shapes need are a ``gate_conflict`` unless they share
+  a column and a net: the scheduler constrains columns through shared strips
+  only, so unpaired gates of the two strips can land on one column.
 """
 
 from __future__ import annotations
@@ -78,7 +85,7 @@ _RAIL_ROLE = {"n": "vss", "p": "vdd"}
 _RAIL_KEY = {"n": "vss", "p": "vdd"}
 _BODY_KEY = {"n": "n", "p": "p"}
 #: The implant over each strip's own diffusion, and over its body's tie band:
-#: a substrate tie is p+ under psdm, a well tie n+ under nsdm.
+#: a substrate tie is p+ under psdm (Pplus), a well tie n+ under nsdm (Nplus).
 _STRIP_IMPLANT = {"n": "nsdm", "p": "psdm"}
 _TIE_IMPLANT = {"n": "psdm", "p": "nsdm"}
 if TYPE_CHECKING:
@@ -157,17 +164,17 @@ class _Plan:
         d.add("well", self.well, self.row["bodies"]["p"])
 
     def _supply(self, d: Drawing, pol: str, anchor: int) -> None:
-        """The rail of this polarity's supply and the body tie band beside it."""
+        """The rail of this polarity's supply and the body tie band beside it.
+
+        With a local interconnect the rail's own conductor is an li1 stripe
+        inside the met1 bar, joined to it by mcons; without one it is the bar.
+        """
         s = self.stack
         rail, tie = self.rail[pol], self.tie[pol]
         rail_net = self.row["rails"][_RAIL_KEY[pol]]
         body_net = self.row["bodies"][_BODY_KEY[pol]]
-        stripe = box(
-            0,
-            rail[1] + s.met1_enclosure,
-            self.width,
-            rail[1] + s.met1_enclosure + s.cut,
-        )
+        inset = s.met1_enclosure if s.local_interconnect else 0
+        stripe = box(0, rail[1] + inset, self.width, rail[3] - inset)
         d.add("rail", rail, rail_net)
         if rail_net == body_net:
             d.add(
@@ -176,12 +183,14 @@ class _Plan:
                 rail_net,
             )
         else:
-            d.add("wire", stripe, rail_net)
+            if s.local_interconnect:
+                d.add("wire", stripe, rail_net)
             d.add("wire", tie, body_net)
-        x = s.met1_enclosure
-        while x + s.cut + s.met1_enclosure <= self.width:
-            d.add("mcon", box(x, stripe[1], x + s.cut, stripe[3]), rail_net)
-            x += s.rail_pitch
+        if s.local_interconnect:
+            x = s.met1_enclosure
+            while x + s.cut + s.met1_enclosure <= self.width:
+                d.add("mcon", box(x, stripe[1], x + s.cut, stripe[3]), rail_net)
+                x += s.rail_pitch
         self._tie(d, pol, tie, body_net, anchor)
         d.role(
             rail,
@@ -191,7 +200,7 @@ class _Plan:
         )
 
     def _tie(self, d: Drawing, pol: str, tie: list[int], net: str, anchor: int) -> None:
-        """The tap band, its implant, its licons and the pad of its body net."""
+        """The tap band, its implant, its contacts and the pad of its body net."""
         s = self.stack
         d.add("tap", tie, net)
         d.add(_TIE_IMPLANT[pol], grown(tie, s.implant), None)
@@ -200,14 +209,15 @@ class _Plan:
         for x in cuts:
             d.add("cut", square(x + s.cut // 2, cy, s.cut), net)
         # The body net's pad sits on the leftmost S/D track, where the router's
-        # grid always keeps an x-track, and on the band's own li.
-        d.add("mcon", square(anchor, cy, s.cut), net)
+        # grid always keeps an x-track, and on the band's own wire.
+        if s.local_interconnect:
+            d.add("mcon", square(anchor, cy, s.cut), net)
         pad = square(anchor, cy, s.pad)
         d.add(MET1, pad, net)
         d.role(pad, net, _BODY_ROLE[pol], (anchor, cy))
 
     def _strip(self, d: Drawing, pol: str) -> None:
-        """One strip's implant, diffusion, local-interconnect pads and contacts."""
+        """One strip's implant, diffusion, contacts and the pads on them."""
         strip = self.strips[pol]
         if not strip["segments"]:
             return
@@ -222,7 +232,8 @@ class _Plan:
             pads = [moved(r["box_dbu"], self.dx, self.dy) for r in segment["regions"]]
             for region, rb in zip(segment["regions"], pads, strict=True):
                 d.add("diffusion", rb, region["net"])
-                d.add("wire", rb, region["net"])
+                if self.stack.local_interconnect:
+                    d.add("wire", rb, region["net"])
                 pad = d.cut(
                     square(*centre(rb, self.stack.grid), self.stack.cut), region["net"]
                 )
@@ -233,13 +244,15 @@ class _Plan:
                 d.add("diffusion", box(pads[k][2], y0, pads[k + 1][0], y1), None)
 
     def _gates(self, d: Drawing) -> None:
-        """One landing pad per column, and each gate's poly and li through it."""
+        """One landing pad per column, and each gate's poly and pads through it."""
         s, rules = self.stack, self.rules
         half = rules.contact_region // 2
         cy = (self.pad_y0 + self.pad_y1) // 2
-        cuts = [square(gate.column + self.dx, cy, s.cut) for gate in self.gates]
-        for npc in _npc_shapes([grown(c, s.npc_margin) for c in cuts], s.npc_merge):
-            d.add("npc", npc, None)
+        if s.npc:
+            cuts = [square(gate.column + self.dx, cy, s.cut) for gate in self.gates]
+            around = [grown(c, s.npc_margin) for c in cuts]
+            for npc in _npc_shapes(around, s.npc_merge):
+                d.add("npc", npc, None)
         for gate in self.gates:
             cx = gate.column + self.dx
             landing = box(
@@ -248,16 +261,17 @@ class _Plan:
             d.add("gate", landing, gate.net)
             pad = d.cut(square(cx, cy, s.cut), gate.net)
             # The li pad spans the inter-strip gap outside the S/D pads' li.
-            d.add(
-                "wire",
-                box(
-                    cx - s.pad // 2,
-                    self.n_top + s.li_space,
-                    cx - s.pad // 2 + s.pad,
-                    self.pad_y1 + rules.endcap - s.li_space,
-                ),
-                gate.net,
-            )
+            if s.local_interconnect:
+                d.add(
+                    "wire",
+                    box(
+                        cx - s.pad // 2,
+                        self.n_top + s.li_space,
+                        cx - s.pad // 2 + s.pad,
+                        self.pad_y1 + rules.endcap - s.li_space,
+                    ),
+                    gate.net,
+                )
             for pol, placed in gate.devices:
                 x0, y0, x1, y1 = moved(placed["channel_dbu"], self.dx, self.dy)
                 if pol == "n":
@@ -282,18 +296,19 @@ def _npc_shapes(around: list[list[int]], merge: int) -> list[list[int]]:
 
 
 def _drawable(placed: Mapping, stack: StackRules) -> None:
-    """The channel is on the grid and no smaller than the sky130 gate minima."""
+    """The channel is on the grid and no smaller than the family's gate minima."""
     on_grid(placed, stack.grid)
-    if placed["l_dbu"] < stack.poly_width:
+    if placed["l_dbu"] < stack.gate_length:
         raise RowError(
             "invalid_geometry",
-            f"{placed['id']}: L below poly min {stack.poly_width} DBU",
+            f"{placed['id']}: L {placed['l_dbu']} DBU is below the "
+            f"{stack.gate_length} DBU minimum gate length ({stack.gate_length_rule})",
         )
     if placed["w_dbu"] < stack.gate_width:
         raise RowError(
             "narrow_width",
             f"{placed['id']}: W {placed['w_dbu']} DBU is below the "
-            f"{stack.gate_width} DBU minimum gate width (difftap.2)",
+            f"{stack.gate_width} DBU minimum gate width ({stack.gate_width_rule})",
         )
 
 
@@ -315,16 +330,14 @@ class _Frame(TypedDict):
 def _frame(strips: Mapping, rules: Rules, s: StackRules, bounds: list[int]) -> _Frame:
     """Place the bands from the VSS rail up, and the schedule inside the cell box."""
     over = (s.tap_height - s.pad) // 2
-    side = max(s.well_enclosure, s.implant)
+    side = max(s.well_enclosure, s.well_pdiff, s.implant)
     dx = side - bounds[0]
     width = bounds[2] - bounds[0] + 2 * side
     vss = box(0, 0, width, s.rail_height)
-    sub_y0 = max(
-        s.rail_height + s.met1_space - over, s.met1_enclosure + s.cut + s.li_space
-    )
-    inset = max(s.implant, math.ceil(s.difftap_space / 2 / s.grid) * s.grid)
+    sub_y0 = max(s.rail_height + s.met1_space - over, s.sub_floor)
+    inset = max(s.implant, math.ceil(s.active_space / 2 / s.grid) * s.grid)
     tie_n = box(inset, sub_y0, width - inset, sub_y0 + s.tap_height)
-    dy = tie_n[3] + s.difftap_space - strips["n"]["y_dbu"]
+    dy = tie_n[3] + s.sub_gap - strips["n"]["y_dbu"]
     n_top = dy + strips["n"]["y_dbu"] + strips["n"]["height_dbu"]
     p_low = dy + strips["p"]["y_dbu"]
     p_top = p_low + strips["p"]["height_dbu"]
@@ -336,23 +349,24 @@ def _frame(strips: Mapping, rules: Rules, s: StackRules, bounds: list[int]) -> _
             f"the gate landing pads leave {p_low - pad_y1} DBU under the p strip; "
             f"its gates need {rules.endcap} DBU of endcap",
         )
-    well_y0 = p_top + s.tap_gate_space
+    well_y0 = p_top + s.well_gap
     tie_p = box(side, well_y0, width - side, well_y0 + s.tap_height)
-    vdd_y0 = max(
-        tie_p[3] + s.met1_space - over, tie_p[3] + s.li_space + s.met1_enclosure
-    )
+    vdd_y0 = tie_p[3] + max(s.met1_space - over, s.vdd_gap)
     vdd = box(0, vdd_y0, width, vdd_y0 + s.rail_height)
     well = box(0, p_low - s.well_pdiff, width, tie_p[3] + s.well_enclosure)
     if well[1] < n_top + s.ndiff_well_space:
         raise RowError(
             "no_room",
             f"the n-well would sit {well[1] - n_top} DBU above the n strip; "
-            f"difftap.9 asks {s.ndiff_well_space} DBU",
+            f"{s.ndiff_well_rule} asks {s.ndiff_well_space} DBU",
         )
     # The taps span the active width, so the opposite strip edge is farthest.
     for pol, distance in (("n", n_top - tie_n[3]), ("p", tie_p[1] - p_low)):
-        if distance * rules.dbu >= 6:
-            raise RowError("no_room", f"{pol} diffusion must be within 6 um of its tap")
+        if distance >= s.tap_reach:
+            raise RowError(
+                "no_room",
+                f"{pol} diffusion must be within {s.tap_reach_um} um of its tap",
+            )
     return _Frame(
         dx=dx,
         dy=dy,
@@ -379,7 +393,8 @@ def _gridded(shapes: list[Shape], grid: int) -> None:
 
 
 def complete_row_geometry(row: RowInput, geometry: Mapping) -> RowGeometry:
-    """Complete ``geometry``, the schedule of ``row``, as physical sky130 geometry.
+    """Complete ``geometry``, the schedule of ``row``, as physical geometry of the
+    row's family.
 
     Raise :class:`RowError` with ``invalid_geometry``, ``unsupported_pdk``,
     ``unsupported_model``, ``unsupported_scale``, ``offgrid_dimension``,

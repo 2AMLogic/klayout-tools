@@ -11,6 +11,7 @@ from klayout_tools import _paths as paths_module
 from klayout_tools import sim_set
 from klayout_tools.cli import main
 from klayout_tools.sim import SimError
+from klayout_tools.sim_batch import BATCH_RECEIPT_FILENAME
 from klayout_tools.sim_batch_worker_engine_build import portable_batch_report
 from test_sim_commands import SCRIPT as _COMMAND
 from test_sim_commands import _approvals
@@ -164,6 +165,53 @@ def test_aggregate_collision_preserves_member_before_dispatch(
     assert calls == []
     assert json.loads(member.read_text()) == {"netlist": "prior.request.json"}
     assert not Path("members/set-manifest.json").exists()
+
+
+def test_portable_set_rechecks_the_aggregate_after_member_collection(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    Path(".git").mkdir()
+    aggregate = Path("aggregate.json")
+    receipt = {"job_id": "j1"}
+
+    def run(path, *, artifacts_dir, **kwargs):
+        member_dir = Path(artifacts_dir)
+        member_dir.mkdir(parents=True, exist_ok=True)
+        record = member_dir / BATCH_RECEIPT_FILENAME
+        record.write_text(json.dumps(receipt))
+        aggregate.hardlink_to(record)
+        return _worker_report(path, **kwargs)
+
+    def run_set(paths, **kwargs):
+        return sim_set.run_sim_set(paths, run=run, **kwargs)
+
+    monkeypatch.setattr("klayout_tools.cli.sim_cmd.run_sim_set", run_set)
+    rc = main(
+        [
+            "sim",
+            "--batch-set",
+            "amp.json",
+            "-o",
+            "members",
+            "--portable-paths",
+            "--report-out",
+            str(aggregate),
+            "--format",
+            "json",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert rc == 1 and captured.out == ""
+    assert (
+        json.loads(captured.err)["error"]["code"] == "batch_shard_manifest_report_out"
+    )
+    member_dir = Path("members/amp")
+    assert aggregate.samefile(member_dir / BATCH_RECEIPT_FILENAME)
+    assert json.loads(aggregate.read_text()) == receipt
+    member = json.loads((member_dir / sim_set.REPORT_FILENAME).read_text())
+    assert member["outdir"] == {"path": "members/amp", "scope": "repo"}
 
 
 _LOCAL = {"engine_host": "local", "ngspice_binary": _HOME_BINARY}

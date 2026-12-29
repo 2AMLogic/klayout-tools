@@ -1230,14 +1230,14 @@ def test_deck_rules_gf180mcu_lists_unmodeled_thick_metal_families_apart_from_rul
 
 
 def test_deck_rules_gf180mcu_lists_wide_metal_and_eol_ids_apart_from_rules():
-    """Issue #3968: Mn.2b wide-metal and the narrow-line end-of-line ids."""
+    """Issue #3968: Mn.2b wide-metal and the via narrow-line end-of-line ids."""
     report = history.deck_rules("gf180mcu")
     unmodeled = report["unmodeled_rules"]
-    expected = {"CO.6a", "CO.6b"}
-    expected |= {f"M{n}.2b" for n in range(1, 6)}
+    expected = {f"M{n}.2b" for n in range(1, 6)}  # CO.6a/CO.6b left with #11309
     expected |= {f"V{n}.{r}" for n in range(1, 5) for r in ("3c", "4b")}
     assert expected <= set(unmodeled)
     assert not {f"V{n}.{r}" for n in range(1, 5) for r in ("3d", "4c")} & set(unmodeled)
+    assert not {"CO.5a", "CO.5b", "CO.6a", "CO.6b"} & set(unmodeled)
     # Stack-keyed: the 6LM-only Via5 ids are not disclosed for this 5LM deck.
     assert not any(rule.startswith("V5.") for rule in unmodeled)
     assert unmodeled == sorted(set(unmodeled))
