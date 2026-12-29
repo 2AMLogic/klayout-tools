@@ -130,21 +130,29 @@ def _identity(path):
     }
 
 
-def test_shard_points_for_job_scopes_to_that_shards_points(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["recorded", "legacy"])
+def test_bare_attach_scopes_to_that_shards_points(tmp_path, monkeypatch, legacy):
     _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     _, payload = _submit_shards(tmp_path)
     points = _corner_points(10)
-    artifacts = str(tmp_path / "artifacts")
-
+    resolved = types.SimpleNamespace(
+        backend="batch", artifacts_dir=str(tmp_path / "artifacts"), corner_points=points
+    )
     second = payload["shards"][1]
-    scoped = sbs.shard_points_for_job(artifacts, second["job_id"], points)
+    if legacy:
+        path = tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME
+        document = json.loads(path.read_text())
+        document["shards"][1].pop("units")
+        path.write_text(json.dumps(document))
+    scoped, evidence = sbs.shard_attach_scope(resolved, second["job_id"])
 
     expected = points[
         second["unit_start"] : second["unit_start"] + second["unit_count"]
     ]
     assert [p.corner_id for p in scoped] == [p.corner_id for p in expected]
-    assert sbs.shard_points_for_job(artifacts, "klt-sim-unknown", points) is None
+    assert evidence.launched
+    assert sbs.shard_attach_scope(resolved, "klt-sim-x") == (points, (False, False))
 
 
 def test_submit_only_into_a_dir_holding_another_requests_map_is_refused(

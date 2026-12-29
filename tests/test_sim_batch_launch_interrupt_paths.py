@@ -1,6 +1,6 @@
 """Interrupts of split deck lists, of a launch withdrawn before admission and
 a launcher whose child holds its output open (issue #11158), on the fake
-fleet of ``test_sim_batch_launch_process``.
+fleet of ``helpers.batch_launch_harness``.
 """
 
 from __future__ import annotations
@@ -13,11 +13,9 @@ from pathlib import Path
 
 import pytest
 
-import test_sim_batch_launch_process as fake_fleet
+from helpers import batch_launch_harness as harness
 from helpers.batch_aws_shim import uploaded_jobs
-from klayout_tools import sim_batch_launch_process as launch_process
-from klayout_tools import sim_batch_launch_supervisor as supervisor
-from test_sim_batch_launch_process import (
+from helpers.batch_launch_harness import (
     _CLIENT,
     GRACE_S,
     _assert_launchers_end,
@@ -26,10 +24,12 @@ from test_sim_batch_launch_process import (
     _launchers_up,
     _run,
 )
+from klayout_tools import sim_batch_launch_process as launch_process
+from klayout_tools import sim_batch_launch_supervisor as supervisor
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups")
 
-fleet = fake_fleet.fleet  # its fixture
+fleet = harness.fleet  # its fixture
 
 #: A launcher whose child inherits both capture streams and outlives it.
 _HOLDER = """#!/usr/bin/env bash
@@ -98,7 +98,7 @@ def test_a_stop_ends_the_capacity_retry_backoff_of_a_split_deck_list(
 ):
     slow = "import klayout_tools.sim_set as s; s.CAPACITY_RETRY_BACKOFF_S = 600\n"
     code = _CLIENT.replace("from klayout_tools.cli", f"{slow}from klayout_tools.cli")
-    monkeypatch.setattr(fake_fleet, "_CLIENT", code)
+    monkeypatch.setattr(harness, "_CLIENT", code)
     fleet.request()
     args = [_deck_request(fleet, 2), "--backend", "batch", "-o", str(fleet.root / "o")]
     args += ["--max-units-per-job", "1", "--capacity-retries", "1", "--format", "json"]
@@ -129,7 +129,7 @@ def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
     args = [request, "--submit-only", "-o", str(out_dir), "--format", "json"]
 
     with monkeypatch.context() as patched:
-        patched.setattr(fake_fleet, "_CLIENT", code)
+        patched.setattr(harness, "_CLIENT", code)
         client = _Client(fleet, args)
     client.running_until((fleet.root / "paused").exists, "the paused supervisor")
     client.process.send_signal(signal.SIGTERM)

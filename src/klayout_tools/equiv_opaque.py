@@ -1,4 +1,4 @@
-"""A proof that stops at a declared opaque module (issue #9652).
+"""A proof that stops at a declared opaque module (issues #9652, #10887).
 
 An unmodelled blackbox makes a proof inconclusive. A named cut (issue #10869)
 validates one macro on both sides and exposes its pins before optimization.
@@ -23,6 +23,12 @@ from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
+from .equiv_opaque_check import (
+    check_planned_instances,
+    declaration_marker_lines,
+    new_declaration_marker,
+)
+from .equiv_opaque_check import opaque_cell_diagnostic as opaque_cell_diagnostic
 from .equiv_opaque_interface import (
     PROBE_MODULE,
     Interface,
@@ -51,16 +57,7 @@ from .equiv_yosys import (
     _write_yosys_log,
 )
 
-#: Yosys's refusal to model a cell: ``<name>`` is the (miter-prefixed)
-#: instance, ``<type>`` the module it instantiates.
-_NO_SAT_MODEL_RE = re.compile(r"No SAT model available for cell (\S+) \((\S+)\)")
-
-#: The side fields that declare an opaque module.
-_BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
-
-#: A flattened instance name, matched with :meth:`fullmatch`: simple Verilog
-#: identifiers joined by ``.`` or ``/``. Refuse selection wildcards and command
-#: separators in the name consumed by ``expose -evert c:<name>``.
+#: A flattened instance name made of simple identifiers joined by '.' or '/'.
 _INSTANCE_NAME_RE = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_$]*(?:[./][A-Za-z_][A-Za-z0-9_$]*)*$"
 )
@@ -69,31 +66,6 @@ _CUT_ENGINE = "yosys-sequential"
 _PLAN_NAME = "equiv_opaque_cut"
 _PROBE_NAME = "equiv_opaque_cut_probe"
 _STORED = "equiv_opaque_cut_stored"
-
-
-def opaque_cell_diagnostic(
-    stdout: str, stderr: str, gold: dict[str, Any], gate: dict[str, Any]
-) -> dict[str, str] | None:
-    """Return ``opaque_cell_unprovable`` for Yosys's failure to model a
-    declared opaque instance. Other failures remain application errors.
-    """
-    if not any(side.get(key) for side in (gold, gate) for key in _BLACKBOX_KEYS):
-        return None
-    for stream in (stderr, stdout):
-        match = _NO_SAT_MODEL_RE.search(stream)
-        if match:
-            cell, cell_type = match.groups()
-            return {
-                "severity": "error",
-                "code": "opaque_cell_unprovable",
-                "message": (
-                    f"cell '{cell}' instantiates '{cell_type}', a declared "
-                    "blackbox with no logic model (a hard macro): the proof "
-                    "cannot reason through it, so equivalence is neither "
-                    "proven nor refuted -- inconclusive, not 'equivalent'"
-                ),
-            }
-    return None
 
 
 def stage1_failure_report(
@@ -240,6 +212,10 @@ def _plan_in(
     yosys_binary: str,
 ) -> tuple[float, PlanningInputs]:
     paths = {label: _dump_paths(work_dir, _PLAN_NAME, label) for label in sides}
+    hierarchy = {
+        label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_hierarchy.json")
+        for label in sides
+    }
     originals = {
         label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_original.json")
         for label in sides
@@ -248,16 +224,20 @@ def _plan_in(
     captured = {"gold": revision.inputs.gold, "gate": revision.inputs.gate}
     logs: dict[str, list[Path]] = {}
     lines: list[str] = []
+    marker = new_declaration_marker()
     for label, side in captured.items():
         reads, logs[label] = capture_declarations(
-            _side_read_lines(side), work_dir, label
+            _side_read_lines(side, marker=marker), work_dir, label
         )
         lines += reads
         lines += [
             f"hierarchy -check -top {side['top']}",
+            *declaration_marker_lines(marker),
             # Keep assignments directional until the cut is validated.
             "insbuf",
             "proc -noopt -norom",  # Keep each 'case' recognisable as one.
+            # Flatten can erase a declared stub with `blackbox=0`.
+            f"write_json {yosys_path_token(hierarchy[label])}",
             flatten_command(side),
             "opt_expr -keepdc t:$meminit*",  # Resolve constant memory init enables.
             "memory_collect",
@@ -271,12 +251,15 @@ def _plan_in(
         yosys_path_token(log) for side_logs in logs.values() for log in side_logs
     }
     elapsed = _run_plan(lines, _PLAN_NAME, work_dir, timeout_s, yosys_binary)
-    # Repeat discovery reads with the newly recorded dependency identities.
+    # Repeat discovery reads under the newly recorded dependency identities.
     if revision.discover(_PLAN_NAME, log_tokens):
-        elapsed += _run_plan(
-            lines, _PLAN_NAME, work_dir, timeout_s - elapsed, yosys_binary
+        elapsed += revision.read(
+            _PLAN_NAME,
+            lambda spent: _run_plan(
+                lines, _PLAN_NAME, work_dir, timeout_s - elapsed - spent, yosys_binary
+            ),
+            log_tokens,
         )
-        revision.verify(_PLAN_NAME, log_tokens)
     for label, side in captured.items():
         refuse_two_state(_side_read_lines(side), logs[label], label)
     if port_map:
@@ -288,17 +271,20 @@ def _plan_in(
 
     probed = [label for label in sides if interfaces[label].probe]
     if probed:
-        elapsed += _run_probe(
-            {
-                label: probe_reads(_side_read_lines(captured[label]), logs[label])
-                for label in probed
-            },
-            {label: interfaces[label] for label in probed},
-            work_dir,
-            timeout_s - elapsed,
-            yosys_binary,
+        probes = {
+            label: probe_reads(_side_read_lines(captured[label]), logs[label])
+            for label in probed
+        }
+        elapsed += revision.read(
+            _PROBE_NAME,
+            lambda spent: _run_probe(
+                probes,
+                {label: interfaces[label] for label in probed},
+                work_dir,
+                timeout_s - elapsed - spent,
+                yosys_binary,
+            ),
         )
-        revision.verify(_PROBE_NAME)
         for label in probed:
             dumps = _dump_paths(work_dir, _PROBE_NAME, label)
             interfaces[label] = read_elaboration(
@@ -345,6 +331,12 @@ def _plan_in(
     for label, side in sides.items():
         cut = CutPlan(copy.deepcopy(plan), *ready[label])
         side["opaque_cut"] = captured[label]["opaque_cut"] = cut
+    revision.opaque_stop = check_planned_instances(
+        sides,
+        hierarchy,
+        Path(work_dir) / _PLAN_NAME,
+        output_dir,
+    )
     return elapsed, revision
 
 
