@@ -1,0 +1,11 @@
+- **gf180mcu `klt drc` checks the Poly2 end cap, field-Poly2 space and COMP
+  overhang rules (`PL.4`, `PL.5a`/`PL.5b`, `DF.6`)** (#12046). A MOSFET drawn
+  with a gate stripe ending flush with COMP, or with field Poly2 abutting COMP,
+  used to report no rule about it. Six rules are new, a 3.3 V and a 5 V/6 V one
+  of each: `poly2.endcap.comp.1`/`.mv.1` (0.22 um),
+  `poly2.separation.comp.1`/`.mv.1` (0.10 / 0.30 um) and
+  `comp.enclosing.poly2.1`/`.mv.1` (0.24 / 0.40 um). Their ids leave
+  `coverage.unmodeled_rules`, so a layout that violates them no longer reports
+  clean. COMP touching the 10 V LDMOS `MVSD`/`MVPSD` markers is not checked by
+  these rules; see `docs/cli/drc.md`. `DerivedLayer` context stages also accept
+  `"overlapping"`.

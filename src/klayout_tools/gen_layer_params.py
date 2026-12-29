@@ -134,9 +134,9 @@ from .pdk_families import pdk_variant_family
 #: - ``gf180mcu`` (issue #1577): 0.35um, above gf180mcu's own real signoff
 #:   deck's ``PL.5a_LV``/``PL.5b_LV`` ("Space from field Poly2 to
 #:   unrelated/related COMP", 0.1um each) *and* their ``_MV`` (``Dualgate``
-#:   -enclosed, medium-voltage) counterparts (0.3um each) -- none of the four
-#:   transcribed by this repo's curated ``gf180mcu`` deck, see
-#:   ``klayout_tools.decks.gf180mcu``. The clearance is structural geometry
+#:   -enclosed, medium-voltage) counterparts (0.3um each) -- checked by this
+#:   repo's curated ``gf180mcu`` deck since issue #12046
+#:   (``poly2.separation.comp.1``/``.mv.1``). The clearance is structural geometry
 #:   (the gate landing pad's own stand-off from the diffusion edge, see
 #:   :func:`_mos_unit_layout`), not conditioned on ``params.voltage_flavor``,
 #:   so it must clear the larger of the two thresholds unconditionally: a

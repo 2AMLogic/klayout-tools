@@ -601,13 +601,12 @@ def _derived_region(
 def _apply_context(
     region: Any, context_region: Any, sized_by_um: float, mode: str, dbu: float
 ) -> Any:
-    """One near/far whole-polygon partition of ``region`` by ``context_region``
-    oversized by ``sized_by_um``."""
+    """One whole-polygon selection of ``region`` by the oversized ``context_region``:
+    ``"near"`` (touching), ``"far"``, or ``"overlapping"`` (by area, #12046)."""
     size_dbu = round(sized_by_um / dbu)
     ctx = context_region.sized(size_dbu) if size_dbu else context_region
-    if mode == "near":
-        return region.interacting(ctx)
-    return region.not_interacting(ctx)
+    select = {"near": region.interacting, "far": region.not_interacting}
+    return select.get(mode, region.overlapping)(ctx)
 
 
 def _context_region(

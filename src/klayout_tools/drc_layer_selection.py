@@ -376,10 +376,10 @@ def validate_derived_contexts(rule_id: str, derived: DerivedLayer, field: str) -
         ("context", derived.context, derived.context_layers),
         ("context2", derived.context2, derived.context2_layers),
     ):
-        if context not in (None, "near", "far"):
+        if context not in (None, "near", "far", "overlapping"):
             raise DrcError(
                 f"rule '{rule_id}': unknown {field} {name} "
-                f"'{context}' (known: near, far, or unset)"
+                f"'{context}' (known: near, far, overlapping, or unset)"
             )
         if (context is None) == bool(layers):
             raise DrcError(

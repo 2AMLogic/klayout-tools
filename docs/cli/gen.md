@@ -225,8 +225,9 @@ Poly2", and "7.12 Contact" chapters *are* modeled (`PL.1`, `PL.3a`; `DF.1a`,
 `DF.3a`, `DF.4d`; `CO.1`-`CO.4`, `CO.6`, `CO.7`) — so `klt drc --deck
 gf180mcu` reporting `status: "clean"` never exercised any of the six, and
 `mos_array`'s gf180mcu geometry was never actually margined against them.
-`DF.12` (`comp.coverage.1`, #3587) and `CO.7` (`contact.separation.poly2.1`,
-#11308) are checked by the curated deck now.
+`DF.12` (`comp.coverage.1`, #3587), `CO.7` (`contact.separation.poly2.1`,
+#11308) and `DF.6`/`PL.4`/`PL.5a`/`PL.5b` (the gate Poly2/COMP rules, #12046;
+see [`klt drc`](drc.md)) are checked by the curated deck now.
 
 **What #1577 changed.** `mos_array`'s (and, since they compose the same
 unit-device drawing, `diff_pair`'s/`esd_device`'s) gf180mcu geometry now
@@ -247,8 +248,8 @@ reproduction cited above), not re-derived from a live signoff-deck run —
 place). `klt drc --deck gf180mcu` — this repo's own curated, partial-subset
 deck — stays clean, which was already true before this fix; that check
 alone cannot confirm or deny signoff-deck cleanliness either way, since it
-transcribed none of the six rules at the time (it checks `DF.12` and `CO.7`
-now, and the generated devices clear both).
+transcribed none of the six rules at the time (it checks all six now, and the
+generated devices clear them).
 
 **What #1580 changed (guard/tap/collector-ring `Comp` coverage).** #1577's
 source/drain implant only covers each unit device's own drawn `active` body

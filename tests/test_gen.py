@@ -9963,14 +9963,14 @@ def test_dogbone_terminal_example_channel_narrower_than_pads():
 # gf180mcu real-signoff-DRC gap (issue #1577): `mos_array`'s gf180mcu unit
 # device closes the `DF.6_LV`/`PL.4_LV`/`PL.5a_LV`/`PL.5b_LV`/`CO.7`/`DF.12`
 # gap #1575 found and documented (`klt drc --deck gf180mcu` -- this repo's
-# own curated, partial-subset deck -- never transcribed any of the six, so it
-# could not catch them). These tests exercise the new geometry against this
-# repo's curated deck (the only DRC tooling available in this sandbox -- see
+# own curated, partial-subset deck -- had none of the six then, so it could
+# not catch them; it has all since #12046). These tests exercise the geometry
+# against this repo's curated deck (the only DRC tooling in this sandbox -- see
 # each constant's own docstring in `gen.py` for the exact real-signoff-deck
 # rule ids/values the geometry is sized against) and assert the *mechanism*
 # (an actual endcap extension / implant coverage / extra clearance is drawn),
 # not merely that a curated-deck run stays clean (which was already true
-# before this fix, since the curated deck never checked these rules at all).
+# before that fix, since the curated deck did not check these rules then).
 # --------------------------------------------------------------------------- #
 
 

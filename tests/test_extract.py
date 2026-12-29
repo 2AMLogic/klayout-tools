@@ -9437,11 +9437,11 @@ def test_gf180mcu_extract_no_warning_without_dualgate_overlap(tmp_path):
 def test_gf180mcu_unmodeled_voltage_marker_registry_no_longer_claims_mos_gap():
     """Issue #1111 closed the MOS half of `Dualgate`'s registered gap
     (`UNMODELED_VOLTAGE_MARKERS`, issue #552/#577): the registry entry stays
-    (the DRC-rule residue -- DF.6, PL.5a/PL.5b -- is unaffected), but its
+    (the DRC-rule residue, e.g. PL.1's 5V/6V width, is unaffected), but its
     description no longer claims MOS extraction binds the wrong model."""
     description = get_unmodeled_voltage_markers("gf180mcu")[(55, 0)]
     assert "nfet_03v3/pfet_03v3" not in description
-    assert "DF.6" in description
+    assert "PL.1 Poly2 width" in description
 
 
 def test_gf180mcu_deck_declares_dualgate_mos_flavour():

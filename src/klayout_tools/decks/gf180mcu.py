@@ -519,6 +519,7 @@ from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
 from .gf180mcu_contact import contact_rules
 from .gf180mcu_diodes import DIODES_03V3
 from .gf180mcu_esd_gr import esd_gr_rules
+from .gf180mcu_gate import gate_rules
 from .gf180mcu_inductor import INDUCTOR, INDUCTOR3
 from .gf180mcu_lvs_provenance import (
     _GF180MCU_MOS_LVS_SOURCE_PATH,
@@ -545,6 +546,7 @@ DRC_RULE_SOURCES = (
     "gf180mcu_contact",
     "gf180mcu_diodes",
     "gf180mcu_esd_gr",
+    "gf180mcu_gate",
     "gf180mcu_inductor",
     "gf180mcu_metal",
     "gf180mcu_metaltop",
@@ -1828,6 +1830,7 @@ DECK += _offgrid_rules()
 # and `LRES.*` (#11185, #11191). What is not transcribed is in each module.
 DECK += sab_rules(_gf180mcu_klayout_deck_provenance)
 DECK += poly_res_rules(_gf180mcu_klayout_deck_provenance)
+DECK += gate_rules(_gf180mcu_klayout_deck_provenance)  # PL.4, PL.5, DF.6 (#12046)
 
 # ---------------------------------------------------------------------------
 # ESD implant (`ESD.*`) and guard-ring marker (`GR.*`) rules -- `esd.rb`,
@@ -2275,9 +2278,7 @@ UNMODELED_RULES: tuple[str, ...] = tuple(
 #
 # What is NOT modelled, and is what this entry now warns about: every other
 # DRC rule above still encodes the 3.3V column only and never reads
-# `Dualgate` -- including DRM rules with an `_MV` column this deck has not
-# transcribed at all yet (`DF.6` COMP extend beyond gate 0.24 vs. 0.40,
-# `PL.5a`/`PL.5b` field poly to COMP 0.10 vs. 0.30).
+# `Dualgate`, including rules with an untranscribed `_MV` column (`PL.1`).
 #
 # What issue #1111 (#552's option 2) additionally closed: `EXTRACTION_DECK`
 # below now declares one `mos_flavours` entry keyed on this same `Dualgate`
@@ -2297,17 +2298,16 @@ UNMODELED_RULES: tuple[str, ...] = tuple(
 UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
     (55, 0): (
         "Dualgate (55/0) marks gf180mcu's 5V/6V thick-oxide voltage domain. "
-        "This curated deck models it for the DF.1a/DF.3a COMP width/space "
-        "rules, the Dualgate DV.2/DV.5 width/space rules (issue #3791), "
-        "(issue #1111) MOS device recognition/model binding "
-        "(nfet_06v0/pfet_06v0 under --pdk) and (issue #8351) the "
-        "ppolyf_u_{1k,2k,3k}_6p0 poly-resistor selection; the other Dualgate "
-        "DV rules and _MV columns are listed in coverage.unmodeled_rules, and "
-        "every other DRC rule still applies the 3.3V/_LV thresholds regardless "
-        "of Dualgate's presence (e.g. DF.6 COMP extend beyond gate 0.24 vs. "
-        "0.40, PL.5a/PL.5b field poly to COMP 0.10 vs. 0.30 -- all in um, and "
-        "neither transcribed in this deck yet). The DF.13/DF.14 tap-distance rules "
-        "read it as the MV (15 um) selector (comp.tap_distance.{nwell,psub}.mv.1)."
+        "This curated deck models it for the DF.1a/DF.3a COMP width/space rules, "
+        "the PL.4/PL.5a/PL.5b/DF.6 gate Poly2/COMP rules (issue #12046), the "
+        "Dualgate DV.2/DV.5 width/space rules (issue #3791), (issue #1111) MOS "
+        "device recognition/model binding (nfet_06v0/pfet_06v0 under --pdk) and "
+        "(issue #8351) the ppolyf_u_{1k,2k,3k}_6p0 poly-resistor selection; the "
+        "other Dualgate DV rules and _MV columns are listed in "
+        "coverage.unmodeled_rules, and every other DRC rule still applies the "
+        "3.3V/_LV thresholds regardless of Dualgate's presence (e.g. PL.1 Poly2 "
+        "width 0.18 vs. 0.20 um). The DF.13/DF.14 tap-distance rules read it as "
+        "the MV (15 um) selector (comp.tap_distance.{nwell,psub}.mv.1)."
     ),
 }
 

@@ -1358,7 +1358,7 @@ def test_run_drc_gf180mcu_coverage_lists_unmodeled_rules(tmp_path):
     assert unmodeled == sorted(unmodeled)
     for rule_id in ("DV.1", "DV.3", "DV.6", "DV.7", "DV.8", "DV.9"):
         assert rule_id in unmodeled
-    for rule_id in ("DF.6_MV", "PL.5a_MV", "PL.5b_MV"):
+    for rule_id in ("DF.2a_MV", "PL.1_MV", "PL.2_MV"):
         assert rule_id in unmodeled
     transcribed = {
         rule.provenance.rule_id for rule in get_deck("gf180mcu") if rule.provenance

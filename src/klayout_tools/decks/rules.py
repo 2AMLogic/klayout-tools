@@ -186,7 +186,7 @@ class DerivedLayer:
     ``"near"`` or ``"far"`` from a *context* region: ``context_layers`` are joined
     (boolean OR) and oversized by ``context_sized_by_um``, then the derived region is
     split by whole polygon with ``interacting`` (``context="near"``) or
-    ``not_interacting`` (``context="far"``). This is how a rule pair expresses
+    ``not_interacting`` (``"far"``), or area (``"overlapping"``). A rule pair expresses
     gf180mcu's ``NP.3`` well-distance split -- e.g. a ``PCOMP`` (``Comp`` AND ``Pplus``)
     within 0.429 um of an ``Nwell``/``Dnwell`` keeps 0.16 um from ``Nplus`` and 0.08 um
     otherwise -- without a third chained derivation. The ``PP.5`` split selects edges
