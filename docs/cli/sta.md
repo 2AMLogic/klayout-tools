@@ -793,8 +793,9 @@ census" below). On a 22-pin sky130 design with a buffered ideal clock:
 - **Minimum slack across all evaluated checks (issue #12129).** For each of
   these two classes, `min_slack_ns` is the smallest slack OpenSTA reports in
   nanoseconds, and `min_slack_pin` names the corresponding pin. Positive slack
-  gives the remaining margin above the Liberty limit, zero means the check
-  meets its limit exactly, and negative slack gives the worst shortfall.
+  gives the remaining margin above the Liberty limit, and negative slack
+  gives the worst shortfall. A check exactly at its limit reports numeric
+  zero. Slack uses the engine's five-decimal report precision.
   Both pulse-width edges participate. Both pin fields omit the edge suffix.
   Skipped checks and pins or edges without a limit contribute no slack.
 
