@@ -16,7 +16,8 @@ The unit each delay lands in, as Icarus elaborates it:
 * An ``IOPATH`` uses the unit of its ``CELLTYPE`` at the annotated instance.
   An ``INTERCONNECT`` uses the unit of the module calling ``$sdf_annotate``,
   even when the interconnect is in a child cell. The generated annotation
-  module is included in the same source-order scan as the design.
+  module declares an explicit cocotb timescale or inherits the active HDL
+  timing. Its precision must preserve nonzero wires at the selected corner.
 * A module-local ``timeunit`` overrides the active directive for that
   module. Otherwise the unit is the last `` `timescale `` before its declaration, read
   across the sources in compile order: the directive persists from one file
@@ -84,6 +85,7 @@ from .functional_verification_sdf_unit_syntax import (
     _sdf_timescale,
     _Target,
     _unit_fs,
+    _WireDelay,
 )
 
 
@@ -248,12 +250,33 @@ def _reject_sdf_option_conflicts(
         )
 
 
+def _check_wire_precision(
+    wire_delays: list[_WireDelay], units: _ModuleTimeUnits, sdf_unit: str, corner: str
+) -> None:
+    """Icarus rounds propagation delays to the nearest annotation-module tick."""
+    if not wire_delays:
+        return
+    precision = units.top[SDF_ANNOTATE_MODULE].compilation_precision
+    ticks_per_unit = _unit_fs(sdf_unit) / _unit_fs(precision)
+    for delay in wire_delays:
+        # Icarus adds 0.5 to the scaled double before converting to ticks.
+        # The addition itself can round up at the half-tick boundary.
+        if float(delay.magnitude) * ticks_per_unit + 0.5 < 1:
+            where = f" in INSTANCE {delay.instance}" if delay.instance else ""
+            raise FunctionalVerificationError(
+                f"options.sdf: INTERCONNECT {delay.endpoints}{where} has a nonzero "
+                f"delay of magnitude {delay.magnitude} ({sdf_unit} SDF, "
+                f"{corner} corner) that rounds to zero at the effective "
+                f"annotation precision {precision}"
+            )
+
+
 def _check_sdf_time_units(
     sdf: dict[str, Any],
     sdf_paths: list[str],
     sources: list[str],
     dut_path: str,
-    default_unit: str | None,
+    default_timescale: tuple[str, str] | None,
     includes: list[str],
     defines: dict[str, str | None],
     user_build_args: list[str],
@@ -262,14 +285,15 @@ def _check_sdf_time_units(
     """Refuse, before anything is built, when ``sdf_paths`` -- what
     ``$sdf_annotate`` will read -- carries a delay whose module states another
     time unit than the SDF's ``TIMESCALE``, or none that can be established.
-    Otherwise record ``timescale`` and ``time_unit`` on ``sdf`` for the
-    report.
+    Also refuse a retained nonzero wire delay lost to the annotation root's
+    precision. Otherwise record ``timescale`` and ``time_unit`` on ``sdf``.
 
     Cocotb supplies its build directory and compiler default unit. The
     Verilog-bench path runs in the caller's cwd with no declared default.
     An unreadable SDF is left to the simulator's own diagnostic.
     """
     targets: list[_Target] = []
+    wire_delays: list[_WireDelay] = []
     timescale_unit = None
     for path in sdf_paths:
         text = read_text(path)
@@ -282,7 +306,12 @@ def _check_sdf_time_units(
                 "options.sdf: split files have different TIMESCALE units"
             )
         timescale_unit = unit
-        targets.extend(_sdf_delay_targets(text, syntax))
+        file_targets, least = _sdf_delay_targets(
+            text, syntax, SDF_CORNERS.index(sdf["corner"])
+        )
+        targets.extend(file_targets)
+        if least:
+            wire_delays.append(least)
     if timescale_unit is None:
         return
     sdf["timescale"] = timescale_unit
@@ -304,9 +333,14 @@ def _check_sdf_time_units(
             f"options.sdf: cannot establish the HDL time unit for {target[0]} "
             f"({target[1]}) in a {timescale_unit} SDF: {exc}"
         ) from exc
-    parsed_default = _parse_time_unit(default_unit) if default_unit else None
+    parsed_default = (
+        _parse_time_unit(default_timescale[0]) if default_timescale else None
+    )
     units = _verilog_time_units(
-        source_texts, parsed_default[0] if parsed_default else None, system_verilog
+        source_texts,
+        parsed_default[0] if parsed_default else None,
+        system_verilog,
+        default_timescale[1] if default_timescale else "1s",
     )
     scope = sdf.get("scope")
     components = iter(_split_sdf_scope(f"{dut_path}.{scope}" if scope else dut_path))
@@ -318,6 +352,7 @@ def _check_sdf_time_units(
         raise FunctionalVerificationError(_mismatch_refusal(timescale_unit, wrong))
     if unknown:
         raise FunctionalVerificationError(_unresolved_refusal(timescale_unit, unknown))
+    _check_wire_precision(wire_delays, units, timescale_unit, sdf["corner"])
     sdf["time_unit"] = applied
 
 

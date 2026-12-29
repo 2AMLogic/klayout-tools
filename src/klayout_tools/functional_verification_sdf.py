@@ -64,6 +64,7 @@ from .functional_verification_base import (
     FunctionalVerificationError,
     _CarriedMessageError,
 )
+from .functional_verification_hdl_units import _timescale_directive
 from .functional_verification_sdf_instance import (
     _ANSI_PORT_TOKEN_RE,
     _describe_sdf_unresolvable_endpoints,
@@ -246,32 +247,24 @@ def _sdf_scope_reference(scope: str) -> str:
     )
 
 
-def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> None:
+def _write_sdf_annotate_shim(
+    path: str,
+    *,
+    sdf_paths: list[str],
+    scope: str,
+    timescale: tuple[str, str] | None = None,
+) -> None:
     """Write the extra elaboration root that carries the ``$sdf_annotate``
     call(s) (spike §2.1, verified live; the same shape cocotb's own Icarus
     runner generates for waveform dumping).
 
-    Every path in ``sdf_paths`` must already be absolute -- ``vvp`` runs with
-    its own working directory, so a relative path here is one ``SDF
-    WARNING`` away from a silent zero-delay run. ``scope`` is the Verilog
-    hierarchical reference ``$sdf_annotate``'s SDF paths resolve relative to
-    -- since issue #1056, this is **not** ``hdl_toplevel`` directly, but
-    ``<SDF_WRAPPER_MODULE>.<SDF_WRAPPER_DUT_INSTANCE>``: the DUT nested one
-    level under the generated pass-through wrapper (see
-    :func:`_write_sdf_dut_wrapper`), which is what lets Icarus resolve a
-    bare top-level-port ``INTERCONNECT`` endpoint at all. The DUT's own
-    hierarchy (the thing the Python testbench addresses as ``dut.<port>``,
-    now via the wrapper's identically-named ports) is untouched either way.
+    Icarus applies INTERCONNECT delays in this root's unit and precision.
+    An explicit cocotb timescale takes effect here after all user sources.
+    With no explicit timescale the root inherits the build's HDL timing.
 
-    ``sdf_paths`` normally has one entry (the SDF snapshot or a rewrite).
-    It carries a *second* entry only when
-    :func:`_split_sdf_bus_port_interconnects` found a bit-selected
-    top-level-port ``INTERCONNECT`` entry to defer to its own, later call
-    (issue #1619) -- in which case both ``$sdf_annotate`` calls run
-    sequentially in the same ``initial`` block, in the order given, which is
-    exactly what makes the deferral work: nothing in the second file's own
-    entries runs *after* the poisoning entry on its own net, so nothing is
-    left to fail.
+    Use absolute file paths since vvp has its own working directory. Annotate
+    the nested DUT (#1056) in call order, with any deferred bit-selected
+    top-level ports in their own final call (#1619).
     """
 
     def _escape(sdf_path: str) -> str:
@@ -286,7 +279,7 @@ def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> 
             "// Extra elaboration root carrying the $sdf_annotate call(s),\n"
             "// since a cocotb regression's hdl_toplevel is the DUT itself\n"
             "// and has nowhere to host an initial block (issue #1002).\n"
-            f"module {SDF_ANNOTATE_MODULE}();\n"
+            f"{_timescale_directive(timescale)}module {SDF_ANNOTATE_MODULE}();\n"
             f"  initial begin\n{calls}\n  end\n"
             "endmodule\n"
         )
