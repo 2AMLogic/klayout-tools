@@ -2553,8 +2553,9 @@ every reader of that net is `x`.
   `unused_x`. If the alias feeds an output, the finding names `x`, lists
   bit `1` in `bits`, and points to the first live read of `x`. An escaped
   hierarchical name such as `\inst/port ` is reported as `inst/port`.
-  For expressions with operators or unresolved widths, a live target
-  conservatively counts the nets referenced by the expression as reads.
+  A live variable select also reads the nets in its index expression.
+  For expressions with operators or unresolved widths, including array
+  words, a live target conservatively counts the expression's source reads.
 
 Either count above zero sets `has_critical` — exit `3`, like a latch or a
 loop — because an open input is a design error in every flow. Every finding

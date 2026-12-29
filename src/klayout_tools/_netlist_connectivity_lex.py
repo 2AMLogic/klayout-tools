@@ -9,13 +9,23 @@ from __future__ import annotations
 
 import bisect
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import NamedTuple
 
 #: A net reference: ``(base name, bit index)``. ``None`` for the bit index
 #: is a whole-net reference -- a scalar, an undeclared (implicit 1-bit) net,
 #: or a vector named without a select.
 NetRef = tuple[str, int | None]
+
+
+class _ArrayBounds(NamedTuple):
+    """Bounds of the outer dimension when a select can name an entire word."""
+
+    outer: tuple[int, int] | None
+
+
+# None denotes a scalar. An empty tuple denotes unresolved packed bounds.
+_Bounds = tuple[int, int] | tuple[()] | _ArrayBounds | None
 
 
 class _Tok(NamedTuple):
@@ -93,6 +103,12 @@ def _skip_matched(tokens: Sequence[_Tok], i: int, open_char: str) -> int:
     return len(tokens)
 
 
+def _skip_selects(tokens: Sequence[_Tok], i: int) -> int:
+    while i < len(tokens) and tokens[i].value == "[":
+        i = _skip_matched(tokens, i, "[")
+    return i
+
+
 def _split_top_level(
     tokens: Sequence[_Tok], sep: str = ",", *, keep_empty: bool = False
 ) -> list[list[_Tok]]:
@@ -136,14 +152,38 @@ def _top_level_end(tokens: Sequence[_Tok], i: int, stop: set[str]) -> int:
     return i
 
 
+def _parameter_names(tokens: Sequence[_Tok]) -> Iterator[str]:
+    """Names of the constants declared by a parameter list or statement."""
+    for item in _split_top_level(tokens):
+        eq = _top_level_end(item, 0, {"="})
+        if 0 < eq < len(item) and _is_name(item[eq - 1]):
+            yield item[eq - 1].value
+
+
 def _int_range(tokens: Sequence[_Tok]) -> tuple[int, int] | None:
     """``(msb, lsb)`` of a numeric ``[msb:lsb]`` range, else ``None``."""
-    if len(tokens) == 3 and tokens[1].value == ":":
+    if len(tokens) == 3 and tokens[1].value == ":" and _numeric_endpoints(tokens):
         try:
             return int(tokens[0].value), int(tokens[2].value)
         except ValueError:
             return None
     return None
+
+
+def _numeric_endpoints(tokens: Sequence[_Tok]) -> bool:
+    return tokens[0].kind == tokens[-1].kind == "number"
+
+
+def _dimensions(
+    tokens: Sequence[_Tok], start: int, *, unpacked: bool = False
+) -> tuple[int, _Bounds]:
+    """Consume adjacent dimensions and retain the bounds of the first."""
+    first_end = _skip_matched(tokens, start, "[")
+    outer = _int_range(tokens[start + 1 : first_end - 1])
+    end = _skip_selects(tokens, first_end)
+    if unpacked or end > first_end:
+        return end, _ArrayBounds(outer)
+    return end, outer or ()
 
 
 def _bits_in_order(msb: int, lsb: int) -> range:
@@ -155,7 +195,7 @@ def _select_refs(base: str, tokens: Sequence[_Tok]) -> list[NetRef]:
     """The bits a ``name[...]`` select names: one per bit of a numeric
     index, range or ``+:``/``-:`` part-select; a whole-net reference when
     the select is an expression this scan cannot evaluate."""
-    if len(tokens) == 1:
+    if len(tokens) == 1 and tokens[0].kind == "number":
         try:
             return [(base, int(tokens[0].value))]
         except ValueError:
@@ -164,7 +204,12 @@ def _select_refs(base: str, tokens: Sequence[_Tok]) -> list[NetRef]:
     if bounds is not None:
         return [(base, bit) for bit in _bits_in_order(*bounds)]
     # ``[i+:w]``/``[i-:w]``: the tokenizer splits ``+:`` into two tokens.
-    if len(tokens) == 4 and tokens[2].value == ":" and tokens[1].value in {"+", "-"}:
+    if (
+        len(tokens) == 4
+        and tokens[2].value == ":"
+        and tokens[1].value in {"+", "-"}
+        and _numeric_endpoints(tokens)
+    ):
         try:
             start, width = int(tokens[0].value), int(tokens[3].value)
         except ValueError:
@@ -175,23 +220,26 @@ def _select_refs(base: str, tokens: Sequence[_Tok]) -> list[NetRef]:
     return [(base, None)]
 
 
-def _expr_refs(tokens: Sequence[_Tok]) -> list[NetRef]:
-    """Every net a connection expression names: each identifier, with the
-    bits of the select that follows it. Constants, operators, concatenation
-    braces and parentheses are not nets and contribute nothing."""
+def _expr_refs(tokens: Sequence[_Tok], *, read_selectors: bool = False) -> list[NetRef]:
+    """Net references with the bits of their first select, when known.
+
+    For a read, continue scanning inside selectors for index dependencies.
+    For a drive, skip them so only the selected net is marked driven.
+    """
     refs: list[NetRef] = []
     i = 0
     while i < len(tokens):
         tok = tokens[i]
-        if not _is_name(tok):
-            i += 1
-            continue
         i += 1
-        if i < len(tokens) and tokens[i].value == "[":
+        if not _is_name(tok):
+            continue
+        next_value = tokens[i].value if i < len(tokens) else ""
+        if next_value == "[":
             j = _skip_matched(tokens, i, "[")
             refs.extend(_select_refs(tok.value, tokens[i + 1 : j - 1]))
-            i = j
-        else:
+            if not read_selectors:
+                i = _skip_selects(tokens, j)
+        elif next_value != "(" or tok.kind != "ident" or not tok.value.startswith("$"):
             refs.append((tok.value, None))
     return refs
 

@@ -15,10 +15,12 @@ from dataclasses import dataclass, field
 
 from ._netlist_connectivity_lex import (
     NetRef,
+    _Bounds,
+    _dimensions,
     _expr_refs,
-    _int_range,
     _is_attribute,
     _is_name,
+    _parameter_names,
     _skip_attribute,
     _skip_matched,
     _split_top_level,
@@ -79,9 +81,8 @@ _BEHAVIOURAL_KEYWORDS = frozenset(
 #: each: a module carrying one has drivers this scan cannot see.
 _PROCESS_KEYWORDS = _BEHAVIOURAL_KEYWORDS | {"initial", "final"}
 _PROCESS_BLOCK_END = {"function": "endfunction", "task": "endtask"}
-_SKIPPED_TO_SEMICOLON = frozenset(
-    {"parameter", "localparam", "specparam", "genvar", "defparam", "event", "typedef"}
-)
+_PARAMETERS = frozenset({"parameter", "localparam", "specparam"})
+_SKIPPED_TO_SEMICOLON = _PARAMETERS | {"genvar", "defparam", "event", "typedef"}
 _SKIPPED_BLOCK_END = {"specify": "endspecify", "table": "endtable"}
 #: The Verilog gate primitives: a first positional connection that is the
 #: output and later ones that are inputs (their pin roles are the scan's
@@ -121,8 +122,8 @@ _OPAQUE_PRIMITIVES = frozenset(
 _STEPPED_OVER = _STRUCTURAL_KEYWORDS | _DECLARATION_MODIFIERS
 _PRIMITIVES = _GATE_PRIMITIVES | _OPAQUE_PRIMITIVES
 
-# None denotes a scalar. An empty tuple denotes a range with unresolved bounds.
-_Bounds = tuple[int, int] | tuple[()] | None
+_INTEGER_BOUNDS = (31, 0)
+_DECLARATION_SIGN = {"signed": True, "unsigned": False, "integer": True}
 
 
 @dataclass
@@ -130,12 +131,9 @@ class _Instance:
     cell: str
     name: str
     line: int
-    #: ``{port: nets}`` of each named connection; a constant-only
-    #: connection (``.A(1'b0)``) is an empty list, as distinct from an
-    #: empty one (``.A()``), which :attr:`empty` records by port.
-    named: dict[str, list[NetRef]] = field(default_factory=dict)
-    empty: set[str] = field(default_factory=set)
-    positional: list[list[NetRef]] = field(default_factory=list)
+    #: An empty connection has no tokens. Pin directions determine reference roles.
+    named: dict[str, Sequence[_Tok]] = field(default_factory=dict)
+    positional: list[list[_Tok]] = field(default_factory=list)
     wildcard: bool = False
 
 
@@ -146,6 +144,7 @@ class _Module:
     directions: dict[str, str] = field(default_factory=dict)
     declared: dict[str, _Bounds] = field(default_factory=dict)
     signed: set[str] = field(default_factory=set)
+    parameters: set[str] = field(default_factory=set)
     port_order: list[str] = field(default_factory=list)
     instances: list[_Instance] = field(default_factory=list)
     assignments: list[tuple[Sequence[_Tok], Sequence[_Tok]]] = field(
@@ -183,7 +182,10 @@ class _Module:
             if direction != "output":
                 self.driven.add((name, None))
             return
-        self.declared.setdefault(name, rng)
+        # A non-ANSI output may receive its variable type in a separate
+        # declaration, as in ``output y; integer y;``.
+        if self.declared.get(name) is None:
+            self.declared[name] = rng
         if keyword in _SUPPLY_NETS:
             self.driven.add((name, None))
 
@@ -201,62 +203,65 @@ class _Module:
                 rng = None
                 signed = False
                 k += 1
-            while (
-                k < len(item)
-                and item[k].kind == "ident"
-                and item[k].value in _DECLARATION_MODIFIERS
-            ):
-                signed |= item[k].value == "signed"
-                k += 1
-            if k < len(item) and item[k].value == "[":
-                j = _skip_matched(item, k, "[")
-                rng = _int_range(item[k + 1 : j - 1]) or ()
-                k = j
+            k, rng, signed = _declaration_prefix(item, k, rng, signed)
             if k >= len(item) or not _is_name(item[k]):
                 continue
             self.port_order.append(item[k].value)
             if direction is not None:
-                self.declare("wire", direction, item[k].value, rng, signed)
+                _, bounds = _declarator_bounds(item, k + 1, rng)
+                self.declare("wire", direction, item[k].value, bounds, signed)
+
+
+def _declaration_prefix(
+    tokens: Sequence[_Tok], i: int, bounds: _Bounds, signed: bool
+) -> tuple[int, _Bounds, bool]:
+    """Consume the type, packed dimensions and optional net strength/delay."""
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.kind == "ident" and tok.value in _DECLARATION_MODIFIERS:
+            signed = _DECLARATION_SIGN.get(tok.value, signed)
+            if tok.value == "integer":
+                bounds = _INTEGER_BOUNDS
+        elif tok.value == "[":
+            i, bounds = _dimensions(tokens, i)
+            continue
+        elif tok.value == "(":
+            i = _skip_matched(tokens, i, "(")
+            continue
+        elif tok.kind != "number" and (
+            tok.kind != "punct" or tok.value not in {"#", "."}
+        ):
+            break
+        i += 1
+    return i, bounds, signed
+
+
+def _declarator_bounds(
+    tokens: Sequence[_Tok], i: int, packed: _Bounds
+) -> tuple[int, _Bounds]:
+    if i < len(tokens) and tokens[i].value == "[":
+        return _dimensions(tokens, i, unpacked=True)
+    return i, packed
 
 
 def _declaration(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
-    """One port direction or net declaration statement: ``input a, b;``,
-    ``output reg [3:0] q;``, ``wire [7:0] w = expr;`` (a net initializer is
-    a continuous assignment)."""
+    """Record the nets or ports in a declaration and their initializers."""
     keyword = tokens[i].value
-    i += 1
     direction = keyword if keyword in _DIRECTIONS else None
-    pending: _Bounds = () if keyword == "integer" else None
-    signed = False
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok.value == ";":
-            return i + 1
-        if tok.kind == "ident" and tok.value in _DECLARATION_MODIFIERS:
-            signed |= tok.value == "signed"
-            i += 1
-        elif tok.value == "(":
-            i = _skip_matched(tokens, i, "(")
-        elif tok.value == "[":
-            j = _skip_matched(tokens, i, "[")
-            pending = _int_range(tokens[i + 1 : j - 1]) or ()
-            i = j
-        elif _is_name(tok):
-            name = tok.value
-            i += 1
-            rng = pending
-            if i < len(tokens) and tokens[i].value == "[":
-                j = _skip_matched(tokens, i, "[")
-                rng = _int_range(tokens[i + 1 : j - 1]) or ()
-                i = j
-            module.declare(keyword, direction, name, rng, signed)
-            if i < len(tokens) and tokens[i].value == "=":
-                j = _top_level_end(tokens, i + 1, {";", ","})
-                module.assign([tok], tokens[i + 1 : j])
-                i = j
-        else:
-            i += 1
-    return i
+    integer = keyword == "integer"
+    start, bounds, signed = _declaration_prefix(
+        tokens, i + 1, _INTEGER_BOUNDS if integer else None, integer
+    )
+    end = _top_level_end(tokens, start, {";"})
+    for item in _split_top_level(tokens[start:end]):
+        name = item[0]
+        if not _is_name(name):
+            continue
+        k, shape = _declarator_bounds(item, 1, bounds)
+        module.declare(keyword, direction, name.value, shape, signed)
+        if k < len(item) and item[k].value == "=":
+            module.assign([name], item[k + 1 :])
+    return min(end + 1, len(tokens))
 
 
 def _assign(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
@@ -274,21 +279,14 @@ def _assign(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
 
 def _connections(
     tokens: Sequence[_Tok],
-) -> tuple[dict[str, list[NetRef]], set[str], list[list[NetRef]], bool]:
-    """An instance's connection list as ``(named, empty, positional,
-    wildcard)``: ``named`` is ``{port: nets}``, ``empty`` the ports written
-    ``.PORT()`` with nothing between the parentheses, and the SystemVerilog
-    shorthand ``.port`` connects the same-named net."""
-    named: dict[str, list[NetRef]] = {}
-    empty: set[str] = set()
-    positional: list[list[NetRef]] = []
+) -> tuple[dict[str, Sequence[_Tok]], list[list[_Tok]], bool]:
+    """Split the instance's named, positional and wildcard connections."""
+    named: dict[str, Sequence[_Tok]] = {}
+    positional: list[list[_Tok]] = []
     wildcard = False
     for item in _split_top_level(tokens, keep_empty=True):
-        if not item:
-            positional.append([])
-            continue
-        if item[0].value != ".":
-            positional.append(_expr_refs(item))
+        if not item or item[0].value != ".":
+            positional.append(item)
             continue
         if len(item) == 2 and item[1].value == "*":
             wildcard = True
@@ -300,14 +298,10 @@ def _connections(
         if k < len(item) and item[k].value == "[":
             k = _skip_matched(item, k, "[")
             port += "".join(tok.value for tok in item[2:k])
-        if k < len(item) and item[k].value == "(":
-            refs = _expr_refs(item[k + 1 : -1])
-            if not refs and k + 1 == len(item) - 1:
-                empty.add(port)
-        else:
-            refs = [(port, None)]
-        named[port] = refs
-    return named, empty, positional, wildcard
+        named[port] = (
+            item[k + 1 : -1] if k < len(item) and item[k].value == "(" else item[1:k]
+        )
+    return named, positional, wildcard
 
 
 def _instance(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
@@ -328,9 +322,9 @@ def _instance(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
         if i >= n or tokens[i].value != "(":
             return i
         j = _skip_matched(tokens, i, "(")
-        named, empty, positional, wildcard = _connections(tokens[i + 1 : j - 1])
+        named, positional, wildcard = _connections(tokens[i + 1 : j - 1])
         module.instances.append(
-            _Instance(cell, name, line, named, empty, positional, wildcard)
+            _Instance(cell, name, line, named, positional, wildcard)
         )
         i = j
         if i < n and tokens[i].value == ",":
@@ -352,14 +346,14 @@ def _primitive(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     if i >= len(tokens) or tokens[i].value != "(":
         return i
     j = _skip_matched(tokens, i, "(")
-    connections = [_expr_refs(item) for item in _split_top_level(tokens[i + 1 : j - 1])]
+    connections = _split_top_level(tokens[i + 1 : j - 1])
     if keyword in _GATE_PRIMITIVES:
         module.instances.append(
             _Instance(keyword, "", tokens[i].line, positional=connections)
         )
     else:
-        for refs in connections:
-            module.uncertain.update(base for base, _ in refs)
+        for connection in connections:
+            module.uncertain.update(base for base, _ in _expr_refs(connection))
     return j
 
 
@@ -414,7 +408,10 @@ def _skip_non_structural(module: _Module, tokens: Sequence[_Tok], i: int) -> int
             return _skip_to_keyword(tokens, i, _PROCESS_BLOCK_END[value])
         return _skip_statement(tokens, i, blocks=True)
     if value in _SKIPPED_TO_SEMICOLON:
-        return _skip_statement(tokens, i)
+        end = _skip_statement(tokens, i)
+        if value in _PARAMETERS:
+            module.parameters.update(_parameter_names(tokens[i + 1 : end - 1]))
+        return end
     if value in _SKIPPED_BLOCK_END:
         return _skip_to_keyword(tokens, i, _SKIPPED_BLOCK_END[value])
     if value in _PRIMITIVES:
@@ -460,8 +457,11 @@ def _split_modules(tokens: Sequence[_Tok]) -> Iterator[tuple[_Module, Sequence[_
         if j < n and _is_name(tokens[j]):
             name, line = tokens[j].value, tokens[j].line
             j += 1
+        module = _Module(name, line)
         if j + 1 < n and tokens[j].value == "#" and tokens[j + 1].value == "(":
-            j = _skip_matched(tokens, j + 1, "(")
+            k = _skip_matched(tokens, j + 1, "(")
+            module.parameters.update(_parameter_names(tokens[j + 2 : k - 1]))
+            j = k
         header: Sequence[_Tok] = ()
         if j < n and tokens[j].value == "(":
             k = _skip_matched(tokens, j, "(")
@@ -475,7 +475,6 @@ def _split_modules(tokens: Sequence[_Tok]) -> Iterator[tuple[_Module, Sequence[_
             tokens[end].kind == "ident" and tokens[end].value == "endmodule"
         ):
             end += 1
-        module = _Module(name, line)
         module.header_ports(header)
         yield module, tokens[j:end]
         i = end + 1

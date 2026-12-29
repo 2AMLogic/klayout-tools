@@ -9,6 +9,7 @@ from itertools import chain, islice
 
 from ._netlist_connectivity_lex import (
     NetRef,
+    _ArrayBounds,
     _bits_in_order,
     _expr_refs,
     _is_name,
@@ -22,10 +23,15 @@ from ._netlist_connectivity_parse import _Module
 
 def _net_bits(module: _Module, tokens: Sequence[_Tok]) -> Iterator[NetRef]:
     """One wire or static select, least significant bit first."""
-    if not _is_name(tokens[0]):
-        raise ValueError
     name = tokens[0].value
     bounds = module.declared.get(name)
+    # An array select may name a word, and parameter widths need elaboration.
+    if (
+        not _is_name(tokens[0])
+        or isinstance(bounds, _ArrayBounds)
+        or name in module.parameters
+    ):
+        raise ValueError
     if len(tokens) == 1:
         if bounds == ():
             raise ValueError
@@ -109,7 +115,7 @@ def _dependencies(
     """Target bits and the source reads they activate. Align plain wiring
     bit for bit. For operators or unresolved widths, a live target retains
     the reads of the entire expression."""
-    reads = _expr_refs(rhs)
+    reads = _expr_refs(rhs, read_selectors=True)
     if not reads:
         return
     try:

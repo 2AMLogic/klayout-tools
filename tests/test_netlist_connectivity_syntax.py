@@ -91,7 +91,7 @@ endmodule
     )
 
 
-def test_specify_block_and_drive_strength_are_stepped_over():
+def test_specify_block_drive_strength_and_net_delay_are_stepped_over():
     text = """\
 module top(a, y);
   input a;
@@ -100,7 +100,8 @@ module top(a, y);
     (a => y) = (1, 1);
   endspecify
   wire (strong0, strong1) n = a;
-  assign (strong0, strong1) y = ~n;
+  wire #1.5 delayed = n;
+  assign (strong0, strong1) y = ~delayed;
 endmodule
 """
 
@@ -248,3 +249,126 @@ endmodule
         [("top", "x", [0, 1])],
         [],
     )
+
+
+def test_static_selects_on_parameterized_packed_vectors_keep_bit_alignment():
+    text = """\
+module top #(parameter N = 2) (input a, output y);
+  wire [N-1:0] w;
+  wire floating;
+  assign w[1:0] = {floating, a};
+  assign y = w[0];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+    assert _kinds(_scan(text.replace("y = w[0]", "y = w[1]"))) == (
+        [],
+        [("top", "floating", [])],
+        [],
+    )
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        "assign y = d[sel];",
+        "assign y = d[sel +: 1];",
+        "assign y = d[indices[sel]];",
+        "inv u (.I(d[sel]), .O(y));",
+        "inv u (y, d[sel]);",
+    ],
+)
+def test_live_select_reads_its_index(load):
+    text = f"""\
+module top(input [1:0] d, indices, output y);
+  wire floating;
+  wire sel = floating;
+  {load}
+endmodule
+"""
+    scan = _scan(text)
+    assert _kinds(scan) == ([], [("top", "floating", [])], [])
+    assert scan["undriven_nets"][0]["line"] == 3
+
+
+def test_unused_select_leaves_its_index_unused():
+    text = """\
+module top(input [1:0] d, indices);
+  wire floating;
+  wire sel = floating;
+  wire unused = d[indices[sel]];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+
+
+def test_live_select_distinguishes_escaped_names_from_numeric_indices():
+    text = """\
+module top(input [1:0] d, output y);
+  wire floating;
+  wire \\1 = floating;
+  assign y = d[\\1 ];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "floating", [])], [])
+
+
+def test_parameter_selects_and_positional_constants_are_connected():
+    text = """\
+module top #(parameter OFFSET = 1) (input [1:0] d, output a, b, c);
+  localparam INDEX = 0;
+  inv g1 (a, d[$clog2(OFFSET) + INDEX]);
+  inv g2 (b, 1'b0);
+  inv g3 (c, );
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([("top", "g3", "I")], [], [])
+
+
+@pytest.mark.parametrize(
+    "declaration", ["wire [1:0] words [0:1];", "wire [0:1][1:0] words;"]
+)
+def test_live_word_select_uses_the_whole_word_dependency(declaration):
+    text = f"""\
+module top(output y);
+  wire floating, unused;
+  {declaration}
+  assign words[0] = {{floating, 1'b0}};
+  assign words[1] = {{unused, 1'b0}};
+  assign y = words[0][1];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "floating", [])], [])
+
+
+def test_variable_word_select_checks_every_possible_word():
+    text = """\
+module top(input a, b, sel, output y);
+  wire [1:0] words [0:1];
+  assign words[0] = {1'b0, a};
+  assign words[1] = {1'b0, b};
+  assign y = words[sel][0];
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [], [])
+    without_second_word = text.replace("assign words[1] = {1'b0, b};", "")
+    assert _kinds(_scan(without_second_word)) == ([], [("top", "words", [1])], [])
+
+
+@pytest.mark.parametrize(
+    "ports",
+    [
+        "(output integer y);",
+        "(output integer other, y);",
+        "(y); output integer y;",
+        "(y); output y; integer y;",
+    ],
+)
+def test_integer_ports_retain_their_upper_bits(ports):
+    text = f"""\
+module top{ports}
+  wire truncated, floating;
+  assign y = {{truncated, floating, 31'b0}};
+endmodule
+"""
+    assert _kinds(_scan(text)) == ([], [("top", "floating", [])], [])

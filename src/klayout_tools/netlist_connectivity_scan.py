@@ -53,9 +53,10 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any
 
-from ._netlist_connectivity_lex import _bits_in_order
+from ._netlist_connectivity_lex import _ArrayBounds, _bits_in_order, _expr_refs
 from ._netlist_connectivity_live import live_reads
 from ._netlist_connectivity_parse import (
     _GATE_PRIMITIVES,
@@ -129,21 +130,18 @@ def _bind(module: _Module, instance: _Instance, cell: CellPins) -> None:
     """Record what ``instance`` reads and drives through its connections. A
     connection whose pin role is unknown makes its nets uncertain: they may
     be driven, so they are never reported undriven."""
-    for port, refs in instance.named.items():
-        if port in cell.inputs:
-            module.load(refs, instance.line)
-        elif port in cell.outputs:
-            module.drive(refs)
-        else:
-            module.uncertain.update(base for base, _ in refs)
-    for k, refs in enumerate(instance.positional):
-        pin = cell.order[k] if cell.order and k < len(cell.order) else None
+    order = cell.order or ()
+    positional = (
+        (order[k] if k < len(order) else None, expression)
+        for k, expression in enumerate(instance.positional)
+    )
+    for pin, expression in chain(instance.named.items(), positional):
         if pin in cell.inputs:
-            module.load(refs, instance.line)
+            module.load(_expr_refs(expression, read_selectors=True), instance.line)
         elif pin in cell.outputs:
-            module.drive(refs)
+            module.drive(_expr_refs(expression))
         else:
-            module.uncertain.update(base for base, _ in refs)
+            module.uncertain.update(base for base, _ in _expr_refs(expression))
     if instance.wildcard:
         explicit = set(instance.named)
         module.load(((pin, None) for pin in cell.inputs - explicit), instance.line)
@@ -166,14 +164,14 @@ def _open_pins(
             or bool(instance.positional)
             or any(port.startswith(f"{pin}[") for port in connected)
         )
-        if not covered or pin in instance.empty:
+        if not covered or instance.named.get(pin) == []:
             findings.append(_pin_finding(module, instance, pin))
-    for k, refs in enumerate(instance.positional):
+    for k, expression in enumerate(instance.positional):
         if (
             cell.order
             and k < len(cell.order)
             and cell.order[k] in cell.inputs
-            and not refs
+            and not expression
         ):
             findings.append(_pin_finding(module, instance, cell.order[k]))
     return findings
@@ -200,11 +198,16 @@ def _undriven(module: _Module) -> list[dict[str, Any]]:
     reads = live_reads(module)
     undriven: dict[str, set[int]] = {}
     for base, index in reads:
-        if base in module.uncertain or (base, None) in module.driven:
+        if (
+            base in module.parameters
+            or base in module.uncertain
+            or (base, None) in module.driven
+        ):
             continue
         if index is None:
             rng = module.declared.get(base)
-            bits = set(_bits_in_order(*rng)) if rng else set()
+            bounds = rng.outer if isinstance(rng, _ArrayBounds) else rng
+            bits = set(_bits_in_order(*bounds)) if bounds else set()
             missing = {bit for bit in bits if (base, bit) not in module.driven}
             if bits and not missing:
                 continue
@@ -268,8 +271,8 @@ def scan_open_inputs(
             if cell is None:
                 if instance.cell not in _GATE_PRIMITIVES:
                     unchecked.add(instance.cell)
-                for refs in [*instance.named.values(), *instance.positional]:
-                    module.uncertain.update(base for base, _ in refs)
+                for expression in chain(instance.named.values(), instance.positional):
+                    module.uncertain.update(base for base, _ in _expr_refs(expression))
                 continue
             _bind(module, instance, cell)
             open_pins.extend(_open_pins(module, instance, cell))
