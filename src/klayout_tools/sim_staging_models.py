@@ -103,6 +103,14 @@ def stage_model_closure(
         request=worker,
         model_files=tuple(model_files),
         model_assets=tuple(assets),
+        model_edges={
+            frame.item.staged_name: tuple(
+                (index, card.staged)
+                for index, card in sorted(frame.cards.items())
+                if card.staged is not None
+            )
+            for frame in frames
+        },
     )
 
 

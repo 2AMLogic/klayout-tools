@@ -26,7 +26,10 @@
   map ties the job to the request; libraries of other or excluded units are
   ignored, including any that made the job stage a dependency under another
   name. Without staging, `models.param_file` must likewise be byte-identical
-  to the file the worker report records, or absent on both sides. A request for zero units accepts only zero rows,
+  to the file the worker report records, or absent on both sides, and one that
+  includes a file by a relative path is refused, because the worker records no
+  digest of that file. An `options.osdi_preload` entry the runner resolves
+  itself must be the one the job was sent. A request for zero units accepts only zero rows,
   and a row collected under a worker's own ID still counts for its unit in
   Monte Carlo statistics. Missing, duplicate or surplus rows raise
   `error.code: "batch_report_invalid"`. When the shard map narrows the request,

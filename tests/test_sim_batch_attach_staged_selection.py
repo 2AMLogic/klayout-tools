@@ -254,3 +254,98 @@ def test_attach_follows_a_dependency_the_job_staged_under_another_name(
     nominal.write_text(body + "* changed\n")
     for request, where in attaches:
         job.refuses(request, points, where)
+
+
+@pytest.mark.parametrize("where", ["submit", "fresh"])
+def test_attach_follows_a_dependency_behind_a_byte_order_mark(
+    tmp_path, monkeypatch, where
+):
+    child, wrapper = tmp_path / "bias.spice", tmp_path / "wrapper.spice"
+    child.write_text(".param bias=1\n")
+    wrapper.write_text('\ufeff.include "bias.spice"\n', encoding="utf-8")
+    request = _batch_request(
+        tmp_path,
+        models={"param_file": wrapper.name},
+        options=_STAGED,
+        corners={"temperature_c": [27]},
+    )
+    points = sim.expand_corners(request["corners"], [])
+    job = _Job(tmp_path, monkeypatch, request)
+
+    child.write_text(".param bias=2\n")
+    job.refuses(request, points, where)
+    child.write_text(".param bias=1\n")
+    assert job.attach(request, points, where) == [points[0].corner_id]
+
+
+@pytest.mark.parametrize(
+    "directive",
+    [
+        '.include "bias.spice"',
+        "\ufeff.inc bias.spice $ comment",
+        '.lib "bias.spice" tt',
+    ],
+    ids=["include", "bom-inc", "lib"],
+)
+def test_attach_refuses_an_unstaged_parameter_file_with_a_relative_dependency(
+    tmp_path, monkeypatch, directive
+):
+    params = tmp_path / "params.spice"
+    params.write_text(f"{directive}\n", encoding="utf-8")
+    _library(tmp_path / "bias.spice", 1.0)
+    _library(tmp_path / "nominal.lib", 1.0)
+    models = {"lib": "nominal.lib", "param_file": params.name}
+    request = _batch_request(tmp_path, models=models, corners={"process": ["tt"]})
+    points = sim.expand_corners(request["corners"], [])
+    job = _Job(tmp_path, monkeypatch, request)
+    read = {"models_param_file_sha256": hashlib.sha256(params.read_bytes()).hexdigest()}
+
+    # The worker hashed the wrapper alone, so even an unchanged tree is unproven.
+    for where in ("submit", "fresh"):
+        job.refuses(request, points, where, **read)
+
+
+def test_attach_refuses_an_identical_parameter_file_the_job_was_not_sent(
+    tmp_path, monkeypatch
+):
+    body = "* .include bias.spice\n.lib tt\n.include /image/bias.spice\n.endl tt\n"
+    for name in ("run.spice", "alternate.spice"):
+        (tmp_path / name).write_text(body)
+    _library(tmp_path / "nominal.lib", 1.0)
+
+    def request(param_file):
+        models = {"lib": "nominal.lib", "param_file": param_file}
+        return _batch_request(tmp_path, models=models, corners={"process": ["tt"]})
+
+    ran = request("run.spice")
+    points = sim.expand_corners(ran["corners"], [])
+    job = _Job(tmp_path, monkeypatch, ran)
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    read = {"models_param_file_sha256": digest}
+
+    assert job.attach(ran, points, **read) == [points[0].corner_id]
+    job.refuses(request("alternate.spice"), points, **read)
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["unstaged", "staged"])
+def test_attach_refuses_a_runner_preload_the_job_was_not_sent(
+    tmp_path, monkeypatch, staged
+):
+    _library(tmp_path / "nominal.lib", 1.0)
+
+    def request(*preloads):
+        options = {"osdi_preload": [f"$PDK_ROOT/{p}/device.osdi" for p in preloads]}
+        return _batch_request(
+            tmp_path,
+            models={"lib": "nominal.lib"},
+            options={**options, **(_STAGED if staged else {})},
+            corners={"process": ["tt"]},
+        )
+
+    ran = request("old")
+    points = sim.expand_corners(ran["corners"], [])
+    job = _Job(tmp_path, monkeypatch, ran)
+
+    assert job.attach(ran, points) == [points[0].corner_id]
+    job.refuses(request("new"), points)
+    job.refuses(request("old", "new"), points)

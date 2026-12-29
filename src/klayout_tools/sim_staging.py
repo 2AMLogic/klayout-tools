@@ -91,7 +91,7 @@ import copy
 import hashlib
 import os
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -245,18 +245,18 @@ class StagedModelAsset:
 
 @dataclass(frozen=True)
 class StagedSimJob:
-    """Everything one off-host `klt sim` job ships, computed once and
-    consumed by both job builders (``sim_remote._build_remote_job_description``
-    and ``sim_batch._build_batch_job_spec``): the staged netlist closure,
-    the staged model closure (empty unless ``options.stage_model_inputs``),
-    and the worker ``request`` document to serialize -- the input request
-    itself when nothing was staged, else a rewritten deep copy.
+    """What one off-host `klt sim` job ships, computed once for both job
+    builders: the netlist closure, the model closure (empty unless
+    ``options.stage_model_inputs``), the worker ``request`` (a copy when
+    rewritten) and ``model_edges``: each model file's ``(line, staged name)``
+    references to other staged files.
     """
 
     netlist: StagedNetlist
     request: dict[str, Any]
     model_files: tuple[StagedFile, ...] = ()
     model_assets: tuple[StagedModelAsset, ...] = ()
+    model_edges: Mapping[str, tuple[tuple[int, str], ...]] = field(default_factory=dict)
 
     @property
     def files(self) -> tuple[StagedFile, ...]:

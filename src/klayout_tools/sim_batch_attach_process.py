@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Sequence
 from itertools import islice, product
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
 from . import sim_injected, sim_mismatch_scale
-from ._digest import sha256_file_required
 from ._jsonnum import is_finite_number
+from .sim_batch_attach_inputs import (
+    param_file_selection,
+    pdk_context,
+    reads_unreported_inputs,
+    require_param_file,
+    require_runner_preloads,
+)
 from .sim_batch_contract import (
     BATCH_NETLIST_FILENAME,
     BATCH_REQUEST_FILENAME,
@@ -46,24 +50,8 @@ if TYPE_CHECKING:
 #: One model section: the PDK it resolves under, its library and its name.
 _Section = tuple[tuple[str | None, str | None] | None, str | None, str]
 
-#: A directive naming another staged file, in the stager's quoted spelling.
-_STAGED_TARGET_RE = re.compile(
-    r'^([ \t]*\.(?:include|inc|lib)\b[^"\n]*")([^"\n]+)(")', re.I | re.M
-)
 #: Name choices tried per file when the worker holds identical copies.
 _RENAMINGS_MAX = 64
-
-
-def _pdk_context(
-    lib: str | None, models: dict[str, Any]
-) -> tuple[str | None, str | None] | None:
-    """What a PDK-relative ``lib`` resolves under (see
-    :func:`sim_model_paths.resolve_lib_ref`): the declared variant, else the
-    declared root. ``None`` when the reference does not depend on a PDK."""
-    variant, root = models.get("pdk"), models.get("pdk_root")
-    if lib is None or os.path.isabs(lib) or (variant is None and root is None):
-        return None
-    return (variant, root if variant is None else None)
 
 
 def _selection(point: CornerPoint, models: dict[str, Any]) -> list[_Section]:
@@ -72,7 +60,7 @@ def _selection(point: CornerPoint, models: dict[str, Any]) -> list[_Section]:
     sections = point.process_sections or [point.process]
     libs = point.process_section_libs or [None] * len(sections)
     return [
-        (_pdk_context(ref, models), ref, section)
+        (pdk_context(ref, models), ref, section)
         for lib, section in zip(libs, sections, strict=True)
         for ref in [lib or models.get("lib")]
     ]
@@ -221,12 +209,14 @@ def _staged_names(
     return names
 
 
-def _respelled(text: str, files: Collection[str], choice: tuple[str, ...]) -> str:
-    """``text`` with its includes of ``files`` naming ``choice``, in order."""
-    names = iter(choice)
-    return _STAGED_TARGET_RE.sub(
-        lambda m: m[1] + next(names) + m[3] if m[2] in files else m[0], text
-    )
+def _respelled(
+    text: str, edges: Sequence[tuple[int, str]], choice: tuple[str, ...]
+) -> str:
+    """``text`` with the directive of each of ``edges`` naming its ``choice``."""
+    lines = text.splitlines(keepends=True)
+    for (index, child), name in zip(edges, choice, strict=True):
+        lines[index] = lines[index].replace(f'"{child}"', f'"{name}"', 1)
+    return "".join(lines)
 
 
 def _held_under_other_names(
@@ -237,8 +227,9 @@ def _held_under_other_names(
     """Whether the worker holds ``staged``'s libraries with only the names of
     their dependencies changed. A dependency's staged name depends on which
     other libraries the job staged, and its includer spells that name. So
-    respell each include with a name the worker holds those contents under and
-    require the includer's digest, up to each declared input's submitted name."""
+    respell each dependency the stager resolved with a name the worker holds
+    those contents under and require the includer's digest, up to each declared
+    input's submitted name. A dependency the worker holds under no name fails."""
     files = {file.staged_name: file for file in staged.model_files}
     captured: dict[str | None, set[str]] = {}
     for entry in sample:
@@ -256,10 +247,10 @@ def _held_under_other_names(
                 assert file.local_path is not None
                 with open(file.local_path, "rb") as handle:
                     text = handle.read().decode("utf-8", "surrogateescape")
-            children = [m[2] for m in _STAGED_TARGET_RE.finditer(text) if m[2] in files]
-            choices = product(*(sorted(holding(child)) for child in children))
+            edges = staged.model_edges.get(name, ())
+            choices = product(*(sorted(holding(child)) for _, child in edges))
             for choice in islice(choices, _RENAMINGS_MAX):
-                body = _respelled(text, files, choice)
+                body = _respelled(text, edges, choice)
                 digest = hashlib.sha256(body.encode("utf-8", "surrogateescape"))
                 held[name] |= captured.get(digest.hexdigest(), set())
         return held[name]
@@ -267,25 +258,6 @@ def _held_under_other_names(
     return all(
         theirs <= holding(mine) for mine, theirs in names.items() if mine in files
     )
-
-
-def _require_param_file(
-    job_id: str, points: list[CornerPoint], environment: Any
-) -> None:
-    """Raise unless an unstaged worker read this request's parameter file byte
-    for byte, or neither has one. A receipt or map fingerprints only its path,
-    and no row reports it."""
-    path = points[0].param_file if points else None
-    ran = (
-        environment.get("models_param_file_sha256")
-        if isinstance(environment, dict)
-        else None
-    )
-    if ran != (None if path is None else sha256_file_required(path)):
-        raise BatchError(
-            f"job {job_id!r} does not confirm the requested models.param_file",
-            code=BATCH_REPORT_INVALID_CODE,
-        )
 
 
 def _staged_inputs_match(
@@ -345,12 +317,13 @@ def verify_unit_evidence(
 
     stage_models = sim_staging.stage_model_inputs_requested(request)
     if not stage_models:
-        _require_param_file(job_id, points, environment)
+        require_param_file(job_id, points, environment)
     needs_submitted = (stage_models and bool(points)) or (
         not tied
         and (
             (bool(scaled) and worker_monte_carlo is None)
             or any(p.process is not None or p.mc_injected for p in points)
+            or bool(points and reads_unreported_inputs(request))
         )
     )
     submitted = (
@@ -403,6 +376,14 @@ def _verify_submitted_selections(
         OverflowError,
         SimError,
     )
+    require_runner_preloads(job_id, request, request_dir, submitted)
+    if not stage_models and param_file_selection(submitted) != (
+        param_file_selection(request)
+    ):
+        raise BatchError(
+            f"job {job_id!r} was sent another models.param_file",
+            code=BATCH_REPORT_INVALID_CODE,
+        )
     try:
         if not tied:
             _require_requested_scales(submitted, points)

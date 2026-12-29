@@ -3628,7 +3628,22 @@ local `models.param_file` with the worker report's
 `environment.models_param_file_sha256`, again with or without a matching
 record. The file must be byte-identical to the one the worker read, and a
 request that names none must attach a job that read none. The submitting
-host's copy of a PDK-relative file therefore has to match the runner's.
+host's copy of a PDK-relative file therefore has to match the runner's. That
+digest covers the one file, so a parameter file that names another by a
+relative path (`.include`, `.inc` or `.lib <file> <section>`) cannot be
+confirmed and is refused; submit such a request with
+`options.stage_model_inputs` if it has to be attachable. Absolute and `$VAR`
+targets are the runner's own files, like an unstaged `models.lib`. Without a
+matching local record, `inputs/request.json` must also name the requested
+`models.param_file`, under the same `models.pdk` (or `models.pdk_root`).
+
+An `options.osdi_preload` entry that the runner resolves itself (`$PDK_ROOT/...`,
+a path under `models.pdk_root`, or any entry without staging) has no staged file
+to check, and the report names the requested spelling beside the runner's
+digest. Whenever the client reads `inputs/request.json`, which without a
+matching local record it does for every request with a preload, each such entry
+must be the one the job was sent, in the same position of a list of the same
+length.
 
 The same
 `inputs/request.json` must give the requested `monte_carlo.injected_scale`,
