@@ -2,9 +2,10 @@
 ``sim_job_status.py`` pattern (issue #4351) to respect that module's
 per-file size ceiling.
 
-Exit ``0`` when the fleet accepted the cancel. A job with nothing live to
-terminate fails with ``error.code: "batch_cancel_nothing_to_cancel"``;
-any other script failure surfaces its bucket-redacted stderr. When one status
+Exit ``0`` when the fleet accepted the cancel. A refusal saying there is
+nothing to cancel fails with ``error.code: "batch_cancel_nothing_to_cancel"``;
+any other script failure, a finished job's refusal included, surfaces its
+bucket-redacted stderr with no ``error.code``. When one status
 read sees that job ``pending`` (queued, never launched), the envelope
 additionally carries ``error.hint`` (issue #8359) -- JSON only, as with
 ``code``; the exit code is unchanged.

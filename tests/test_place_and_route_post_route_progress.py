@@ -62,6 +62,8 @@ _PASSES = [
     "dbu_refine",
     "gds_write",
 ]
+#: A full route narrates the checks after the merge too (issue #11743).
+_ROUTE_PASSES = [*_PASSES, "pin_connectivity_audit", "well_overlap_check"]
 
 #: A pass line: ``<pass> started (<n>s total)`` or ``<pass> finished in
 #: <n>s``. A ``started`` line may end in a note.
@@ -106,10 +108,8 @@ def _finished_seconds(err: str) -> dict[str, float]:
     }
 
 
-def _started_and_finished() -> list[tuple[str, str]]:
-    return [
-        event for name in _PASSES for event in ((name, "started"), (name, "finished"))
-    ]
+def _started_and_finished(passes=_PASSES) -> list[tuple[str, str]]:
+    return [(name, event) for name in passes for event in ("started", "finished")]
 
 
 def _record(path: Path) -> dict:
@@ -186,7 +186,7 @@ def test_full_flow_narrates_every_pass_and_keeps_stdout_pure_json(
 
     captured = capsys.readouterr()
     assert json.loads(captured.out)["stage_reached"] == "route"
-    assert _events(captured.err) == _started_and_finished()
+    assert _events(captured.err) == _started_and_finished(_ROUTE_PASSES)
 
 
 def test_text_format_narrates_too_and_leaves_the_report_on_stdout(
@@ -401,7 +401,7 @@ def test_full_flow_record_sits_beside_the_merged_gds(tmp_path, monkeypatch):
     record = _record(tmp_path / "artifacts" / "top_post_route_progress.json")
     assert record["status"] == "complete"
     assert (record["hdl_toplevel"], record["gds"]) == ("top", "top.gds")
-    assert [entry["pass"] for entry in record["passes"]] == _PASSES
+    assert [entry["pass"] for entry in record["passes"]] == _ROUTE_PASSES
 
 
 def test_unwritable_record_never_fails_the_merge(tmp_path, monkeypatch, capsys):

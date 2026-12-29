@@ -13,7 +13,18 @@
     "inapplicable": {"$ref": "#/$defs/records"},
     "unknown": {"$ref": "#/$defs/records", "items": {"not": {"required": ["count"]}}},
     "nothing_checked": {"type": "boolean"},
-    "nothing_checked_reasons": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "uniqueItems": true}
+    "nothing_checked_reasons": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}, "uniqueItems": true},
+    "summary": {
+      "type": "object",
+      "description": "Present only when a producer folded its work into summarised sample groups (klt sim options.summarise_coverage): the unit totals those groups stand for.",
+      "required": ["checked_units", "skipped_units", "inapplicable_units"],
+      "properties": {
+        "checked_units": {"type": "integer", "minimum": 0},
+        "skipped_units": {"type": "integer", "minimum": 0},
+        "inapplicable_units": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    }
   },
   "additionalProperties": true,
   "$defs": {

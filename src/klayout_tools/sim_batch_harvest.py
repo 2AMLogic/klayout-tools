@@ -66,6 +66,7 @@ from .sim_batch_resume_status import (
 )
 from .sim_batch_shards import load_resume_shard_map
 from .sim_batch_submit_plan import verify_corner_location
+from .sim_batch_worker_skips import reusable_reports
 
 #: Shards the harvest collects at once. Eight ``aws`` CLI processes is the
 #: ceiling the shard dispatch's spawn slots already keep on a submitting host
@@ -466,15 +467,15 @@ def harvest_resume_shards(
             replacement_jobs=replacements,
         )
         if result is not None:
-            # Before `_persist`: under a legacy adoption only corners with
-            # worker evidence may reach the checkpoint (#11555).
+            # Both before `_persist`: under a legacy adoption only corners with
+            # worker evidence may reach the checkpoint (#11555), and a skip whose
+            # limit was raised is dropped for the dispatch (#10610). Verify
+            # first: it would report a dropped skip as unverified.
             corners = legacy.verified_entry(
-                adoption,
-                result[0],
-                scratch,
-                by_id,
-                measurements_spec,
-                replacements,
+                adoption, result[0], scratch, by_id, measurements_spec, replacements
+            )
+            corners = reusable_reports(
+                corners, scratch["job_id"], config, request, timeout_s, replacements
             )
             result = (corners, result[1], result[2], result[3])
         _persist(result, on_collected, writes)

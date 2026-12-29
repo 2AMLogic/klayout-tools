@@ -18,10 +18,10 @@ import pytest
 from helpers.tool_probes import SKIP_NO_NGSPICE as real_ngspice
 from klayout_tools import (
     sim,
+    sim_coverage_block,
     sim_measurement_results,
     sim_passes,
     sim_raw,
-    sim_report_rollup,
     sim_tian,
     sim_transfer,
     sim_transfer_meas,
@@ -304,7 +304,7 @@ def test_ambiguous_band_never_passes_and_coverage_names_the_reason():
     assert [d["code"] for d in diagnostics] == ["margin_ambiguous"] * 2
 
     corner = {"corner_id": "tt", "measurements": results}
-    _, skipped, _ = sim_report_rollup._measurement_coverage(spec, corner, 0)
+    _, skipped, _ = sim_coverage_block._measurement_coverage(spec, corner, 0)
     assert [s["reason"] for s in skipped] == ["margin_ambiguous"]
 
 

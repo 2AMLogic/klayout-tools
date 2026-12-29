@@ -210,7 +210,9 @@ def test_a_stopped_mapped_report_verifies_until_the_design_changes(tmp_path, dec
     assert set(_codes(report)) == {"opaque_cell_unprovable"}
     committed = tmp_path / "report.json"
     committed.write_text(json.dumps(report), encoding="utf-8")
-    assert check_equiv_report(str(committed), str(request))["status"] == "match"
+    check = check_equiv_report(str(committed), str(request))
+    # Name the drifted field: CI cannot be rerun to ask for it (issue #11935).
+    assert check["status"] == "match", check["checks"]
     _replace_file(include, include.read_text(encoding="utf-8").replace("2'd3", "2'd2"))
     check = check_equiv_report(str(committed), str(request))
     assert [entry["field"] for entry in check["checks"] if not entry["match"]] == [

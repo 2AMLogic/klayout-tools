@@ -23,6 +23,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .extract_unread_labels import (
+    PIN_CLAUSE_SWAPS,
+    ZERO_LABEL_MARK,
+    unread_label_purpose_warning,
+)
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -182,25 +188,21 @@ def zero_label_warning(
     scanned = ", ".join(
         f"{layer[0]}/{layer[1]}" for layer in label_layers if layer is not None
     )
+    (no_pins, _), (no_pins_top, _) = PIN_CLAUSE_SWAPS
     if label_scope == LABEL_SCOPE_TOP:
         return (
-            f"found 0 pin-name label(s) drawn directly in '{top_cell_name}' "
+            f"{ZERO_LABEL_MARK} drawn directly in '{top_cell_name}' "
             f"on any of this deck's label layers ({scanned}) under {flag} "
-            f"{LABEL_SCOPE_TOP} -- no net can be named, so no label-named "
-            "net will be promoted to a top-level pin below and `klt lvs` "
-            "will have no net/device anchor to seed a match against a "
-            "reference netlist. "
+            f"{LABEL_SCOPE_TOP} -- {no_pins_top}. "
             f"{ignored_below_top} label text(s) inside instanced sub-cells "
             "were ignored by this scope: name the top cell's nets with "
             f"labels drawn in '{top_cell_name}' itself, or omit {flag} to "
             "read labels recursively (issue #1385, issue #9298)"
         )
     return (
-        "found 0 pin-name label(s) on any of this deck's label layers "
-        f"({scanned}) anywhere in '{top_cell_name}' -- no net can be "
-        "named, so 0 top-level pins will be promoted below and `klt "
-        "lvs` will have no net/device anchor to seed a match against a "
-        "reference netlist. Compare the layers `klt layers` reports for "
+        f"{ZERO_LABEL_MARK} on any of this deck's label layers "
+        f"({scanned}) anywhere in '{top_cell_name}' -- {no_pins}. "
+        "Compare the layers `klt layers` reports for "
         "this GDS against the list above; for a `klt place-and-route` "
         "layout in particular, check that request.io.layer_h/layer_v "
         "chose a layer this --deck actually scans for pin labels "
@@ -226,7 +228,8 @@ def label_inventory(
     empty -- nothing below an instance boundary reaches the graph, so there
     is nothing left to demote. The zero-label diagnostic (issue #1385) reads
     the scoped inventory either way, so a top with label text only in
-    children is reported as the zero-label case it now is.
+    children is reported as the zero-label case it now is. That case also
+    names any text left unread on another datatype (issue #11864).
     """
     from .extract_top_cell_pins import _label_layer_strings
 
@@ -246,11 +249,15 @@ def label_inventory(
                     ignored_below_top=ignored,
                 )
             )
+            warnings.extend(
+                unread_label_purpose_warning(layout, top_cell, deck, top_only=True)
+            )
         warnings.append(flat_extraction_notice(layout, top_cell, deck, flag=flag))
         return LabelInventory(set(), strings, warnings)
     strings = _label_layer_strings(layout, top_cell, layers, recursive=True)
     if not strings:
         warnings.append(zero_label_warning(top_cell.name, layers))
+        warnings.extend(unread_label_purpose_warning(layout, top_cell, deck))
     return LabelInventory(strings - top_strings, strings, warnings)
 
 

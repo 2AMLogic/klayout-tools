@@ -8,7 +8,7 @@ sidecar beside it that names what produced it -- the layout file's SHA-256,
 the deck and its content hash, every request input that shapes the
 extraction, the klt and KLayout versions -- and the report state the
 netlist alone cannot carry (the ``abstracted_cells`` report, the pin
-renames, the coverage counts).
+renames, the coverage counts, the drawn labels ``pin.short`` reads).
 
 ``options.resume_extract: true`` asks the next run of the same request to
 read that netlist instead of extracting again. :func:`find_checkpoint`
@@ -41,6 +41,11 @@ KIND = "klt.lvs.layout-checkpoint/1"
 
 #: Appended to the retained netlist's name.
 SIDECAR_SUFFIX = ".checkpoint.json"
+
+#: Issue #11759: the ``state`` key of the drawn port labels
+#: (:func:`~klayout_tools.lvs_port_short.port_label_nets`), which the netlist
+#: cannot carry and ``pin.short`` needs.
+PORT_LABELS_STATE = "port_label_nets"
 
 
 class Checkpoint(NamedTuple):
@@ -126,6 +131,48 @@ def extraction_identity(
         "engine": engine,
         "hierarchical": hierarchical,
     }
+
+
+def publish_checkpoint(
+    netlist: Any,
+    path: str,
+    *,
+    top: str,
+    layout_path: str,
+    deck: str,
+    extraction: dict[str, Any],
+    state: dict[str, Any],
+    port_labels: list[dict[str, Any]],
+) -> None:
+    """Retain ``netlist`` at ``path`` with its sidecar beside it. The state is
+    complete here: the sidecar is written once and never reopened, so another
+    run publishing to the same path cannot mix its netlist with this state."""
+    import klayout.db as kdb
+
+    from .decks import deck_content_hash
+    from .extract_netlist_write import write_spice_netlist
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    writer = kdb.NetlistSpiceWriter()
+    writer.use_net_names = True
+    description = f"extracted by klt lvs (deck {deck})"
+    with checkpoint_destination(path) as staged:
+        try:
+            write_spice_netlist(netlist, staged, writer, description)
+        except Exception as exc:
+            raise LvsError(
+                f"could not write extracted netlist '{path}': {exc}"
+            ) from exc
+        write_checkpoint(
+            staged,
+            top=top,
+            layout_path=layout_path,
+            layout_sha256=sha256_file_required(layout_path),
+            deck=deck,
+            deck_hash=deck_content_hash(deck),
+            extraction=extraction,
+            state={**state, PORT_LABELS_STATE: port_labels},
+        )
 
 
 def write_checkpoint(
@@ -315,6 +362,8 @@ def resume_layout_checkpoint(
             extraction=dict(identity),
             klayout_version=klayout_version(),
         )
+        if reason is None and PORT_LABELS_STATE not in found.record.get("state", {}):
+            reason = "it was written before the drawn port labels were recorded"
         if reason is None:
             netlist, error = read_checkpoint_netlist(
                 found.path, deck_name, deck_options, found.record.get("netlist_sha256")
