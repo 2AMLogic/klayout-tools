@@ -1444,6 +1444,15 @@ bench on both the cocotb and the Verilog-bench path), and after the run
 reports what they saw. The monitors measure events using the elaborated
 design's existing simulation precision.
 
+The monitor root is elaborated ahead of the `$sdf_annotate` shim. Icarus 13.0
+reads every annotated `INTERCONNECT` delay in the time unit of the last
+elaboration root, and before issue #11859 this root came last with a 100 s
+unit, so a `timing_checks: true` run simulated net delays below half an SDF
+time unit as zero (and larger ones as multiples of 100 s). Re-run any verdict
+recorded with the option on. The same holds for an extra `-s` root passed in
+`options.build_args`: it is compiled after the shim, so give it the SDF's
+`TIMESCALE` unit.
+
 ```json
 "options": { "sdf": { "file": "gcd_route.sdf", "timing_checks": true } }
 ```
@@ -2050,22 +2059,16 @@ faster than its own annotated critical path never advances out of reset, so
 every output register holds its reset value and every case reads the same
 thing, whereas a zero-delay run cannot fail for timing at *any* clock period
 (so its passing says nothing about whether the design meets that clock).
-**But on a design whose post-route STA closes, this reading is wrong — see
-step 0 below (issue #2364).** Before suspecting the engine, check these
-things, in order:
+**A failure that survives a relaxed clock has a different cause — see step 0
+(issue #11859).** Before suspecting the engine, check these things, in order:
 
-0. **Is the design timing-clean, and does the SDF carry `IOPATH` entries?**
-   On a design whose SPEF-annotated STA closes both setup and hold with
-   positive slack, a constant-zero every-case failure under a full SDF is the
-   *expected* outcome of annotating `IOPATH` module-path delays onto the
-   sky130 specify-branch models in Icarus — **at any clock period**
-   (reproduced live at 10× relaxation on a +5.48 ns-slack design, issue
-   #2364; see
-   [`docs/design/sdf-annotate-feasibility-spike.md`](../design/sdf-annotate-feasibility-spike.md)
-   §3.8's addendum). A genuine timing failure cannot survive a relaxed
-   clock on a positive-slack design; an annotation-mechanism kill survives
-   it unchanged. The supported configuration for net-delay back-annotation
-   on this design class is `options.sdf.entries: "interconnect"` (below).
+0. **Does the report carry `environment.sdf.input_race`?** Then the bench
+   changed a data input after a clock edge at its port but before the
+   annotated clock tree delivered that edge to some flip-flops, whose data
+   pins also changed in that window. A flip-flop that samples a new input
+   value there does so one cycle early, and no clock period fixes that. Drive
+   the inputs later and run again — see "Driving inputs on an annotated
+   netlist" below.
 1. **`environment.sdf.dropped`** — if it is `{}` (or only `timingcheck`,
    `zero_delay_alias_port_interconnect` and
    `zero_delay_physical_only_interconnect` and
@@ -2100,8 +2103,8 @@ things, in order:
    modelled, by design.
 3. **Re-run at a slower testbench clock.** If it passes there on the same SDF,
    the annotation was never the problem. If it is *still dead* at a 10×
-   relaxed clock on a design whose STA closes, that is step 0's
-   annotation-class dependence, not a timing outcome.
+   relaxed clock on a design whose STA closes, the cause is not a path that is
+   too slow: check how the bench drives its inputs (step 0).
 
 This was reproduced end to end on a real sky130 post-route design (issue
 #1854) — see
@@ -2109,11 +2112,11 @@ This was reproduced end to end on a real sky130 post-route design (issue
 §3.8 for the isolation table, the clock-period sweep, and why the "any
 `$sdf_annotate` call breaks Icarus's fallback" reading of it is wrong. Issue
 #2364 later bounded that reproduction's scope — it was a *timing-violating*
-design (−2.05 ns worst slack), and on a *timing-clean* one (+5.48 ns slack,
-setup and hold both closed) the same constant-zero shape is
-annotation-class-dependent: correct under `INTERCONNECT`-only annotation,
-dead under any `IOPATH`-bearing SDF, still dead at a 10× relaxed clock. See
-§3.8's 2026-09-23 addendum for that isolation table.
+design (−2.05 ns worst slack). On a *timing-clean* one (+5.48 ns slack) the
+same constant-zero shape appeared under any `IOPATH`-bearing SDF at every
+clock period; §3.8's 2026-09-23 addendum attributed that to the cell models,
+and its 2026-12-29 addendum corrects it: the bench was racing the annotated
+clock tree.
 
 On the routed GF180 design in issue #6991, full SDF at both min and typ
 passed 3/21 tests with the bench's 10 ns clock. Interconnect-only passed
@@ -2123,11 +2126,74 @@ tests passed. For a specify-enabled control without SDF, list the PDK's
 timing-model sources explicitly. A plain `request.pdk` run without SDF
 selects the `FUNCTIONAL` branch. [Pin traces, controls and reproduction](../design/sdf-annotate-feasibility-spike.md#gf180-bit-counter-capture-at-10-ns)
 
+**Driving inputs on an annotated netlist: `environment.sdf.input_race`
+(issue #11859).** A routed netlist has a clock tree. With its `IOPATH` delays
+annotated, a flip-flop is clocked later than the clock port by the tree's
+insertion delay. cocotb's usual idiom changes inputs *on* the port's rising
+edge:
+
+```python
+await RisingEdge(dut.clk)
+dut.start.value = 1  # before the annotated clock reaches any flop
+```
+
+An input with a shorter path to a flip-flop than the insertion delay is then
+sampled at this edge instead of the next one. In real silicon terms the
+external driver violates the input hold time. The unannotated run passes (it
+has no insertion delay), STA can be clean (it does not check an input that has
+no `set_input_delay`), and no clock period helps. On the routed sky130 `gcd`
+this was measured on (0.29 ns insertion delay), one early sample of `start`
+made `result` read 0 on every case.
+
+**What a flow that needs cell delays can expect:** `entries: "all"` simulates
+correctly, with `IOPATH` and `INTERCONNECT` delays applied, when the bench
+changes inputs after the clock has reached every flip-flop (and early enough
+to settle before the next edge). Driving on the inactive edge is the simple
+way:
+
+```python
+await FallingEdge(dut.clk)
+dut.start.value = 1
+```
+
+The same applies to `reset` release and to a Verilog bench. Outputs change
+later than the port edge by the insertion delay plus clock-to-output, so
+sample them after that, for example on the falling edge too.
+
+`klt` watches for the race on every annotated run and reports it only when it
+happens:
+
+```json
+"input_race": {
+  "monitored": 50,
+  "count": 1,
+  "pins": [
+    { "instance": "_753_", "data_pin": "D", "clock_pin": "CLK", "clock_port": "clk" }
+  ],
+  "pins_truncated": false,
+  "reason": "A data input changed after a clock edge at its port, and ..."
+}
+```
+
+- `monitored` counts the data/clock pin pairs watched; `count` how many of
+  them raced at least once; `pins` lists the first 50 by SDF instance name.
+- It is evidence about the stimulus and does not change `status`, the exit
+  code or what `klt signoff` credits.
+- **Presence does not rule out a timing problem.** Inputs are not traced to
+  pins: any data input that changed after the port edge arms every watched
+  pin, so a long path that legitimately settles between the port edge and the
+  flip-flop's own edge is listed too. Fix the drive edge and run again before
+  reading anything else into a failure.
+- **Absence is not proof.** Only pins named by a `SETUP`, `HOLD` or
+  `SETUPHOLD` entry, whose clock pin traces through `INTERCONNECT` and
+  single-input `IOPATH` entries to a top-level port, are watched. An SDF
+  without `TIMINGCHECK` or `INTERCONNECT` entries watches nothing, and so do
+  a multiplexed clock and a conditional check. A pin whose asynchronous
+  set/reset is asserted is not counted.
+
 **Net-delay back-annotation only: `options.sdf.entries: "interconnect"`
-(issue #2364).** For a design whose post-route STA closes, the supported way
-to back-annotate the post-layout-specific net delays without the
-`IOPATH`-on-sky130-specify-branches mechanism above is to select the
-`interconnect` entry population:
+(issue #2364).** To back-annotate the post-layout net delays without the cell
+delays, select the `interconnect` entry population:
 
 ```json
 "options": { "sdf": { "file": "gcd_route.sdf", "corner": "min",
@@ -2277,7 +2343,10 @@ SDF carries no delay entry. See "SDF back-annotation" for the refusal and
 for how a module's unit is read.
 
 With `options.sdf.timing_checks: true` the same object also carries a
-`timing_checks` block (issue #10915, see "Timing checks" above).
+`timing_checks` block (issue #10915, see "Timing checks" above). A run whose
+bench raced the annotated clock tree also carries `input_race` (issue #11859,
+additive and absent otherwise; see "Driving inputs on an annotated netlist"
+above).
 
 Ten `dropped` classes exist today. The first five (`timingcheck` and the
 four zero-delay `INTERCONNECT` classes) cannot change a simulated delay.

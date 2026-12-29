@@ -230,7 +230,7 @@ def find_pdk(
     needs ``cni``). Additive field; see ``docs/json-contract.md``.
 
     ``pcell_shim`` (issue #4236) says whether the vendored compat shim a shipped PyCell
-    package imports (ihp-sg13g2's ``pycell4klayout-api``, a git submodule the release
+    package imports (IHP's ``pycell4klayout-api``, a git submodule the release
     tarball omits) is on disk: ``"present"``, ``"missing"`` (absent or empty -- the
     package exists but cannot load), or ``"not_required"`` (no shipped package needs
     one, e.g. sky130A). A cheap filesystem check, so a repo can state PCell usability
@@ -1182,9 +1182,9 @@ def _pcell_packages_for_assets(assets: dict[str, str | None]) -> list[str]:
 #: this directory is routinely empty (issue #4236). Pure path data so
 #: :func:`pcell_shim_status` stays a filesystem check; the import/``sys.path``
 #: details live in :mod:`klayout_tools.pdk_pcell`.
-_PCELL_SHIM_ROOTS: dict[str, tuple[str, ...]] = {
-    "sg13g2_pycell_lib": ("pycell4klayout-api",),
-}
+_PCELL_SHIM_ROOTS: dict[str, tuple[str, ...]] = dict.fromkeys(
+    ("sg13g2_pycell_lib", "sg13cmos5l_pycell_lib"), ("pycell4klayout-api",)
+)
 
 
 def _pcell_shim_status_for_assets(assets: dict[str, str | None]) -> str:

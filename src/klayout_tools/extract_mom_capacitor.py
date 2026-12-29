@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
+from ._layout import region as _region
+from .extract_base import ExtractError
 from .extract_mom_capacitor_class import (
     _set_mom_feed_parameter,
     mom_capacitor_device_class,
@@ -12,6 +14,8 @@ from .extract_mom_capacitor_class import (
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .decks import ExtractionDeck
 
 
 def _mom_extractor_metal_layer_specs(num_metals: int) -> list[tuple[str, str]]:
@@ -304,3 +308,149 @@ def _build_mom_capacitor_extractor(
             )
 
     return _MomCapacitorExtractor()
+
+
+def register_mom_capacitors(
+    l2n: kdb.LayoutToNetlist,
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: ExtractionDeck,
+    metals: list[kdb.Region],
+    dummy: kdb.Region,
+) -> tuple[dict[str, kdb.Region], list[kdb.Region], int]:
+    """Register, wire and extract each of ``deck.mom_capacitors`` on ``l2n``.
+
+    MoM (Metal-oxide-Metal) capacitor device recognition (issue #1466): each
+    of the deck's ``mom_capacitors`` entries (``MomCapacitorDevice``) is
+    recognised by one marker layer covering the whole device footprint,
+    holding exactly two per-metal port shapes told apart by *position* --
+    unlike the MiM ``capacitors`` mechanism (two drawn plate layers,
+    capacitance from their overlap). :func:`_build_mom_capacitor_extractor` (a
+    transcription of upstream's ``CapMomExtractor``) reports ``W``/``L`` (the
+    marker's bounding box) and ``MMIN``/``MMAX`` (the finger stack's metal
+    range, issue #2435), but no capacitance: the SPICE/Verilog-A model has
+    ``C``. ``metals`` is index-aligned with ``deck.metals``; ``dummy`` is the
+    deck's dummy-device marker.
+
+    Returns ``(markers, registered, dummy_devices_dropped)``: the recognition
+    marker region of each entry drawn on this layout, keyed by name; every
+    region registered on ``l2n``, which the caller must hold for ``l2n``'s
+    lifetime; and the number of marker components suppressed by ``dummy``.
+    """
+    import klayout.db as kdb
+
+    markers: dict[str, kdb.Region] = {}
+    registered: list[kdb.Region] = []
+    dummy_devices_dropped = 0
+    for mom_capacitor in deck.mom_capacitors:
+        # Deck-authoring validation (mirrors the capacitor block's own
+        # `top_plate_via`/`top_plate_via_metal` pairing check above):
+        # checked unconditionally so a mistake in a deck module is caught
+        # even on a MoM-cap-free layout, since `metal_pins` must line up
+        # index-for-index with `deck.metals` for the per-metal connectivity
+        # wiring below to attach each port to the *right* metal level.
+        if len(mom_capacitor.metal_pins) != len(deck.metals):
+            raise ExtractError(
+                f"mom_capacitor '{mom_capacitor.name}': metal_pins has "
+                f"{len(mom_capacitor.metal_pins)} entries, but this deck "
+                f"declares {len(deck.metals)} metals -- metal_pins must have "
+                "exactly one entry (or None) per deck.metals level"
+            )
+
+        marker_region = _region(layout, top_cell, mom_capacitor.marker)
+
+        # Dummy-device suppression (issue #295, extended to capacitors above
+        # and to MoM capacitors here): count and cut whole recognised marker
+        # components covered by the deck's `dummy` marker, the same
+        # "component fully covered is dropped, partially covered is a clean
+        # geometric cut" rule every other device family in this loop
+        # applies.
+        if not dummy.is_empty():
+            for component in marker_region.merged().each():
+                if (kdb.Region(component) - dummy).is_empty():
+                    dummy_devices_dropped += 1
+            marker_region = marker_region - dummy
+
+        if marker_region.is_empty():
+            # No PDK MoM-cap marker drawn anywhere on this layout -- the
+            # common case. Registering/extracting an empty device would be
+            # a no-op anyway, but skipping it entirely keeps a MoM-cap-free
+            # layout's extraction bit-for-bit what it was before this
+            # feature existed, the same guard the MiM capacitor block above
+            # applies.
+            continue
+
+        # Per-metal port regions, index-aligned with `deck.metals`/`metals`
+        # (an empty `Region` at every index `metal_pins` left `None` -- the
+        # extractor below simply never finds a port there).
+        port_regions = [
+            _region(layout, top_cell, pin) if pin is not None else kdb.Region()
+            for pin in mom_capacitor.metal_pins
+        ]
+
+        # Drawn finger geometry per metal level (issue #2435), index-aligned
+        # with `deck.metals`/`metals` exactly like `port_regions` above.
+        #
+        # Two deliberate narrowings, both load-bearing:
+        #
+        # * only levels the entry declares a `metal_pins` layer for are read
+        #   -- that tuple is the deck's own statement of which levels this
+        #   device family can reach, so a level it leaves `None` (cmos5l's
+        #   `TopMetal1`, sg13g2's `TopMetal1`/`TopMetal2`) is never mistaken
+        #   for a finger level by a design that merely routes across the
+        #   capacitor up there;
+        # * `inside()`, not `&` -- only conductor polygons lying *entirely*
+        #   within the marker count. Ordinary routing that crosses the
+        #   device (or lands on it and continues out) leaves the marker
+        #   footprint and is excluded, while the PCell's own bars/teeth are
+        #   enclosed by construction (the marker is painted over the full
+        #   device extent). This is also what keeps the extractor's own
+        #   marker-to-geometry clustering from bridging two devices joined
+        #   by a shared route.
+        merged_marker = marker_region.merged()
+        drawn_metal_regions = [
+            metals[metal_level].inside(merged_marker)
+            if pin is not None
+            else kdb.Region()
+            for metal_level, pin in enumerate(mom_capacitor.metal_pins)
+        ]
+
+        l2n.register(marker_region, f"{mom_capacitor.name}_marker")
+        markers[mom_capacitor.name] = marker_region
+        registered.append(marker_region)
+        layer_geometry: dict[str, kdb.ShapeCollection] = {
+            "core": marker_region,
+            "dev_mk": marker_region,
+        }
+        for metal_level, (port_region, drawn_region) in enumerate(
+            zip(port_regions, drawn_metal_regions, strict=True)
+        ):
+            port_layer_name = f"m{metal_level + 1}p"
+            l2n.register(port_region, f"{mom_capacitor.name}_{port_layer_name}")
+            layer_geometry[port_layer_name] = port_region
+
+            # The drawn-finger layers are registered but deliberately never
+            # `connect`ed (issue #2435): this geometry is already part of
+            # `metals[metal_level]`, which the generic `metals[i]`/`vias[i]`
+            # loop wires up on its own, so they are purely input layers for
+            # this extractor's own `mmin`/`mmax` measurement.
+            drawn_layer_name = f"m{metal_level + 1}d"
+            l2n.register(drawn_region, f"{mom_capacitor.name}_{drawn_layer_name}")
+            layer_geometry[drawn_layer_name] = drawn_region
+            registered.extend((port_region, drawn_region))
+
+            # Per-metal port connectivity (mirrors upstream's own
+            # `cap_cmomi_connections.lvs`/`cap_cmomf_connections.lvs`): tie
+            # each port *only* to its own metal's routed conductor, never to
+            # every metal at once -- a merged "all ports to all metals"
+            # connect would bridge two ports the real device keeps
+            # electrically independent (the `same`-feed stacked-pin PCell
+            # configuration in particular).
+            if not port_region.is_empty():
+                l2n.connect(port_region, metals[metal_level])
+
+        l2n.extract_devices(
+            _build_mom_capacitor_extractor(mom_capacitor.name, len(deck.metals)),
+            layer_geometry,
+        )
+    return markers, registered, dummy_devices_dropped

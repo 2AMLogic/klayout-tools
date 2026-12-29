@@ -82,14 +82,9 @@ fn tokenize(src: &str) -> Vec<Token> {
                 i += 1;
             }
             '"' => {
-                let start = i + 1;
-                let mut j = start;
-                while j < n && bytes[j] as char != '"' {
-                    j += 1;
-                }
-                let s = joined[start..j].to_string();
-                tokens.push(Token::Str(s));
-                i = j + 1;
+                let (value, consumed) = quoted_value(&joined[i + 1..]);
+                tokens.push(Token::Str(value));
+                i += 1 + consumed;
             }
             _ => {
                 let start = i;
@@ -107,6 +102,27 @@ fn tokenize(src: &str) -> Vec<Token> {
         }
     }
     tokens
+}
+
+// Decode the escapes used by the Liberty writer. Preserve other backslashes
+// verbatim because existing libraries can use them in names and expressions.
+fn quoted_value(src: &str) -> (String, usize) {
+    let mut value = String::new();
+    let mut chars = src.char_indices().peekable();
+    while let Some((offset, ch)) = chars.next() {
+        if ch == '"' {
+            return (value, offset + 1);
+        }
+        if ch == '\\' {
+            if let Some((_, escaped @ ('"' | '\\'))) = chars.peek().copied() {
+                chars.next();
+                value.push(escaped);
+                continue;
+            }
+        }
+        value.push(ch);
+    }
+    (value, src.len())
 }
 
 // ---------------------------------------------------------------------
@@ -400,6 +416,22 @@ mod tests {
         assert_eq!((area.as_str(), value.as_str()), ("area", "2"));
         assert_eq!(pins, "pins");
         assert!(matches!(&args[..], [Value::Ident(a), Value::Str(y)] if a == "A" && y == "Y"));
+    }
+
+    #[test]
+    fn quoted_attributes_decode_escapes_and_keep_other_backslashes() {
+        let top = parse_top(r#"library (demo) { cell_footprint : "in\"vé\\_1\_2\\"; area : 2; }"#)
+            .unwrap();
+        let [Member::SimpleAttr(footprint, value), Member::SimpleAttr(area, number)] =
+            &top.members[..]
+        else {
+            panic!("expected footprint followed by area");
+        };
+        assert_eq!(
+            (footprint.as_str(), value.as_str()),
+            ("cell_footprint", "in\"vé\\_1\\_2\\")
+        );
+        assert_eq!((area.as_str(), number.as_str()), ("area", "2"));
     }
 
     #[test]

@@ -13,9 +13,12 @@ no extraction module.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from .decks.parasitics import CONTACT_ROLE, GATE_ROLE
+from .extract_base import spice_safe_net_name
+from .extract_detect_substrate_label import is_synthesized_substrate_net_name
 from .extract_graph_mos import shared_net_gates
 from .extract_sub_metals import conductor_key
 
@@ -72,6 +75,29 @@ def measure_coupling_regions(
             state.role_regions.setdefault(CONTACT_ROLE, {})[net] = contact
 
 
+def gate_reference_nets(
+    circuit: kdb.Circuit,
+    deck: ExtractionDeck,
+    parasitics_deck: ParasiticsDeck,
+    parasitics_nets: frozenset[str] | None,
+    identity_name: Callable[[kdb.Net], str],
+) -> list[kdb.Net]:
+    """The synthesized substrate nets a gate row may couple to, narrowed by
+    ``--parasitics-net``; empty when the deck curates no gate row."""
+    if not parasitics_deck.gate_sidewalls:
+        return []
+    return [
+        net
+        for net in circuit.each_net()
+        if net.cluster_id
+        and is_synthesized_substrate_net_name(net.expanded_name(), deck.substrate_net)
+        and (
+            parasitics_nets is None
+            or spice_safe_net_name(identity_name(net)) in parasitics_nets
+        )
+    ]
+
+
 def gate_reference_regions(
     l2n: kdb.LayoutToNetlist,
     references: list[kdb.Net],
@@ -79,19 +105,29 @@ def gate_reference_regions(
     parasitics_deck: ParasiticsDeck,
     layer_index: dict[str, int],
     metal_index: list[int],
+    excluded_metal: Mapping[tuple[int, int], kdb.Region],
 ) -> dict[CrossLayerRole, dict[kdb.Net, kdb.Region]]:
-    """Measure substrate metal and sub-metal targets of gate rows."""
+    """Measure substrate metal and sub-metal targets of gate rows, less any
+    MoM capacitor's own metal (``excluded_metal``, issue #11794; keyed by
+    metal level, so it does not apply to sub-metal roles)."""
     if not references:
         return {}
     indices: dict[CrossLayerRole, int] = dict(enumerate(metal_index))
     indices.update(
         (level.name, layer_index[conductor_key(level)]) for level in deck.sub_metals
     )
-    return {
-        role: {net: l2n.polygons_of_net(net, indices[role]) for net in references}
-        for role in parasitics_deck.gate_roles
-        if role in indices
-    }
+    regions: dict[CrossLayerRole, dict[kdb.Net, kdb.Region]] = {}
+    for role in parasitics_deck.gate_roles:
+        if role not in indices:
+            continue
+        regions[role] = {}
+        for net in references:
+            region = l2n.polygons_of_net(net, indices[role])
+            owned = None
+            if isinstance(role, int):
+                owned = excluded_metal.get((net.cluster_id, role))
+            regions[role][net] = region if owned is None else region - owned
+    return regions
 
 
 def role_ports(

@@ -40,6 +40,7 @@ from .sim_batch_resume_status import (
 )
 from .sim_batch_shards import load_resume_shard_map
 from .sim_batch_submit_plan import verify_corner_location
+from .sim_batch_worker_skips import WORKER_SKIP_CODES, reusable_reports
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -56,15 +57,8 @@ UNRUN_BATCH_CODES = frozenset(
 )
 
 
-#: Resume excludes both batch losses and worker skips. Only batch losses
-#: count toward the lost-corner total.
-NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
-    {"budget_exceeded", "orphaned", "timeout_budget_unreachable"}
-)
-
-#: Workers report budget, orphan and fail-fast skips. The client synthesizes
-#: UNRUN_BATCH_CODES for shards that never returned.
-WORKER_SKIP_CODES = NEVER_RAN_CODES - UNRUN_BATCH_CODES
+#: Resume excludes losses and worker skips; only losses count as lost corners.
+NEVER_RAN_CODES = UNRUN_BATCH_CODES | WORKER_SKIP_CODES
 
 
 def _is_unrun_batch_corner(corner: dict[str, Any]) -> bool:
@@ -88,8 +82,8 @@ def _split_unrun(corners: list[dict[str, Any]]) -> tuple[int, list[str]]:
 
 
 def reused_units(pre_completed: dict[str, dict[str, Any]]) -> int:
-    """Count earlier results, excluding reports synthesized for held units."""
-    return sum(not _is_unrun_batch_corner(corner) for corner in pre_completed.values())
+    """Count earlier results, excluding held units and carried-forward skips."""
+    return sum(map(_corner_ran, pre_completed.values()))
 
 
 def _corner_ran(corner: dict[str, Any]) -> bool:
@@ -345,8 +339,12 @@ def harvest_resume_shards(
                 fleet.append(None)  # a lost shard keeps its fleet[] slot
             continue
         corners, entry_engine_version, environment, index = outcome
+        # Verify first: it would report a skip dropped below as unverified.
         corners = legacy.verified_entry(
             adoption, corners, entry, by_id, measurements_spec, replacement_jobs
+        )
+        corners = reusable_reports(
+            corners, entry["job_id"], config, request, timeout_s, replacement_jobs
         )
         corners_out.extend(corners)
         if any(_corner_ran(corner) for corner in corners):
@@ -424,8 +422,10 @@ def harvest_resume_shard_map(
     if not corners:
         return None, environment
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
+    # Not _corner_ran: a skip `reusable_reports` kept is still held by its limit,
+    # so it stays out of this dispatch (and out of the checkpoint, above).
     pre_completed.update(
-        {corner["corner_id"]: corner for corner in corners if _corner_ran(corner)}
+        {c["corner_id"]: c for c in corners if not _is_unrun_batch_corner(c)}
     )
     return engine_version, environment
 

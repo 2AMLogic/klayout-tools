@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn, sim_decks_pool_width, sim_errors
+from . import _warn, sim_batch_pdk, sim_decks_pool_width, sim_errors
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -383,7 +383,8 @@ def preflight_batch_request(
     ``remote.hosts`` (its own, or ``--hosts``) sizes the assessed job: its
     largest shard, not the whole request as one job (issue #8011). Dry runs
     and attaches skip the environment default for launch capacity waits.
-    When supplied, ``plan_out`` receives the set member's unit/shard summary."""
+    When supplied, ``plan_out`` receives the set member's unit/shard summary,
+    its ``warnings`` including the runner-resolved OSDI entries (#11825)."""
     from . import sim_commands
     from .sim import (
         _prepare_sim_request,
@@ -392,6 +393,7 @@ def preflight_batch_request(
         with_pdk_root_override,
     )
     from .sim_decks_batch import preflight_deck_member
+    from .sim_osdi_settle import disclose_runner_resolved_osdi
     from .sim_request_overrides import (
         _with_capacity_wait_override,
         _with_max_units_override,
@@ -400,6 +402,8 @@ def preflight_batch_request(
     request = load_request(request_path)
     sim_errors.refuse_non_finite_preflight(request)  # issue #10405
     for_launch = not dry_run and attach_job_id is None
+    sim_batch_pdk.apply_request_gate(request, None)  # refuses gated `commands`
+    sim_batch_pdk.require_expected_stamp(request, attach_job_id)
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
         # `run_deck_request` writes the CLI `--max-workers` into
@@ -468,10 +472,15 @@ def preflight_batch_request(
     )
     if plan_out is not None:
         warning = job_ceiling.get("warning")
+        osdi_notices = disclose_runner_resolved_osdi(
+            resolved.osdi_runner_environment,
+            resolved.stage_model_inputs,
+            dry_run=True,
+        )
         plan_out.update(
             unit_count=len(points),
             shard_count=hosts,
-            warnings=[warning] if warning else [],
+            warnings=([warning] if warning else []) + osdi_notices,
         )
     return job_ceiling
 
