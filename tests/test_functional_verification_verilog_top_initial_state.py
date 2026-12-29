@@ -333,7 +333,7 @@ def test_x_mode_is_one_unseeded_run(tmp_path, monkeypatch):
     )
 
     assert [cmd[0] for cmd in spy.argvs] == ["iverilog", "vvp"]
-    assert spy.argvs[1][2:] == ["+klt_init_seed=5"]  # Only the caller supplies a seed.
+    assert spy.argvs[1][3:] == ["+klt_init_seed=5"]  # Only the caller supplies a seed.
     saved = tmp_path / "report.json"
     saved.write_text(json.dumps(report))
     assert (

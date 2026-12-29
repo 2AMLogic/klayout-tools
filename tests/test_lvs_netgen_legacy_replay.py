@@ -124,7 +124,26 @@ def test_legacy_report_replays_with_only_deck_drift_on_real_netgen(
     replay = json.loads(capsys.readouterr().out)
     assert replay["status"] == "drifted"
     committed = json.loads(legacy_report.read_text(encoding="utf-8"))
+    # Issue #12083: the fixture's MOS devices all sit in the buffer `top`
+    # instantiates, which the old top-circuit-only body check never read. The
+    # replay inspects them, and says so as drift.
+    body = committed["body_verification"]
     assert replay["drift"] == [
+        {
+            "field": "body_verification.inspected_count",
+            "committed": 0,
+            "fresh": 4,
+        },
+        {
+            "field": "body_verification.reason",
+            "committed": body["reason"],
+            "fresh": None,
+        },
+        {
+            "field": "body_verification.status",
+            "committed": "unchecked",
+            "fresh": "verified",
+        },
         {
             "field": "device_classes",
             "committed": committed["device_classes"],
