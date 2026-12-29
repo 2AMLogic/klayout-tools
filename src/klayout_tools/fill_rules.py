@@ -83,6 +83,7 @@ from .fill import (
 )
 from .fill_rules_enclosure import _drawn_polygons
 from .fill_rules_file import FillRule, FillRules, load_fill_rules
+from .fill_rules_global import GlobalDensity, GlobalTopUp
 from .fill_rules_layer import DENSITY_EPS as DENSITY_EPS
 from .fill_rules_layer import _fill_rule, _level_geometry, _Placement
 from .fill_rules_order import check_producers, fill_order
@@ -178,19 +179,55 @@ def run_fill_rules(
     that leaves out a needed producer, a bad boundary or an unreadable
     layout.
     """
-    rules = load_fill_rules(rules_path)
+    return _run(
+        load_fill_rules(rules_path),
+        {"pdk": None, "rules": rules_path},
+        layout_path,
+        output_path,
+        layers,
+        boundary=boundary,
+        extent_um=extent_um,
+        exclude_um=exclude_um,
+        window_um=window_um,
+        top=top,
+    )
+
+
+def _run(
+    rules: FillRules,
+    source: dict[str, Any],
+    layout_path: str,
+    output_path: str,
+    layers: list[tuple[int, int]] | None,
+    *,
+    boundary: str | None,
+    extent_um: tuple[float, float, float, float] | None,
+    exclude_um: list[tuple[float, float, float, float]] | None,
+    window_um: float,
+    top: str | None,
+    find_outline: Any = None,
+    global_goals: dict[tuple[int, int], GlobalDensity] | None = None,
+) -> dict[str, Any]:
+    """Fill parsed ``rules`` and return the report, with ``source`` (which
+    PDK or file they came from) among its keys.
+
+    A built-in preset also passes ``find_outline``, where its process draws
+    ``--boundary prBoundary``, and ``global_goals``, per drawing layer the
+    whole-boundary densities the layer is topped up to and reports as
+    ``global_density`` (:mod:`fill_rules_global`).
+    """
     entries, patterns = _chosen(rules, layers)
     check_producers(rules.layers, entries)
     window = _finite_positive(window_um, "--window")
     _require_safe_output(layout_path, output_path)
 
     layout, kdb, dbu, top_cell, bounds = _load_scene(
-        layout_path, top, boundary, extent_um
+        layout_path, top, boundary, extent_um, find_outline
     )
     # The boundary as drawn: merging sloped shapes into ``bounds`` rounds them.
     outline = (
         _drawn_polygons(kdb, layout, top_cell, PR_BOUNDARY)
-        if boundary is not None
+        if boundary is not None and find_outline is None
         else [polygon.dup() for polygon in bounds.each()]
     )
     # Validates every chosen entry's windows before any lattice is allocated.
@@ -205,6 +242,7 @@ def run_fill_rules(
         destinations.setdefault(other.layer, []).extend(other.fill_layers)
     placed: dict[tuple[int, int], list[Any]] = {}
     placements: dict[tuple[int, int], _Placement] = {}
+    top_ups: dict[tuple[int, int], GlobalTopUp] = {}
 
     def geometry(
         lay: tuple[int, int], fill_layers: Sequence[tuple[int, int]]
@@ -218,18 +256,25 @@ def run_fill_rules(
         return geometry(lay, destinations.get(lay, ()))
 
     def place(rule: FillRule) -> None:
+        drawn = geometry(rule.layer, rule.fill_layers)
+        top_up = None
+        if goal := (global_goals or {}).get(rule.layer):
+            top_up = top_ups[rule.layer] = GlobalTopUp(
+                kdb, layout, top_cell, goal, drawn, bounds, outline
+            )
         placement = _fill_rule(
             kdb,
             layout,
             top_cell,
             rule,
-            geometry(rule.layer, rule.fill_layers),
+            drawn,
             area,
             tilings,
             dbu,
             coverage,
             file_rules,
             placed,
+            None if top_up is None else top_up.limit,
         )
         placements[rule.layer] = placement
         placed.update(zip(rule.fill_layers, placement.split, strict=True))
@@ -262,14 +307,16 @@ def run_fill_rules(
     reports = [
         _rule_entry(rule, placements[rule.layer], tilings, coverage) for rule in entries
     ]
+    for rule, report in zip(entries, reports, strict=True):
+        if rule.layer in top_ups:
+            report["global_density"] = top_ups[rule.layer].report()
     _write_fill(layout, top_cell, new_shapes, output_path)
 
     return {
         "schema_version": 1,
         "file": layout_path,
         "output": output_path,
-        "pdk": None,
-        "rules": rules_path,
+        **source,
         "top_cell": top_cell.name,
         "dbu_um": dbu,
         "boundary_um": bbox_um_dict(bounds.bbox(), dbu),

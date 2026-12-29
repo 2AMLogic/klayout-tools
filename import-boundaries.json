@@ -648,10 +648,12 @@
       "modules": [
         "klayout_tools.cli.fill_cmd",
         "klayout_tools.fill",
+        "klayout_tools.fill_presets_ihp",
         "klayout_tools.fill_rules",
         "klayout_tools.fill_rules_enclosure",
         "klayout_tools.fill_rules_exact",
         "klayout_tools.fill_rules_file",
+        "klayout_tools.fill_rules_global",
         "klayout_tools.fill_rules_layer",
         "klayout_tools.fill_rules_order",
         "klayout_tools.fill_rules_pattern",
@@ -661,6 +663,7 @@
         "klayout_tools.fill_rules_spacing",
         "klayout_tools.fill_rules_union",
         "klayout_tools.fill_rules_values",
+        "klayout_tools.fill_tables",
         "klayout_tools.fill_windows"
       ]
     },

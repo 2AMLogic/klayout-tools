@@ -9666,6 +9666,8 @@ RTL-side, the constructs that produce them are covered by
 ## Out of scope
 
 - **Metal fill (density fill).** The core-only flow has no density-fill stage.
+  Fill the routed GDS afterwards with [`klt fill`](fill.md); IHP sg13g2 and
+  sg13cmos5l have [built-in presets](fill.md#ihp-presets).
 - **Macro-specific PDN grids** were scoped out here too — closed by issue
   #2635's `macros[].halo`; see "Macro halos" above and "Power delivery"
   below.

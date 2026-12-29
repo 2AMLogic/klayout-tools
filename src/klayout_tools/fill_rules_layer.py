@@ -67,6 +67,7 @@ def _fill_rule(
     coverage: Callable[[tuple[int, int]], list[Any]],
     file_rules: Sequence[FillRule | PatternLevel],
     placed: dict[tuple[int, int], list[Any]],
+    top_up: Limit | None = None,
 ) -> _Placement:
     """Choose sites against the current layout and group them by destination.
     Each listed size is selected in the free area, clear of the earlier sizes,
@@ -76,6 +77,8 @@ def _fill_rule(
     ``coverage`` that of any drawing layer a sum names. ``file_rules``
     includes all entries and pattern levels. ``placed`` groups the new boxes
     placed so far by fill layer, for spacing and enclosure checks.
+    ``top_up`` is a whole-boundary minimum (:func:`select_sizes`); it is not
+    one of the returned limits, so no window is reported against it.
     """
     measuring = tilings.measuring
     before = measuring.covered(drawn)
@@ -113,6 +116,7 @@ def _fill_rule(
         lambda sites: enclosed_candidates(
             kdb, layout, top_cell, rule.enclosed_by, clear(sites), placed, dbu
         ),
+        top_up,
     )
     return _Placement(split, used, before, limits)
 

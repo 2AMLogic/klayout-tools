@@ -1,11 +1,12 @@
 # `klt fill`
 
-Insert density **fill** shapes on a PDK's fill layers, or on the layers a rules
-file maps for any other process. Writes a new layout; the input is never
-modified.
+Insert density **fill** shapes on a PDK's fill layers (sky130, gf180mcu), with
+a built-in [IHP preset](#ihp-presets), or on the layers a rules file maps for any
+other process. Writes a new layout; the input is never modified.
 
 ```
-klt fill <file> (--pdk sky130|gf180mcu --layers <json> | --rules <rules.json>)
+klt fill <file> (--pdk sky130|gf180mcu --layers <json> |
+                 --pdk ihp-sg13g2|ihp-sg13cmos5l | --rules <rules.json>)
           (--boundary prBoundary | --extent x0,y0,x1,y1) -o <out>
           [--exclude <json>] [--target-density f] [--window um] [--fill-size um]
           [--fill-gap um] [--top <cell>] [--format text|json]
@@ -17,6 +18,8 @@ Exactly one of `--pdk` and `--rules` is required.
 is refused, as it is in every verb.
 
 ## Built-in PDK
+
+sky130 and gf180mcu. The IHP variants have [their own section](#ihp-presets).
 
 ```
 klt fill <file> --pdk sky130|gf180mcu --layers <json> (--boundary prBoundary | --extent x0,y0,x1,y1)
@@ -65,6 +68,110 @@ new file whose directory is spelled in other letter case.
 
 An `-o` whose own name selects Magic output is refused first, with the
 [Magic output](#magic-output) message, even when it is `<file>`.
+
+## IHP presets
+
+```
+klt fill <file> --pdk ihp-sg13g2|ihp-sg13cmos5l (--boundary prBoundary | --extent x0,y0,x1,y1) -o <out>
+         [--layers <json>] [--exclude <json>] [--window um] [--top <cell>] [--format text|json]
+```
+
+For IHP-Open-PDK, one command fills every routing metal with that layer's own
+rules. No spacing, size or density value is needed:
+
+```bash
+klt fill routed.gds --pdk ihp-sg13g2 --boundary prBoundary -o filled.gds
+```
+
+| `--pdk` | Metals filled (GDS layer, fill on datatype 22) |
+|---|---|
+| `ihp-sg13g2` | Metal1 (8), Metal2 (10), Metal3 (30), Metal4 (50), Metal5 (67), TopMetal1 (126), TopMetal2 (134) |
+| `ihp-sg13cmos5l` | Metal1 (8), Metal2 (10), Metal3 (30), Metal4 (50), TopMetal1 (126) |
+
+`--layers` narrows the run to some of them. Naming a metal the variant does not
+have (Metal5 or TopMetal2 on `ihp-sg13cmos5l`) exits `1` with the layer's
+name. `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are
+refused: for other values, write a [rules file](#rules-file).
+
+### Values
+
+From IHP-Open-PDK at commit `e73adb40`:
+`<variant>/libs.tech/klayout/tech/drc/rule_decks/<process>_tech_default.json`
+(keys such as `MFil_c`) and `<variant>/libs.doc/doc/` layout rules (ids such as
+`MFil.c`). Lengths in um.
+
+| | Metal1-5 | TopMetal1-2 | Rules |
+|---|---|---|---|
+| fill to drawn metal, and to fill already there | 0.42 | 3.0 | `MFil.c`, `TM1Fil.c`, `TM2Fil.c` |
+| fill to fill | 0.6 | 3.0 | JSON `MFil_b` (the layout rules allow 0.42), `TM1Fil.b`, `TM2Fil.b` |
+| fill rectangles `x, y`, in the order tried | 5x2, 2x5, 2x2, 1x1 | 5x10, 10x5, 5x5 | first: JSON `*_size_x`/`_y`; all within widths `MFil.a1`/`a2`, `TM*Fil.a`/`a1` |
+| to `TRANS` (26/0) | 1.0 | 4.9 | `MFil.d`, `TM1Fil.d`, `TM2Fil.d` |
+| global density, min / max | 0.35 / 0.60 | 0.25 / 0.70 | `M1.j`/`k`, `Mn.j`/`k`, `TM1.c`/`d`, `TM2.c`/`d` |
+
+The `sg13cmos5l` layout rules list no `MFil.d` or `TM1Fil.d`; its JSON carries
+the values, and the preset applies them to any `TRANS` shape.
+
+Fill also stays out of these, with no added distance because the PDK gives
+none: `NoMetFiller` (160/0), each layer's `nofill` (datatype 23) and `slit`
+(24) shapes, and `IND` (27/0, "by default no filler generation" in the layout
+rules).
+
+### Boundary
+
+`--boundary prBoundary` takes the `189/0` shapes (what the PDK's density deck
+measures the chip by). Without any, it takes the `189/4` shapes **drawn in the
+top cell itself**, which is where `klt place-and-route` streams out the die
+area; the cell outlines the standard cells carry on `189/4` do not count.
+`--extent` works as elsewhere.
+
+### Density
+
+The PDK judges `.j`/`.k`/`.c`/`.d` over the whole chip. The preset fills in two
+steps:
+
+1. Each `--window` (default 100 um) is filled until it reaches the global
+   minimum, and never past the global maximum.
+2. If the whole boundary is still under the minimum, more fill goes wherever a
+   window's maximum still allows, until the global minimum is met or no site is
+   left. This step is why a window that cannot be filled (under
+   `NoMetFiller`, or in congested routing) need not fail the block.
+
+To use narrow free space, the smallest rectangle is also tried on a lattice
+shifted by half its pitch in `x`, `y` and both.
+
+Each layer of the report has the figure the global rule takes, drawing and
+fill minus slits over the fill boundary:
+
+```json
+"global_density": {"before": 0.093828, "after": 0.3503, "min": 0.35,
+                   "max": 0.6, "min_reached": true, "max_exceeded": false}
+```
+
+**`min_reached` and `max_exceeded` answer the PDK's global rule.** `misses`
+are per window: one under the global minimum or over the global maximum, which
+the deck does not flag by itself. Text output adds a `global:` line per layer,
+and `miss: <layer> global min|max` when a global limit is not met.
+
+The rest of the report is that of a [rules file](#json) run, with `"pdk"` set
+and no `rules` or `patterns` key.
+
+### Limits of the presets
+
+- **Not sign-off.** Run the PDK's `density.drc` and filler decks on the result.
+  `klt drc --deck sg13g2` does not model the filler rules.
+- **Metals only.** `Activ` and `GatPoly` fill are not added, so `density.drc`
+  still reports their rules (for example `AFil.g`).
+- A layer whose routing leaves too little room stays under the minimum, and
+  says so in `global_density`.
+- The PDK's local rule `MFil.h`/`k` (25%-75% over any 800 um window) is not
+  checked as such. The default windows are stricter wherever they reach their
+  goal; a window in `misses` is worth checking with the deck.
+- The boundary and the drawn geometry should be on the 5 nm manufacturing grid:
+  fill is placed from them.
+- Fill is not timing- or coupling-aware, and no slits are added to wide drawn
+  metal (`Slt.*`).
+- Run time grows with the area and the number of layers: expect minutes for a
+  block around 1 mm square. `--layers` fills some layers only.
 
 ## Rules file
 
@@ -730,6 +837,10 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   database units ...`.
 - `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
   with `--rules`; or neither `--pdk` nor `--rules`.
+- `--spacing`, `--fill-size`, `--fill-gap` or `--target-density` with an
+  [IHP preset](#ihp-presets), a `--layers` entry the preset does not fill, or
+  `--boundary prBoundary` on a layout with no `189/0` shape and no `189/4`
+  shape of the top cell's own.
 - a `--layers` entry the rules file does not map.
 - an `-o` name that selects [Magic output](#magic-output).
 

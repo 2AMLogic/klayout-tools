@@ -281,6 +281,13 @@ class Limit:
         for index, area in overlaps:
             self.have[index] += area
 
+    def reached(self) -> bool:
+        """A minimum: a held window that has it."""
+        return any(
+            level is not None and area * self._denominator >= level
+            for area, level in zip(self.have, self._scaled_level, strict=True)
+        )
+
     def unmet(self) -> bool:
         """A minimum: a held window that still lacks it."""
         return any(
