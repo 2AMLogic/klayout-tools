@@ -3754,7 +3754,9 @@ block's reported metadata never disagrees with what is actually drawn:
   transformed identically, so `connectivity[]`/`pins[]` routing, ring-opening
   detection, and stub-widen all see an already-correct, already-oriented
   port. `navigable_regions` and the composed-frame fields of `derived_ports`
-  are transformed the same way.
+  are transformed the same way. A quarter turn also swaps a label-derived
+  port's `via_array` `rows`/`cols`, so the cuts stay along the metal they were
+  fitted to.
 - **Guard/collector rings** — port names never change, so a turned block's
   `TAP_E`/`GAP_E` is on its top (`"rotate_90"`) or bottom (`"rotate_270"`).
   The ring checks judge a turned ring on its placed sides: an unroutable

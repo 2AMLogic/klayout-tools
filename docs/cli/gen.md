@@ -2280,8 +2280,8 @@ opening through the ring's band so a route can pass through it instead:
   floor applies, so the field is then `null` only when the extent is ≤ 0.
   The window stays in that cell-own frame even
   when the report is fed to [`klt gen-compose`](gen-compose.md): a compose
-  consumer flips the box by the block's `blocks[].orientation` (an
-  axis-aligned flip, re-sorting the corners into min/max) and then adds its
+  consumer flips or turns the box by the block's `blocks[].orientation`
+  (re-sorting the corners into min/max) and then adds its
   `blocks[].offset_um` from the compose response before comparing against
   composed coordinates — a bare translation is correct only under
   `orientation: "none"`.

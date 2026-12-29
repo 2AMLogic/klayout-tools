@@ -26,7 +26,12 @@ from klayout_tools.gen_compose_routing import _ring_gap_ports, _ring_side_lines
 from test_gen_compose import _DIFF_PAIR_GAP_E, _DIFF_PAIR_GAP_W, _gen_block
 from test_gen_compose import pdk_root as pdk_root
 from test_gen_compose_derived_frame import _compose as _compose_macro
-from test_gen_compose_port_derivation import ACCESS, _two_strip_macro
+from test_gen_compose_port_derivation import (
+    ACCESS,
+    _make_macro,
+    _routed_access_request,
+    _two_strip_macro,
+)
 from test_layout_plan_execute_placement_only import _execute, _inverter_request
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
@@ -268,6 +273,44 @@ def test_derived_ports_composed_fields_turn_with_the_block(
     at = (landing["x_composed_um"], landing["y_composed_um"])
     assert at == pytest.approx(framed(landing["x_um"], landing["y_um"]))
     assert at == pytest.approx((port["x_um"], port["y_um"]))
+
+
+@pytest.mark.parametrize("orientation", ("none",) + QUARTER_TURNS)
+def test_label_derived_via_array_turns_with_the_metal(tmp_path, pdk_root, orientation):
+    met1, via1 = (68, 20), (68, 44)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    strip = [(met1, (0.0, 0.0, 10.0, 0.6))]
+    gds_a = _make_macro(tmp_path / "a", strip, [((68, 5), "A", 5.0, 0.3)])
+    gds_b = _make_macro(tmp_path / "b", strip, [])
+    output = tmp_path / "top.gds"
+    request = _routed_access_request(gds_a, gds_b, pdk_root, [1, 3], output)
+    for block in request["blocks"]:
+        block["orientation"] = orientation
+    origins = {"m": (0.0, 0.0), "n": (13.0, 0.0)}
+    request["placement"] = {
+        "strategy": "explicit",
+        "order": ["m", "n"],
+        "origins_um": {
+            key: dict(zip("xy", _turn(at, orientation), strict=True))
+            for key, at in origins.items()
+        },
+    }
+    response = compose(request)
+    assert response["unrouted_nets"] == [], _reason(response)
+
+    layout = kdb.Layout()
+    layout.read(str(output))
+    top = layout.top_cell()
+    landing = response["blocks"][0]["derived_ports"][0]["landing"]
+    x, y = (round(landing[f"{a}_composed_um"] / layout.dbu) for a in "xy")
+    window = kdb.Region(kdb.Box(x - 600, y - 600, x + 600, y + 600))
+    cuts = _layer_region(layout, top, *via1) & window
+    assert cuts.count() == 3
+    # Three cuts in a line along the strip, wherever the strip now runs.
+    box = cuts.bbox()
+    assert (box.width() > box.height()) == (orientation == "none")
+    assert (cuts - _layer_region(layout, top, *met1)).is_empty()
 
 
 # -- placement from the turned extents ----------------------------------------
