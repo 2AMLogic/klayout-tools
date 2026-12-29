@@ -13,7 +13,8 @@ moving them is what let the second engine reuse them instead of copying.
 
 ``extract.py`` re-exports ``default_output_path``, ``_resolve_netlist_target``
 and ``_validate_no_netlist_flags`` so existing ``extract.<name>`` imports keep
-working.
+working, and imports ``default_subcircuit_output_path`` (moved back here from
+``extract.py`` under its file-size ratchet, issue #10677).
 """
 
 from __future__ import annotations
@@ -62,6 +63,20 @@ def default_output_path(path: str) -> str:
     """``<file>`` with its extension replaced by ``.spice`` (spike section 2a)."""
     stem, _ext = os.path.splitext(path)
     return f"{stem}.spice"
+
+
+def default_subcircuit_output_path(netlist_path: str, cell_name: str) -> str:
+    """Where ``--subcircuit <cell>`` writes its sliced deck when
+    ``--subcircuit-output`` was not given (issue #2245): the flat netlist's own
+    path with ``.<cell>`` inserted before its extension, e.g.
+    ``build/gcd.spice`` -> ``build/gcd.delaywin_hv.spice``.
+
+    Derived from the *flat netlist* path rather than from the input layout, so
+    an ``--output`` redirect takes the slice with it and both artifacts of one
+    run always land side by side.
+    """
+    stem, ext = os.path.splitext(netlist_path)
+    return f"{stem}.{cell_name}{ext or '.spice'}"
 
 
 def resolve_netlist_target(

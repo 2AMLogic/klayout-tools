@@ -12,7 +12,6 @@ import copy
 import gzip
 import hashlib
 import json
-import os
 from typing import Any
 
 from . import (
@@ -92,7 +91,7 @@ def reassess_report(
         # the live producer emit its save command (unless the mode opts out).
         save_lines = sim._save_control_lines(specs, None, save_mode, save_vectors)
     libs = sim_reassess_identity.section_libs(request, request_path, points.values())
-    log_root = os.path.dirname(os.path.abspath(report_path))
+    archive = (source.get("outdir"), request_path, report_path)
     for corner in report["corners"]:
         evidence = corner_evidence(
             corner,
@@ -100,7 +99,7 @@ def reassess_report(
             specs,
             analysis,
             points[corner["corner_id"]],
-            log_root,
+            archive,
             legacy,
             libs,
             save_lines,

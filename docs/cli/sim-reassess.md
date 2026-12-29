@@ -35,6 +35,12 @@ its ngspice log (`corners[].artifacts.log`). That log is the evidence; the
 report's own `measurement` diagnostic carries only ngspice's reason and a hint,
 which never establish eligibility on their own.
 
+A relative artifact path resolves against the report's directory. A report
+written with `klt sim --portable-paths` names its artifacts relative to its
+`outdir`, so those resolve there, below the checkout that contains the request.
+An `outdir` outside the checkout has no recorded location; the report's
+directory is used.
+
 A **candidate** is a `corners[].measurements[]` entry of a selected name that
 has `value: null` and an archived status of `error` or `absent`. An optional
 card can be `absent` under the original policy. The live grader checks
@@ -101,8 +107,9 @@ adds a durable copy of the derived report, byte-identical to `--format json`
 stdout (gzip-compressed when `PATH` ends `.gz`). It **creates** `PATH` and never
 replaces anything: an existing file or link (an input, an artifact, an earlier
 derived report) is a usage error (exit `2`), including one that appears while
-the reassessment runs. A report does not record the directory its artifact
-paths are relative to, so no existing file is known to be safe to overwrite.
+the reassessment runs. A report does not always record the directory its
+artifact paths are relative to, so no existing file is known to be safe to
+overwrite.
 A write that fails leaves no partial file behind, so the same `PATH` can be
 retried.
 

@@ -1,23 +1,32 @@
 """The factorise-once solver behind the terminal resistance matrix (issue
-#11174): closed-form networks, agreement with ``solve_ir_drop``, and one
-factorisation per net however many terminals it has."""
+#11174): closed-form networks, agreement with ``solve_ir_drop``, one
+factorisation per net however many terminals it has, and cut ends read rather
+than kept (issue #11173)."""
 
 from __future__ import annotations
 
 import math
 import random
+from dataclasses import replace
 
+import klayout.db as kdb
 import pytest
 
-from klayout_tools import ir_factor
+from klayout_tools import _time_budget, ir_factor
+from klayout_tools._time_budget import TimeBudgetExceeded, time_budget
 from klayout_tools.extract_resistance_graph import (
     GraphEdge,
     GraphNode,
+    LandingInput,
+    PortInput,
     ResistanceGraph,
+    RoleInput,
+    build_resistance_graph,
     terminal_resistance_matrix,
 )
 from klayout_tools.ir_factor import FactoredNetwork
 from klayout_tools.ir_solver import IRSolverError, solve_ir_drop
+from test_extract_resistance_graph import DBU
 
 
 def _edges(*triples):
@@ -100,6 +109,92 @@ def test_only_kept_and_grounded_nodes_can_be_asked_about():
         factored.transfer("end", ["inner"])
 
 
+def test_read_nodes_are_answered_without_a_dense_block():
+    """Many nodes to read the voltage of must not be kept (issue #11173): the
+    kept block is dense and its elimination costs the cube of its size."""
+    nodes, edges = _random_mesh(9, 7)
+    ground, source, *read = random.Random(7).sample(nodes, 14)
+    asked = [source, *read]
+    expected = solve_ir_drop(
+        nodes, edges, pads={ground: 0.0}, injections={source: 1.0}
+    )["voltages"]
+    stored = FactoredNetwork(nodes, edges, grounded=[ground], keep=[source], read=read)
+    kept = FactoredNetwork(nodes, edges, grounded=[ground], keep=asked)
+    assert stored.transfer(source, asked) == pytest.approx(
+        [expected[n] for n in asked], rel=1e-8, abs=1e-12
+    )
+    assert kept.transfer(source, asked) == pytest.approx(
+        [expected[n] for n in asked], rel=1e-8, abs=1e-12
+    )
+    bare = FactoredNetwork(nodes, edges, grounded=[ground], keep=[source])
+    assert stored.work == bare.work < kept.work
+    assert stored.transfer(source, [ground]) == [0.0]
+    # With every column stored, any node of a grounded component can be read.
+    (other,) = [n for n in nodes if n not in asked and n != ground][:1]
+    (voltage,) = stored.transfer(source, [other])
+    assert voltage == pytest.approx(expected[other], rel=1e-8)
+    # A kept node that is also read is kept, nothing else is stored for it.
+    both = FactoredNetwork(
+        nodes, edges, grounded=[ground], keep=[source], read=[source]
+    )
+    assert both.work == bare.work
+    with pytest.raises(IRSolverError, match="was not kept"):
+        both.transfer(source, read[:1])
+    # The singular and unsolvable answers are the same for a read node.
+    open_link = FactoredNetwork(
+        ["g", "a", "b"],
+        _edges(("g", "a", 1.0), ("a", "b", math.inf)),
+        grounded=["g"],
+        keep=["a"],
+        read=["b"],
+    )
+    assert open_link.singular
+    assert open_link.transfer("a", ["b"]) is None
+
+
+def _ticking_clock(monkeypatch):
+    """A clock that advances one second per reading, after the factorisation."""
+    ticks = iter(range(10_000))
+    eliminating = [True]
+    real = ir_factor._eliminate
+
+    def eliminate(rows, ground, last, **options):
+        try:
+            return real(rows, ground, last, **options)
+        finally:
+            eliminating[0] = False
+
+    monkeypatch.setattr(ir_factor, "_eliminate", eliminate)
+    monkeypatch.setattr(
+        _time_budget, "clock", lambda: 0.0 if eliminating[0] else float(next(ticks))
+    )
+
+
+def test_storing_every_column_checks_the_budget(monkeypatch):
+    """The columns a ``read`` set makes the network store are mapped one
+    checkpoint at a time (issue #11175's budget, issue #11173's storage)."""
+    nodes, edges = _random_mesh(9, 7)
+    ground, source, *read = random.Random(7).sample(nodes, 14)
+    _ticking_clock(monkeypatch)
+    with pytest.raises(TimeBudgetExceeded), time_budget(5.0):
+        FactoredNetwork(nodes, edges, grounded=[ground], keep=[source], read=read)
+    _ticking_clock(monkeypatch)
+    with time_budget(5.0):
+        FactoredNetwork(nodes, edges, grounded=[ground], keep=[source])
+
+
+def test_a_substitution_over_every_column_checks_the_budget(monkeypatch):
+    nodes, edges = _random_mesh(9, 7)
+    ground, source, *read = random.Random(7).sample(nodes, 14)
+    factored = FactoredNetwork(
+        nodes, edges, grounded=[ground], keep=[source], read=read
+    )
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(_time_budget, "clock", lambda: float(next(ticks)))
+    with pytest.raises(TimeBudgetExceeded), time_budget(5.0):
+        factored.transfer(source, read)
+
+
 def test_unsolvable_networks_give_none_rather_than_numbers():
     nodes = ["g", "a", "b"]
     edges = _edges(("g", "a", 1.0), ("a", "b", math.inf))
@@ -126,9 +221,9 @@ def test_a_terminal_matrix_factorises_its_net_once(monkeypatch):
     calls = []
     real = ir_factor._eliminate
 
-    def spy(rows, ground, last):
+    def spy(rows, ground, last, **options):
         calls.append(len(rows))
-        return real(rows, ground, last)
+        return real(rows, ground, last, **options)
 
     monkeypatch.setattr(ir_factor, "_eliminate", spy)
     names = [f"t{k}" for k in range(6)]
@@ -146,6 +241,66 @@ def test_a_terminal_matrix_factorises_its_net_once(monkeypatch):
     assert len(calls) == 1
     for i, row in enumerate(matrix.pair_resistance_ohm):
         assert row == pytest.approx([2.0 * abs(i - j) for j in range(6)])
+
+
+def _via_lattice(n: int) -> ResistanceGraph:
+    """Two square plates joined by an ``n x n`` via lattice, three taps on
+    the lower one: many cuts, few terminals (issue #11173)."""
+    pitch = 2000
+    plate = (kdb.Polygon(kdb.Box(0, 0, n * pitch, n * pitch)),)
+    return build_resistance_graph(
+        [RoleInput("M1", 0.125, plate), RoleInput("M2", 0.125, plate)],
+        [
+            PortInput(f"t{k}", (("M1", kdb.Box(k * pitch, 0, k * pitch + 300, 300)),))
+            for k in range(3)
+        ],
+        [
+            LandingInput(
+                "M1",
+                "M2",
+                kdb.Box(
+                    i * pitch + 500, j * pitch + 500, i * pitch + 700, j * pitch + 700
+                ),
+                0.04,
+                1.0,
+            )
+            for i in range(n)
+            for j in range(n)
+        ],
+        DBU,
+        max_cells=10**6,
+        max_nodes=10**7,
+        max_edges=10**8,
+    )
+
+
+def test_cut_endpoints_are_read_not_kept_on_a_via_lattice(monkeypatch):
+    """The sheet/cut split reads the voltage at both ends of every cut. Those
+    endpoints must not be kept for elimination last: a block over them fills
+    in and costs the cube of the via count. Counted, not timed: the lattice
+    factorises with only its terminals kept and with exactly the elimination
+    work of the same lattice when no split is needed."""
+    graph = _via_lattice(6)
+    assert graph.status == "ok"
+    runs = []
+    real = ir_factor._eliminate
+
+    def spy(rows, ground, last, **options):
+        runs.append((len(last), real(rows, ground, last, **options)))
+        return runs[-1][1]
+
+    monkeypatch.setattr(ir_factor, "_eliminate", spy)
+    result = terminal_resistance_matrix(graph)
+    assert (result.status, result.solves) == ("ok", 2)
+    for i, row in enumerate(result.pair_split_ohm):
+        for j, (sheet, cut) in enumerate(row):
+            assert sheet + cut == pytest.approx(result.pair_resistance_ohm[i][j])
+            assert (sheet > 0.0 and cut > 0.0) == (i != j)
+    terminal_resistance_matrix(
+        replace(graph, edges=tuple(replace(e, kind="in_plane") for e in graph.edges))
+    )
+    assert [kept for kept, _ in runs] == [len(graph.terminals)] * 2
+    assert runs[0][1][3] == runs[1][1][3]
 
 
 @pytest.mark.parametrize("kind", ["in_plane", "via", "mixed"])

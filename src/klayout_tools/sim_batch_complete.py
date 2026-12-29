@@ -26,7 +26,10 @@ provenance and re-reads no remote object. ``remote`` holds only the jobs of
 the run that finished, so each worker's reported model library is kept per
 corner as well (issue #10653): a corner that came from the checkpoint has it
 nowhere else once that file is cleared. A record written before these were
-kept is reused without them.
+kept is reused without them. Since issue #11576 each corner report names the
+job whose collection returned it (``job_id``), so a corner stays attributable
+to its job after the map is gone; a record written before that is reused with
+the field absent, never inferred.
 
 These artifacts also decide a resumed run's backend
 (:func:`continues_batch_run`, issue #8915; :func:`fresh_batch_run`, #8949).

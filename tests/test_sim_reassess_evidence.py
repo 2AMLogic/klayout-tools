@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from helpers.sim_reassess_bench import OTHER, TCROSS
+from klayout_tools import sim_portable
 from test_sim_reassess_inputs import _archive, _cli, _edit, _error
 
 pytestmark = pytest.mark.usefixtures(
@@ -129,3 +130,31 @@ def test_optional_miss_without_log_retains_absent(tmp_path, monkeypatch, capsys)
     (row,) = json.loads(out)["reassess"]["candidates"]
     assert (code, row["reason"]) == (0, "log_not_retained")
     assert row["measurement_status"] == {"from": "absent", "to": "absent"}
+
+
+@pytest.mark.parametrize("on_corner", [False, True])
+def test_portable_report_artifacts_resolve_below_its_outdir(
+    tmp_path, monkeypatch, capsys, on_corner
+):
+    """``klt sim --portable-paths`` names artifacts relative to ``outdir``, not to
+    wherever the report was saved; a merge of unlike bases moves it per corner."""
+    (tmp_path / ".git").mkdir()
+    request, report = _archive(tmp_path, monkeypatch)
+    portable = sim_portable.portable_report(
+        json.loads(report.read_text()),
+        enabled=True,
+        request=str(request),
+        backend="local",
+        outdir=None,
+    )
+    assert not Path(portable["corners"][0]["artifacts"]["log"]).is_absolute()
+    if on_corner:
+        portable["corners"][0]["outdir"] = portable.pop("outdir")
+    saved = tmp_path / "records" / "report.json"
+    saved.parent.mkdir()
+    saved.write_text(json.dumps(portable))
+
+    code, out, _ = _cli(capsys, request, saved, "--on-unreached-null", "tcross")
+
+    (row,) = json.loads(out)["reassess"]["candidates"]
+    assert (code, row["outcome"]) == (0, "regraded")

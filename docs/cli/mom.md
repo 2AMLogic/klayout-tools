@@ -893,10 +893,9 @@ a filament bundle, the full-wave solve keeps each conductor as a single
 "equal-area circle" convention the PEEC oracles above use) and instead
 refines the wire **axially**: each conductor's own axial extent is
 subdivided into segments (target length `segment_size_um`), and each
-conductor pair's partial impedance is the point-collocation (Riemann-sum)
-approximation of the classical partial mutual/self impedance double
-integral, generalised from PEEC's static Neumann-formula kernel to the
-retarded kernel:
+conductor pair's partial impedance is the approximation of the classical
+partial mutual/self impedance double integral, generalised from PEEC's
+static Neumann-formula kernel to the retarded kernel:
 
 ```text
 Z_pq(omega) = j*omega*mu0/(4*pi) * (u_p . u_q) * integral_0^l_p integral_0^l_q
@@ -916,7 +915,12 @@ inductance uses — see `native/mom/src/fullwave.rs`'s module docs for the
 full derivation, the self-term "reduced kernel" thin-wire regularisation,
 and the point-collocation approximation's own precedent
 (`solver.rs`'s capacitance fill uses the identical technique for its
-off-diagonal terms).
+off-diagonal terms). Cells of *different* runs are evaluated by that
+point-collocation rule; cells of one straight run by the **exact static
+double integral** of the reduced kernel under the retarded phase
+([#11726](https://github.com/2AMLogic/klayout-tools/issues/11726): the
+midpoint rule overestimated a cell's self integral by `cell / a_eff`, so a
+1.13 µm wire needed cells near its own radius).
 
 ### Reading the impedance matrix and the derived line quantities
 
@@ -926,11 +930,11 @@ Each `full_wave_sweep` entry is:
 {
   "frequency_hz": 1000000000.0,
   "impedance_matrix_real_ohm": [[0.0033, 0.0033], [0.0033, 0.0033]],
-  "impedance_matrix_imag_ohm": [[8.507, 3.064], [3.064, 8.507]],
-  "characteristic_impedance_real_ohm": 452.37,
-  "characteristic_impedance_imag_ohm": -3.4e-8,
-  "attenuation_np_per_m": 1.7e-9,
-  "phase_rad_per_m": 22.65
+  "impedance_matrix_imag_ohm": [[3.637, 1.443], [1.443, 3.637]],
+  "characteristic_impedance_real_ohm": 417.88,
+  "characteristic_impedance_imag_ohm": -3.7e-8,
+  "attenuation_np_per_m": 1.8e-9,
+  "phase_rad_per_m": 21.0
 }
 ```
 
@@ -987,10 +991,14 @@ The terminal-impedance contract, in full:
 - **Supported regime.** Electrically small to moderate structures: the
   path's total length should stay well under a wavelength in the background
   medium (`k * length` of order one at most; retardation is modelled, shunt
-  coupling is not). The cell size must resolve the wire: the
-  point-collocation self term converges only when `segment_size_um` is
-  comparable to or below the equivalent radius (measured: 4 µm cells on a
-  1.13 µm-radius wire are 9% off the converged value, 1 µm cells 0.03%).
+  coupling is not). A leg's self term is the exact static double integral
+  ([#11726](https://github.com/2AMLogic/klayout-tools/issues/11726)), so
+  `segment_size_um` no longer has to resolve the wire's radius: it has to
+  resolve the *separation* of the runs that couple — a spiral's pitch —
+  because inter-leg mutuals stay on the midpoint rule (measured on the
+  660 µm benchmark spiral, 15 µm pitch: 60 µm cells land 2.8% from the
+  converged series inductance and 30 µm cells 0.4%; before #11726 the same
+  meshes gave 3.44 and 1.81 nH where the converged value is 0.607 nH).
   The converged answer is the thin-wire kernel's, which sits
   `mu0/(2*pi) * length * ln(a / GMD)` below the static PEEC series
   inductance (the retarded fill is a surface-current wire of radius `a`,
@@ -1006,10 +1014,13 @@ The terminal-impedance contract, in full:
   explicit error: a port position is an offset along one straight axial
   span, and no path-port contract has been validated.
 
-Validation: `native/mom/src/fullwave.rs` (L = sum of perpendicular legs;
-U = signed-leg reduction; mutual-sign agreement; port rejection),
+Validation: `native/mom/src/fullwave.rs` and
+`native/mom/src/fullwave/tests/winding.rs` (L = sum of perpendicular legs;
+U = signed-leg reduction; mutual-sign agreement; port rejection; the exact
+same-run kernel and the benchmark spiral's mesh convergence),
 `tests/test_mom_fullwave_validation.py` (low-frequency limit against the
-static series inductance of #2729, refinement convergence) and
+static series inductance of #2729, refinement convergence, the benchmark
+spiral at the two-port example's meshes) and
 `tests/test_mom_cross_validation.py` (bent-path driving-point impedance
 against NEC2++); numbers in `docs/design/mom-validation.md` and
 `docs/design/mom-cross-validation.md`.
@@ -1129,10 +1140,10 @@ when the request set exactly two `ports`):
 {
   "frequency_hz": 1000000000.0,
   "s_parameters": {
-    "s11_real": 8.5e-13, "s11_imag": -9.6e-15,
-    "s12_real": 0.999936, "s12_imag": -0.011323,
-    "s21_real": 0.999936, "s21_imag": -0.011323,
-    "s22_real": 8.5e-13, "s22_imag": -9.6e-15
+    "s11_real": -3.2e-8, "s11_imag": -3.0e-6,
+    "s12_real": 0.999945, "s12_imag": -0.010500,
+    "s21_real": 0.999945, "s21_imag": -0.010500,
+    "s22_real": -3.2e-8, "s22_imag": -3.0e-6
   }
 }
 ```
@@ -1169,7 +1180,7 @@ therefore:
 
 - Emits the v1.1 `# HZ S RI R <z0>` form when both ports share one
   `reference_impedance_ohm` — the common case (`klt mom`'s own worked
-  example below uses 452.0 Ω on both ports, not the RF-conventional 50 Ω,
+  example below uses 418.0 Ω on both ports, not the RF-conventional 50 Ω,
   but *matched* between the two ports).
 - Raises a clear `MomError` (exit code 1) when the two ports' impedances
   differ, rather than silently averaging them (dropping precision) or
@@ -1186,8 +1197,8 @@ $ cat loop.s2p
 ! Touchstone Rev 1.1 -- frequency unit Hz, S-parameters, RI (real/imaginary) format
 ! file: loop.gds
 ! spec: loop.mom.json
-# HZ S RI R 452.0
-1000000000.0 1.0402674313387271e-07 9.186147696669642e-06 0.9999358872262514 -0.011323486695722784 0.9999358872262514 -0.011323486695722784 1.0402674313388333e-07 9.18614769667058e-06
+# HZ S RI R 418.0
+1000000000.0 -3.169707952906641e-08 -3.0185692383408514e-06 0.9999448690332805 -0.010500422994292971 0.9999448690332805 -0.010500422994292971 -3.169707952907307e-08 -3.0185692383414854e-06
 ```
 
 ### Worked example: matched two-wire transmission line
@@ -1205,8 +1216,8 @@ where `S11 == S22 == 0` (no reflection) and `S21 == S12 == exp(-gamma*L)`
   "frequencies_hz": [1.0e9],
   "segment_size_um": 5.0,
   "ports": [
-    { "position_um": 0.0,   "reference_impedance_ohm": 452.0 },
-    { "position_um": 500.0, "reference_impedance_ohm": 452.0 }
+    { "position_um": 0.0,   "reference_impedance_ohm": 418.0 },
+    { "position_um": 500.0, "reference_impedance_ohm": 418.0 }
   ],
   "stackup": [
     { "layer": "1/0", "conductor": "go",     "z0_um": 0.0, "z1_um": 2.0 },
@@ -1477,8 +1488,9 @@ oracles), for the exact geometry and measured accuracy.
   non-45-degree angles, varying width, angled end caps, and a conductor that
   mixes boxes with polygons are rejected. A winding
   combined with `ports` is rejected and reports no `Z0`/`gamma`/S-parameters.
-  The sweep gives series `Z` only (no shunt C or self-resonance), needs cell
-  size about the trace width, carries the documented 5.5% thin-wire vs PEEC
+  The sweep gives series `Z` only (no shunt C or self-resonance), wants
+  cells that resolve the pitch between turns (the wire radius no longer
+  matters, #11726), carries the documented 5.5% thin-wire vs PEEC
   kernel offset, and is valid only well below self-resonance (`k*length`
   of order 1 or less).
 - **PEEC inductance/resistance and the full-wave solve are both

@@ -16,6 +16,7 @@ from . import (
     sim_twoport,
 )
 from ._spice_text import circuit_lines, logical_lines
+from .sim_artifact_paths import artifact_base
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 
@@ -350,19 +351,34 @@ def _read_log(path: Any, archived_digest: str | None, root: str) -> _Log:
     )
 
 
+def _artifact_root(
+    corner: dict[str, Any], outdir: Any, request_path: str, report_path: str
+) -> str:
+    """Where this corner's relative artifact paths resolve. A ``--portable-paths``
+    report names that directory in ``outdir`` (on the corner after a merge of
+    unlike bases); otherwise, or for one outside the checkout, it is the
+    report's own directory."""
+    report_dir = os.path.dirname(os.path.abspath(report_path))
+    outdir = corner.get("outdir", outdir)
+    if not isinstance(outdir, dict):
+        return report_dir
+    return artifact_base(outdir, request_path, report_dir) or report_dir
+
+
 def corner_evidence(
     corner: dict[str, Any],
     cards: dict[str, str | None],
     specs: list[dict[str, Any]],
     analysis: dict[str, Any],
     point: CornerPoint,
-    root: str,
+    archive: tuple[Any, str, str],
     unattested: tuple[str, ...] | None,
     libs: SectionLibs,
     save_lines: list[str],
 ) -> CornerEvidence:
     """Bind the live eligibility evidence to this corner and its declarations.
 
+    ``archive`` is the report's ``outdir``, the request path and the report path.
     ``unattested`` is ``None`` when the report records the request's identity,
     else what even a retained deck cannot confirm. The identity settles the
     declarations, so the deck is matched only without it, and the log's card
@@ -372,6 +388,7 @@ def corner_evidence(
     artifacts = corner.get("artifacts")
     if not isinstance(artifacts, dict):
         artifacts = {}
+    root = _artifact_root(corner, *archive)
     deck = _read_deck(artifacts.get("deck"), root)
     log = _read_log(artifacts.get("log"), corner.get("log_sha256"), root)
     attested = unattested is None
