@@ -1013,6 +1013,7 @@
         "klayout_tools.lvs_mismatch",
         "klayout_tools.lvs_mismatch_params",
         "klayout_tools.lvs_mismatch_tolerance",
+        "klayout_tools.lvs_mom_size",
         "klayout_tools.lvs_mos_options",
         "klayout_tools.lvs_net_correspondence",
         "klayout_tools.lvs_net_identity",
