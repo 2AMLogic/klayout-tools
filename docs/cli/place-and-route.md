@@ -1236,10 +1236,11 @@ applied here: declare such bodies in the spec's `devices[]`.
 
 `matches_def` is `true` only when
 the placement multisets agree, neither is empty, and `pdn_missing_layers` is
-empty. Signal routing is **not** compared. The limits follow — a committed
-GDS that was flattened, that renamed its cells, or that was merged from a
-different placement or grid does not correspond. The committed GDS's
-`content_hash` is the byte hash of the file.
+empty. Signal routing, the DEF's top-level `PINS` and its `BLOCKAGES` are
+**not** compared, whatever the layer map draws them on. The limits follow —
+a committed GDS that was flattened, that renamed its cells, or that was
+merged from a different placement or grid does not correspond. The committed
+GDS's `content_hash` is the byte hash of the file.
 
 **What `klt signoff` then checks**
 ([`signoff.md`](signoff.md), "Item 11 is compound"): the response must carry
