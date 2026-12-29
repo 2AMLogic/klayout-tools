@@ -122,8 +122,11 @@ def apply_unrun_signal(
     (the shard map in ``artifacts_dir``, else ``checkpoint_path``; ``None``
     when no checkpoint was retained; the completion record when no checkpoint
     file was ever written), add the :func:`with_unrun_signal`
-    fields and print the ``--resume`` hint to stderr once. Returns
-    ``environment`` unchanged when nothing applies.
+    fields and print the rerun hint to stderr once. Returns ``environment``
+    unchanged when nothing applies.
+
+    Lost units of a map ``--resume`` refuses add ``recovery_action``, and the
+    hint names a plain ``--attach`` instead (issue #12042).
 
     ``worker_skips`` (issue #10998) names the diagnostic code of each corner
     the worker skipped itself (``budget_exceeded``, ``orphaned``,
