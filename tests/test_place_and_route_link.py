@@ -9,6 +9,7 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.place_and_route_base import PlaceAndRouteError
+from klayout_tools.place_and_route_dont_touch import DontTouch
 from klayout_tools.place_and_route_link import link_design_lines
 from klayout_tools.place_and_route_verilog import audit_verilog_port_bindings
 from test_place_and_route import (
@@ -158,21 +159,18 @@ def _openroad(tmp_path, lines):
     return run.stdout
 
 
-def _export(tmp_path, netlist) -> tuple[Path, Path]:
+def _export(tmp_path, netlist, link=None) -> tuple[Path, Path, str]:
     (tmp_path / "cells.lib").write_text(_LIBERTY)
     (tmp_path / "cells.lef").write_text(_LEF)
     (tmp_path / "top.v").write_text(netlist)
-    _openroad(
-        tmp_path,
-        [*link_design_lines("top.v", "top"), "write_def out.def"]
-        + ["write_verilog out.v"],
-    )
-    return tmp_path / "out.def", tmp_path / "out.v"
+    link = link or link_design_lines("top.v", "top")
+    log = _openroad(tmp_path, [*link, "write_def out.def", "write_verilog out.v"])
+    return tmp_path / "out.def", tmp_path / "out.v", log
 
 
 @_requires_openroad
 def test_openroad_exports_hierarchical_input_feedthrough(tmp_path):
-    deffile, verilog = _export(tmp_path, _HIERARCHY)
+    deffile, verilog, _ = _export(tmp_path, _HIERARCHY)
 
     audit_verilog_port_bindings(
         str(deffile), str(verilog), "top", [str(tmp_path / "cells.lef")]
@@ -185,6 +183,24 @@ def test_openroad_exports_hierarchical_input_feedthrough(tmp_path):
 
 
 @_requires_openroad
+def test_openroad_dont_touch_net_is_found_by_its_linked_name(tmp_path):
+    # ``dont_touch`` splices its lookup in right after ``link_design``, so the
+    # netlist's ``bus[0]`` still resolves and the flag follows the rename.
+    link = DontTouch(requested=True, nets=("bus[0]",)).stage_lines(
+        "floorplan", link_design_lines("top.v", "top")
+    )
+    flag = "[[[ord::get_db_block] findNet {in_i[0]}] isDoNotTouch]"
+    deffile, verilog, log = _export(
+        tmp_path, _HIERARCHY, [*link, f'puts "PROTECTED {flag}"']
+    )
+
+    assert "PROTECTED 1" in log
+    audit_verilog_port_bindings(
+        str(deffile), str(verilog), "top", [str(tmp_path / "cells.lef")]
+    )
+
+
+@_requires_openroad
 def test_openroad_shorted_inputs_stay_refused(tmp_path):
     netlist = (
         "module pass_bit(input i, output o); assign o = i; endmodule\n"
@@ -192,7 +208,7 @@ def test_openroad_shorted_inputs_stay_refused(tmp_path):
         "pass_bit u0(.i(a), .o(w)); pass_bit u1(.i(b), .o(w));\n"
         "INV u2(.A(w), .Y(y)); endmodule\n"
     )
-    deffile, verilog = _export(tmp_path, netlist)
+    deffile, verilog, _ = _export(tmp_path, netlist)
 
     with pytest.raises(PlaceAndRouteError, match="cannot verify DEF port-to-net"):
         audit_verilog_port_bindings(

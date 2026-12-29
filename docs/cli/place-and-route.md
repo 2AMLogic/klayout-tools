@@ -5748,6 +5748,9 @@ OpenDB keeps some of these names escaped (`reg\[3\]`), and either spelling is
 accepted. When two objects share an unescaped spelling (a real hierarchical
 path and an escaped identifier containing `/`, say), the database's own
 spelling wins; if the name is not one and still matches both, the run fails.
+A net fed by an input or `inout` port is looked up by the name the link gave it
+(`bus[0]`, say), even though the DEF and `verilog_path` call it by the port's
+name; see [input-port net names](#as-built-netlist-verilog_path-issue-996).
 
 **A name that does not exist fails the run**, during `floorplan`, with one
 error naming every unresolved entry. `instances` and `nets` are looked up
