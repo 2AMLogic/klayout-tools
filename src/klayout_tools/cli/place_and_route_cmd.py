@@ -193,6 +193,26 @@ def _capacity_wait_conflict(args: argparse.Namespace) -> str | None:
     return None
 
 
+def _route_checkpoint_conflict(args: argparse.Namespace) -> str | None:
+    """Why ``--route-checkpoint`` is refused here (issue #11979): it names
+    work only a stage-running ``--resume`` invocation does."""
+    if getattr(args, "route_checkpoint", None) is None:
+        return None
+    for flag, active in (
+        ("--from-def", args.from_def is not None),
+        ("--check", args.check is not None),
+        ("--rerun", bool(args.rerun)),
+    ):
+        if active:
+            return f"--route-checkpoint cannot be combined with {flag}"
+    if not args.resume:
+        return (
+            "--route-checkpoint requires --resume: the earlier stages are "
+            "reused and the route stage finishes from the checkpoint"
+        )
+    return None
+
+
 def _gds_conflict(args: argparse.Namespace) -> str | None:
     """Why ``--gds``/``--erc-spec`` are refused here (issue #11569): they name
     work only the ``--from-def`` merge does."""
@@ -204,7 +224,10 @@ def _gds_conflict(args: argparse.Namespace) -> str | None:
 
 def run(args: argparse.Namespace) -> int:
     conflict = (
-        eco_conflict(args) or _gds_conflict(args) or _capacity_wait_conflict(args)
+        eco_conflict(args)
+        or _gds_conflict(args)
+        or _route_checkpoint_conflict(args)
+        or _capacity_wait_conflict(args)
     )
     if conflict is not None:
         return emit_error("place-and-route", conflict, args.format)
@@ -242,6 +265,7 @@ def run(args: argparse.Namespace) -> int:
                 pdk_root=args.pdk_root,
                 backend=args.backend,
                 resume=args.resume,
+                route_checkpoint=args.route_checkpoint,
                 capacity_wait_s=getattr(args, "wait_for_capacity", None),
             )
     except PlaceAndRouteError as exc:
