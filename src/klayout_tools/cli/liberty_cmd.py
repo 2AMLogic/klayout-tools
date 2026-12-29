@@ -1,11 +1,13 @@
-"""``klt liberty check``: standalone Liberty validation (issue #9384).
+"""``klt liberty check`` (issue #9384) and ``klt liberty merge`` (#11916).
 
-The exit code, the output envelope and the text rendering live here; the
-check itself is :mod:`klayout_tools.liberty_check`, so the report (and its
+The exit codes, the output envelope and the text renderings live here; the
+work itself is :mod:`klayout_tools.liberty_check` and
+:mod:`klayout_tools.liberty_merge_files`, so each report (and its
 ``schema_version``) is built without the CLI layer, and the argument
 registration is :mod:`klayout_tools.cli.parsers.liberty`.
 
-Exit codes (see ``docs/cli/liberty.md``):
+``merge`` exits 0 once the output is written and 1 on a refusal (error shape
+on stderr). ``check`` exit codes (see ``docs/cli/liberty.md``):
     0 - the report was emitted and contains no finding
     1 - the report was emitted and contains at least one finding; or the
         command failed before there was a report (an unreadable ``--lef``
@@ -19,6 +21,8 @@ from __future__ import annotations
 import argparse
 
 from ..liberty_check import DEFAULT_AREA_TOLERANCE, LibertyCheckError, check_liberty
+from ..liberty_merge import LibertyMergeError
+from ..liberty_merge_files import merge_liberty_files
 from .output import emit_error, emit_success
 
 
@@ -46,3 +50,19 @@ def _print_text(report: dict) -> None:
     print(f"{report['file_count']} file(s) checked: {report['status']}")
     for finding in report["findings"]:
         print(f"  {finding['code']}  {finding['path']}: {finding['message']}")
+
+
+def run_merge(args: argparse.Namespace) -> int:
+    try:
+        report = merge_liberty_files(args.files, args.output)
+    except LibertyMergeError as exc:
+        return emit_error("liberty merge", str(exc), args.format)
+    emit_success(report, args.format, _print_merge_text)
+    return 0
+
+
+def _print_merge_text(report: dict) -> None:
+    print(
+        f"merged {len(report['inputs'])} file(s), {report['cell_count']} cell(s): "
+        f"{report['output']}"
+    )

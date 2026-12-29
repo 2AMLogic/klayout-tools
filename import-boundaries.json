@@ -879,7 +879,7 @@
     },
     "liberty": {
       "kind": "verb",
-      "description": "`klt liberty` implementation: the standalone Liberty check (issue #9384) plus its CLI adapter.",
+      "description": "`klt liberty` implementation: the standalone Liberty check (issue #9384) plus the CLI adapter for it and for `klt liberty merge` (issue #11916, whose merge core is in the `pdk` group beside `liberty_merge`).",
       "modules": [
         "klayout_tools.cli.liberty_cmd",
         "klayout_tools.cli.parsers.liberty",
@@ -1266,6 +1266,7 @@
         "klayout_tools.gf180mcu_ldmos",
         "klayout_tools.liberty_header_diff",
         "klayout_tools.liberty_merge",
+        "klayout_tools.liberty_merge_files",
         "klayout_tools.liberty_merge_syntax",
         "klayout_tools.liberty_merge_voltage",
         "klayout_tools.pdk",
