@@ -1954,6 +1954,7 @@
         "klayout_tools.sim_batch_headroom",
         "klayout_tools.sim_batch_harvest",
         "klayout_tools.sim_batch_pdk",
+        "klayout_tools.sim_batch_pdk_staged",
         "klayout_tools.sim_batch_corner_libs",
         "klayout_tools.sim_batch_hints",
         "klayout_tools.sim_batch_kept_artifacts",
