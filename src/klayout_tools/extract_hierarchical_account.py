@@ -104,6 +104,7 @@ _HIERARCHICAL_INERT: dict[str, str] = {
     "critical_nets": "parasitics_deck",
     "parasitics_nets": "parasitics_deck",
     "parasitics_top_cell_only": "parasitics_deck",
+    "parasitics_exclude_mom_cap_metal": "parasitics_deck",
     "resistance_graph_r_cut_ohm": "resistance_graph",
     "resistance_graph_caps": "resistance_graph",
     "subcircuit_info": "subcircuit_cell",

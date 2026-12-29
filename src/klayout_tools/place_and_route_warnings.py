@@ -205,7 +205,9 @@ def _response_warnings(
       (issue #10925, :func:`blockage_overlap_warning`), read off
       ``power.placed`` when either count is nonzero;
     - the macro supply pins no stub or wiring reached (issue #11122), read
-      off ``power.macro_pg_pins``.
+      off ``power.macro_pg_pins``;
+    - a pin connectivity audit its time limit ended (issue #11743), read off
+      the route stage's entry in ``stages``.
     """
     row_rail = power["row_rail"]
     warnings = power_delivery_warnings(power["placed"], power_requested=power["pdn"])
@@ -214,7 +216,20 @@ def _response_warnings(
     warnings.extend(supply_warnings(stages))
     warnings.extend(blockage_overlap_warning(power["placed"]))
     warnings.extend(macro_pg_warnings(power))
+    warnings.extend(_pin_audit_limit_warnings(stages))
     return warnings
+
+
+def _pin_audit_limit_warnings(stages: list[dict[str, Any]]) -> list[str]:
+    """One entry when the pin audit's time limit ended it (issue #11743): the
+    run's ``status`` then says nothing about open instance pins."""
+    completeness = ((stages[-1] if stages else {}).get("congestion") or {}).get(
+        "completeness"
+    )
+    check = (completeness or {}).get("pin_connectivity") or {}
+    if not check.get("time_limit_exceeded"):
+        return []
+    return [f"pin connectivity unchecked (issue #11743): {check['reason']}"]
 
 
 def engine_log_texts(records: list[dict[str, Any]], output_dir: str) -> list[str]:

@@ -491,3 +491,7 @@ def test_reported_refusal_preserves_a_live_sibling_and_the_queued_job():
     tracker.on_state("live", "running")
     assert tracker.capacity_retry(1, "reported_refusal") == ([], None)
     assert tracker.outstanding_jobs == ["queued"]
+    tracker.on_state("queued", "cancelled")
+    assert tracker.held_job() == "live"
+    tracker.on_state("live", "done")
+    assert tracker.held_job() is None

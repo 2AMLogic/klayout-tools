@@ -83,12 +83,13 @@ EXIT_DRIFTED = 3
 #: `env-provenance lint-envelope` requires), so the raw fresh envelope's
 #: absolute paths must not read as drift.
 RERUN_HELP_EXTRA = (
-    "Output-path fields (def_path/gds_path/verilog_path/unrouted_def_path, "
+    "Output-path fields (odb_path/def_path/gds_path/verilog_path/unrouted_def_path, "
     "layer_map.path, netlist and provenance.deck.path envelopes, "
     "corner_runs[].output_dir, macros[].lef/.lib, spef_sta.spef_path/"
     ".sdf_path) compare by file name only, so a path-scrubbed committed "
     "report still matches; provenance.pdk.source is excluded as resolution "
-    "provenance (issue #5863)"
+    "provenance (issue #5863), and odb_content_hash as one run's byte "
+    "identity (issue #11872)"
 )
 
 

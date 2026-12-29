@@ -95,12 +95,28 @@ def capacity_error(message: str, profile: str, limit: str, stdout: str) -> Batch
     )
 
 
+#: What a sharded corner ``--resume`` says of a shard whose paid launch timed
+#: out unconfirmed and still has no evidence (issue #10665). Its units come
+#: back ``lost_shard`` with this appended: no command is built from the
+#: request there, and ``--cancel`` is refused for a job without an instance.
+UNCONFIRMED_SHARD_WAY_OUT = (
+    "--resume keeps this job and launches nothing for it, however long its "
+    "status is absent. To give it up, run the same request without --resume, "
+    "which submits its units again; --cancel is refused for a job that never "
+    "got an instance"
+)
+
+
 class BatchLaunchUnknown(BatchError):
     """The paid launch may still allocate an instance for this job."""
 
-    def __init__(self, job_id: str, detail: str) -> None:
+    def __init__(
+        self, job_id: str, detail: str, *, recovery_hint: str | None = None
+    ) -> None:
         super().__init__(
-            f"{detail}. Job {job_id} may still start.", code=LAUNCH_UNKNOWN
+            f"{detail}. Job {job_id} may still start.",
+            code=LAUNCH_UNKNOWN,
+            recovery_hint=recovery_hint,
         )
         self.job_id = job_id
         self.attach_target = job_id

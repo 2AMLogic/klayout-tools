@@ -34,7 +34,12 @@ from .place_and_route_base import PlaceAndRouteError
 #: ``verilog_path``) are *not* dropped: this verb writes them to a fixed
 #: ``.klt/place-and-route/`` directory, so they are stable across re-runs
 #: from the same request and a change in one is real drift.
-RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs"})
+#:
+#: ``odb_content_hash`` (issue #11872) is the byte identity of the database
+#: *this* run wrote, for binding a later ``--eco`` input to it. No output
+#: artifact is compared by content across runs, only by file name
+#: (``odb_path`` below), so the digest is dropped too.
+RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs", "odb_content_hash"})
 
 #: Path-bearing keys of this verb's response -- reduced to their *file
 #: names* on both sides of a ``--rerun`` diff (issue #5863). The directory
@@ -61,6 +66,7 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "netlist",
         "path",
         "def_path",
+        "odb_path",
         "unrouted_def_path",
         "gds_path",
         "verilog_path",
@@ -73,6 +79,22 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "antenna_report_path",
     }
 )
+
+
+#: Run-scoped keys of the pin audit's ``pin_connectivity`` block (issue
+#: #11743), dropped from both sides: wall time, the host's time limit and the
+#: input file sizes. The verdict fields still drift, and a report committed
+#: before these keys existed still compares clean.
+RERUN_PIN_AUDIT_RUN_KEYS: tuple[str, ...] = ("elapsed_s", "time_limit_s", "workload")
+
+
+def drop_pin_audit_run_keys(node: dict[str, Any]) -> None:
+    """``node`` is a report, a corner run or a stage: each echoes the block."""
+    completeness = (node.get("congestion") or {}).get("completeness") or {}
+    audit = completeness.get("pin_connectivity")
+    if isinstance(audit, dict):
+        for key in RERUN_PIN_AUDIT_RUN_KEYS:
+            audit.pop(key, None)
 
 
 #: ``--backend batch``'s per-job values (issue #11718), dropped from both sides
@@ -194,6 +216,8 @@ def canonicalize_place_and_route_report_for_rerun_diff(
             for stage in stages:
                 if isinstance(stage, dict):
                     stage.pop("threads", None)
+                    drop_pin_audit_run_keys(stage)
+        drop_pin_audit_run_keys(unit)
     return comparison
 
 

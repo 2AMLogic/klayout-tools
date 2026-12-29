@@ -13,8 +13,9 @@ pinned, on the same decks and instance type.
 ``options.threads_per_worker`` always wins, a single deck included;
 otherwise units that would share the host -- the pool resolved on it, host
 and memory caps included, runs more than one of this job's or shard's
-pending units at once -- run single-threaded, and a lone worker keeps the
-ambient behaviour. The pin is the first generated line, so anything the
+pending units at once -- run single-threaded. A lone worker also gets a pin
+when the executing host's one-minute load exceeds its logical CPU count.
+The pin is the first generated line, so anything the
 caller supplies overrides it later: ``options.ngspice_init`` lines next, a
 ``.spiceinit`` the unit stages itself after those
 (:func:`sim_spiceinit.write_deck_spiceinit`), the netlist's ``.control``
@@ -41,7 +42,12 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 from .sim_errors import SimError
-from .sim_spiceinit import effective_init, warn, with_thread_pin
+from .sim_spiceinit import (
+    default_threads_per_worker,
+    effective_init,
+    warn,
+    with_thread_pin,
+)
 
 
 class Launch(NamedTuple):
@@ -64,8 +70,8 @@ def resolve(
     ``declared`` is the validated ``options.ngspice_init``. See the module
     docstring for the rule."""
     threads_per_worker = explicit
-    if threads_per_worker is None and min(workers, units) > 1:
-        threads_per_worker = 1
+    if threads_per_worker is None:
+        threads_per_worker = default_threads_per_worker(min(workers, units), "ngspice")
     init = with_thread_pin(declared, threads_per_worker, "ngspice")
     environment: dict[str, Any] = {}
     if threads_per_worker is not None:
