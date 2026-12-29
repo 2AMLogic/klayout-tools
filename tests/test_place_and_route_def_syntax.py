@@ -125,16 +125,29 @@ def test_stray_terminator_check_streams_the_def(tmp_path, monkeypatch):
     [
         ("A ; B ;", ["A ;", "B ;"]),
         ("- n1 ; END NETS SPECIALNETS 1 ;", ["- n1 ;", "END NETS", "SPECIALNETS 1 ;"]),
-        ("- n1 ;END\nPINS END DESIGN", ["- n1 ;", "END PINS", "END DESIGN"]),
+        ("- n1 ; END\nPINS END DESIGN", ["- n1 ;", "END PINS", "END DESIGN"]),
         ('A ; # END NETS ; "\nB ;', ["A ;", "B ;"]),
         ('P "x ;\nEND NETS # y" ;', ['P "x ; END NETS # y" ;']),
-        # `#`, `"` and `;` inside a name, and escapes, are part of the name
-        ('a#b c"d e;f g\\;h \\# i ;', ['a#b c"d e;f g\\;h \\# i ;']),
+        # `#`, `"`, `'` and `;` inside a name, and escapes, are part of it
+        (
+            "a#b c\"d e'f g;h i\\;j \\# k ;",
+            ["a#b c\"d e'f g;h i\\;j \\# k ;"],
+        ),
         ('a\\; "q\\" ; END NETS" ;', ['a\\; "q\\" ; END NETS" ;']),
-        # an even run of backslashes escapes itself, not the `;`
-        ("A \\\\; B \\\\\\; C ;", ["A \\\\;", "B \\\\\\; C ;"]),
-        # A component named `END` is not a section's end
-        ("( END A ) ;", ["( END A ) ;"]),
+        # a `;` glued to a name, backslashes or not, ends no statement
+        ("A a; B \\; C \\\\; D ;", ["A a; B \\; C \\\\; D ;"]),
+        ('A "a"; B ;', ['A "a";', "B ;"]),
+        # a backslash takes a line break into the string; either quote opens one
+        ('P "x\\\ny ; END NETS" ;', ['P "x\\ y ; END NETS" ;']),
+        ("P 'x ; END NETS\\\n\\' y' ;", ["P 'x ; END NETS\\ \\' y' ;"]),
+        # `END <section>` inside a statement is two names
+        ("( END NETS ) ;", ["( END NETS ) ;"]),
+        ("A ; + PROPERTY END DESIGN ;", ["A ;", "+ PROPERTY END DESIGN ;"]),
+        # ... and closes a section wherever a statement may start
+        (
+            "PROPERTYDEFINITIONS END PROPERTYDEFINITIONS PINS 0 ; # c\nEND PINS",
+            ["PROPERTYDEFINITIONS", "END PROPERTYDEFINITIONS", "PINS 0 ;", "END PINS"],
+        ),
     ],
 )
 def test_def_statement_lines_breaks_only_between_statements(text, statements):

@@ -20,30 +20,27 @@ _DEF_SCAN_BOUNDARY_RE = re.compile(r'(?<!\\)(?:\\\\)*["#;]')
 
 
 #: What decides where a DEF's statements fall, matched as KLayout's DEF reader
-#: reads it: a quoted string or a ``#`` comment opens only at the start of a
-#: token, and an escaped ``;`` is not a terminator (an odd run of backslashes
-#: escapes it, as in ``_DEF_SCAN_BOUNDARY_RE``). The leading lookahead and
-#: the unrolled string pattern keep the scan quick on a large DEF.
+#: reads it: a quoted string (either quote) or a ``#`` comment opens only at
+#: the start of a token, a backslash in a string takes the next character, a
+#: line break included, and ``;`` ends a statement only as a token of its own
+#: (``a;``, ``\;`` and ``\\;`` are parts of names). The leading lookahead and
+#: the unrolled string patterns keep the scan quick on a large DEF.
 _DEF_LAYOUT_RE = re.compile(
-    r'(?=[";#E\\])(?:'
-    r'(?P<literal>(?<!\S)"[^"\\]*(?:\\.[^"\\]*)*")'
+    r"""(?=["'#;E])(?:"""
+    r'(?P<literal>(?<!\S)(?:"[^"\\]*(?:\\[\s\S][^"\\]*)*"'
+    r"""|'[^'\\]*(?:\\[\s\S][^'\\]*)*'))"""
     r"|(?P<comment>(?<!\S)#[^\n]*)"
-    r"|(?P<terminator>(?<!\\)(?:\\\\)*;(?!\S))"
-    r"|(?<![^\s;])END\s+(?P<section>BLOCKAGES|COMPONENTS|DESIGN|FILLS|GROUPS"
+    r"""|(?P<terminator>(?<![^\s"']);(?!\S))"""
+    r"|(?<!\S)END\s+(?P<section>BLOCKAGES|COMPONENTS|DESIGN|FILLS|GROUPS"
     r"|NETS|NONDEFAULTRULES|PINPROPERTIES|PINS|PROPERTYDEFINITIONS|REGIONS"
     r"|SCANCHAINS|SLOTS|SPECIALNETS|STYLES|VIAS)(?!\S)"
     r")"
 )
 
-
-def _lay_out_token(match: re.Match[str]) -> str:
-    if match["terminator"]:
-        return f"{match['terminator']}\n"
-    if match["section"]:
-        return f"\nEND {match['section']}\n"
-    if match["comment"]:
-        return ""
-    return " ".join(match["literal"].splitlines())
+#: All that may sit between a statement boundary (a ``;`` or an ``END
+#: <section>``) and the next statement: whitespace, or the one section header
+#: that takes no ``;``.
+_DEF_BETWEEN_STATEMENTS_RE = re.compile(r"\s*(?:PROPERTYDEFINITIONS\s+)?")
 
 
 def def_statement_lines(text: str) -> str:
@@ -53,12 +50,29 @@ def def_statement_lines(text: str) -> str:
     breaks replaced by spaces, so strings are not preserved byte for byte.
 
     DEF is token-based, so where ``END <section>`` or the next header sits on
-    a line says nothing (issue #12038). Line breaks are only added, so a
-    section scan reads every layout of a DEF alike and no section name in a
-    comment or string opens or closes one. A header itself must still be on
-    one line.
+    a line says nothing (issue #12038). ``END <section>`` closes a section
+    only where a statement may start; inside one, as in the connection
+    ``( END NETS )``, the words are names and stay put. Line breaks are only
+    added, so a section scan reads every layout of a DEF alike and no section
+    name in a comment or string opens or closes one. A header itself must
+    still be on one line.
     """
-    return _DEF_LAYOUT_RE.sub(_lay_out_token, text)
+    boundary = 0  # just past the last statement boundary
+
+    def lay_out(match: re.Match[str]) -> str:
+        nonlocal boundary
+        if match["literal"]:
+            return " ".join(match["literal"].splitlines())
+        if not match["terminator"] and not _DEF_BETWEEN_STATEMENTS_RE.fullmatch(
+            text, boundary, match.start()
+        ):
+            return "" if match["comment"] else match[0]
+        boundary = match.end()
+        if match["terminator"]:
+            return ";\n"
+        return f"\nEND {match['section']}\n" if match["section"] else ""
+
+    return _DEF_LAYOUT_RE.sub(lay_out, text)
 
 
 def read_def_statement_lines(path: str) -> str | None:

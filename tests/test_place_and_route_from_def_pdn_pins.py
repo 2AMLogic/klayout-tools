@@ -168,6 +168,35 @@ def _noisy(def_text: str) -> str:
     )
 
 
+def _end_named_words(def_text: str) -> str:
+    """A component property and a net connection that read ``END <section>``
+    inside a statement, where they are names."""
+    definitions = (
+        "PROPERTYDEFINITIONS\n  COMPONENT END STRING ;\nEND PROPERTYDEFINITIONS\n"
+    )
+    return (
+        def_text.replace("COMPONENTS ", f"{definitions}COMPONENTS ", 1)
+        .replace("+ PLACED", "+ PROPERTY END DESIGN + PLACED", 1)
+        .replace("( inst2 A )", "( inst2 A ) ( END NETS )", 1)
+    )
+
+
+def _continued_string(quote: str):
+    """A property string continued over a line by a trailing backslash, with
+    section keywords on its second line."""
+
+    def relayout(def_text: str) -> str:
+        note = (
+            "PROPERTYDEFINITIONS\n"
+            f"  DESIGN note STRING {quote}first\\\n"
+            f"second ; SPECIALNETS 0 ; END SPECIALNETS rest{quote} ;\n"
+            "END PROPERTYDEFINITIONS\n"
+        )
+        return def_text.replace("COMPONENTS ", f"{note}COMPONENTS ", 1)
+
+    return relayout
+
+
 @pytest.mark.parametrize(
     "relayout",
     [
@@ -175,8 +204,19 @@ def _noisy(def_text: str) -> str:
         lambda text: text.replace("END PINS\nSPECIALNETS", "END PINS SPECIALNETS"),
         lambda text: _noisy(_inline_end(text, "SPECIALNETS")),
         _one_line,
+        _end_named_words,
+        _continued_string('"'),
+        _continued_string("'"),
     ],
-    ids=["inline-end", "header-after-end", "comments-and-strings", "one-line"],
+    ids=[
+        "inline-end",
+        "header-after-end",
+        "comments-and-strings",
+        "one-line",
+        "end-named-words",
+        "continued-string",
+        "continued-single-quoted-string",
+    ],
 )
 @pytest.mark.parametrize("straps", [True, False], ids=["straps", "straps-removed"])
 def test_cli_special_routing_is_compared_however_the_def_is_laid_out(
