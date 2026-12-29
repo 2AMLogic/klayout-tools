@@ -2076,6 +2076,7 @@
         "klayout_tools.sim_reassess_evidence",
         "klayout_tools.sim_reassess_identity",
         "klayout_tools.sim_replay",
+        "klayout_tools.sim_replay_init",
         "klayout_tools.sim_mismatch_activity",
         "klayout_tools.sim_mismatch_closure",
         "klayout_tools.sim_mismatch_declarations",
