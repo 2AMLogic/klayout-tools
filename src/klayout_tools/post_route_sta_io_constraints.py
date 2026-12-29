@@ -290,6 +290,14 @@ def _input_transition_lines(
     return lines
 
 
+def driving_cell_args(cell: dict[str, str]) -> str:
+    """The ``set_driving_cell`` options for one validated driving-cell entry."""
+    args = f"-lib_cell {_tcl_literal(cell['cell'])} -pin {_tcl_literal(cell['pin'])}"
+    if "input_pin" in cell:
+        args += f" -from_pin {_tcl_literal(cell['input_pin'])}"
+    return args
+
+
 def _boundary_lines(
     clock_port: str,
     boundary: dict[str, Any] | None,
@@ -306,18 +314,10 @@ def _boundary_lines(
     lines: list[str] = []
     cells = boundary.get("driving_cells") or {}
 
-    def drive_args(cell: dict[str, str]) -> str:
-        args = (
-            f"-lib_cell {_tcl_literal(cell['cell'])} -pin {_tcl_literal(cell['pin'])}"
-        )
-        if "input_pin" in cell:
-            args += f" -from_pin {_tcl_literal(cell['input_pin'])}"
-        return args
-
     clock_cell = boundary.get("clock_driving_cell")
     if clock_cell is not None:
         lines.append(
-            f"set_driving_cell {drive_args(clock_cell)} "
+            f"set_driving_cell {driving_cell_args(clock_cell)} "
             f"[get_ports {_tcl_literal(clock_port)}]"
         )
     default_cell = boundary.get("driving_cell")
@@ -338,12 +338,13 @@ def _boundary_lines(
             "    }",
             "}",
             "if {[llength $klt_drive_default_ports] > 0} {",
-            f"    set_driving_cell {drive_args(default_cell)} $klt_drive_default_ports",
+            f"    set_driving_cell {driving_cell_args(default_cell)} "
+            "$klt_drive_default_ports",
             "}",
         ]
     for port, cell in cells.items():
         lines.append(
-            f"set_driving_cell {drive_args(cell)} "
+            f"set_driving_cell {driving_cell_args(cell)} "
             f"[dict get $klt_ports_by_name {_tcl_literal(port)}]"
         )
     loads = boundary.get("output_loads") or {}

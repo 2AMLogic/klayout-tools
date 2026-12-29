@@ -1,12 +1,8 @@
 """What a ``batch`` ``--resume`` keeps from an earlier run, and how the
 harvest's corners reach the checkpoint.
 
-Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
-(#3896). Before the resumed dispatch is planned, the harvest
-(:mod:`sim_batch_harvest`, re-exported here) collects the terminal jobs
-through the attach path and this module records their corners in the
-checkpoint (#5775). Dispatch then covers only the outstanding units.
-"""
+Terminal jobs are collected through attach (:mod:`sim_batch_harvest`,
+re-exported here) and checkpointed (#3896, #5775)."""
 
 from __future__ import annotations
 
@@ -37,18 +33,14 @@ UNRUN_BATCH_CODES = frozenset(
 )
 
 
-#: Every code that marks a unit that never started: the synthesized batch ones
-#: above plus the budget, orphan and fail-fast-probe ones, i.e. the "Units that
-#: never ran" block of ``sim.DIAGNOSTIC_CODES``. Resume excludes all these
-#: codes. The lost-corner count uses only the synthesized batch codes above.
+#: Resume excludes both batch losses and worker skips. Only batch losses
+#: count toward the lost-corner total.
 NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
     {"budget_exceeded", "orphaned", "timeout_budget_unreachable"}
 )
 
-#: The never-ran codes a *worker* reports for a unit it skipped itself: the
-#: sweep's wall-clock budget ran out, its launcher exited, or the fail-fast
-#: probe aborted the grid. The client synthesizes the rest of
-#: ``NEVER_RAN_CODES`` (``UNRUN_BATCH_CODES``) for a shard that never returned.
+#: Workers report budget, orphan and fail-fast skips. The client synthesizes
+#: UNRUN_BATCH_CODES for shards that never returned.
 WORKER_SKIP_CODES = NEVER_RAN_CODES - UNRUN_BATCH_CODES
 
 
@@ -161,7 +153,7 @@ def harvest_resume_shard_map(
     interrupted resumed run keeps the corners) and ``pre_completed`` (so
     ``dispatch_points`` shrinks and ``resume: reused N`` counts them). Return
     the harvested engine version and remote environment, ``(None, None)`` when
-    there is neither. Only a failed lookup holds a shard's units for later.
+    there is neither. A failed lookup or collection holds a shard's units.
 
     Without ``--resume`` a sharded run persists no checkpoint, so this -- not
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:

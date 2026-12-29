@@ -82,6 +82,16 @@ def separate_image_profile(pdk: str | None) -> bool:
     return pdk is not None and pdk.startswith("ihp-sg13cmos5l")
 
 
+def unshipped_variant_remedy(pdk: str) -> str:
+    """Suggest the separate image's variant for the bare CMOS5L family name."""
+    if pdk == "sg13cmos5l":
+        return (
+            "use models.pdk: 'ihp-sg13cmos5l' (SG13CMOS5L runs on a separate "
+            "image profile, which that list does not describe)"
+        )
+    return "use one of those variants as models.pdk"
+
+
 #: Seconds one attempt to read the pointer gets (issue #11336). The AWS CLI
 #: child that serves it resolves its own profile before answering, and on a
 #: loaded client host it can outlast this; the budget is a knob, and a read

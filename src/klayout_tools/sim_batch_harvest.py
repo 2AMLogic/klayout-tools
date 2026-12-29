@@ -41,9 +41,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, NamedTuple
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
+from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
-from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
+from .sim_batch_failure import UNUSABLE_OUTPUT_CODES
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import (
     _AT_WORK_STATES,
@@ -58,6 +59,7 @@ from .sim_batch_resume_map import (
     observe_resume_state,
 )
 from .sim_batch_resume_status import (
+    _reattach_notice,
     _skip_notice,
     expired_interruption,
     terminal_resume_status,
@@ -74,10 +76,6 @@ HARVEST_MAX_CONCURRENT = 8
 # pausing between attempts (zero in tests; #7115).
 _STATUS_READ_ATTEMPTS = 3
 _STATUS_READ_BACKOFF_S = 2.0
-
-#: Map states of a shard whose launch never started: `pending` (id minted,
-#: not even submitted) and `submitted`; neither has a `status.json` to read.
-_UNLAUNCHED_SHARD_STATES = frozenset({"pending", "submitted"})
 
 #: One shard's collection: its corners, engine version, job block and map
 #: index, as :func:`_collect_resume_entry` returns them.
@@ -120,9 +118,11 @@ def _collect_resume_entry(
     replacement_jobs: set[str],
 ) -> _EntryResult | None:
     """Probe outstanding shards and publish observed launches before collection.
-    Harvest terminal jobs without waiting or launching. Record missing and reclaimed
-    jobs for grouped replacement and hold units whose lookup failed."""
-    if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
+    Harvest terminal jobs without waiting or launching. Record missing, reclaimed
+    and unusable-output jobs for grouped replacement; hold the units of any other
+    shard that could not be probed or collected. A shard that came back with no
+    remote block is neither: it is left for the dispatch."""
+    if entry.get("state") in {"pending", "submitted"}:
         # Never launched: nothing to read or harvest (a `pending` shard has not
         # even uploaded its job, #8441). Launching is the dispatch's decision
         # (`launch_if_unlaunched`): same partition, same submitted job id.
@@ -157,15 +157,10 @@ def _collect_resume_entry(
             attach=True,
             runner=sim_batch_resume_status.reusing_status(status, job_id),
             recorded_submission=entry.get(SUBMISSION_FIELD),
-        )
-        corners, engine_version, environment = sim_batch._require_shard_environment(
-            result
+            attach_target=os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME),
         )
     except sim_batch.BatchError as exc:
-        print_diagnostic(
-            f"klt sim: notice: --resume could not re-attach to shard "
-            f"job {job_id} ({exc}); its units stay outstanding"
-        )
+        _reattach_notice(job_id, exc)
         state = probed.get(job_id)
         if not state:
             # Check what the job is doing now, including after a failed lookup.
@@ -174,14 +169,19 @@ def _collect_resume_entry(
         expired = state == "interrupted" and expired_interruption(config, entry)
         # A job the fleet still lists is not gone, whatever its status says.
         at_work = state in _AT_WORK_STATES or isinstance(exc, JobStillAtWork)
-        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (expired or not at_work):
+        gone = exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE and (expired or not at_work)
+        if gone or exc.code in UNUSABLE_OUTPUT_CODES:
             replacement_jobs.add(job_id)
-        elif (
-            exc.code in JOB_UNKNOWN_CODES
-            or exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE
-        ):
+        else:
             lost = [point for point in points if point.corner_id not in known]
             held.update(held_corners(lost, measurements_spec, exc))
+        return None
+    try:
+        corners, engine_version, environment = sim_batch._require_shard_environment(
+            result
+        )
+    except sim_batch.BatchError as exc:
+        _reattach_notice(job_id, exc)
         return None
     return corners, engine_version, environment, _entry_index(entry)
 
@@ -316,10 +316,13 @@ class _Merged:
         if environment is not None and environment.get("client_collected_at"):
             self.collected.append(index)
 
-    def result(self) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
+    def result(
+        self, block: dict[str, Any]
+    ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
+        """``block`` is what a legacy adoption adds to the environment."""
         if not self.fleet:
-            return self.corners, self.engine_version, None
-        harvested = {"fleet": self.fleet}
+            return self.corners, self.engine_version, block or None
+        harvested = {"fleet": self.fleet, **block}
         set_shared_selection(harvested, self.fleet)
         return self.corners, self.engine_version, harvested
 
@@ -331,6 +334,7 @@ def _merge_harvest(
     path: str,
     recovered: bool,
     held: dict[str, dict[str, Any]] | None,
+    adoption: legacy.LegacyAdoption | None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Fold the per-shard outcomes, in map order, into the harvest's return
     value and write the map's plan as the serial harvest did."""
@@ -348,7 +352,8 @@ def _merge_harvest(
         document[sim_batch_shard_map.REPLACEMENT_JOBS_KEY] = sorted(replacement_jobs)
         _mark_map_collected(path, document, merged.collected)
     _report_harvest(merged.corners, merged.harvested, path)
-    return merged.result()
+    # An adoption is reported however many shards this harvest collected.
+    return merged.result(legacy.harvested_block(adoption))
 
 
 def _collect_concurrently(
@@ -406,13 +411,14 @@ def harvest_resume_shards(
     Probe each launched job, retrying unreadable status (#7115). Leave pending
     and submitted jobs for dispatch. Record probe results to keep running groups
     intact (#10613) and persist observed launches before collection (#10670).
-    Attach to terminal jobs without waiting or launching. A failed lookup adds
-    loss reports to ``held`` for this invocation only.
+    Attach to terminal jobs without waiting or launching. A failed lookup or
+    collection adds loss reports to ``held`` for this invocation only.
 
     Return corners, engine version and fleet provenance in map order. Only
     shards with executed corners contribute provenance, possibly ``None``; a
     held shard keeps a ``None`` slot. Checkpointing filters out unrun corners.
-    Nothing found returns ``([], None, None)``; a mismatched request raises
+    Nothing found returns ``([], None, None)``, but legacy adoption is
+    reported even with no collected shards. A mismatched request raises
     ``batch_shard_manifest``, which ``run`` (a ``RunFingerprint``) only words.
 
     Shards are collected :data:`HARVEST_MAX_CONCURRENT` at a time (or
@@ -424,6 +430,7 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
+    adoption = legacy.recorded_adoption(document, path, fingerprint)
     config = config or sim_batch.resolve_batch_config(
         request,
         corner_count=len(corner_points),
@@ -458,6 +465,18 @@ def harvest_resume_shards(
             held=held_here,
             replacement_jobs=replacements,
         )
+        if result is not None:
+            # Before `_persist`: under a legacy adoption only corners with
+            # worker evidence may reach the checkpoint (#11555).
+            corners = legacy.verified_entry(
+                adoption,
+                result[0],
+                scratch,
+                by_id,
+                measurements_spec,
+                replacements,
+            )
+            result = (corners, result[1], result[2], result[3])
         _persist(result, on_collected, writes)
         return _EntryHarvest(result, probed, held_here, replacements)
 
@@ -467,5 +486,10 @@ def harvest_resume_shards(
         max_concurrent=max_concurrent or HARVEST_MAX_CONCURRENT,
     )
     return _merge_harvest(
-        outcomes, document=document, path=path, recovered=recovered, held=held
+        outcomes,
+        document=document,
+        path=path,
+        recovered=recovered,
+        held=held,
+        adoption=adoption,
     )

@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from helpers.legacy_fingerprint_campaign import all_units, legacy_campaign, passed
 from helpers.subprocess_fakes import fake_completed, job_id_of
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_harvest as sbh
@@ -217,7 +218,7 @@ def test_a_resume_stopped_in_the_harvest_keeps_the_shards_it_collected(
 
 
 @pytest.mark.parametrize("width", [1, 8], ids=["serial", "concurrent"])
-def test_a_failed_download_launches_only_that_shards_units_again(
+def test_a_failed_download_holds_that_shards_units_and_launches_nothing(
     tmp_path, monkeypatch, width
 ):
     """Four shards: one finished and collected, one finished whose download
@@ -225,9 +226,10 @@ def test_a_failed_download_launches_only_that_shards_units_again(
     ``launching``, its job then read ``running``). The running and the
     unconfirmed shard are polled under their recorded ids and the collected
     one is left alone -- neither is launched again because a sibling's
-    download failed. The failed download's units run again as new jobs, since
-    their outputs could not be collected -- exactly what a harvest one shard
-    at a time does, whatever order the harvest collected in."""
+    download failed. The failed download's units are held under their recorded
+    job for a later ``--resume`` (#11010), so nothing at all is launched --
+    exactly what a harvest one shard at a time does, whatever order the
+    harvest collected in."""
     monkeypatch.setattr(sbh, "HARVEST_MAX_CONCURRENT", width)
     fleet = _Fleet(tmp_path, monkeypatch, units=8, hosts=4)
     _abandoned(fleet)
@@ -246,16 +248,52 @@ def test_a_failed_download_launches_only_that_shards_units_again(
 
     second = fleet.run(resume=True)
 
-    assert all(corner["status"] == "pass" for corner in second["corners"])
-    assert len(_launches(fleet.runner)) == launches_before + 2
-    launched = {argv[3] for argv in _launches(fleet.runner)[launches_before:]}
-    assert launched.isdisjoint({collected, running, unconfirmed, failed})
-    assert sorted(fleet.submitted[4:]) == [[_unit(2)], [_unit(3)]]
+    statuses = [corner["status"] for corner in second["corners"]]
+    assert statuses == ["pass", "pass", "error", "error", *["pass"] * 4]
+    for corner in second["corners"][2:4]:
+        (diagnostic,) = corner["diagnostics"]
+        assert diagnostic["code"] == "lost_shard"
+        assert failed in diagnostic["message"]
+    assert len(_launches(fleet.runner)) == launches_before
     fleet_entries = second["environment"]["remote"]["fleet"]
-    assert [(entry["job_id"], entry["resumed"]) for entry in fleet_entries[:3]] == [
-        (collected, True),
-        (running, True),
-        (unconfirmed, True),
-    ]
-    assert [entry["resumed"] for entry in fleet_entries[3:]] == [False, False]
-    assert not fleet.map_path.exists()
+    assert [
+        entry and (entry["job_id"], entry["resumed"]) for entry in fleet_entries
+    ] == [(collected, True), None, (running, True), (unconfirmed, True)]
+    assert fleet.map_path.exists()
+
+
+def test_a_stopped_harvest_of_an_adopted_map_checkpoints_only_verified_corners(
+    tmp_path, monkeypatch
+):
+    """Under a legacy adoption (#11555) a corner without worker evidence of its
+    drawn seeds must not reach the checkpoint, including through the per-shard
+    record a stopped harvest leaves behind: the next ``--resume`` runs it."""
+
+    def mutate(corner, point):
+        if point.sample_index == 4:
+            corner["monte_carlo"]["seed"] += 1
+
+    campaign = legacy_campaign(tmp_path, monkeypatch, mutate=mutate)
+    campaign.fleet.mutate = None  # a replacement job reports faithfully
+    unverified = campaign.units[0][4]
+    monkeypatch.setattr(sbh, "HARVEST_MAX_CONCURRENT", 1)  # shard 0, then shard 1
+    wire = _Transport(monkeypatch)
+
+    def stop(job):
+        if job == campaign.jobs[1]:
+            raise KeyboardInterrupt("client terminated")
+
+    wire.download = stop
+
+    with pytest.raises(KeyboardInterrupt):
+        campaign.run(resume=True, adopt_legacy_fingerprint=True)
+
+    completed = json.loads(campaign.checkpoint_path.read_text())["completed"]
+    assert set(campaign.units[0]) - {unverified} <= set(completed)
+    assert unverified not in completed
+
+    wire.download = lambda _job: None
+    report = campaign.run(resume=True)
+
+    assert passed(report) == all_units(campaign)
+    assert unverified in campaign.fleet.uploaded_ids()
