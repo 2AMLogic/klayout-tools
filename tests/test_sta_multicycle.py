@@ -16,15 +16,21 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools._sta_exceptions import (
+    FALSE_PATHS_FIELD,
+    PATH_DELAYS_FIELD,
+)
 from klayout_tools._sta_multicycle import (
     MCP_BEGIN,
     MCP_END,
     MCPERR_BEGIN,
     MCPERR_END,
+    MULTICYCLE_FIELD,
     multicycle_lines,
     validate_multicycle_paths,
     without_script_lines,
 )
+from klayout_tools._sta_path_selectors import resolution_lines
 from klayout_tools.post_route_sta import PostRouteStaError
 from klayout_tools.post_route_sta_multicycle import (
     multicycle_request_error,
@@ -32,6 +38,7 @@ from klayout_tools.post_route_sta_multicycle import (
     no_timed_path_error,
     parse_multicycle_measurements,
 )
+from klayout_tools.post_route_sta_worst_paths import REPORT_PATHS_FIELD
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -201,6 +208,34 @@ def test_lines_resolve_measure_and_fail_closed():
     assert text.index("set_multicycle_path 4 -setup") < text.index(
         f'puts "{MCP_BEGIN}"'
     )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [MULTICYCLE_FIELD, REPORT_PATHS_FIELD, PATH_DELAYS_FIELD, FALSE_PATHS_FIELD],
+    ids=["multicycle_paths", "report_paths", "path_delays", "false_paths"],
+)
+def test_every_field_prepares_timing_once_ahead_of_the_resolution_loop(field):
+    """Issue #11865: the shared resolver block of all four fields runs one
+    bounded timing query between its proc and its loop -- the engine's
+    ``clocks`` lookup is a clock-network search until some timing has run --
+    and nothing else about the loop changes: the ``is_clock`` and ``clocks``
+    tests are the ones the #6921 block made."""
+    lines = resolution_lines(
+        [{"index": 0, "from": "ff_a", "through": None, "to": "ff_b"}], field
+    )
+    queries = [line for line in lines if "find_timing_paths" in line]
+    assert queries == [
+        "catch {find_timing_paths -path_delay max -group_path_count 1 "
+        "-endpoint_path_count 1}"
+    ]
+    proc = lines.index(f"proc {field.tcl}_end_objs {{klt_sel}} {{")
+    loop = lines.index(
+        "foreach {klt_i klt_from klt_thr klt_to} [list 0 ff_a {} ff_b] {"
+    )
+    assert proc < lines.index(queries[0]) == loop - 1
+    assert any("get_property $klt_p is_clock" in line for line in lines)
+    assert any("get_property $klt_p clocks" in line for line in lines)
 
 
 def test_lines_quote_selectors_as_data():

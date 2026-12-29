@@ -321,6 +321,16 @@ def replay_upload(
 INPUTS_UPLOAD_ARGV = "/inputs --recursive"
 
 
+def job_upload_of(argv: list[str]) -> tuple[str, str] | None:
+    """The local file and remote key for a job.json upload, regardless of metadata."""
+    if "cp" not in argv:
+        return None
+    source, key = argv[argv.index("cp") + 1 : argv.index("cp") + 3]
+    if key.startswith("s3://") and key.endswith("/job.json"):
+        return source, key
+    return None
+
+
 def inputs_upload_of(argv: list[str]) -> tuple[str, str] | None:
     """``(local staged inputs dir, ``s3://.../inputs`` prefix)`` when
     ``argv`` is a job's recursive ``inputs/`` upload, else ``None``.

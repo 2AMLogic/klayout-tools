@@ -2269,6 +2269,9 @@ EXTRACTION_DECK = ExtractionDeck(
             end_term_ohm_um=9.0,
             width_offset_um=0.01,
             bend_kappa=1.85,  # `rsil_kappa` (sg13g2_tech.json), issue #9428
+            # Issue #11970: v0.3.0's `resistors_mod.lib` puts the offset in the
+            # bend term too; revisit when the PDK pin moves past v0.3.0.
+            bend_width_offset_um=0.01,
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rsil"),
         ),
         ResistorDevice(
@@ -2294,14 +2297,12 @@ EXTRACTION_DECK = ExtractionDeck(
             # Issue #2652: pinned IHP-Open-PDK v0.3.0's device symbol
             # `libs.tech/xschem/sg13g2_pr/rppd.sym`'s `value=` attribute
             # (`b=0 m=1`): `70.0e-6/w + 260.0*l/(w + 6.0e-9)` (SI units, w/l
-            # in metres). `end_term_ohm_um` is the `70.0e-6` ohm*m
-            # end/contact coefficient converted to ohm*um (`* 1e6`, since
-            # this engine's `W` device parameter is in micrometres);
-            # `width_offset_um` is the `6.0e-9` m line-width delta converted
-            # the same way.
+            # in metres). `end_term_ohm_um` (`70.0e-6` ohm*m) and
+            # `width_offset_um` (`6.0e-9` m) are converted as for `rsil`.
             end_term_ohm_um=70.0,
             width_offset_um=0.006,
             bend_kappa=1.85,  # `rppd_kappa` (sg13g2_tech.json), issue #9428
+            bend_width_offset_um=0.006,
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rppd"),
         ),
         ResistorDevice(
@@ -2337,14 +2338,13 @@ EXTRACTION_DECK = ExtractionDeck(
             # `libs.tech/xschem/sg13g2_pr/rhigh.sym`'s `value=` attribute
             # (`b=0 m=1`): `1.6e-4/w + 1360.0*l/(w - 0.04e-6)` (SI units,
             # w/l in metres -- note the *subtracted* line-width delta,
-            # unlike rsil/rppd's added one). `end_term_ohm_um` is the
-            # `1.6e-4` ohm*m end/contact coefficient converted to ohm*um
-            # (`* 1e6`, since this engine's `W` device parameter is in
-            # micrometres); `width_offset_um` is the `-0.04e-6` m
-            # (negative) line-width delta converted the same way.
+            # unlike rsil/rppd's added one). `end_term_ohm_um` (`1.6e-4`
+            # ohm*m) and `width_offset_um` (`-0.04e-6` m, negative) are
+            # converted as for `rsil`.
             end_term_ohm_um=160.0,
             width_offset_um=-0.04,
             bend_kappa=1.85,  # `rhigh_kappa` (sg13g2_tech.json), issue #9428
+            bend_width_offset_um=-0.04,
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rhigh"),
         ),
         # Drawn metal resistors (issue #1235), transcribed from

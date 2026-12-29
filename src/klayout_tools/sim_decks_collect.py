@@ -277,12 +277,8 @@ def recover_failed(
                 sim_batch._read_job_identity(collected, worker_request, report=report)
             )
             if report is not None:
-                sim_decks._install_unit_trees(
-                    units,
-                    outdir=outdir,
-                    source_root=os.path.join(
-                        collected, sim_batch.BATCH_ARTIFACTS_DIRNAME
-                    ),
+                sim_decks_recovery.install_report_trees(
+                    report, units, collected=collected, outdir=outdir
                 )
                 report.setdefault("environment", {})["remote"] = environment
                 return grade(report, worker_request)
@@ -479,10 +475,8 @@ def collect(
                 **sim_batch._read_job_identity(collected, grading, report=report),
                 **sim_batch.capacity_wait_field(config, capacity_wait),
             }
-            sim_decks._install_unit_trees(
-                units,
-                outdir=outdir,
-                source_root=os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME),
+            sim_decks_recovery.install_report_trees(
+                report, units, collected=collected, outdir=outdir
             )
         report["backend"] = "batch"
         report.setdefault("environment", {})["remote"] = environment

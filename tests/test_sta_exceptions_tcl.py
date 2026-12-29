@@ -32,17 +32,19 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 # -- the resolution Tcl under tclsh ----------------------------------------- #
 
-#: A linked design: four registers (``ff_u`` unclocked), an inverter and
-#: three top-level ports, with the OpenSTA session commands stubbed. Timed
+#: A linked design: five registers (``ff_u`` unclocked; ``ff_dclk`` clocked
+#: through its ``D`` pin alone -- its ``CLK`` carries no clock), an inverter
+#: and three top-level ports, with the OpenSTA session commands stubbed. Timed
 #: path ends come from ``::CONNECTED`` (the connectivity probe) and
 #: ``::MEASURE`` (the path-delay measurement); ``::CALLS`` records every
-#: exception the session applied.
+#: exception the session applied and ``::WARMUPS`` the resolution's timing
+#: preparation.
 _STUBS = r"""
-set ::CELLS {ff_a ff_b ff_sync0 ff_u u_inv}
+set ::CELLS {ff_a ff_b ff_sync0 ff_dclk ff_u u_inv}
 set ::CELL_PINS [dict create \
     ff_a {ff_a/CLK ff_a/D ff_a/Q} ff_b {ff_b/CLK ff_b/D ff_b/Q} \
     ff_sync0 {ff_sync0/CLK ff_sync0/D ff_sync0/Q} ff_u {ff_u/CLK ff_u/D ff_u/Q} \
-    u_inv {u_inv/A u_inv/Y}]
+    ff_dclk {ff_dclk/CLK ff_dclk/D ff_dclk/Q} u_inv {u_inv/A u_inv/Y}]
 set ::PORTS {clk rst_n d_in}
 set ::CLOCKED {ff_a ff_b ff_sync0}
 set ::CONNECTED 1
@@ -50,6 +52,7 @@ set ::MEASURE(max) {pe0}
 set ::MEASURE(min) {pe1}
 set ::CALLS {}
 set ::PROBES {}
+set ::WARMUPS {}
 proc get_cells {args} {
     if {[lindex $args 0] eq "-of_objects"} {
         foreach cell $::CELLS {
@@ -85,6 +88,7 @@ proc get_property {obj prop} {
     if {$prop eq "is_clock"} { return [string match */CLK $obj] }
     if {$prop eq "clocks"} {
         foreach cell $::CLOCKED { if {$obj eq "$cell/CLK"} { return clk } }
+        if {$obj eq "ff_dclk/D"} { return clk }
         return {}
     }
     if {$prop eq "endpoint"} { return [dict get $::ENDPOINTS $obj] }
@@ -92,6 +96,8 @@ proc get_property {obj prop} {
 }
 proc get_full_name {obj} { return $obj }
 proc find_timing_paths {args} {
+    # the resolution's timing preparation (issue #11865) selects nothing
+    if {[lindex $args 0] eq "-path_delay"} { lappend ::WARMUPS $args; return {} }
     lappend ::PROBES $args
     # the connectivity probe asks for one path end per group; the
     # path-delay measurement asks for every endpoint
@@ -126,6 +132,7 @@ def _run_tcl(tmp_path, stubs: str, *blocks: list[str]):
                 stubs,
                 *chain.from_iterable(blocks),
                 "report_calls",
+                "puts [list WARMUPS $::WARMUPS]",
                 "puts [list PROBES $::PROBES]",
                 "",
             ]
@@ -194,6 +201,27 @@ def test_tcl_false_path_rejects_an_unclocked_register(tmp_path):
         exceptions.check_errors(
             done.stdout, None, _cuts({"from": "ff_u", "to": "ff_b"})
         )
+
+
+def test_tcl_register_clocked_through_a_data_pin_alone_is_still_selected(tmp_path):
+    """Issue #11865: the selector results are preserved -- a register counts
+    as clocked when any of its pins carries a clock, here ``ff_dclk/D``
+    while its own ``CLK`` does not, so the pattern still selects it and the
+    cut lands on it; the resolution's timing preparation ran once, over no
+    selection, ahead of the entry's own probe."""
+    done = _run_tcl(
+        tmp_path, _STUBS, false_path_lines(_cuts({"from": "ff_dclk", "to": "ff_b"}))
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "FPERR\t" not in done.stdout
+    assert _calls(done.stdout) == [
+        ["set_false_path", "-from", "ff_dclk", "-to", "ff_b"]
+    ]
+    assert (
+        "WARMUPS {{-path_delay max -group_path_count 1 -endpoint_path_count 1}}\n"
+        in done.stdout
+    )
+    assert "{-from ff_dclk -to ff_b -path_delay max -group_path_count 1" in done.stdout
 
 
 def test_tcl_through_qualifies_the_probe_and_the_cut(tmp_path):

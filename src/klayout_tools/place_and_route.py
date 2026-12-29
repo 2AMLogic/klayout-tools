@@ -78,6 +78,8 @@ from .place_and_route_base import (  # noqa: F401 -- compatibility re-exports
     _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_BEGIN,
     _MAX_TRANSITION_LIBRARY_VIOLATIONS_BEGIN,
     PdnCoreFitError,
+    _extract_deck_for,
+    _require_extract_deck_for_cell_library,
     reported_violation_count,
 )
 from .place_and_route_base import (
@@ -105,9 +107,6 @@ from .place_and_route_base import _SPEF_NET_CHECK_END as _SPEF_NET_CHECK_END
 from .place_and_route_base import _SPEF_NET_CHECK_RE as _SPEF_NET_CHECK_RE
 from .place_and_route_base import STAGE_ORDER as STAGE_ORDER
 from .place_and_route_base import _coverage_declaration as _coverage_declaration
-from .place_and_route_base import (
-    _require_extract_deck_for_cell_library as _require_extract_deck_for_cell_library,
-)
 from .place_and_route_cell_libraries import _ANTENNA_DIODE_CELLS as _ANTENNA_DIODE_CELLS
 from .place_and_route_cell_libraries import _CTS_BUFFER_CELLS as _CTS_BUFFER_CELLS
 from .place_and_route_cell_libraries import _FILLER_CELLS as _FILLER_CELLS
@@ -1290,7 +1289,7 @@ def _run_single_corner(
             def_path,
             gds_path,
             hdl_toplevel,
-            _EXTRACT_DECK_FOR_CELL_LIBRARY.get(cell_library),
+            _extract_deck_for(cell_library, library),
             cell_lef,
             request.get("pin_audit_timeout_s"),
         )
@@ -1318,6 +1317,7 @@ def _run_single_corner(
                     gds_path=gds_path,
                     def_path=def_path,
                     cell_library=cell_library,
+                    library=library,
                     liberty_path=liberty_path,
                     macro_liberty_paths=macro_liberty_paths,
                     clocks=clocks,

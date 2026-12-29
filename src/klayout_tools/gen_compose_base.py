@@ -104,6 +104,11 @@ def orient_bbox_um(bbox_um: dict[str, float], orientation: str) -> dict[str, flo
     to get the new axis-aligned bbox -- e.g. ``"mirror_x"`` negates both
     corners' ``x``, which swaps which one is now the smaller (``x0``), and
     ``"rotate_90"``/``"rotate_270"`` swap width and height.
+
+    Every consumer that measures a block's edges before ``offset_um`` is
+    known -- ``compose()``'s own block parsing, and a caller deciding that
+    offset from the block's footprint (issue #11844) -- reads this oriented
+    bbox, never the generator report's own, so the two never disagree.
     """
     x0, y0 = _apply_orientation_um(bbox_um["x0"], bbox_um["y0"], orientation)
     x1, y1 = _apply_orientation_um(bbox_um["x1"], bbox_um["y1"], orientation)

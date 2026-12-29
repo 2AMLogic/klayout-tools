@@ -1070,7 +1070,7 @@ def test_example_response_matches_the_documented_envelope(example_run):
     assert report["schema_version"] == characterize.SCHEMA_VERSION == 1
     json.dumps(report)  # must round-trip through the serialiser unchanged
 
-    assert set(report) == {
+    assert set(report) ^ {"pin_capacitance_probe"} == {  # must be present (#11919)
         "schema_version",
         "cell",
         "corner",
