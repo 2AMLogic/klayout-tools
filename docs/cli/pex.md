@@ -2516,9 +2516,29 @@ Put the label on the pin's conductor on a listed layer, or read its layer
 with `--label-layer <role>=<layer>/<datatype>` (role `poly` for a text on a
 gate line, e.g. `--label-layer poly=5/25`). The flag **replaces** that role's
 label layer rather than adding to it, so names drawn only on the replaced
-layer are no longer read. A label does not make a net with no metal (a bare
-poly gate line) a port on a merged leg: the correspondence has nothing to
-probe there, and the leg refuses it with `no unique runset correspondence`.
+layer are no longer read.
+
+A net with no metal (a bare poly gate line) can be a port on a merged leg
+(issue #11841). With nothing in the metal stack to probe, the
+correspondence probes the runset net on its **own poly layer**, strictly
+inside the poly it draws, and binds the port when that layer is identified
+and the match is unique. Device layers are never probed — the channel zone
+under a gate bar belongs to the substrate and source/drain clusters — so a
+source or drain net is never merged with or matched to the gate. The poly
+layer is identified by its GDS layer/datatype or, for an anonymous runset
+layer, by reproducing the source's complete poly islands; a layer that
+merely lies inside the poly mask (a derived gate strip) is not guessed at.
+When the poly layer cannot be identified, or the runset's poly does not
+agree with the source, the net stays unmatched and the leg refuses the pin
+with `merged_pin_unresolved`: `no unique runset correspondence: no probe
+reached this net from the runset side …` — the cause, and no
+`--label-layer` hint, because the label was read. A split or merge keeps the
+bare `no unique runset correspondence`. Every refusal happens before
+simulation and leaves an existing output file untouched; whether the port's
+net receives parasitic cards is the curated leg's own parasitics for it. A
+runset that leaves a gate's poly apart from its contact now has that gate
+reported as a **merge** (the poly bar and the gate metal each reach the
+curated gate net) rather than matched through the metal alone.
 
 Merged port binding requires per-net label positions. With a FinFET deck
 such as ASAP7, the error reports that these positions are unavailable.

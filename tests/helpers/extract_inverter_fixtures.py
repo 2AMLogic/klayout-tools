@@ -229,3 +229,27 @@ def _make_sg13cmos5l_inverter_layout(
         substrate_tap_label=substrate_tap_label,
         straddle_tap_label=straddle_tap_label,
     )
+
+
+def _make_sg13cmos5l_bare_gate_layout(*texts: tuple[int, int]) -> kdb.Layout:
+    """The cmos5l inverter with its gate left as bare poly -- no contact,
+    metal or pin label on it -- plus an ``X`` text there on each
+    ``(layer, datatype)`` given (issue #11827, #11841).
+
+    The gate's poly bar is the only conductor of that net, so a curated
+    deck names it only through its ``poly_label`` layer (5/2 for this
+    deck), and a runset-side correspondence has nothing in the metal stack
+    to probe it by.
+    """
+    layout = _make_sg13cmos5l_inverter_layout()
+    top = layout.top_cell()
+    gate = kdb.Box(850, 1350, 1150, 1650)
+    for layer in ((6, 0), (8, 0), (8, 2)):
+        shapes = top.shapes(layout.layer(*layer))
+        for shape in list(shapes.each_touching(gate)):
+            shapes.erase(shape)
+    for layer in texts:
+        top.shapes(layout.layer(*layer)).insert(
+            kdb.Text("X", kdb.Trans(gate.center().x, gate.center().y))
+        )
+    return layout
