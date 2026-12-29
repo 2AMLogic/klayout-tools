@@ -106,7 +106,27 @@ def _print_full_wave_sweep(report: dict) -> None:
                 f"  S11={abs(s11):.4g}∠{cmath.phase(s11):+.4g}rad"
                 f"  S21={abs(s21):.4g}∠{cmath.phase(s21):+.4g}rad"
             )
+        w = point.get("winding_two_port")
+        if w is not None:
+            line += f"  port_Q={w['port_q']:.6g}"
         print(line)
+    summary = report.get("winding_two_port_summary")
+    if summary is not None:
+        # A two-port winding report (issue #10061): what the sweep bracketed.
+        peak = _bracketed(summary["port_q_peak"], summary["port_q_peak_frequency_hz"])
+        srf = _bracketed(summary["self_resonant_frequency_hz"], None)
+        print(f"  port Q peak: {peak}")
+        print(f"  self-resonant frequency: {srf}")
+
+
+def _bracketed(value: float | None, frequency_hz: float | None) -> str:
+    """One line of the two-port winding summary: the value and its frequency,
+    or that the sweep did not bracket it (never an extrapolated value)."""
+    if value is None:
+        return "not bracketed by the sweep"
+    if frequency_hz is None:
+        return f"{value:.6g} Hz"
+    return f"{value:.6g} at {frequency_hz:.6g} Hz"
 
 
 def _print_text(report: dict, args: argparse.Namespace) -> None:
@@ -148,8 +168,15 @@ def _print_text(report: dict, args: argparse.Namespace) -> None:
         print()
         print("ports:")
         for i, port in enumerate(report["ports"], start=1):
+            # A winding's terminal ports (issue #10061) carry no position.
+            position = port.get("position_um")
+            where = (
+                f"position_um={position:.6g}"
+                if position is not None
+                else "winding terminal"
+            )
             print(
-                f"  port {i}: position_um={port['position_um']:.6g}  "
+                f"  port {i}: {where}  "
                 f"reference_impedance_ohm={port['reference_impedance_ohm']:.6g}"
             )
 

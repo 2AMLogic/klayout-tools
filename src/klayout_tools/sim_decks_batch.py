@@ -188,7 +188,7 @@ def assess_deck_list(
             ),
         )
     )
-    return config, sim_batch_plan.plan_deck_job(
+    job_ceiling = sim_batch_plan.plan_deck_job(
         config,
         largest,
         request=request,
@@ -196,6 +196,8 @@ def assess_deck_list(
         advisory_units=units,
         advisory_slices=slices,
     )
+    config.announce_held()  # every deck refusal has passed
+    return config, job_ceiling
 
 
 def preflight_deck_member(
@@ -391,7 +393,13 @@ def _run_decks_batch(
             )
             enable_error_report()
             timestamps.client_submitted_at = sim_batch._utc_now()
-            sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
+            sim_batch.submit_job(
+                config,
+                job_id,
+                spec,
+                staged_inputs_root=root,
+                unit_count=len(worker_request[DECKS_FIELD]),
+            )
         observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
         timestamps.client_launched_at = sim_batch._utc_now()
         receipt.mark("launched")
@@ -402,6 +410,7 @@ def _run_decks_batch(
             outdir=outdir,
             timestamps=timestamps,
             prelaunch=config.feature_diagnostic,
+            prelaunch_minimum=config.engine_minimum_diagnostic,
             prelaunch_init=sim_deck_init_provenance.from_config(request, config),
             policy=request,
             capacity_wait=observed,

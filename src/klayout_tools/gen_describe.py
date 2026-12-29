@@ -99,6 +99,11 @@ from .gen_layer_params import (
     mfg_grid_um,
     pdk_family,
 )
+from .gen_mos_array_dummy import (
+    _mos_array_port_cells,
+    _unmarked_dummy_note,
+    _validate_mos_array_dummies,
+)
 from .gen_mos_gate_contacts import gate_contacts_note, validate_gate_contacts
 from .gen_pitch import _pitch_hints_and_warnings
 from .gen_res_head import _res_end_contact_um, _res_head_note, _res_unit_head_len_um
@@ -347,8 +352,7 @@ def _mos_array_validate(params: dict[str, Any]) -> None:
         raise GenError("generator 'mos_array': params.rows must be >= 1")
     if params["cols"] < 1:
         raise GenError("generator 'mos_array': params.cols must be >= 1")
-    if params["dummy"] < 0:
-        raise GenError("generator 'mos_array': params.dummy must be >= 0")
+    _validate_mos_array_dummies(params)
     if params["topology"] not in ("array", "common_centroid"):
         raise GenError(
             "generator 'mos_array': params.topology must be 'array' or "
@@ -395,6 +399,7 @@ def _mos_array_validate(params: dict[str, Any]) -> None:
             pitch_y_um=params["pitch_y_um"],
             share_sd=params["share_sd"],
             mirror=params["mirror"],
+            dummy_rows=params["dummy_rows"],
         )
     )
     _validate_ring_gap(
@@ -569,21 +574,6 @@ def _mos_series_ports(
     return ports
 
 
-def _mos_array_port_cells(info: dict, dummy_ports: bool) -> list[tuple[str, dict]]:
-    """``(port-name prefix, cell)`` pairs for a mos_array's reported units.
-
-    #2904: opt-in ``dummy_ports`` also reports the dummy units' S/D/G as
-    ``D<k>_*`` (k = row-major, left-to-right order), so ``gen-compose``
-    connectivity can tie them off. Off by default -- ``dummy`` defaults to 1,
-    so reporting them unconditionally would change every default array.
-    """
-    port_cells = [(f"U{c['idx']}", c) for c in info["cells"]]
-    if dummy_ports:
-        ordered = sorted(info["dummy_cells"], key=lambda c: (c["row"], c["col"]))
-        port_cells += [(f"D{k}", c) for k, c in enumerate(ordered)]
-    return port_cells
-
-
 def _mos_array_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
@@ -632,6 +622,7 @@ def _mos_array_describe(
         mirror=params["mirror"],
         dogbone_terminals=params["dogbone_terminals"],
         gate_contacts=params["gate_contacts"],
+        dummy_rows=params["dummy_rows"],
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
@@ -804,6 +795,7 @@ def _mos_array_describe(
     share_sd_hints = _share_sd_hints(params, info, notes)
     mirror_hints = _mirror_hints(params, info, notes)
     gate_contacts_note(params, notes)
+    _unmarked_dummy_note(params, info, notes)
 
     return {
         "device_count": device_count,

@@ -245,29 +245,6 @@ def _insert_guard_ring(
     return ring_well_mark_box
 
 
-def _insert_dummy_markers(
-    pcell: _MosArrayAttrs,
-    cell: Any,
-    layout: Any,
-    info: dict[str, Any],
-    unit_boxes: dict[str, list[tuple[float, float, float, float]]],
-    dbu: float,
-) -> None:
-    """Dummy-device marker (issue #491): drawn only over dummy_cells' gate
-    footprint (unit_boxes["poly"], the exact geometry `klt extract`'s
-    nfet_gate/pfet_gate regions are built from) -- never over a real cell --
-    so the deck's existing dummy-suppression guards (#295/#462) drop these
-    gates from the extracted netlist instead of reporting them as unmatched
-    devices under `klt lvs`."""
-    if not pcell.dummy_present or not info["dummy_cells"]:
-        return
-    from klayout_tools.gen import _insert_boxes
-
-    li_dummy = layout.layer(pcell.dummy_layer)
-    for c in info["dummy_cells"]:
-        _insert_boxes(cell, li_dummy, dbu, unit_boxes["poly"], c["x0_um"], c["y0_um"])
-
-
 def _insert_npc_marks(
     pcell: _MosArrayAttrs,
     cell: Any,

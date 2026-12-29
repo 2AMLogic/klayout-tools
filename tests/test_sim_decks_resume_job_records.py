@@ -139,6 +139,8 @@ def test_attach_assembles_units_in_request_order(tmp_path, fleet):
 def test_a_job_whose_receipt_cannot_be_written_is_not_launched(
     tmp_path, fleet, monkeypatch, submit_only
 ):
+    """Nor does the staged job strand the decks: with room again, ``--resume``
+    launches exactly one job (issue #10591's regression check for #10669)."""
     path = _request(tmp_path)
     publish = sim_batch_shard_map._publish_batch_json
 
@@ -147,11 +149,16 @@ def test_a_job_whose_receipt_cannot_be_written_is_not_launched(
             raise OSError(28, "No space left on device")
         publish(target, document)
 
-    monkeypatch.setattr(sim_batch_shard_map, "_publish_batch_json", full_disk)
-    with pytest.raises(sim.SimError) as err:
-        _run(path, resume=False, submit_only=submit_only)
+    with monkeypatch.context() as full:
+        full.setattr(sim_batch_shard_map, "_publish_batch_json", full_disk)
+        with pytest.raises(sim.SimError) as err:
+            _run(path, resume=False, submit_only=submit_only)
     assert err.value.code == "batch_receipt_unwritable"
     assert fleet.new_jobs() == []
+
+    report = _run(path)
+    assert _statuses(report) == dict.fromkeys(IDS, "pass")
+    assert fleet.new_jobs() == [IDS]
 
 
 def test_a_split_job_whose_map_cannot_be_written_is_not_launched(

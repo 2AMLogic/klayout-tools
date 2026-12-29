@@ -11,7 +11,8 @@
     "device_parameter_coverage",
     "mismatch_count", "error_count", "category_counts", "category_error_counts",
     "counts", "device_classes", "environment", "provenance", "mismatches",
-    "mismatches_omitted", "net_correspondence"
+    "mismatches_omitted", "net_correspondence", "net_correspondence_omitted",
+    "net_correspondence_count"
   ],
   "properties": {
     "schema_version": {"type": "integer", "const": 3},
@@ -284,7 +285,7 @@
     },
     "warnings": {
       "type": "array", "items": {"type": "string"},
-      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
+      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #11715: a non-null `layout.label_layers` override for a `metal<i>` role whose conductor (the deck's `metals[i]`) draws no shape anywhere under the selected top cell adds one entry naming the role, the override layer/datatype and the absent conductor -- the override reads no net name; quiet when the conductor is drawn (including only in sub-cells), when the role is overridden with null, or when no override is given. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
     },
     "pin_set_difference": {
       "type": "object",
@@ -313,8 +314,17 @@
     },
     "net_correspondence": {
       "type": "array",
-      "description": "Layout-to-reference net pairing; always [] for the netgen engine.",
+      "description": "Layout-to-reference net pairing; always [] for the netgen engine, and [] when net_correspondence_omitted is true (the rows were dropped, not absent).",
       "items": {"$ref": "#/$defs/net_correspondence_entry"}
+    },
+    "net_correspondence_omitted": {
+      "type": "boolean",
+      "description": "Issue #11147. Always present; true when this run was produced with --omit-net-correspondence / request.omit_net_correspondence, in which case net_correspondence is [] while net_correspondence_count says how many rows were dropped. status, counts and power_connectivity keep their full-run values either way. false otherwise: the list is complete."
+    },
+    "net_correspondence_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Issue #11147. Always present: the number of net_correspondence rows the compare produced -- len(net_correspondence) when net_correspondence_omitted is false, the number of dropped rows when it is true (0 for the netgen engine, which records none)."
     },
     "device_correspondence": {
       "type": ["array", "null"],

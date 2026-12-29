@@ -22,13 +22,12 @@ team, so the units oversubscribe the host and time out. For a job in scope --
 - A runner that drops the option (before 0.10.0) is a major.minor mismatch for
   any client with this module, so under ``enforce`` the version gate already
   refuses it and nothing here does; only ``warn`` can reach it.
-- :func:`job_identity` reads what the step did into ``environment.remote``.
+- :func:`sim_decks_collect_outputs.read_job_identity` records the outcome in
+  ``environment.remote``.
 """
 
 from __future__ import annotations
 
-import json
-import os
 import shlex
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -57,8 +56,7 @@ APPLY_FEATURE = "decks[] options.ngspice_init"
 #: The job step's outcome, in the job's output root.
 MARKER_FILENAME = "deck_thread_pin.json"
 
-_STATUSES = ("forwarded", "unpinned", "refused")
-_REMEDIES = {
+REMEDIES = {
     program.STAGED_INIT: (
         "units stage their own '.spiceinit', which klt does not edit -- give "
         "every unit one that has 'set num_threads=1', or remove those files so "
@@ -165,7 +163,7 @@ def assess_prelaunch(
     message = (
         f"the request needs the {FEATURE}, which the fleet runner image "
         f"(klt {versions}) predates and klt cannot forward: "
-        + "; ".join(_REMEDIES[reason] for reason in sorted(reasons))
+        + "; ".join(REMEDIES[reason] for reason in sorted(reasons))
         + ". Unpinned units each start ngspice's default thread team and can "
         "time out"
     )
@@ -185,68 +183,3 @@ def assess_prelaunch(
     )
     diagnostic["message"] = f"{found['message']}; {message}" if found else message
     return replace(config, feature_diagnostic=diagnostic)
-
-
-def _read_marker(local_dir: str) -> dict[str, Any] | None:
-    """The job step's outcome, or ``None``. The file is untrusted input, so
-    only known values are passed on."""
-    try:
-        with open(os.path.join(local_dir, MARKER_FILENAME), "rb") as handle:
-            document = json.loads(handle.read(1024))
-        status, reason = document["status"], document["reason"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if status not in _STATUSES:
-        return None
-    known = (*_REMEDIES, "pin_step_failed")
-    return {"status": status, "reason": reason if reason in known else None}
-
-
-def _record_unpinned(identity: dict[str, Any], marker: dict[str, Any]) -> None:
-    """Name :data:`FEATURE` as missing wherever the runner-identity fields
-    report a predated request feature."""
-    report = identity.get("runner_request_features") or {}
-    missing = [*(report.get("missing") or ()), FEATURE]
-    identity["runner_request_features"] = {
-        "required": [*(report.get("required") or ()), FEATURE],
-        "missing": missing,
-        "status": "unsupported",
-    }
-    runner = str(identity.get("runner_klt_version") or "<unknown>")
-    outcome = (
-        "the request was not run"
-        if marker["status"] == "refused"
-        else "the units ran unpinned, each on ngspice's default thread team"
-    )
-    remedy = _REMEDIES.get(marker["reason"] or "", "the pin step on the runner failed")
-    message = (
-        f"the fleet runner (klt {runner}) predates the {FEATURE} and klt could "
-        f"not forward it, so {outcome}: {remedy}"
-    )
-    diagnostic = sim_batch._feature_diagnostic(
-        missing, runner, identity.get("client_klt_version"), "runner"
-    )
-    found = identity.get("request_feature_diagnostic")
-    diagnostic["message"] = f"{found['message']}; {message}" if found else message
-    identity["request_feature_diagnostic"] = diagnostic
-    warning = identity.get("runner_compatibility_warning")
-    identity["runner_compatibility_warning"] = (
-        f"{warning}; {message}" if warning else message
-    )
-
-
-def job_identity(
-    local_dir: str,
-    request: dict[str, Any],
-    *,
-    report: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """:func:`sim_batch._read_job_identity` of a deck job plus, when the job
-    step ran, ``deck_thread_pin``: ``{status, reason}``."""
-    identity = sim_batch._read_job_identity(local_dir, request, report=report)
-    marker = _read_marker(local_dir)
-    if marker is not None:
-        identity["deck_thread_pin"] = marker
-        if marker["status"] != "forwarded":
-            _record_unpinned(identity, marker)
-    return identity

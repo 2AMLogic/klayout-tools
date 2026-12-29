@@ -23,6 +23,7 @@ from .sim_staging import (
     _Stager,
     _unquote,
 )
+from .sim_staging_data import stage_data_files
 from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY
 from .sim_staging_worker_libs import unverified_libraries
 
@@ -152,6 +153,11 @@ def _scan(
     stager.search.visit(item.search_origin, shipped=item.depth > 0)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
     frames.append(frame)
+    # `frames[0]` is the request's netlist: a filesource data file resolves
+    # beside it (sim_staging_data).
+    stage_data_files(
+        stager, frame, os.path.dirname(os.path.abspath(frames[0].item.local_path))
+    )
     for index, line in enumerate(frame.lines):
         if _LIB_RE.match(line.rstrip("\r\n")):
             tokens = _netlist_lib_tokens(stager, frame, index)

@@ -13,6 +13,7 @@ from klayout_tools.sim_plot import (
     measurement_plot_path,
     prepare_annotations,
     render_waveform_svg,
+    write_all_corner_plots,
     write_corner_plots,
 )
 from test_sim import _stub_subprocess_run_with_waveform, _write_body, _write_request
@@ -203,6 +204,27 @@ def test_write_corner_plots_skips_unplottable_waveform(tmp_path, waveform):
 
     assert plots == []
     assert list(tmp_path.glob("*.svg")) == []
+
+
+def test_write_all_corner_plots_stamps_only_plottable_corners(tmp_path):
+    artifact = tmp_path / "waveform.json"
+    artifact.write_text(
+        '{"variables":[{"name":"time"},{"name":"v(out)","index":1}],'
+        '"points":[[0,0],[1,1]]}'
+    )
+    corners = [
+        {"corner_id": "tt", "artifacts": {"waveform": str(artifact)}},
+        {"corner_id": "ss", "artifacts": {}},
+    ]
+    plot_dir = tmp_path / "new" / "plots"
+
+    plots_by_corner = write_all_corner_plots(corners, str(plot_dir), "tran", {})
+
+    assert list(plots_by_corner) == ["tt"]
+    assert corners[0]["artifacts"]["plots"] == plots_by_corner["tt"]
+    assert "plots" not in corners[1]["artifacts"]
+    assert [p["signal"] for p in plots_by_corner["tt"]] == ["v(out)"]
+    assert len(list(plot_dir.glob("*.svg"))) == 1
 
 
 @pytest.mark.parametrize(

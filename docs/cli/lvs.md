@@ -88,6 +88,31 @@ cleanly.
   reads the committed report as-is, and whose `--rerun` replays the
   omission from the report's own echo) — see "`--check` / `--rerun`" below
   and the `mismatches_omitted` response field.
+- `--omit-net-correspondence` — blank the response's `net_correspondence[]`
+  array so a *matching* compare's report stays small enough to commit
+  verbatim (issue #11147 — the passing case's counterpart of
+  `--omit-mismatches`; on a routed standard-cell block the list is nearly
+  the whole report; the request-document equivalent is the top-level
+  boolean `omit_net_correspondence`). `net_correspondence` is emitted as
+  `[]` (the key stays present) beside `net_correspondence_omitted: true`
+  and `net_correspondence_count`, the number of rows dropped, while
+  `status`, `counts`, `mismatches` and `power_connectivity` — the FinFET
+  gate-level derivation included, which is computed from the full list —
+  keep their full-run values; only the per-row echo is dropped. `mismatches[]`
+  is untouched (`--omit-mismatches` blanks that one). The flag wins over the
+  request field when both name it. A non-boolean `omit_net_correspondence`
+  request value, `null` included, is an application error (exit 1). Rejected with `--check`
+  (which reads the committed report as-is, and whose `--rerun` replays the
+  omission from the report's own echo). Two readers of a saved report refuse
+  it by that echo rather than read `[]` as a genuinely empty pairing: `klt
+  extract --net-names-from-lvs` ([`extract.md`](extract.md)) and the analog
+  branch of `klt signoff`'s T1 item 11 ([`signoff.md`](signoff.md), reason
+  `lvs_net_correspondence_omitted`). For `"engine": "netgen"`, which records
+  no correspondence (`net_correspondence` is always `[]`), the flag changes
+  nothing but the echo: `net_correspondence_omitted` is `true` because it
+  was given, and `net_correspondence_count` is `0`, the number of rows
+  dropped. See the `net_correspondence_omitted` / `net_correspondence_count`
+  response fields.
 - `--markers PATH` — also write the layout locations of every `net.merged`
   / `net.split` entry to `PATH` as a KLayout report database (`.lyrdb`) that
   opens on the layout (issue #9502): one item per located entry, in the
@@ -363,8 +388,8 @@ equals the (real, always-accurate) `layout`/`reference` counts on a
 cardinality on both sides) and is `0` on a `"mismatch"` verdict (the
 conservative floor, never a fabricated estimate); `net_correspondence` is
 always `[]` for this engine, which keeps the documented
-`len(net_correspondence) == counts.nets.matched` invariant intact (both
-sides of that equation are `0` together on a mismatch). Consult `status`,
+`len(net_correspondence) <= counts.nets.matched` bound intact (both
+sides are `0` together on a mismatch). Consult `status`,
 `mismatches[]`, and `category_counts` for the actual defect detail on a
 netgen-engine mismatch, not `counts`/`net_correspondence`.
 
@@ -2082,6 +2107,10 @@ When `counts.pins.layout` is smaller than expected, inspect `warnings` and
 on a pin-label layer, `warnings` lists the layer/datatype pairs where text
 was actually drawn. For example, a SKY130 layout whose li1 labels are on
 67/10 can select that purpose with `"label_layers": {"metal0": [67, 10]}`.
+Spelling that override `metal1` instead would re-point a role whose
+conductor the layout never draws — `metal0` is the level `contact` lands on
+— and `warnings` then names the role, the override and the absent conductor
+(issue #11715; see "Reading names off a different label purpose" below).
 Text inside an instance does not establish that the top cell has port text.
 Under `"klayout-runset"` there is no curated deck to point at another
 purpose: the runset's own text layers decide, and a compared top with no
@@ -3899,6 +3928,57 @@ produces a `device.deck_missing` warning naming the cards and the deck (see
 "`device.deck_missing`" below). That diagnostic covers the layout side and
 the three deck tables above only; give `layout.deck`/`reference.deck`
 whenever a pre-extracted netlist may contain a custom device class.
+
+### `cap_cmomi` reference dimensions are marker extents (issue #11789)
+
+`W`/`L` on a `cap_cmomi` reference card are compared against the layout's
+`w_um`/`l_um`, which are the **recognition marker's extents, not the PCell's
+`w`/`l`**. A reference carrying the parameters the cell was generated from
+(for example the simulation netlist's own `W=30U L=30U`) does not match. The
+LVS reference has to state the extents `klt extract` reports (`W=30.01U
+L=31.2U` for that cell with `feed=double`).
+
+The PCell rounds `w`/`l` down to whole tiles and draws the marker around the
+tiles and the feed pads, using `nx = max(1, floor(l/0.84 + 1e-6))` and
+`ny = max(2, floor(w/0.89 + 1e-6))`. The epsilon protects exact pitch
+multiples from floating-point rounding.
+
+| `feed`   | `l_um`            | `w_um`            |
+|----------|-------------------|-------------------|
+| `double` | `nx*0.84 + 1.8`   | `ny*0.89 + 0.64`  |
+| `same`   | `nx*0.84 + 1.25`  | `ny*0.89 + 0.42`  |
+| `none`   | `nx*0.84 + 0.1`   | `ny*0.89`         |
+
+Because a simulator floors `W`/`L` to tiles again, the marker extents are not
+a substitute for the cell parameters in simulation — see
+[`docs/cli/extract.md`](extract.md#cap_cmomi-w_uml_um-are-marker-extents-not-the-pcells-wl).
+
+`klt lvs` does not compare by cell parameters. On the `"klayout"` engine, a
+`device.property` entry for `w_um`/`l_um` says that the layout value is a
+marker extent, both in its `description` and in `details.marker_extent`:
+
+```json
+{
+  "feed": "double",
+  "pcell_parameter": "l",
+  "tile_um": 0.84,
+  "overhang_um": 1.8,
+  "layout_tiles": 35,
+  "reference_as_pcell_tiles": 35
+}
+```
+
+`layout_tiles` is the inferred PCell column count `nx` on an `l_um` entry
+or row count `ny` on a `w_um` entry. The layout value is
+`layout_tiles * tile_um + overhang_um`. When the reference supplies a
+positive dimension, `reference_as_pcell_tiles` gives the count it would draw if
+interpreted as a PCell `w` or `l`. Compare these counts per axis to see
+whether the reference would draw the same number of tiles.
+
+The explanation requires a measured `feed` and extents that fit the PCell
+axes as labelled. A 90° or 270° rotation swaps the extents. If both axis
+assignments fit and imply different tile counts, the report gives the
+standard `device.property` mismatch.
 
 ### Migrating a plain-element sg13cmos5l reference from 0.6 (issue #4424)
 
@@ -6135,7 +6215,9 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   before any S3 write, since the runner would pin a smaller closure than a
   local run does. A `$VAR` or missing include is recorded unhashed on both
   routes. `--deck` and `--omit-mismatches` travel as `layout.deck` /
-  `omit_mismatches`.
+  `omit_mismatches`, and `--omit-net-correspondence` as
+  `omit_net_correspondence` (issue #11147). An explicit `false` is the
+  default and is omitted from the runner request, so older runners accept it.
   `--expect-deck-hash` is asserted on this host, against the collected
   report's own `provenance.deck.content_hash`.
 - **Request errors are the local ones.** `request.reference` must be an
@@ -6201,7 +6283,8 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   must also be the staged request's: the `options` block key for key,
   `top` (exact) and `reference_top` (case-insensitive, as the comparer looks
   circuits up), `reference_conversion`, `parameter_tolerance`,
-  `mismatches_omitted`, `engine`, the `layout` echoes (`abstract_cells`,
+  `mismatches_omitted`, `net_correspondence_omitted`, `engine`, the `layout`
+  echoes (`abstract_cells`,
   `abstract_cell_lef`, `abstract_cell_pins`, `def_pins`, `def_net_names`,
   `label_layers`, `join_same_named_nets`, `ignore_devices_in_cells`,
   `layout_conversion` and the pin options `top_cell_pins`, `declared_pins`,
@@ -6210,7 +6293,17 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   request with the local option parser and the report writer's own echo
   builders, so they are what a genuine report carries; the LEF, DEF and
   pin-order files are the root-relative paths that were uploaded, and an echo
-  the request did not give must be absent. The digests cannot tell two
+  the request did not give must be absent. One exception: a runner predating
+  `net_correspondence_omitted` writes the full list with neither it nor
+  `net_correspondence_count`. When compaction was not requested, that report
+  collects and both fields are filled in from its rows; when it was requested,
+  the report is refused. Otherwise both fields must be present, with a boolean
+  omission marker and a nonnegative integer count. The collected correspondence
+  must be a well-formed row array, empty when omission was requested and of
+  length `net_correspondence_count` otherwise. In either mode, including after
+  a legacy upgrade, that count must not exceed `counts.nets.matched`, and is
+  `0` only when the tally is (rows are deduplicated, so the two can differ;
+  the batch route supports the `klayout` engine only). The digests cannot tell two
   requests over the same bytes apart: the same stream compares `match` plain
   and `mismatch` under `options.flatten_layout`, and a power finding becomes
   `unchecked` under `options.power_connectivity: false`. A report that
@@ -6305,8 +6398,8 @@ klt lvs lvs.json --backend batch --format json \
   attach starts waiting — an attach that ends in `batch_poll_timeout` leaves
   the job alone and can be run again — then reports, writes `-o` / `--markers`, asserts `--expect-deck-hash` and
   exits `0` / `3` / `4` exactly as the run that submitted it would have.
-  Pass the request the job was submitted from, with the same `--deck` /
-  `--omit-mismatches`: the job's own uploaded `request.json` is compared
+  Pass the request the job was submitted from, with the same `--deck`,
+  `--omit-mismatches` and `--omit-net-correspondence`: the job's own uploaded `request.json` is compared
   with it first. `portable_paths` applies here as on any collection;
   `--batch-root` names the checkout to bind to (default: the layout's).
   Nothing is uploaded and no job is launched, whatever it finds. Refused
@@ -6315,7 +6408,7 @@ klt lvs lvs.json --backend batch --format json \
   (`lvs_async_unsupported`): each shapes a launch, an upload or a runner
   command that the attach makes none of.
 - **What the caller must keep.** The job id; the request document with the
-  `--deck` / `--omit-mismatches` it was submitted with; and the checkout its
+  `--deck`, `--omit-mismatches` and `--omit-net-correspondence` it was submitted with; and the checkout its
   paths resolve in (or `--batch-root` naming it). No other state: everything
   the collection checks against is read back from the job.
 - **The collection checks against what was submitted, not the checkout
@@ -6390,6 +6483,7 @@ are unknown fields like any other.
 | `deck_file` | string \| omitted | A deck file, read per `engine`: under `"klayout"` a deck module (issue #11060) that becomes the layout-side deck in place of `layout.deck`; under `"klayout-runset"` the PDK's runset (see "`klayout-runset`"). Resolved like other request paths; echoed as the committable `{path, scope}` of the module under `"klayout"`. |
 | `portable_paths` | boolean \| omitted | Additive field (issue #3798, mirroring `klt place-and-route`'s from #3820). With the default `false`, paths retain their emitted form. Since #5812, `provenance.pin_order_sources[].path` for a file under the resolved PDK root is always the `"$PDK_ROOT/<relative>"` string, never an absolute host path, and since #9778 so is the file's entry in `reference_conversion.pin_order_files`; a pin-order file inside the request's checkout is recorded in both as `{"path": "<repo-relative>", "scope": "repo"}` by the same checkout rules as `layout`/`reference` (the PDK token wins when the PDK sits inside the checkout; an input git ignores stays absolute), and one in neither scope stays absolute; since #8493 the `klayout-runset` engine's `deck_file` and `provenance.runset.deck_file` are written the same way for a runset inside a PDK install. `true` rewrites every absolute host path in the *returned* report (the compare still runs on the real paths) — the `layout`/`reference` echoes, `provenance.pin_order_sources[].path`, `environment.extracted_netlist`, `environment.netgen_binary`, and paths embedded in messages — so it can be committed as evidence and passes `klt env-provenance lint-envelope`: inside the repo → `{"path": "<repo-relative>", "scope": "repo"}`; outside it (or no git root) → `{"path": null, "scope": "external"}`; under the PDK root → a `"$PDK_ROOT/<relative>"` string. Since issue #9514 "the repo" is the request's *checkout*, decided per path by git as the `layout`/`reference` envelopes are under #9457 — a `.git`-less copy of a checkout staged under an unrelated repository is wholly `external` instead of carrying the sandbox prefix, and an input git ignores is `external` too — while `environment.extracted_netlist` (under `.klt/lvs/`) is the run's output and follows the request's directory, keeping its handle in an ordinary checkout; every tracked or un-ignored path is byte-identical. For `engine: "klayout-runset"` it also rewrites an absolute `deck_file` and `provenance.runset.deck_file` (a `$PDK_ROOT/` token is already portable and is left as is), and `environment.klayout_binary` is the binary's basename string in default mode too (issue #5795; the version stays in `environment.engine_version` and `provenance.runset.klayout_application_version`). Limitation: `klt lvs --check` of a portable report reports `unverifiable` for recorded digests whose rewritten input paths cannot be resolved; for the pin-order digests, `--pin-order-file INDEX=PATH` supplies the file and `--skip-external-pin-order` waives them (issue #9886); keep a default-mode report if you need `--check`/`--rerun` of the rest. Not a boolean → `LvsError`. No `schema_version` bump. |
 | `omit_mismatches` | boolean \| omitted | Additive field (issue #5610, the request-document counterpart of `klt lvs --omit-mismatches`, mirroring `klt erc --omit-antenna-tables`). Default `false`: the response is unchanged apart from the always-present `mismatches_omitted: false` echo. `true` emits the response's `mismatches[]` as `[]` (the key stays present; it is schema-required) beside `mismatches_omitted: true`, so a failing flat compare's report stays small enough to commit verbatim — while `status`, `mismatch_count`, `error_count`, `category_counts`, `category_error_counts` and the exit code keep their full-run values: the compare still runs in full and the per-category tally still runs over the full list, only the per-entry echo is dropped. Applied for every engine (`"klayout"`, `"netgen"`, `"klayout-runset"`). The `--omit-mismatches` flag wins over this field when both name it; a non-boolean value is an application error (exit 1). `klt lvs --check` verifies such a report as-is (cheap mode never reads `mismatches[]`), and `--check --rerun` replays the omission from the report's own `mismatches_omitted` echo. No `schema_version` bump. |
+| `omit_net_correspondence` | boolean \| omitted | Additive field (issue #11147, the request-document counterpart of `klt lvs --omit-net-correspondence`): the *passing* case's compaction knob, since on a matched compare of a routed block `net_correspondence[]` is nearly the whole report. Default `false`: the response is unchanged apart from the always-present `net_correspondence_omitted: false` and `net_correspondence_count` echoes. `true` emits the response's `net_correspondence[]` as `[]` (the key stays present; it is schema-required) beside `net_correspondence_omitted: true` and `net_correspondence_count: <rows dropped>` — while `status`, `counts`, `mismatches[]` and `power_connectivity` (the FinFET gate-level derivation included) keep their full-run values: the compare still runs in full and everything read off the list is computed before the list is blanked, only the per-row echo is dropped. `mismatches[]` is not touched (`omit_mismatches` blanks that one). Applied for every engine (`"klayout"`, `"netgen"`, `"klayout-runset"`); on `"netgen"` the list is always `[]`, so `net_correspondence_count` is `0` and only the echoes change. The `--omit-net-correspondence` flag wins over this field when both name it; a non-boolean value is an application error (exit 1). `klt lvs --check` verifies such a report as-is (cheap mode never reads `net_correspondence[]`), and `--check --rerun` replays the omission from the report's own `net_correspondence_omitted` echo. Two readers of a saved report refuse it by that echo: `klt extract --net-names-from-lvs` (`lvs_report_unreadable`, see [`extract.md`](extract.md)) and `klt signoff`'s T1 item 11 analog branch (`lvs_net_correspondence_omitted`, see [`signoff.md`](signoff.md)). No `schema_version` bump. |
 | `layout` | object | The layout side — see "`layout` shapes" below. Exactly one of `file`/`netlist` is required. |
 | `layout.deck_options` | object\<string, string\> | Optional `{"<key>": "<value>"}` pairs, the JSON-request-document counterpart of `klt extract --deck-option <key>=<value>` (issue #600/#595) — selects a caller-visible sheet-rho flavour of a shared-geometry resistor family (e.g. gf180mcu's `poly_res`, one of `1k`/`2k`/`3k`). Honored for both `layout` shapes wherever `layout.deck` is given — inline extraction (`layout.file`) and the pre-extracted `layout.netlist` shape (issue #585). Omitting it (or giving `{}`) resolves every deck exactly as before this field existed. An unrecognised key or value is an application error (exit 1), not a silent no-op or a silently-kept default; giving it without `layout.deck` is likewise an application error (there is no deck to apply it to). The fully resolved mapping — every option key the deck declares, including those it applied by default because `deck_options` did not name them (issue #2394) — is recorded under `provenance.deck.options`, alongside `provenance.deck.options_explicit`/`options_hash`; see "`layout` shapes" below and the `provenance` row further down. |
 | `layout.extract_report` | string | Optional, issue #11045. The `klt extract --format json` report that wrote `layout.netlist` (a path; relative paths resolve against the request document's directory like `layout.netlist`). Valid only on the pre-extracted `layout.netlist` shape — an application error (exit 1) with `layout.file`, which extracts inline under `layout.deck`. It binds the compare to the deck that extracted the netlist: the report's `netlist_sha256` must equal the layout netlist's SHA-256 (the digest `environment.layout_sha256` records), and its `provenance.deck` is recorded under the response's `provenance.extraction_deck` as `{name, content_hash, report}`. `provenance.deck` is unchanged (`null` unless `layout.deck` is given). Only a curated-deck (`klt extract --deck`) report can be inherited: a `--engine klayout-runset` report's `provenance.deck.name` is the runset's filename, which no deck klt ships resolves, so `--check` could not verify its hash. Refused, naming the cause, when the report cannot be read, is not an extract report (`status: "extracted"`), was written by the runset engine or with a deck module (`deck_file`), records no `netlist_sha256` (`klt extract --no-netlist`) or no `provenance.deck` name and content hash, records a content hash that is not `sha256:<64 hex>`, or names another netlist's digest. Only `name` and `content_hash` are inherited: the extract report's deck options (`provenance.deck.options_hash`) are not, so neither `--check` nor `deck_drift` sees two extractions that differ only in deck options. `klt signoff` reads the inherited hash in a citation's `deck_drift`, `klt lvs --check` compares it under `provenance.extraction_deck.content_hash`, and `--check --rerun` replays it. Omitting it (or `null`) leaves every report field as before. |
@@ -6491,6 +6585,24 @@ under `sg13cmos5l`, whose default is `.pin` (datatype 2):
   "reference": { "netlist": "schematic.spice", "top": "TOP" }
 }
 ```
+
+`metal<i>` is indexed from the level the deck's `contact` lands on, not from
+the PDK's own metal names: `metal0` is that first level (`Metal1` on the IHP
+decks, `li1` on sky130) and `metal1` the level above it, so `metal1` is
+**not** necessarily the PDK's `Metal1`. A `metal<i>` override whose
+conductor the layout never draws anywhere under the selected top cell cannot
+take effect — its text has no metal to bind to — and it also silences the
+"no text on the deck's pin label layers" notice, since the overridden layer
+joins the set that notice scans. So `warnings` names the override itself
+(issue #11715; `klt extract` emits the same entry with its own flag):
+
+```
+layout.label_layers re-points label role 'metal1' to 67/10, but that role's conductor 68/20 draws no shape under 'TOP', so the override reads no net name. Metal roles are indexed from the level `contact` lands on: metal0 is 67/20 on this deck (issue #11715)
+```
+
+The entry is advisory: it never changes `status`, `mismatches` or the pin
+counts, and `--check --rerun` leaves it out of the comparison so a report
+committed before it existed reruns as `match`.
 
 - **Extraction-only.** It needs `layout.file` + `layout.deck`. Given with the
   pre-extracted `layout.netlist` shape it is an application error rather
@@ -6940,7 +7052,9 @@ section this engine buckets rather than fully structures:
 | `layout_checkpoint` | object | Issue #11647. Present only when the request set `options.resume_extract: true`: `{requested: true, resumed, path, written_by, reason}`. `resumed` is whether the layout-side netlist was read from the checkpoint instead of extracted; `path` is that netlist (`environment.extracted_netlist` names it too) or `null`; `written_by` is `{klt_version, klayout_version}` of the run that wrote it, or `null`; `reason` is why it was not used (`null` when it was). A property of the run, not of what was compared: excluded from `--check --rerun`'s drift diff, which never resumes. |
 | `provenance` | object | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `input` (issue #1969) is `{"content_hash": "sha256:<hex>", "role": ...}` for both engines, pinning the layout side of the compare. `role` (issue #2027) says *which kind* of artifact that hash covers, because this verb's two `request.layout` shapes pin different things: `"layout"` for the `layout.file` (inline-extraction) shape, whose hash is of the original GDS/OASIS stream — byte-identical to what `klt drc` hashes for the same file — and `"netlist"` for the pre-extracted `layout.netlist` shape, whose hash is of the supplied SPICE file. A consumer comparing `input.content_hash` across reports must compare only within one role; `klt signoff`'s `provenance_consistency` gate does, which is what stops a pre-extracted LVS report and a DRC report of the same design from being refused as if they described two layout revisions (see [`signoff.md`](signoff.md) and [`../json-contract.md`](../json-contract.md)). The hash itself pins the layout side of the compare — the same file `environment.layout_sha256` hashes, in the `sha256:`-prefixed form the shared block uses (`environment.layout_sha256` itself is unchanged, still a bare hex digest). It was `null` before #1969 on the reasoning that `environment.layout_sha256`/`reference_sha256` already covered it; `klt signoff --manifest`'s staleness gate reads `provenance.input.content_hash` generically and cannot see an LVS-only field, so every `content_hash`-pinned "LVS clean" citation graded `stale_evidence`. `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `reference.form` is `"gate-level-verilog"` and `reference.pdk`/`reference.pdk_root` resolve a PDK (the same resolution the `"gate-level-verilog"` form already performs to read each standard cell's real pin order — see "Netlist form" above), else `null` — a plain SPICE-vs-SPICE (or `"subckt-call"`) reference genuinely resolves no PDK. An unresolvable `reference.pdk`/`reference.pdk_root` fails the run the same as any other application error (exit 1). `pin_order_sources` (issues #2693, #8306) is present **only** for `reference.form: "gate-level-verilog"` and is one `{"library": <name>\|null, "path": ..., "cells": <count>, "sha256": "<64 hex>"}` record per pin-order file actually read, in read order — `library` is `null` for a `reference.pin_order_files` entry, which belongs to no named library, and `sha256` pins the file's raw bytes for `klt lvs --check`. `path` is `"$PDK_ROOT/<relative>"` for a file under the resolved PDK root, `{"path": "<repo-relative>", "scope": "repo"}` for a `reference.pin_order_files` entry inside the request's checkout (issue #9778), and the absolute path otherwise. It exists because `pdk` alone cannot answer "where did this cell's pin order come from" once a macro-backed design resolves several libraries (the standard cells' aggregate file plus one file per instantiated macro); the key is omitted entirely for every other form, which reads no pin-order source at all. `deck` pins the layout-side extraction deck by name and `sha256:` content hash whenever a `layout.deck` is given (both the `layout.file` and the pre-extracted `layout.netlist` shapes), and is `null` only when no `layout.deck` was given (matching `device_classes`). `deck.released` (issue #1193) is a non-fatal tri-state signal for whether that content hash ships in any released `klayout-tools` version — `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing). `deck.options`/`deck.options_explicit`/`deck.options_hash` (issues #600, #2394) record the *fully resolved* deck-option set for this run — every key the deck declares, with the values it applied by default for the ones `layout.deck_options` did not pin, which of the values the caller pinned, and a digest over the resolved values — matching `klt extract`'s own `provenance.deck` shape exactly, and omitted together for a deck that declares no selectable option (e.g. sky130). `--rerun` replays only the caller-pinned keys, so a changed deck default surfaces as drift rather than being replayed over. `klayout_version` is populated the same way for both engines (it is this process's own `klayout` package build, used for netlist parsing/writing either way, not the comparator). The `klayout-runset` engine is the exception (issue #9670): its `klayout_version` is the standalone application's own `-v` that ran the runset, with the wheel in `klayout_module_version` -- see the `"klayout-runset"` engine section. `klayout_version_mismatch` (issue #1490, `true`\|`false`) flags whether that `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". `extraction_deck` (issue #11045) is present only when the request named `layout.extract_report`: `{name, content_hash, report}` — the deck that extracted the pre-extracted `layout.netlist`, as that `klt extract` report records it, and where that report was read (`report`, the same `{"path", "scope"}` envelope as `layout`). `deck` keeps meaning the LVS-time deck and stays `null` unless `layout.deck` is given. `klt lvs --check` compares `extraction_deck.content_hash` and `--check --rerun` replays `report`. |
 | `mismatches` | array\<object\> | One entry per structured mismatch — see below. Empty on a clean match; always present. |
-| `net_correspondence` | array\<object\> | The layout↔reference net pairing `NetlistComparer` produced — see "`net_correspondence[]` entries" below. `len(net_correspondence) == counts.nets.matched` (the example above is illustrative, not exhaustive, for a 7-net compare). Always `[]` for `"engine": "netgen"` (see "Engine" -> `"netgen"` above). For `"engine": "klayout-runset"` it lists the nets the runset's compare paired successfully (issue #2870), which is what lets `klt signoff` use the report as the LVS half of T1 item 11. |
+| `net_correspondence` | array\<object\> | The layout↔reference net pairing `NetlistComparer` produced — see "`net_correspondence[]` entries" below. On `"engine": "klayout"`, `len(net_correspondence) <= counts.nets.matched` (the example above is illustrative, not exhaustive, for a 7-net compare) **whenever `net_correspondence_omitted` is `false`**, and the list is empty only when that tally is `0`; rows are deduplicated by compare scope and net names, so two pairings in one circuit whose names print the same share a row. When it is `true` the list is `[]` because the rows were dropped, and `net_correspondence_count` is the number that were — the count, not the list, is what the bound applies to then. The bound is that engine's only. `"engine": "netgen"` records no correspondence: the list is always `[]` and `net_correspondence_count` is `0`, whatever `counts.nets.matched` says (see "Engine" -> `"netgen"` above). For `"engine": "klayout-runset"` it lists the nets the runset's compare paired successfully (issue #2870), which is what lets `klt signoff` use the report as the LVS half of T1 item 11; rows are deduplicated by circuit and net names, so compare its length with `net_correspondence_count`, not with `counts.nets.matched`. |
+| `net_correspondence_omitted` | boolean | Issue #11147. Always present; `true` when this run was produced with `--omit-net-correspondence` / `request.omit_net_correspondence` — `net_correspondence` below is then emitted as `[]` (the key stays present, schema-required) with the dropped-row count in `net_correspondence_count`, while `status`, `counts`, `mismatches` and `power_connectivity` (the FinFET gate-level derivation included) keep their full-run values, all computed from the complete list before it was blanked. `false` otherwise: the list is complete. **An empty list means different things under the two values** — a genuinely pairing-free compare under `false`, dropped rows under `true` — so a reader that needs the rows (`klt extract --net-names-from-lvs`, `klt signoff` item 11's analog branch) keys on this echo and refuses a compacted report by name rather than reading `[]` as "nothing paired". `klt lvs --check` verifies a compacted report as-is (cheap mode never reads `net_correspondence[]`), and `--check --rerun` replays the omission from this echo. |
+| `net_correspondence_count` | integer | Issue #11147. Always present: the number of `net_correspondence[]` rows the compare produced — `len(net_correspondence)` when `net_correspondence_omitted` is `false`, the number of rows that were dropped when it is `true` (`0` for `"engine": "netgen"`, which records no correspondence either way). With the flag it is the only trace of how large the list would have been: a committed report still says `26,000` nets paired without carrying them. |
 | `device_correspondence` | array\<object\> \| `null` | The layout↔reference device pairing, each side with the input devices it stands for — see "`device_correspondence[]` entries" below (issue #10568). On the `"klayout"` engine `len(device_correspondence) == counts.devices.matched`, and `[]` means no device matched — except after `options.compare_timeout_s` expired, where a `status: "inconclusive"` report with a `compare.timeout` entry carries `[]` because the compare recorded nothing at all (issue #10999). Always `null` for `"engine": "netgen"` and `"engine": "klayout-runset"`, which do not record it. One row per matched pair, with no size bound and no opt-out: `--omit-mismatches` blanks `mismatches[]` only and does not shorten this list. (The example above shows one row of five.) |
 | `timing` | object | Issue #11432. Wall seconds of this run, the object `klt extract` emits (`docs/cli/extract.md`, "Progress and timing"): `stages` (exclusive wall seconds per named stage, so `sum(stages) + unattributed_seconds ≈ total_seconds`), `total_seconds` (the whole run) and `unattributed_seconds` (what no stage covers: request parsing and the report's provenance assembly). The stages are the "Run stages" above -- `reference_conversion` (only for a `gate-level-verilog` reference), `reference_preparation`, `netlist_preparation`, `compare` -- plus `extract_layout` for the inline `layout.file` shape, and for that shape `timing.extract_layout` is the inline extraction's own `timing` object verbatim: its `stages` are the extraction's sub-stages (`l2n_extract_netlist`, `abstract_cell_wiring`, ...), on a clock that starts with the extraction, so `timing.extract_layout.total_seconds == timing.stages.extract_layout`. A pre-extracted `layout.netlist` run has neither `extract_layout` key. Present whatever `--progress` said, so a slow stage is attributable without stderr. A measurement, never evidence: it never changes `status` or any verdict field, `--check` does not read it, and `--check --rerun` and `klt evidence canonicalize --kind lvs` exclude it, so two runs of one request whose timings differ are never `drifted`. On `"engine": "klayout-runset"` no stage is named today, so `stages` is `{}` and the whole run reads as `unattributed_seconds`. Additive: a later release may name stages this one does not. |
 
@@ -7199,15 +7313,18 @@ every entry naming a reference net, not after. Deduplication is scoped
 hierarchical netlist routinely reuses a local net name — `MID`, `OUT`, `A`
 — across unrelated subcircuits, and each such net is a distinct
 correspondence with its own `pin` flag. Two entries can therefore share the
-same `layout`/`reference` name (one per circuit) — that is expected, and is
-what keeps `len(net_correspondence) == counts.nets.matched` exact across a
-hierarchy. That invariant holds **including** every null-counterpart entry:
-the comparer's `match_nets`/`match_ambiguous_nets` callback increments
-`counts.nets.matched` on every invocation with no exemption for a missing
-net object on either side, so a `reference: null` (or `layout: null`) entry
-is counted in `counts.nets.matched` exactly like an ordinary two-sided
-pairing — no separate accounting, and no adjustment needed to keep the
-invariant exact.
+same `layout`/`reference` name (one per circuit) — that is expected.
+
+On `"engine": "klayout"`, the comparer's `match_nets`/`match_ambiguous_nets`
+callback increments `counts.nets.matched` on every invocation, with no
+exemption for a missing net object on either side, so a `reference: null` (or
+`layout: null`) entry is counted like an ordinary two-sided pairing. Within
+one circuit, however, distinct pairings whose `layout` and `reference` names
+both print the same (repeated labels, or reference names that serialize
+alike) share one row. So `len(net_correspondence) <= counts.nets.matched`,
+with equality when no rows merge, and the list is empty only when the tally is
+`0`. In a report compacted by `--omit-net-correspondence` the list is `[]`,
+and `net_correspondence_count` stands in for its length.
 
 #### Supply correspondences are not validated supply connectivity
 
@@ -11452,7 +11569,15 @@ reporting false drift (the false-drift shape issue #1205 produced for
 `_reconstruct_runset_request` the same way. A report committed before the
 `mismatches_omitted` echo existed has that field excluded from its drift
 diff (a field it never carried cannot itself have drifted) and reruns
-uncompacted, exactly as it was produced. The same rule covers the
+uncompacted, exactly as it was produced. The `--omit-net-correspondence` /
+`request.omit_net_correspondence` compaction **is** replayed the same way
+(issue #11147) from the top-level `net_correspondence_omitted` echo, on both
+engines that record a correspondence; a report committed before that echo
+(and `net_correspondence_count`) existed has both fields excluded from its
+drift diff and reruns uncompacted, exactly as it was produced. When either field
+is present, both participate in the drift diff. Supplied fields must have their
+declared boolean and nonnegative integer types; full replay rejects malformed
+values with exit `1`. The legacy-field exclusion also covers the
 `net.merged`/`net.split` `layout_locations` of issue #9502: a report that
 carries the key on no entry has those paths excluded, since a fresh rerun of
 an inline `layout.file` compare now attaches them, while a report that does

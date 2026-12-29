@@ -71,12 +71,12 @@ from . import (
     sim_decks_pool_width,
     sim_decks_recovery,
     sim_decks_resume,
-    sim_decks_thread_pin,
 )
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from .sim_batch_launch_fields import annotate as _annotate_capacity
 from .sim_decks_batch import ClientTimestamps
+from .sim_decks_collect_outputs import read_deck_report, read_job_identity
 from .sim_errors import request_options
 from .sim_exit_reason import failed_job_detail
 
@@ -89,22 +89,6 @@ _UNKNOWN_WORKER: dict[str, Any] = {
         "reason": "worker_stamp_unavailable",
     },
 }
-
-
-def read_deck_report(local_dir: str) -> dict[str, Any]:
-    """Read a collected ``report.json`` and require it to be a deck-list
-    report (a corner report in this slot would mean the runner ran
-    something else entirely -- refuse rather than misreport)."""
-    report = sim_batch.read_collected_report(local_dir)
-    if report.get("mode") != sim_decks.DECK_MODE or not isinstance(
-        report.get("units"), list
-    ):
-        raise sim_batch.BatchError(
-            f"collected {sim_batch.BATCH_REPORT_FILENAME} is not a deck-list "
-            "report -- is the fleet runner's klt new enough to know "
-            "deck-list requests?"
-        )
-    return report
 
 
 def grading_request(
@@ -272,12 +256,10 @@ def recover_failed(
                     kind = "unusable"
                 if kind != "error":
                     runner_error = None
-            # The worker's launch configuration is read from its deck report
-            # (issue #9908); a job that left none keeps it unknown.
+            # A pin marker can survive a job that left no deck report.
+            # Its pool record below may still describe the worker's launch.
             environment.update(
-                sim_decks_thread_pin.job_identity(
-                    collected, worker_request, report=report
-                )
+                read_job_identity(collected, worker_request, report=report)
             )
             if report is not None:
                 sim_decks._install_unit_trees(
@@ -400,6 +382,7 @@ def collect(
     timestamps: ClientTimestamps | None = None,
     prelaunch: dict[str, Any] | None = None,
     prelaunch_init: dict[str, Any] | None = None,
+    prelaunch_minimum: dict[str, Any] | None = None,
     read_report: Callable[[str], dict[str, Any]] = read_deck_report,
     policy: dict[str, Any] | None = None,
     capacity_wait: CapacityWaitObserved | None = None,
@@ -411,8 +394,9 @@ def collect(
     the client stopped polling returns the unrun report every unit of
     the job's state -- with the partial streams of a Spot-reclaimed one
     (:func:`unpolled_report`). Submits pass their pre-launch diagnostics
-    (``prelaunch``; ``prelaunch_init``, issue #11353); single-job attaches
-    supply a reader that checks deck IDs before installing artifacts.
+    (``prelaunch``; ``prelaunch_minimum``, the minimum-pin warning, issue
+    #11264; ``prelaunch_init``, issue #11353); single-job attaches supply a
+    reader that checks deck IDs before installing artifacts.
 
     ``policy`` is the submitter's request: its ``options.require_pdk_match``
     (with ``models.pdk_expect``) grades every collected report (issue #9399)
@@ -445,7 +429,9 @@ def collect(
             read_report=read_report,
         )
         timestamps.add_to(report)
-        sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
+        sim_decks_pool.hoist_batch_diagnostics(
+            report, prelaunch, prelaunch_minimum=prelaunch_minimum
+        )
         return report
     except sim_batch.BatchError as exc:
         if exc.code == BATCH_JOB_CANCELLED_CODE:
@@ -475,7 +461,7 @@ def collect(
             report = read_report(collected)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
-                **sim_decks_thread_pin.job_identity(collected, grading, report=report),
+                **read_job_identity(collected, grading, report=report),
                 **sim_batch.capacity_wait_field(config, capacity_wait),
             }
             sim_decks._install_unit_trees(
@@ -489,7 +475,9 @@ def collect(
     timestamps.add_to(report)
     report["outdir"] = os.path.abspath(outdir)
     sim_decks_pool.annotate_pool(report, worker_request)
-    sim_decks_pool.hoist_batch_diagnostics(report, prelaunch, prelaunch_init, grading)
+    sim_decks_pool.hoist_batch_diagnostics(
+        report, prelaunch, prelaunch_init, grading, prelaunch_minimum=prelaunch_minimum
+    )
     if shard_map is None:
         _annotate_capacity(report)
     return report

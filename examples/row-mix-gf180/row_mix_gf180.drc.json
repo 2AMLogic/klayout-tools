@@ -36,8 +36,10 @@
       "contact.width.1",
       "metal1.enclosing.contact.1",
       "metal1.enclosing.via1.1",
+      "metal1.eol_overlap.contact.1",
       "metal1.ongrid.1",
       "metal1.space.1",
+      "metal1.via_side_overlap.contact.1",
       "metal1.via_side_overlap.via1.1",
       "metal1.width.1",
       "metal2.enclosing.via1.1",
@@ -130,9 +132,11 @@
       "ESD",
       "GR",
       "HRES",
+      "LRES",
       "MDN",
       "MDP",
       "OFFGRID",
+      "PRES",
       "SB"
     ],
     "drm_rule_ids": {
@@ -152,6 +156,8 @@
       "comp.width.guard_ring_mk.1": "GR.6",
       "comp.width.moscap.1": "DF.1c",
       "comp.width.mv.1": "DF.1a_MV",
+      "contact.butted_enclosed.nplus.1": "CO.5a",
+      "contact.butted_enclosed.pplus.1": "CO.5b",
       "contact.ongrid.1": "contact_OFFGRID",
       "contact.separation.poly2.1": "CO.7",
       "contact.space.1": "CO.2a",
@@ -188,11 +194,22 @@
       "hres.space.resistor.1": "HRES.1",
       "hres.width.poly2.1": "HRES.2",
       "ldmos_xtor.enclosing.mvpsd.1": "MDP.6",
+      "lres.coverage.res_mk.1": "LRES.9a",
+      "lres.enclosing.nplus.poly2.1": "LRES.5",
+      "lres.enclosing.sab.poly2.1": "LRES.6",
+      "lres.separation.comp.1": "LRES.3",
+      "lres.separation.poly2.1": "LRES.4",
+      "lres.separation.sab.contact.1": "LRES.7",
+      "lres.space.poly2.1": "LRES.2",
+      "lres.space.res_mk.1": "LRES.9b",
+      "lres.width.poly2.1": "LRES.1",
       "metal1.enclosing.contact.1": "CO.6",
       "metal1.enclosing.via1.1": "V1.3a",
+      "metal1.eol_overlap.contact.1": "CO.6a",
       "metal1.ongrid.1": "metal1_OFFGRID",
       "metal1.separation.guard_ring_mk.1": "GR.2",
       "metal1.space.1": "Mn.2a",
+      "metal1.via_side_overlap.contact.1": "CO.6b",
       "metal1.via_side_overlap.via1.1": "V1.3d",
       "metal1.width.1": "Mn.1",
       "metal1.width.guard_ring_mk.1": "GR.4",
@@ -277,6 +294,15 @@
       "pplus.space.1": "PP.2",
       "pplus.space.ncomp.1": "PP.3a",
       "pplus.width.1": "PP.1",
+      "pres.coverage.res_mk.1": "PRES.9a",
+      "pres.enclosing.pplus.poly2.1": "PRES.5",
+      "pres.enclosing.sab.poly2.1": "PRES.6",
+      "pres.separation.comp.1": "PRES.3",
+      "pres.separation.poly2.1": "PRES.4",
+      "pres.separation.sab.contact.1": "PRES.7",
+      "pres.space.poly2.1": "PRES.2",
+      "pres.space.res_mk.1": "PRES.9b",
+      "pres.width.poly2.1": "PRES.1",
       "res_mk.ongrid.1": "res_mk_OFFGRID",
       "resistor.ongrid.1": "resistor_OFFGRID",
       "sab.area.1": "SB.13",
@@ -333,6 +359,14 @@
       {
         "id": "comp.width.mv.1",
         "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "contact.butted_enclosed.nplus.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "contact.butted_enclosed.pplus.1",
+        "reason": "inapplicable_empty_checked_region"
       },
       {
         "id": "diode_mk.ongrid.1",
@@ -461,6 +495,42 @@
       {
         "id": "ldmos_xtor.enclosing.mvpsd.1",
         "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "lres.coverage.res_mk.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "lres.enclosing.nplus.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "lres.enclosing.sab.poly2.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "lres.separation.comp.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "lres.separation.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "lres.separation.sab.contact.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "lres.space.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "lres.space.res_mk.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "lres.width.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
       },
       {
         "id": "metal1.separation.guard_ring_mk.1",
@@ -691,6 +761,42 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "pres.coverage.res_mk.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "pres.enclosing.pplus.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "pres.enclosing.sab.poly2.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "pres.separation.comp.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "pres.separation.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "pres.separation.sab.contact.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "pres.space.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "pres.space.res_mk.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "pres.width.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
         "id": "res_mk.ongrid.1",
         "reason": "no_applicable_geometry"
       },
@@ -788,8 +894,10 @@
       "contact.width.1",
       "metal1.enclosing.contact.1",
       "metal1.enclosing.via1.1",
+      "metal1.eol_overlap.contact.1",
       "metal1.ongrid.1",
       "metal1.space.1",
+      "metal1.via_side_overlap.contact.1",
       "metal1.via_side_overlap.via1.1",
       "metal1.width.1",
       "metal2.enclosing.via1.1",
@@ -832,6 +940,8 @@
       "comp.width.guard_ring_mk.1",
       "comp.width.moscap.1",
       "comp.width.mv.1",
+      "contact.butted_enclosed.nplus.1",
+      "contact.butted_enclosed.pplus.1",
       "diode_mk.ongrid.1",
       "dnwell.ongrid.1",
       "drc_bjt.ongrid.1",
@@ -864,6 +974,15 @@
       "hres.space.resistor.1",
       "hres.width.poly2.1",
       "ldmos_xtor.enclosing.mvpsd.1",
+      "lres.coverage.res_mk.1",
+      "lres.enclosing.nplus.poly2.1",
+      "lres.enclosing.sab.poly2.1",
+      "lres.separation.comp.1",
+      "lres.separation.poly2.1",
+      "lres.separation.sab.contact.1",
+      "lres.space.poly2.1",
+      "lres.space.res_mk.1",
+      "lres.width.poly2.1",
       "metal1.separation.guard_ring_mk.1",
       "metal1.width.guard_ring_mk.1",
       "metal2.enclosing.via2.1",
@@ -921,6 +1040,15 @@
       "plfuse.separation.sab.1",
       "poly2.enclosing.sab.1",
       "poly2.separation.guard_ring_mk.1",
+      "pres.coverage.res_mk.1",
+      "pres.enclosing.pplus.poly2.1",
+      "pres.enclosing.sab.poly2.1",
+      "pres.separation.comp.1",
+      "pres.separation.poly2.1",
+      "pres.separation.sab.contact.1",
+      "pres.space.poly2.1",
+      "pres.space.res_mk.1",
+      "pres.width.poly2.1",
       "res_mk.ongrid.1",
       "resistor.ongrid.1",
       "sab.area.1",
@@ -1004,10 +1132,6 @@
       "CO.10",
       "CO.11",
       "CO.2b",
-      "CO.5a",
-      "CO.5b",
-      "CO.6a",
-      "CO.6b",
       "CO.8",
       "CO.9",
       "CUP.2",
@@ -1147,15 +1271,6 @@
       "LPW.2b_MV",
       "LPW.3",
       "LPW.5",
-      "LRES.1",
-      "LRES.2",
-      "LRES.3",
-      "LRES.4",
-      "LRES.5",
-      "LRES.6",
-      "LRES.7",
-      "LRES.9a",
-      "LRES.9b",
       "LVS_BJT.1",
       "M1.2b",
       "M1.3",
@@ -1448,15 +1563,6 @@
       "PP.8a",
       "PP.8b",
       "PP.9",
-      "PRES.1",
-      "PRES.2",
-      "PRES.3",
-      "PRES.4",
-      "PRES.5",
-      "PRES.6",
-      "PRES.7",
-      "PRES.9a",
-      "PRES.9b",
       "S.CO.3_LV",
       "S.CO.4_LV",
       "S.CO.4_MV",

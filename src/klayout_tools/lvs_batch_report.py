@@ -25,7 +25,7 @@ from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path
 from .env_provenance_repo import find_checkout_root
 from .env_provenance_walk import common_repo_root
-from .lvs_batch_echo import echo_problems
+from .lvs_batch_echo import echo_problems, net_correspondence_rows
 from .lvs_batch_job import _NO_FALLBACK, LvsBatchError
 from .lvs_composite_report import (
     bind_composite_to_caller,
@@ -289,6 +289,31 @@ def _pin_order_problems(
     return problems
 
 
+def upgrade_legacy_report(
+    report: dict[str, Any], pinned: dict[str, Any]
+) -> dict[str, Any]:
+    """``report`` with the response fields of issue #11147 filled in when the
+    runner predates them. The fleet admits any build of the client's
+    major/minor, and such a runner writes the full list with neither field,
+    which answers a staged request that did not ask for compaction.
+
+    Returned unchanged, so :func:`verify_staged_inputs` refuses it, when
+    compaction was staged, when the report carries either field, or when
+    ``net_correspondence`` is not a list of rows."""
+    if pinned["request_echo"]["fields"]["net_correspondence_omitted"]:
+        return report
+    if report.keys() & {"net_correspondence_omitted", "net_correspondence_count"}:
+        return report
+    rows = net_correspondence_rows(report)
+    if rows is None:
+        return report
+    return {
+        **report,
+        "net_correspondence_omitted": False,
+        "net_correspondence_count": len(rows),
+    }
+
+
 def verify_staged_inputs(
     report: dict[str, Any],
     pinned: dict[str, Any],
@@ -415,5 +440,6 @@ __all__ = [
     "bind_to_caller",
     "pinned_members",
     "staged_digests",
+    "upgrade_legacy_report",
     "verify_staged_inputs",
 ]

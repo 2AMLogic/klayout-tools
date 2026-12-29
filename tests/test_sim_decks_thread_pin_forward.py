@@ -241,23 +241,6 @@ class TestProgram:
         assert self._run(tmp_path, own=f"{PIN}\n") == (0, None, None, None)
 
 
-@pytest.mark.parametrize(
-    ("content", "expected"),
-    [
-        ('{"status": "forwarded", "reason": null}', ("forwarded", None)),
-        ('{"status": "unpinned", "reason": "made up"}', ("unpinned", None)),
-        ('{"status": "made up", "reason": null}', None),
-        ('{"status": "forwarded"}', None),
-        ("[1]", None),
-        ("not json", None),
-    ],
-)
-def test_the_marker_file_is_read_as_untrusted(tmp_path, content, expected):
-    (tmp_path / pin.MARKER_FILENAME).write_text(content, encoding="utf-8")
-    read = pin._read_marker(str(tmp_path))
-    assert (read and (read["status"], read["reason"])) == expected
-
-
 class TestInstance:
     """The runner's version is learned on the instance."""
 

@@ -6,12 +6,19 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_image import (
     read_batch_runner_pointer,
 )
 from klayout_tools.sim_errors import SimError
-from test_sim_batch import _batch_request, _pin_client_version, _provision_script
+from test_sim_batch import (
+    _batch_request,
+    _pin_client_version,
+    _provision_script,
+    _write_body,
+    _write_request,
+)
 
 
 def pointer_record() -> dict:
@@ -224,6 +231,52 @@ def test_default_pointer_does_not_describe_cmos5l(tmp_path, monkeypatch, pointer
     # Unknown by design: nothing was read, so there is no read failure to name.
     assert (runner["status"], runner["images"], calls) == ("unknown", [], [])
     assert "status_reason" not in runner
+
+
+# Issue #11777: the family name ``sg13cmos5l`` is checked against the default
+# image's inventory; only ``ihp-sg13cmos5l`` selects the separate CMOS5L image.
+
+
+def test_cmos5l_family_name_is_refused_naming_its_image_variant(
+    tmp_path, monkeypatch, pointer
+):
+    calls = serve_pointer(monkeypatch, pointer)
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path, models={"pdk": "sg13cmos5l"})
+    with pytest.raises(SimError) as error:
+        sim.run_sim(str(_write_request(tmp_path, request)))
+    message = str(error.value)
+    assert "PDK variant 'sg13cmos5l' is not shipped" in message
+    assert "use models.pdk: 'ihp-sg13cmos5l'" in message
+    assert "use one of those variants" not in message
+    assert len(calls) == 1 and other_calls(calls) == []  # no upload or launch
+
+
+def test_cmos5l_image_variant_passes_the_submit_gate(tmp_path, monkeypatch, pointer):
+    calls = serve_pointer(monkeypatch, pointer)  # the same default inventory
+    request = _batch_request(tmp_path, models={"pdk": "ihp-sg13cmos5l"})
+    config = sb.resolve_batch_config(request, corner_count=3, timeout_s=30)
+    assert (config.runner_images, calls) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("pdk", "expected"),
+    [
+        ("sg13g2", "use one of those variants as models.pdk"),
+        ("sky130B", "unsupported PDK 'sky130B'"),
+        ("sg13cmos5l-custom", "use one of those variants as models.pdk"),
+    ],
+)
+def test_other_refused_pdks_get_no_cmos5l_remedy(
+    tmp_path, monkeypatch, pointer, pdk, expected
+):
+    serve_pointer(monkeypatch, pointer)
+    request = _batch_request(tmp_path, models={"pdk": pdk})
+    with pytest.raises(SimError) as error:
+        sb.resolve_batch_config(request, corner_count=3, timeout_s=30)
+    message = str(error.value)
+    assert expected in message
+    assert "ihp-sg13cmos5l" not in message
 
 
 # Issue #11336: a read that outlasts its 5 s budget on a loaded client host

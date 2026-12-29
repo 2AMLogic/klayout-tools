@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import remote_fleet, remote_transport, sim_derive, sim_staging, sim_steps
 from .remote_launcher import RemoteLaunchError
+from .sim_artifact_paths import report_entries
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
 from .sim_mismatch_gate import worker_request
@@ -1042,19 +1043,16 @@ def _default_remote_run_timeout_s(
 def _rewrite_remote_artifact_paths(
     corners: list[dict[str, Any]], *, remote_root: str, local_root: str
 ) -> None:
-    """Rewrite each corner's ``artifacts.*`` paths from the remote host's
-    filesystem (where the pulled report JSON was generated) to the local
-    path :func:`remote_transport.pull_artifacts` just copied them to.
+    """Point a corner's ``artifacts.*`` and ``passes[].raw`` paths at the
+    caller's copies from :func:`remote_transport.pull_artifacts`.
 
-    The response's ``artifacts`` block always describes paths on the caller's
-    own machine (local, local-parallel and remote alike), so a raw remote
-    path would be meaningless there. Only path-valued entries are rewritten;
-    non-path metadata (``raw_bytes``, issue #5622) passes through untouched.
+    Only path strings are rewritten. Metadata such as ``raw_bytes`` is kept.
     """
     for corner in corners:
         artifacts = corner.get("artifacts") or {}
-        for key, value in list(artifacts.items()):
-            if not isinstance(value, str) or not value:
-                continue
-            relative = os.path.relpath(value, remote_root)
-            artifacts[key] = os.path.join(local_root, relative)
+        slots = [(artifacts, key) for key in artifacts]
+        slots.extend((entry, "raw") for entry in report_entries(corner.get("passes")))
+        for entry, key in slots:
+            if isinstance(value := entry.get(key), str) and value:
+                relative = os.path.relpath(value, remote_root)
+                entry[key] = os.path.join(local_root, relative)

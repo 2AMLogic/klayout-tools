@@ -26,7 +26,10 @@ provenance and re-reads no remote object. ``remote`` holds only the jobs of
 the run that finished, so each worker's reported model library is kept per
 corner as well (issue #10653): a corner that came from the checkpoint has it
 nowhere else once that file is cleared. A record written before these were
-kept is reused without them.
+kept is reused without them. Since issue #11576 each corner report names the
+job whose collection returned it (``job_id``), so a corner stays attributable
+to its job after the map is gone; a record written before that is reused with
+the field absent, never inferred.
 
 These artifacts also decide a resumed run's backend
 (:func:`continues_batch_run`, issue #8915; :func:`fresh_batch_run`, #8949).
@@ -98,24 +101,25 @@ def load(
         dict[str, Any] | None,
         dict[str, Any] | None,
         dict[str, str],
+        dict[str, dict[str, Any]],
     ]
     | None
 ):
     """``({corner_id: report}, engine_version, remote, history, {corner_id:
-    models_lib_sha256})`` from the record at ``path``, or ``None`` when there
-    is none. ``remote`` and ``history`` are the provenance the completing run
-    reported -- its ``environment.remote`` and what
-    :func:`sim_batch_history.begin` carries (issue #9356) -- or ``None`` when
-    the record kept none it can use, and the last is empty when it kept no
-    worker library (issue #10653): one written before they were stored is
-    reused as before, without them. An
-    unreadable record, or one written for a different request (fingerprint)
-    or different units (ids or seeds) or a different resolved netlist (an
-    edit in a transitive ``.include`` changes none of the request, the top
-    netlist or the fingerprint), or one with no identity to compare (a record
-    predating it, or a closure that cannot be resolved or fully hashed now),
-    raises -- never a silent re-run that re-bills a finished member and never
-    a re-report of another request's results."""
+    models_lib_sha256}, {corner_id: ngspice_init})`` from the record at
+    ``path``, or ``None`` when there is none. ``remote`` and ``history`` are
+    the provenance the completing run reported -- its ``environment.remote`` and
+    what :func:`sim_batch_history.begin` carries (issue #9356) -- or ``None``
+    when the record kept none it can use, and each per-corner map is empty when
+    it kept none (issues #10653, #11663): a record written before they were
+    stored is reused as before, without them. An unreadable record, or one
+    written for a different request (fingerprint) or different units (ids or
+    seeds) or a different resolved netlist (an edit in a transitive
+    ``.include`` changes none of the request, the top netlist or the
+    fingerprint), or one with no identity to compare (a record predating it, or
+    a closure that cannot be resolved or fully hashed now), raises -- never a
+    silent re-run that re-bills a finished member and never a re-report of
+    another request's results."""
     if not os.path.isfile(path):
         return None
     try:
@@ -177,6 +181,7 @@ def load(
         remote if isinstance(remote, dict) and remote else None,
         history if isinstance(history, dict) else None,
         sim_batch_reuse.recorded_libraries(document),
+        sim_batch_reuse.recorded_ngspice_init(document),
     )
 
 
@@ -264,13 +269,16 @@ def finish(
         }
         if request_sha256 is not None:
             document["request_sha256"] = request_sha256
-        if checkpoint is not None:
+        ran = {corner["corner_id"] for corner in corners}
+        if checkpoint is None:
+            # Nothing was reused: this run's jobs produced every corner.
+            inits = sim_batch_reuse.worker_ngspice_init_by_corner(remote)
+        else:
+            inits = checkpoint.worker_ngspice_init
             document.update(
-                sim_batch_reuse.recorded_payload(
-                    checkpoint.worker_models_lib,
-                    {corner["corner_id"] for corner in corners},
-                )
+                sim_batch_reuse.recorded_payload(checkpoint.worker_models_lib, ran)
             )
+        document.update(sim_batch_reuse.recorded_init_payload(inits, ran))
         if not _write(path, document):
             return False
     sim_batch._remove_shard_manifest(artifacts_dir)
@@ -348,11 +356,17 @@ def reuse_or_harvest(
                 and row.get("job_id")
                 and not sim_batch_observer.is_retired_job(row["job_id"])
             ]
-            harvested = {"fleet": fleet} if fleet else None
+            from .sim_batch_legacy_fingerprint import merged_block
+
+            rows: dict[str, Any] = {"fleet": fleet} if fleet else {}
+            harvested = {**rows, **merged_block(remote)} or None  # #11555
             checkpoint.completed.clear()
             checkpoint.engine_version = version
+            # An attempt with a checkpoint recorded what produced each retained
+            # result. Without one its own jobs did, and any file is older.
+            kept = dict(checkpoint.worker_ngspice_init) if "resume" in env else None
             sim_batch_resume._record_batch_checkpoint(
-                checkpoint, backend, units, version, harvested
+                checkpoint, backend, units, version, harvested, inits=kept
             )
             return version, harvested, None
         if read_records:
@@ -364,11 +378,12 @@ def reuse_or_harvest(
                 harvest_kwargs["request"],
             )
             if loaded is not None:
-                corners, engine_version, remote, history, libraries = loaded
+                corners, engine_version, remote, history, libraries, inits = loaded
                 pre_completed.update(corners)
                 # The record covers every corner, so it also replaces whatever
                 # a leftover checkpoint.json said about them (issue #10653).
                 checkpoint.worker_models_lib = libraries
+                checkpoint.worker_ngspice_init = inits
                 print_diagnostic(
                     f"klt sim: --resume reused all {len(corners)} unit(s) of a "
                     f"completed run from {path}; nothing submitted"

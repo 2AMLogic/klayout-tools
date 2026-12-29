@@ -55,26 +55,28 @@ def test_sky130_fixture_is_hand_computed():
 
 
 def test_gf180mcu_fixture_values():
+    """MN1 (W 800) sits beside the shared 1250-DBU region, so its gate keeps
+    PL.5b's 100 DBU from it; the other gates keep the 80-DBU contact floor."""
     row = fixture("gf180mcu")
     geometry = schedule_row(row, plan_row(row))
     n, p = devices(geometry, "n"), devices(geometry, "p")
-    assert geometry["bounds_dbu"] == [0, 0, 2205, 4270]
-    assert [n[k]["column_dbu"] for k in ("MN1", "MN2")] == [675, 1550]
+    assert geometry["bounds_dbu"] == [0, 0, 2225, 4270]
+    assert [n[k]["column_dbu"] for k in ("MN1", "MN2")] == [675, 1570]
     assert p["MP"]["column_dbu"] == 675
     assert n["MN1"]["channel_dbu"] == [535, 0, 815, 800]
-    assert n["MN2"]["channel_dbu"] == [1395, 0, 1705, 1250]
+    assert n["MN2"]["channel_dbu"] == [1415, 0, 1725, 1250]
     assert p["MP"]["channel_dbu"] == [500, 2270, 850, 4270]
     assert [r["box_dbu"] for r in regions(geometry, "n")] == [
-        [35, 0, 455, 800],
-        [895, 0, 1315, 1250],
-        [1785, 0, 2205, 1250],
+        [15, 0, 435, 800],
+        [915, 0, 1335, 1250],
+        [1805, 0, 2225, 1250],
     ]
-    assert [r["boundary_dbu"] for r in regions(geometry, "n")] == [None, 1105, None]
+    assert [r["boundary_dbu"] for r in regions(geometry, "n")] == [None, 1125, None]
     assert [r["box_dbu"] for r in regions(geometry, "p")] == [
         [0, 2270, 420, 4270],
         [930, 2270, 1350, 4270],
     ]
-    assert geometry["strips"]["n"]["x_dbu"] == [35, 2205]
+    assert geometry["strips"]["n"]["x_dbu"] == [15, 2225]
     assert geometry["strips"]["p"]["x_dbu"] == [0, 1350]
     assert {a[1] for a in tuples(geometry)} == {"Metal1"}
     assert access(geometry, "MP", "S")["net"] == "Vp"
