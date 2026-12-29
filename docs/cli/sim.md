@@ -4791,7 +4791,7 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   which the aggregate `refused_codes` includes
   ([#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)).
   `--capacity-retries N` (default `0`, off -- the set's own
-  re-submit; a sharded member's in-request retry is on by default, next
+  re-submit; a sharded corner member's in-request retry is on by default, next
   paragraph;
   [#3520](https://github.com/2AMLogic/klayout-tools/issues/3520)) additionally
   re-submits such a request up to `N` more times with doubling backoff
