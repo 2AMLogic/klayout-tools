@@ -1,14 +1,21 @@
 """The declared top interface of a merged runset PEX netlist."""
 
+import json
+
 import klayout.db as kdb
 import pytest
 
+import test_extract_runset as runset_fixtures
 import test_pex_net_correspondence as fixtures
+from klayout_tools.cli import main
 from klayout_tools.pex_errors import PexError
 from klayout_tools.pex_merged_pins import replace_port_header
 from klayout_tools.pex_netlist_text import _subckt_interfaces
+from test_asap7_finfet import M1, M1_PIN, _draw_device
 from test_pex_net_correspondence import _merged
 from test_pex_net_correspondence import fake_klayout as fake_klayout
+
+fake_runset_process = runset_fixtures.fake_klayout
 
 
 def test_curated_ports_reach_the_merged_spice_and_report(tmp_path, fake_klayout):
@@ -132,6 +139,85 @@ def test_missing_pin_whose_label_was_read_gets_no_layer_hint(tmp_path, fake_klay
     assert str(raised.value) == (
         "merged PEX pin 'P,Q': missing from the promoted curated nets"
     )
+
+
+def test_promoted_asap7_pin_without_label_positions(
+    tmp_path, monkeypatch, capsys, fake_runset_process
+):
+    gds = str(tmp_path / "device.gds")
+    _draw_device().write(gds)
+    assert (
+        main(
+            [
+                "extract",
+                gds,
+                "--deck",
+                "asap7",
+                "--pins",
+                "D",
+                "--parasitics",
+                "--no-netlist",
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    curated = json.loads(capsys.readouterr().out)
+    (drain,) = [net for net in curated["nets"] if net["name"] == "D"]
+    assert drain["pin"] is True
+    assert drain["pin_index"] == 0
+    assert drain["label_positions_um"] == []
+
+    def write_metal_lvsdb(gds, _schematic, output, *_options):
+        layout = kdb.Layout()
+        layout.read(gds)
+        lvs = kdb.LayoutVsSchematic(
+            kdb.RecursiveShapeIterator(layout, layout.top_cell(), [])
+        )
+        metal = lvs.make_layer(layout.layer(*M1), "m1")
+        labels = lvs.make_text_layer(layout.layer(*M1_PIN), "m1_labels")
+        lvs.connect(metal)
+        lvs.connect(metal, labels)
+        lvs.extract_netlist()
+        lvs.write(output)
+
+    monkeypatch.setattr(runset_fixtures, "_write_lvsdb", write_metal_lvsdb)
+    deck_file = tmp_path / "metal.lvs"
+    deck_file.write_text("# runset\n")
+    target = tmp_path / "leg.spice"
+    target.write_text("preserved\n")
+    assert (
+        main(
+            [
+                "pex",
+                gds,
+                "--engine",
+                "klayout-runset",
+                "--deck-file",
+                str(deck_file),
+                "--deck",
+                "asap7",
+                "--pins",
+                "D",
+                "--extract-only",
+                "--output",
+                str(target),
+                "--outdir",
+                str(tmp_path / "art"),
+                "--format",
+                "json",
+            ]
+        )
+        == 1
+    )
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "merged_pin_unresolved"
+    assert error["message"] == (
+        "merged PEX pin 'D': cannot bind the declared port: label positions "
+        "are unavailable from curated FinFET extraction"
+    )
+    assert target.read_text() == "preserved\n"
 
 
 def test_split_or_unmatched_cluster_cannot_supply_a_port(tmp_path, fake_klayout):

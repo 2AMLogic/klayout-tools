@@ -26,9 +26,16 @@ def _missing_reason(
     curated_nets: Sequence[Mapping[str, Any]],
     source: LayoutPreflight,
 ) -> str:
-    """Say what was searched for a declared pin no promoted net carries."""
+    """Explain why the curated label data could not identify a declared pin."""
     import klayout.db as kdb
 
+    from .extract_finfet import is_finfet_deck
+
+    if is_finfet_deck(source.deck):
+        return (
+            "cannot bind the declared port: label positions are unavailable "
+            "from curated FinFET extraction"
+        )
     reason = "missing from the promoted curated nets"
     if any(
         point["text"] == name
