@@ -51,6 +51,7 @@ Invariants that live only in code, and must be preserved:
 - ``--resume`` skips stage 1 only for a fully corroborated stage record
   (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
+- An unselected declared macro stops both engines before proof (#10887).
 - Engines and replay tools write to a unique attempt directory (#11349).
   Concurrent runs serialize publication of the report paths and checkpoint
   under ``.klt/equiv/``, including runs under a delegated PEX lock.
@@ -127,7 +128,7 @@ SUPPORTED_ENGINES = ("yosys", "yosys-sequential")
 #: proof, tight enough that an accidentally-hard SAT instance doesn't hang
 #: a CI job indefinitely. Applied independently to *each* stage of the
 #: ``"yosys-sequential"`` engine's run (see that engine's own docstring) --
-#: a worst-case run may take up to 3x this budget (#8185 adds a stage).
+#: up to 3x this budget plus applicable checks and cut planning.
 DEFAULT_TIMEOUT_S = 60.0
 
 #: Default ``equiv_induct -seq``/stage-2 ``sat -seq`` depth for the

@@ -20,6 +20,7 @@ from .equiv_errors import EquivError
 from .equiv_gold_x import GOLD_X_OUTPUTS_FIELD, IGNORE_GOLD_X_FIELD
 from .equiv_gold_x_scan import scan_gold_x_outputs
 from .equiv_opaque import opaque_cell_diagnostic
+from .equiv_opaque_check import opaque_check
 from .equiv_pdk import _PdkLiberty
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_report import _build_report
@@ -32,6 +33,20 @@ from .equiv_yosys import (
     _write_yosys_log,
     _YosysRunResult,
 )
+
+
+def _opaque_stop_or_raise(
+    run: _YosysRunResult, gold: dict[str, Any], gate: dict[str, Any]
+) -> dict[str, str]:
+    """The diagnostic for a nonzero Yosys exit at a declared opaque instance
+    (#9652: "inconclusive"); any other failure raises :class:`EquivError`."""
+    opaque = opaque_cell_diagnostic(run.stdout, run.stderr, gold, gate)
+    if opaque is not None:
+        return opaque
+    message = _sequential_error_message(run.stdout, run.stderr)
+    if message is None:
+        message = yosys_error_message(run.stdout, run.stderr, run.returncode)
+    raise EquivError(message)
 
 
 def run_combinational(
@@ -52,9 +67,10 @@ def run_combinational(
     run_yosys_fn: Callable[..., _YosysRunResult],
     confirm_fn: Callable[..., None],
 ) -> dict[str, Any]:
-    """Write the ``miter -equiv`` / ``sat -prove-asserts`` script, run it with
-    ``run_yosys_fn``, classify the result, replay a counterexample with
-    ``confirm_fn``, and build the report. ``ignore_gold_x`` (#11742) relaxes
+    """Check for declared macros (#10887), then write the ``miter -equiv`` /
+    ``sat -prove-asserts`` script, run it with ``run_yosys_fn``, classify the
+    result, replay a counterexample with ``confirm_fn``, and build the report.
+    ``ignore_gold_x`` (#11742) relaxes
     the proof and the replay on gold ``x`` bits, and runs a second Yosys pass
     to name the gold outputs that can be ``x``."""
     # `resume` has no effect on this engine beyond the envelope block --
@@ -66,31 +82,43 @@ def run_combinational(
         os.path.join(output_dir, "gold_x_miter.json") if ignore_gold_x else None
     )
 
-    int_timeout = max(1, round(effective_timeout_s))
     inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
-    _write_script(
-        script_path=script_path,
-        gold=inputs.gold,
-        gate=inputs.gate,
-        port_map=port_map or {},
-        netlist_path=netlist_path,
-        sat_timeout_s=int_timeout,
-        gold_x_miter_path=miter_path,
-    )
-
     run_yosys = inputs.snapshot.runner(run_yosys_fn)
-    run = run_yosys(script_path, effective_timeout_s, yosys_binary)
-    _write_yosys_log(log_path, run)
+    stop = opaque_check(
+        inputs.gold,
+        inputs.gate,
+        output_dir,
+        effective_timeout_s,
+        yosys_binary,
+        private_root=inputs.snapshot.root,
+        run_yosys=run_yosys,
+    )
+    elapsed_s = stop.elapsed_s
+    run: _YosysRunResult | None = None
+    if not stop.diagnostics:
+        read_gold, read_gate = stop.proof_sides(inputs.gold, inputs.gate)
+        _write_script(
+            script_path=script_path,
+            gold=read_gold,
+            gate=read_gate,
+            port_map=port_map or {},
+            netlist_path=netlist_path,
+            sat_timeout_s=max(1, round(effective_timeout_s)),
+            gold_x_miter_path=miter_path,
+        )
+        run = run_yosys(script_path, effective_timeout_s, yosys_binary)
+        _write_yosys_log(log_path, run)
+        elapsed_s = round(elapsed_s + run.elapsed_s, 3)
 
     # Issue #2423: re-derive `engine_version` from the *same* binary that was
     # actually invoked above, so a `request.yosys_binary`/`$KLT_YOSYS_BINARY`
     # override never reports the bare-PATH `yosys`'s version (or `None`) instead.
     engine_version = yosys_version(yosys_binary)
 
-    status = "inconclusive"
-    counterexample = None
-    diagnostics: list[dict[str, str]] = []
-    if run.timed_out:
+    status, counterexample, diagnostics = "inconclusive", None, list(stop.diagnostics)
+    if run is None:
+        script_path, netlist_path, log_path = stop.script_path, "", stop.log_path
+    elif run.timed_out:
         diagnostics = [
             {
                 "severity": "error",
@@ -103,14 +131,7 @@ def run_combinational(
             }
         ]
     elif run.returncode != 0:
-        # Issue #9652: stopped at a declared opaque instance -> "inconclusive".
-        opaque = opaque_cell_diagnostic(run.stdout, run.stderr, gold, gate)
-        if opaque is None:
-            message = _sequential_error_message(run.stdout, run.stderr)
-            if message is None:
-                message = yosys_error_message(run.stdout, run.stderr, run.returncode)
-            raise EquivError(message)
-        diagnostics = [opaque]
+        diagnostics = [_opaque_stop_or_raise(run, gold, gate)]
     else:
         status, diagnostics = _classify_sat_result(run.stdout)
 
@@ -140,9 +161,9 @@ def run_combinational(
                 # $PATH): no evidence either way, so the solver's verdict stands.
                 status = "inconclusive"
 
-    elapsed_s = run.elapsed_s
     gold_x_outputs = None
-    if miter_path is not None and not run.timed_out and run.returncode == 0:
+    proof_ran = run is not None and not run.timed_out and run.returncode == 0
+    if miter_path is not None and proof_ran:
         gold_x_outputs, scan_diagnostics, scan_elapsed_s = scan_gold_x_outputs(
             miter_json_path=miter_path,
             output_dir=output_dir,
@@ -167,7 +188,7 @@ def run_combinational(
         timeout_s=effective_timeout_s,
         elapsed_s=elapsed_s,
         counterexample=counterexample,
-        diagnostics=diagnostics,
+        diagnostics=inputs.restore_diagnostics(diagnostics),
         script_path=script_path,
         netlist_path=netlist_path,
         log_path=log_path,

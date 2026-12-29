@@ -203,8 +203,12 @@ def _engine_liberty_path(path: str) -> str:
     return yosys_filename(engine_liberty_target(path))
 
 
-def _side_read_lines(side: dict[str, Any]) -> list[str]:
-    """Read this side's sources, declarations and parameters in proof order."""
+def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
+    """Read this side's sources, declarations and parameters in proof order.
+
+    ``marker`` tags declared modules for the opaque-instance check.
+    """
+    mark = f" -setattr {marker}" if marker else ""
     lines: list[str] = []
     if side.get("liberty"):
         # No `-lib`: turns each cell's liberty `function` string into
@@ -227,9 +231,11 @@ def _side_read_lines(side: dict[str, Any]) -> list[str]:
     if side.get("liberty_fallback"):
         fallback = _engine_liberty_path(side["liberty_fallback"])
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += equiv_stub_lines(side)
     lines += [
-        f"read_liberty -lib {_engine_liberty_path(path)}"
+        line.replace(" -lib", f" -lib{mark}", 1) for line in equiv_stub_lines(side)
+    ]
+    lines += [
+        f"read_liberty -lib{mark} {_engine_liberty_path(path)}"
         for path in side.get("blackbox_liberty", ())
     ]
     # Issue #3466: optional top-level parameter overrides.
@@ -255,7 +261,8 @@ def _side_prep_lines(
     extra_opt: bool = False,
     coalesce: bool = True,
 ) -> list[str]:
-    """Elaborate one side, or load the already validated opaque-cut design.
+    """Elaborate one side, or load the design already validated for the
+    opaque cut or inspected by the opaque-instance check.
 
     The sequential stages map memories and normalize combinational logic with
     `opt -noff`; the combinational engine keeps its narrower dead-code-only
@@ -273,9 +280,12 @@ def _side_prep_lines(
             f"read_rtlil {yosys_path_token(cut.design if coalesce else cut.stored)}"
         ]
     else:
-        lines = _side_read_lines(side)
-        # Module-qualified overrides defer elaboration until hierarchy (#9770).
-        lines += [f"hierarchy -check -top {side['top']}", "proc"]
+        if design := side.get("checked_design"):
+            lines = [f"read_rtlil {yosys_filename(design)}"]
+        else:
+            lines = _side_read_lines(side)
+            # Module-qualified overrides defer elaboration until hierarchy (#9770).
+            lines += [f"hierarchy -check -top {side['top']}", "proc"]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs

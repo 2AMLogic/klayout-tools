@@ -183,8 +183,7 @@ def _run_prepared(
     refusal = RunnerVersionRefusal()
     interrupted = Event()
     watch = sim_batch._CapacityWatch(len(prepared))
-    # Ends a backoff or poll wait once a handled signal stops the run (issue
-    # #11158). Its event is never set: a bare KeyboardInterrupt drains collectors.
+    # A handled signal ends backoff/poll waits (#11158). Ctrl-C drains collectors.
     watch.sleep = sim_batch._abortable_sleep(Event())
     followed = sum(job.follow is not None for job in prepared)
     slots = sim_decks_reattach.JobSlots(config0.max_concurrent_jobs, followed, occupied)
@@ -270,6 +269,7 @@ def _run_prepared(
                 worker,
                 outdir=outdir,
                 prelaunch=config.feature_diagnostic,
+                prelaunch_minimum=config.engine_minimum_diagnostic,
                 prelaunch_init=sim_deck_init_provenance.from_config(request, config),
                 policy=request,
                 capacity_wait=observed,

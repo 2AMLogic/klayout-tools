@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._report_verify import build_input_check_result, get_path, hash_check
+from .synthesize_structural import OPEN_INPUT_FIELDS
 
 ORDERED_INPUT_HASH_FIELD = "provenance.input.ordered_content_hash"
 _ORDERED_INPUT_HASH_PATH: tuple[str, ...] = (
@@ -31,8 +32,11 @@ _ORDERED_PIN_UNRECORDED_REASON = (
     "synthesize and commit the new report to pin the order"
 )
 
+#: The additive fields a fresh report carries that a committed one may
+#: predate: the request-order pin and the unused-source list (issue
+#: #10945), and the ``structural`` open-input members (issue #11674).
 _LATE_REPORT_FIELDS: frozenset[tuple[str, ...]] = frozenset(
-    {_ORDERED_INPUT_HASH_PATH, ("sources_unused",)}
+    {_ORDERED_INPUT_HASH_PATH, ("sources_unused",), *OPEN_INPUT_FIELDS}
 )
 
 
@@ -90,13 +94,15 @@ def late_report_fields(
     committed: dict[str, Any],
 ) -> list[tuple[str, ...]]:
     """The additive fields a fresh report carries that ``committed`` does not:
-    the request-order pin and the unused-source list (issue #10945).
+    the request-order pin and the unused-source list (issue #10945), and
+    ``structural``'s open-input members (issue #11674).
 
     They are dropped from the *fresh* side of the rerun diff: a field the
     committed report never had is not a result that moved, so an older report
     is still compared on everything it does record. One it does carry stays
-    in the diff -- a reordered request drifts on the pin, and an unused
-    source that appears or disappears drifts on the list.
+    in the diff -- a reordered request drifts on the pin, an unused source
+    that appears or disappears drifts on the list, and an open input that
+    appears or disappears drifts on the count.
     """
     return sorted(
         path for path in _LATE_REPORT_FIELDS if get_path(committed, path) is None

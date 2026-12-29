@@ -26,7 +26,7 @@ from urllib.parse import quote
 
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import run_openroad
-from ._openroad_io import write_script
+from ._openroad_io import script_stem, write_script
 from ._provenance import content_hash
 from ._tcl import tcl_literal
 from .place_and_route_base import PlaceAndRouteError
@@ -111,7 +111,7 @@ def write_timing_models(
     models: list[dict[str, Any]] = []
     for corner in views.corners:
         name = corner["name"]
-        stem = f"{views.hdl_toplevel}_timing_{quote(name, safe='')}"
+        stem = f"{script_stem(views.hdl_toplevel)}_timing_{quote(name, safe='')}"
         script_path = os.path.join(views.output_dir, f"pnr_{stem}.tcl")
         path = corner_lib_path(views.output_dir, views.hdl_toplevel, name)
         write_script(
