@@ -7969,8 +7969,12 @@ a simulated delay, while `iopath_cond_expression`,
 `iopath_bus_bit_modpath` and `iopath_empty_delay` mean the run omitted SDF
 module-path delay detail
 (`iopath_interconnect_only` is the requested net-delay-only mode, which sets
-aside every `IOPATH`). By default none of that is graded: a run that dropped
-`iopath_cond_expression` renders item 7 `met` exactly like one whose
+aside every `IOPATH`). Issue #12090 adds `iopath_overwritten` for differing
+delays replaced in file order, and `iopath_bounded` for arcs represented
+by one requested per-transition bound. Either class fails the strict
+`require_sdf_delay_complete` citation. Enabling `bound_iopaths` without
+applying a bound adds no dropped class. With default grading, a run that
+dropped `iopath_cond_expression` renders item 7 `met` exactly like one whose
 `dropped` is `{}`. An evidence entry citing the envelope may add
 `"require_sdf_delay_complete": true` (e.g.
 `{"file": "functional.json", "require_sdf_delay_complete": true}`; file- or

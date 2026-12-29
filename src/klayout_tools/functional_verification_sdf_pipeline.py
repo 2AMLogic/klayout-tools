@@ -53,6 +53,7 @@ from .functional_verification_sdf import (
     _write_sdf_annotate_shim,
     _write_sdf_dut_wrapper,
 )
+from .functional_verification_sdf_bounds import BOUND_REASONS, prepare_iopath_bounds
 from .functional_verification_sdf_cond_twin import SDF_COND_UNSUPPORTED_REASONS
 from .functional_verification_sdf_cond_wrapper import _carry_cond_paths
 from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics
@@ -162,6 +163,7 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "this run. An IOPATH onto a bus with a bit-indexed model path, a scalar port, "
         "or a cell with no model is left in place and still fails loudly"
     ),
+    **BOUND_REASONS,
     **SDF_IOPATH_SYNTAX_REASONS,
     **SDF_COND_UNSUPPORTED_REASONS,
     **SDF_INTERNAL_BUS_NET_REASONS,
@@ -351,6 +353,14 @@ def prepare_sdf_annotation(
             SDF_IOPATH_DROPPED_CLASS,
             pre_dropped_counts,
         )
+    annotate_source_path, sources = prepare_iopath_bounds(
+        sdf,
+        annotate_source_path,
+        sources,
+        output_dir,
+        pre_dropped_counts,
+        pre_dropped_arcs,
+    )
     annotate_source_path = _write_sdf_drop_step(
         _drop_sdf_unsupported_edge_modpath_iopaths(annotate_source_path, sources),
         annotate_source_path,
