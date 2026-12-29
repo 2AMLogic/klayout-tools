@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_launch_record as record
 from klayout_tools.cli.sim_cmd import _exit_code_for
 from test_sim_batch import (
     _CLIENT_VERSION,
@@ -317,6 +319,11 @@ def test_resume_relaunches_a_launching_shard_under_its_recorded_id(
     )
     shard0_job = shards[0]["job_id"]
     shard1_job = shards[1]["job_id"]
+    # Freeze the launch-age clock at shard 1's recorded launch: its age is zero
+    # however long setup took, so the reported wait is exactly 1800 s (#12008).
+    mapped = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    began = datetime.fromisoformat(mapped["shards"][1]["launch_started_at"])
+    monkeypatch.setattr(record, "_utc_now", lambda: began)
     clocks = _install_per_job_clocks(monkeypatch)
     inner = sb._run_subprocess
     # Keep shard 0 `running` on the harvest probe so both shards enter

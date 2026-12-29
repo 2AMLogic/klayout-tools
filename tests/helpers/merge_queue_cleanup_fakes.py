@@ -21,7 +21,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,9 +32,7 @@ A = "a" * 40
 B = "b" * 40
 OBSOLETE = "c" * 40
 LIVE = (A, B)
-HOUR_AGO = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime(
-    "%Y-%m-%dT%H:%M:%SZ"
-)
+HOUR_AGO = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 UNSET = object()
 PAGE_INFO = {"hasNextPage": False, "endCursor": None}
 
@@ -163,7 +161,7 @@ def bare_listing(*runs) -> str:
 
 
 def ago(seconds: int) -> str:
-    return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime(
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
 

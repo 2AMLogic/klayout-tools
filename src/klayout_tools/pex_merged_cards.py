@@ -28,14 +28,13 @@ from .pex_errors import PexError
 from .pex_merged_names import fresh_name
 from .pex_merged_pins import replace_port_header
 from .pex_merged_terminals import (
-    CARD_MISMATCH,
-    CHILD_CIRCUIT_PIN,
     NO_RESISTANCE,
     SHIELDING,
     STAR,
     NetResistance,
     map_terminals,
 )
+from .pex_merged_unmapped import CARD_MISMATCH, CHILD_CIRCUIT_PIN
 from .pex_netlist_text import _logical_cards
 
 #: The merged leg's resistance statement for ``extraction.model``: the
@@ -48,7 +47,8 @@ MERGED_MODEL_RESISTANCE = (
     "metal stack) only; contact and via (cut) resistance is not included in "
     "this netlist -- written as a star over the runset device terminals the "
     "terminal join mapped, one leg resistor per terminal carrying the curated "
-    "star's own per-terminal value, or, for a net with no mappable terminal, "
+    "star's own per-terminal value (an even share of the group's values for "
+    "parallel units paired as a group), or, for a net with no mappable terminal, "
     "as one lumped R between the net's node and the hub holding its "
     "capacitors, which no signal crosses (extraction.net_correspondence."
     "series_resistance says which, per net); never a distributed ladder on "

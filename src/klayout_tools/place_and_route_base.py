@@ -62,6 +62,9 @@ def format_warning_line(warning: str, corner: str | None = None) -> str:
 #:
 #: ``gf180mcu_fd_sc_mcu7t5v0`` (issue #5825) -> ``"gf180mcu"`` -- 7t and 9t
 #: route over the same ``Metal2-Metal5`` stack, so one deck serves both.
+#:
+#: A library with no entry names its deck in ``request.library.extract_deck``
+#: (issue #11834, :mod:`klayout_tools.place_and_route_extract_deck`).
 _EXTRACT_DECK_FOR_CELL_LIBRARY: dict[str, str] = {
     "sky130_fd_sc_hd": "sky130",
     "gf180mcu_fd_sc_mcu9t5v0": "gf180mcu",
@@ -73,20 +76,35 @@ _EXTRACT_DECK_FOR_CELL_LIBRARY: dict[str, str] = {
 }
 
 
-def _require_extract_deck_for_cell_library(cell_library: str) -> str:
+def _extract_deck_for(
+    cell_library: str, library: dict[str, Any] | None = None
+) -> str | None:
+    """The deck ``cell_library``'s layout is extracted with: the validated
+    ``request.library.extract_deck``, else the built-in entry, else ``None``.
+
+    Validation refuses a named deck that contradicts a built-in entry, so the
+    order of the two never decides between different decks.
+    """
+    named = (library or {}).get("extract_deck")
+    return named or _EXTRACT_DECK_FOR_CELL_LIBRARY.get(cell_library)
+
+
+def _require_extract_deck_for_cell_library(
+    cell_library: str, library: dict[str, Any] | None = None
+) -> str:
     """Return the ``klt extract`` deck for ``cell_library`` or fail loudly.
 
     Shared by request validation (so an unsupported library is refused in
     milliseconds, before any engine runs) and by
     :func:`_post_route_spef_metrics` (the late guard).
     """
-    extract_deck = _EXTRACT_DECK_FOR_CELL_LIBRARY.get(cell_library)
+    extract_deck = _extract_deck_for(cell_library, library)
     if extract_deck is None:
         raise PlaceAndRouteError(
             "request.post_route_spef requires a known klt extract deck for "
             f"cell_library '{cell_library}' (supported: "
             + ", ".join(sorted(_EXTRACT_DECK_FOR_CELL_LIBRARY))
-            + ")"
+            + ") -- for another library, name one in request.library.extract_deck"
         )
     return extract_deck
 
