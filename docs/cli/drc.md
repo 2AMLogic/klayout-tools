@@ -7,7 +7,7 @@ report violations as structured data.
 klt drc <file> --deck sky130|gf180mcu|sg13g2|sg13cmos5l [--top <cell>] [--rules '<id|glob>,...'] [--expect-deck-hash <hash>] [--pdk <variant> [--pdk-root <path>]] [--negative-control <layout> [--negative-control-categories <A,B>]] [--format text|json]
 klt drc --deck sky130|gf180mcu|sg13g2|sg13cmos5l --list-rules [--format text|json]
 klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--format text|json]
-klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
+klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--negative-control <layout> [--negative-control-categories <A,B>] [--negative-control-top-var <NAME>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
 klt drc <file> --deck <name> --waivers <waivers.json> [--format text|json]
 klt drc <file> --deck <name> -o <report.json[.gz]> [--format text|json]
 klt drc <request.json>|-|'{...}' [--format text|json]
@@ -171,6 +171,11 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   #4320). See "Engine" → `"klayout"` → "Negative control".
 - `--negative-control-categories A,B` — rule categories the fixture must
   also produce (requires `--negative-control`).
+- `--negative-control-top-var NAME` — the `--deck-var` that holds the top
+  cell's name; the fixture run gets the fixture's own top cell in it
+  (`--engine klayout` or `both`; requires `--negative-control`). See "Engine"
+  → `"klayout"` → "Negative control". Request field:
+  `negative_control_top_var`.
 - `--expect-rule-categories N` — opt-in coverage assertion (`--engine
   klayout` only, issue #2697; ignored for `--engine curated`). `N` must be a
   positive integer; `0`, negatives and non-integers are rejected before
@@ -290,6 +295,7 @@ no `$feol`; see "Overriding a deck constant"):
 | `repeat` | integer | Number of native deck runs for `klayout` or `both` (1–50). An invalid count is an application error (exit `1`) before either engine runs, as with `--repeat`. |
 | `negative_control` | string | `--negative-control` (a path, resolved relative to the request document's directory) |
 | `negative_control_categories` | string | `--negative-control-categories` (comma-separated) |
+| `negative_control_top_var` | string | `--negative-control-top-var` (a `deck_vars` key; `klayout` or `both`) |
 | `expect_rule_categories` | positive integer | `--expect-rule-categories` (booleans, floats, strings, `0` and negatives are rejected) |
 | `expect_rule_categories_file` | string | `--expect-rule-categories-file` (a path, resolved relative to the request document's own directory like `deck_file`; mutually exclusive with `expect_rule_categories`. The *names* are not inlined in the request — point at the reviewed manifest.) |
 | `expect_deck_hash` | string | `--expect-deck-hash` (`sha256:<64 hex>` — the exact form `provenance.deck.content_hash` emits; anything else is rejected as a clean error before the run). See "Deck-pin assertion". |
@@ -8255,12 +8261,15 @@ until it is regenerated.
 
 `--negative-control LAYOUT` (request field `negative_control`) runs the same
 deck, with the same options, against a layout you know violates it, before
-the real run. Zero violations — or a missing `--negative-control-categories`
-entry — fails the run with `error.code` `negative_control_failed` (exit `1`),
-because a deck that flags nothing on known-bad input may not have executed.
+the real run. What the fixture run inherits from the real run's `top` and
+`deck_vars` is described below. Zero violations — or a missing
+`--negative-control-categories` entry — fails the run with `error.code`
+`negative_control_failed` (exit `1`), because a deck that flags nothing on
+known-bad input may not have executed.
 On success the report carries `negative_control`:
 `{"file", "status": "passed", "violation_count", "rules_found",
-"expected_categories"}`, plus `"top"` when the fallback below fired.
+"expected_categories"}`, plus `"top"` and `"deck_vars"` when the fixture ran
+with its own value of either (below).
 
 A passed control is also the execution evidence the exact-set assertion
 (`--expect-rule-categories-file`) accepts for a name the layout under test
@@ -8285,7 +8294,52 @@ without it. The cell is resolved from the recorded `top` and the fixture file
 alone, so a replay of the control resolves the same `top` with no extra
 recorded input.
 
-The curated engine (`--deck`, issue #4320) behaves identically: the fixture
+**Deck vars (issue #11765).** The fixture run receives every `--deck-var`
+(request field `deck_vars`) exactly as the real run does, except the one you
+name as the top-cell variable. `--top` and its fallback never rewrite a deck
+var by themselves, because `klt` passes deck vars through as opaque
+`-rd` pairs and each deck picks its own names. So a deck that reads the top
+cell from such a global (`source($input, $topcell)`) fails on a differently
+named fixture:
+
+```
+klt drc: negative control 'ctl.gds': ... Cell name BLOCK not found in input layout
+```
+
+Name that variable with `--negative-control-top-var` (request field
+`negative_control_top_var`), and keep the real layout's value in `deck_vars`:
+
+```bash
+klt drc block.gds --engine klayout --deck-file deck.drc --top BLOCK \
+    --deck-var topcell=BLOCK \
+    --negative-control ctl.gds --negative-control-top-var topcell
+```
+
+```json
+{
+  "file": "block.gds",
+  "engine": "klayout",
+  "deck_file": "deck.drc",
+  "top": "BLOCK",
+  "deck_vars": { "topcell": "BLOCK" },
+  "negative_control": "ctl.gds",
+  "negative_control_top_var": "topcell"
+}
+```
+
+The deck checks `block.gds` with `topcell=BLOCK` and `ctl.gds`, whose only top
+cell is `NEGCTL`, with `topcell=NEGCTL`; the block records
+`"deck_vars": {"topcell": "NEGCTL"}`. The fixture's cell is picked by the
+`top` rule above: it keeps the real run's value when the fixture has that
+cell (no `"deck_vars"` in the block), and otherwise takes the fixture's sole
+top cell. This works with or without `--top`. Only the named variable changes,
+so the fixture runs under the real run's rule selection. The name must be one
+of the run's deck vars and its value a cell of the layout under test, so a
+rule switch such as `feol=true` is refused (exit `1`). `--check --rerun` reads
+the variable back from `negative_control.deck_vars`.
+
+The curated engine (`--deck`, issue #4320) takes no deck vars and otherwise
+behaves identically: the fixture
 is checked first with the same `--deck`, `--rules` and `--pdk*` options, and
 the block has the same shape. `--waivers` is **not** applied to the fixture
 run, so a waiver cannot hide the control's violations. Without the flag the

@@ -217,6 +217,7 @@
         "klayout_tools.cli._drc_deck_output",
         "klayout_tools.cli._drc_list_categories",
         "klayout_tools.cli._drc_native",
+        "klayout_tools.cli._drc_negative_control_args",
         "klayout_tools.cli._drc_parser_args",
         "klayout_tools.cli._drc_portable",
         "klayout_tools.cli._drc_request_fields",
