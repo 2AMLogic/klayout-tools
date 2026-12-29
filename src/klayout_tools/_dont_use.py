@@ -16,7 +16,6 @@ from .synthesize_driving_cell import (
 )
 
 _FIELD = "request.library.dont_use"
-_PREFIX_GLOB = re.compile(r"[^*?\[]*\*+")
 # A run of ``*``; a ``[...]`` class, closed where fnmatch closes it (a leading
 # ``]`` or ``!]`` is a member); or one other character.
 _GLOB_TOKEN = re.compile(r"\*+|\[(?:!\]|\]|![^\]]|[^!\]])[^\]]*\]|.")
@@ -145,14 +144,12 @@ class HoldRepairExclusions:
                     for cell in cells
                 )
             ]
-        # A caller's literal prefix followed by '*' can prove full coverage
-        # even without cell names. Identical patterns were already removed.
-        prefixes = tuple(
-            glob.rstrip("*") for glob in self.requested if _PREFIX_GLOB.fullmatch(glob)
-        )
-        return (
-            None if any(not glob.startswith(prefixes) for glob in self.lifted) else []
-        )
+        # Without names, one pattern of literal text and '*' proves full
+        # coverage if it matches a default's own text: only its '*' can absorb
+        # a '*' there. '?' and classes are not taken as proof.
+        proofs = tuple(g for g in self.requested if not {"?", "["} & set(g))
+        covered = all(first_matching_glob(glob, proofs) for glob in self.lifted)
+        return [] if covered else None
 
 
 #: A library with no hold-repair-only default: nothing to toggle.

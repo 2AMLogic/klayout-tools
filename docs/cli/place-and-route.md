@@ -6036,7 +6036,7 @@ is lifted while hold is repaired:
 
 | Step | `HB*` cells |
 |---|---|
-| `global_placement`, `repair_design`, `clock_tree_synthesis`, setup repair | excluded |
+| `global_placement`, `repair_design`, `clock_tree_synthesis`, setup repair | excluded (see `library.cts_buffer` below) |
 | Hold repair in `place` and `cts` | allowed |
 | `route`, and both `--eco` sessions | excluded |
 
@@ -6055,6 +6055,11 @@ set_dont_use {HB*xp*_ASAP7*}
 `cts` lifts it the same way around its following `repair_timing -hold`. A run
 with no clock repairs no timing, so nothing is lifted there.
 
+- **`library.cts_buffer` overrides the default.** Clock-tree synthesis uses
+  the buffer you name even though it is excluded, so
+  `"cts_buffer": "HB4xp67_ASAP7_75t_R"` puts that cell on the clock tree. The
+  request is accepted and `effective` still lists the default. If your own
+  `library.dont_use` covers the buffer, the request is rejected.
 - **Your patterns stay in force.** `library.dont_use` is applied again inside
   the lift, so `["HB*"]` or `["HB1xp67_ASAP7_75t_R"]` keeps those cells out of
   hold repair too. Listing the default's own pattern, `HB*xp*_ASAP7*`, turns
@@ -6068,9 +6073,11 @@ In `cell_exclusions`, the default appears in `library_defaults` and
 `effective`, and `lifted_for_hold_repair` (present for these three libraries
 only) lists the lifted defaults that match at least one Liberty cell your
 patterns do not. It is `[]` when there is no such cell. If klt cannot establish
-the Liberty cell list, the field is `null` unless the requested patterns already
-prove full exclusion, as with `["HB*"]`. A cell matching one of your patterns
-stays excluded even when a default listed there also matches it.
+the Liberty cell list, the field is `[]` only when one of your patterns, made of
+literal text and `*`, covers the whole default, as with `["HB*"]` or
+`["HB*xp*"]`. Otherwise it is `null`, including for a `?` or `[...]` pattern
+that does cover it. A cell matching one of your patterns stays excluded even
+when a default listed there also matches it.
 
 The field compares klt's pattern lists with cell names only. It does not read
 the Liberty's own `dont_use` attribute: a cell the library marks

@@ -381,6 +381,39 @@ def test_tap_gap_still_counts_an_over_wide_hold_buffer(tmp_path, name):
     assert excluded.instantiated_masters == instantiated
 
 
+@pytest.mark.parametrize("name", _NAMES)
+def test_explicit_hold_buffer_as_clock_buffer_overrides_the_default(tmp_path, name):
+    """CTS builds the tree from the master it is given, excluded or not."""
+    buffer = "HB4xp67_ASAP7_75t_R"
+    library = _library(name, cts_buffer=buffer)
+    lines = _lines(name, "cts", library=library)
+    [cts] = [line for line in lines if line.startswith("clock_tree_synthesis ")]
+    assert f"-root_buf {buffer} -buf_list {buffer} " in cts
+    # The default is still in force where CTS runs.
+    assert _replay(lines[: lines.index(cts) + 1])[1] == _ALL
+
+    liberty = tmp_path / "cells.lib"
+    liberty.write_text(
+        'library (test) {\n  cell ("BUFx2_ASAP7_75t_R") { }\n'
+        f'  cell ("{buffer}") {{ }}\n}}\n'
+    )
+
+    def fields(**extra):
+        return cell_exclusion_fields(
+            name,
+            {**library, **extra},
+            str(liberty),
+            error_cls=pnr.PlaceAndRouteError,
+        )
+
+    assert fields() == {}
+    block = fields(dont_use=["BUFx2_*"])["cell_exclusions"]
+    assert block["effective"] == [_PATTERN, "BUFx2_*"]
+    # The caller's own list, unlike the default, may not cover the buffer.
+    with pytest.raises(pnr.PlaceAndRouteError, match="excludes the active CTS buffer"):
+        fields(dont_use=["HB*"])
+
+
 @pytest.mark.parametrize(
     ("requested", "effective", "lifted"),
     [
@@ -419,7 +452,19 @@ def test_cell_exclusions_reports_what_hold_repair_lifts(
 
 @pytest.mark.parametrize(
     ("requested", "lifted"),
-    [(_PATTERN, []), ("HB*", []), ("H*", []), ("HB1*", None), ("HB[1234]*", None)],
+    [
+        (_PATTERN, []),
+        ("HB*", []),
+        ("H*", []),
+        # Every name the default matches also matches these.
+        ("HB*xp*", []),
+        ("*ASAP7*", []),
+        ("HB1*", None),
+        ("HB*xp*_ASAP7", None),
+        # Not taken as proof, though the first of these two does cover it.
+        ("HB?*", None),
+        ("HB[1234]*", None),
+    ],
 )
 def test_cell_exclusions_with_unreadable_liberty_cell_list(tmp_path, requested, lifted):
     liberty = tmp_path / "cells.lib"

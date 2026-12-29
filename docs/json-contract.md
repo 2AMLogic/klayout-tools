@@ -1468,9 +1468,10 @@ patterns in `effective` that hold repair lifts and that match at least one
 Liberty cell the request's own patterns do not. It is an overlap of klt's
 pattern lists, not a promise that the resizer can use the cell: the Liberty's
 own `dont_use` attribute is not read. The value is `[]` if there is no such
-cell, including when the requested patterns prove full exclusion. If the
-Liberty cell list cannot be established and the answer depends on it, the value
-is `null`.
+cell. If the Liberty cell list cannot be established, the value is `[]` only
+when a single requested pattern, made of literal text and `*`, covers the whole
+default (`HB*`, `HB*xp*`), and `null` otherwise, including for a `?` or `[...]`
+pattern that does cover it.
 An additive field with no `schema_version` bump.
 Per-verb details: [`docs/cli/synthesize.md`](cli/synthesize.md) and
 [`docs/cli/place-and-route.md`](cli/place-and-route.md).
