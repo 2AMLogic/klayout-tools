@@ -23,6 +23,7 @@ def _fixture(
     pin_source="labels",
     hierarchical=False,
     rails=("VDD", "VSS"),
+    macro_name="RAM",
 ):
     layout = _draw_device(fins=3)
     top = layout.cell("TOP")
@@ -40,7 +41,7 @@ def _fixture(
                 kdb.Box(x - 8, y - 8, x + 8, y + 8)
             )
             top.shapes(layout.layer(layer, 251)).insert(kdb.Text(name, kdb.Trans(x, y)))
-    master = layout.create_cell("RAM")
+    master = layout.create_cell(macro_name)
     # A nested transistor must disappear even when the LEF supplies every pin.
     core = layout.create_cell("BIT")
     bit_layout = _draw_device(fins=2)
@@ -84,7 +85,10 @@ def _fixture(
     }
     if pin_source in ("lef", "both"):
         path = _write_macro_lef_with_ports(
-            tmp_path / "macro.lef", "RAM", lef_boxes, layers=dict.fromkeys(PINS, "M1")
+            tmp_path / "macro.lef",
+            macro_name,
+            lef_boxes,
+            layers=dict.fromkeys(PINS, "M1"),
         )
         spec["abstract_cell_lef"] = [str(path)]
     return spec
@@ -99,9 +103,10 @@ def _compare(
     hints=None,
     edit=None,
     rails=("VDD", "VSS"),
+    macro_name="RAM",
     **kwargs,
 ):
-    spec = _fixture(tmp_path, rails=rails, **kwargs)
+    spec = _fixture(tmp_path, rails=rails, macro_name=macro_name, **kwargs)
     if edit:
         layout = kdb.Layout()
         layout.read(spec["file"])
@@ -110,16 +115,17 @@ def _compare(
     cdl = tmp_path / "lib.cdl"
     cdl.write_text(
         _CELL_CDL.format(n=nfin)
-        + ".SUBCKT RAM VSS B VDDPE A\n.ENDS\n"
+        + f".SUBCKT {macro_name} VSS B VDDPE A\n.ENDS\n"
         + (f".SUBCKT AUX {extra_pin} VDD\n.ENDS\n" if extra_pin else "")
     )
     verilog = tmp_path / "top.v"
+    macro_token = macro_name if macro_name.isidentifier() else f"\\{macro_name}"
     high, low = rails
     verilog.write_text(
         f"module TOP(S,G,D,REQ,ACK,{high},{low});\n"
         f"input S,G,REQ,ACK,{high},{low}; output D;\n"
         " MYN u0 (.G(G), .D(D), .S(S), .VSS(vsubs));\n"
-        f" RAM u1 (.B(ACK), .A(REQ), .VDDPE({high}), .VSS({low}));\n"
+        f" {macro_token} u1 (.B(ACK), .A(REQ), .VDDPE({high}), .VSS({low}));\n"
         + (f" AUX u2 (.{extra_pin}(VSS), .VDD(VDD));\n" if extra_pin else "")
         + "endmodule\n"
     )
@@ -205,6 +211,18 @@ def test_other_unabstracted_stub_still_withholds_power(tmp_path, pin):
     assert report["power_connectivity"]["status"] == "unchecked"
     assert f"AUX ({pin}, VDD)" in report["power_connectivity"]["reason"]
     assert "RAM" not in report["power_connectivity"]["reason"]
+
+
+@pytest.mark.parametrize("normalize_stacks", [False, True])
+def test_automatic_flatten_keeps_literal_macro_name(tmp_path, normalize_stacks):
+    report = _compare(
+        tmp_path,
+        macro_name="RAM[0]",
+        options={"normalize_stacks": normalize_stacks},
+    )
+    assert report["status"] == "match", report["mismatches"]
+    assert report["power_connectivity"]["status"] == "match"
+    assert "(RAM[0])" in report["power_connectivity"]["reason"]
 
 
 def test_missing_pin_source_reports_the_selected_master(tmp_path):

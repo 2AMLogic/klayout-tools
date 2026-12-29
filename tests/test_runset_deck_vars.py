@@ -1,10 +1,10 @@
 """The ``klayout-runset`` engines share one ``deck_vars`` validator (issue
 #7952).
 
-``klt lvs`` (``lvs_runset._parse_deck_vars``) and ``klt extract`` / ``klt pex``
-(``extract_runset_flags.parse_deck_vars``) each used to carry its own copy of
-the normalisation loop and of the five engine-owned ``-rd`` names, and ``klt
-pdk decks`` reads the LVS copy to hide those names from a runset's listed
+``klt lvs`` (``lvs_runset_reference._parse_deck_vars``) and ``klt extract`` /
+``klt pex`` (``extract_runset_flags.parse_deck_vars``) each used to carry its own
+copy of the normalisation loop and of the five engine-owned ``-rd`` names, and
+``klt pdk decks`` reads the LVS copy to hide those names from a runset's listed
 globals. Every case below runs the same input through both callers, so the
 shared policy is proved at each verb's own entry point -- and each verb still
 raises its own error class, with the wording its callers already parse.
@@ -24,7 +24,13 @@ from typing import Any, NamedTuple
 import pytest
 
 from helpers.lvs_runset_fixtures import request as _request
-from klayout_tools import extract_runset, extract_runset_flags, lvs_runset, pex_runset
+from klayout_tools import (
+    extract_runset,
+    extract_runset_flags,
+    lvs_runset,
+    lvs_runset_reference,
+    pex_runset,
+)
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_spef import ExtractError
 from klayout_tools.lvs import LvsError, run_lvs
@@ -45,7 +51,7 @@ class Caller(NamedTuple):
 CALLERS = [
     pytest.param(
         Caller(
-            lvs_runset._parse_deck_vars,
+            lvs_runset_reference._parse_deck_vars,
             LvsError,
             "request.deck_vars must be a JSON object of name -> value",
             "deck_vars may not set '{name}': the klayout-runset engine sets "

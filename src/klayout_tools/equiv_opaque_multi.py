@@ -17,7 +17,7 @@ from typing import Any
 
 from .equiv_errors import EquivError
 from .equiv_opaque_interface import DesignDump, Interface
-from .equiv_opaque_parameters import CUT_FIELD
+from .equiv_opaque_parameters import CUT_FIELD, TWO_STATE_HINT
 from .equiv_opaque_pins import _downstream, _resolved, _transparent, _wire_sources
 
 #: An ``opaque_cut`` element, matched with :meth:`fullmatch`: a *flattened*
@@ -203,7 +203,7 @@ def check_cross_wires(
                         "logic or a register. The macro may observe a released "
                         "('z') or unknown value there, which the two-state proof "
                         "cannot compare. Wire macro to macro directly, or remove "
-                        "the cut"
+                        f"the cut{TWO_STATE_HINT}"
                     )
     return wires
 

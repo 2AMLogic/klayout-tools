@@ -16,7 +16,7 @@ from .lvs_composite_reference import appending, check_binding
 from .lvs_coverage import _implausible_dimensions
 from .lvs_crash_diagnostics import crash_stage
 from .lvs_finfet_power import ungraded_device_less_cells
-from .lvs_flatten import resolved_keep, root_selected_circuit
+from .lvs_flatten import flatten_reference
 from .lvs_gate_level_preparation import (
     _apply_gate_level_steps,
     _GateLevelPreparation,
@@ -28,6 +28,7 @@ from .lvs_progress import REFERENCE_PREPARATION, staged
 from .lvs_reference_parameters import reference_parameter_report
 from .lvs_source_cards import SourceCard, apply_source_cards
 from .netlist_normalize import sim_model_classes
+from .netlist_normalize_scan import spice_name_key
 
 
 class _ReferenceStage(NamedTuple):
@@ -58,26 +59,8 @@ class _ReferenceStage(NamedTuple):
     #: library cells beneath the top, read before any flatten -- ``[]`` off
     #: the FinFET gate-level route, where nothing grades them.
     ungraded_cells: list[dict[str, Any]]
-
-
-def _flatten_reference(
-    netlist: Any,
-    top: str | None,
-    flatten: bool | list[str],
-    layout_netlist: Any,
-    gate_level: bool,
-) -> dict[str, Any] | None:
-    """Make a selected interior circuit the root before inlining its descendants.
-
-    Issue #9935: a boolean ``flatten`` spares the pin-only stubs that pair
-    with the layout's abstracted black boxes (``resolved_keep``)."""
-    root_selected_circuit(netlist, top)
-    return _lvs._flatten_netlist_safely(
-        netlist,
-        "reference",
-        keep=resolved_keep(flatten, netlist, layout_netlist, gate_level),
-        top=top,
-    )
+    #: Active declarations in the expanded FinFET reference for deferred flattening.
+    expanded_subckts: frozenset[str]
 
 
 @crash_stage("reference read")
@@ -181,6 +164,10 @@ def _read_reference_stage(
     # Issue #9183: every card `reference.source_cards` removed from the
     # reference text, filled by the read below.
     reference_source_card_records: list[SourceCard] = []
+    # A nested CDL call can survive conversion without its definition. Collect
+    # headers from the converted, top-selected file that KLayout actually reads.
+    expanded = reference_form == "gate-level-verilog" and opts.finfet_layout
+    headers: list[tuple[str, str]] = []
     # Issue #10538: record which instance parameters the conversion of a
     # `subckt-call` reference reads from each card it converts.
     with recording() as converted_cards, appending(composite):
@@ -207,6 +194,9 @@ def _read_reference_stage(
             gate_level_converted=converted_text,
             finfet=opts.finfet_layout,
             finfet_top=reference_spec.get("top"),
+            subckt_headers=headers
+            if expanded and opts.flatten_reference is True
+            else None,
             mos_flavour_classes=opts.compare_mos_flavour,
             source_cards=opts.source_cards,
             source_card_records=reference_source_card_records,
@@ -253,7 +243,8 @@ def _read_reference_stage(
         converted_cards, reference_form, opts.strict_reference_parameters
     )
 
-    if reference_form == "gate-level-verilog" and opts.finfet_layout:
+    expanded_subckts = frozenset(spice_name_key(name) for name, _ in headers)
+    if expanded:
         # Issue #4462: the expanded reference carries the cells' own rails, so
         # only the port-alias join applies (no stub power report / prune).
         gate_level_port_alias_warnings.extend(
@@ -374,19 +365,21 @@ def _read_reference_stage(
             opts.supply_nets,
             include_all=bool(layout_abstracted_cells),
         )
-        if reference_form == "gate-level-verilog" and opts.finfet_layout
+        if expanded
         else []
     )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
     # layout has been normalised against this netlist
     # (`lvs_layout_stage._stack_normalise`).
     if opts.flatten_reference and not opts.normalize_stacks:
-        reference_flatten_warning = _flatten_reference(
+        reference_flatten_warning = flatten_reference(
             reference_netlist,
             reference_spec.get("top"),
             opts.flatten_reference,
             layout_netlist,
             gate_level=gate_level_form == "gate-level-verilog",
+            supply_nets=opts.supply_nets,
+            expanded_subckts=expanded_subckts,
         )
         if reference_flatten_warning is not None:
             flatten_warnings.append(reference_flatten_warning)
@@ -413,6 +406,7 @@ def _read_reference_stage(
         reference_parameter_coverage=parameters.coverage,
         gate_level_form=gate_level_form,
         ungraded_cells=ungraded_cells,
+        expanded_subckts=expanded_subckts,
     )
 
 

@@ -6,11 +6,12 @@ refused by name, never extracted as a silently smaller netlist.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from ._annotation import is_reserved_annotation_layer
 from ._layout import cells_in_hierarchy
+from .extract_base import ExtractError
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -162,3 +163,49 @@ def _validate_hierarchical_request(
             "annotation geometry the flat path models and this path does not: "
             f"{joined} -- omit layout.hierarchical to extract flat"
         )
+
+
+def _normalize_hierarchical_cells(
+    hierarchical_cells: Sequence[str],
+    *,
+    parasitics: bool,
+    subcircuit_cell: str | None,
+    abstract_cell_patterns: tuple[str, ...],
+    abstract_cell_lef_paths: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Normalize ``--hierarchical-cells`` (issue #2722) to a sorted, de-duped
+    tuple (``()`` when omitted) and reject the option combinations it does
+    not support -- before the extraction engine runs."""
+    names = tuple(sorted({name.strip() for name in hierarchical_cells}))
+    if not hierarchical_cells:
+        return ()
+    if not all(names) or not names:
+        raise ExtractError("--hierarchical-cells was given an empty cell name")
+    from .extract_hierarchy import HierarchyError, reject_unsupported_combinations
+
+    try:
+        reject_unsupported_combinations(
+            parasitics=parasitics,
+            subcircuit_cell=subcircuit_cell,
+            abstract_cell_patterns=abstract_cell_patterns,
+            abstract_cell_lef_paths=abstract_cell_lef_paths,
+        )
+    except HierarchyError as exc:
+        raise ExtractError(str(exc)) from exc
+    return names
+
+
+def _validate_hierarchical_selection(
+    layout: Any, top_cell: Any, names: tuple[str, ...]
+) -> None:
+    """Validate ``--hierarchical-cells`` against the live hierarchy (absent /
+    top / unreachable) before any extraction work (issue #2722).
+    No-op when the option was omitted."""
+    if not names:
+        return
+    from .extract_hierarchy import HierarchyError, validate_selection
+
+    try:
+        validate_selection(layout, top_cell, names)
+    except HierarchyError as exc:
+        raise ExtractError(str(exc)) from exc

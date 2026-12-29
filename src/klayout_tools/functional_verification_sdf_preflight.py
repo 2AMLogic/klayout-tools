@@ -38,6 +38,7 @@ from .functional_verification_sdf_instance import (
     _non_ansi_gate_level_chunk,
     _reject_sdf_unresolvable_scopes,
 )
+from .functional_verification_sdf_internal_bus import _reject_sdf_internal_bus_delays
 from .functional_verification_sdf_rename import _sdf_divider, _split_sdf_path
 from .functional_verification_sdf_steps import _bus_input_port_names
 from .sdf_syntax import mask_comments
@@ -54,12 +55,14 @@ def _reject_unannotatable_sdf(
     abort ``vvp`` rather than read as a request error: an escaped-divider
     pin/port in an ``INTERCONNECT`` (#1890; an *instance* of that shape is
     renamed instead, #2897), an SDF rooted below the annotation scope
-    (#4521), an endpoint naming an instance the netlist lacks (#3740), and
+    (#4521), an endpoint naming an instance the netlist lacks (#3740); a
+    delay on an internal bus bit, which never annotates (#11977); and
     ``request.parameters``, whose override would silently target the
     generated wrapper instead of the real DUT (#1056)."""
     _reject_sdf_escaped_divider_interconnects(snapshot)
     _reject_sdf_mis_scoped_top_cell(snapshot, sources, hdl_toplevel, sdf.get("scope"))
     _reject_sdf_unresolvable_scopes(snapshot, sources, hdl_toplevel, sdf.get("scope"))
+    _reject_sdf_internal_bus_delays(snapshot, sources, hdl_toplevel, sdf.get("scope"))
     if parameters:
         raise FunctionalVerificationError(
             "request.parameters cannot currently be combined with "

@@ -37,8 +37,11 @@ A ``match`` is derived only when every input that could refute it holds:
   rails floating under names the allowlist does not cover are never counted.
 * and the compare accounts for the device-less reference cells. With explicit
   abstraction, every such cell must survive on both sides with the same named
-  interface. Otherwise :func:`ungraded_device_less_cells` identifies the
-  device-less cells with non-rail pins whose supplies remain unverified.
+  interface. Otherwise :func:`ungraded_device_less_cells` lists the cells
+  with no device and at least one pin filed as neither a rail
+  (:data:`klayout_tools.verilog_netlist.RAIL_PIN_NAMES`) nor an entry of
+  ``options.supply_nets`` (issue #11263). An ungraded cell keeps the verdict
+  ``unchecked``, with a ``reason`` naming each cell and its pins.
 
 Any input not holding leaves the ``unchecked`` block exactly as
 ``lvs_reference_stage`` wrote it, byte-identical -- including its reason --
@@ -54,7 +57,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from .lvs_base import POWER_STATUS_MATCH
-from .verilog_netlist import _RAIL_PIN_NAMES
+from .verilog_netlist import RAIL_PIN_NAMES
 
 
 def paired_supply_names(
@@ -118,7 +121,7 @@ def ungraded_device_less_cells(
     A cell is listed when its **expansion** -- itself and, recursively, every
     circuit it instantiates -- holds no device, and it declares at least one
     pin that is neither a rail name
-    (:data:`klayout_tools.verilog_netlist._RAIL_PIN_NAMES`, the pins
+    (:data:`klayout_tools.verilog_netlist.RAIL_PIN_NAMES`, the pins
     ``convert_gate_level_verilog_expanded`` ties to the module-level net of
     the same name) nor an entry of ``supply_nets`` (the resolved
     ``options.supply_nets`` allowlist, compared case-insensitively like
@@ -150,7 +153,7 @@ def ungraded_device_less_cells(
             continue
         pins = [pin.name() for pin in circuit.each_pin()]
         if include_all or any(
-            pin.upper() not in _RAIL_PIN_NAMES and pin.upper() not in supplies
+            pin.upper() not in RAIL_PIN_NAMES and pin.upper() not in supplies
             for pin in pins
         ):
             ungraded.append({"cell": circuit.name, "pins": pins})

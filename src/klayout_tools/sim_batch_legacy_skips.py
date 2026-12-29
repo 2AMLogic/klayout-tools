@@ -105,10 +105,6 @@ def restore_record(
         # leftover checkpoint.json said about them (issue #10653).
         checkpoint.worker_models_lib = libraries
         checkpoint.worker_ngspice_init = inits
-        print_diagnostic(
-            f"klt sim: --resume reused all {len(corners)} unit(s) of a "
-            f"completed run from {path}; nothing submitted"
-        )
         return version, remote, history
     recovered = [(u, c) for u, c in ran.items() if u not in pre_completed]
     pre_completed.update(recovered)

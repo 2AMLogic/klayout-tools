@@ -249,11 +249,14 @@ def test_absent_at_every_corner_rolls_up_inconclusive_not_absent(tmp_path, monke
     assert doc["status"] == "inconclusive"
 
 
-def test_fail_on_diagnostic_still_distrusts_the_whole_corner(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code", ["measurement_absent", "transient_op_recovery"])
+def test_fail_on_diagnostic_still_distrusts_the_whole_corner(
+    tmp_path, monkeypatch, code
+):
     """The sibling exemption is for the opt-in alone. A corner-wide
     disqualification keeps pulling its grade onto every measurement."""
     stub_engine(monkeypatch, STEPPING_LOG)
-    options = {"fail_on_diagnostic": ["measurement_absent"]}
+    options = {"fail_on_diagnostic": [code]}
     doc = json.loads(
         archive(
             tmp_path, write_request(tmp_path, [OPTED, OTHER], options=options)
@@ -263,8 +266,9 @@ def test_fail_on_diagnostic_still_distrusts_the_whole_corner(tmp_path, monkeypat
     corner = _corner(doc)
     assert corner["status"] == "inconclusive"
     codes = [d["code"] for d in corner["diagnostics"]]
-    assert sim.INCONCLUSIVE_DIAGNOSTIC_CODE in codes
-    assert sim_on_absent.UNEVALUATED_DIAGNOSTIC_CODE in codes
+    assert codes.count(code) == 1
+    assert codes.index(code) < codes.index(sim_on_absent.UNEVALUATED_DIAGNOSTIC_CODE)
+    assert codes[-1] == sim.INCONCLUSIVE_DIAGNOSTIC_CODE
     assert _by_name(doc, "tcross")["status"] == "inconclusive"
     assert _by_name(doc, "other")["status"] == "inconclusive"
 

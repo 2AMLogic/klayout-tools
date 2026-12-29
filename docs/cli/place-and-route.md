@@ -873,7 +873,10 @@ then reports the post-repair violation count (`antenna_violation_count`)
 before `write_def`, and writes the per-pin detail behind it (see "Which pins
 violate" below). The stage also writes `<top>_route.guide`, its as-built
 global-route guides (issue #11364): a DEF carries no guides, and this is the
-file `--eco` reads back with a routed DEF.
+file `--eco` reads back with a routed DEF. Each `detailed_route` pass keeps a
+checkpoint ODB as soon as it returns, so a failing reroute leaves the earlier
+passes on disk (issue #11979; see
+[Checkpoints inside the route stage](#checkpoints-inside-the-route-stage-issue-11979)).
 
 ## Resuming an interrupted run (`--resume`, issue #4411)
 
@@ -901,9 +904,12 @@ resumes can reuse the new checkpoints and their recorded scans.
 
 The input hash covers the previous stage's hash (so a change invalidates all
 later stages), the request document except `target_stage`, `threads`,
-`stage_timeout_s`, `pin_audit_timeout_s`, `fail_on_skipped_lef_rule` and the `post_route_spef`
+`stage_timeout_s`, `pin_audit_timeout_s`, `fail_on_skipped_lef_rule`, the `post_route_spef`
 pass's own keys (`post_route_spef`, `post_route_sdf`,
-`post_route_sdf_time_unit`), the stage's generated Tcl script text, and the content hashes of the netlist, tech/cell
+`post_route_sdf_time_unit`) and the two antenna-repair keys
+(`max_antenna_repair_iterations`, `antenna_repair_ratio_margin`; issue #11979 -- no
+stage before `route` reads them, and the `route` stage's own script names them, so
+that stage's record still follows them), the stage's generated Tcl script text, and the content hashes of the netlist, tech/cell
 LEF, liberty, and any macro LEF/liberty. For the `floorplan` stage of a
 `def`-method floorplan it also covers the DEF at `floorplan.def_path`
 (issue #10279): the request and the Tcl name only its pathname, so without
@@ -936,7 +942,8 @@ Before resuming after a kill, check the newest
   response has no `resume` field.
 * The response gains an optional `resume` object, present only under
   `--resume`: `{"resumed_stages": ["floorplan", "place", ...]}` (empty when
-  nothing was reusable). All other fields have the same shape and, for
+  nothing was reusable), plus `route_checkpoint: <pass>` when the run gave
+  `--route-checkpoint <pass>` (issue #11979). All other fields have the same shape and, for
   reused stages, the same values as an uninterrupted run (`engine_logs`
   entries of reused stages are the recorded ones).
 * Refused with a clear error (exit 1): `--resume` together with
@@ -953,7 +960,142 @@ Before resuming after a kill, check the newest
   `<top>_post_route_progress.json` naming it: see [Passes, progress lines and the record
   file](#passes-progress-lines-and-the-record-file-issue-10927). `--resume`
   re-enters at the merge.
-* Out of scope: resuming inside a stage, and the `--backend batch` path.
+* Inside the `route` stage, each completed `detailed_route` pass is a
+  checkpoint of its own, and `--resume --route-checkpoint <pass>` finishes the
+  stage from one: see [Checkpoints inside the route stage](#checkpoints-inside-the-route-stage-issue-11979)
+  below. Out of scope: resuming inside any other stage, and the `--backend batch` path.
+
+### Checkpoints inside the route stage (issue #11979)
+
+The `route` stage runs `global_route`, the initial `detailed_route` and each
+`repair_antennas`/reroute pair in one OpenROAD script, and writes its DEF,
+netlist and ODB only at the end. A reroute that does not converge, or a run
+`stage_timeout_s` stops, therefore used to discard a completed initial route
+-- reported at 0 violations after about 35 minutes, with the only way out a
+rerun from the CTS checkpoint with `max_antenna_repair_iterations: 0`.
+
+Now every `detailed_route` pass of the stage keeps a checkpoint as soon as it
+returns, before the next `repair_antennas` or `detailed_route` starts --
+with `max_antenna_repair_iterations: 0` too:
+
+| File | Meaning |
+| --- | --- |
+| `<top>_route_pass_<i>.odb` | The design as pass `i` left it: placement, global-route guides and the detailed wiring. No fillers, none of the end-of-stage reports. `<top>_route_drc.rpt`'s pass is the last one. |
+| `<top>_route_pass_<i>_drc.rpt` | That pass's `detailed_route -output_drc` report (`<top>_route_drc.rpt` for the last pass), so its distinct violation count is on disk with it. |
+| `<top>_route_checkpoints.json` | The record: `schema` `klt.place_and_route.route_checkpoints/1`, the `input_hash` the checkpoints are bound to, a `status` (`running` until the engine returned, then `complete` or `failed`) and `checkpoints[]`, the completed passes in order. |
+
+The script writes each checkpoint through `<top>_route_pass_<i>.odb.tmp` and
+renames it into place, so a file at the final name is complete and an
+interrupted write is only ever the `.tmp`. The engine's `write_db`/`read_db`
+carry the global-route guides and the routing (ORFS's own `detail_route.tcl`
+loads a routed-by-global-routing ODB through `read_db` in a separate process
+before `detailed_route` and `repair_antennas`), which the live tests below
+confirm. Each checkpoint costs one `write_db` of the design and the disk for
+one ODB; the per-pass files stay after a successful run. A route launch
+deletes an earlier run's `*_route_pass_*` files and record first, so a rerun
+never reports a checkpoint it did not write -- the `KLT_RETRY_BLOCKED_GCELL`
+detour retry, which runs the whole route script again, included: the script's
+own per-pass `file delete -force` clears the first attempt's. A checkpoint
+never counts as a completed `route` stage: no `<top>_route.commit.json`,
+`def_path` or `odb_path` points at one unless the finishing steps ran.
+
+**Where they are reported.** On success the `route` entry of `stages[]`
+carries `route_checkpoints` (also printed by `--format text`), replayed by a
+`--resume` that reuses the stage:
+
+```json
+"route_checkpoints": [
+  {"pass_index": 0, "odb_path": "/abs/.klt/place-and-route/top_route_pass_0.odb",
+   "drc_report_path": "/abs/.klt/place-and-route/top_route_pass_0_drc.rpt",
+   "drc_violation_count": 0},
+  {"pass_index": 1, "odb_path": "/abs/.klt/place-and-route/top_route_pass_1.odb",
+   "drc_report_path": "/abs/.klt/place-and-route/top_route_drc.rpt",
+   "drc_violation_count": null}
+]
+```
+
+| `route_checkpoints[]` field | Type | Meaning |
+| --- | --- | --- |
+| `pass_index` | integer | The `detailed_route` pass: `0` the initial route, `1..` each antenna-repair reroute. |
+| `odb_path` | string | The checkpoint ODB. |
+| `drc_report_path` | string | That pass's `detailed_route -output_drc` report. |
+| `drc_violation_count` | integer \| null | Distinct violations in that report, counted as `route_drc_violation_count` is; `null` when it is unreadable. |
+
+The stage entry of a run whose route stage failed carries nothing (the run
+has no report); the error does. A route stage that exits nonzero, or is
+stopped by `stage_timeout_s`, adds `error.route_checkpoints` to the envelope
+with the same entries and ends `error.message` with a `--` clause naming
+each:
+
+```
+... -- completed detailed_route checkpoint(s) on disk: pass 0 (0 DRC violations) /abs/.klt/place-and-route/top_route_pass_0.odb; finish the route stage from one without repeating the earlier passes: klt place-and-route <request> --resume --route-checkpoint <pass>
+```
+
+A route failure with no completed pass adds `error.route_checkpoints: []` and
+no clause, so the message is unchanged. After a `SIGKILL` nothing is written
+by `klt`: the record still says `running`, and each `<top>_route_pass_<i>.odb`
+on disk is a completed pass (a `.odb.tmp` beside it is a write that was
+interrupted). The [retained log](#retained-openroad-logs) carries a flushed
+`KLT_ROUTE_CHECKPOINT pass=<i> <path>` line per checkpoint. With
+`--backend batch` the per-pass files reach `outputs/` with the stage
+directory on a failure or at the job ceiling, as the other partial artifacts
+do (issue #11572).
+
+**Resuming from a checkpoint.** `--route-checkpoint <pass>` with `--resume`
+finishes the `route` stage from pass `<pass>`'s checkpoint instead of routing
+again:
+
+```
+klt place-and-route request.json --resume --route-checkpoint 0
+```
+
+The session reads the checkpoint with `read_db` in place of the CTS ODB: no
+`global_route`, no row-rail redraw, no `detailed_route` up to `<pass>`. The
+repair passes after it and every finishing step -- guides, the antenna
+report, the unrouted-net count, filler placement, the metrics, `write_def`,
+`write_verilog`, the stage ODB -- run as before, the stage commits like any
+other (`resume.resumed_stages` lists the reused stages;
+`resume.route_checkpoint` is `<pass>`), and the DEF→GDS merge follows. With
+`max_antenna_repair_iterations: 0` in the request and `--route-checkpoint 0`
+no `detailed_route` runs at all: the checkpoint's own report becomes
+`<top>_route_drc.rpt`, and `route_drc_violation_count` reads it. The reporter's
+case is exactly that -- a clean initial route, a repair reroute that cannot
+converge -- without the 35-minute reroute.
+
+The record's `input_hash` must equal the current one, or the checkpoint is
+refused (exit 1) before anything runs: the binding is the previous stage's
+hash, the request without the keys the stage records already leave out (so
+editing `max_antenna_repair_iterations` or `antenna_repair_ratio_margin` keeps
+the earlier stage records *and* the checkpoint usable: a checkpoint after
+pass `i` does not depend on how many repair passes follow it or on their
+margin) and the input files' content hashes. A changed netlist, LEF, liberty,
+floorplan or seed refuses it. Also refused: a pass the request does not have
+(`--route-checkpoint 1` with `max_antenna_repair_iterations: 0`), no record
+on disk, and a record whose pass never completed (no `.odb`). A resumed run
+keeps only the pass it stands on: the other passes' files are deleted, and
+the passes after `<pass>` are written again.
+
+A resumed stage reports less of `congestion`, honestly: `global_route` did
+not run in the session, so `congestion.global_route` (and the overflow
+regions) are `null` with the usual `null_reasons`, and `congestion.detailed_route`
+-- the *first* pass's series -- is `null` too rather than mislabelling a
+later pass's; the interrupted run's retained log holds both. `warnings` says
+so. The antenna candidates block of a repaired pass is likewise absent.
+
+Refused: `--route-checkpoint` without `--resume`, with `--check`, `--from-def`
+or `--eco`, with a `target_stage` short of `route`, a negative pass, and with
+`--backend batch` (the job runs without the earlier run's directory).
+
+**Live verification** (OpenROAD `26Q3-1510-g6cb3f2b704`, sky130A, the
+[antenna-repair fixture](#antenna-repair-candidate-nets-and-a-failing-pass-issue-10015)
+of issue #10015: the initial route is clean and `repair_antennas` fails on
+`GRT-0232`). The failed run's `error.route_checkpoints` names pass 0 at 0
+violations; the request with `max_antenna_repair_iterations: 0` then finishes
+from that checkpoint with no `detailed_route` -- `status: "ok"`,
+`route_drc_violation_count: 0`, `antenna_violation_count: 1`, fillers placed,
+GDS written. With a 1 um macro `halo` (the repair succeeds), a stage resumed
+from pass 0 runs `repair_antennas` and its reroute on the checkpoint and ends
+with the full run's `route_drc_violation_count` and `antenna_violation_count`.
 
 ### Skipping the `post_route_spef` pass on resume (issue #11401)
 
@@ -2650,6 +2792,12 @@ The message names at most 20 candidates inline (`(+N more)` after); the
 object lists them all. A failure anywhere else in the route script — the
 initial `global_route` or `detailed_route`, the post-repair check — adds
 neither the clause nor the object: its message and envelope are unchanged.
+Every `detailed_route` pass that returned before the failure is a
+[checkpoint](#checkpoints-inside-the-route-stage-issue-11979) (issue #11979):
+the same error carries `error.route_checkpoints` and ends in a further `--`
+clause naming them, and `--resume --route-checkpoint 0` finishes the stage
+from the clean initial route instead of routing it again with
+`max_antenna_repair_iterations: 0`.
 
 **Congestion-report path.** `-congestion_report_file` now reaches
 `global_route` as a Tcl variable (`set klt_grt_congestion_report <path>`
@@ -6871,6 +7019,7 @@ uncapped.
 | `antenna_violations` | array\<object\> \| null | Additive field (issue #11119). The violating pins behind `antenna_violation_count`, worst first, at most 100: `{net, instance, pin, layer, check, ratio, limit}`. `[]` on a clean route; `null` before the `"route"` stage and whenever the list cannot be trusted. See "Which pins violate" above. |
 | `antenna_violation_entry_count` | integer \| null | Additive field (issue #11119). Total entries in the report; larger than the length of `antenna_violations` when that list was truncated. `null` exactly when the list is. |
 | `antenna_report_path` | string \| null | Additive field (issue #11119). The full post-repair `check_antennas` report, in the output directory. `null` before the `"route"` stage, or if no report was written. |
+| `route_checkpoints` | array\<object\> | Additive field (issue #11979), on the `route` entry of `stages[]` only and absent from the earlier entries: one `{pass_index, odb_path, drc_report_path, drc_violation_count}` per completed `detailed_route` pass, in pass order -- the per-pass checkpoints the stage keeps, each written before the next routing operation starts. Replayed by a `--resume` that reuses the stage; the error of a failed route stage carries the same list as `error.route_checkpoints`. See [Checkpoints inside the route stage](#checkpoints-inside-the-route-stage-issue-11979). |
 | `route_drc_violation_count` | integer \| null | The violation count from `detailed_route -output_drc <rpt>`'s own report (TritonRoute's routing-legality check — short/spacing/via/etc. violations, distinct from the antenna check above), counting distinct complete `(type, sources, bbox, layer)` records from the **final** routing pass. Identical repeated records count once; incomplete records count individually. `0` for a DRC-clean route (a real `-output_drc` report is a 0-byte file in that case, not absent). `null` before the `"route"` stage — no `detailed_route` call has run yet (issue #938). |
 | `worst_setup_slack_ns` / `worst_hold_slack_ns` | number \| null | The corner-swept worst-case setup/hold slack, the lowest `setup_slack_ns`/`hold_slack_ns` in `corners` — see "Multi-corner setup/hold sweep" below. Each covers every check on its side, as do the per-corner values it is the lowest of: `worst_setup_slack_ns` includes asynchronous **recovery** and `worst_hold_slack_ns` includes asynchronous **removal** (issue #10910). `null` before the `"route"` stage, or when a swept corner did not report the value; distinct from (and does not replace) `worst_slack_ns`, which stays the single nominal-corner value it has always been (issue #949). |
 | `max_transition_violation_count` / `max_capacitance_violation_count` | integer \| null | Additive fields (issue #1709). The **effective design-rule-check verdict** at the same swept corners as `worst_setup_slack_ns`/`worst_hold_slack_ns` above — how many pins violate whichever of the max-transition (OpenSTA `-max_slew`)/max-capacitance limit ends up tighter at those decks: the caller's own `constraints.max_transition_ns`/`.max_capacitance_pf` when given, or the loaded liberty deck's own per-pin limit otherwise — from `report_check_types ... -violators` run inside the sweep's own already-paid-for invocation. `0` on a design-rule-clean run (present-but-zero, like `route_drc_violation_count`); `null` before the `"route"` stage, `null` when `pdk.sweep_corners` explicitly sweeps zero corners, and `null` when the sweep output has no such report section (issue #11291: a report that never ran is not a measured zero). Reported whether or not `constraints.max_transition_ns`/`.max_capacitance_pf` were given. There is deliberately **no** `max_fanout_violation_count` — see "Design-rule-check verdict" below. |
@@ -6911,11 +7060,16 @@ uncapped.
 | `warnings` | array\<string\> | Additive field (issue #2086). Non-fatal conditions a caller must see before trusting this run's numbers; `[]` when there are none, never `null`. Today's producers are the power-delivery audit, the layer-map caveat (issue #4481: `layer_map.resolution == "none"`), the physical-only well overlap (issue #10203: `physical_only_well_overlap.status == "overlap"`, one entry per macro and master naming the count and the first overlap's extent, and pointing at `library.tapcell.row_cut_halo`), the tap and end-cap cells inside a macro `halo`/`keepout` blockage (issue #10925: `power.placed.tapcells_in_blockage` or `endcaps_in_blockage` nonzero, one entry naming both counts, stating that the blockage does not bind `tapcell`, and pointing at `library.tapcell.row_cut_halo`), the row-rail fallback caveat (issue #1985), the supply pins the `"floorplan"` stage left without a net or on the opposite rail (issue #10923: `power.unconnected_supplies.count` or `power.crossed_supplies.count` nonzero, one entry each, naming the count and a bounded sample of `<instance>/<pin>`, or a count unmeasured, naming the reason; like the pin-access caveat it is also written to stderr as the floorplan stage ends, so it is visible when a later stage fails), the Liberty-model caveat (issue #7411), the skipped technology-LEF rules (issue #10982: one entry, when `lef_rule_coverage.skipped_rules` is non-empty, naming them and pointing to the coverage block), the unresolved engine version (issue #10155: `engine_version` is `null` either because no stage log opened with the `OpenROAD <version>` banner and the `openroad -version` probe failed, timed out or printed no version — `engine version unresolved: …` — or because the stage logs name more than one build — `engine version mixed: …`, naming each build and its stage scripts; one entry, appended last, so a driver can refuse a report that does not name a single engine. A `--check --rerun` excludes `engine_version` but not `warnings`, so a fresh run that cannot name its engine where the committed one could shows this entry as drift) and the pin-access caveat (issue #10010: the signal range closes every layer between itself and the cells' pin layer; unlike the others it is also written to stderr **before** the first stage runs, so it is visible when `detailed_route` aborts), the tap-cell gap caveat (issues #10883 and #11917: a `request.power` run whose tap pitch leaves a gap narrower than instantiated or selectable standard-cell masters; it is written to stderr before the first stage runs too, so it is visible when the `place` stage's legalizer aborts, and a `--format json` failure then carries it as `error.tap_gap_risk`, issue #11402 — see "Masters wider than the tap-cell gap"), the below-minimum signal range (issue #10008: `library.route_layers` includes a layer below the platform's minimum signal layer; also written to stderr before the first stage) and the clock findings — the skipped passes of an unconstrained run (issue #5672), the registers no declared clock reaches (issue #10034) and a generated clock's own feedback path, changed by its tree or still violated after repair (issue #10098): a run with no `request.power` (0 tapcells, 0 PDN, 0 fillers), a run whose *supplied* `request.power` produced an incomplete grid, a run whose `power.row_rail.emitted` is `true`, and a run where any stage's Liberty read discarded a timing model (`[WARNING STA-1253]`/`[WARNING STA-1311]`, deduplicated across stages) all warn here — the first two quoting the measured counts, the third stating that the row-rail fallback's horizontal rails are not a complete PDN, the fourth stating that timing groups without a delay model were discarded so the timing numbers may omit the paths launched through them (typically every register-launched path), and the fifth naming the closed layer, an example pin and the range that restores pin access. The macro pin gap warning (issue #10486) adds one entry per gap whose wired macro pins outnumber its routing tracks, naming the edges, the gap in whole GCell rows or columns and the track count; it is written to stderr when the floorplan stage finishes, so it is visible when the route later fails (see "Macro pin gaps"). This is a warning, not a refusal — `status` stays `"ok"` and the exit code stays `0`; the same strings are also written to **stderr** by the CLI in both `--format json` and `--format text`, so stdout stays a single parseable document. See "Measured power delivery" and "Row-rail fallback" below, and `sta.md`'s "Liberty model warnings" for the per-corner `liberty_warnings` block `klt sta` carries. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `netlist`, with `input.role: "netlist"` (issue #2027 — this verb pins the gate-level netlist it placed, never a layout stream). |
 
-For a Sky130 HD run with an explicit PDN, `power.library_rail_labels` maps
-the library's VPWR and VGND labels to the configured net names when the
-applied global-connect pin rules establish both bindings unambiguously.
-An inconclusive custom pattern yields `null`. This mapping lets
-`klt erc --pnr-response` generate supply aliases from a saved response.
+For a run with an explicit PDN on `sky130_fd_sc_hd`, either gf180mcu 5 V
+library, `sg13g2_stdcell`, `sg13cmos5l_stdcell` or an ASAP7 RVT library,
+`power.library_rail_labels` (additive; issue #11813 extended it past
+Sky130 HD) maps the library's own rail labels — `VPWR`/`VGND` on Sky130 HD,
+`VDD`/`VSS` on the others — to the configured net names when the applied
+global-connect pin rules establish both bindings unambiguously. An
+inconclusive custom pattern yields `null`; other libraries omit the field.
+This mapping lets
+[`klt erc --pnr-response`](erc.md#generate-a-supply-spec-from-a-routed-block)
+generate supply aliases from a saved response.
 
 ### ASAP7: deck violations that remain after a successful route (issue #9122)
 
@@ -10075,7 +10229,7 @@ fail not at all but silently:
 | A `signed` port/wire qualifier (`output signed [15:0] sample;`) | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's Verilog reader rejects the keyword outright, at the **floorplan** stage | The qualifier, the 1-based netlist line, the offending line, and the `$signed(...)`-cast fix |
 | A bare `x`-valued constant (`assign \foo$func$..o = 5'hxx;`) | `[ERROR DRT-0305] Net zero_ of signal type GROUND is not routable by TritonRoute` — after floorplan, placement **and** CTS have all already succeeded, so it costs a full route attempt to discover | The literal, the 1-based netlist line, the offending line, and the re-synthesize fix |
 | A behavioural statement — `reg`, `always`, or the SystemVerilog `always_ff` / `always_comb` / `always_latch` / `initial` (issues #5792, #6274). The headline case is how `write_verilog` renders a latch that survived synthesis unmapped because the library has no latch cell | `[ERROR STA-0171] <netlist> line N, syntax error` — OpenSTA's structural reader cannot read behavioural statements, pointing at the offending line, at the **floorplan** stage | Always the construct, the 1-based netlist line and the offending line. The **cause** depends on the evidence: when the netlist carries Yosys's unmapped-latch rendering (an `always @*` block whose body is a bare `if (...)`, cited by line) it is the latch-has-no-library-cell cause (cross-referencing the synthesize response's `structural.unexpected_latches` / `instance_counts_by_type` `$_DLATCH_*_` counts) and its fix; otherwise it is the generic "behavioural Verilog, not a structural netlist — did you pass RTL instead of `klt synthesize`'s `netlist_path`?" |
-| An open input (issue #11674) — an instance **input** pin no connection names (the instantiation omits it, or writes `.PORT()`), or a net that cells read and nothing drives | Nothing fails: the pin has no net, so OpenROAD routes every other net and the report says `unrouted_net_count: 0` and `route_drc_violation_count: 0` while the pin floats. In a four-state gate simulation every reader of the net is `x`. | Every finding by module, instance, cell and port (or by net and its undriven bits), each with its 1-based netlist line, and the fix: connect the port in the RTL or tie it there on purpose, then re-run `klt synthesize` |
+| An open input (issue #11674) — an instance **input** pin no connection names (the instantiation omits it, or writes `.PORT()`), or an undriven bit that reaches a cell input or module output/inout directly or through assignments | Nothing fails: the pin has no net, so OpenROAD routes every other net and the report says `unrouted_net_count: 0` and `route_drc_violation_count: 0` while the pin floats. In a four-state gate simulation every reader of the net is `x`. | Every finding by module, instance, cell and port (or by net and its undriven bits), each with its 1-based netlist line, and the fix: connect the port in the RTL or tie it there on purpose, then re-run `klt synthesize` |
 
 The open-input scan runs where the first three do not: after the standard-cell
 and macro LEFs have resolved, because it needs each cell's pin directions,

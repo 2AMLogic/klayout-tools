@@ -138,6 +138,12 @@ def test_unterminated_library_continuation_is_unverifiable():
     [
         (("set ngbehavior=ps",), True),
         (("* set ngbehavior=ps",), False),
+        (("*#set ngbehavior=ps",), True),
+        (("  *#set ngbehavior=hsa; set ngbehavior=ps",), True),
+        (("* comment", "  *#*#set ngbehavior=hsa; set ngbehavior=ps"), False),
+        (("* comment\n  *#set ngbehavior=ps",), True),
+        (("set ngbehavior=ps", "\t*#set ngbehavior=hsa"), False),
+        (("set ngbehavior=ps", "  *#*#set ngbehavior=hsa"), True),
         (("set ngbehavior=ps", "set ngbehavior=hsa"), False),
         (("set ngbehavior=hsa\nset ngbehavior = 'LTA'",), True),
         (("set ngbehavior=ps; set ngbehavior=hsa",), False),
@@ -155,6 +161,14 @@ def test_ngspice_init_can_select_inline_libraries(init, inline):
     assert unverified_libraries("top", files, include_limit=100, ngspice_init=init) == (
         () if inline else ("local.lib (cannot verify section 'tt')",)
     )
+
+
+def test_worker_pin_can_activate_a_first_indented_command():
+    # Section mode verifies tt. In inline mode ngspice tries to open a file "tt".
+    files = {"top": [".lib local.lib tt"], "local.lib": [".lib tt", ".endl"]}
+    assert unverified_libraries(
+        "top", files, include_limit=100, ngspice_init=["  *#set ngbehavior=ps"]
+    ) == ("top (cannot expand include 'tt')",)
 
 
 def _write_worker_dependency_deck(root, form):
