@@ -16,19 +16,20 @@ import pytest
 
 from klayout_tools.functional_verification_sdf_timing_monitors import (
     UNSUPPORTED_FORM,
-    _declare_timing_checks,
+    prepare_timing_checks,
 )
-from test_functional_verification_sdf_timing_monitors import (
-    _ROOT_CHECKS,
-    _SDF,
-    _plan,
-    _write,
-)
+from test_functional_verification_sdf_timing_monitors import _plan, _stage
 
 
 def _declared(tmp_path: Path, entries: str, corner: str = "typ") -> list:
-    path = _write(tmp_path / "t.sdf", _SDF % ("1ns", _ROOT_CHECKS % entries))
-    return _declare_timing_checks([path], corner)
+    """The planned checks: declared, resolved, then paired."""
+    _stage(tmp_path, checks=entries)
+    sdf = {"timing_checks": True, "corner": corner}
+    sdf["annotate_paths"] = [str(tmp_path / "t.sdf")]
+    sources = [str(tmp_path / name) for name in ("dfxr.v", "top.v", "tb.v")]
+    bench = {"dut_instance": "tb.dut"}
+    prepare_timing_checks(sdf, sources, [], "top", bench, str(tmp_path / "out"))
+    return sdf["timing_checks_plan"][0]
 
 
 def _plans(tmp_path: Path, entries: str, corner: str = "typ") -> list[tuple]:
@@ -108,7 +109,7 @@ def test_a_negative_limit_with_no_window_says_why(
     (unevaluated,) = [c for c in _declared(tmp_path, entries) if c.reason]
     assert unevaluated.reason == UNSUPPORTED_FORM
     assert detail in unevaluated.detail
-    assert unevaluated.window is None
+    assert (unevaluated.window, unevaluated.refs) == (None, ())
 
 
 def test_the_positive_side_of_an_undefined_window_keeps_its_monitor(
@@ -132,7 +133,7 @@ def test_the_later_of_two_entries_is_the_one_in_force(tmp_path: Path) -> None:
     window = (500_000, -200_000)
     assert _plans(tmp_path, shifted) == [
         (None, window, None),
-        (None, None, 1),
+        (UNSUPPORTED_FORM, None, None),
         (None, None, 1),
     ]
     overridden = setup + _entry("HOLD", "-0.2") + _entry("HOLD", "0.1")
@@ -172,3 +173,55 @@ def test_a_shared_window_writes_one_monitor(tmp_path: Path) -> None:
     assert text.count("always @(posedge tb.dut.CLK) begin") == 1
     assert "eval(1); eval(2);" in text
     assert "viol(1, 0, " in text and "viol(2," not in text
+
+
+@pytest.mark.parametrize("setup", ["0.1", "0.3"], ids=["no-window", "shifted"])
+def test_an_overridden_entry_is_never_checked_alone(tmp_path: Path, setup: str) -> None:
+    """``SETUP 0.8`` is replaced by the later ``SETUP``, whether or not the
+    pair in force defines a window."""
+    entries = _entry("SETUP", "0.8") + _entry("SETUP", setup) + _entry("HOLD", "-0.2")
+    first = _declared(tmp_path, entries)[0]
+    assert (first.reason, first.window, first.carried_by) == (
+        UNSUPPORTED_FORM,
+        None,
+        None,
+    )
+    assert "overridden" in first.detail
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        "(WIDTH (posedge CLK) (-0.0000005))",
+        _entry("HOLD", "-0.0000005"),
+        "(SETUPHOLD D (posedge CLK) (0.00000525) (-0.0000055))",
+        _entry("SETUP", "0.00000525") + _entry("HOLD", "-0.0000055"),
+    ],
+)
+def test_the_sign_and_sum_are_taken_before_rounding(
+    tmp_path: Path, entries: str
+) -> None:
+    """At ``1ns`` these are -0.5 fs, or +5.25 fs with -5.5 fs: each rounds up
+    to a value that would pass for a limit or a window."""
+    negative = _declared(tmp_path, entries)[-1]
+    assert (negative.reason, negative.window) == (UNSUPPORTED_FORM, None)
+
+
+@pytest.mark.parametrize("names", [("SETUP", "HOLD"), ("RECOVERY", "REMOVAL")])
+def test_entries_pair_by_the_signal_their_pins_resolve_to(
+    tmp_path: Path, names: tuple
+) -> None:
+    entries = _entry(names[0], "0.5", pin=r"D\[0\]") + _entry(
+        names[1], "-0.2", pin=r"D\[00\]"
+    )
+    _stage(tmp_path, checks=entries)
+    top = tmp_path / "top.v"
+    top.write_text(top.read_text().replace("input D,", "input [0:0] D,"))
+    sdf = {"timing_checks": True, "corner": "typ"}
+    sdf["annotate_paths"] = [str(tmp_path / "t.sdf")]
+    sources = [str(tmp_path / name) for name in ("dfxr.v", "top.v", "tb.v")]
+    bench = {"dut_instance": "tb.dut"}
+    prepare_timing_checks(sdf, sources, [], "top", bench, str(tmp_path / "out"))
+    first, second = sdf["timing_checks_plan"][0]
+    assert (first.window, second.carried_by) == ((500_000, -200_000), 1)
+    assert (first.pins[0].name, second.pins[0].name) == ("D[0]", "D[00]")

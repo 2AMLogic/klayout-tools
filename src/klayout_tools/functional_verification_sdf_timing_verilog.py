@@ -194,7 +194,8 @@ def _shifted_monitor(check: _Declared, covered: Sequence[int]) -> list[str]:
         f"{pin.edge} {ref}" if pin.edge else ref
         for pin, ref in zip(check.pins, check.refs, strict=True)
     )
-    if after < 0:
+    # A negative limit under 1 fs has rounded up to 0; its pair is positive.
+    if after <= 0:
         early, late, near, far = data_on, clock_on, -after, before
     else:
         early, late, near, far = clock_on, data_on, -before, after

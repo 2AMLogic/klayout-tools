@@ -101,7 +101,9 @@ class _Declared:
     """One ``TIMINGCHECK`` entry of the annotated SDF, as the report names
     it: monitorable once ``refs`` (full hierarchical references, one per
     pin) is set, else unevaluated for ``reason``, with the specific
-    ``detail``. ``limits_fs`` are signed; ``window`` is the ``(before,
+    ``detail``. ``limits_fs`` are signed and rounded up to whole
+    femtoseconds; ``exact_fs`` are the same before rounding, which alone
+    decide a limit's sign and a pair's sum. ``window`` is the ``(before,
     after)`` pair of a window a negative limit shifts off the clock edge, on
     the entry whose monitor evaluates it, and ``carried_by`` the number of
     that entry on any other one it covers (issue #11858)."""
@@ -114,6 +116,7 @@ class _Declared:
     detail: str = ""
     pins: tuple[_Pin, ...] = ()
     limits_fs: tuple[int, ...] = ()
+    exact_fs: tuple[Decimal, ...] = ()
     refs: tuple[str, ...] = ()
     window: tuple[int, int] | None = None
     carried_by: int | None = None
@@ -156,14 +159,17 @@ def _corner_member(rvalue: str, corner: str) -> Decimal | None:
     return Decimal(chosen) if _NUMBER_RE.fullmatch(chosen) else None
 
 
-def _limit_fs(rvalue: str, corner: str, unit_fs: int) -> int | None:
-    """The selected member, sign included, in integer femtoseconds, rounded
-    up: a separation shorter than a limit can never read as meeting it, and
-    the near edge of a window a negative limit bounds only moves outwards."""
+def _limit_fs(rvalue: str, corner: str, unit_fs: int) -> Decimal | None:
+    """The selected member, sign included, in femtoseconds, not yet rounded."""
     member = _corner_member(rvalue, corner)
-    if member is None:
-        return None
-    return int((member * unit_fs).to_integral_value(rounding=ROUND_CEILING))
+    return None if member is None else member * unit_fs
+
+
+def _whole_fs(limit: Decimal) -> int:
+    """``limit`` rounded up: a separation shorter than a limit can never read
+    as meeting it, and the near edge of a window a negative limit bounds only
+    moves outwards."""
+    return int(limit.to_integral_value(rounding=ROUND_CEILING))
 
 
 def _ports_and_limits(items: list[tuple]) -> tuple[list[_Pin], list[str]] | None:
@@ -243,17 +249,18 @@ def _parse_entry(
             f"limit ({unreadable}) defines no non-negative value "
             f"at corner {context['corner']}"
         )
+    exact = tuple(limit for limit in limits if limit is not None)
     return replace(
         head,
         pins=tuple(pin for pin in plain if pin is not None),
-        limits_fs=tuple(limit for limit in limits if limit is not None),
+        limits_fs=tuple(map(_whole_fs, exact)),
+        exact_fs=exact,
     )
 
 
 def _declare_timing_checks(sdf_paths: Sequence[str], corner: str) -> list[_Declared]:
     """Every ``TIMINGCHECK`` entry of ``sdf_paths`` in file order, numbered
-    from 1 -- the numbering the generated monitors report under. Negative
-    limits are resolved last, across entries (:func:`apply_negative_limits`)."""
+    from 1 -- the numbering the generated monitors report under."""
     declared: list[_Declared] = []
     for path in sdf_paths:
         text = read_text(path)
@@ -284,7 +291,7 @@ def _declare_timing_checks(sdf_paths: Sequence[str], corner: str) -> list[_Decla
                     declared.append(
                         _parse_entry(text, syntax, entry_start, entry_end, **context)
                     )
-    return apply_negative_limits(declared, corner, UNSUPPORTED_FORM)
+    return declared
 
 
 def _instance_component(component: str) -> tuple[str, str]:
@@ -448,10 +455,12 @@ def prepare_timing_checks(
         source_texts, hdl_toplevel, sdf.get("scope")
     )
     divider = _sdf_divider(read_text(annotated[0]) or "") if annotated else "."
-    checks = [
+    resolved = [
         _resolve_check(sources, source_texts, units, scope_module, divider, check)
         for check in declared
     ]
+    # Negative limits pair across entries, so only once their pins resolve.
+    checks = apply_negative_limits(resolved, sdf["corner"], UNSUPPORTED_FORM)
     prefix = _sdf_annotate_scope(verilog_tb, sdf.get("scope"))
     checks = [
         replace(check, refs=tuple(f"{prefix}.{ref}" for ref in check.refs))

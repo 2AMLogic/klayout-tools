@@ -290,7 +290,7 @@ def test_unevaluated_kinds_are_reported_not_monitored(tmp_path: Path, entry) -> 
     [
         "(SETUP (COND D==1'b1) (posedge D) (posedge CLK) (1))",  # a condition
         "(HOLD (edge [01 0x] D) (posedge CLK) (1))",  # an edge list
-        "(SETUP D (posedge CLK) (0.1:-0.2:0.3))",  # a negative limit at typ
+        "(WIDTH (posedge CLK) (0.1:-0.2:0.3))",  # a negative width at typ
         "(WIDTH (posedge CLK) (1) (2))",  # min/max width
         "(SETUP D (posedge CLK) (1::3))",  # no typ member
         "(SETUP D (posedge CLK) ()",  # unbalanced: one port only

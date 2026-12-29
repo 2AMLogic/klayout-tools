@@ -1394,9 +1394,11 @@ design's existing simulation precision.
   endpoints are legal.
   - The two limits come from one `SETUPHOLD` / `RECREM` entry, or from `SETUP`
     and `HOLD` (`RECOVERY` and `REMOVAL`) entries on the same instance, ports
-    and edges. Separate entries are then monitored together — both count as
-    evaluated, and neither is checked alone. Of two entries for the same
-    check, the later one is in force.
+    and edges, compared as the signals they resolve to (`D[0]` and `D[00]` are
+    one bit). Separate entries are then monitored together — both count as
+    evaluated, and neither is checked alone. Where any of these entries is
+    negative, the later of two entries for the same check is in force, and the
+    earlier one is listed as unevaluated, saying it was overridden.
   - A violation is reported once, under the **positive** limit: `violation` is
     `setup` / `recovery` for a window before the edge (`observed_ns` is the
     time from the change to the edge) and `hold` / `removal` for a window
@@ -1406,7 +1408,8 @@ design's existing simulation precision.
     readable paired limit; a pair with `setup + hold <= 0` (or
     `recovery + removal <= 0`), which forbids nothing — a non-negative entry
     of such a separate pair is still checked alone; and a negative `WIDTH`
-    limit. The sign is the one at `options.sdf.corner`.
+    limit. The sign is the one at `options.sdf.corner`; it and the pair's sum
+    are taken from the limits as written, before rounding to femtoseconds.
 - Limits are taken at the selected corner and converted from the SDF's
   `TIMESCALE`, so a `1ps` file over `ns` models reads correctly. The
   monitors compare in femtoseconds against the annotated pins — they see the

@@ -214,3 +214,55 @@ def test_cocotb_bench_reports_a_shifted_window_violation(tmp_path: Path) -> None
     assert block["evaluated"] == 1
     assert block["violation_count"] >= 1
     assert {v["observed_ns"] for v in block["violations"]} == {8.0}
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(
+    "limits", ["(0.5) (-0.0000005)", "(-0.0000005) (0.5)"], ids=["hold", "setup"]
+)
+@pytest.mark.parametrize(("offset", "inside"), [(0, False), (-0.3, -1), (0.3, 1)])
+def test_a_negative_limit_under_a_femtosecond_still_shifts_the_window(
+    tmp_path: Path, limits: str, offset: float, inside: int
+) -> None:
+    """The window stops half a femtosecond short of the edge, so a change on
+    the edge is outside it and one 0.3 ns into the positive side is not."""
+    entries = f"(SETUPHOLD D (posedge CLK) {limits})"
+    block = _check(tmp_path, entries, _data(offset))
+    positive_side = -1 if limits.startswith("(0.5)") else 1
+    assert block["evaluated"] == 1
+    assert block["violation_count"] == int(inside == positive_side)
+
+
+@SKIP_NO_ICARUS
+def test_an_overridden_limit_cannot_fail_the_run(tmp_path: Path) -> None:
+    """``SETUP 0.8`` then ``0.1``: 0.1 is in force, and with ``HOLD -0.2`` it
+    defines no window, so it is checked alone and -0.3 meets it."""
+    entries = (
+        "(SETUP D (posedge CLK) (0.8)) (SETUP D (posedge CLK) (0.1)) "
+        "(HOLD D (posedge CLK) (-0.2))"
+    )
+    block = _check(tmp_path, entries, _data(-0.3))
+    assert (block["declared"], block["evaluated"], block["violation_count"]) == (
+        3,
+        1,
+        0,
+    )
+    assert block["unevaluated"][UNSUPPORTED_FORM]["count"] == 2
+
+
+@SKIP_NO_ICARUS
+def test_two_spellings_of_one_bit_share_a_window(tmp_path: Path) -> None:
+    entries = (
+        r"(SETUP (posedge D\[0\]) (posedge CLK) (0.5)) "
+        r"(HOLD (posedge D\[00\]) (posedge CLK) (-0.2))"
+    )
+    request = _stage(tmp_path, checks=entries, stimulus=_data(-0.1))
+    top = tmp_path / "top.v"
+    top.write_text(top.read_text().replace("input D,", "input [0:0] D,"))
+    block = _timing(_run(request, timing_checks=True))
+    assert (block["declared"], block["evaluated"], block["violation_count"]) == (
+        2,
+        2,
+        0,
+    )
+    assert block["unevaluated"] == {}
