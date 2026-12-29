@@ -2436,6 +2436,36 @@ strip lies on that net's metal and has a single possible metal role, the
 existing metal probes establish its coverage. A strip on a different
 cluster, an overhang or an ambiguous metal role still leaves a gap.
 
+<a id="a-source-layer-that-repeats-a-conductor-issue-11907"></a>
+**A source layer that repeats a conductor** (issue #11907). A runset often
+saves a conductor on an unnamed layer (`m0 = m0 & m0`, or any other derived
+layer), and the correspondence then identifies it by geometry alone. A second
+source layer/datatype with exactly the same islands, such as a purpose or
+mask-assignment copy of a metal on another datatype, fits equally well. The
+comparison cannot tell which of the two the runset read, so the nets on that
+layer receive no parasitics. Each such `incomplete_geometry[]` entry names
+every fitting pair in `coincident_layers` (`["102/0", "102/7"]`), and
+`warnings` says which nets were withheld for them.
+
+If the runset does not read one of those pairs, declare that in the
+`--parasitics-file` (with or without `--deck`):
+
+```json
+"correspondence_ignore_layers": ["102/7"]
+```
+
+The correspondence then leaves the listed pairs out of the comparison, and
+`extraction.net_correspondence.correspondence_ignore_layers` records them.
+The declaration is your statement about the runset, which `klt` cannot check
+from unnamed layers, so list only pairs you know it never reads. It changes
+nothing else: split, merge and probe-coverage checks still withhold unsafe
+pairings. A pair the extraction deck reads cannot be listed, and a run whose
+runset database connects a listed pair to the circuit's nets, as shapes or as
+text labels, is refused. An absent layer name or a layer nobody mentioned is
+never taken as such a statement. Without the declaration, the other way out is
+a runset that keeps the conductor's stream layer/datatype (connect the
+`input(...)` layer itself, not a layer derived from it).
+
 **`--parasitics-file` without `--deck`** (issue #11236) is the same merged
 route with the coefficient file as the parasitic leg's deck: its `layers`
 block names the conductors the correspondence probes and its tables supply
@@ -2594,7 +2624,7 @@ the route existed; `schema_version` stays `2`):
 |---|---|
 | `extraction.engine` | `"klayout-runset"`. |
 | `extraction.parasitics_carried` | `false` for a plain runset leg (no R/C cards). For a merged leg (`--deck`, issue #6606): `true` exactly when the net correspondence attached at least one parasitic card; `klt signoff` refuses a `false` for item 7 (`no_parasitics`). |
-| `extraction.net_correspondence` | Merged legs only. Each `matched[]` row gives the runset node and `runset_cluster_id`, plus the curated label and `cluster_id` (the curated parasitic row’s `net_id`). `unmatched_runset_nets` and `unmatched_curated_nets` list names. `unmatched_curated_clusters[]` identifies each unmatched parasitic island by `{curated, cluster_id}`. Split disagreements include `curated_cluster_ids` in the same order as `curated_nets`. Merge disagreements include the curated `cluster_id`. `incomplete_geometry[]` names each affected `runset_net` and the reason (`ambiguous_layer`, `unidentified_layer`, `no_interior_probe`, `unresolved_probe` or `coordinate_mismatch`). Layer-specific entries also give the runset database's `layer_index` and `candidate_roles`. These nets receive no parasitic cards. The block also gives `probe_count`, `deck` and `attached_card_count`. |
+| `extraction.net_correspondence` | Merged legs only. Each `matched[]` row gives the runset node and `runset_cluster_id`, plus the curated label and `cluster_id` (the curated parasitic row’s `net_id`). `unmatched_runset_nets` and `unmatched_curated_nets` list names. `unmatched_curated_clusters[]` identifies each unmatched parasitic island by `{curated, cluster_id}`. Split disagreements include `curated_cluster_ids` in the same order as `curated_nets`. Merge disagreements include the curated `cluster_id`. `incomplete_geometry[]` names each affected `runset_net` and the reason (`ambiguous_layer`, `unidentified_layer`, `no_interior_probe`, `unresolved_probe` or `coordinate_mismatch`). Layer-specific entries also give the runset database's `layer_index` and `candidate_roles`, plus `coincident_layers` (source `layer/datatype` strings) when two or more stream layers fit the unnamed runset layer exactly ([see above](#a-source-layer-that-repeats-a-conductor-issue-11907)). These nets receive no parasitic cards. The block also gives `probe_count`, `deck` and `attached_card_count`, and `correspondence_ignore_layers` when the parasitics file declares any. |
 | `extraction.net_correspondence.series_resistance` | Merged legs only ([#11528](https://github.com/2AMLogic/klayout-tools/issues/11528)). One row per matched net that the curated leg reports, in `matched[]` order: `{runset, runset_cluster_id, curated, cluster_id, resistance_ohm, topology, hub, written_resistance_ohm, unwritten_resistance_ohm, legs[], unmapped_terminals[]}`. `topology` is `"star"` when the net’s R was written over its runset device terminals, `"shielding"` when nothing mapped and the net kept one lumped R between its node and its capacitor hub (no signal crosses it), `"none"` when the curated net carries no series R. `hub` is the node the ground capacitor (and any coupling capacitor) hangs on — the net itself under `"star"`, `<net>__kltph` under `"shielding"`. `legs[]` is one `{device, terminal, node, resistance_ohm, curated_device, curated_terminal}` per mapped terminal: the runset `devices[]` name and terminal key, the leg node it was moved to (`<net>__kltt<i>`, `i` its index in the curated net’s `terminals[]`), and the curated star’s own per-terminal value, written as `R<net>_plt<i>`. A leg of a [group of parallel units](#parallel-units-pair-as-a-group) ([#11908](https://github.com/2AMLogic/klayout-tools/issues/11908)) also carries `group`: `{resistance_rule, resistance_ohm, curated_devices[], runset_devices[]}`. Its `resistance_rule` is `"even_share"`: the leg’s `resistance_ohm` is `group.resistance_ohm` (the sum of the curated legs of `curated_devices[]` on this net and terminal) divided by the number of `runset_devices[]`, and `curated_device` only names the leg slot, not the device this unit is. A leg without `group` was paired uniquely. `written_resistance_ohm` is the R the netlist carries for the net and `unwritten_resistance_ohm` the curated star’s leg R left out. `unmapped_terminals[]` identifies each unmapped terminal and gives the reason: `{"side": "runset", device, terminal, reason, candidates[]}` for a runset device terminal (`no_curated_terminal`: the curated star gives the net no terminal of that name; `no_resistance`: every same-named curated terminal carries no leg resistance (a `drop-r`-style variant, which this route refuses, is the only way the curated star makes one); `device_mismatch`: the runset device disagrees with every same-named curated terminal on a matched net, or declares a different terminal set; `ambiguous_device`: more than one pairing fits and the devices do not form [groups that pair](#parallel-units-pair-as-a-group), so none is taken; `card_mismatch`: the device’s `X` card does not carry the nodes the report names, so it was left as written; `child_circuit_pin`: an `X` instance of another circuit, whose terminal sits inside a child circuit the join does not enter), and `{"side": "curated", device, terminal, resistance_ohm, reason, candidates[]}` for a curated star leg with no runset terminal (`no_runset_terminal`, `device_mismatch`, `ambiguous_device`). `candidates[]` names the other side’s same-named terminals. Under `star`, an unmapped curated leg contributes to `unwritten_resistance_ohm`. Under `shielding`, the full net resistance is written on the capacitor branch. |
 | `extraction.params_not_carried` | `{class: [PARAM, …]}` — the measured parameters the `X` cards do **not** carry, per device class, copied from `klt extract`'s own `params_not_carried`. `{}` once every parameter is declared with `--device-param`. |
 | `extraction.device_counts` | `{class: count}` — what the runset recognised, so a reader sees a family is present (or absent) without the extract JSON. Counted over the **instantiated hierarchy**, not the selected circuit alone: a hierarchical runset's top often holds no device itself (its devices sit in called cells), and the selected circuit's own count would read `{}` for a design full of them. Equal to `klt extract`'s `device_counts` for a flat runset, and to its `instantiated_device_counts` always. |
