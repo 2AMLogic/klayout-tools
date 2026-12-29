@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import sim_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from ..sim_find_completed import add_store_read_args
 from ..sim_submit_args import add_submit_only_args
 from .sim_check import add_sim_check_args
 
@@ -94,7 +95,8 @@ def add_sim_parser(
     add_wait_for_capacity_arg(
         sim_parser,
         "Also applies with --submit-only (issue #3564). With --batch-set, "
-        "applies to each member. See docs/cli/sim.md.",
+        "applies to each member. Ignored with a notice with --attach and "
+        "--find-completed. See docs/cli/sim.md.",
     )
     sim_parser.add_argument(
         "--job-status",
@@ -116,11 +118,7 @@ def add_sim_parser(
         default=None,
         help="require the batch worker's PDK revision stamp to match",
     )
-    sim_parser.add_argument(
-        "--list-jobs",
-        action="store_true",
-        help="list active fleet instances by job and show available capacity",
-    )
+    add_store_read_args(sim_parser)
     sim_parser.add_argument(
         "--cancel",
         metavar="JOB_ID",

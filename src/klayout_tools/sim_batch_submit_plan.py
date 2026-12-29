@@ -466,6 +466,7 @@ def _dispatch_shards(
                         staged_inputs_root=root,
                         unit_count=identity["unit_count"],
                         shard=(index, len(shards)),
+                        units_sha256=sim_batch._units_digest(shards[index]),
                     )
                 manifest.mark(index, "submitted")
                 state = "submitted"

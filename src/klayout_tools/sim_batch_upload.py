@@ -16,6 +16,7 @@ from . import (
     sim_batch_observer,
     sim_batch_transport,
 )
+from .sim_batch_content_identity import write_marker
 from .sim_batch_contract import (
     _BATCH_AWS_TIMEOUT_S,
     _BATCH_INPUTS_TIMEOUT_S,
@@ -32,7 +33,7 @@ if TYPE_CHECKING:
 
 @contextlib.contextmanager
 def staged_job(
-    spec: BatchJobSpec, artifacts_dir: str | None
+    spec: BatchJobSpec, artifacts_dir: str | None, points: list[Any]
 ) -> Iterator[dict[str, Any]]:
     """Make a one-job submit's upload copy and yield the upload arguments of
     ``launch_prepared_job``. The completed run is discarded by its
@@ -44,8 +45,13 @@ def staged_job(
             root = sim_batch_transport.stage_job_inputs(spec, staging)
         except BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+        from .sim_batch import _units_digest
+
         yield {
-            "submit_extra": {"staged_inputs_root": root},
+            "submit_extra": {
+                "staged_inputs_root": root,
+                "units_sha256": _units_digest(points),
+            },
             "before_upload": partial(discard_record, artifacts_dir),
         }
 
@@ -61,13 +67,16 @@ def submit_job(
     unit_count: int | None = None,
     shard: tuple[int, int] = (0, 1),
     submit_token: str | None = None,
+    units_sha256: str | None = None,
 ) -> None:
     """Upload inputs, optionally pre-staged, then publish and register job.json.
 
     The run's request digest, ``unit_count``, ``shard`` and ``submit_token``
     are stored as the object's metadata, so a later status read can tie the
     job to its request (#11675) and to the caller's name for it (#10745); the
-    body stays 2am's contract."""
+    body stays 2am's contract. With ``units_sha256``, the digest of the job's
+    unit ids, the run's content identity goes there too, and as a marker among
+    the inputs (#12097)."""
     from . import sim_batch
 
     sim_batch_observer.admit_dispatch()
@@ -79,7 +88,10 @@ def submit_job(
         destination = sim_batch.report_job_uri(config, job_id)
         sim_batch._progress(f"klt: batch job {job_id} submitting to {destination}")
     digest = config.request_listing_sha256
-    metadata = metadata_args(job_metadata(digest, unit_count, shard, submit_token))
+    identity = config.input_identity_sha256 if units_sha256 is not None else None
+    metadata = metadata_args(
+        job_metadata(digest, unit_count, shard, submit_token, units_sha256, identity)
+    )
     with (
         sim_batch_transport.apply_sharded_metadata_env(),
         tempfile.TemporaryDirectory(prefix="klt-batch-") as staging,
@@ -87,6 +99,7 @@ def submit_job(
         stage_inputs = sim_batch_transport.stage_job_inputs
         inputs_root = staged_inputs_root or stage_inputs(spec, staging)
         if spec.inputs:
+            write_marker(inputs_root, identity)
             copy = ("s3", "cp", inputs_root, f"{prefix}/inputs", "--recursive")
             sim_batch._run_checked(
                 run,

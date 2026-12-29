@@ -226,7 +226,7 @@ def submit_only(
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    with staged_job(spec, artifacts_dir) as upload:
+    with staged_job(spec, artifacts_dir, corner_points) as upload:
         return launch_prepared_job(
             job_id=job_id,
             config=config,

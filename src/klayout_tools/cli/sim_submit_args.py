@@ -16,6 +16,7 @@ _NO_SUBMIT_MODES = (
     ("--batch-set", "batch_set"),
     ("--op-lint", "op_lint"),
     ("--list-jobs", "list_jobs"),
+    ("--find-completed", "find_completed"),
     ("--job-status", "job_status"),
     ("--cancel", "cancel"),
     ("--attach", "attach_job_id"),
