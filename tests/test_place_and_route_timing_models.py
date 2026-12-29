@@ -29,6 +29,7 @@ from helpers.place_and_route_macro_view_fakes import (
     _timing_script,
 )
 from klayout_tools import place_and_route
+from klayout_tools import place_and_route_macro_models as macro_models
 from klayout_tools.cli import main
 from klayout_tools.place_and_route import (
     check_place_and_route_report,
@@ -108,6 +109,13 @@ def test_only_the_swept_corners_are_modelled(tmp_path, monkeypatch):
 
 
 def test_an_empty_sweep_models_nothing(tmp_path, monkeypatch):
+    steps: list = []
+    real_step = macro_models.post_route_step
+    monkeypatch.setattr(
+        macro_models,
+        "post_route_step",
+        lambda step: steps.append(step) or real_step(step),
+    )
     request_path, calls = _setup(
         tmp_path, monkeypatch, macro_views=True, pdk={**SWEEP, "sweep_corners": []}
     )
@@ -115,6 +123,7 @@ def test_an_empty_sweep_models_nothing(tmp_path, monkeypatch):
     report = run_place_and_route(request_path)
 
     assert report["macro_views"]["timing_models"] == []
+    assert steps == []  # no `timing_models` pass for no session (#11743)
     assert calls == [
         ("pnr_gcd_route.tcl", "write_abstract_lef"),
         ("pnr_gcd_route.tcl", "write_timing_model"),

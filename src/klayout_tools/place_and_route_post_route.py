@@ -53,6 +53,8 @@ import contextlib
 import functools
 import json
 import os
+import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -185,23 +187,32 @@ class _MergeProgress:
             pass
 
     @contextlib.contextmanager
-    def pass_(self, name: str, note: str | None = None) -> Iterator[None]:
+    def pass_(
+        self,
+        name: str,
+        note: str | None = None,
+        timed: Callable[[], float | None] | None = None,
+    ) -> Iterator[None]:
         """Open pass ``name``: on disk and on stderr before it runs, timed
         and closed when it returns, when the current pass is again the one
         enclosing it. A pass that raises stays the current one and is not
-        among the finished.
+        among the finished. ``timed``, asked as the block ends, gives the
+        seconds of a pass another process runs and this block only watches.
 
-        Takes no lock: the only call from another thread is a marked pass's
-        follower, made while the caller's thread is parked on the child and
-        joined before it goes on. A new caller has to keep it that way."""
+        Takes no lock: the one call from another thread, a marked pass's
+        follower, runs while the caller's is parked on the child and is joined
+        before it goes on. A new caller has to keep it that way."""
         enclosing, self._current = self._current, name
         self._write("in_progress")
         started = time.monotonic()
         with self._timer.stage(name, note=note):
             yield
-        self._passes.append(
-            {"pass": name, "elapsed_s": round(time.monotonic() - started, 3)}
-        )
+            took = None if timed is None else timed()
+            if took is not None:
+                self._timer.stage_took(took)
+        if took is None:
+            took = time.monotonic() - started
+        self._passes.append({"pass": name, "elapsed_s": round(took, 3)})
         self._current = enclosing
         self._write("in_progress")
 
@@ -323,6 +334,15 @@ class _Unfinished(Exception):
     """A marked pass whose block ended before its ``finished`` file."""
 
 
+def _seconds_between(started: str, finished: str) -> float | None:
+    """Marker to marker by the producer's clock (mtimes); ``None`` if unreadable."""
+    try:
+        took = os.stat(finished).st_mtime_ns - os.stat(started).st_mtime_ns
+    except OSError:
+        return None
+    return max(took, 0) / 1e9
+
+
 def _follow_markers(
     progress: _MergeProgress,
     name: str,
@@ -333,35 +353,39 @@ def _follow_markers(
     while not os.path.exists(started):
         if ended.wait(_MARKER_POLL_S) and not os.path.exists(started):
             return
-    with contextlib.suppress(_Unfinished), progress.pass_(name):
+    timed = functools.partial(_seconds_between, started, finished)
+    with contextlib.suppress(_Unfinished), progress.pass_(name, timed=timed):
         while not os.path.exists(finished):
             if ended.wait(_MARKER_POLL_S) and not os.path.exists(finished):
                 raise _Unfinished
 
 
 @contextlib.contextmanager
-def post_route_marked_pass(name: str, path: str | None) -> Iterator[None]:
+def post_route_marked_pass(
+    name: str, path: str | None
+) -> Iterator[tuple[str, str] | None]:
     """Name a part of the block that runs in a child process as pass ``name``.
 
-    The child's script creates the first of :func:`marker_paths` of ``path``
-    before that part and the second after it. A thread polls for the two,
-    because the block itself is waiting on the child. A child that ends in
-    between leaves ``name`` the current pass. Both files are removed before
-    and after. A run killed outright (a job ceiling) can leave them beside
-    ``path``; they are not outputs, and the next run removes them. A no-op
-    when ``path`` is ``None``.
+    Yields two files for the child's script to create, before and after that
+    part, ignoring a failure to. A thread polls for them, because the block
+    itself is waiting on the child. A child that ends in between leaves
+    ``name`` the current pass. Both are in a directory made for this call
+    beside ``path`` and removed after it, so no earlier file is read or
+    removed; a run killed outright (a job ceiling) can leave it behind.
+    Yields ``None``, narrating nothing, when ``path`` is ``None`` or the
+    directory cannot be made.
     """
-    if path is None:
-        yield
+    owned = None
+    if path is not None:
+        with contextlib.suppress(OSError):
+            owned = tempfile.mkdtemp(
+                prefix=".klt-markers-", dir=os.path.dirname(path) or "."
+            )
+    if owned is None:
+        yield None
         return
-    started, finished = marker_paths(path)
-
-    def clear() -> None:
-        for marker in (started, finished):
-            with contextlib.suppress(OSError):
-                os.remove(marker)
-
-    clear()
+    started = os.path.join(owned, "started")
+    finished = os.path.join(owned, "finished")
     progress, ended = _active.get(), threading.Event()
     follower = None
     if progress is not None:
@@ -373,17 +397,12 @@ def post_route_marked_pass(name: str, path: str | None) -> Iterator[None]:
         )
         follower.start()
     try:
-        yield
+        yield started, finished
     finally:
         ended.set()
         if follower is not None:
             follower.join()
-        clear()
-
-
-def marker_paths(path: str) -> tuple[str, str]:
-    """The ``(started, finished)`` files around the writing of ``path``."""
-    return f"{path}.started", f"{path}.finished"
+        shutil.rmtree(owned, ignore_errors=True)
 
 
 @contextlib.contextmanager

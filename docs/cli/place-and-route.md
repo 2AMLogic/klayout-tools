@@ -2117,9 +2117,11 @@ its record holds the merge's passes only. A step that raises is left as
 `error.step` is `spef_sta`).
 
 `klt` sees `write_sdf` begin and end through two files the session's script
-creates beside the SDF (`<top>_route.sdf.started` and `.finished`), checked
-every 0.2 s and removed when the session returns. The engine's own output stays
-in its [retained log](#retained-openroad-logs).
+creates in a hidden `.klt-markers-*` directory made for that session beside the
+SDF, and removed when it returns. The pass's `elapsed_s` is the time between
+the two files' own timestamps. Failing to create one loses the narration, never
+the SDF. The engine's own output stays in its
+[retained log](#retained-openroad-logs).
 
 **A job ceiling must allow for all of it.** The GDS exists when `gds_write`
 finishes, but the run is not done: budget the audit (up to its limit), then,

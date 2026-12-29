@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,6 +23,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import extract as extract_module
+from klayout_tools import place_and_route
 from klayout_tools import place_and_route_pin_connectivity as connectivity
 from klayout_tools import place_and_route_post_route as post_route
 from klayout_tools import place_and_route_well_overlap as well_overlap
@@ -50,7 +52,7 @@ _MODES = {
         [*_AUDIT, "spef_extraction", "sdf_write", "spef_sta"],
     ),
 }
-_MARKER_LINE = re.compile(r"^close \[open \{?([^}\]]+)\}? w\]$")
+_MARKER_LINE = re.compile(r"^catch \{close \[open \{?([^}\]]+)\}? w\]\}$")
 
 
 def _record_path(tmp_path) -> Path:
@@ -76,7 +78,7 @@ def _watch_spef_sta(monkeypatch, record_path: Path, seen: dict) -> None:
         for line in Path(cmd[-1]).read_text().splitlines():
             if marker := _MARKER_LINE.match(line):
                 path = Path(marker[1])
-                if path.name.endswith(".finished"):
+                if path.name == "finished":
                     # Read while the "session" is still inside `write_sdf`.
                     seen["sdf_write"] = _wait_for_current(record_path, "sdf_write")
                 path.touch()
@@ -165,13 +167,12 @@ def test_every_executed_phase_is_named_before_it_runs(
         (tmp_path / "in_audit.json").read_text()
     )
     assert sorted(seen) == sorted(phases)
+    assert not list((tmp_path / "artifacts").glob(".klt-markers-*"))
     for phase, snapshot in seen.items():
         assert snapshot["status"] == "in_progress"
         assert snapshot["current_pass"] == phase
         finished = [entry["pass"] for entry in snapshot["passes"]]
         assert finished[: len(_PASSES)] == _PASSES  # the merge history stays
-    # No marker file of the SDF write is left behind.
-    assert not list((tmp_path / "artifacts").glob("*.sdf.*"))
 
 
 @pytest.mark.parametrize(
@@ -227,7 +228,7 @@ def test_a_raised_error_identifies_the_failed_phase(
     finished = [entry["pass"] for entry in record["passes"]]
     assert finished[: len(_PASSES)] == _PASSES
     assert phase not in finished
-    assert not list((tmp_path / "artifacts").glob("*.sdf.*"))
+    assert not list((tmp_path / "artifacts").glob(".klt-markers-*"))
 
 
 #: A full `klt place-and-route` child, stubbed as above, whose named phase
@@ -309,15 +310,27 @@ def test_a_killed_run_names_the_stalled_phase(tmp_path, phase):
         time.sleep(0.05)
 
 
-def test_marked_pass_without_a_log_only_clears_its_files(tmp_path, capsys):
+def test_marked_pass_leaves_the_files_beside_its_path_alone(tmp_path, capsys):
     path = str(tmp_path / "out.sdf")
-    started, finished = post_route.marker_paths(path)
-    Path(started).touch()  # left by an earlier run
-    with post_route.post_route_marked_pass("sdf_write", path):
-        assert not os.path.exists(started)
-        Path(finished).touch()
-    assert not os.path.exists(finished)
+    Path(f"{path}.started").write_text("kept")  # not this run's to remove
+    Path(f"{path}.finished").mkdir()
+    with post_route.post_route_marked_pass("sdf_write", path) as markers:
+        assert markers is not None
+        for marker in markers:
+            assert not os.path.exists(marker)
+            Path(marker).touch()
+    assert not os.path.exists(os.path.dirname(markers[0]))
+    assert Path(f"{path}.started").read_text() == "kept"
+    assert Path(f"{path}.finished").is_dir()
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("path", [None, "missing/out.sdf"])
+def test_marked_pass_without_a_place_for_its_files_narrates_nothing(tmp_path, path):
+    if path is not None:
+        path = str(tmp_path / path)
+    with post_route.post_route_marked_pass("sdf_write", path) as markers:
+        assert markers is None
 
 
 def test_marked_pass_whose_part_never_starts_is_not_recorded(tmp_path, capsys):
@@ -326,6 +339,55 @@ def test_marked_pass_whose_part_never_starts_is_not_recorded(tmp_path, capsys):
             pass
     assert _record(tmp_path / "out_post_route_progress.json")["passes"] == []
     assert capsys.readouterr().err == ""
+
+
+def test_marked_pass_is_timed_by_its_producer_not_its_observer(tmp_path, capsys):
+    # Both files appear at once, 7.5 s apart by their own timestamps.
+    with post_route.post_route_progress(str(tmp_path / "out.gds"), hdl_toplevel="top"):
+        with post_route.post_route_marked_pass(
+            "sdf_write", str(tmp_path / "o.sdf")
+        ) as markers:
+            for marker, at in zip(markers, (1_000.0, 1_007.5), strict=True):
+                staged = tmp_path / "staged"
+                staged.touch()
+                os.utime(staged, (at, at))
+                os.replace(staged, marker)
+
+    record = _record(tmp_path / "out_post_route_progress.json")
+    assert record["passes"] == [{"pass": "sdf_write", "elapsed_s": 7.5}]
+    assert "sdf_write finished in 7.5s" in capsys.readouterr().err
+
+
+def test_marker_times_that_cannot_be_read_are_not_guessed(tmp_path):
+    missing = str(tmp_path / "gone")
+    assert post_route._seconds_between(missing, missing) is None
+
+
+@pytest.mark.skipif(shutil.which("tclsh") is None, reason="needs tclsh")
+def test_sdf_is_written_when_its_markers_cannot_be(tmp_path):
+    sdf = tmp_path / "top.sdf"
+    blocked = tmp_path / "absent"  # no such directory: both `open`s fail
+    lines = place_and_route._spef_sta_script_lines(
+        checkpoint_in="x.odb",
+        liberty_path="x.lib",
+        clock_port="clk",
+        clock_period_ns=1.0,
+        spef_path="x.spef",
+        net_names=[],
+        sdf_path=str(sdf),
+        sdf_markers=(str(blocked / "started"), str(blocked / "finished")),
+    )
+    first = next(i for i, line in enumerate(lines) if line.startswith("catch "))
+    script = tmp_path / "write.tcl"
+    script.write_text(
+        "proc write_sdf args { close [open [lindex $args end] w] }\n"
+        + "\n".join(lines[first : first + 3])
+        + "\n"
+    )
+
+    subprocess.run(["tclsh", str(script)], check=True)
+
+    assert sdf.is_file()
 
 
 def test_scope_keeps_the_log_open_after_the_merge(tmp_path, capsys):

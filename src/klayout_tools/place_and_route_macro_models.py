@@ -108,7 +108,9 @@ def write_timing_models(
         return []
     lef_path = view_paths(views.output_dir, views.hdl_toplevel)["lef"]
     require_view(lef_path)
-    views.claim_corner_models()
+    views.claim_corner_models()  # also removes an earlier run's models
+    if not views.corners:
+        return []
     models: list[dict[str, Any]] = []
     with post_route_step("timing_models"):  # one session per corner (#11743)
         for corner in views.corners:

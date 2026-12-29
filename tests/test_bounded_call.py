@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -19,9 +20,11 @@ from klayout_tools import _bounded_call
 fork_only = pytest.mark.skipif(not _bounded_call.CAN_LIMIT, reason="needs os.fork")
 
 
-def _call(func, limit_s=30.0, notes=None):
+def _call(func, limit_s=30.0, notes=None, on_note=None):
     received = [] if notes is None else notes
-    return _bounded_call.call_with_time_limit(func, limit_s, on_note=received.append)
+    return _bounded_call.call_with_time_limit(
+        func, limit_s, on_note=on_note or received.append
+    )
 
 
 class _Writer:
@@ -69,6 +72,108 @@ def test_call_past_its_limit_is_killed():
         _call(lambda note: time.sleep(120), limit_s=0.2)
 
     assert time.monotonic() - started < 60
+
+
+def test_result_larger_than_the_pipe_buffer_comes_back_whole():
+    assert _call(lambda note: list(range(200_000))) == list(range(200_000))
+
+
+@fork_only
+def test_message_that_stops_half_way_ends_at_the_limit(monkeypatch):
+    def half(self, value):
+        self._sink.write(_bounded_call._HEADER.pack(1 << 20) + b"partial")
+        time.sleep(120)
+
+    monkeypatch.setattr(_bounded_call._Sender, "send", half)  # forked with it
+    started = time.monotonic()
+
+    with pytest.raises(_bounded_call.TimeLimitExceeded):
+        _call(lambda note: None, limit_s=0.5)
+
+    assert time.monotonic() - started < 60
+
+
+@fork_only
+def test_result_delivered_after_the_limit_is_not_accepted():
+    def work(note):
+        note("first")
+        return list(range(200_000))  # more than the pipe holds
+
+    with pytest.raises(_bounded_call.TimeLimitExceeded):
+        _call(work, limit_s=1.0, on_note=lambda value: time.sleep(1.5))
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_worker_the_host_already_reaped_is_not_signalled(monkeypatch, answered):
+    def reaped(*args):
+        raise ChildProcessError
+
+    signalled: list = []
+    monkeypatch.setattr(os, "waitpid", reaped, raising=False)
+    monkeypatch.setattr(os, "WNOHANG", 1, raising=False)
+    monkeypatch.setattr(_bounded_call, "_kill", lambda *a: signalled.append(a))
+
+    _bounded_call._end(12345, None, answered=answered)
+
+    assert signalled == []
+
+
+@fork_only
+def test_caller_that_ignores_sigchld_gets_the_result_and_sends_no_signal(monkeypatch):
+    signalled: list = []
+    monkeypatch.setattr(_bounded_call, "_kill", lambda *a: signalled.append(a))
+    previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        assert _call(lambda note: 7) == 7
+    finally:
+        signal.signal(signal.SIGCHLD, previous)
+    assert signalled == []
+
+
+@pytest.mark.parametrize("pidfd", [None, 9])
+def test_kill_goes_through_the_pidfd_where_there_is_one(monkeypatch, pidfd):
+    sent: list = []
+    monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(os, "kill", lambda *a: sent.append(("pid", *a)))
+    monkeypatch.setattr(
+        signal,
+        "pidfd_send_signal",
+        lambda *a: sent.append(("pidfd", *a)),
+        raising=False,
+    )
+
+    _bounded_call._kill(4321, pidfd)
+
+    assert sent == [("pid", 4321, 9) if pidfd is None else ("pidfd", 9, 9)]
+
+
+def test_no_pidfd_where_the_platform_has_none(monkeypatch):
+    monkeypatch.delattr(os, "pidfd_open", raising=False)
+
+    assert _bounded_call._open_pidfd(os.getpid()) is None
+
+
+@fork_only
+def test_output_the_caller_had_buffered_is_written_once():
+    code = (
+        "import sys\n"
+        "from klayout_tools import _bounded_call\n"
+        "sys.stdout.write('header\\n')\n"
+        "_bounded_call.call_with_time_limit(\n"
+        "    lambda note: sys.stdout.flush(), 30, on_note=print\n"
+        ")\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert done.stdout == "header\n"
 
 
 def test_without_fork_the_call_runs_here(monkeypatch):

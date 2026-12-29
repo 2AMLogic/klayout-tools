@@ -341,7 +341,8 @@ def test_post_route_spef_abstracts_the_standard_cells_and_keeps_the_top_level_ne
     lines = script.splitlines()
     read_spef = lines.index(f"read_spef {spef_sta['spef_path']}")
     marker, write = lines[read_spef + 1 : read_spef + 3]
-    assert marker == f"close [open {spef_sta['sdf_path']}.started w]"  # #11743
+    assert marker.startswith("catch {close [open ")  # #11743
+    assert marker.endswith("/started w]}")
     assert write == write_sdf_line(spef_sta["sdf_path"])
 
 

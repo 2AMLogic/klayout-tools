@@ -59,7 +59,6 @@ from .place_and_route_base import (
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
 from .place_and_route_post_route import (
-    marker_paths,
     post_route_marked_pass,
     post_route_step,
 )
@@ -261,6 +260,7 @@ def _spef_sta_script_lines(
     output_delay_ns: float | None = None,
     multicycle: list[dict[str, Any]] | None = None,
     macro_liberty_paths: list[str] | None = None,
+    sdf_markers: tuple[str, str] | None = None,
 ) -> list[str]:
     """Build the Tcl script for the second, ``post_route_spef``-only
     ``openroad`` invocation (issue #948, Epic #700 Phase 3) -- a fresh
@@ -365,13 +365,16 @@ def _spef_sta_script_lines(
         f"read_spef {_tcl_literal(spef_path)}",
     ]
     if sdf_path is not None:
-        # Issue #11743: the two files name this part of the session while it runs.
-        started, finished = marker_paths(sdf_path)
-        lines += [
-            f"close [open {_tcl_literal(started)} w]",
-            write_sdf_line(sdf_path),
-            f"close [open {_tcl_literal(finished)} w]",
-        ]
+        write = [write_sdf_line(sdf_path)]
+        if sdf_markers is not None:
+            # Issue #11743: the two files name this part of the session while
+            # it runs. `catch`: failing to make one must not fail the write.
+            before, after = (
+                f"catch {{close [open {_tcl_literal(marker)} w]}}"
+                for marker in sdf_markers
+            )
+            write = [before, *write, after]
+        lines += write
     lines += _metrics_report_lines(include_fmax=False, include_power=False)
     lines += _violation_count_lines()
     return lines
@@ -664,7 +667,8 @@ def _post_route_spef_metrics(
     sdf_path = (
         os.path.join(output_dir, f"{hdl_toplevel}_route.sdf") if write_sdf else None
     )
-    with post_route_step("spef_sta"), post_route_marked_pass("sdf_write", sdf_path):
+    marked = post_route_marked_pass("sdf_write", sdf_path)
+    with post_route_step("spef_sta"), marked as sdf_markers:
         lines = _spef_sta_script_lines(
             checkpoint_in=checkpoint_in,
             liberty_path=liberty_path,
@@ -673,6 +677,7 @@ def _post_route_spef_metrics(
             spef_path=spef_path,
             net_names=net_names,
             sdf_path=sdf_path,
+            sdf_markers=sdf_markers,
             max_transition_ns=max_transition_ns,
             max_capacitance_pf=max_capacitance_pf,
             max_fanout=max_fanout,

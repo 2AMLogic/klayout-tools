@@ -48,7 +48,7 @@ END DESIGN
 """
 
 
-def _stream(path, *, connect, missing_pin=False, pairs=False):
+def _stream(path, *, connect, missing_pin=False, pairs=False, second="B"):
     layout = kdb.Layout()
     top = layout.create_cell("gcd")
     cell = layout.create_cell("logic_buf")
@@ -57,7 +57,7 @@ def _stream(path, *, connect, missing_pin=False, pairs=False):
     cell.shapes(metal).insert(kdb.Box(0, 0, 200, 200))
     if not missing_pin:
         cell.shapes(label).insert(kdb.Text("I", kdb.Trans(100, 100)))
-    placements = [("A", 0), ("B", 2000)]
+    placements = [("A", 0), (second, 2000)]
     if pairs:
         placements += [("C", 4000), ("D", 6000)]
         top.shapes(metal).insert(kdb.Box(4050, 20, 6050, 180))
@@ -146,6 +146,20 @@ def _audit(tmp, definition, **stream_args):
         "MACRO logic_buf\n PIN Y\n DIRECTION OUTPUT ;\n END Y\nEND logic_buf\n"
     )
     return audit_pin_connectivity(str(d), str(g), "gcd", "sky130", str(lef))
+
+
+def test_open_net_is_reported_by_the_design_s_own_names(tmp_path):
+    # A DEF `\\\\` is one literal backslash. Unescaping twice, as a pickled
+    # name once did on its way out of the worker (issue #11743), loses it and
+    # points at a net and an instance the design does not have.
+    definition = DEFC.replace("- sig ", r"- signal\\name ")
+    definition = definition.replace("( B I )", r"( B\\next I )")
+
+    check = _audit(tmp_path, definition, connect=False, second="B\\next")
+
+    (net,) = check["open_nets"]
+    assert net["net"] == "signal\\name"
+    assert net["affected_pins"] == [{"instance": "B\\next", "pin": "I"}]
 
 
 # ``(terminal records, connect, status, abutted, partial)`` for one wireless
