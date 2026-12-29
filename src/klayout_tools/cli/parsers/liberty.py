@@ -1,6 +1,7 @@
 """``klt liberty`` argument parser (kept out of ``parser.py``: it is at its
 file-size ratchet ceiling and may not grow). Parser registration lives here;
-``run_check`` stays in :mod:`.liberty_cmd`. See docs/cli/liberty.md."""
+``run_check`` and ``run_merge`` stay in :mod:`.liberty_cmd`. See
+docs/cli/liberty.md."""
 
 from __future__ import annotations
 
@@ -23,22 +24,33 @@ CHECK_DESCRIPTION = (
     "contains a finding. See docs/cli/liberty.md."
 )
 
+MERGE_DESCRIPTION = (
+    "Write a new .lib holding the cells of two or more existing NLDM "
+    "libraries of one corner and one grid, without re-simulating anything. "
+    "Units, operating conditions, thresholds, other header fields and shared "
+    "table templates must agree, and no cell name may repeat. A refusal exits "
+    "1, names the conflict and leaves the output path untouched. Runs "
+    "offline: no PDK, netlist or simulator. See docs/cli/liberty.md."
+)
+
 
 def add_liberty_parser(
     subparsers: argparse._SubParsersAction,
     _no_subcommand_handler: Callable[..., Any],
     _add_format_arg: Callable[..., Any],
 ) -> None:
-    """Register the ``liberty`` verb with its nested ``check`` subcommand
-    (issue #9384), mirroring ``pdk``/``mcp``'s grouped-verb pattern."""
+    """Register the ``liberty`` verb with its nested ``check`` (issue #9384)
+    and ``merge`` (issue #11916) subcommands, mirroring ``pdk``/``mcp``'s
+    grouped-verb pattern."""
     liberty_parser = subparsers.add_parser(
         "liberty",
-        help="validate standalone Liberty (.lib) files offline",
+        help="validate or merge standalone Liberty (.lib) files offline",
         description=(
-            "Check Liberty (.lib) files on their own -- no netlist, no PDK "
+            "Work on Liberty (.lib) files on their own -- no netlist, no PDK "
             "and no OpenROAD, which is what every other verb that reads "
             "Liberty needs. `check` parses each file, reports what it "
-            "declares, and exits 1 on a finding. See docs/cli/liberty.md."
+            "declares, and exits 1 on a finding; `merge` combines compatible "
+            "libraries into a new one. See docs/cli/liberty.md."
         ),
     )
     liberty_sub = liberty_parser.add_subparsers(
@@ -68,3 +80,30 @@ def add_liberty_parser(
     )
     _add_format_arg(check_parser)
     check_parser.set_defaults(func=liberty_cmd.run_check)
+
+    merge_parser = liberty_sub.add_parser(
+        "merge",
+        help="combine compatible Liberty files into one new .lib",
+        description=MERGE_DESCRIPTION,
+    )
+    merge_parser.add_argument(
+        "files",
+        metavar="FILE",
+        nargs="+",
+        help=(
+            "two or more Liberty (.lib) files; their cells are written in "
+            "argument order, under the first file's header"
+        ),
+    )
+    merge_parser.add_argument(
+        "-o",
+        "--output",
+        metavar="OUT.lib",
+        required=True,
+        help=(
+            "path of the new library, which is named after the file stem; an "
+            "existing file is replaced unless it is one of the inputs"
+        ),
+    )
+    _add_format_arg(merge_parser)
+    merge_parser.set_defaults(func=liberty_cmd.run_merge)

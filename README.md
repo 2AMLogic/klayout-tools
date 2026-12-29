@@ -227,6 +227,7 @@ klt place-and-route request.json         # netlist -> placed+routed DEF/GDS (Ope
 klt sta request.json                     # standalone timing/power analysis of an already-routed DEF (OpenSTA), no re-implementation
 klt characterize request.json            # standard cell(s) + one PVT corner + a slew x load grid -> NLDM Liberty (.lib) delay/transition/power/leakage model (ngspice)
 klt liberty check inv.lib --lef inv.lef  # validate a standalone Liberty (.lib) file, no PDK or OpenROAD; JSON out
+klt liberty merge a.lib b.lib -o ab.lib  # combine compatible NLDM libraries into a new .lib without re-simulating; JSON out
 klt power routed.gds power.json          # routed power/ground nets -> resistive network + static IR-drop map
 klt erc routed.gds erc.json --pdk sky130 # per-gate connectivity model + antenna-ratio verdict + core ERC findings (floating gate, unconnected/shorted net, missing tie)
 klt functional-verification verify.json  # cocotb regression (Icarus/Verilator) -> pass/fail + coverage

@@ -1,8 +1,9 @@
 # `klt liberty`
 
-Check Liberty (`.lib`) files on their own -- no netlist, no PDK, no design and
-no OpenROAD. Everything else in `klt` that reads a Liberty file needs more
-than the file: `klt sta` wants a placed design and a resolved PDK, `klt
+Check (`klt liberty check`) or combine ([`klt liberty merge`](#klt-liberty-merge))
+Liberty (`.lib`) files on their own -- no netlist, no PDK, no design and no
+OpenROAD. Everything else in `klt` that reads a Liberty file needs more than
+the file: `klt sta` wants a placed design and a resolved PDK, `klt
 characterize` writes rather than reads, and `klt synthesize` / `klt techmap`
 read a library only to map with it. A repo that generates a Liberty view
 therefore had nothing to check it with, and ended up hand-writing a parser or
@@ -316,11 +317,100 @@ normally does come with the full report on stdout: the report *is* the
 finding. A consumer that needs to tell the two apart reads `status` from the
 parsed JSON, or checks whether stdout is empty.
 
+## `klt liberty merge`
+
+Write a new, standalone `.lib` holding the cells of existing NLDM libraries,
+without re-simulating any cell (issue #11916). Use it to add separately
+characterized cells to a library that is already published and must not
+change.
+
+```
+klt liberty merge FILE FILE... -o OUT.lib [--format text|json]
+```
+
+```bash
+klt characterize examples/characterize/request-batch.json --cell inv_demo --lib inv_demo.lib
+klt characterize examples/characterize/request-batch.json --cell nand2_demo --lib nand2_demo.lib
+klt liberty merge inv_demo.lib nand2_demo.lib -o combined.lib
+```
+
+- `FILE FILE...` -- two or more libraries of one corner and one grid. They
+  are only read.
+- `-o` / `--output` -- where to write. The library is named after the file
+  stem (the convention `klt liberty check` enforces). Missing parent
+  directories are created and an existing file is replaced, but the output may
+  not be one of the inputs.
+
+It reads nothing but the files it is given and launches no process.
+
+### What must agree
+
+The compatibility rules are those of the
+[PDK descriptor's list form](pdk.md#4-descriptor-declared-tree-klt-pdkjson-issue-3782), with
+two differences.
+
+- **Header fields** -- units, `nom_*`, operating-condition values, thresholds,
+  `default_*` and every other library-level attribute and group -- must be the
+  same in every input. A field one input has and another lacks is a conflict.
+  The library name, comments and the `date`, `revision` and `comment`
+  attributes are not compared. The descriptor rules' two documented
+  allowances apply unchanged: a single default operating condition may differ
+  in *name* only, and an `input_voltage` / `output_voltage` group some inputs
+  lack is carried from the ones that declare it.
+- **Table templates** are unioned by name. Unlike the descriptor form, a name
+  two inputs share must have an **identical definition, index values
+  included**, even when every table carries its own axes. Whitespace and
+  comments are ignored; the values are otherwise compared as text.
+- **Cell names** must be unique across the inputs.
+- Each input must parse in the [strict reader](#strict-parsing), and, unlike
+  the descriptor form, must have **no library-level statement after its first
+  cell**: it would be copied into the output without having been compared.
+
+### What is written
+
+The first input's header (its `date` and `revision` included), then the
+templates and voltage groups only later inputs declare, then every input's
+cell groups in argument order, their text unchanged.
+
+The inputs' `comment` attributes and the banners `klt characterize` or an
+earlier merge wrote list only their own cells, so they are replaced by one
+banner and one `comment` attribute that describe the output, naming the input
+files (base names only) and every cell. Other comments above an input's
+`library` group, such as licence notices, are kept, each once.
+
+A refusal exits `1` with the [error envelope](../json-contract.md#error-shape)
+on stderr, naming the conflicting field, template or cell and the files. It
+writes nothing: the output is neither created nor replaced.
+
+### `merge --format json`
+
+```json
+{
+  "schema_version": 1,
+  "status": "merged",
+  "output": "combined.lib",
+  "output_sha256": "8b958243...",
+  "library": "combined",
+  "cell_count": 2,
+  "cells": ["inv_demo", "nand2_demo"],
+  "inputs": [
+    {"path": "inv_demo.lib", "sha256": "dc963e3b...", "cell_count": 1},
+    {"path": "nand2_demo.lib", "sha256": "3158b48f...", "cell_count": 1}
+  ]
+}
+```
+
+`output` and each `path` are echoed as given; `sha256` values are of the file
+bytes. `cells` is in output order.
+
 ## Out of scope
+
+The following apply to `klt liberty check`, except where `merge` is named.
 
 - Full Liberty specification conformance. A construct the shared reader does
   not know is not reported, and is never a finding by itself.
 - Evaluation of advanced timing models such as CCS or ECSM.
-- PDK resolution, STA or OpenROAD integration, rewriting a Liberty file, and
-  any change to how `klt synthesize` or `klt characterize` read one: they
-  keep the reader's default mode, and their behaviour is unchanged.
+- PDK resolution, STA or OpenROAD integration, rewriting a Liberty file in
+  place (`merge` writes a new one), and any change to how `klt synthesize` or
+  `klt characterize` read one: they keep the reader's default mode, and their
+  behaviour is unchanged.
