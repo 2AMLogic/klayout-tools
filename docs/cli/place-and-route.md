@@ -1472,11 +1472,18 @@ named like the first) is refused: repair a copy or point `outputs.dir`
 elsewhere.
 
 **Response.** The usual envelope with `status`, `engine`, `engine_version`,
-`hdl_toplevel`, `corner`, `odb_path`, `def_path`, `verilog_path`,
-`engine_logs`, `warnings` and `provenance`, and an `eco` block:
+`hdl_toplevel`, `corner`, `odb_path`, `odb_content_hash`, `def_path`,
+`def_content_hash`, `verilog_path`, `engine_logs`, `warnings` and
+`provenance`, and an `eco` block. `odb_content_hash` and `def_content_hash`
+(additive, issue #11872; no `schema_version` bump) are
+`sha256:<lowercase hex>` over the exact bytes of the repaired files at
+`odb_path` and `def_path`, or `null` if no file is there to hash;
+`portable_paths` rewrites the paths, never the digests. The `eco` block:
 
 - `eco.input` -- `kind` (`odb`/`def`), the input paths and their content
-  hashes.
+  hashes. For an ODB input, `eco.input.content_hash` equals the
+  `odb_content_hash` of the report that produced that database: the flow run's
+  (issue #11872), or the previous `--eco` round's.
 - `eco.edits` -- `requested_count`, `resize_count`, `buffer_count`, the
   `targeted_nets` (every buffered net, every new buffer output net, and
   every signal net on a resized instance), and what was applied:
@@ -6239,8 +6246,8 @@ be within the target `--deck`'s own label-layer coverage (cross-check with
 ## Response
 
 > **Committing a report as evidence?** The default response carries
-> absolute host paths (`def_path`, `unrouted_def_path`, `gds_path`,
-> `verilog_path`, `power.placed.def_path`, `layer_map.path`, ...) because
+> absolute host paths (`odb_path`, `def_path`, `unrouted_def_path`,
+> `gds_path`, `verilog_path`, `power.placed.def_path`, `layer_map.path`, ...) because
 > `klt extract --def-pins` and `klt signoff` chain on those strings, so a
 > committed default report fails `klt env-provenance lint-envelope`. Set
 > `"portable_paths": true` in the request (issue #3820, see the
@@ -6316,6 +6323,8 @@ be within the target `--deck`'s own label-layer coverage (cross-check with
       "keepout": null
     }
   ],
+  "odb_path": "/abs/path/.klt/place-and-route/gcd_route.odb",
+  "odb_content_hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
   "def_path": "/abs/path/.klt/place-and-route/gcd.def",
   "unrouted_def_path": null,
   "gds_path": "/abs/path/.klt/place-and-route/gcd.gds",
@@ -6461,7 +6470,7 @@ be within the target `--deck`'s own label-layer coverage (cross-check with
 pins (`{"path": null, "scope": "external"}` for an out-of-repo file, never an
 absolute host path). Additive; `content_hash` remains authoritative.
 
-**Path field shape (issue #2073).** `def_path`/`unrouted_def_path`/
+**Path field shape (issue #2073).** `odb_path`/`def_path`/`unrouted_def_path`/
 `gds_path`/`verilog_path` below (and the nested `spef_sta.{spef_path,sdf_path}`)
 are plain absolute-path strings, not the `{path, scope}` envelope
 `klt synthesize`/`klt pex`/`klt sim`/`klt size` report their own output
@@ -6549,6 +6558,8 @@ uncapped.
 | `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`) across the clock tree TritonCTS built. `null` before the `"cts"` stage — no clock tree exists yet, so there is nothing to measure skew across (issue #783). |
 | `stages` | array\<object\> | One entry per completed stage through `stage_reached`, each with whatever subset of the top-level metric fields that stage's own OpenROAD reports populate. The top-level fields above are always the **last** entry in `stages`, restated at top level. Each entry also carries its own `clock_mode`, `clock_roots`, `generated_clocks` and `unclocked_registers`, and the `cts` entry alone carries `feedback_paths` (issue #10098, see "The divider's own feedback path"), which a `--resume`d stage keeps from its record. The `floorplan` entry alone carries `macro_pin_gaps` (issue #10486, additive, no `schema_version` bump): each macro pin edge's pins against the routing tracks of the gap it faces, `null` when no macro signal pin sits on a footprint edge. See "Macro pin gaps". It alone also carries `macro_pin_tracks` (issue #10922, additive, no `schema_version` bump): per macro the checked pins no routing track crosses and the nearest origin with every one of them on a track, `null` when the request has no `macros`. See "Macro pins on routing tracks". |
 | `macros` | array\<object\> | Echo of the request's `macros[]` (`instance`/`lef`/`x_um`/`y_um`/`orientation`; `lef` resolved to an absolute path), plus the additive `cell`/`lib`/`halo` fields (issue #2635) and `keepout` (issue #5313, same shape as `halo`, `null` when omitted) — `cell` is the resolved master name (shared with `klt synthesize`/`klt sta`'s own `macros[].cell`), `lib` is the per-corner liberty map resolved to absolute paths (`null` when omitted), `halo` is `{left, bottom, right, top}` in micrometres as actually honored (`null` when omitted). `[]` when the request declared none. |
+| `odb_path` | string \| null | Additive field (issue #11872); no `schema_version` bump. The routed database, `<hdl_toplevel>_route.odb`: the `route` stage's checkpoint, whether this run wrote it or [`--resume`](#resuming-an-interrupted-run---resume-issue-4411) reused it. It is the file [`--eco`](#incremental-post-route-repair---eco-issue-11364) takes as `odb`. `null` unless `stage_reached` is `"route"` — a `floorplan`, `place` or `cts` checkpoint is not a routed database. |
+| `odb_content_hash` | string \| null | Additive field (issue #11872). `sha256:<lowercase hex>` over the exact bytes of the file at `odb_path`, the same form as `--eco`'s `eco.input.content_hash`, so the two reports alone show that a repair ran on this run's database (or a byte-identical copy). `portable_paths` rewrites `odb_path`, never the digest. `null` whenever `odb_path` is, and if no file is there to hash. |
 | `def_path` | string \| null | Populated once `write_def` has run (i.e. `stage_reached` is `"route"`); `null` otherwise. |
 | `unrouted_def_path` | string \| null | Additive field (issue #1826). A pre-route DEF, populated only when `target_stage` itself is `"place"` or `"cts"` — the deterministic `<hdl_toplevel>.place.def`/`<hdl_toplevel>.cts.def` path each of those stages' own Tcl already writes unconditionally (the `"place"`-stage one existed on disk since issue #785 but was previously internal-only; the `"cts"`-stage one is new). `null` at `"floorplan"` (no DEF exists yet) and at `"route"` (`def_path` above is the routed artifact to use there instead — the two fields are never populated together). Feed this path into `klt sta`'s own `def` field (with `request.geometry_source: "placement_estimate"`, see `docs/cli/sta.md`) to get a real, SDC-driven setup/hold slack number before a full route — this stage's own parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so treat the result as an estimate, not a signoff number. See also issue #1825, which proposes a different (netlist-input) shape for the same underlying gap. |
 | `gds_path` | string \| null | Populated only once the DEF→GDS merge has also completed; `null` otherwise. |
@@ -9098,6 +9109,7 @@ the **winner** — `def_path`/`gds_path`/`verilog_path`, `layer_map`,
 | `status` | `"ok"` \| `"ok_partial"` \| `"failed"` | The winner's status (exit `0`), or `"failed"` (exit `1`) when there is no winner. |
 | `stage_reached` | `"route"` \| `null` | The winner's, or `null` without one. |
 | `def_path` / `gds_path` / `verilog_path` | string \| null | The winner's routed DEF, merged GDS and as-built Verilog, **published under the stage root** (`outputs.dir` or `.klt/place-and-route/`). `null` without a winner. |
+| `odb_path` / `odb_content_hash` | string \| omitted | The winner's routed database and its digest. The ODB is not published: `odb_path` names it in the winner's `trials/<name>/` directory. Omitted without a winner. |
 | `utilization_search` | object | The search block below. |
 | `utilization_search.min_pct` / `.max_pct` / `.step_pct` / `.tolerance_pct` / `.aspect_ratios` / `.max_trials` / `.gates` | | The resolved request (defaults filled in). |
 | `utilization_search.grid` | array\<number\> | The grid searched per aspect ratio. |
@@ -9459,8 +9471,11 @@ identical install resolved through a different mechanism on another host is
 not drift, issue #5863), plus the whole `engine_logs[]` block — every entry
 is keyed by a fresh `uuid4` `invocation_id` with its retained log directory
 named after it, so leaving it in would make `--rerun` report `"drifted"`
-unconditionally. The output artifact paths (`def_path`/`gds_path`/
-`verilog_path` and the other path-bearing fields) are **not** excluded — but
+unconditionally. `odb_content_hash` is excluded as well (issue #11872): it is
+the byte identity of the database one run wrote, and no output artifact is
+compared by content across runs. The output artifact paths (`odb_path`/
+`def_path`/`gds_path`/`verilog_path` and the other path-bearing fields) are
+**not** excluded — but
 they are compared by **file name only**, on both sides (issue #5863): a
 committed report is lint-clean, so a consumer has scrubbed its paths
 repo-relative or to `~/`-form (`env-provenance lint-envelope` requires

@@ -34,7 +34,12 @@ from .place_and_route_base import PlaceAndRouteError
 #: ``verilog_path``) are *not* dropped: this verb writes them to a fixed
 #: ``.klt/place-and-route/`` directory, so they are stable across re-runs
 #: from the same request and a change in one is real drift.
-RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs"})
+#:
+#: ``odb_content_hash`` (issue #11872) is the byte identity of the database
+#: *this* run wrote, for binding a later ``--eco`` input to it. No output
+#: artifact is compared by content across runs, only by file name
+#: (``odb_path`` below), so the digest is dropped too.
+RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs", "odb_content_hash"})
 
 #: Path-bearing keys of this verb's response -- reduced to their *file
 #: names* on both sides of a ``--rerun`` diff (issue #5863). The directory
@@ -61,6 +66,7 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "netlist",
         "path",
         "def_path",
+        "odb_path",
         "unrouted_def_path",
         "gds_path",
         "verilog_path",

@@ -65,6 +65,7 @@ from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
 from .pdk_sweep_corners import list_sweep_corners
+from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
 from .place_and_route_base import _ANTENNA_VIOLATIONS_END as _ANTENNA_VIOLATIONS_END
 from .place_and_route_base import (
@@ -1354,24 +1355,7 @@ def _run_single_corner(
     else:
         def_path = None
 
-    # Additive field (issue #1826): a pre-route DEF, populated only when `target_stage`
-    # itself is `"place"` or `"cts"` -- the same "only when this is the actual, final
-    # target" convention `def_path` above follows (never populated "along the way" to a
-    # later stage a caller didn't actually ask for). Points at the deterministic
-    # `write_def` path each of those two stages' own Tcl already writes unconditionally
-    # (`"place"` since issue #785; `"cts"` newly added by this issue) -- see
-    # `_stage_script_lines`'s own comments for why those paths are safe to recompute
-    # here rather than threaded back out, exactly like `def_path`/the DRC report path
-    # above already do. `null` at `"floorplan"` (no DEF exists yet) and at `"route"`
-    # (the routed `def_path` above is the right artifact there; this field never doubles
-    # up with it). Issue #1826 resolves gap 1 by reusing the DEF
-    # `_stage_script_lines` already writes, instead of adding a from-scratch
-    # netlist-input mode to `klt sta` (issue #1825).
-    unrouted_def_path = (
-        os.path.join(output_dir, f"{hdl_toplevel}.{target_stage}.def")
-        if target_stage in ("place", "cts")
-        else None
-    )
+    unrouted_def = unrouted_def_path(output_dir, hdl_toplevel, target_stage)
 
     # Additive field (issue #1091): the `power` echo -- what `request.power` drove
     # and what the row-rail fallback emitted -- is built in
@@ -1399,7 +1383,7 @@ def _run_single_corner(
     audit_tap_master, audit_endcap_master = _audit_tapcell_masters(
         cell_library, library
     )
-    audited_def_path = def_path or unrouted_def_path
+    audited_def_path = def_path or unrouted_def
     power_info["placed"] = audit_power_delivery(
         def_path=audited_def_path,
         unavailable_reason=(
@@ -1512,6 +1496,8 @@ def _run_single_corner(
             for macro in macros
         ],
         "def_path": def_path,
+        # Additive fields (issue #11872): the routed ODB and its digest.
+        **routed_odb_fields(checkpoint_path, target_stage),
         # Additive field (issue #3885): final edge/coordinates of every
         # top-level pin, read from the DEF above (`null` at "floorplan").
         "pins": read_def_pins(audited_def_path) if audited_def_path else None,
@@ -1529,10 +1515,9 @@ def _run_single_corner(
         "instance_groups": final_group_reports(
             audited_def_path, groups, PlaceAndRouteError, output_dir, hdl_toplevel
         ),
-        # Additive field (issue #1826): see this function's own comment
-        # above (right before `unrouted_def_path` is computed) for the
-        # "when is this populated" contract.
-        "unrouted_def_path": unrouted_def_path,
+        # Additive field (issue #1826): see `unrouted_def_path`'s docstring
+        # for the "when is this populated" contract.
+        "unrouted_def_path": unrouted_def,
         "gds_path": gds_path,
         # PDK source map and its resolution; null before route (#1029).
         # No map means sequential default layer numbers, not PDK assignments.
