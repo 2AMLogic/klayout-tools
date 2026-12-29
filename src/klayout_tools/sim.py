@@ -283,6 +283,9 @@ from .sim_corners import _normalize_nodeset_values as _normalize_nodeset_values
 from .sim_corners import (
     validate_nodeset_rules as _validate_nodeset_rules,
 )
+from .sim_coverage_block import build_coverage as _build_coverage
+from .sim_coverage_block import capture_only_requested as _capture_only_requested
+from .sim_coverage_block import summarise_coverage_requested
 from .sim_decks import run_deck_request
 from .sim_diagnostic_patterns import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS
 from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
@@ -376,7 +379,6 @@ from .sim_pin_settle import (
     settle_version_pins,
 )
 from .sim_process_legs import attach_process_leg_check
-from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
@@ -1828,6 +1830,7 @@ class _ResolvedSimRequest:
     stimulus_lines: Any
     stimulus_signals: Any
     stimulus_by_corner: Any
+    summarise_coverage: bool
     sweep_started: Any
     report_warnings: Any
     threads_per_worker: Any
@@ -2115,6 +2118,7 @@ def _prepare_sim_request(
     capture_only = _capture_only_requested(
         options, want_waveforms=want_waveforms, measurements_spec=measurements_spec
     )
+    summarise_coverage = summarise_coverage_requested(options)
 
     max_workers = max_workers if max_workers is not None else options.get("max_workers")
     if max_workers is not None:
@@ -2569,6 +2573,7 @@ def _prepare_sim_request(
         stimulus_lines=stimulus_lines,
         stimulus_signals=stimulus_signals,
         stimulus_by_corner=stimulus_by_corner,
+        summarise_coverage=summarise_coverage,
         sweep_started=sweep_started,
         report_warnings=report_warnings,
         threads_per_worker=threads_per_worker,
@@ -2694,6 +2699,7 @@ def _run_sim_corners(
     stimulus_lines = resolved.stimulus_lines
     stimulus_signals = resolved.stimulus_signals
     stimulus_by_corner = resolved.stimulus_by_corner
+    summarise_coverage = resolved.summarise_coverage
     sweep_started = resolved.sweep_started
     report_warnings = resolved.report_warnings
     threads_per_worker = resolved.threads_per_worker
@@ -3305,7 +3311,11 @@ def _run_sim_corners(
 
     grid_stats = sim_probit_sigma.rollup(monte_carlo_stats, corner_points, corners)
     coverage = _build_coverage(
-        measurements_rollup, corners, capture_only=capture_only, grid_stats=grid_stats
+        measurements_rollup,
+        corners,
+        capture_only=capture_only,
+        grid_stats=grid_stats,
+        summarise=summarise_coverage,
     )
     measurements_rollup.extend(grid_stats)
     graded = grade_corners(corners, measurements_rollup, coverage)
@@ -6996,41 +7006,6 @@ def _parse_measurements(log_text: str) -> dict[str, float]:
     for name in failed:
         values.pop(name, None)
     return values
-
-
-def _capture_only_requested(
-    options: dict[str, Any],
-    *,
-    want_waveforms: bool,
-    measurements_spec: list[dict[str, Any]],
-) -> bool:
-    """Validate and return ``request.options.capture_only`` (issue #3158).
-
-    Absent means ``False``. ``true`` declares "capture the waveforms, check
-    nothing", so it only makes sense for a request that does capture them
-    (``options.waveforms`` or ``--plot``) and declares no measurements --
-    anything else would turn the flag into a general "suppress exit 4"
-    switch for a genuinely unchecked run, so it is a request error.
-    """
-    value = options.get("capture_only", False)
-    if not isinstance(value, bool):
-        raise SimError(
-            f"request.options.capture_only must be a boolean (got {value!r})"
-        )
-    if not value:
-        return False
-    if not want_waveforms:
-        raise SimError(
-            "request.options.capture_only requires options.waveforms: true "
-            "(or --plot): there is nothing to capture otherwise"
-        )
-    if measurements_spec:
-        raise SimError(
-            "request.options.capture_only conflicts with a non-empty "
-            "`measurements` list: declare measurements to be checked, or "
-            "none to capture waveforms only"
-        )
-    return True
 
 
 # --------------------------------------------------------------------------- #

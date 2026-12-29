@@ -4428,6 +4428,30 @@ about the *artifact*, so a consumer reads every scope an envelope declares
 before calling it empty; the exit code still follows the top-level `status`
 alone. See [`cli/erc.md`](cli/erc.md)'s "Two verdicts".
 
+**Summarised `klt sim` coverage** (issue #11820). `request.options.
+summarise_coverage: true` (boolean, default `false`) folds the `sim`
+envelope's per-corner checked-work rows into one group row per
+`(measurement, bound, outcome)`, so a Monte Carlo run's `coverage` block no
+longer grows with `n`: `checked` holds `limit_group:[name, key]` (and
+`measurement_group:[name]/observation`, `corner_group:[]/waveform_capture`)
+instead of one `limit:[corner_index, corner_id, name, key]` per sample;
+`skipped`/`inapplicable` hold one `{"id": "limit_group:[name, key,
+reason]", "reason", "count"}` per group and reason; and the block gains
+`summary: {"checked_units", "skipped_units", "inapplicable_units"}` — the
+three list lengths the unsummarised block has for the same run. Grid-wide
+identities and `corners_simulated`, `measurements_declared`,
+`measurements_with_limits`, `unrecognized_limit_keys`, `known`,
+`nothing_checked`, `nothing_checked_reasons`, `status` and the exit code are
+unchanged, and `klt signoff` grades the two forms identically. An opt-in
+additive field set on the sim (v3) envelope; no `schema_version` bump, and
+a request without the option is byte-identical to before.
+`coverage.schema.json` describes `summary`: exactly those three keys, each a
+non-negative integer. Signoff credit from a summarised block also needs every
+reported corner's own measurement graded `pass`/`fail`.
+Field-level record: [`cli/sim.md`](cli/sim.md), "Summarised coverage for
+large sample sets"; the identity rule is
+[coverage-contract.md](coverage-contract.md)'s "Summarised sample groups".
+
 ### The common rollup rule (#2109)
 
 One decision table maps a producer's own outcome plus its coverage state onto
