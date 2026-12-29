@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from . import env_provenance
 from ._paths import reject_unknown_keys
+from .synthesize_abc_timing import _probe_yosys
 from .synthesize_timeout import validate_budget
 
 FastMode = Literal["native", "inline"] | None
@@ -97,6 +98,18 @@ class AbcMapping:
         if not self.fast:
             return None
         return "native" if supports_option("-fast") else "inline"
+
+    def flatten_command(self) -> str | None:
+        """Suppress bookkeeping cells at creation. A type selection on
+        ``$scopeinfo`` also matches instances of a user module with that name.
+        Older flatten passes have neither the bookkeeping cells nor the flag.
+        """
+        if not self.flatten:
+            return None
+        help_text = _probe_yosys(["-p", "help flatten"])
+        if help_text and "-noscopeinfo" not in help_text.split():
+            return "flatten"
+        return "flatten -noscopeinfo"
 
     def stage_script(self, output_dir: str, error_cls: type[Exception]) -> str | None:
         if self.script_bytes is None:
@@ -300,18 +313,9 @@ def synth_flags(memory_nordff: bool) -> str:
     return " -nordff" if memory_nordff else ""
 
 
-#: Issue #11986: the passes ``request.synthesis.flatten`` adds, after ``proc``
-#: and before ``synth``, so ``abc`` maps one design. ``flatten`` leaves a
-#: ``keep_hierarchy`` module or instance in place. It records each dissolved
-#: instance as a ``$scopeinfo`` cell, which ``stat`` counts as a cell, so
-#: those are deleted -- which is why the scripts spell the pass out instead of
-#: using ``synth -flatten``.
-FLATTEN_PASSES = ("flatten", "delete t:$scopeinfo")
-
-
 def hierarchy_stats_path(directory: str, top: str) -> str:
     """Where a flattening script writes ``stat -json`` of the design as it
-    stands *before* :data:`FLATTEN_PASSES` -- the only record of which modules
+    stands *before* flattening -- the only record of which modules
     the design uses (``--order-sensitivity`` permutes each of them)."""
     return os.path.join(directory, f"{top}_hierarchy_stats.json")
 

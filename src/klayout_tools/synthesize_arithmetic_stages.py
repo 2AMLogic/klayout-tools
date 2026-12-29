@@ -40,7 +40,7 @@ class _EngineOptions:
     #: Issue #11667: the staged genlib every trial maps through, or `None`.
     genlib_path: str | None = None
     #: Issue #11986: flatten the elaborated design before mapping.
-    flatten: bool = False
+    flatten_command: str | None = None
 
     def script_settings(self) -> dict[str, Any]:
         """The :func:`klayout_tools.synthesize._write_script` arguments the
@@ -50,7 +50,7 @@ class _EngineOptions:
             "abc_fast": self.abc_fast,
             "abc_script_path": self.abc_script_path,
             "memory_nordff": self.memory_nordff,
-            "flatten": self.flatten,
+            "flatten_command": self.flatten_command,
             "genlib_path": self.genlib_path,
         }
 

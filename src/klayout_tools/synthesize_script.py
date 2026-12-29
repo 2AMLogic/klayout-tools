@@ -359,7 +359,7 @@ def _write_script_lines(
     pdk_root: str | None,
     repo_root: str | None,
     genlib_path: str | None = None,
-    flatten: bool = False,
+    flatten_command: str | None = None,
     dff_dont_use_globs: tuple[str, ...] = (),
 ) -> tuple[list[str], list[str]]:
     """One full ``(frontend, tail)`` line set for :func:`_write_script`, in
@@ -385,8 +385,7 @@ def _write_script_lines(
     An empty ``liberty_text`` is the generic target (issue #12001): no
     ``read_liberty``, no ``dfflibmap``, and ``stat`` without ``-liberty``.
 
-    ``flatten`` (issue #11986) ends the frontend with
-    :data:`~klayout_tools.synthesize_abc.FLATTEN_PASSES`: after ``proc``, the
+    ``flatten_command`` (issue #11986) runs after ``proc``, the
     ``keep`` copy and any adder substitution, and before every ``synth`` this
     frontend feeds. A ``stat -json`` of the hierarchy is written first."""
     path = functools.partial(_script_path_text, repo_root=repo_root)
@@ -435,14 +434,14 @@ def _write_script_lines(
     else:
         frontend.append("proc")
     frontend.append("setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i")
-    if flatten:
+    if flatten_command:
         before = path(
             synthesize_abc.hierarchy_stats_path(
                 os.path.dirname(stats_path), hdl_toplevel
             )
         )
         frontend.append(f"tee -q -o {before} stat -json -top {hdl_toplevel}")
-        frontend += synthesize_abc.FLATTEN_PASSES
+        frontend.append(flatten_command)
 
     tail: list[str] = []
     if latch_techmap_path is not None:

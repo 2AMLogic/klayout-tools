@@ -20,7 +20,7 @@ from test_synthesize_abc_stages import intercept_stage
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
-_PASSES = ["flatten", "delete t:$scopeinfo"]
+_FLATTEN_COMMANDS = ("flatten", "flatten -noscopeinfo")
 
 # Two logic-bearing leaves, one of which owns a memory and all the movable `reg`
 # declarations, plus a `keep_hierarchy` module with a child of its own.
@@ -63,6 +63,7 @@ def _setup(tmp_path, monkeypatch, **fields) -> Path:
     path = Path(_setup_success_env(tmp_path, monkeypatch))
     path.write_text(json.dumps({**json.loads(path.read_text()), **fields}))
     _stub_yosys_success(monkeypatch)
+    monkeypatch.setattr(synthesize_abc, "_probe_yosys", lambda _: "    -noscopeinfo\n")
     return path
 
 
@@ -82,15 +83,13 @@ def _without_flatten(lines: list[str]) -> list[str]:
     return [
         line
         for line in lines
-        if line not in _PASSES and "_hierarchy_stats.json " not in line
+        if line not in _FLATTEN_COMMANDS and "_hierarchy_stats.json " not in line
     ]
 
 
 def _assert_flattens_before_mapping(name: str, lines: list[str]) -> None:
-    """``name`` runs ``flatten`` (and drops its bookkeeping cells) before
-    its first ``synth`` or ``abc`` line."""
-    at = lines.index("flatten")
-    assert lines[at : at + 2] == _PASSES, name
+    """``name`` flattens once before its first ``synth`` or ``abc`` line."""
+    (at,) = [i for i, line in enumerate(lines) if line in _FLATTEN_COMMANDS]
     mapping = [i for i, line in enumerate(lines) if line.startswith(("synth ", "abc"))]
     assert mapping and at < min(mapping), name
 
@@ -138,6 +137,38 @@ def test_option_adds_only_the_flatten_passes(tmp_path, monkeypatch, mapping):
     assert {
         name: _without_flatten(lines) for name, lines in scripts["on"].items()
     } == scripts["off"]
+
+
+@pytest.mark.parametrize(
+    ("help_text", "expected"),
+    [
+        ("    -wb\n", "flatten"),
+        ("    -noscopeinfo\n", "flatten -noscopeinfo"),
+        ("", "flatten -noscopeinfo"),
+    ],
+    ids=["legacy", "modern", "probe_failed"],
+)
+def test_selects_flatten_command_once_per_enabled_run(
+    tmp_path, monkeypatch, help_text, expected
+):
+    path = _setup(tmp_path, monkeypatch)
+    probes = []
+
+    def probe(args):
+        probes.append(args)
+        return help_text
+
+    monkeypatch.setattr(synthesize_abc, "_probe_yosys", probe)
+    synthesize.run_synthesize(str(path))
+    assert probes == []
+    request = json.loads(path.read_text())
+    path.write_text(json.dumps({**request, "synthesis": {"flatten": True}}))
+    scripts = _scripts(tmp_path, synthesize.run_synthesize(str(path)))
+    assert probes == [["-p", "help flatten"]]
+    for name in ("synth_gcd.ys", "gcd_memory_evidence.ys"):
+        assert [line for line in scripts[name] if line.startswith("flatten")] == [
+            expected
+        ]
 
 
 def test_arithmetic_and_order_trials_flatten_too(tmp_path, monkeypatch):
@@ -277,3 +308,41 @@ def test_real_generic_target_flattens(tmp_path):
     path.write_text(json.dumps({**request, "synthesis": {}}))
     check = synthesize.check_synthesize_report(str(committed), str(path))
     assert [c["field"] for c in check["checks"] if not c["match"]] == ["synthesis"]
+
+
+@pytest.mark.skipif(not HAVE_YOSYS, reason="requires Yosys")
+def test_flatten_preserves_user_scopeinfo_instance(tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "top.v").write_text(
+        r"""(* keep_hierarchy *)
+module \$scopeinfo (input a, output y);
+  assign y = ~a;
+endmodule
+module wrapper(input a, output y);
+  \$scopeinfo u_inv(.a(a), .y(y));
+endmodule
+module top(input a, output y);
+  wrapper u_wrapper(.a(a), .y(y));
+endmodule
+"""
+    )
+    path = tmp_path / "request.json"
+    path.write_text(
+        json.dumps(
+            _base_request(
+                sources=["top.v"],
+                hdl_toplevel="top",
+                pdk={"cell_library": "generic"},
+                synthesis={"flatten": True},
+            )
+        )
+    )
+    report = synthesize.run_synthesize(str(path))
+    netlist = tmp_path / report["netlist_path"]["path"]
+    assert r"\$scopeinfo \u_wrapper.u_inv (" in " ".join(netlist.read_text().split())
+    assert report["instance_counts_by_type"] == {"$_NOT_": 1}
+
+    # The dissolved wrapper leaves only the user's inverter instance in top,
+    # including in the memory-evidence frontend's first snapshot.
+    evidence = json.loads((netlist.parent / "top_memory_elaborated.json").read_text())
+    assert evidence["modules"][r"\top"]["num_cells_by_type"] == {r"\$scopeinfo": 1}

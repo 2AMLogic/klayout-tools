@@ -259,7 +259,7 @@ def measure(
     # `flatten`; every module the design uses is listed just before it.
     listing = (
         hierarchy_stats_path(context.output_dir, top)
-        if context.engine_options.flatten
+        if context.engine_options.flatten_command
         else _stats_path(context.output_dir, top)
     )
     used, not_permuted = _used_modules(listing, top, sources)

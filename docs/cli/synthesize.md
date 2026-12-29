@@ -238,7 +238,7 @@ write_verilog -noattr <netlist path>
 The three bracketed lines are emitted together, or none of them: only when the
 resolved `pdk.cell_library` has an entry in `_TIE_CELLS` ("Constant ties").
 
-[`synthesis.flatten`](#flattening-before-mapping-synthesisflatten) adds three
+[`synthesis.flatten`](#flattening-before-mapping-synthesisflatten) adds two
 lines between `setattr` and `synth`.
 
 **`(* whitebox *)` modules (issue #10949).** Every `read_verilog` of the RTL
@@ -731,8 +731,7 @@ the flattening happens before any mapping:
 
 ```
 tee -q -o <top>_hierarchy_stats.json stat -json -top <hdl_toplevel>
-flatten
-delete t:$scopeinfo
+flatten -noscopeinfo
 ```
 
 - **A `(* keep_hierarchy *)` module stays a separate module**, with its own
@@ -746,8 +745,9 @@ delete t:$scopeinfo
   memory is reported under the module it was flattened into, once per
   instance. Their nets and registers are renamed with the instance path
   (`\u_bank.r0`).
-- `delete t:$scopeinfo` removes the bookkeeping cell `flatten` leaves for each
-  dissolved instance, which `stat` would otherwise count in `instance_count`.
+- `-noscopeinfo` prevents each dissolved instance from adding a bookkeeping
+  cell to `instance_count`. On older Yosys builds such as 0.33, plain
+  `flatten` already has this behavior and the script omits the flag.
 - Every script that maps the design carries the passes: the mapping script,
   the pre-ABC stage of an
   [`abc_timeout_s`](#generic-abc-timeout-and-pre-abc-checkpoint) run,
@@ -3686,9 +3686,8 @@ field a report grows.
 
 ### Child instance names after linking
 
-`synth -top <hdl_toplevel>` maps each module once and leaves the hierarchy in
-place; nothing is flattened. `<top>_synth.v` still declares every child module,
-and the top instantiates each one under the instance name the RTL gave it:
+With the default hierarchical mapping, `synth -top <hdl_toplevel>` maps each
+module once. The child instances in `<top>_synth.v` keep their RTL names.
 
 ```verilog
 module child(...);
@@ -3707,6 +3706,11 @@ name in the placed DEF. Cells of the top module keep bare names. `klt
 place-and-route`'s `instance_groups` globs match these names, so
 `"u_child_0/*"` names one child instance's cells; see
 [Placement regions](place-and-route.md#placement-regions) (issue #11289).
+
+With [`synthesis.flatten`](#flattening-before-mapping-synthesisflatten), a
+child dissolved during mapping loses its instance path, so a placement glob
+such as `"u_child_0/*"` no longer selects its logic. To retain that boundary
+for placement, mark the module or instance `(* keep_hierarchy *)`.
 
 ## Named sources the top does not use
 
