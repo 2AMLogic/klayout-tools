@@ -14,7 +14,7 @@ Every test here measures gaps and alignment from the response's own placed
 ``bbox_um`` (the composed frame), with ``none`` as the control. Shares the
 inverter fixture of ``test_layout_plan_execute_placement_only.py``: its 1x1
 ``mos_array`` bbox runs ``-0.125..1.215`` in x, so ``mirror_x`` moves both x
-edges by 0.09um and ``mirror_y``/``rotate_180`` move the y ones by 1.54um.
+edges by 1.09um and ``mirror_y``/``rotate_180`` move the y ones by 1.54um.
 Each case is the distinct one for its axis: a mirror only moves the edges
 on its own axis, so on the other axis it is the ``none`` control.
 """

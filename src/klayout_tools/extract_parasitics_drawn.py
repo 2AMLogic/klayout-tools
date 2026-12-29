@@ -84,6 +84,7 @@ def _role_drawn_regions(
     if layout is None or top_cell is None:
         return {}
     role_drawn_layer = {"diffusion": deck.active, "poly": deck.poly}
+    role_drawn_layer.update({level.name: level.layer for level in deck.sub_metals})
     drawn = {
         role_name: _drawn_region(layout, top_cell, role_drawn_layer.get(role_name))
         for role_name in non_metal_role_names

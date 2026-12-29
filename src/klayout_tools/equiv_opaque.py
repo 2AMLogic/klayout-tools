@@ -1,45 +1,60 @@
 """A proof that stops at a declared opaque module (issues #9652, #10887).
 
 An unmodelled blackbox makes a proof inconclusive. A named cut (issue #10869)
-validates one macro on both sides and exposes its pins before optimization.
-Every proof stage consumes those prepared designs. The solver shares the
-macro outputs and compares its inputs under the same-macro assumption.
+validates one macro on both sides and exposes its pins before optimization;
+a list of names cuts several at once (issue #11639). Every proof stage
+consumes those prepared designs. The solver shares the macro outputs and
+compares its inputs under the same-macro assumption.
 """
 
 from __future__ import annotations
 
 import copy
-import hashlib
 import os
-import re
 import tempfile
 from dataclasses import replace
 from pathlib import Path
+from time import monotonic as _clock
 from typing import Any
 
 from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
 from ._yosys_script import yosys_path_token
+from .equiv_artifacts import publish_cut_design
 from .equiv_errors import EquivError
-from .equiv_flatten import flatten_command
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
 from .equiv_opaque_check import (
     check_planned_instances,
-    declaration_marker_lines,
     new_declaration_marker,
 )
 from .equiv_opaque_check import opaque_cell_diagnostic as opaque_cell_diagnostic
 from .equiv_opaque_interface import (
-    PROBE_MODULE,
+    DesignDump,
     Interface,
+    check_port_map,
+    load_modules,
     matching_interface,
-    probe_source,
     read_elaboration,
     read_side,
-    top_ports,
     verify_cut_ports,
 )
+from .equiv_opaque_multi import (
+    check_selection,
+    cut_echo,
+    match_wires,
+    normalize_selection,
+    request_key,
+    selection_key,
+)
 from .equiv_opaque_parameters import CUT_FIELD
+from .equiv_opaque_scripts import (
+    STORED,
+    dump_paths,
+    expose_lines,
+    inspect_lines,
+    probe_lines,
+    write_script,
+)
 from .equiv_opaque_sources import (
     PlanningInputs,
     capture_declarations,
@@ -47,25 +62,35 @@ from .equiv_opaque_sources import (
     frontend_error,
     isolated_cwd,
     probe_reads,
+    refuse_ambiguous_feedback,
 )
 from .equiv_opaque_types import refuse_two_state
 from .equiv_yosys import (
     OPAQUE_CUT_READY,
-    _port_rename_lines,
     _run_yosys_subprocess,
     _side_read_lines,
     _write_yosys_log,
 )
 
-#: A flattened instance name made of simple identifiers joined by '.' or '/'.
-_INSTANCE_NAME_RE = re.compile(
-    r"^[A-Za-z_][A-Za-z0-9_$]*(?:[./][A-Za-z_][A-Za-z0-9_$]*)*$"
-)
-
 _CUT_ENGINE = "yosys-sequential"
 _PLAN_NAME = "equiv_opaque_cut"
 _PROBE_NAME = "equiv_opaque_cut_probe"
-_STORED = "equiv_opaque_cut_stored"
+
+
+class _PlanningBudget:
+    """One wall-clock budget for Python validation and every planning run."""
+
+    def __init__(self, timeout_s: float) -> None:
+        self.start = _clock()
+        self.timeout_s = timeout_s
+
+    def remaining(self, phase: str) -> float:
+        remaining = self.timeout_s - (_clock() - self.start)
+        if remaining <= 0:
+            raise EquivError(
+                f"{CUT_FIELD}: planning exhausted its timeout before {phase}"
+            )
+        return remaining
 
 
 def stage1_failure_report(
@@ -107,14 +132,16 @@ def stage1_failure_report(
 
 class CutPlan(dict[str, Any]):
     """One side's ``opaque_cut`` report echo (the mapping itself), carrying
-    the validated design the proof consumes, its digest and the same design
-    before ``opt -noff`` (attributes, so that none enters the report)."""
+    the validated design the proof consumes, its digest, the same design
+    before ``opt -noff`` and the selection key the fingerprint compares
+    (attributes, so that only the echo itself enters the report)."""
 
     def __init__(
         self, echo: dict[str, Any], design: str, sha256: str, stored: str | None = None
     ) -> None:
         super().__init__(echo)
         self.design, self.sha256, self.stored = design, sha256, stored
+        self.selection = selection_key(echo)
 
 
 def opaque_cut_checks(
@@ -122,8 +149,9 @@ def opaque_cut_checks(
 ) -> list[dict[str, Any]]:
     """The cheap-mode ``checks[]`` entries for the cut (issue #10869):
     ``gold.opaque_cut`` and ``gate.opaque_cut``, each the committed report's
-    own ``gold``/``gate`` echo of the selected instance against the value
-    this request gives.
+    own ``gold``/``gate`` echo of the selection against the value this
+    request gives -- one instance name, or the names of a list in order
+    (issue #11639).
 
     The selection is a request value, not a file, so no content hash covers
     it -- the rule ``defines``/``parameters`` follow (issue #9668). A report
@@ -134,18 +162,19 @@ def opaque_cut_checks(
     """
     selected = request_doc.get("opaque_cut")
     given = "opaque_cut" in request_doc
+    actual = request_key(selected)
     checks = []
     for label in ("gold", "gate"):
         recorded = get_path(committed, (label, "opaque_cut"))
         if recorded is None and not given:
             continue
-        expected = recorded.get("instance") if isinstance(recorded, dict) else None
+        expected = selection_key(recorded)
         checks.append(
             {
                 "field": f"{label}.opaque_cut",
                 "expected": expected,
-                "actual": selected,
-                "match": given == (recorded is not None) and expected == selected,
+                "actual": actual,
+                "match": given == (recorded is not None) and expected == actual,
             }
         )
     return checks
@@ -160,20 +189,23 @@ def plan_opaque_cut(
     timeout_s: float,
     yosys_binary: str,
 ) -> tuple[float, PlanningInputs | None]:
-    """Validate the flattened instance and its effective interface on both sides.
-    Publish the cut RTLIL before and after optimization so a duplicate proof
-    can inspect the stored registers. Return the planning time and validated
-    input revision. Other planning artifacts stay private to this call.
+    """Validate ``request.opaque_cut`` against both elaborated sides and arm
+    the cut, before any proof is constructed (issue #10869).
+
+    Read each selected cell from the flattened design before memory mapping
+    or cleanup. Derive a parameterized macro separately to check its
+    effective interface. Evert exactly those cells in each validated
+    snapshot, then check the exported proof ports after optimization. Every
+    proof stage consumes the resulting RTLIL, named by content and
+    fingerprinted for resume. It is also published as it was before
+    optimization, so a duplicate proof can inspect the stored registers.
+    Other planning files stay private to this call. Return the elapsed
+    planning time and the input revision it validated.
     """
     if "opaque_cut" not in request_doc:
         return 0.0, None
-    instance = request_doc["opaque_cut"]
-    if not isinstance(instance, str) or not _INSTANCE_NAME_RE.fullmatch(instance):
-        raise EquivError(
-            f"{CUT_FIELD} must be the flattened instance name of one declared "
-            "blackbox instance -- simple Verilog identifiers joined by '.' "
-            'or \'/\' (for example "u_sram" or "u_a.u_sram")'
-        )
+    budget = _PlanningBudget(timeout_s)
+    shape, names = normalize_selection(request_doc["opaque_cut"])
     if request_doc.get("engine") != _CUT_ENGINE:
         given = request_doc.get("engine") or 'the default "yosys"'
         raise EquivError(
@@ -191,27 +223,30 @@ def plan_opaque_cut(
     except OSError as exc:
         raise EquivError(f"{CUT_FIELD} could not create a work dir: {exc}") from exc
     with work as work_dir:
-        return _plan_in(
+        revision = _plan_in(
             work_dir,
             output_dir,
-            instance,
+            shape,
+            names,
             {"gold": gold, "gate": gate},
             port_map or {},
-            timeout_s,
+            budget,
             yosys_binary,
         )
+    return timeout_s - budget.remaining("stage 1"), revision
 
 
 def _plan_in(
     work_dir: str,
     output_dir: str,
-    instance: str,
+    shape: str,
+    names: list[str],
     sides: dict[str, dict[str, Any]],
     port_map: dict[str, str],
-    timeout_s: float,
+    budget: _PlanningBudget,
     yosys_binary: str,
-) -> tuple[float, PlanningInputs]:
-    paths = {label: _dump_paths(work_dir, _PLAN_NAME, label) for label in sides}
+) -> PlanningInputs:
+    paths = {label: dump_paths(work_dir, _PLAN_NAME, label) for label in sides}
     hierarchy = {
         label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_hierarchy.json")
         for label in sides
@@ -223,205 +258,189 @@ def _plan_in(
     revision = PlanningInputs(sides, work_dir, output_dir)
     captured = {"gold": revision.inputs.gold, "gate": revision.inputs.gate}
     logs: dict[str, list[Path]] = {}
+    log_tokens: set[str] = set()
     lines: list[str] = []
     marker = new_declaration_marker()
     for label, side in captured.items():
+        budget.remaining(f"capturing {label} declarations")
         reads, logs[label] = capture_declarations(
             _side_read_lines(side, marker=marker), work_dir, label
         )
-        lines += reads
-        lines += [
-            f"hierarchy -check -top {side['top']}",
-            *declaration_marker_lines(marker),
-            # Keep assignments directional until the cut is validated.
-            "insbuf",
-            "proc -noopt -norom",  # Keep each 'case' recognisable as one.
-            # Flatten can erase a declared stub with `blackbox=0`.
-            f"write_json {yosys_path_token(hierarchy[label])}",
-            flatten_command(side),
-            "opt_expr -keepdc t:$meminit*",  # Resolve constant memory init enables.
-            "memory_collect",
-            "insbuf",  # Include assignments introduced by lowering and flattening.
-            *([f"write_json {yosys_path_token(originals[label])}"] if port_map else []),
-            *_port_rename_lines(label, side["top"], port_map),
-            *_dump_lines(paths[label]),
-            "design -reset",
-        ]
-    log_tokens = {
-        yosys_path_token(log) for side_logs in logs.values() for log in side_logs
-    }
-    elapsed = _run_plan(lines, _PLAN_NAME, work_dir, timeout_s, yosys_binary)
-    # Repeat discovery reads under the newly recorded dependency identities.
-    if revision.discover(_PLAN_NAME, log_tokens):
-        elapsed += revision.read(
-            _PLAN_NAME,
-            lambda spent: _run_plan(
-                lines, _PLAN_NAME, work_dir, timeout_s - elapsed - spent, yosys_binary
-            ),
-            log_tokens,
+        log_tokens.update(map(yosys_path_token, logs[label]))
+        lines.extend(reads)
+        lines.extend(
+            inspect_lines(
+                side,
+                label,
+                port_map,
+                originals[label],
+                paths[label],
+                hierarchy[label],
+                marker,
+            )
         )
+
+    def inspect() -> None:
+        _run_plan(lines, _PLAN_NAME, work_dir, budget, yosys_binary)
+
+    inspect()
+    if revision.discover(_PLAN_NAME, log_tokens):
+        revision.read(_PLAN_NAME, inspect, log_tokens)
     for label, side in captured.items():
+        budget.remaining(f"checking {label} declarations")
         refuse_two_state(_side_read_lines(side), logs[label], label)
     if port_map:
-        _check_port_map(port_map, originals, sides)
-    interfaces = {
-        label: _read_interface(paths[label], side["top"], instance, label, logs[label])
-        for label, side in sides.items()
-    }
-
-    probed = [label for label in sides if interfaces[label].probe]
-    if probed:
-        probes = {
-            label: probe_reads(_side_read_lines(captured[label]), logs[label])
-            for label in probed
-        }
-        elapsed += revision.read(
-            _PROBE_NAME,
-            lambda spent: _run_probe(
-                probes,
-                {label: interfaces[label] for label in probed},
-                work_dir,
-                timeout_s - elapsed - spent,
-                yosys_binary,
-            ),
-        )
-        for label in probed:
-            dumps = _dump_paths(work_dir, _PROBE_NAME, label)
-            interfaces[label] = read_elaboration(
-                interfaces[label], *dumps, instance, label
-            )
-
-    ports = matching_interface(instance, interfaces)
-    # Transform the exact snapshots just validated. All three proof stages
-    # consume the resulting RTLIL, including when stage 1 retries refinement.
-    lines = []
-    for label, side in sides.items():
-        lines += [
-            f"read_rtlil {yosys_path_token(paths[label][1])}",
-            f"select -module {side['top']}",
-            f"select -assert-count 1 c:{instance}",
-            f"expose -evert c:{instance}",
-            "select -clear",
-            "memory_map",
-            "opt_clean",
-            f"write_rtlil {yosys_path_token(_dump_paths(work_dir, _STORED, label)[1])}",
-            "opt -noff",
-            *_dump_lines(_dump_paths(work_dir, OPAQUE_CUT_READY, label)),
-            "design -reset",
-        ]
-    elapsed += _run_plan(
-        lines, OPAQUE_CUT_READY, work_dir, timeout_s - elapsed, yosys_binary
+        check_port_map(port_map, originals, sides)
+    interfaces = _read_interfaces(paths, sides, names, logs, budget)
+    _probe_interfaces(
+        work_dir, names, captured, interfaces, logs, revision, budget, yosys_binary
     )
-    ready: dict[str, tuple[str, str, str]] = {}
-    for label, side in sides.items():
-        ready_json, ready_il = _dump_paths(work_dir, OPAQUE_CUT_READY, label)
-        verify_cut_ports(ready_json, side["top"], instance, label, interfaces[label])
-        stored_il = _dump_paths(work_dir, _STORED, label)[1]
-        stored = _publish_design(stored_il, output_dir, f"{label}_stored")[0]
-        ready[label] = (*_publish_design(ready_il, output_dir, label), stored)
-    plan = {
-        "instance": instance,
-        "module": interfaces["gold"].module,
-        "ports": {
-            name: {"direction": direction, "width": width}
-            for name, (direction, width) in sorted(ports.items())
-        },
-        "assumes_same_macro": True,
-    }
+    ports = {}
+    for name in names:
+        budget.remaining(f"matching interfaces for '{name}'")
+        ports[name] = matching_interface(
+            name, {label: interfaces[label][name] for label in sides}
+        )
+    ready = _expose_cut(
+        work_dir, output_dir, names, sides, paths, interfaces, budget, yosys_binary
+    )
+    plan = cut_echo(shape, names, interfaces["gold"], ports)
     for label, side in sides.items():
         cut = CutPlan(copy.deepcopy(plan), *ready[label])
         side["opaque_cut"] = captured[label]["opaque_cut"] = cut
     revision.opaque_stop = check_planned_instances(
-        sides,
-        hierarchy,
-        Path(work_dir) / _PLAN_NAME,
-        output_dir,
+        sides, hierarchy, Path(work_dir) / _PLAN_NAME, output_dir, frozenset(names)
     )
-    return elapsed, revision
+    return revision
 
 
-#: Strip directories up to the first basename with a Yosys location suffix
-#: (e.g. ``$add$/work$20dir/top.v:6$2``). A dollar within the path can
-#: be literal or encode a byte such as a space ($20) or a tab ($09).
-_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/"]*/)*?(?=[^\s/"]*:\d+\$)')
-# Flatten preserves the original module and cell locations on $scopeinfo cells.
-_RTLIL_LOCATION_RE = re.compile(r"\s*attribute \\(?:src|module_src|cell_src) ")
-
-
-def _publish_design(path: str, output_dir: str, label: str) -> tuple[str, str]:
-    """Move a validated design to a name taken from its content, so the proof
-    stages and the resume fingerprint refer to exactly this one.
-
-    The digest ignores source-location attributes and source directories: the same
-    request checked out elsewhere must still resume.
-    """
-    try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.read().split("\n")
-        text = "\n".join(
-            _RTLIL_DIR_RE.sub("", line)
-            for line in lines
-            if not _RTLIL_LOCATION_RE.match(line)
-        )
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        published = os.path.join(
-            output_dir, f"{OPAQUE_CUT_READY}_{label}_{digest[:16]}.il"
-        )
-        os.replace(path, published)
-    except (OSError, ValueError) as exc:
-        raise EquivError(
-            f"{CUT_FIELD} could not keep the validated {label} design: {exc}"
-        ) from exc
-    return published, digest
-
-
-def _check_port_map(
-    port_map: dict[str, str],
-    originals: dict[str, str],
+def _read_interfaces(
+    paths: dict[str, tuple[str, str]],
     sides: dict[str, dict[str, Any]],
+    names: list[str],
+    logs: dict[str, list[Path]],
+    budget: _PlanningBudget,
+) -> dict[str, dict[str, Interface]]:
+    dumps = {}
+    interfaces: dict[str, dict[str, Interface]] = {}
+    for label, side in sides.items():
+        budget.remaining(f"loading the {label} snapshot")
+        dump = dumps[label] = DesignDump(paths[label], label)
+        checked: set[tuple[str, bool]] = set()
+        interfaces[label] = selected = {}
+        for name in names:
+            budget.remaining(f"validating '{name}' on {label}")
+            selected[name] = _read_interface(
+                dump, side["top"], name, logs[label], checked
+            )
+    # A path between two cut macros is visible only across the selection.
+    wires = {}
+    for label, side in sides.items():
+        budget.remaining(f"checking cross-instance wires on {label}")
+        wires[label] = check_selection(dumps[label], side["top"], interfaces[label])
+        if wires[label] or any(iface.feedback for iface in interfaces[label].values()):
+            refuse_ambiguous_feedback(logs[label], label)
+    match_wires(wires["gold"], wires["gate"])
+    return interfaces
+
+
+def _expose_cut(
+    work_dir: str,
+    output_dir: str,
+    names: list[str],
+    sides: dict[str, dict[str, Any]],
+    paths: dict[str, tuple[str, str]],
+    interfaces: dict[str, dict[str, Interface]],
+    budget: _PlanningBudget,
+    yosys_binary: str,
+) -> dict[str, tuple[str, str, str]]:
+    """Export and verify the exact snapshots the proof stages will consume."""
+    lines = []
+    for label, side in sides.items():
+        lines.extend(expose_lines(work_dir, label, side["top"], paths[label][1], names))
+    _run_plan(lines, OPAQUE_CUT_READY, work_dir, budget, yosys_binary)
+    ready: dict[str, tuple[str, str, str]] = {}
+    for label, side in sides.items():
+        budget.remaining(f"loading the exported {label} snapshot")
+        ready_json, ready_il = dump_paths(work_dir, OPAQUE_CUT_READY, label)
+        module = load_modules(ready_json, label).get(side["top"], {})
+        for name in names:
+            budget.remaining(f"checking the exported ports for '{name}' on {label}")
+            verify_cut_ports(module, name, label, interfaces[label][name])
+        budget.remaining(f"publishing the exported {label} snapshot")
+        stored_il = dump_paths(work_dir, STORED, label)[1]
+        stored = publish_cut_design(stored_il, output_dir, f"{label}_stored")[0]
+        ready[label] = (*publish_cut_design(ready_il, output_dir, label), stored)
+    return ready
+
+
+def _probe_interfaces(
+    work_dir: str,
+    names: list[str],
+    sides: dict[str, dict[str, Any]],
+    interfaces: dict[str, dict[str, Interface]],
+    logs: dict[str, list[Path]],
+    revision: PlanningInputs,
+    budget: _PlanningBudget,
+    yosys_binary: str,
 ) -> None:
-    """With a cut, ``port_map`` may only rename top-level ports: renaming a
-    cell would let a missing instance be supplied by another one."""
-    ports = {
-        label: top_ports(originals[label], side["top"], label)
-        for label, side in sides.items()
-    }
-    for gate_name, gold_name in port_map.items():
-        for label, name in (("gate", gate_name), ("gold", gold_name)):
-            if name not in ports[label]:
-                raise EquivError(
-                    f"{CUT_FIELD}: request.port_map names '{name}', which is not "
-                    f"a top-level port of {label} -- with a cut, port_map may "
-                    "only rename top-level ports"
-                )
-
-
-def _dump_lines(paths: tuple[str, str]) -> list[str]:
-    json_path, rtlil_path = paths
-    return [
-        f"write_json {yosys_path_token(json_path)}",
-        f"write_rtlil {yosys_path_token(rtlil_path)}",
-    ]
-
-
-def _dump_paths(output_dir: str, name: str, label: str) -> tuple[str, str]:
-    """One side's ``(design JSON, RTLIL)`` dump paths for the run ``name``."""
-    stem = os.path.join(output_dir, f"{name}_{label}")
-    return f"{stem}.json", f"{stem}.il"
+    """Derive every probed instance's module from its cell's overrides and
+    replace its interface with the elaborated one (issue #11639: one probe
+    run per side, holding each probed cell). A parameterless instance has no
+    probe and keeps its declared interface."""
+    probed: dict[str, list[str]] = {}
+    for label in sides:
+        if selected := [n for n in names if interfaces[label][n].probe]:
+            probed[label] = selected
+    if not probed:
+        return
+    lines = probe_lines(
+        {
+            label: probe_reads(_side_read_lines(sides[label]), logs[label])
+            for label in probed
+        },
+        {
+            label: [interfaces[label][n] for n in selected]
+            for label, selected in probed.items()
+        },
+        work_dir,
+        _PROBE_NAME,
+    )
+    revision.read(
+        _PROBE_NAME,
+        lambda: _run_plan(lines, _PROBE_NAME, work_dir, budget, yosys_binary),
+    )
+    for label, selected in probed.items():
+        budget.remaining(f"loading the {label} parameter probe")
+        dump = DesignDump(dump_paths(work_dir, _PROBE_NAME, label), label)
+        for name in selected:
+            budget.remaining(f"reading parameters for '{name}' on {label}")
+            interfaces[label][name] = read_elaboration(
+                interfaces[label][name], dump, name
+            )
 
 
 def _read_interface(
-    paths: tuple[str, str], top: str, instance: str, label: str, logs: list[Path]
+    dump: DesignDump,
+    top: str,
+    instance: str,
+    logs: list[Path],
+    checked: set[tuple[str, bool]],
 ) -> Interface:
-    interface = read_side(*paths, top, instance, label)
+    interface = read_side(dump, top, instance)
+    # The checked arguments belong to the module, not the instance: before the
+    # probe, ``parameters`` is every declared parameter, overridden or not.
+    declaration = (interface.module, bool(interface.probe))
     if interface.from_verilog:
-        check_declarations(
-            logs,
-            interface.module,
-            set(interface.ports),
-            interface.parameters,
-            freeze=bool(interface.probe),
-        )
+        if declaration not in checked:
+            check_declarations(
+                logs,
+                interface.module,
+                set(interface.ports),
+                interface.parameters,
+                freeze=bool(interface.probe),
+            )
+            checked.add(declaration)
     elif interface.probe:
         raise EquivError(
             f"{CUT_FIELD}: cannot validate parameters of Liberty cell "
@@ -430,53 +449,22 @@ def _read_interface(
     return interface
 
 
-def _run_probe(
-    reads: dict[str, list[str]],
-    interfaces: dict[str, Interface],
-    output_dir: str,
-    timeout_s: float,
-    yosys_binary: str,
-) -> float:
-    """Derive each macro from the captured Verilog and its cell's overrides."""
-    lines: list[str] = []
-    for label, interface in interfaces.items():
-        source = os.path.join(output_dir, f"{_PROBE_NAME}_{label}_cell.il")
-        _write_script(source, probe_source(interface.probe))
-        lines += [
-            *reads[label],
-            f"read_rtlil {yosys_path_token(source)}",
-            f"hierarchy -top {PROBE_MODULE}",
-            *_dump_lines(_dump_paths(output_dir, _PROBE_NAME, label)),
-            "design -reset",
-        ]
-    return _run_plan(lines, _PROBE_NAME, output_dir, timeout_s, yosys_binary)
-
-
-def _write_script(path: str, text: str) -> None:
-    try:
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write(text)
-    except OSError as exc:
-        raise EquivError(f"could not write equiv script '{path}': {exc}") from exc
-
-
 def _run_plan(
     lines: list[str],
     name: str,
     output_dir: str,
-    timeout_s: float,
+    budget: _PlanningBudget,
     yosys_binary: str,
-) -> float:
-    """Run one planning script and log it; returns its elapsed seconds."""
-    if timeout_s <= 0:
-        raise EquivError(f"{CUT_FIELD}: planning exhausted its timeout before {name}")
+) -> None:
+    """Run and log a script within the time left after preparing its inputs."""
     script_path = os.path.join(output_dir, f"{name}.ys")
-    _write_script(script_path, "\n".join(lines) + "\n")
+    write_script(script_path, "\n".join(lines) + "\n")
     deps = f"{script_path}.d" if name in (_PLAN_NAME, _PROBE_NAME) else None
     if deps:
         # A verified reread must produce its own dependency evidence.
-        _write_script(deps, "")
+        write_script(deps, "")
     cwd = isolated_cwd(output_dir)
+    timeout_s = budget.remaining(name)
     run = _run_yosys_subprocess(script_path, timeout_s, yosys_binary, deps, cwd)
     _write_yosys_log(os.path.join(output_dir, f"{name}.log"), run)
     if run.timed_out:
@@ -488,4 +476,4 @@ def _run_plan(
     if run.returncode != 0:
         stderr = run.stderr or frontend_error(output_dir)
         raise EquivError(yosys_error_message(run.stdout, stderr, run.returncode))
-    return run.elapsed_s
+    budget.remaining(f"reading {name} results")

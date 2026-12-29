@@ -39,7 +39,8 @@ def placement_bboxes_um(
     right edge the placed block no longer had: a ``mirror_x`` block whose
     report runs ``-0.125..1.215`` lands at ``-1.215..0.125``, and the row
     overlapped it by ``0.09um``; a ``mirror_y``/``rotate_180`` one lost its
-    bottom alignment by its whole height. Every orientation goes through
+    bottom alignment by its whole height. Every orientation, quarter turns
+    (issue #11831) included, goes through
     :func:`gen_compose_base.orient_bbox_um` -- the transform ``compose()``
     itself applies -- so this map and the composed instances cannot drift;
     ``"none"`` is the identity.

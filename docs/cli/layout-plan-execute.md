@@ -433,13 +433,14 @@ block's `bbox_um`, `ports[]` and drawn geometry alike — so the edges a
 neighbour has to respect are the oriented ones. The executor lays `rows[]` and
 `abutment[]` out from that same oriented footprint, and `spacing_um`,
 `margin_um`, `gap_um` and `align` therefore hold between the edges the placed
-instances actually have, whatever the orientation. This matters for any
-generator whose bbox does not sit symmetrically about its origin (the 1x1
-`mos_array` runs `-0.125..1.215` in x): laid out from the un-oriented report
-instead, a `mirror_x`/`rotate_180` neighbour landed 0.09 µm closer than
-requested and a `mirror_y`/`rotate_180` one sat 1.54 µm off its row's bottom
-edge. Explicit and default clearances, the grid snapping above and abutment
-precedence are unchanged.
+instances actually have, whatever the orientation (a `rotate_90`/`rotate_270`
+group has its width and height swapped). This matters for any generator whose
+bbox does not sit symmetrically about its origin (the 1x1 `mos_array` runs
+`-0.125..1.215` in x): laid out from the un-oriented report instead, a
+`mirror_x`/`rotate_180` neighbour landed 1.09 µm closer than requested
+(overlapping by 0.09 µm on a 1.0 µm gap) and a `mirror_y`/`rotate_180` one sat
+1.54 µm off its row's bottom edge. Explicit and default clearances, the grid
+snapping above and abutment precedence are unchanged.
 
 ## Placement only (`routing.enabled: false`)
 

@@ -30,7 +30,9 @@ klt erc --pnr-response <run.json> [--format json]
   summing across every top cell).
 - `--pdk` — select a PDK antenna-ratio limit table (`sky130`, `ihp-sg13g2`,
   or `gf180mcu`). Without `--pdk`, only non-gate `stackup` levels covered by
-  a spec `antenna_limits` entry are graded (see "Antenna-ratio verdict").
+  a spec `antenna_limits` entry are graded (see "Antenna-ratio verdict"). The
+  gate role's own rule is graded only when the spec asks for it (see
+  [Gate-layer perimeter rule](#gate-layer-perimeter-rule-gate_antenna-issue-11774)).
   The command reports `status: "not_checked"` and exits 4 only when
   no level is graded. Gate on `erc_status` for connectivity
   findings (see "Two verdicts").
@@ -118,11 +120,14 @@ klt erc --check erc.json --format json
 ```
 
 Generation writes the spec itself. It uses the Sky130 extraction deck's
-gate, active, li1–met5, label and cut layers. The n-well check requires
-a dedicated tap connected through a drawn licon1 cut to li1 and the power
-net. The response must identify the HD library, its tap master, a resolved
-Sky130 layer map and supported strap layers. Macro grids are outside this
-profile.
+gate, active, li1–met5, label and cut layers. Each `ties[]` entry requires
+a dedicated tap connected through a drawn licon1 cut to li1 and its
+declared net: the n-well tie (`nwell_tap`, `well_layer` `64/20`) to the
+power net, and beside it the substrate tie (`substrate_tap`,
+`well_layer: null` with `well_complement_of` naming that same n-well
+layer, issue #11661) to the ground net. The response must identify the HD
+library, its tap master, a resolved Sky130 layer map and supported strap
+layers. Macro grids are outside this profile.
 
 For renamed supplies, `power.library_rail_labels` records which configured
 nets the applied global-connect rules tie to VPWR and VGND. The generator
@@ -131,11 +136,34 @@ both supplies already have their native names. If the mapping is missing
 for renamed supplies, rerun P&R or write and verify the aliases in your
 spec. A custom pin regex with ambiguous matches requires an explicit spec.
 
-Add any design-specific substrate regions, fill exclusions and exclusive
-layer ownership assertions after inspecting the block. Signal routing can
-share a strap layer. The generated n-well declaration does not cover the
-substrate. Read the layout run's `erc_findings` and `erc_coverage` to see
-which physical checks ran.
+The generated substrate tie assumes a bulk p-substrate: its region is the
+**selected** top cell's bounding box minus the drawn n-well, so it follows
+the routed rows with no design-specific input, and the two entries together
+are the well and substrate ties T1 item 11 of the design-evidence checklist
+reads (`docs/design-evidence-tiers.md`). Do not append your own substrate
+tie to a generated spec; drop that step, the second `ties[]` entry already
+covers it. Run ERC on the whole routed block rather than on a single row:
+the complement is clipped to the selected cell's extent, so a row whose
+supply rail overhangs its n-well reports an untapped strip that the
+block-level run does not — see [A row boundary that clips the substrate
+complement (issue #9176)](#a-row-boundary-that-clips-the-substrate-complement-issue-9176).
+
+Add any fill exclusions and exclusive layer ownership assertions after
+inspecting the block. Signal routing can share a strap layer. Read the
+layout run's `erc_findings` and `erc_coverage` to see which physical
+checks ran: with both taps intact, `erc_coverage.checked` names
+`erc.missing_tie:["nwell_tap"]` and `erc.missing_tie:["substrate_tap"]`,
+and `checked_by_well_assertion` the substrate tie; a missing tap or
+licon1 cut on one side reports `erc.missing_tie` for that tie alone.
+
+The generator declares a `label_layer` on all seven conductor levels
+without reading the layout. A level the block leaves without text — `poly`,
+or a strap metal no label sits on — prints the advisory stderr warning of
+issue #2401 ("declares `label_layer`, but that layer carries no text"). It
+changes no `erc_findings`, `status` or exit code, and
+`provenance.label_layers[].label_text_count` records `0` for exactly those
+levels; confirm that every level you expect to carry supply labels does
+before dismissing it.
 
 ## Phase scope: what `klt erc` is, and what has shipped so far
 
@@ -326,6 +354,9 @@ The spec file is a JSON object:
     between the net's own merged gate-role geometry and the whole-layout
     `active_layer` region) instead of raw poly-net area — see "Gate area:
     `poly ∩ diff` vs. raw poly area" below.
+- `gate_antenna` (object, optional, issue #11774) — grade the gate role on its
+  perimeter antenna rule; see
+  [Gate-layer perimeter rule](#gate-layer-perimeter-rule-gate_antenna-issue-11774).
 
 ### Unrecognised spec keys are rejected (issue #2243)
 
@@ -337,7 +368,7 @@ filename and the complete field path (for example
 no success report on stdout, and does so before the layout is read or any
 analysis/solver runs. This applies to the top level and to every nested object
 (`stackup[]`, `vias[]`, `nets[]`, `keepouts[]`, `ties[]`, `ties_disclosure`, `devices[]`,
-`antenna_limits[]`, `rail_bindings`).
+`antenna_limits[]`, `gate_antenna`, `rail_bindings`).
 A key that is valid in a *different* section is still unknown in the section it
 appears in.
 
@@ -3540,7 +3571,7 @@ gives `violations` (exit `3`).
 ## Antenna-ratio verdict (Phase 1b, issue #860)
 
 For every non-gate `stackup` level (`stackup[1:]` — the gate role itself,
-`stackup[0]`, is never PDK-checked; see below), `klt erc` derives
+`stackup[0]`, has its own opt-in rule; see below), `klt erc` derives
 `antenna_ratio = cumulative_area_um2 / gate_area_um2` and, when `--pdk` is
 given, compares it against that PDK's real antenna-ratio limit for the
 level's own role `name`:
@@ -3565,24 +3596,20 @@ level's own role `name`:
   #9453) has that same shape at every level — see "Declared-supply gate
   nets are exempt" below.
 
-**The gate role itself (`stackup[0]`) is always `"unchecked"`.** Without
-`active_layer`, its `antenna_ratio` is trivially `1.0`
-(`cumulative_area_um2 == gate_area_um2` at that level by construction) —
-and the source PDK table's own gate-layer rule measures a different
-quantity (poly *perimeter*, not cumulative connected *area*) that this
-area-only connectivity model does not compute, so it is left uncompared
-rather than reported as a misleading trivial pass regardless. With
-`active_layer` supplied, `levels[0]`'s own `step_area_um2`/
-`cumulative_area_um2` still report the net's *raw* poly area (unchanged by
-the fix — see "Gate area: `poly ∩ diff` vs. raw poly area" above), while
-`gate_area_um2` is the smaller `poly ∩ diff` area, so this ratio is no
-longer trivially `1.0`; it remains `"unchecked"` regardless, for the same
-poly-perimeter-vs-area reason above.
+**The gate role itself (`stackup[0]`) is `"unchecked"` unless the spec sets
+`gate_antenna`.** Its `antenna_ratio` in that case is the cumulative-area one:
+trivially `1.0` without `active_layer` (`cumulative_area_um2 ==
+gate_area_um2` by construction), and larger with it, since `levels[0]` still
+reports the net's *raw* poly area while `gate_area_um2` is the smaller
+`poly ∩ diff` (see "Gate area: `poly ∩ diff` vs. raw poly area" above). The
+PDK's own gate-layer rule measures a different quantity, poly *perimeter*, so
+neither number is compared with it. See
+[Gate-layer perimeter rule](#gate-layer-perimeter-rule-gate_antenna-issue-11774)
+to have it graded.
 
 Each `gates[]` entry also reports an aggregate `antenna_verdict`, rolled up
-from its *graded* levels (`levels[1:]` — everything except the gate role
-itself, which is always `"unchecked"` and never counts towards coverage
-here):
+from its *graded* levels: `levels[1:]`, plus `levels[0]` when the spec sets
+`gate_antenna`. Without it the gate role never counts towards coverage here:
 
 - **`antenna_verdict: "violate"`** — at least one graded level violates.
   Wins outright regardless of any other level's coverage.
@@ -3600,7 +3627,7 @@ here):
   against a limit, and none violated. Reserved for a spec whose `stackup`
   declares only roles the selected PDK's table covers (or when every
   declared role's antenna ratio is otherwise fully graded).
-- **`antenna_verdict: "unchecked"`** — no non-gate level of this gate was
+- **`antenna_verdict: "unchecked"`** — no graded level of this gate was
   ever compared against a limit at all: neither a `--pdk` table nor a
   spec `antenna_limits` entry (issue #4090) gives any of its roles a
   limit — e.g. `--pdk` omitted *and* no applicable spec entry, when
@@ -3618,7 +3645,9 @@ sits on the rail itself and inherits the rail's conductor area: the
 cumulative-area ratio is the whole supply grid over one gate, a
 deterministic `violate` that no routing can clear. The ratio is also the
 wrong question for a supply — a rail is tied to diffusion by construction
-(taps, driver diffusion) — so `klt erc` exempts it.
+(taps, driver diffusion) — so `klt erc` exempts it. Only the opt-in
+[gate-layer rule](#gate-layer-perimeter-rule-gate_antenna-issue-11774), which
+is judged before either exists, still applies to such a gate.
 
 A gate net is a declared supply when any of its labels is a `nets[]` entry
 with `"kind": "supply"`, or is tied to one by `nets[].same_net_as` (the
@@ -3637,9 +3666,11 @@ For an exempt gate, `gates[]` keeps the entry — it is still a gate, and
 - `antenna_verdict: "unchecked"`, and every `levels[]` entry `null` /
   `"unchecked"` / `remedy: null`, exactly the `--findings-only` shape: the
   accumulation was not performed, which also spares the rail-wide area
-  measurement.
+  measurement. (`gate_antenna` changes the gate level alone, as described
+  under its own section.)
 - One `coverage.inapplicable` record, id `antenna:["<gate_id>"]`, reason
-  `supply_net`, `count` = the gate's `levels[]` length. **Inapplicable, not
+  `supply_net`, `count` = the gate's `levels[]` length (one less under
+  `gate_antenna`). **Inapplicable, not
   skipped**: no requested antenna work failed to run, so an exemption never
   turns `clean` into `clean_partial`; a run in which *every* gate is exempt
   grades no antenna level, so it reports `not_checked` (exit 4) with
@@ -3655,6 +3686,107 @@ rendering names it on the gate line (`antenna_exemption=supply_net (VPWR)`)
 and per level (`accumulation skipped (supply_net)`), where a `--findings-only`
 run says `(--findings-only)`.
 
+### Gate-layer perimeter rule (`gate_antenna`, issue #11774)
+
+sky130's `.poly.1` limits **poly perimeter area / gate area** to 50. The
+cumulative-area ratio the metal levels use cannot express it: a long poly run
+on a small gate passes `li1`'s 75 while breaking the poly rule. Opt in with a
+top-level spec object:
+
+```json
+"gate_antenna": {}
+```
+
+and `levels[0]` is graded on
+
+```
+antenna_ratio = perimeter × thickness / gate area
+```
+
+The verdict compares the unrounded ratio with the limit. The JSON rounds
+`antenna_ratio` to six decimal places, so a small excess can display as the limit.
+
+With `--pdk sky130`, `{}` uses the built-in values: limit 50 and film
+thickness 0.180 µm, the `Max EA/A w/o diode` and `FLT` columns of the
+`.poly.1` row in
+[table Ia](https://github.com/google/skywater-pdk/blob/main/docs/rules/antenna/table-Ia-antenna-rules-s8d.csv)
+(the same in tables Ia, Ib, Ic, Ie and Ig). Either value can be supplied or
+overridden, and then `source` is required and cited in the report:
+
+```json
+"gate_antenna": { "thickness_um": 0.18, "max_ratio": 50, "source": "<citation>" }
+```
+
+Both values given, no `--pdk` is needed. A requested rule that cannot be
+evaluated is never a pass: the level stays `"unchecked"`, lands in
+`coverage.skipped` and makes an otherwise passing gate `pass_partial`. The
+reason is in `levels[0].gate_antenna.unavailable_reason`:
+
+| `unavailable_reason` | Meaning |
+| -------------------- | ------- |
+| `missing_antenna_pdk` | No limit: `--pdk` omitted and no `max_ratio`. |
+| `missing_antenna_limit` | No limit: the `--pdk` has no built-in gate rule and no `max_ratio` is given. |
+| `missing_film_thickness` | A limit but no `thickness_um`, built in or supplied. |
+| `missing_active_layer` | `stackup[0].active_layer` is omitted, so gate area cannot be told from routing poly. |
+
+**What is measured.** The rule's numerator is the sidewall of the
+interconnect exposed while the layer is etched (`SW = PI × FLT`,
+[`definitions.csv`](https://github.com/google/skywater-pdk/blob/main/docs/rules/antenna/definitions.csv);
+[rules page](https://github.com/google/skywater-pdk/blob/main/docs/rules/antenna.rst)),
+its denominator the active gate area connected to it at that moment.
+
+- **Each drawn gate-role polygon separately.** No contact or metal exists when
+  poly is etched, so two polygons of one net joined only through `li1` are two
+  antennas. A gate reports the **worst** polygon holding its gate oxide
+  (`polygon_count` says how many there were); their perimeters are not summed,
+  which would let a large gate dilute a failing one. A polygon of the net with
+  no gate oxide on it is not counted.
+- **Perimeter outside diffusion.** The outline of the field poly: the
+  polygon's edges, hole edges included, that do not lie on or inside
+  `active_layer`. This is what open_pdks' Magic antenna check counts for
+  `.poly.1` (`antenna poly sidewall 50` in `sky130A.tech`, where poly over
+  diffusion is transistor tiles, not `poly`).
+- **Gate area** is the whole polygon's `poly ∩ diff`, so every finger of a
+  multi-finger gate is in the denominator.
+- **As drawn.** `devices[]` and `--deck` carve-outs do not apply to this
+  measurement: a poly resistor body is etched in one piece with the poly it
+  hangs from. `levels[0].step_area_um2` stays the carved net's area.
+
+A violation is reported like any other (`antenna_verdict`, `status`, exit 3,
+`coverage.checked`, `--omit-antenna-tables`). Its remedy is
+`perimeter_reduction`: neither a diode nor a metal jump is connected when poly
+is etched, and sky130's row has no diode factor. `--findings-only` grades no
+antenna level and ignores `gate_antenna`, as it ignores `antenna_limits`.
+
+**Declared-supply gates** ([exempt](#declared-supply-gate-nets-are-exempt-issue-9453)
+on the metal levels) are graded at the gate level like any other: the exemption
+rests on the rail's diffusion ties and conductor area, and neither is connected
+when poly is etched. `levels[0]` then carries its measured areas, the other
+levels stay `null`, and the gate's `antenna_verdict` leaves `"unchecked"` only
+to report a `violate`.
+
+**Without the opt-in** nothing above changes, and a `--pdk` run with a gate
+says which gate rule it did not evaluate, whatever the metal levels say:
+
+```json
+"antenna_rules_not_evaluated": [
+  { "pdk": "sky130", "layer": "poly", "rule": ".poly.1",
+    "source": "<table URL>", "reason": "not_requested" }
+]
+```
+
+`reason` is `not_requested`, `missing_active_layer`, or `not_built_in`. The
+field is absent when the rule was evaluated, without `--pdk`, and when there
+is no gate to grade.
+
+**Not covered.** Only the gate role is graded on perimeter: `li1` and the
+metals keep the cumulative-area comparison, although sky130 states their rules
+on perimeter too. gf180mcu's `ANT.1` (the whole Poly2 outline) and SG13G2's
+`Ant.a` (an area ratio over field oxide) are different quantities with no
+built-in here, so those runs report `not_built_in` even when a spec
+`gate_antenna` supplies values — the verdict is then this quantity, not the
+PDK's rule.
+
 ### Sky130 antenna-ratio limits
 
 `--pdk sky130` uses the real SkyWater sky130 antenna-rule table, "MAX_EGAR"
@@ -3665,7 +3797,7 @@ transcribed from the official PDK repository's own published rule tables:
 
 | `stackup` role name | Limit | Source rule id |
 | -------------------- | ----: | --------------- |
-| `poly`                | *(never checked — see above)* | `.poly.1` |
+| gate role (`stackup[0]`) | 50, only with [`gate_antenna`](#gate-layer-perimeter-rule-gate_antenna-issue-11774) | `.poly.1` |
 | `li1`                  | 75    | `.li.1`   |
 | `met1`                 | 400   | `.met1.1` |
 | `met2`                 | 400   | `.met2.1` |
@@ -3826,8 +3958,10 @@ supply a limit you have confirmed, for a plain `pass`.
 | `TopMetal2`            | 200   | `Ant_b` |
 
 Scope notes: `Ant.a` (GatPoly over field oxide), `Ant.c` (Cont/gate) and
-`Ant.d` (cumulative via/gate) cannot produce a `levels[]` verdict — the gate
-role is never graded and cont/via are `vias[]` roles. `Ant.e`/`Ant.f` (the
+`Ant.d` (cumulative via/gate) cannot produce a `levels[]` verdict — no gate
+rule is built in (see
+[Gate-layer perimeter rule](#gate-layer-perimeter-rule-gate_antenna-issue-11774))
+and cont/via are `vias[]` roles. `Ant.e`/`Ant.f` (the
 with-diode limits) are not used because `klt erc` does not model protection
 diodes. A spec that names its layers differently (e.g. `met1`) leaves those
 levels `unchecked` and rolls up to `clean_partial`.
@@ -3863,13 +3997,13 @@ sky130 table carries, so a verdict here can differ from the deck's own check.
 
 **Not graded** (no `levels[]` verdict possible): `ANT.1` (Poly2 perimeter /
 gate, 200), `ANT.8` (Contact / gate, 10), the via ratios `ANT.16_*_ANT.9`
-… `ANT.13` (Via1…Via5 area / gate, 20) — the gate role is never graded and
+… `ANT.13` (Via1…Via5 area / gate, 20) — no gate rule is built in and
 contact/via are `vias[]` roles — the MIM-referenced `ANT.16_iii_*` rules, and
 the with-diode credit (`klt erc` does not model protection diodes). A spec that
 names its layers differently (e.g. `met1`) leaves those levels `unchecked` and
 rolls up to `clean_partial`.
 
-On a violating GF180 gate, `gates[].has_contacted_diffusion` records whether
+On a GF180 gate with a violating metal level, `gates[].has_contacted_diffusion` records whether
 the completed net's Metal1 reaches COMP outside drawn Poly2 through a Contact.
 A gate contact alone or active underneath an insulated strap yields `false`.
 A missing or incompatible Poly2, COMP, Metal1 or Contact declaration yields
@@ -3893,7 +4027,9 @@ spec file takes an optional top-level `antenna_limits` array.
 ]
 ```
 
-- `layer` names a `stackup[]` entry other than the gate role, at most once.
+- `layer` names a `stackup[]` entry other than the gate role (whose rule is
+  [`gate_antenna`](#gate-layer-perimeter-rule-gate_antenna-issue-11774)), at
+  most once.
   `max_ratio` is a finite number > 0. `source` is a required non-empty
   citation string, so every limit stays cited like the built-in tables.
   Unknown keys, unknown or gate layers, duplicates and bad numbers are
@@ -4033,6 +4169,10 @@ net's routing:
   general-purpose fix — it bleeds off accumulated charge electrically
   regardless of which layer is at fault — so it is always a valid
   fallback. `target_layer` is `null` in this case.
+- **`"perimeter_reduction"`** (issue #11774) — the only remedy of a violating
+  gate level (`gate_antenna`): shorten the poly run or enlarge the gate.
+  `target_layer` is `null`. The metal levels' remedies never treat the gate
+  level as a jump target.
 
 See `klayout_tools.erc._antenna_remedy`'s own docstring for the exact
 per-level logic, and `tests/test_erc.py`'s `# --- run_erc: antenna-
@@ -4270,7 +4410,7 @@ klt erc routed.gds block.erc.json --pdk sky130 --omit-antenna-tables --format js
   (issue #11326), so a committed projection still locates it.
 - `antenna_summary` is added (see the field table): gate-wide counts per
   `antenna_verdict`, with `pass_partial` counted beside them and `exempt`
-  counting the gates carrying `antenna_exemption`, and one entry per non-gate
+  counting the gates carrying `antenna_exemption`, and one entry per graded
   stackup level over the non-exempt gates, in fabrication order — the
   `pass`/`violate`/`unchecked` counts, how many gates have conductor on the
   level, and the worst `antenna_ratio` among the graded levels with its
@@ -4387,6 +4527,15 @@ the shared envelope (`schema_version`, error shape, exit codes).
           "remedy": null
         }
       ]
+    }
+  ],
+  "antenna_rules_not_evaluated": [
+    {
+      "pdk": "sky130",
+      "layer": "poly",
+      "rule": ".poly.1",
+      "source": "https://github.com/google/skywater-pdk/blob/main/docs/rules/antenna/table-Ia-antenna-rules-s8d.csv",
+      "reason": "not_requested"
     }
   ],
   "nets": [],
@@ -4536,31 +4685,41 @@ forward regardless (a `diode_insertion` remedy):
 | `gates[].net`    | string \| null  | The net's own label text, if any `stackup` role's `label_layer` carries one; `null` if unlabelled. |
 | `gates[].bbox`   | object          | (issue #11326) `{"left", "bottom", "right", "top"}`, integers in raw database units — the `erc_findings[].bbox` convention — bounding **all of this net's gate-role geometry** in the analyzed top cell: the merged `stackup[0]` polygons the connectivity graph assigns to the net, and nothing else. It is the gate, not the route: conductor on `stackup[1:]` and the `vias[]` cuts lie outside it however far they run, and it is **not** cut down to the `poly ∩ diff` overlap when `stackup[0].active_layer` is supplied (that smaller area is `gate_area_um2`), so the same drawn gate reports the same box with or without `active_layer`. On **every** `gates[]` row — labelled or unlabelled, `violate`, `pass`, `unchecked` or exempt, under `--findings-only` too — so a `violate` row whose `net` is `null` can still be located in a viewer; for a floating gate it is the same box that gate's `erc.floating_gate` finding reports. A graded `--omit-antenna-tables` projection keeps it verbatim on every retained row. |
 | `gates[].gate_area_um2` | number   | This net's own merged area on the gate-role layer, in µm² — or, when `stackup[0].active_layer` is supplied, that area intersected with the active/diffusion layer (`poly ∩ diff`, issue #1979). Identical to `levels[0].cumulative_area_um2` only when `active_layer` is omitted. |
-| `gates[].antenna_verdict` | string | `"violate"` if any *graded* `levels[1:]` entry (excludes `levels[0]`, the gate role, which is always `"unchecked"`) violates; else `"pass_partial"` if at least one graded level passed but at least one other graded level is `"unchecked"` (issue #1997 — a genuine coverage gap, e.g. met3-5 on a full sky130 stack); else `"pass"` if every graded level passed; else `"unchecked"` — also the verdict of an exempt declared-supply gate (issue #9453, see `antenna_exemption`). |
-| `gates[].antenna_exemption` | object | (issue #9453) Present **only** on a gate net that is a declared supply — a `nets[]` entry with `kind: "supply"`, or a name tied to one by `same_net_as` — in a run that accumulates (absent under `--findings-only`): `{"reason", "nets"}`. Such a gate is exempt from antenna grading: `antenna_verdict` is `"unchecked"`, every `levels[]` quantity is `null` (the `--findings-only` shape), and its levels are one `coverage.inapplicable` record (`antenna:["<gate_id>"]`, reason `supply_net`), never skipped. See "Declared-supply gate nets are exempt" above. |
+| `gates[].antenna_verdict` | string | `"violate"` if any *graded* entry violates (`levels[1:]`, plus `levels[0]` when the spec sets `gate_antenna`; otherwise the gate role is always `"unchecked"` and excluded); else `"pass_partial"` if at least one graded level passed but at least one other graded level is `"unchecked"` (issue #1997 — a genuine coverage gap, e.g. met3-5 on a full sky130 stack); else `"pass"` if every graded level passed; else `"unchecked"` — also the verdict of an exempt declared-supply gate (issue #9453, see `antenna_exemption`). |
+| `gates[].antenna_exemption` | object | (issue #9453) Present **only** on a gate net that is a declared supply — a `nets[]` entry with `kind: "supply"`, or a name tied to one by `same_net_as` — in a run that accumulates (absent under `--findings-only`): `{"reason", "nets"}`. Such a gate is exempt from antenna grading: `antenna_verdict` is `"unchecked"`, every `levels[]` quantity is `null` (the `--findings-only` shape), and its levels are one `coverage.inapplicable` record (`antenna:["<gate_id>"]`, reason `supply_net`), never skipped. The one exception is `levels[0]` under `gate_antenna`, which is graded and checked or skipped like any gate's; a violation there makes `antenna_verdict` `"violate"`. See "Declared-supply gate nets are exempt" above. |
 | `gates[].antenna_exemption.reason` | string | Always `"supply_net"` — the same token as the gate's coverage record carries. |
 | `gates[].antenna_exemption.nets` | array\<string\> | The `kind: "supply"` `nets[].name` values the exemption rests on, sorted — the supply declarations, not an alias label the net happened to carry. |
 | `gates[].levels` | array\<object\> | One entry per `stackup` role, in fabrication order — see below.                                  |
 | `levels[].layer` | string          | The contributing `stackup` role's own `name`.                                                     |
 | `levels[].step_area_um2` | number \| null | This net's own merged area on this role's layer, in µm². `null` on a `--findings-only` run (issue #2219) — the accumulation was not performed — and on an exempt declared-supply gate (issue #9453). |
 | `levels[].cumulative_area_um2` | number \| null | Running sum of `step_area_um2` from `stackup[0]` through this role, inclusive, in µm². `null` on a `--findings-only` run or an exempt gate. |
-| `levels[].antenna_ratio` | number \| null | `cumulative_area_um2 / gate_area_um2` for this level; `null` on a `--findings-only` run or an exempt gate. `1.0` at `stackup[0]` (the gate level) when `active_layer` is omitted; otherwise reflects the raw-poly-vs-`poly ∩ diff` area difference (see "Gate area: `poly ∩ diff` vs. raw poly area" above) — always `"unchecked"` there regardless. |
-| `levels[].antenna_ratio_max` | number \| null | The resolved limit for this role (the spec's `antenna_limits` entry if any, else the `--pdk` table), or `null` when unchecked (no limit for the role, the gate level, or an exempt gate). |
-| `levels[].antenna_ratio_source` | string \| null | A citation for `antenna_ratio_max` (source URL + rule id + column), `"spec antenna_limits[<i>]: <source>"` for a caller-supplied limit, or `null` when unchecked. |
+| `levels[].antenna_ratio` | number \| null | `cumulative_area_um2 / gate_area_um2` for this level; `null` on a `--findings-only` run or an exempt gate. `1.0` at `stackup[0]` (the gate level) when `active_layer` is omitted; otherwise reflects the raw-poly-vs-`poly ∩ diff` area difference (see "Gate area: `poly ∩ diff` vs. raw poly area" above) — `"unchecked"` there. A gate level graded under `gate_antenna` reports perimeter × thickness / gate area instead (issue #11774). |
+| `levels[].antenna_ratio_max` | number \| null | The resolved limit for this role (the spec's `antenna_limits` entry if any, else the `--pdk` table), or `null` when unchecked (no limit for the role, the gate level without a graded `gate_antenna`, or an exempt gate). |
+| `levels[].antenna_ratio_source` | string \| null | A citation for `antenna_ratio_max` (source URL + rule id + column), `"spec antenna_limits[<i>]: <source>"` for a caller-supplied limit (`"spec gate_antenna: <source>"` on the gate level), or `null` when unchecked. |
 | `levels[].verdict` | string        | `"pass"`, `"violate"`, or `"unchecked"` — see "Antenna-ratio verdict" above.                      |
 | `levels[].remedy` | object \| null | Fix guidance (issue #908, Phase 3) — `null` unless `verdict == "violate"`. See "Antenna-violation fix guidance" above and below. |
-| `remedy.type`    | string          | `"layer_jumping"` or `"diode_insertion"` — see "Antenna-violation fix guidance" above for the selection rule. |
+| `levels[].gate_antenna` | object | (issue #11774) On `levels[0]` only, and only when the spec sets `gate_antenna` (absent on `--findings-only` runs): `{"quantity", "unavailable_reason", "perimeter_um", "thickness_um", "thickness_source", "sidewall_area_um2", "gate_area_um2", "polygon_count"}`. See "Gate-layer perimeter rule" above. |
+| `levels[].gate_antenna.quantity` | string | Always `"perimeter_area"`. |
+| `levels[].gate_antenna.unavailable_reason` | string \| null | `null` when measured; else `"missing_antenna_pdk"`, `"missing_antenna_limit"`, `"missing_film_thickness"` or `"missing_active_layer"`, with every measured field `null`. |
+| `levels[].gate_antenna.perimeter_um` | number \| null | Outline outside diffusion of the worst drawn polygon, µm. |
+| `levels[].gate_antenna.thickness_um` | number \| null | Film thickness used, µm. |
+| `levels[].gate_antenna.thickness_source` | string \| null | Its citation. |
+| `levels[].gate_antenna.sidewall_area_um2` | number \| null | `perimeter_um × thickness_um`. |
+| `levels[].gate_antenna.gate_area_um2` | number \| null | Gate area of that polygon — the ratio's denominator, which can be smaller than `gates[].gate_area_um2`. |
+| `levels[].gate_antenna.polygon_count` | integer \| null | Drawn polygons holding this net's gate oxide, each measured separately. |
+| `antenna_rules_not_evaluated` | array\<object\> | (issue #11774) Present **only** when `--pdk` has a gate-layer rule that the run's gates were not judged against: `[{"pdk", "layer", "rule", "source", "reason"}]`; `reason` is `"not_requested"`, `"missing_active_layer"` or `"not_built_in"`. It grades nothing: `status` and the exit code ignore it. |
+| `remedy.type`    | string          | `"layer_jumping"`, `"diode_insertion"` or `"perimeter_reduction"` (gate level only) — see "Antenna-violation fix guidance" above for the selection rule. |
 | `remedy.net`     | string \| null  | The violating gate's own net name — identical to `gates[].net`.                                  |
 | `remedy.layer`   | string          | The violating `levels[].layer` value — identical to the entry this remedy is attached to.        |
-| `remedy.target_layer` | string \| null | For `"layer_jumping"`, the adjacent `stackup` role name to route through instead; `null` for `"diode_insertion"`. |
+| `remedy.target_layer` | string \| null | For `"layer_jumping"`, the adjacent `stackup` role name to route through instead; `null` otherwise. |
 | `remedy.justification` | string    | Human-readable explanation citing the specific ratio/limit values and (for `"layer_jumping"`) the target layer's own margin.     |
 | `antenna_summary` | object         | (issue #10216) Present **only** on a `--pdk --omit-antenna-tables` run: what the dropped passing `gates[]` rows said, as counts — `{"gates", "levels"}`. Absent otherwise, including the ungraded `--omit-antenna-tables` forms — see "Committing a graded report" above. |
-| `antenna_summary.gates` | object    | Gate-wide counts, one key per `antenna_verdict` — `pass`, `pass_partial`, `violate`, `unchecked` — plus `exempt` (gates carrying `antenna_exemption`, counted only there, since their verdict is `"unchecked"`). The five always sum to `gate_count`. |
-| `antenna_summary.levels` | array\<object\> | One entry per non-gate `stackup` role (`levels[1:]`), over the non-exempt gates, in fabrication order — see below. `[]` when no non-exempt gate exists. |
+| `antenna_summary.gates` | object    | Gate-wide counts, one key per `antenna_verdict` — `pass`, `pass_partial`, `violate`, `unchecked` — plus `exempt` (gates carrying `antenna_exemption`, counted only there, since their verdict is `"unchecked"`; one that violates its gate level counts as `violate` instead). The five always sum to `gate_count`. |
+| `antenna_summary.levels` | array\<object\> | One entry per graded `stackup` role (`levels[1:]` over the non-exempt gates, and `levels[0]` over every gate under `gate_antenna`), in fabrication order — see below. `[]` when no non-exempt gate exists. |
 | `antenna_summary.levels[].layer` | string | The `stackup` role's own `name`. |
 | `antenna_summary.levels[].pass` | integer  | Non-exempt gates whose `levels[]` entry for this role is `"pass"`. |
 | `antenna_summary.levels[].violate` | integer | Non-exempt gates whose `levels[]` entry for this role is `"violate"`. |
-| `antenna_summary.levels[].unchecked` | integer | Non-exempt gates whose `levels[]` entry for this role is `"unchecked"` (the role has no limit). With `pass` and `violate`, sums to the number of non-exempt gates. |
+| `antenna_summary.levels[].unchecked` | integer | Non-exempt gates whose `levels[]` entry for this role is `"unchecked"` (the role has no limit). With `pass` and `violate`, sums to the number of non-exempt gates (of all gates, on the gate-role entry under `gate_antenna`). |
 | `antenna_summary.levels[].gates_with_conductor` | integer | Non-exempt gates with a nonzero `step_area_um2` on this role. |
 | `antenna_summary.levels[].worst` | object \| null | `{"antenna_ratio", "gate_id"}` of the largest `antenna_ratio` among this role's graded (`pass`/`violate`) entries — the lowest `gate_id` on a tie; `null` when none is graded. |
 | `nets`           | array\<object\> | (issue #2497) One entry per declared `nets[]` spec entry, in spec order — the island count `erc.unconnected_net` actually graded that net on, retained **whether or not it produced a finding**. `[]` when the spec declares no `nets`. The `matched_islands`/`expected_islands` pair is reporting only (neither is an input to any finding, roll-up, or `status`/`erc_status`); the `unlabelled_*` keys are **not**, since issue #2524 — a surviving remainder is `erc.unlabelled_conductor`. See "`erc.unconnected_net` counts labelled islands, not conductor islands" above, and (issues #2510/#2524) its "Measuring the unlabelled remainder" subsection for the `roles`/`unlabelled_*` keys. |
@@ -4631,7 +4790,10 @@ actually compared against a limit. Levels with no limit (no `--pdk` and no spec 
 (`missing_antenna_pdk`/`missing_antenna_limit`), as is every non-gate level
 of a `--findings-only` run (`findings_only`, issue #2219 — the caller
 declined the accumulation, the same shape of caller-side skip as omitting
-`--pdk`); the gate reference level is inapplicable. A cell with no gate at all
+`--pdk`); the gate reference level is inapplicable unless the spec's
+`gate_antenna` requests its rule, when it is checked or skipped like any other
+(skips whose reason differs from the run's group under id
+`antenna:["gate_levels"]`). A cell with no gate at all
 (passive-only, issue #2896) records one inapplicable entry, id `antenna:[]`,
 reason `no_gates` -- independent of `--pdk`/`--findings-only`.
 
@@ -4642,7 +4804,8 @@ of work. Checked IDs and `gates[].levels[]` keep the per-gate results.
 
 A gate net that is a declared supply (issue #9453) is **inapplicable**, not
 skipped: one record per exempt gate, id `antenna:["<gate_id>"]`, reason
-`supply_net`, `count` = that gate's `levels[]` length, in every mode — beside
+`supply_net`, `count` = that gate's `levels[]` length (less its gate level
+under `gate_antenna`, which is checked or skipped), in every mode — beside
 the grouped reference levels of the graded gates, whose own
 `gate_reference_level` count leaves the exempt ones out. An exemption is
 never a requested skip, so it cannot make the scope partial; a run in which

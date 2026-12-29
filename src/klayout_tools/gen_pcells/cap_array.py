@@ -1,11 +1,6 @@
-"""``cap_array`` reference generator PCell for ``klt gen`` (issue #1698).
+"""KLayout PCell for ``klt gen cap_array``.
 
-Split out of ``gen.py`` as one of ten per-family ``_build_<family>_pcell()``
-factories relocated into this package -- see ``gen_pcells/__init__.py`` for
-the package-level rationale. The PCell class defined here delegates its
-actual geometry to :func:`~klayout_tools.gen._cap_array_layout`, which stays
-in ``gen.py`` alongside the other per-family layout/geometry helpers (this
-submodule only imports it, never the reverse).
+:func:`~klayout_tools.gen._cap_array_layout` computes the unit and bank geometry.
 """
 
 from __future__ import annotations
@@ -203,6 +198,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         cap_top_via_metal_layer: kdb.LayerInfo
         cap_top_via_metal_min_w_um: float
         cap_top_via_metal_present: bool
+        cap_top_contact_array: list
         cap_top_escape_clearance_min_um: float
         cap_top_via_min_w_um: float
         cap_top_via_present: bool
@@ -261,10 +257,17 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             self.param(
                 "sites",
                 self.TypeList,
-                "connect='parallel' on gf180mcuD only: [column, row] grid "
-                "positions of the units, one unit per site at the pitch unit + "
-                "spacing on each axis; [] places num units in a row",
+                "connect='parallel', stack=1 (sky130, gf180mcuD): [column, row] "
+                "grid positions of the units, one unit per site at the pitch unit "
+                "+ spacing on each axis; [] places num units in a row",
                 default=[],
+            )
+            self.param(
+                "level",
+                p.TypeInt,
+                "MiM level drawn: 1 (the PDK's base MiM) or, sky130 only, 2 "
+                "(capm2 over met4 alone, landed on met5); not with stack=2",
+                default=1,
             )
             _declare_cap2_params(self)
             declare_cap_bank_params(self)
@@ -351,6 +354,13 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             self.param(
+                "cap_top_contact_array",
+                self.TypeList,
+                "CapTopContactArray values, or [] for one top-plate cut",
+                default=[],
+                hidden=True,
+            )
+            self.param(
                 "cap_top_escape_clearance_min_um",
                 self.TypeDouble,
                 "Minimum distance (um) from the bottom plate's top edge to "
@@ -424,6 +434,7 @@ def _build_cap_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.cap_top_escape_clearance_min_um,
                 p.sites,
                 cap_bank_pcell_geometry(p),
+                self.cap_top_contact_array,
             )
             unit_boxes = info["unit"]["boxes_um"]
             # Every extra mask this family's own MiM device class requires

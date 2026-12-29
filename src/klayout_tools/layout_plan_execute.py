@@ -747,9 +747,7 @@ def _resolve_placement(
     """Row-of-rows placement (the ``gen_compose.compute_row_offsets``
     recurrence per row, then stacked vertically by each preceding row's tallest group),
     followed by ``abutment[]`` applied as a final constraint pass -- see the
-    module docstring's "core idea" and scope decision 4 -- laid out from the
-    groups' *oriented* local bboxes (issue #11844,
-    :func:`klayout_tools.layout_plan_composed_frame.placement_bboxes_um`).
+    module docstring's "core idea" and scope decision 4; oriented bboxes (#11844).
 
     **Inter-row margin (issue #1170).** Before stacking a row on top of the
     previous one, an inter-row margin is added to ``cumulative_y``: a row's

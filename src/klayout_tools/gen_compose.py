@@ -34,8 +34,8 @@ Scope (phase 2, this module's current state):
   ``kdb.CellInstArray`` row/column-vector instance covering every tile, never
   ``rows*cols`` separate inserts). Each ``blocks[]`` entry also carries an
   optional ``orientation`` (``"none"`` (default) / ``"mirror_x"`` /
-  ``"mirror_y"`` / ``"rotate_180"``, #1166) applied about that block's own
-  local origin *before* ``offset_um`` translates it -- this is what lets two
+  ``"mirror_y"`` / ``"rotate_90"`` / ``"rotate_180"`` / ``"rotate_270"``) about
+  its own local origin *before* ``offset_um`` translates it -- which lets two
   same-facing blocks (e.g. a CMOS inverter's nfet/pfet pair, both drawn with
   their drain on the same edge) be mirrored to face each other so their
   shared net can route at all; see :func:`_apply_orientation_um` and

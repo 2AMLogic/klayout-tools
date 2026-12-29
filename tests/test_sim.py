@@ -11625,10 +11625,10 @@ def test_run_sim_ngspice_init_honoured_by_the_local_parallel_backend(
 
 
 def test_run_sim_ngspice_init_not_forwarded_to_xyce(tmp_path, monkeypatch):
-    """`.spiceinit` is an ngspice-only lookup -- the `xyce` engine branch of
-    `_prepare_corner_run` never writes one, even when `options.ngspice_init`
-    is set (harmless, but also not silently doing something Xyce has no
-    concept of)."""
+    """Xyce ignores ngspice init lines and inherits its threads even on a busy host."""
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(os, "getloadavg", lambda: (8.0, 8.0, 8.0))
+    monkeypatch.setenv("OMP_NUM_THREADS", "8")
     _write_body(tmp_path)
     request = _write_request(
         tmp_path,
@@ -11636,14 +11636,12 @@ def test_run_sim_ngspice_init_not_forwarded_to_xyce(tmp_path, monkeypatch):
             "netlist": "body.spice",
             "engine": "xyce",
             "analysis": {"kind": "tran", "args": "1n 1u"},
-            "options": {
-                "keep_artifacts": True,
-                "ngspice_init": ["set ngbehavior=hsa"],
-            },
+            "options": {"keep_artifacts": True, "ngspice_init": ["set ngbehavior=hsa"]},
         },
     )
 
     def fake_run(cmd, capture_output, text, timeout, cwd=None, env=None):
+        assert (env or os.environ)["OMP_NUM_THREADS"] == "8"
         log_path = cmd[cmd.index("-l") + 1]
         with open(log_path, "w", encoding="utf-8") as handle:
             handle.write("Xyce version 7.10.0\n")
@@ -11654,6 +11652,7 @@ def test_run_sim_ngspice_init_not_forwarded_to_xyce(tmp_path, monkeypatch):
     report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "artifacts"))
 
     (corner,) = report["corners"]
+    assert "threads_per_worker" not in report["environment"]
     corner_dir = os.path.dirname(corner["artifacts"]["log"])
     assert not os.path.isfile(os.path.join(corner_dir, ".spiceinit"))
 
