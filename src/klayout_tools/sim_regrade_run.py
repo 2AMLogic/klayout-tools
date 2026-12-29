@@ -48,6 +48,7 @@ def _observation(corner: dict[str, Any] | None) -> dict[str, Any] | None:
             if isinstance(m, dict)
         ],
         "artifacts": corner.get("artifacts") or {},
+        **({"outdir": corner["outdir"]} if corner.get("outdir") else {}),
     }
 
 
@@ -190,7 +191,8 @@ def run_regrade(
     source_by_id: dict[str, dict[str, Any]] = {}
     for corner in source_corners:
         if isinstance(corner, dict) and isinstance(corner.get("corner_id"), str):
-            source_by_id.setdefault(corner["corner_id"], corner)
+            based = {"outdir": source.get("outdir"), **corner}  # corner's own wins
+            source_by_id.setdefault(corner["corner_id"], based)
     missing = [i for i in ids if i not in source_by_id]
     if missing:
         raise SimError(

@@ -18,17 +18,26 @@ the portable file is the persisted record, not a re-runnable input.
 The substitution map (token -> what it stood for) is echoed in
 ``environment.portable_artifacts``; the inputs themselves stay identified by
 ``environment.models_lib_sha256`` and ``environment.netlist_closure``.
+
+The CLI flag ``--portable-paths`` (issues #10937, #10968) is the report's own
+counterpart, applied once the run has returned (:func:`portable_report`): the
+kept-artifact paths are written relative to an ``outdir`` the report names,
+and the free-text fields that quote a host path -- include errors, diagnostic
+messages, a dry run's paths -- are made checkout-relative.
 """
 
 from __future__ import annotations
 
 import glob
+import ntpath
 import os
 import re
 from collections.abc import Iterable
 from typing import Any
 
 from . import env_provenance
+from .sim_artifact_paths import portable_artifact_paths
+from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_errors import SimError
 
 #: Token for the per-corner scratch directory (varies per corner, so it is
@@ -273,3 +282,219 @@ def _portable_substitutions(
             entry["models_lib_sha256"] = models_lib_sha256
         out.append(entry)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# ``--portable-paths``: the paths of the report itself (issues #10937, #10968)
+# --------------------------------------------------------------------------- #
+
+#: The two strings an unresolved ``.include`` leaves in ``environment``
+#: (issue #2799 / #3074); both quote the netlist and the path looked for.
+_INCLUDE_ERROR_KEYS = ("netlist_closure_error", "netlist_identity_error")
+
+# An unresolved Windows target on POSIX can also appear in the attempted
+# filename as "<netlist directory>/C:/...". Neither spelling is a repo path.
+_WINDOWS_ROOT = r"(?:[A-Za-z]:[\\/]|\\\\)"
+_FOREIGN_WINDOWS_PATH = re.compile(r"(?:^|/)" + _WINDOWS_ROOT)
+_PATH_START = rf"(?:/|{_WINDOWS_ROOT})"
+
+# Complete fields in the producer's diagnostic formats. Whitespace is legal
+# inside every one. Only the remaining free prose needs the envelope scanner.
+# A directory name may hold the delimiting quote, so a quote closes a field
+# where the producer's own text resumes; other prose ends it at the first one.
+_AFTER_QUOTE = r"(?=$|[):,;]|\.(?:\s|$)| (?:line \d|is |does |names |resolves |\(|--))"
+_MESSAGE_PATH = re.compile(
+    rf"""(?P<open>['"`])(?P<quoted>{_PATH_START}(?:(?!\s(?P=open))[^\r\n])*?)"""
+    rf"(?P=open){_AFTER_QUOTE}"
+    rf"""|(?P<quote>['"`])(?P<other>{_PATH_START}[^\r\n]*?)(?P=quote)"""
+    rf"|(?<= -- )(?P<location>{_PATH_START}[^\r\n]+?)(?=:\d+ reads )"
+    rf"|^(?P<source>{_PATH_START}[^\r\n]+?)(?= line \d+: )"
+    rf"|(?<=include file )(?P<missing>{_PATH_START}[^\r\n]*?)"
+    r"(?=; no analysis started|$)"
+    r"|(?<=ngspice splits or transforms: )(?P<directories>[^)\r\n]+)"
+)
+
+
+def portable_report(
+    report: dict[str, Any],
+    *,
+    enabled: bool,
+    request: str,
+    backend: str | None = None,
+    outdir: str | None = None,
+) -> dict[str, Any]:
+    """The ``--portable-paths`` report, rewritten in place; ``report`` itself
+    without the flag (issue #10968).
+
+    First the engine-path rewrite of :func:`portable_batch_report` (issue
+    #10937). Then, measured against the checkout containing ``request``:
+
+    - every absolute path in the include-error strings and in each
+      ``diagnostics[].message`` (the report's, its corners' and its units')
+      is made checkout-relative, or a basename outside the checkout
+      (:func:`_portable_text`);
+    - a dry run's ``netlist``, ``models_lib``, staged ``source_path`` and
+      ``warnings[]`` the same way, so a plan that would not stage reads
+      clean too (:func:`_portable_dry_run`);
+    - a corner report gains the top-level ``outdir`` the list reports carry
+      (:func:`klayout_tools.sim_list_report.scoped_outdir`), and every kept
+      artifact path -- ``corners[].artifacts.*``, the plot paths
+      (``corners[].artifacts.plots[].path``, top-level ``plots[].path`` and
+      ``measurements[].plot``) -- is written relative to it as a POSIX path.
+      A named base only exposes paths inside its checkout
+      (:func:`portable_artifact_paths`).
+
+    ``outdir`` is the artifacts directory the run resolved (``--outdir``,
+    else ``.klt/sim`` beside the request); an off-host run's kept artifacts
+    are installed under that same directory before its report returns, so
+    one rule covers every backend. ``environment.remote`` (worker
+    observations, which the envelope lint skips) is left alone, as is a
+    deck- or command-list report's own ``outdir`` and unit paths, which are
+    already committable.
+    """
+    report = portable_batch_report(report, enabled=enabled, backend=backend)
+    if not enabled:
+        return report
+    request_dir = os.path.dirname(os.path.abspath(request))
+    checkout = env_provenance.find_checkout_root(request_dir)
+    _portable_messages(report, checkout)
+    if report.get("dry_run"):
+        _portable_dry_run(report, checkout)
+    elif isinstance(report.get("corners"), list):
+        portable_artifact_paths(
+            report, request_dir=request_dir, outdir=outdir, checkout=checkout
+        )
+    return report
+
+
+def _checkout_relative(path: str, checkout: Any) -> str:
+    """``path`` naming no host directory: relative to ``checkout`` when inside
+    it and not git-excluded (the ``netlist`` field's rule), else its basename."""
+    if os.name != "nt" and _FOREIGN_WINDOWS_PATH.search(path):
+        return ntpath.basename(path.rstrip("/\\")) or "<external>"
+    if checkout is not None:
+        scoped = env_provenance.repo_relative_path(path, repo_root=checkout)
+        if scoped["path"] is not None:
+            return scoped["path"]
+    return os.path.basename(os.path.normpath(path)) or "<external>"
+
+
+def _prose_relative(path: str, checkout: Any) -> str:
+    """:func:`_checkout_relative` for free text, which the lint scans: a result
+    it would read as rooted part way (``sim (rev A)/x``) becomes a basename."""
+    relative = _checkout_relative(path, checkout)
+    rooted = env_provenance.absolute_paths_in(relative, ())
+    return os.path.basename(relative) if rooted else relative
+
+
+def _portable_text(text: str, checkout: Any, known: Iterable[str] = ()) -> str:
+    """Rewrite delimited filenames as whole values, including spaces; first
+    any of ``known`` (:func:`_known_paths`), which needs no delimiter."""
+    text = _replace_paths(text, known, checkout)
+    parts = []
+    end = 0
+    for match in _MESSAGE_PATH.finditer(text):
+        field = match.lastgroup
+        assert field is not None
+        start, stop = match.span(field)
+        parts.append(_portable_prose(text[end:start], checkout))
+        value = text[start:stop]
+        if field == "directories":
+            parts.append(
+                ", ".join(
+                    _prose_relative(d, checkout) if re.match(_PATH_START, d) else d
+                    for d in value.split(", ")
+                )
+            )
+        else:
+            parts.append(_prose_relative(value, checkout))
+        end = stop
+    parts.append(_portable_prose(text[end:], checkout))
+    return "".join(parts)
+
+
+def _portable_prose(text: str, checkout: Any) -> str:
+    """``text`` with every absolute host path the envelope lint would report
+    (:func:`klayout_tools.env_provenance.absolute_paths_in`) passed through
+    :func:`_prose_relative`."""
+    return _replace_paths(text, env_provenance.absolute_paths_in(text, ()), checkout)
+
+
+def _replace_paths(text: str, paths: Iterable[str], checkout: Any) -> str:
+    """``text`` with each of ``paths`` passed through :func:`_prose_relative`.
+
+    One pass over the text: a replacement is never rescanned, and a path
+    that extends another (``/a/b``, ``/a/b/c``) is rewritten whole.
+    """
+    matches = sorted(set(paths), key=len, reverse=True)
+    if not matches:
+        return text
+    replaced = {match: _prose_relative(match, checkout) for match in matches}
+    pattern = re.compile(
+        r"(?<![\w~$.-])(?:" + "|".join(re.escape(match) for match in matches) + ")"
+    )
+    return pattern.sub(lambda match: replaced[match.group(0)], text)
+
+
+def _known_paths(report: dict[str, Any]) -> list[str]:
+    """The absolute paths a dry run also carries as whole values (``netlist``,
+    ``models_lib``, each staged ``source_path``). A warning may quote one
+    unquoted, where a space in it would end what the prose scanner sees."""
+    values = [report.get("netlist"), report.get("models_lib")]
+    for key in ("staged_files", "staged_includes"):
+        values += [
+            entry.get("source_path")
+            for entry in report.get(key) or ()
+            if isinstance(entry, dict)
+        ]
+    return [v for v in values if isinstance(v, str) and os.path.isabs(v)]
+
+
+def _portable_messages(report: dict[str, Any], checkout: Any) -> None:
+    """The free text a report's own code authors: the include errors, every
+    ``diagnostics[].message`` (the report's, each corner's and each deck or
+    command unit's) and the ``warnings[]`` of a dry run. Call while the
+    report's structured paths are still absolute (:func:`_known_paths`)."""
+    known = _known_paths(report)
+    environment = report.get("environment")
+    if isinstance(environment, dict):
+        for key in _INCLUDE_ERROR_KEYS:
+            if isinstance(environment.get(key), str):
+                environment[key] = _portable_text(environment[key], checkout, known)
+    holders = [
+        entry
+        for key in ("corners", "units")
+        if isinstance(report.get(key), list)
+        for entry in report[key]
+    ]
+    for diagnostics in (
+        report.get("diagnostics"),
+        *(holder.get("diagnostics") for holder in holders if isinstance(holder, dict)),
+    ):
+        for diagnostic in diagnostics or ():
+            if isinstance(diagnostic, dict) and isinstance(
+                diagnostic.get("message"), str
+            ):
+                diagnostic["message"] = _portable_text(
+                    diagnostic["message"], checkout, known
+                )
+    if isinstance(report.get("warnings"), list):
+        report["warnings"] = [
+            _portable_text(w, checkout, known) if isinstance(w, str) else w
+            for w in report["warnings"]
+        ]
+
+
+def _portable_dry_run(report: dict[str, Any], checkout: Any) -> None:
+    """A dry run's whole-value path strings, which it carries by contract
+    (``docs/cli/sim.md``, "Previewing what a job would ship"): ``netlist``,
+    ``models_lib`` and each staged file's ``source_path``."""
+    for key in ("netlist", "models_lib"):
+        if isinstance(report.get(key), str):
+            report[key] = _checkout_relative(report[key], checkout)
+    for key in ("staged_files", "staged_includes"):
+        for entry in report.get(key) or ():
+            if isinstance(entry, dict) and isinstance(entry.get("source_path"), str):
+                entry["source_path"] = _checkout_relative(
+                    entry["source_path"], checkout
+                )

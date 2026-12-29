@@ -26,7 +26,7 @@ from urllib.parse import quote
 
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import run_openroad
-from ._openroad_io import write_script
+from ._openroad_io import script_stem, write_script
 from ._provenance import content_hash
 from ._tcl import tcl_literal
 from .place_and_route_base import PlaceAndRouteError
@@ -56,13 +56,16 @@ def _script_lines(
     spef_path: str | None,
     io_spec: dict[str, Any],
     library: dict[str, Any] | None,
+    model_line: str,
 ) -> list[str]:
     """One single-corner session: the routed checkpoint, this corner's
     Liberty (standard cells, then each ``request.macros[].lib``), the clock
     every later-stage session re-creates after its ``read_db``, the
     parasitics, and the model as its last and only write. No I/O delays or
     multicycle exceptions: those constrain paths, and the model
-    characterises arcs (verified live: the file is byte-identical)."""
+    characterises arcs (verified live: the file is byte-identical). No
+    boundary data constraints either (issue #11785): those describe one
+    parent, and ``write_timing_model`` would bake them into the arcs."""
     lines = [f"read_db {tcl_literal(checkpoint_in)}"]
     lines += [
         f"read_liberty {tcl_literal(path)}" for path in (corner["path"], *macro_libs)
@@ -75,8 +78,37 @@ def _script_lines(
             *_wire_rc_lines(io_spec, library),
             "estimate_parasitics -global_routing",
         ]
-    lines.append(views.corner_timing_model_line(corner["name"]))
+    lines.append(model_line)
     return lines
+
+
+def _run_session(
+    views: MacroViews,
+    stem: str,
+    lines: list[str],
+    *,
+    label: str,
+    threads: int,
+    engine_logs: list[dict[str, Any]] | None,
+    repo_root: RepoRoot,
+) -> None:
+    """Run one model session and raise on a failed one."""
+    script_path = os.path.join(views.output_dir, f"pnr_{stem}.tcl")
+    write_script(
+        script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
+    )
+    completed = run_openroad(
+        script_path,
+        os.path.join(views.output_dir, f"{stem}_metrics.json"),
+        error_cls=PlaceAndRouteError,
+        threads=threads,
+        engine_logs=engine_logs,
+        repo_root=repo_root,
+    )
+    _check_request_errors(completed)
+    with completed.diagnostics(PlaceAndRouteError):
+        if completed.returncode != 0:
+            raise PlaceAndRouteError(_engine_error_message(label, completed))
 
 
 def write_timing_models(
@@ -88,12 +120,17 @@ def write_timing_models(
     clocks: ClockConstraints,
     io_spec: dict[str, Any],
     library: dict[str, Any] | None,
+    run_corner: dict[str, str],
     threads: int,
     engine_logs: list[dict[str, Any]] | None,
     repo_root: RepoRoot = ANCHOR_CWD,
 ) -> list[dict[str, Any]]:
     """Write and check one timing model per corner of ``views.corners``, in
-    order; ``[]`` when the views were not requested or nothing is swept.
+    order; ``[]`` when the views were not requested or nothing is swept. With
+    boundary data constraints (issue #11785) also write ``run_corner``'s
+    model, which no stage session could write without them; the caller
+    finishes and checks it (:meth:`~klayout_tools.place_and_route_macro_views.
+    MacroViews.run_corner_model`).
     Each entry is one ``macro_views.timing_models[]`` record::
 
         {"corner": ..., "lib": {"path", "content_hash"},
@@ -107,42 +144,48 @@ def write_timing_models(
         return []
     lef_path = view_paths(views.output_dir, views.hdl_toplevel)["lef"]
     require_view(lef_path)
-    views.claim_corner_models()
-    models: list[dict[str, Any]] = []
-    for corner in views.corners:
-        name = corner["name"]
-        stem = f"{views.hdl_toplevel}_timing_{quote(name, safe='')}"
-        script_path = os.path.join(views.output_dir, f"pnr_{stem}.tcl")
-        path = corner_lib_path(views.output_dir, views.hdl_toplevel, name)
-        write_script(
-            script_path,
-            _script_lines(
-                views,
-                corner,
-                checkpoint_in=checkpoint_in,
-                macro_libs=_sweep_macro_libs(macros, name),
-                clocks=clocks,
-                spef_path=spef_path,
-                io_spec=io_spec,
-                library=library,
-            ),
-            label="place-and-route",
-            error_cls=PlaceAndRouteError,
+
+    def session(stem: str, corner: dict[str, str], model_line: str, label: str) -> None:
+        lines = _script_lines(
+            views,
+            corner,
+            checkpoint_in=checkpoint_in,
+            macro_libs=_sweep_macro_libs(macros, corner["name"]),
+            clocks=clocks,
+            spef_path=spef_path,
+            io_spec=io_spec,
+            library=library,
+            model_line=model_line,
         )
-        completed = run_openroad(
-            script_path,
-            os.path.join(views.output_dir, f"{stem}_metrics.json"),
-            error_cls=PlaceAndRouteError,
+        _run_session(
+            views,
+            stem,
+            lines,
+            label=label,
             threads=threads,
             engine_logs=engine_logs,
             repo_root=repo_root,
         )
-        _check_request_errors(completed)
-        with completed.diagnostics(PlaceAndRouteError):
-            if completed.returncode != 0:
-                raise PlaceAndRouteError(
-                    _engine_error_message(f"route (timing model: {name})", completed)
-                )
+
+    if views.clean_run_corner:
+        # `@` is percent-encoded in a corner's stem, so no corner takes this.
+        session(
+            f"{script_stem(views.hdl_toplevel)}_timing_@lib",
+            run_corner,
+            views.run_corner_model_line(),
+            "route (timing model: pdk.corner)",
+        )
+    views.claim_corner_models()
+    models: list[dict[str, Any]] = []
+    for corner in views.corners:
+        name = corner["name"]
+        path = corner_lib_path(views.output_dir, views.hdl_toplevel, name)
+        session(
+            f"{script_stem(views.hdl_toplevel)}_timing_{quote(name, safe='')}",
+            corner,
+            views.corner_timing_model_line(name),
+            f"route (timing model: {name})",
+        )
         require_view(path)
         finalize_timing_model(path, lef_path, views.hdl_toplevel)
         models.append(

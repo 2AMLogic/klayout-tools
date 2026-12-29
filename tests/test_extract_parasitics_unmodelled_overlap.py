@@ -167,7 +167,7 @@ def test_diagnostic_preserves_the_electrical_result(tmp_path):
             assert _net(overlapping, name)[field] == _net(apart, name)[field]
     assert _net(overlapping, "LOW")["capacitance_ff"] == pytest.approx(4.57724)
     assert _net(overlapping, "HIGH")["capacitance_ff"] == pytest.approx(2.21024)
-    assert overlapping["model_revision"] == apart["model_revision"] == 4
+    assert overlapping["model_revision"] == apart["model_revision"] == 5
     assert overlapping["total_coupling_capacitance_ff"] == 0.0
 
 

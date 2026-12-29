@@ -466,3 +466,10 @@ def test_the_installed_gf180mcud_runset_is_read_when_present(monkeypatch):
     assert "ppolyf_u_1k_6p0" not in poly["excluded"]
     assert _option(families, "mim_cap")["excluded"]["cap_mim_1f0fF"] == ["1"]
     assert families["sources"]["runner"] == "libs.tech/klayout/tech/lvs/run_lvs.py"
+    # The `unless`-gated metal resistors (#10341): D's 5LM stack builds rm2..rm4.
+    metal = _option(families, "metal_level")
+    assert (metal["selected"], metal["status"]) == ("5LM", "known")
+    assert metal["rule_decks"] == [
+        "libs.tech/klayout/tech/lvs/rule_decks/res_extraction.lvs"
+    ]
+    assert {"rm1", "rm2", "rm3", "rm4"}.isdisjoint(metal["excluded"])

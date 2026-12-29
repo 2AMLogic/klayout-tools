@@ -198,6 +198,7 @@ def run_functional_verification_with_mutations(
     _fv._reject_initial_state_with_mutations(
         request_doc.get("options"), engine, request_dir
     )
+    _fv.reject_runs_with_mutations(request_doc["testbench"])
     if sdf is not None:
         # Also not designed (not explicitly listed in the issue's own "Out
         # of scope", but the same reasoning applies): options.sdf swaps in a

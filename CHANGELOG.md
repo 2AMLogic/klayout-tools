@@ -15,6 +15,59 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim-reassess` re-grades an archived `klt sim` report offline after a
+  `.meas` `on_unreached` policy change** (#11395, additive — the `klt sim`
+  report's `schema_version` unchanged). A new verb takes the request that
+  produced a report, the saved report and `--on-unreached-null NAME` (repeatable)
+  for top-level `spice` cards, and re-grades each archived miss under
+  `on_unreached: "null"` by reading the corner's retained ngspice log
+  (`options.keep_artifacts`) with the runtime's own eligibility check; nothing
+  is simulated. The output is the source report with the confirmed misses
+  `not_reached`, every aggregate recomputed, and one additive top-level
+  `reassess` block (`schema_version` 1) naming the source by `content_hash`,
+  the applied policy and each candidate's outcome -- a candidate whose evidence
+  is missing or inconclusive keeps its archived grade with a `reason`. Exits
+  with `klt sim`'s own verdicts (`0`/`3`/`4`), `1` (a request that does not
+  correspond to the report, out-of-scope input) or `2` (usage). The source
+  report and its artifacts are never written, and `--report-out` creates a new
+  file and never replaces one. `klt sim` reports gain an additive
+  `environment.request_identity`, which `sim-reassess` compares with the
+  request it is given, and, for a `corners.process` bundle, an additive
+  `corners[].process_sections` and
+  `corners[].process_section_lib_sha256`. The netlist, model library, parameter file,
+  section library and subckt replacement contents must match too. See
+  [`docs/cli/sim-reassess.md`](docs/cli/sim-reassess.md).
+
+- **`klt sim --backend batch` warns before submitting a minimum
+  `engine_version` pin to a runner that may not know the form** (#11264,
+  additive — `schema_version` unchanged). A `">=MAJOR"` / `">=MAJOR.MINOR"`
+  pin (#11215) is forwarded unchanged, and a runner `klt` built before the
+  form rejects it as an invalid request after launch: the job is paid for, no
+  corner simulates, and the post-run check fails closed with
+  `engine_version_unreported`. The submit now reads the runner identities the batch
+  image pointer already published (no second read) and, under either
+  `batch.runner_version_check`, warns on stderr before any S3 write or
+  launch (under `--format json` the line is deferred until the report, as
+  every warning is; `--dry-run` shows the finding first), naming the published `klt` version, the support boundary and the
+  remedy; the same finding is a top-level `diagnostics[]` entry on the
+  `--dry-run` report, the `--submit-only` payload and the collected report:
+  `batch_runner_lacks_engine_version_minimum` (a candidate image runs a
+  released `klt` known to predate the form) or
+  `batch_runner_engine_version_minimum_unverified` (no published identity, an
+  unreadable version or a development build, whose version does not show its
+  ancestry), each listing the old or unknown
+  candidates under `images[]` with their `support` -- a current candidate
+  does not clear the request, since the fleet chooses the image. The form
+  first shipped in 0.10.14 (`first_supporting_release`), so released runners
+  through 0.10.13 warn. A retry that only
+  launches already-uploaded inputs warns before that launch, and a split deck
+  list describes every image its per-job pointer reads returned. Advisory only:
+  the submission proceeds, the existing refusals come first, and exact pins,
+  unpinned requests, `local` / `remote` runs and `--attach`, `--job-status`
+  and `--job-cancel` are unchanged.
+
+## 0.10.15 (2026-12-28)
+
 - **`klt pex` multi-top mode accepts `--resume`, `--submit-only` and
   `--attach`** (#11583, additive — `schema_version` unchanged). Two or more
   `--top` values no longer refuse the batch-recovery family with

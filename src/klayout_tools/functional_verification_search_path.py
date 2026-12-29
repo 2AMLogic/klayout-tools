@@ -75,15 +75,15 @@ def resolve_testbench_search_dirs(
     return search_dirs
 
 
-def _reject_env_pythonpath(env: dict[str, str]) -> None:
+def _reject_env_pythonpath(env: dict[str, str], where: str = "request.env") -> None:
     """Reject ``env.PYTHONPATH``: cocotb's ``Runner._set_env`` propagates the
     calling process's ``sys.path`` as ``PYTHONPATH`` (verified live), so a
     caller-supplied value would silently do nothing -- listing the
     directories in ``testbench.search_path`` is the supported way to put
-    them on the bench's import path."""
+    them on the bench's import path. ``where`` names the env field."""
     if "PYTHONPATH" in env:
         raise _fv.FunctionalVerificationError(
-            "request.env cannot set PYTHONPATH -- cocotb overwrites it from the "
+            f"{where} cannot set PYTHONPATH -- cocotb overwrites it from the "
             "calling process's sys.path, so it would silently do nothing; list "
             "the directories in request.testbench.search_path instead"
         )

@@ -102,7 +102,12 @@ def _side_overlap(path: str) -> dict[str, int]:
 
 
 def test_deck_transcribes_both_ids_on_every_via_level_and_metal():
-    rules = {rule.id: rule for rule in DECK if rule.check == "via_side_overlap"}
+    vias = {stack[0] for stack in _STACK.values()}
+    rules = {
+        rule.id: rule
+        for rule in DECK
+        if rule.check == "via_side_overlap" and rule.other_layer in vias
+    }
     assert sorted(rules) == sorted(
         _rule_id(level, side) for level in _STACK for side in ("below", "above")
     )
@@ -268,7 +273,9 @@ def test_reduced_operands_report_the_same_markers(
 
 def test_list_rules_names_the_trigger_beside_the_threshold():
     listing = list_deck_rules("gf180mcu")
-    assert listing["groups"]["check"]["via_side_overlap"] == 8
+    # Eight via rules, plus the contact's CO.6b (issue #11309), which is the
+    # same statement on a cut.
+    assert listing["groups"]["check"]["via_side_overlap"] == 9
     rows = {row["id"]: row for row in listing["rules"]}
     for level in _STACK:
         for side in ("below", "above"):
