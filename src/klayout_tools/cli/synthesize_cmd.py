@@ -71,6 +71,7 @@ from .synthesize_text import (
     _print_arithmetic,
     print_sensitivity,
     print_structural,
+    print_target,
     print_unused_sources,
 )
 
@@ -335,6 +336,7 @@ def _print_text(report: dict) -> None:
     print(f"engine: {report['engine']} {report['engine_version'] or ''}".rstrip())
     print(f"hdl_toplevel: {report['hdl_toplevel']}")
     print(f"status: {report['status']}")
+    print_target(report.get("target"))
     print(f"instance_count: {report['instance_count']}")
     print(f"area_um2: {report['area_um2']}")
     print(f"sequential_area_um2: {report['sequential_area_um2']}")

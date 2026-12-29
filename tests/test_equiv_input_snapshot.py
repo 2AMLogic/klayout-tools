@@ -14,7 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv, equiv_aux, equiv_coverage, equiv_sequential
+from klayout_tools import (
+    equiv,
+    equiv_aux,
+    equiv_coverage,
+    equiv_dir_moves,
+    equiv_sequential,
+)
 from klayout_tools._digest import sha256_file
 from klayout_tools._verilog_params import yosys_filename
 from klayout_tools.equiv import check_equiv_report, run_equiv
@@ -23,6 +29,7 @@ from klayout_tools.equiv_aux import (
     input_revision,
     read_at_one_revision,
 )
+from klayout_tools.equiv_dir_moves import DirectoryMoves
 from klayout_tools.equiv_errors import EquivError
 from klayout_tools.equiv_snapshot import InputSnapshot, PinnedReads
 
@@ -171,10 +178,16 @@ def test_an_input_edited_during_a_guarded_read_is_not_retried(tmp_path):
 def _revision_around(tmp_path, change) -> tuple:
     """Revisions of one input before and after ``change(tmp_path)``."""
     source = _write(tmp_path / "project" / "inc" / "near.vh", "")
-    before = input_revision({source}, "test", None)
+    moves = DirectoryMoves()
+    before = input_revision({source}, "test", None, moves)
     time.sleep(0.02)  # past one tick of a coarse file system clock
     change(tmp_path)
-    return before, input_revision({source}, "test", None)
+    return before, input_revision({source}, "test", None, moves)
+
+
+def _busy(*directories) -> None:
+    for directory in directories:
+        (directory / "unrelated").mkdir()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="strict off Linux, see equiv_aux")
@@ -198,6 +211,67 @@ def test_a_directory_moved_away_and_back_is_not_held(tmp_path, moved):
 
     assert after.files == before.files
     assert not after.directories_held_since(before)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="strict off Linux, see equiv_aux")
+def test_entries_in_neighbouring_levels_leave_the_directories_held(tmp_path):
+    before, after = _revision_around(
+        tmp_path, lambda root: _busy(root, root / "project", root / "project/inc")
+    )
+
+    assert after.directories_held_since(before)
+
+
+@pytest.mark.parametrize("moved", ["project", "project/inc"])
+def test_a_busy_directory_moved_away_and_back_is_not_held(tmp_path, moved):
+    """The entries created afterwards overwrite what the move stamped."""
+
+    def move(root):
+        directory = root / moved
+        directory.rename(directory.with_name("parked")).rename(directory)
+        _busy(directory, directory.parent)
+
+    before, after = _revision_around(tmp_path, move)
+
+    assert not after.directories_held_since(before)
+    # One move is not held against the reads that follow it.
+    assert after.directories_held_since(after)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="strict off Linux, see equiv_aux")
+def test_neighbouring_stamps_count_where_no_move_can_be_watched(tmp_path, monkeypatch):
+    """A network file system reports no move another machine makes."""
+    monkeypatch.setattr(equiv_dir_moves, "_LOCAL_FILE_SYSTEMS", frozenset())
+    before, after = _revision_around(
+        tmp_path, lambda root: _busy(root, root / "project")
+    )
+
+    assert not before.watched
+    assert not after.directories_held_since(before)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify is Linux's")
+def test_a_new_directory_at_a_watched_path_is_watched_too(tmp_path):
+    moves = DirectoryMoves()
+    path = tmp_path / "inc"
+    path.mkdir()
+    assert moves.watch([str(path)]) == {str(path)}
+    path.rename(tmp_path / "old")
+    path.mkdir()
+    moves.watch([str(path)])
+    seen = moves.count()
+
+    path.rename(tmp_path / "parked").rename(path)
+
+    assert moves.count() > seen
+
+
+def test_nothing_is_watched_off_linux(tmp_path, monkeypatch):
+    monkeypatch.setattr(equiv_dir_moves.sys, "platform", "darwin")
+    moves = DirectoryMoves()
+
+    assert moves.watch([str(tmp_path)]) == frozenset()
+    assert moves.count() == 0
 
 
 def test_a_replaced_directory_around_the_same_input_is_not_held(tmp_path):

@@ -40,6 +40,36 @@ class _ComparerSetup(NamedTuple):
     derived: _DerivedAnchors | None = None
 
 
+def _net_key(net: Any) -> tuple[Any, ...]:
+    """Tells ``net`` from the other nets of its circuit. A name can be shared
+    (issue #12048) and each lookup returns a new proxy, which ``==`` tells
+    apart; a terminal or pin connection is on one net only."""
+    terminals = ((r.device().id(), r.terminal_id()) for r in net.each_terminal())
+    pins = ((r.subcircuit().id(), r.pin_id()) for r in net.each_subcircuit_pin())
+    own_pins = (r.pin().id() for r in net.each_pin())
+    first = (next(refs, None) for refs in (terminals, pins, own_pins))
+    return (net.cluster_id, net.expanded_name(), *first)
+
+
+class _PairingRecorder:
+    """Stands in for the pass's comparer while the request's declarations,
+    bindings and pin anchors are asserted on it, keeping the two nets of each.
+    The derived anchors must leave those nets alone, and the names reported
+    for them cannot say which they are: a ``hints.same_nets`` position
+    selector picks one of several nets that share a name (issue #12048)."""
+
+    def __init__(self, comparer: Any) -> None:
+        self._comparer = comparer
+        self.paired: list[tuple[Any, Any]] = []
+
+    def same_nets(self, circuit_a, circuit_b, net_a, net_b, must_match) -> None:
+        self._comparer.same_nets(circuit_a, circuit_b, net_a, net_b, must_match)
+        self.paired.append((net_a, net_b))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._comparer, name)
+
+
 def _setup_comparer(
     hints: dict[str, Any],
     layout_circuit: kdb.Circuit,
@@ -107,8 +137,9 @@ def _setup_comparer(
     # Issue #9361: the caller's device-class equivalences, declared before
     # the net pairings below so every one of them seeds this pass's compare.
     apply_device_class_pairs(comparer, device_class_pairs)
+    recorder: Any = _PairingRecorder(comparer)
     same_nets_hints, equivalent_pins_applied = lvs._apply_hints(
-        comparer, hints, layout_circuit, reference_circuit, label_positions
+        recorder, hints, layout_circuit, reference_circuit, label_positions
     )
     # Issue #2692: applied *after* `_apply_hints` so a hand-written
     # `hints.same_nets` pair stays the authority on the nets it names (see
@@ -120,14 +151,14 @@ def _setup_comparer(
     # `hints.same_nets` pair stays the authority on the nets it names) and
     # before the pin anchors, which then leave a bound net alone.
     constant_bindings, constant_warnings = lvs._apply_constant_nets(
-        comparer,
+        recorder,
         hints,
         layout_circuit,
         reference_circuit,
         declared=same_nets_hints,
     )
     anchored_pins, anchor_warnings = lvs._apply_top_level_pin_anchors(
-        comparer,
+        recorder,
         layout_circuit,
         reference_circuit,
         enabled=anchor_top_level_pins,
@@ -146,11 +177,7 @@ def _setup_comparer(
                 layout_circuit,
                 reference_circuit,
                 hints=hints,
-                occupied=[
-                    *same_nets_hints,
-                    *lvs._constant_binding_pairs(constant_bindings),
-                    *[(pin.layout_net, pin.reference_net) for pin in anchored_pins],
-                ],
+                occupied=recorder.paired,
                 check=budget.check,
             )
             budget.check()

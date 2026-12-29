@@ -28,6 +28,16 @@ def print_unused_sources(report: dict) -> None:
     print(f"sources_unused: {', '.join(render_path_field(entry) for entry in unused)}")
 
 
+def print_target(target: dict | None) -> None:
+    """Render the generic target's ``target`` block (issue #12001) -- nothing
+    for a run against a standard-cell library, which has none."""
+    if target is None:
+        return
+    print(f"target: {target['cell_library']} (gates: {' '.join(target['gate_set'])})")
+    if target["cells_outside_gate_set"]:
+        print(f"  outside gate set: {', '.join(target['cells_outside_gate_set'])}")
+
+
 def print_sensitivity(block: dict | None) -> None:
     """Render the opt-in ``sensitivity`` block (issue #10226) -- nothing at
     all when the run did not ask for ``--order-sensitivity``.
