@@ -36,6 +36,16 @@ if TYPE_CHECKING:
 
 BATCH_JOB_FAILED_CODE = "batch_job_failed"
 BATCH_REPORT_INVALID_CODE = "batch_report_invalid"
+
+#: Failures that say a ``done`` job's outputs cannot be used, so a re-attach
+#: or a ``--resume`` harvest may submit another job in their place. Every
+#: other collection failure -- a download that was throttled, denied, timed
+#: out or could not be spawned -- says nothing about the outputs, which may
+#: still be there: those hold the job's units back for a later ``--resume``
+#: instead of paying for them twice (#11010).
+UNUSABLE_OUTPUT_CODES = frozenset(
+    {BATCH_OUTPUTS_MISSING_CODE, BATCH_REPORT_INVALID_CODE}
+)
 _FAILURE_PROBE_INTERVAL_S = 120.0
 
 

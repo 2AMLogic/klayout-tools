@@ -2274,6 +2274,7 @@ def _run_batch_job(
     on_state: Callable[[str], None] | None = None,
     admit_dispatch: Callable[..., None] | None = None,
     recorded_submission: object = None,
+    attach_target: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
 
@@ -2284,9 +2285,8 @@ def _run_batch_job(
     Attach verifies job.json before tracking stalls and polling (#2978). It
     launches only a recorded unlaunched job with no status.json (#3896).
     The phase hook records submit, launch and capacity refusal (#4018).
-    ``on_state`` is the poller's per-observed-state-change hook (issue #8518:
-    a fleet run stamps ``interrupted_at`` into its shard map). On a submit,
-    ``captured_netlist`` is the closure its fleet staged once (#8947).
+    ``on_state`` sees each observed state change (#8518: ``interrupted_at``).
+    On a submit, ``captured_netlist`` is the closure its fleet staged once (#8947).
     Client-observed phase times come from ``now``, or are ``None`` if unreached.
     A job this client launched also reports its ``capacity_wait`` (#9729).
     """
@@ -2295,7 +2295,7 @@ def _run_batch_job(
         artifacts_dir, BATCH_RECEIPT_FILENAME if receipt_name is None else receipt_name
     )
     sim_batch_receipt.bind_allocation_record(config, job_id, receipt_path, shard_record)
-    attach_target = shard_record[0].path if shard_record is not None else job_id
+    attach_target = shard_record[0].path if shard_record else attach_target or job_id
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
         require_recorded_job(config, job_id, runner)
