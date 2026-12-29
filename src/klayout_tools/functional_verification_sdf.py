@@ -630,8 +630,9 @@ def _split_sdf_bus_port_interconnects(
     so splitting is a no-op safety margin for the shape it cannot help.
 
     The first returned text is ``sdf_path``'s own content with every
-    bit-selected-port-touching entry *removed* (annotated in the caller's
-    normal, first ``$sdf_annotate`` call, so it never sees one at all); the
+    bit-selected-port-touching entry *removed*, along with any clause that
+    empties (:func:`_sdf_cell_entry_removals`). It is annotated in the
+    caller's normal, first ``$sdf_annotate`` call, so it never sees one; the
     second is a fresh, minimal SDF file carrying *only* those removed
     entries (annotated in a second, later call -- nothing in it runs after
     a shape (a) poisoning entry on that entry's own net, since each vector
@@ -655,6 +656,17 @@ def _split_sdf_bus_port_interconnects(
     sdfversion = _header_field(r'\(SDFVERSION\s+"([^"]*)"\)', "3.0")
     design = _header_field(r'\(DESIGN\s+"([^"]*)"\)', "")
     divider = _sdf_divider(text)
+    # Find clauses on the masked text, so a comment's parentheses are never
+    # counted as a surviving entry (#12016).
+    syntax = _sdf_syntax(text)
+
+    def _touches_bus_port(entry_text: str) -> bool:
+        match = re.match(r"\(INTERCONNECT\s+(\S+)\s+(\S+)", entry_text)
+        return match is not None and any(
+            (bus := _SDF_BUS_PORT_TOKEN_RE.match(token)) is not None
+            and bus[1] in vector_ports
+            for token in match.groups()
+        )
 
     # Group deferred entries by the (celltype, instance) of the CELL block
     # they came from -- almost always exactly one group (the top design's
@@ -663,56 +675,34 @@ def _split_sdf_bus_port_interconnects(
     deferred_by_cell: dict[tuple[str, str], list[str]] = {}
     removed_spans: list[tuple[int, int]] = []
 
-    for cell_match in re.finditer(r"\(CELL\b", text):
+    for cell_match in re.finditer(r"\(CELL\b", syntax):
         cell_start = cell_match.start()
-        cell_end = _sdf_matching_paren(text, cell_start) + 1
+        cell_end = _sdf_matching_paren(syntax, cell_start) + 1
         cell_text = text[cell_start:cell_end]
         celltype_match = re.search(r'\(CELLTYPE\s+"([^"]*)"\)', cell_text)
         instance_match = re.search(r"\(INSTANCE\s*([^)]*)\)", cell_text)
         celltype = celltype_match.group(1) if celltype_match else ""
         instance = instance_match.group(1).strip() if instance_match else ""
 
-        delay_match = re.search(r"\(DELAY\b", cell_text)
-        if delay_match is None:
-            continue
-        delay_start = cell_start + delay_match.start()
-        delay_end = _sdf_matching_paren(text, delay_start) + 1
-        # The DELAY clause's own single child is (ABSOLUTE ...) or
-        # (INCREMENT ...); its children are the individual delay entries.
-        delay_type_spans = _sdf_top_level_clauses(text, delay_start + 1, delay_end - 1)
-        for type_start, type_end in delay_type_spans:
-            entry_spans = _sdf_top_level_clauses(text, type_start + 1, type_end - 1)
-            for entry_start, entry_end in entry_spans:
-                entry_text = text[entry_start:entry_end]
-                interconnect_match = re.match(
-                    r"\(INTERCONNECT\s+(\S+)\s+(\S+)", entry_text
-                )
-                if interconnect_match is None:
-                    continue
-                src, dst = interconnect_match.group(1), interconnect_match.group(2)
-                endpoints = (src, dst)
-                if not any(
-                    (bus_match := _SDF_BUS_PORT_TOKEN_RE.match(token)) is not None
-                    and bus_match.group(1) in vector_ports
-                    for token in endpoints
-                ):
-                    continue
-                deferred_by_cell.setdefault((celltype, instance), []).append(entry_text)
-                removed_spans.append((entry_start, entry_end))
+        entries: list[str] = []
+
+        def _defer(entry_text: str, found: list[str] = entries) -> bool:
+            if not _touches_bus_port(entry_text):
+                return False
+            found.append(entry_text)
+            return True
+
+        # Also removes a clause this empties: Icarus rejects one (#12016).
+        spans, _ = _sdf_cell_entry_removals(text, syntax, cell_start, _defer)
+        if entries:
+            deferred_by_cell.setdefault((celltype, instance), []).extend(entries)
+            removed_spans.extend(spans)
 
     if not deferred_by_cell:
         return None
 
-    timescale = _sdf_timescale(_sdf_syntax(text))
-    # Cut only the deferred entries, keeping every surrounding clause intact.
-    removed_spans.sort()
-    safe_parts = []
-    cursor = 0
-    for entry_start, entry_end in removed_spans:
-        safe_parts.append(text[cursor:entry_start])
-        cursor = entry_end
-    safe_parts.append(text[cursor:])
-    safe_text = "".join(safe_parts)
+    timescale = _sdf_timescale(syntax)
+    safe_text = _cut_sdf_spans(text, removed_spans)
 
     cell_blocks = []
     for (celltype, instance), entries in deferred_by_cell.items():
