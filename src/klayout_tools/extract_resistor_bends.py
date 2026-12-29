@@ -20,17 +20,34 @@ body the way IHP-Open-PDK's own LVS runset does
 * ``ps`` -- the smallest notch of the body (projection metrics, searched
   within ten run lengths).
 
-and reports the model-effective length of the PDK's closed form
-(``utility_functions.py``'s ``CbResCalc``; the ``value=`` attribute of the
-``sg13g2_pr/*.sym`` device symbols):::
+and reports the model-effective length of the PDK's closed form:::
 
-    leff = (b + 1) * l + (2 / kappa * weff + ps) * b,   weff = W + width_offset_um
+    leff = (b + 1) * l + (2 / kappa * weff + ps) * b
+    weff = W + bend_width_offset_um
+
+``bend_width_offset_um`` follows the ngspice compact model
+(``resistors_mod.lib``) at the PDK revision each deck is pinned to, because
+the vendor changed that model between revisions (issue #11970):
+
+* **sg13g2** (release v0.3.0): the offset is the class's ``width_offset_um``.
+  The compact model, the ``value=`` attribute of the ``sg13g2_pr/*.sym``
+  device symbols and the PyCell's ``CbResCalc`` all agree.
+* **sg13cmos5l** (IHP-Open-PDK ``d2cc0355``): ``0``, the drawn ``W``. The
+  compact model's ``weff`` is ``w + dw_*_par`` (0 at the typical corner) and
+  it applies the width offset separately, as ``r3_cmc``'s ``xw``. The symbols
+  and ``CbResCalc`` disagree: they keep the offset in the bend term. Its
+  ``.subckt rsil`` has no bend term at all (``leff = l``); a folded ``rsil``
+  is still valued here, since an extracted card carries no bend count and
+  ``L`` is then the only way the bends reach simulation.
+
+The LVS runset computes no ``leff`` at either revision.
 
 ``L`` becomes ``leff`` and ``R`` is re-derived from it, so the class's own
 sheet-rho / end-term / width-offset coefficients (applied by
-:mod:`klayout_tools.extract_device_corrections`) finish the model value
-unchanged. For ``b = 0`` the formula is the identity, which is why a
-straight body is never touched.
+:mod:`klayout_tools.extract_device_corrections`) finish the model value,
+with ``width_offset_um`` in the body-width denominator on both decks. For
+``b = 0`` the formula is the identity, which is why a straight body is never
+touched.
 
 The three measurements ride the ``kdb.Device`` as secondary (non-primary)
 parameters, so neither ``NetlistComparer`` nor ``NetlistSpiceWriter`` sees
@@ -176,7 +193,7 @@ def model_effective_length_um(
 ) -> float:
     """``(b + 1) * l + (2 / kappa * weff + ps) * b`` for one folded body."""
     assert resistor.bend_kappa is not None
-    weff_um = w_um + resistor.width_offset_um
+    weff_um = w_um + resistor.bend_width_offset_um
     return (measurement.bends + 1) * measurement.run_length_um + (
         2.0 / resistor.bend_kappa * weff_um + measurement.space_um
     ) * measurement.bends

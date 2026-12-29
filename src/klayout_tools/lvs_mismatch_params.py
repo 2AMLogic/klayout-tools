@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from .extract_base import MOM_FEED_TOKENS
 from .extract_mom_capacitor_class import mom_capacitor_has_feed, mom_marker_axes
 from .lvs_base import _PARAM_DISPLAY_NAMES, _PARAM_REL_EPSILON, CATEGORY_DEVICE_PROPERTY
+from .lvs_mom_size import marker_extent_details, mom_size_agrees
 
 if TYPE_CHECKING:
     from .lvs_mismatch import ExcludedParameters
@@ -36,9 +37,9 @@ def _mom_marker_extent_notes(a: Any, b: Any) -> dict[str, tuple[str, dict[str, A
     reference device ``b`` (issue #11789).
 
     Those values are the recognition marker's extents, not the PCell's
-    ``w``/``l``, so a reference carrying the cell's own parameters mismatches;
-    this says so and relates the two. Explanation only: the verdict and the
-    reported values are unchanged. Empty unless the layout marker reads as
+    ``w``/``l``; this says so and relates the two. Explanation only: the
+    verdict (see ``lvs_mom_size``) and the reported values are untouched.
+    Empty unless the layout marker reads as
     that PCell's (:func:`~klayout_tools.extract_mom_capacitor_class.mom_marker_axes`).
     """
     if not mom_capacitor_has_feed(a.device_class().name.lower()):
@@ -61,13 +62,7 @@ def _mom_marker_extent_notes(a: Any, b: Any) -> dict[str, tuple[str, dict[str, A
             f"{relation}, n = {axis.tile_count_formula(pcell_name)}; "
             f"this layout has n={axis.tiles}"
         )
-        extent = {
-            "feed": MOM_FEED_TOKENS[feed],
-            "pcell_parameter": pcell_name,
-            "tile_um": axis.tile_um,
-            "overhang_um": axis.overhang_um,
-            "layout_tiles": axis.tiles,
-        }
+        extent = marker_extent_details(feed, name, axis)
         reference_value = b.parameter(ids[name])
         if reference_value > 0:
             tiles = axis.requested_tiles(reference_value)
@@ -142,7 +137,7 @@ def _classify_param_mismatch(
             excluded_parameters=excluded_parameters,
         ):
             continue
-        if not differs(a_value, b_value):
+        if not differs(a_value, b_value) or mom_size_agrees(a, b, param.name):
             continue
         display_name = _PARAM_DISPLAY_NAMES.get(param.name, param.name.lower())
         description = f"matched device parameter '{display_name}' differs"

@@ -89,7 +89,10 @@ def test_batch_digest_ignores_the_clients_copy_of_a_worker_file(tmp_path, monkey
     model.write_text(".lib tt\n.endl tt\n")
     (tmp_path / "d0.spice").write_text("* d0\n.lib $PDK_ROOT/x.lib tt\n")
     request = json.loads(path.read_text())
-    units = sim_decks.plan_deck_units(request, request_dir=str(tmp_path))
+    # As the batch client plans: it pins no `$PDK_ROOT` of its own (#11826).
+    units = sim_decks.plan_deck_units(
+        request, request_dir=str(tmp_path), allow_worker_form=False
+    )
     assert units[0]["host_resolved_paths"] == [str(model)]
     submitted = sim_decks_inputs.input_digests(request, units, str(tmp_path))
     model.write_text(".lib tt\n* changed\n.endl tt\n")

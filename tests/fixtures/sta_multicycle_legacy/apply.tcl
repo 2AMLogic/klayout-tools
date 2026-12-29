@@ -15,6 +15,7 @@ proc klt_mcp_end_objs {klt_sel} {
     }
     return [list $klt_regs $klt_unclk [get_pins -quiet $klt_sel]]
 }
+catch {find_timing_paths -path_delay max -group_path_count 1 -endpoint_path_count 1}
 foreach {klt_i klt_from klt_thr klt_to} [list 0 ff_fb {} ff_fb 1 ff_fb u_mux/X ff_fb] {
     if {[catch {
         lassign [klt_mcp_end_objs $klt_from] klt_regs klt_unclk klt_pins

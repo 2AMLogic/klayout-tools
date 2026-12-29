@@ -133,6 +133,48 @@ def test_spef_measurement_follows_the_delay_fingerprints(tmp_path, monkeypatch):
     assert max(_applied(lines)) < pre < read_spef < post < lines.index(_MCP_BEGIN_LINE)
 
 
+_QUERY = (
+    "catch {find_timing_paths -path_delay max -group_path_count 1 "
+    "-endpoint_path_count 1}"
+)
+
+
+@pytest.mark.parametrize(
+    ("setup", "spef"),
+    [(_setup_verilog_success_env, None), (_setup_success_env, "top.spef")],
+    ids=["verilog", "def+spef"],
+)
+def test_the_timing_query_sits_with_the_resolution(tmp_path, monkeypatch, setup, spef):
+    """Issue #11865: the block's one bounded timing query -- the engine's
+    ``clocks`` lookup is a clock-network search until some timing has run
+    -- sits with the resolution in both input modes: after the I/O
+    constraints, immediately ahead of the loop, and so ahead of the SPEF
+    and its delay fingerprints, the applied pairs and every report. Nothing
+    else moved."""
+    if spef:
+        _write(tmp_path / "top.spef", "*D_NET clk 0.01\n*END\n")
+    scripts = _stub_openroad_multicycle(
+        monkeypatch, _mcp_stdout(5.46515, -0.53485, 2.29215)
+    )
+    overrides = {"spef": spef} if spef else {}
+    run_sta(
+        setup(tmp_path, monkeypatch, constraints=_multicycle_constraints(), **overrides)
+    )
+    for script in scripts:
+        lines = script.splitlines()
+        assert lines.count(_QUERY) == 1
+        query = lines.index(_QUERY)
+        create_clock = next(
+            i for i, line in enumerate(lines) if line.startswith("create_clock")
+        )
+        assert create_clock < query and all(query < i for i in _applied(lines))
+        assert lines[query + 1].startswith("foreach {klt_i ")
+        if spef:
+            fingerprint = "report_checks -path_delay min_max -digits 6 -unconstrained"
+            assert query < lines.index(fingerprint) < _only_line(lines, "read_spef ")
+        assert query < lines.index(_WORST_SLACK)
+
+
 @pytest.mark.parametrize(
     "setup", [_setup_verilog_success_env, _setup_success_env], ids=["verilog", "def"]
 )
