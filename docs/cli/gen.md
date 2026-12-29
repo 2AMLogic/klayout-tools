@@ -698,21 +698,23 @@ not yet bound from above.
 > margined against the six-rule signoff gap" note in "PDK-family support"
 > above for exactly what changed and what remains unverified.
 
+On SG13G2 and SG13CMOS5L, each gate extends at least 0.18 µm past both
+channel edges across its full length (`Gat.c`). The bottom endcap increases
+the minimum row pitch by 0.18 µm for single-finger units. Use the reported
+port coordinates when routing the array. Both families use 0.16 µm square
+contacts and extend the HV ThickGateOx marker at least 0.27 µm past device
+active (`TGO.a`). For SG13G2 PFETs, the generator warns about `LU.a` in text
+and JSON. In the assembled layout, every portion of P+ active inside the NWell
+must be within 20 µm of a contacted nSD/NWell tie.
+
 A `rows` x `cols` grid of identical unit MOS-like devices (active/diffusion
 strip + poly gate(s) + contact + local-metal source/drain pads), with
 `dummy` extra unit-device columns flanking each side for etch/gradient
 matching, and `dummy_rows` extra rows below and above (see "Dummy ring, and
-dummies as LVS devices" below). On sky130 (issue #491), gf180mcu (issue #2599)
-and sg13g2 (issue #2590), each dummy unit's gate footprint is also covered by
-default by the curated
-`dummy` marker layer `klayout_tools.decks.sky130`/
-`klayout_tools.decks.gf180mcu`/`klayout_tools.decks.sg13g2` declares, so
-`klt extract`'s dummy-device suppression (see "Dummy devices:
-the `dummy` marker layer" in `docs/cli/extract.md`) drops it from the
-extracted netlist instead of reporting it as a spurious unmatched device
-under `klt lvs`. Those are all three families `mos_array` runs on
-(sg13cmos5l is deferred — see "PDK-family support" above), so every
-`mos_array` dummy is suppressed this way unless `dummy_marker` is `false`.
+dummies as LVS devices" below). On sky130, gf180mcu, SG13G2 and SG13CMOS5L, the
+generator covers each dummy gate with the curated deck's `dummy` marker by
+default. `klt extract` uses this marker to drop the dummy from the netlist.
+Set `dummy_marker` to `false` to include it in extraction.
 Dummy units report no ports by default, so their pads float and `klt extract`
 lists them under `dead_metal`; set `dummy_ports: true` (issue #2904) to report
 them as `D<k>_S`/`D<k>_D`/`D<k>_G` and tie them off through `klt gen-compose`.
