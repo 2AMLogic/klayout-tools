@@ -2193,6 +2193,7 @@
         "klayout_tools.post_route_sta_derived_input_delay",
         "klayout_tools.post_route_sta_electrical",
         "klayout_tools.post_route_sta_errors",
+        "klayout_tools.post_route_sta_group_stages",
         "klayout_tools.post_route_sta_instance_paths",
         "klayout_tools.post_route_sta_input_arrivals",
         "klayout_tools.post_route_sta_io_constraints",

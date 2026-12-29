@@ -245,6 +245,7 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     _print_instance_paths(fields, indent=indent)
     _print_selected_paths(fields, indent=indent)
     _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
+    _print_path_group_stages(fields.get("path_group_stages"), indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
@@ -359,6 +360,31 @@ def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:
                 f"{indent}reg_to_reg.{side}[{index}]: {row['check_type']} "
                 f"{row['startpoint']} -> {row['endpoint']} "
                 f"slack_ns={row['slack_ns']}"
+            )
+
+
+def _print_path_group_stages(block: dict | None, *, indent: str) -> None:
+    """Issue #11855: one line per path group's worst path, worst first, or the
+    block's status and reason when the query did not run. The stage tables stay
+    JSON-only; a row without one says so."""
+    if not block:
+        return
+    if block["status"] != "ok":
+        print(f"{indent}path_group_stages: {block['status']} ({block['reason']})")
+        return
+    for side in ("setup", "hold"):
+        for index, row in enumerate(block[side]):
+            stages = row["stages"]
+            missing = (
+                ""
+                if stages["status"] == "ok"
+                else f" stages={stages['status']} ({stages['reason']})"
+            )
+            print(
+                f"{indent}path_group_stages.{side}[{index}]: "
+                f"path_group={row['path_group']} {row['check_type']} "
+                f"{row['startpoint']} -> {row['endpoint']} "
+                f"slack_ns={row['slack_ns']}{missing}"
             )
 
 

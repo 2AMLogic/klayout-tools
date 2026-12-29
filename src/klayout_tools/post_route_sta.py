@@ -433,6 +433,11 @@ from .post_route_sta_electrical import (  # noqa: F401 -- re-exported names
     _parse_electrical_check,
 )
 from .post_route_sta_errors import PostRouteStaError as PostRouteStaError
+from .post_route_sta_group_stages import (
+    _group_stages_corner_field,
+    _validate_report_path_group_stages,
+    group_stage_lines,
+)
 from .post_route_sta_input_arrivals import input_arrivals as _input_arrivals
 from .post_route_sta_instance_paths import (
     _instance_path_lines,
@@ -562,13 +567,6 @@ _NO_PATHS_FOUND = "no paths found"
 #: value in that mode, never a caller choice among several.
 _GEOMETRY_SOURCES = ("routed", "placement_estimate")
 
-#: Issue #1825: the ``constraints.wire_load_mode`` values OpenSTA/Liberty's
-#: wire-load-model mechanism accepts (``set_wire_load_mode``) -- only
-#: meaningful alongside ``constraints.wire_load_model`` in a ``verilog``-mode
-#: request (see this module's own docstring "From-scratch netlist input"
-#: section).
-_WIRE_LOAD_MODES = ("top", "enclosed", "segmented")
-
 
 def load_request(request_path: str) -> dict[str, Any]:
     """Read the request as written and validate its shape for later hashing.
@@ -693,6 +691,7 @@ def run_sta(
         ),
         report_ports=_validate_report_ports(request["constraints"], clock_port),
         report_path_stages=_validate_report_path_stages(request["constraints"]),
+        group_stages=_validate_report_path_group_stages(request["constraints"]),
         report_reg_to_reg=_validate_report_reg_to_reg(request["constraints"]),
         max_violating_endpoints=_validate_max_violating_endpoints(
             request["constraints"]
@@ -703,7 +702,7 @@ def run_sta(
         report_instances=_validate_report_instances(request["constraints"]),
         selected_paths=_selected.validate_report_paths(request["constraints"]),
     )
-    wire_load_model, wire_load_mode = _validate_wire_load_estimate(
+    wire_load_model, wire_load_mode = _sta_wire_load.validate_estimate(
         request["constraints"], has_verilog
     )
     clock_transition = _transition.validate_clock_transition(request["constraints"])
@@ -998,6 +997,7 @@ class _StaConstraints:
     boundary: dict[str, Any] | None
     report_ports: list[str] | None
     report_path_stages: bool
+    group_stages: bool  # `constraints.report_path_group_stages`
     report_reg_to_reg: bool
     max_violating_endpoints: int | None
     false_path_from: list[str] | None
@@ -1225,6 +1225,7 @@ def _dispatch_sta(
         "instance_paths",
         "selected_paths",
         "reg_to_reg",
+        "path_group_stages",
         "generated_clocks",
         "violating_endpoints",
         "derived_input_delays",
@@ -1385,6 +1386,7 @@ def _run_corner_session(
         boundary=constraints.boundary,
         report_ports=constraints.report_ports,
         report_path_stages=constraints.report_path_stages,
+        group_stages=constraints.group_stages,
         report_reg_to_reg=constraints.report_reg_to_reg,
         max_violating_endpoints=constraints.max_violating_endpoints,
         false_path_from=constraints.false_path_from,
@@ -1508,6 +1510,7 @@ def _run_corner_session(
     corner_fields.update(
         _reg_to_reg_corner_field(stdout, constraints.report_reg_to_reg)
     )
+    corner_fields.update(_group_stages_corner_field(stdout, constraints.group_stages))
     corner_fields.update(
         _violating_endpoints_corner_field(
             stdout,
@@ -2308,48 +2311,6 @@ def _sdf_record(
     return {**envelope, "content_hash": f"sha256:{sha256_file(sdf_path)}", **units}
 
 
-def _validate_wire_load_estimate(
-    constraints: dict[str, Any], has_verilog: bool
-) -> tuple[str | None, str | None]:
-    """Validate ``constraints.wire_load_model``/``.wire_load_mode`` (issue
-    #1825), returning ``(wire_load_model, wire_load_mode)`` -- both ``None``
-    unless ``has_verilog`` (a ``def``-mode request's parasitics never come
-    from a liberty wire-load model, so both fields are rejected outright
-    rather than silently ignored there).
-
-    ``constraints`` is already known to be a JSON object by the time this is
-    called -- :func:`_validate_constraints` (always called first) raises
-    otherwise.
-    """
-    wire_load_model = constraints.get("wire_load_model")
-    wire_load_mode = constraints.get("wire_load_mode")
-    if not has_verilog:
-        if wire_load_model is not None or wire_load_mode is not None:
-            raise PostRouteStaError(
-                "constraints.wire_load_model/wire_load_mode are only valid "
-                "when request.verilog is given -- a def-mode run's "
-                "parasitics come from real (or caller-supplied spef) "
-                "geometry, never a liberty wire-load model"
-            )
-        return None, None
-
-    if wire_load_model is not None and (
-        not isinstance(wire_load_model, str) or not wire_load_model
-    ):
-        raise PostRouteStaError(
-            "constraints.wire_load_model must be a non-empty string when given"
-        )
-    if wire_load_mode is not None and wire_load_mode not in _WIRE_LOAD_MODES:
-        raise PostRouteStaError(
-            "constraints.wire_load_mode must be one of: " + ", ".join(_WIRE_LOAD_MODES)
-        )
-    if wire_load_mode is not None and wire_load_model is None:
-        raise PostRouteStaError(
-            "constraints.wire_load_mode requires constraints.wire_load_model"
-        )
-    return wire_load_model, wire_load_mode
-
-
 def _validate_macros(
     macros: Any,
     request_dir: str,
@@ -2721,6 +2682,7 @@ def _build_sta_session_lines(
     boundary: dict[str, Any] | None = None,
     report_ports: list[str] | None = None,
     report_path_stages: bool = False,
+    group_stages: bool = False,
     report_reg_to_reg: bool = False,
     max_violating_endpoints: int | None = None,
     false_path_from: list[str] | None = None,
@@ -2797,6 +2759,7 @@ def _build_sta_session_lines(
     lines += _worst_path_lines()
     lines += _reg_to_reg_lines(report_reg_to_reg)  # issue #10955
     lines += _worst_path_stage_lines(report_path_stages)  # issue #5783
+    lines += group_stage_lines(group_stages)  # issue #11855
     lines += _violating_endpoint_lines(max_violating_endpoints)  # issue #7418
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)

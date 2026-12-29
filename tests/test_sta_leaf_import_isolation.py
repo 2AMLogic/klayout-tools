@@ -62,7 +62,10 @@ CASES = {
     "_sta_sdc_compare": None,
     "_sta_spef_inputs": ("resolve_spef", [False, "."]),
     "_sta_timing_derate": ("validate_timing_derate", [{"timing_derate": False}]),
-    "_sta_wire_load": None,
+    "_sta_wire_load": (
+        "validate_estimate",
+        [{"wire_load_model": "small"}, False],
+    ),
     # A directory cannot be created beneath a device file.
     "_sta_work_dir": ("resolve_work_dir", [".", "/dev/null/klt-sta"]),
     "post_route_sta_clock_propagation": None,
@@ -77,6 +80,10 @@ CASES = {
     ),
     "post_route_sta_electrical": None,
     "post_route_sta_errors": None,
+    "post_route_sta_group_stages": (
+        "_validate_report_path_group_stages",
+        [{"report_path_group_stages": "yes"}],
+    ),
     "post_route_sta_input_arrivals": None,
     "post_route_sta_instance_paths": (
         "_validate_report_instances",
