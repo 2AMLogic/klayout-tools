@@ -363,6 +363,27 @@ def test_marker_times_that_cannot_be_read_are_not_guessed(tmp_path):
     assert post_route._seconds_between(missing, missing) is None
 
 
+def test_marker_names_repeat_and_a_leftover_directory_is_left_alone(tmp_path):
+    """Two runs' scripts match, and a killed run's directory is not reused."""
+    sdf = str(tmp_path / "top.sdf")
+    with post_route.post_route_marked_pass("sdf_write", sdf) as first:
+        pass
+    with post_route.post_route_marked_pass("sdf_write", sdf) as again:
+        pass
+    assert first == again
+    assert first is not None
+    assert not list(tmp_path.iterdir())
+
+    leftover = Path(first[0]).parent
+    leftover.mkdir()
+    (leftover / "started").write_text("kept")
+    with post_route.post_route_marked_pass("sdf_write", sdf) as other:
+        assert other is not None
+        assert Path(other[0]).parent != leftover
+    assert list(tmp_path.iterdir()) == [leftover]
+    assert (leftover / "started").read_text() == "kept"
+
+
 @pytest.mark.skipif(shutil.which("tclsh") is None, reason="needs tclsh")
 def test_sdf_is_written_when_its_markers_cannot_be(tmp_path):
     sdf = tmp_path / "top.sdf"

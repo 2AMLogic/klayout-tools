@@ -54,7 +54,6 @@ import functools
 import json
 import os
 import shutil
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -367,20 +366,20 @@ def post_route_marked_pass(
     """Name a part of the block that runs in a child process as pass ``name``.
 
     Yields two files for the child's script to create, before and after that
-    part, ignoring a failure to. A thread polls for them, because the block
-    itself is waiting on the child. A child that ends in between leaves
-    ``name`` the current pass. Both are in a directory made for this call
-    beside ``path`` and removed after it, so no earlier file is read or
-    removed; a run killed outright (a job ceiling) can leave it behind.
-    Yields ``None``, narrating nothing, when ``path`` is ``None`` or the
-    directory cannot be made.
+    part, ignoring a failure to. A thread polls for them, as the block is
+    waiting on the child; one that ends in between leaves ``name`` current.
+    Both are in a new directory beside ``path``, removed afterwards and
+    numbered so that two runs' scripts match; one a killed run left behind is
+    skipped. Yields ``None``, narrating nothing, without ``path`` or a directory.
     """
     owned = None
     if path is not None:
-        with contextlib.suppress(OSError):
-            owned = tempfile.mkdtemp(
-                prefix=".klt-markers-", dir=os.path.dirname(path) or "."
-            )
+        beside = os.path.join(os.path.dirname(path), ".klt-markers-")
+        for number in range(100):
+            with contextlib.suppress(OSError):
+                os.mkdir(f"{beside}{number}", 0o700)
+                owned = f"{beside}{number}"
+                break
     if owned is None:
         yield None
         return
