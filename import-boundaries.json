@@ -1060,6 +1060,7 @@
         "klayout_tools.lvs_runset_label_layers",
         "klayout_tools.lvs_runset_label_scope",
         "klayout_tools.lvs_runset_layout_ties",
+        "klayout_tools.lvs_runset_pin_anchors",
         "klayout_tools.lvs_runset_net_tie_tokens",
         "klayout_tools.lvs_runset_net_ties",
         "klayout_tools.lvs_runset_netlist",

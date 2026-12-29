@@ -1182,8 +1182,10 @@ form-dependent default when omitted; always `false` on the netgen engine,
 which cannot anchor), and `anchored_pin_count` is the number the entry's
 `details.pin_count` already carried, in a named place. The entry is
 unchanged, the block does not feed grading, and `--rerun` excludes the block
-from drift for a report committed before it existed. Omitted on the
-`klayout-runset` engine, which has no such option. No `schema_version` bump;
+from drift for a report committed before it existed. Since issue #11984 the
+`klayout-runset` engine carries the block too (`enabled` is its
+`options.anchor_top_level_pins` as given, `false` when omitted; a report
+committed before it carries none and reruns without drift). No `schema_version` bump;
 `docs/schemas/lvs-response.schema.json` lists the block as required and
 describes its two fields. See `docs/cli/lvs.md`'s "Top-level pin anchoring"
 and its `top_level_pin_anchoring` field row.

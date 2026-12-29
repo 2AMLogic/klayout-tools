@@ -117,7 +117,18 @@ def test_reversed_card_needs_the_plate_order(tmp_path, runset):
         runset, tmp_path, gds, reversed_card, ideal_passives={"top": {"C2": UNIT}}
     )
     assert without["status"] == "mismatch"
-    assert _categories(without) == {"port.name_mismatch"}
+    # The runset's own port check is the error; the crossed pairing it is
+    # about is disclosed since #11984 (the reversed card is an exchanged pair).
+    by_severity = {
+        severity: {
+            m["category"] for m in without["mismatches"] if m["severity"] == severity
+        }
+        for severity in ("error", "warning")
+    }
+    assert by_severity == {
+        "error": {"port.name_mismatch"},
+        "warning": {"topology.top_level_pins_crossed"},
+    }
     drawn = {"top": {"C2": {**UNIT, "top": "A"}}}
     with_top, _ = _lvs(runset, tmp_path, gds, reversed_card, ideal_passives=drawn)
     assert with_top["status"] == "match"
@@ -152,7 +163,13 @@ def test_block_reads_property_and_connectivity_until_both_keys(tmp_path, runset)
         )
         assert report["status"] == "mismatch"
         findings[name] = _categories(report)
-    assert findings["none"] == {"device.unmatched", "net.unmatched"}
+    # The unpaired C2 leaves the top pins A and C crossed in the pairing,
+    # which #11984's disclosure names beside the unmatched devices and nets.
+    assert findings["none"] == {
+        "device.unmatched",
+        "net.unmatched",
+        "topology.top_level_pins_crossed",
+    }
     assert "device.connectivity" in findings["m_only"]
     assert "device.property" not in findings["m_only"]
     assert "device.property" in findings["top_only"]
