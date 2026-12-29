@@ -21,6 +21,7 @@ from . import (
     sim_decks_shard_map,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_prelaunch import reconcile_engine_minimum
 from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY, slice_request
 from .sim_errors import SimError
 from .sim_report_destination import protect_recovery_files
@@ -207,7 +208,7 @@ def _stage_jobs(
 ) -> list[DeckJob]:
     from . import sim_decks
 
-    prepared = []
+    prepared: list[DeckJob] = []
     for index, ids in enumerate(groups):
         sub = slice_request(pending_request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
@@ -228,7 +229,9 @@ def _stage_jobs(
                 upload_root=root,
             )
         )
-
+    configs = reconcile_engine_minimum(pending_request, [j.config for j in prepared])
+    for job, config in zip(prepared, configs, strict=True):
+        job.config = config
     return prepared
 
 

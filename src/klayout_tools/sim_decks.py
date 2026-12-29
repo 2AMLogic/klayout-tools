@@ -39,7 +39,8 @@ Preservation contract (the point of this module):
 - **Units are isolated.** Every unit runs in its own directory
   (``<outdir>/<id>/``); its deck, declared inputs and include closure are
   copied there under their unit-relative names, so two units may share filenames
-  freely. ``ngspice -b <deck>`` runs with that directory as ``cwd``.
+  freely. ``ngspice -b <deck>`` runs with that directory as ``cwd``; the copies
+  stay unless ``options.prune_staged_includes`` is set (:mod:`sim_decks_unit_files`).
 - **Streams are evidence.** Each unit's engine stdout and stderr are
   captured as separate **binary** files (``stdout.bin``/``stderr.bin``)
   with no decoding, stripping, or normalization -- byte-for-byte what the
@@ -90,6 +91,7 @@ from . import (
     sim_decks_record,
     sim_decks_staging,
     sim_decks_timeout,
+    sim_decks_unit_files,
     sim_decks_unit_ids,
     sim_memory_cap,
     sim_staging,
@@ -104,6 +106,7 @@ from .sim_decks_record import (
     UNIT_RECORD_FILENAME,
 )
 from .sim_decks_record import UNIT_RECORD_VERSION as UNIT_RECORD_VERSION
+from .sim_decks_unit_files import copy_unit_files as _copy_unit_files  # test seam
 from .sim_errors import SimError, ensure_outdir, positive_seconds, request_options
 from .sim_pin_settle import UNVOUCHED_REPORT_FILENAME
 from .sim_remote_common import (
@@ -280,6 +283,8 @@ def plan_deck_units(
     # Issue #9908: the thread pin is the corner path's, validated the same
     # way and by name in the check every backend funnels through.
     _validate_threads_per_worker(options.get("threads_per_worker"))
+    # Issue #11730: refused by name on every off-host submit, before staging.
+    sim_decks_unit_files.refuse(options, allow_worker_form=allow_worker_form)
     roots = sim_staging.host_resolved_roots(request)
     seen_ids = sim_decks_unit_ids.DeckIdClaims()
     units: list[dict[str, Any]] = []
@@ -663,23 +668,6 @@ def stage_deck_job(
 # --------------------------------------------------------------------------- #
 
 
-def _copy_unit_files(unit: dict[str, Any], *, unit_dir: str, staging_root: str) -> None:
-    """Copy the unit's deck, declared inputs, and staged include closure
-    from the staging root into ``unit_dir`` at their declared destinations.
-    ``shutil.copyfile`` copies content only -- the bytes the engine reads
-    are the bytes that were submitted."""
-    refs = (unit["deck"], *unit["inputs"], *unit["includes"])
-    for ref in refs:
-        source = ref["staged"]
-        if not os.path.isabs(source):
-            source = os.path.join(staging_root, source)
-        dest = os.path.join(unit_dir, ref["name"])
-        parent = os.path.dirname(dest)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        shutil.copyfile(source, dest)
-
-
 def run_deck_unit(
     unit: dict[str, Any],
     *,
@@ -687,6 +675,7 @@ def run_deck_unit(
     staging_root: str,
     ngspice_binary: str,
     ngspice_init: tuple[str, ...] = (),
+    prune_staged_includes: bool = False,
 ) -> dict[str, Any]:
     """Run one deck unit in isolation and return its evidence-first result.
 
@@ -707,7 +696,8 @@ def run_deck_unit(
     (:func:`_spawn_engine`, issue #10199). A timeout keeps the bytes emitted
     before the kill. A spawn failure leaves empty stream files. Engine
     failures are reported as evidence. Raises ``SimError`` if the unit
-    directory cannot be created.
+    directory cannot be created; ``prune_staged_includes`` (issue #11730)
+    removes the staged closure copies once the engine is gone.
     """
     from .sim import _probe_engine_version
 
@@ -761,6 +751,10 @@ def run_deck_unit(
     if status == "error" and spawn.exit_code is not None:
         diagnostics.extend(_engine_failure_diagnostics(spawn))
     outputs, missing_outputs = _resolve_declared_outputs(unit, unit_dir=unit_dir)
+    if prune_staged_includes:  # before the record, so it carries the diagnostics
+        sim_decks_unit_files.prune_staged_includes(
+            unit, unit_dir=unit_dir, diagnostics=diagnostics
+        )
     result = {
         "id": unit["id"],
         "status": status,
@@ -1051,6 +1045,7 @@ def _run_decks_local(
     max_workers: int,
     backend: str,
     ngspice_init: tuple[str, ...] = (),
+    prune_staged_includes: bool = False,
 ) -> dict[str, Any]:
     """Run every unit locally -- serially for ``backend="local"`` (one unit
     at a time, results strictly in request order) or across a bounded
@@ -1068,6 +1063,7 @@ def _run_decks_local(
                 staging_root=staging_root,
                 ngspice_binary=ngspice_binary,
                 ngspice_init=ngspice_init,
+                prune_staged_includes=prune_staged_includes,
             )
     else:
         enable_error_report()  # pool threads do not carry the destination
@@ -1080,6 +1076,7 @@ def _run_decks_local(
                     staging_root=staging_root,
                     ngspice_binary=ngspice_binary,
                     ngspice_init=ngspice_init,
+                    prune_staged_includes=prune_staged_includes,
                 ): index
                 for index, unit in enumerate(units)
             }
@@ -1588,6 +1585,8 @@ def run_deck_request(
         allow_worker_form=backend not in ("remote", "batch"),
     )
     ngspice_binary = _resolve_ngspice_binary(options, request_dir)
+    # Issue #11730: validated by plan_deck_units; this re-read threads it in.
+    prune_staged_includes = sim_decks_unit_files.option(options)
     # Pass the prevalidated .spiceinit lines through to the local runner (#5738).
     ngspice_init_lines = validate_ngspice_init(options.get("ngspice_init"))
     outdir = resolve_deck_outdir(artifacts_dir, request_dir)
@@ -1649,6 +1648,7 @@ def run_deck_request(
         max_workers=workers,
         backend=backend,
         ngspice_init=launch.init,
+        prune_staged_includes=prune_staged_includes,
     )
     report["environment"].update(pool_env)
     if pending:

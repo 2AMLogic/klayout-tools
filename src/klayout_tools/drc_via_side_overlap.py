@@ -30,7 +30,11 @@ The OR joins some side-sharing polygons and leaves others apart -- a cut
 whose triggering corner marks the whole cut and whose adjacent side falls
 short of the minimum is two markers, the cut and the strip -- so
 ``drc._check_rule_on_cell`` records this rule's term without the strict
-merge every other polygon term gets.
+merge every other polygon term gets. gf180mcu's ``CO.6b`` (issue #11309) is
+the statement on a contact, written with ``.polygons(0.001.um)``: that
+argument enlarges each marker by one database unit, the strip reaches the
+cut and the OR makes one marker of them. :class:`ViaSideOverlapSpec` carries
+that enlargement; without it the via rules keep ``.polygons``.
 
 sky130's ``"enclosing_adjacent"`` (the ``via.5a`` family,
 :func:`_run_enclosing_adjacent_check`, #3316) is the special case with both
@@ -83,15 +87,27 @@ class ViaSideOverlapSpec:
     :attr:`~klayout_tools.decks.DrcRule.threshold_dbu` -- requires
     ``threshold_dbu`` on the cut edges adjacent to it.
 
+    ``marker_enlarge_um`` grows each marker polygon by that many micrometres
+    before the two terms are joined, a real distance rescaled against the
+    layout's own dbu like :attr:`~klayout_tools.decks.DerivedLayer.sized_by_um`.
+    gf180mcu's ``CO.6b`` writes the ``Vn.3d`` statement with
+    ``.polygons(0.001.um)``, which the runset applies as a one-database-unit
+    enlargement (issue #11309): a strip then reaches the cut it sits against
+    and the OR joins them into one marker where ``Vn.3d`` reports two.
+    ``0.0`` (the default, every via rule) keeps ``.polygons`` as it is.
+
     An invalid descriptor raises :class:`ValueError` at construction; how it
     combines with its rule is :func:`validate_via_side_overlap`'s to check.
     """
 
     trigger_dbu: int
+    marker_enlarge_um: float = 0.0
 
     def __post_init__(self) -> None:
         if self.trigger_dbu <= 0:
             raise ValueError("trigger_dbu must be positive")
+        if self.marker_enlarge_um < 0:
+            raise ValueError("marker_enlarge_um must not be negative")
 
 
 def validate_via_side_overlap(rule: Any) -> None:
@@ -127,12 +143,16 @@ def validate_via_side_overlap(rule: Any) -> None:
 
 def via_side_overlap_fields(rule: Any, nominal_dbu_um: float) -> dict[str, Any]:
     """``--list-rules`` JSON for ``rule.via_side_overlap_spec``: a
-    ``via_side_overlap`` object naming the trigger distance in um. Empty for
-    a rule without one, so no other rule's JSON changes."""
+    ``via_side_overlap`` object naming the trigger distance in um, plus the
+    marker enlargement when the spec sets one. Empty for a rule without one,
+    so no other rule's JSON changes."""
     spec = rule.via_side_overlap_spec
     if spec is None:
         return {}
-    return {CHECK: {"trigger_um": round(spec.trigger_dbu * nominal_dbu_um, 9)}}
+    fields: dict[str, Any] = {"trigger_um": round(spec.trigger_dbu * nominal_dbu_um, 9)}
+    if spec.marker_enlarge_um:
+        fields["marker_enlarge_um"] = spec.marker_enlarge_um
+    return {CHECK: fields}
 
 
 def validate_opposite_pair(rule: Any) -> None:
@@ -239,10 +259,13 @@ def run_via_side_overlap(
     triggering = cut_edges.not_outside(facing.edges())
     inside = triggering.extended_in(tolerance)
     adjacent = cut_edges.interacting(inside).not_(triggering)
+    # `.polygons(0.001.um)`: the runset's argument is an enlargement in the
+    # layout's database units, which `polygons` without one does not apply.
+    enlarge = _foundry_dbu(spec.marker_enlarge_um, dbu)
     meeting = triggering.width_check(
         tolerance, ignore_angle=_MEETING_ANGLE_DEG
-    ).polygons()
+    ).polygons(enlarge)
     markers = adjacent.enclosed_check(
         conductor.edges(), minimum, metrics=kdb.Metrics.Projection
-    ).polygons()
+    ).polygons(enlarge)
     return kdb.EdgePairs(), markers | cut.interacting(meeting)

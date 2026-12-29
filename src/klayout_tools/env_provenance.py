@@ -399,8 +399,8 @@ def find_absolute_path_fields(
     ``field`` is a dotted path (``provenance.input.path``,
     ``macros.0.lef``); a top-level bare string payload reports ``<root>``.
 
-    Remote-worker observations are skipped (issue #5133); see
-    :mod:`klayout_tools.env_provenance_walk`.
+    Remote-worker observations (issue #5133) and whole relative paths (issue
+    #10968) are skipped; see :mod:`klayout_tools.env_provenance_walk`.
     """
     prefixes = tuple(allow_prefixes)
     findings: list[dict[str, Any]] = []

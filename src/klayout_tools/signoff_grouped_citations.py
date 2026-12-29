@@ -302,6 +302,17 @@ def print_power_delivery(citation: dict) -> None:
         f"pdn={'yes' if power_delivery['pdn'] else 'no (no P&R cited)'}, "
         f"power_connectivity={power_delivery['power_connectivity_status']}"
     )
+    routed_def = power_delivery.get("routed_def")
+    if routed_def:
+        # Issue #11569: the PDN facts were measured from a committed routed
+        # DEF, not echoed from a `klt`-driven run -- the line names the two
+        # artifacts they were tied to, so the weaker provenance is readable
+        # beside the verdict it carries rather than only in the JSON.
+        print_report_line(
+            f"        pdn measured from routed DEF {routed_def['def_path']}, "
+            f"describing GDS {routed_def['gds_path']} "
+            f"({routed_def['gds_content_hash']})"
+        )
     asserted = power_delivery.get("ties_checked_by_assertion") or []
     if asserted:
         print_report_line(

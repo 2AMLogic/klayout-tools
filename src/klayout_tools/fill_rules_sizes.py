@@ -4,7 +4,7 @@ The rectangles of ``fill_size_um`` are tried in the order written. Each has
 its own lattice over one shared origin, whose sites are first filtered by the
 caller (``enclosed_by``). A later rectangle keeps the gap, per axis, from the
 fill already chosen, and all of them count toward the same density totals
-(:mod:`fill_rules`). Headless invariant: only ``klayout.db`` (``Region``
+(:mod:`fill_windows`). Headless invariant: only ``klayout.db`` (``Region``
 booleans) is used.
 """
 
@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 from .fill import FillError
 from .fill_rules_file import FillRule
 from .fill_rules_union import local_origin
+from .fill_windows import Limit, select
 
 
 class _Dims(NamedTuple):
@@ -32,22 +33,19 @@ def select_sizes(
     rule: FillRule,
     free: Any,
     anchor: tuple[int, int],
-    before: list[float],
-    tiling: Any,
-    floors: list[float] | None,
-    caps: list[float] | None,
+    limits: list[Limit],
     dbu: float,
     enclose: Callable[[list[Any]], list[Any]],
-) -> tuple[list[list[Any]], list[tuple[tuple[float, float], int]], list[float]]:
-    """The fill of one rule inside ``free``: ``(split, used, covered)``, the
-    boxes of each fill layer in file order, ``(size, shape count)`` of each
-    listed rectangle that added fill and each window's covered area with them.
+) -> tuple[list[list[Any]], list[tuple[tuple[float, float], int]]]:
+    """The fill of one rule inside ``free``: ``(split, used)``, the boxes of
+    each fill layer in file order and ``(size, shape count)`` of each listed
+    rectangle that added fill.
 
-    ``before`` is each window's covered area without the new fill; ``floors``
-    and ``caps`` are the density limits in the same terms. ``enclose`` returns
-    the sites of one size that the rule may use.
+    ``limits`` are the rule's density limits, each holding its windows'
+    coverage, which the tiles taken are added to, so the totals carry from
+    one listed size to the next. ``enclose`` returns the sites of one size
+    that the rule may use.
     """
-    have = list(before)
     free_box = free.bbox()
     gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
     sizes = rule.fill_sizes_um
@@ -57,10 +55,9 @@ def select_sizes(
     split: list[list[Any]] = [[] for _ in rule.fill_layers]
     used: list[tuple[tuple[float, float], int]] = []
     picked: list[Any] = []
+    floors = [limit for limit in limits if not limit.is_max]
     for size, dims in zip(sizes, dimensions, strict=True):
-        if floors is not None and all(
-            area >= floor for area, floor in zip(have, floors, strict=True)
-        ):
+        if floors and not any(floor.unmet() for floor in floors):
             break
         # Clip the previous size's expanded tiles to the free area's bounds
         # in Python integers before constructing KLayout boxes.
@@ -74,12 +71,12 @@ def select_sizes(
                 )
             )
         sites = enclose(_candidates(kdb, free, reserved, dims, anchor))
-        picked = _select(sites, have, tiling, floors, caps)
+        picked = select(sites, limits)
         if not picked:
             continue
         used.append((size, len(picked)))
         _split(split, picked, dims, anchor[0])
-    return split, used, have
+    return split, used
 
 
 def _dims(rule: FillRule, index: int, dbu: float, gap_x: int, gap_y: int) -> _Dims:
@@ -151,30 +148,6 @@ def _candidates(
     boxes = [polygon.bbox().moved(cx, cy) for polygon in rects.each()]
     boxes.sort(key=lambda b: (b.bottom, b.left))
     return boxes
-
-
-def _select(
-    cands: list[Any],
-    have: list[float],
-    tiling: Any,
-    floors: list[float] | None,
-    caps: list[float] | None,
-) -> list[Any]:
-    """Candidates to add, in order. A tile goes in only if no window it lies
-    in would pass the maximum, and at least one of them still lacks the
-    minimum. ``have`` is each window's covered area so far; the tiles taken
-    are added to it, so the totals carry from one listed size to the next."""
-    chosen: list[Any] = []
-    for tile in cands:
-        overlaps = tiling.overlapped(tile)
-        if caps is not None and any(have[i] + a > caps[i] for i, a in overlaps):
-            continue
-        if floors is not None and all(have[i] >= floors[i] for i, a in overlaps):
-            continue
-        chosen.append(tile)
-        for i, a in overlaps:
-            have[i] += a
-    return chosen
 
 
 def _split(
