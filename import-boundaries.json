@@ -398,6 +398,7 @@
         "klayout_tools.cli.parsers.erc",
         "klayout_tools.erc",
         "klayout_tools.erc_antenna",
+        "klayout_tools.erc_antenna_gate",
         "klayout_tools.erc_antenna_gf180mcu",
         "klayout_tools.erc_antenna_names",
         "klayout_tools.erc_antenna_summary",
