@@ -1,4 +1,7 @@
-"""Coverage of the drawn source/drain implant used by SG13G2 well rules."""
+"""Coverage of the drawn source/drain implant used by the IHP well rules.
+
+Serves ``sg13g2`` and ``sg13cmos5l`` (#12103), which share these layers.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +10,7 @@ from typing import Any
 
 def implant_coverage(setup: Any) -> dict[str, list[dict[str, str]]]:
     """Identify selected cells with unimplanted gate-crossed active inside NWell."""
-    if setup.deck_name != "sg13g2":
+    if setup.deck_name not in ("sg13g2", "sg13cmos5l"):
         return {}
 
     import klayout.db as kdb
