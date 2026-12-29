@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from . import sim_batch_observer
-from .sim_batch_contract import BatchError
+from .sim_batch_contract import SIM_IMAGE_PROFILES, BatchError
 from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
@@ -90,7 +90,13 @@ def run_paid_launch(
         on_phase("launch_unknown")
         if _launch_evidence(config, job_id, run):
             return True
-        raise BatchLaunchUnknown(job_id, str(exc)) from exc
+        hint = None
+        if config.image_profile in SIM_IMAGE_PROFILES:
+            hint = (
+                "Set the per-launch limit with batch.launch_timeout_s "
+                "in the testbench JSON."
+            )
+        raise BatchLaunchUnknown(job_id, str(exc), recovery_hint=hint) from exc
     return (
         re.search(
             r"(?m)^launched [1-9][0-9]* instance\(s\) for job "
