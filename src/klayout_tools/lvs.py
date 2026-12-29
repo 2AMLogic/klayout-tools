@@ -238,7 +238,12 @@ from .lvs_combine_lineage import FoldLineage
 from .lvs_committed_verdict import with_committed_verdict
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_composite_reference import read_netlist
-from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind, _warning_absent
+from .lvs_coverage import (
+    _coverage_kind,
+    _geometry_disclosure_kind,
+    _geometry_warning_scope,
+    _warning_absent,
+)
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
 from .lvs_deck_drift import mark_deck_only_drift
 from .lvs_deck_module import _DECK_FILE_GIVEN_KEY as _DECK_FILE_GIVEN_KEY
@@ -794,11 +799,11 @@ def _aggregate_lvs_findings(
     # as prepared for this run, not a `NetlistComparer` event, so it is
     # appended here rather than folded into `_build_mismatches`. Always
     # `severity: "warning"`: it never changes `status`, it only keeps a match
-    # reached without comparing a resistor/capacitor's geometry at all from
-    # being indistinguishable from one where the two sides' geometry actually
-    # agreed. Extended unconditionally (like `precompare_findings` below, unlike
-    # the `if`-guarded warnings above): the list is empty on every run with no
-    # resistor/capacitor class to report.
+    # reached without comparing a resistor/capacitor/diode's geometry at all
+    # from being indistinguishable from one where the two sides' geometry
+    # actually agreed. Extended unconditionally (like `precompare_findings`
+    # below, unlike the `if`-guarded warnings above): the list is empty on
+    # every run with no resistor/capacitor/diode class to report.
     mismatches.extend(geometry_warnings)
 
     if flatten_warnings:
@@ -1212,15 +1217,17 @@ def run_lvs(
 
     ``device.geometry_not_compared`` (issue #2461) closes the last silent
     gap in that family, and needs no option at all to reach: KLayout marks
-    only ``R`` primary on ``DeviceClassResistor`` and only ``C`` on
-    ``DeviceClassCapacitor``, so such a class's *entire geometry* is outside
-    every default compare -- a reference resistor whose ``W`` is an order of
-    magnitude off the layout's still reports ``status: "match"`` with
-    ``error_count: 0``. One ``severity: "warning"`` entry per participating
-    class per run says so, on every ``reference.form``; the top-level
-    ``device_parameter_coverage`` block is the gradeable counterpart, built
-    from the same determination (see :func:`_device_parameter_coverage`).
-    Under ``reference.form: "subckt-call"`` the two disclosures combine:
+    only ``R`` primary on ``DeviceClassResistor``, only ``C`` on
+    ``DeviceClassCapacitor`` and *nothing* on ``DeviceClassDiode`` (issue
+    #12000), so such a class's *entire geometry* is outside every default
+    compare -- a reference resistor whose ``W`` is an order of magnitude off
+    the layout's, or a diode whose ``A`` is wrong, still reports ``status:
+    "match"`` with ``error_count: 0``. One ``severity: "warning"`` entry per
+    participating class per run says so, on every ``reference.form``; the
+    top-level ``device_parameter_coverage`` block is the gradeable
+    counterpart, built from the same determination (see
+    :func:`_device_parameter_coverage`). Under ``reference.form:
+    "subckt-call"`` the two disclosures combine for a resistor/capacitor:
     the primary is excluded as a placeholder *and* the geometry is
     secondary, so nothing about the device is compared at all.
 
@@ -4338,7 +4345,7 @@ def _apply_short_nets_hint(
 
 # --------------------------------------------------------------------------- #
 # device.geometry_not_compared / device_parameter_coverage (issue #2461):
-# say which of a resistor/capacitor class's parameters the compare covered
+# say which of a resistor/capacitor/diode class's parameters the compare covered
 # --------------------------------------------------------------------------- #
 
 #: Issue #2461: the stable ``device_parameter_coverage[].not_compared[].reason``
@@ -4402,9 +4409,9 @@ def _device_parameter_coverage(
     deck_narrowed: AbstractSet[tuple[str, str]],
     compare_scoped_narrowed: AbstractSet[tuple[str, str]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Which parameters of each participating resistor/capacitor class this
-    compare actually covered (issue #2461). Issue #5653: the coverage block
-    also reports MOS classes, but the warning stays resistor/capacitor-only.
+    """Which parameters of each participating resistor/capacitor/diode class
+    this compare actually covered (issue #2461; diode by issue #12000).
+    Issue #5653: MOS classes are reported too, but never with the warning.
 
     Returns ``(mismatch entries, coverage block)``:
 
@@ -4428,7 +4435,8 @@ def _device_parameter_coverage(
     still reports ``status: "match"`` with ``error_count: 0`` (verified
     against ``klayout 0.30.10``). Under ``reference.form: "subckt-call"`` the
     primary is excluded too, so *nothing* about the device is compared and
-    the pairing rests on topology alone.
+    the pairing rests on topology alone. A diode (issue #12000) is always
+    there: ``kdb.DeviceClassDiode`` marks neither ``A`` nor ``P`` primary.
 
     **Read at compare time, never from the class's static defaults.**
     ``options.compare_parameters``' ``enable_parameter(name, wanted)`` flips
@@ -4518,15 +4526,7 @@ def _device_parameter_coverage(
                 f"and each is NOT verified -- this {kind}'s geometry could "
                 f"differ between the two sides by any amount and this run "
                 f"would still report 'match'. "
-                + (
-                    f"The compared parameter(s) were {compared}. "
-                    if compared
-                    else "No parameter of this class was compared at all: "
-                    "the remaining parameter(s) were separately excluded "
-                    "from this run (see the device.placeholder_value/"
-                    "device.parameter_excluded entries), so the two sides "
-                    "were paired on topology alone. "
-                )
+                f"{_geometry_warning_scope(compared, secondary, not_compared)}"
                 + "Name them in options.compare_parameters to compare them "
                 "(see docs/cli/lvs.md, 'device.geometry_not_compared')",
                 "both",
