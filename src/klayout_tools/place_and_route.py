@@ -1427,7 +1427,7 @@ def _run_single_corner(
     last_stage = stages[-1]
     warnings = _response_warnings(power_info, stages=stages)
     warnings.extend(_antenna_repair_warnings(target_stage, library))
-    warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages))
+    warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages, request))
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))

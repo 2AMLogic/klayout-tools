@@ -106,7 +106,9 @@ def _ns(slack: float | None) -> str:
     return "unavailable" if slack is None else f"{slack:.4f}"
 
 
-def feedback_path_warnings(stage: dict[str, Any]) -> list[str]:
+def feedback_path_warnings(
+    stage: dict[str, Any], *, repaired: bool = True
+) -> list[str]:
     """Issue #10098: what the ``cts`` stage's clock trees did to each
     generated clock's own feedback path, read off that stage entry's
     ``feedback_paths`` rows.
@@ -116,15 +118,19 @@ def feedback_path_warnings(stage: dict[str, Any]) -> list[str]:
     loop the tree broke and nothing repaired. It names the generated clock,
     the divider's pins, the three measured slacks and the loads kept off
     the tree. A path the tree left alone closes clean and says nothing; a
-    measurement the engine did not report reads ``unavailable``."""
+    measurement the engine did not report reads ``unavailable``.
+    ``repaired`` is ``False`` when ``request.resizer_repair`` turned the
+    post-CTS repair off (issue #11833), and the last slack then says so."""
     return [
-        _feedback_warning(stage, path)
+        _feedback_warning(stage, path, repaired)
         for path in stage.get("feedback_paths") or []
         if path["cts_changed_slack"] or _negative(path["setup_slack_after_repair_ns"])
     ]
 
 
-def _feedback_warning(stage: dict[str, Any], path: dict[str, Any]) -> str:
+def _feedback_warning(
+    stage: dict[str, Any], path: dict[str, Any], repaired: bool
+) -> str:
     before = path["setup_slack_before_cts_ns"]
     after = path["setup_slack_after_cts_ns"]
     residual = path["setup_slack_after_repair_ns"]
@@ -135,12 +141,18 @@ def _feedback_warning(stage: dict[str, Any], path: dict[str, Any]) -> str:
         if pins
         else "nothing was kept off the tree"
     )
+    end = (
+        "after post-CTS repair"
+        if repaired
+        else "at the end of the stage (no post-CTS repair: request.resizer_repair "
+        "is false)"
+    )
     return (
         f"generated clock {path['clock']}'s own feedback path "
         f"{path['from_pin']} -> {path['to_pin']} at the '{stage['name']}' stage: "
         f"setup slack {_ns(before)} ns before clock_tree_synthesis, "
-        f"{_ns(after)} ns after it{change}, {_ns(residual)} ns after "
-        f"post-CTS repair; {kept}"
+        f"{_ns(after)} ns after it{change}, {_ns(residual)} ns "
+        f"{end}; {kept}"
         + ("; the path is still violated" if _negative(residual) else "")
         + "."
     )
@@ -153,17 +165,22 @@ def _feedback_stage(stages: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def clock_warnings(
-    target_stage: str, clocks: ClockConstraints, stages: list[dict[str, Any]]
+    target_stage: str,
+    clocks: ClockConstraints,
+    stages: list[dict[str, Any]],
+    request: dict[str, Any] | None = None,
 ) -> list[str]:
     """What the declared clocks do not cover: an unconstrained run's skipped
     passes (:func:`~klayout_tools.place_and_route_unconstrained.
     unconstrained_warnings`), issue #10034's registers no clock reaches at
     the last completed stage (:func:`unclocked_registers_warning`) and
-    issue #10098's feedback-path findings at the ``cts`` stage."""
+    issue #10098's feedback-path findings at the ``cts`` stage. ``request``
+    is the validated request, read for ``resizer_repair`` (issue #11833)."""
+    repaired = (request or {}).get("resizer_repair") is not False
     return [
         *unconstrained_warnings(target_stage, clocks.port, clocks.period_ns),
         *unclocked_registers_warning(stages[-1]),
-        *feedback_path_warnings(_feedback_stage(stages)),
+        *feedback_path_warnings(_feedback_stage(stages), repaired=repaired),
     ]
 
 
