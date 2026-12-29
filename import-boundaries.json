@@ -1080,6 +1080,7 @@
         "klayout_tools.lvs_runset_label_layers",
         "klayout_tools.lvs_runset_label_scope",
         "klayout_tools.lvs_runset_layout_ties",
+        "klayout_tools.lvs_runset_pin_anchors",
         "klayout_tools.lvs_runset_net_tie_tokens",
         "klayout_tools.lvs_runset_net_ties",
         "klayout_tools.lvs_runset_netlist",
@@ -1497,6 +1498,7 @@
         "klayout_tools.place_and_route_script",
         "klayout_tools.place_and_route_spef_extract",
         "klayout_tools.place_and_route_spef_macros",
+        "klayout_tools.place_and_route_supply_profiles",
         "klayout_tools.place_and_route_split_cuts",
         "klayout_tools.place_and_route_sta",
         "klayout_tools.place_and_route_stage_root",
@@ -2648,6 +2650,11 @@
       "consumer": "equiv",
       "exporter": "cli-infra",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "erc",
+      "exporter": "place_and_route",
+      "reason": "Issue #11813: `klt erc --pnr-response` reads the per-library tap convention (place_and_route_supply_profiles) kept beside the tapcell tables `klt place-and-route` places from, so the two cannot drift."
     },
     {
       "consumer": "erc",
