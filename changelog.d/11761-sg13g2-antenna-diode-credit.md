@@ -4,7 +4,7 @@
   instead of `Ant_b` (200), so a previous `violate` can become `pass`. Spec
   `antenna_limits` keep precedence. The credit is withheld from a level whose
   ratio cannot be established over the completed net (gates joined only higher
-  up, with a large metal area). Each graded gate gains `antenna_diode`
+  up, with a large metal area, or another net contacting the same diffusion). Each graded gate gains `antenna_diode`
   (connected diffusion area, marked-diode area, eligibility, or why they could
   not be assessed), and a level over `Ant_e` can report the new `remedy.type`
   `area_reduction`.

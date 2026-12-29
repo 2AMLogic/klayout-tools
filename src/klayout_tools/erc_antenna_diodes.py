@@ -25,7 +25,9 @@ The marked antenna diodes are the subset of it under ``Recog.diode``::
 "Connected" here means a whole diffusion polygon overlapped by a ``Cont``
 that is also under ``Metal1`` on the gate's own net. Unlike the runset,
 diffusion does not itself conduct in ``klt erc``'s graph, so two metal nets
-that meet only in diffusion stay two nets.
+that meet only in diffusion stay two nets -- and the other net's metal is
+missing from this net's area. A gate whose connected diffusion carries a
+``Cont`` its net does not reach is therefore not credited.
 
 The runset also measures each metal level *before* connecting the levels above
 it, while ``levels[]`` sums and divides over the completed net. Gates joined
@@ -102,7 +104,7 @@ def diode_note(gate: dict[str, Any]) -> str:
     )
 
 
-class _DiffusionIndex(ActiveIndex):
+class _PolygonIndex(ActiveIndex):
     """:class:`ActiveIndex` that can also return whole indexed polygons."""
 
     def polygons_under(self, probe: Any) -> Any:
@@ -191,7 +193,8 @@ def _annotate_sg13g2(
     marked = ((diffusion - psd - nwell) + (diffusion & psd & nwell)) & region(
         layout, top, _RECOG_DIODE
     )
-    diffusion_index = _DiffusionIndex(diffusion)
+    diffusion_index = _PolygonIndex(diffusion)
+    cut_index = _PolygonIndex(region(layout, top, _CONT))
     marked_index = ActiveIndex(marked.merged())
     layer_pairs = [(l2n.layer_index(m), l2n.layer_index(c)) for m, c in pairs]
     poly_index = l2n.layer_index(poly["name"])
@@ -202,27 +205,37 @@ def _annotate_sg13g2(
         contacts = kdb.Region()
         for metal, cut in layer_pairs:
             contacts += l2n.polygons_of_net(net, metal) & l2n.polygons_of_net(net, cut)
-        connected = diffusion_index.polygons_under(contacts.merged())
+        contacts.merge()
+        connected = diffusion_index.polygons_under(contacts)
         gate["antenna_diode"] = _evidence(
             None,
             round(connected.area() * dbu2_um2, 9),
             round(marked_index.intersect(connected).area() * dbu2_um2, 9),
         )
         if gate["antenna_diode"]["credit_eligible"]:
-            smallest_um2 = _smallest_gate_area_um2(
-                l2n.polygons_of_net(net, poly_index).merged(), active_index, dbu2_um2
+            foreign = cut_index.polygons_under(connected).not_interacting(contacts)
+            smallest_um2 = (
+                _smallest_gate_area_um2(
+                    l2n.polygons_of_net(net, poly_index).merged(),
+                    active_index,
+                    dbu2_um2,
+                )
+                if foreign.is_empty()
+                else None
             )
             _apply_sg13g2_credit(gate, net.name or None, smallest_um2)
 
 
 def _apply_sg13g2_credit(
-    gate: dict[str, Any], net: str | None, smallest_gate_um2: float
+    gate: dict[str, Any], net: str | None, smallest_gate_um2: float | None
 ) -> None:
     """Regrade one eligible gate's built-in-limit levels against ``Ant_e``.
 
     A level graded from the spec's ``antenna_limits`` keeps that limit. So
     does a level within ``Ant_e`` on the completed net but not over
-    ``smallest_gate_um2``: it keeps ``Ant_b`` and is listed as withheld."""
+    ``smallest_gate_um2``: it keeps ``Ant_b`` and is listed as withheld.
+    ``None`` means the net's metal area is itself incomplete (another net
+    shares its diffusion), so every level within ``Ant_e`` is withheld."""
     levels = gate["levels"]
     withheld = gate["antenna_diode"]["credit_withheld_levels"]
     for level in levels:
@@ -230,8 +243,11 @@ def _apply_sg13g2_credit(
         if source is None or not source.startswith(_SG13G2_ANTENNA_SOURCE_URL):
             continue
         over = level["antenna_ratio"] > SG13G2_ANT_E_MAX_RATIO
-        bound = round(level["cumulative_area_um2"] / smallest_gate_um2, 6)
-        if not over and bound > SG13G2_ANT_E_MAX_RATIO:
+        bounded = smallest_gate_um2 is not None and (
+            round(level["cumulative_area_um2"] / smallest_gate_um2, 6)
+            <= SG13G2_ANT_E_MAX_RATIO
+        )
+        if not over and not bounded:
             withheld.append(level["layer"])
             continue
         level["antenna_ratio_max"] = SG13G2_ANT_E_MAX_RATIO
@@ -267,9 +283,9 @@ def _diode_aware_remedy(
         "connected diffusion is already credited, so another diode does not "
         "raise the limit"
         if credited
-        else "connected diffusion qualifies, but the gate area connected at this "
-        "level cannot be established, so the no-diode limit is kept and another "
-        "diode does not change it (confirm with the IHP antenna runset)"
+        else "connected diffusion qualifies, but the ratio the runset measures at "
+        "this level cannot be established, so the no-diode limit is kept and "
+        "another diode does not change it (confirm with the IHP antenna runset)"
     )
     return {
         **remedy,

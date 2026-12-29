@@ -3867,8 +3867,16 @@ and reports two different quantities:
   `antenna_ratio_source` citing `'Ant_e'` (except the withheld levels below); a
   ratio above 20000 still violates. When `false` they keep 200 and `'Ant_b'`.
 - **`credit_withheld_levels`** — levels of an eligible gate that keep 200 and
-  `'Ant_b'` because `klt erc` cannot establish their ratio (see "Stage
-  connectivity" below). Usually empty.
+  `'Ant_b'` because `klt erc` cannot establish their ratio (see "Shared
+  diffusion" and "Stage connectivity" below). Usually empty.
+
+**Shared diffusion.** The runset lets contacted diffusion conduct, so metal on
+another `klt erc` net that contacts the same diffusion polygon counts towards
+the gate's ratio there. `klt erc` does not add that area. If a `Cont` that the
+gate's net does not reach sits on its connected diffusion, the credit is
+withheld from every built-in level within 20000, and those levels are listed in
+`credit_withheld_levels`. This is conservative: the other net's metal may be too
+small to matter.
 
 **Stage connectivity.** The runset measures each metal level before connecting
 the levels above it, so at `Metal1` two gates joined only on `Metal2` are two
@@ -3877,7 +3885,8 @@ completed net at every level, which can understate a lower level's ratio. An
 `Ant_e` credit is therefore applied to a level only when its
 `cumulative_area_um2` divided by the gate area of the net's **smallest
 gate-bearing `GatPoly` polygon** is at most 20000. That polygon is connected at
-every level, so the quotient is an upper bound on the runset's ratio. A level
+every level, so, where no other net shares the diffusion (above), the quotient
+is an upper bound on the runset's metal ratio. A level
 whose `antenna_ratio` is within 20000 but whose quotient is not is listed here.
 This is conservative: the runset may pass such a level, for example one where
 the gates are already joined. On a net with a single gate polygon the quotient
@@ -3912,7 +3921,8 @@ result:
   connectivity" above). The `Ant_e` credit allows for this; a `pass` at `Ant_b`
   on a net whose gates are joined only on an upper level does not.
 - The runset lets contacted diffusion conduct, so two metal nets that meet only
-  in diffusion are one net there and two here.
+  in diffusion are one net there and two here. The `Ant_e` credit is withheld
+  in that case; a `pass` at `Ant_b` does not allow for it.
 - Via area (`Ant.d`/`Ant.f`) is not graded, and the minimum-diode-size,
   well-placement rules (`Ant.g`–`Ant.i`) are not checked — run the runset.
 

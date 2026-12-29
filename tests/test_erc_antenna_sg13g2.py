@@ -41,6 +41,15 @@ def _label(layout, cell, x, y) -> None:
     cell.shapes(layout.layer(*METAL1_TEXT)).insert(kdb.Text("IN", _um(x), _um(y)))
 
 
+def _strap_diode_to_plate(layout, top, *, gapped: bool) -> None:
+    """``Activ`` from the diode to a contact under a 200 x 100 um Metal1
+    plate; ``gapped`` breaks it between the two contacts."""
+    for y0, y1 in [(3, 6), (7, 11)] if gapped else [(3, 11)]:
+        _box(layout, top, ACTIV, 5.2, y0, 5.8, y1)
+    _box(layout, top, CONT, 5.4, 10.4, 5.56, 10.56)
+    _box(layout, top, METAL1, 5, 10, 205, 110)
+
+
 def _layout(
     path,
     *,
@@ -51,6 +60,7 @@ def _layout(
     strap_source: bool = False,
     metal2_um2: float = 0.0,
     bridged_gate: bool = False,
+    diffusion_strap: str | None = None,
 ) -> None:
     """A 1 um^2 transistor gate (3.2 um^2 of poly) on a ``metal_um2`` Metal1
     bar, beside its own contacted -- but unrelated -- source diffusion.
@@ -61,7 +71,10 @@ def _layout(
     two connected instances; ``None`` not at all. ``strap_source`` wires the
     source diffusion to the gate. ``metal2_um2`` adds a Metal2 bar via'd onto
     the Metal1 one. ``bridged_gate`` adds a second 1 um^2 gate on its own
-    1 um^2 Metal1 pad, joined to the first only through Metal2."""
+    1 um^2 Metal1 pad, joined to the first only through Metal2.
+    ``diffusion_strap`` runs ``Activ`` from the diode to a contact under a
+    separate 200 x 100 um Metal1 plate: ``"joined"`` is one diffusion,
+    ``"gapped"`` breaks it between the two contacts."""
     layout = kdb.Layout()
     layout.dbu = DBU
     top = layout.create_cell("TOP")
@@ -87,6 +100,8 @@ def _layout(
         for y in (2.4, 12.4):
             _box(layout, top, VIA1, 0.4, y, 0.56, y + 0.16)
         _box(layout, top, METAL2, 0.2, 2.2, 0.8, 12.8)
+    if diffusion_strap:
+        _strap_diode_to_plate(layout, top, gapped=diffusion_strap == "gapped")
     if diode is not None:
         child = layout.create_cell("DIODE")
         w, h = size
@@ -242,6 +257,31 @@ def test_gates_joined_above_a_level_do_not_dilute_it_into_a_pass(tmp_path):
 
 def test_bridged_gates_keep_the_credit_when_the_smallest_gate_bounds_it(tmp_path):
     report = _case(tmp_path, bridged_gate=True)
+
+    assert _gate(report)["antenna_diode"]["credit_withheld_levels"] == []
+    assert _level(report)["antenna_ratio_max"] == 20000.0
+    assert report["status"] == "clean"
+
+
+def test_metal_joined_only_through_diffusion_withholds_the_credit(tmp_path):
+    """The runset's Metal1 net includes the plate across the diffusion
+    (ratio over 20000); ERC's does not, so the bar's ratio proves nothing."""
+    report = _case(tmp_path, diffusion_strap="joined")
+
+    gate = _gate(report)
+    assert gate["antenna_diode"]["credit_eligible"] is True
+    assert gate["antenna_diode"]["credit_withheld_levels"] == ["Metal1", "Metal2"]
+    for name in ("Metal1", "Metal2"):
+        level = _level(report, name)
+        assert level["antenna_ratio"] == pytest.approx(253.2)
+        assert level["antenna_ratio_max"] == 200.0
+        assert level["verdict"] == "violate"
+        assert level["remedy"]["type"] == "area_reduction"
+    assert report["status"] == "violations"
+
+
+def test_gap_in_the_shared_diffusion_restores_the_credit(tmp_path):
+    report = _case(tmp_path, diffusion_strap="gapped")
 
     assert _gate(report)["antenna_diode"]["credit_withheld_levels"] == []
     assert _level(report)["antenna_ratio_max"] == 20000.0
