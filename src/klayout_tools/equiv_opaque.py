@@ -22,11 +22,7 @@ from ._yosys_script import yosys_path_token
 from .equiv_artifacts import publish_cut_design
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FSM_ENCODING_FIELD
-from .equiv_opaque_check import (
-    check_planned_instances,
-    new_declaration_marker,
-    normalize_declaration_marker,
-)
+from .equiv_opaque_check import check_planned_instances
 from .equiv_opaque_check import opaque_cell_diagnostic as opaque_cell_diagnostic
 from .equiv_opaque_interface import (
     DesignDump,
@@ -38,6 +34,7 @@ from .equiv_opaque_interface import (
     read_side,
     verify_cut_ports,
 )
+from .equiv_opaque_marker import new_declaration_marker, normalize_declaration_marker
 from .equiv_opaque_multi import (
     check_selection,
     cut_echo,

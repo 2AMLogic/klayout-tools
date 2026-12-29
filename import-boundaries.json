@@ -357,6 +357,7 @@
         "klayout_tools.equiv_opaque_check",
         "klayout_tools.equiv_opaque_decode",
         "klayout_tools.equiv_opaque_interface",
+        "klayout_tools.equiv_opaque_marker",
         "klayout_tools.equiv_opaque_multi",
         "klayout_tools.equiv_opaque_parameters",
         "klayout_tools.equiv_opaque_pins",

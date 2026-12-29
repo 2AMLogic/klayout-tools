@@ -13,12 +13,11 @@ import os
 import re
 import shutil
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from uuid import uuid4
 
 from ._provenance import content_hash, content_hash_bytes
 from ._yosys_error_messages import yosys_error_message
@@ -29,6 +28,12 @@ from .equiv_aux import (
     dependency_revision,
 )
 from .equiv_errors import EquivError
+from .equiv_opaque_marker import (
+    DECLARED_BLACKBOX_ATTR,
+    declaration_marker_lines,
+    new_declaration_marker,
+    normalize_declaration_marker,
+)
 from .equiv_yosys import (
     INSTANCE_GUARD,
     _run_yosys_subprocess,
@@ -48,49 +53,6 @@ _GUARD_TRIPPED = "selection is not empty: " + INSTANCE_GUARD.removeprefix(
 
 #: The side fields that declare an opaque module.
 _BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
-
-#: Set on each module of a declared library after hierarchy elaboration.
-DECLARED_BLACKBOX_ATTR = "klt_declared_blackbox"
-
-
-def new_declaration_marker() -> str:
-    """A frontend attribute reserved for this elaboration's library reads."""
-    return f"{DECLARED_BLACKBOX_ATTR}_{uuid4().hex}"
-
-
-def declaration_marker_lines(marker: str) -> list[str]:
-    """Canonicalize declaration origin after parameter derivation.
-
-    A source's own attributes can survive in the frontend AST even after
-    `setattr` unsets them on the initial RTLIL module. Give library reads a
-    fresh marker, then clear any source-supplied canonical marker and replace
-    the fresh one only after hierarchy. The RTLIL dumps can still name the
-    fresh marker: see :func:`normalize_declaration_marker`.
-    """
-    return [
-        f"setattr -mod -unset {DECLARED_BLACKBOX_ATTR} =A:{DECLARED_BLACKBOX_ATTR}",
-        f"setattr -mod -set {DECLARED_BLACKBOX_ATTR} 1 -unset {marker} =A:{marker}",
-    ]
-
-
-def normalize_declaration_marker(paths: Iterable[str], marker: str) -> None:
-    """Give ``marker`` a fixed name in the RTLIL dumps at ``paths``.
-
-    Newer Yosys writes a string table that still lists an unset attribute, and
-    keeps it through ``read_rtlil``. A per-run name there would change the
-    digest of unchanged inputs (#11935). Dumps without it are not rewritten.
-    """
-    fresh = marker.encode()
-    fixed = f"{DECLARED_BLACKBOX_ATTR}_{'0' * 32}".encode()
-    for path in paths:
-        try:
-            data = Path(path).read_bytes()
-            if fresh in data:
-                Path(path).write_bytes(data.replace(fresh, fixed))
-        except FileNotFoundError:
-            continue  # ``design_hash`` and the proof report a missing dump.
-        except OSError as exc:
-            raise EquivError(f"could not normalize design '{path}': {exc}") from exc
 
 
 def _declares_blackbox(gold: dict[str, Any], gate: dict[str, Any]) -> bool:
