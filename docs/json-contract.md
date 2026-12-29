@@ -912,6 +912,13 @@ most 100 of `{net, instance, pin, layer, check, ratio, limit}`, worst first),
 be clean; an unparsed report is `null`. See `docs/cli/place-and-route.md`'s
 "Which pins violate" section.
 
+`klt place-and-route --eco` reports the same four fields under
+`eco.antenna_checks.before` (the unedited input) and `.after` (the repaired
+design), plus `eco.antenna_checks.new_violating_nets`,
+`fixed_violating_nets` and `persisting_violating_nets` (issue #11829;
+additive, no `schema_version` bump). The three lists are `null` unless both
+sides' violations are known. Antenna violations do not change `status`.
+
 `clock_mode` (`"ideal"` | `"propagated"`) follows the same pattern on both
 commands: `klt sta` has carried it since issue #2739, and `klt
 place-and-route` reports it at top level, on every `stages[]` entry and in
