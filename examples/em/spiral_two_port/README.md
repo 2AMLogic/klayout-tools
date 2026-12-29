@@ -48,7 +48,9 @@ winding over a ground plane, where both solvers represent the return path,
 and over the wafer above. `comparison.json` records every frequency sample of
 both solvers, the error estimates and the differences. The results, the
 quantities that cannot be matched and the findings are in the validation
-guide's "The independent solver comparison of the two-port result".
+guide's "The independent solver comparison of the two-port result". The
+recorded FEM runs drive the winding's (0, 0) terminal, which is `klt mom`'s
+port 2, so the FEM differences are provisional until they are re-run.
 
 ```bash
 # Replay the recorded samples (no solver needed).
@@ -75,5 +77,5 @@ presets one at a time.
 | `spiral_runs.py` | the presets of every run |
 | `spiral_mom.py` | the `klt mom` side, including the recomposed wafer model |
 | `spiral_summary.py` | sampling, Q peak and SRF extraction, error estimates |
-| `spiral_closure.py` | estimates of the conductors and cross-section one side lacks |
+| `spiral_unmatched.py` | estimates of the conductors and cross-section one side lacks |
 | `fem_mesh.py`, `geode_driver/`, `fem_solve.py` | mesh, FEM assembly, sparse solve |

@@ -96,6 +96,20 @@ class Sweep:
             self.iparm[index] = value
         self.analysed = False
 
+    def __enter__(self) -> Sweep:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Release every factorisation PARDISO holds for this system (phase
+        -1). Garbage collection does not: the memory belongs to MKL."""
+        if self.analysed:
+            self.analysed = False
+            empty = self.np.zeros(self.n, dtype=self.np.complex128)
+            self._pardiso(-1, empty, empty, empty)
+
     def _pardiso(self, phase: int, values, b, x) -> None:
         np = self.np
 
@@ -139,8 +153,9 @@ class Sweep:
         b = (2j * omega / (resistance * width_um)) * self.flux
         x = np.zeros(self.n, dtype=np.complex128)
         if not self.analysed:
-            self._pardiso(11, values, b, x)
+            # Set first: a failed analysis can leave memory to release.
             self.analysed = True
+            self._pardiso(11, values, b, x)
         self._pardiso(22, values, b, x)
         self._pardiso(33, values, b, x)
         upper = self.full.copy()

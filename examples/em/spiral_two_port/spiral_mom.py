@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from spiral_runs import MOM_ANCHOR_RUNS, MOM_RUNS, R_DC_OHM
-from spiral_summary import interpolate, line_impedance, sample
+from spiral_summary import anchor_digests, interpolate, line_impedance, sample
 
 
 def _driver():
@@ -44,9 +44,13 @@ def mom_stackup(stack: str) -> list[dict[str, Any]]:
 
 
 def _run_mom(
-    work: Path, frequencies_hz: list[float], segment_um: float, **spec_keys: Any
+    work: Path,
+    frequencies_hz: list[float],
+    segment_um: float,
+    sweep: str = "full_wave_sweep",
+    **spec_keys: Any,
 ) -> list[dict[str, Any]]:
-    """The `full_wave_sweep` of one `klt mom` solve of the winding."""
+    """The `sweep` section of one `klt mom` solve of the winding."""
     from klayout_tools import mom
 
     driver = _driver()
@@ -63,7 +67,7 @@ def _run_mom(
             }
         )
     )
-    return mom.run_mom(str(gds), str(spec))["full_wave_sweep"]
+    return mom.run_mom(str(gds), str(spec))[sweep]
 
 
 def mom_evaluator(
@@ -101,6 +105,35 @@ def mom_evaluator(
     return evaluate
 
 
+def shunt_evaluator(
+    preset: dict[str, Any], work: Path
+) -> Callable[[list[float]], list[dict[str, Any]]]:
+    """The winding's shunt admittance over the wafer alone (`shunt_only`)."""
+
+    def evaluate(frequencies_hz: list[float]) -> list[dict[str, Any]]:
+        sweep = _run_mom(
+            work,
+            frequencies_hz,
+            preset["segment_size_um"],
+            sweep="shunt_sweep",
+            panel_size_um=preset["panel_size_um"],
+            shunt_only=True,
+            stackup=mom_stackup("wafer"),
+        )
+        return [
+            {
+                "frequency_hz": point["frequency_hz"],
+                "shunt_admittance_s": [
+                    point["admittance_matrix_real_s"][0][0],
+                    point["admittance_matrix_imag_s"][0][0],
+                ],
+            }
+            for point in sweep
+        ]
+
+    return evaluate
+
+
 def series_kernel(
     work: Path, frequencies_hz: list[float], segment_um: float
 ) -> list[complex]:
@@ -123,13 +156,17 @@ def series_kernel(
 
 
 def composed_evaluator(
-    preset: dict[str, Any], anchors: list[dict[str, Any]], work: Path
+    preset: dict[str, Any],
+    anchors: list[dict[str, Any]],
+    work: Path,
+    conductance_anchors: list[dict[str, Any]],
 ) -> Callable[[list[float]], list[dict[str, Any]]]:
     """`klt mom`'s two-port model over the wafer, recomposed from its parts:
     `Zs = R_dc + Z_fw + Z_sub`, `Z = Zs / (1 + Zs Y / 2)`. `Z_fw` is solved at
     each frequency on the series mesh, the shunt susceptance over the ground
     plane at the panel mesh (the wafer surface is a ground to the electric
-    field), and `Z_sub` and the shunt conductance come from the anchors."""
+    field). `Z_sub` comes from `anchors`, and the shunt conductance from
+    `conductance_anchors`, solved over the wafer at the panel mesh."""
     shunt = {"stack": "grounded_oxide", "segment_size_um": 60.0}
     shunt["panel_size_um"] = preset["panel_size_um"]
 
@@ -142,7 +179,7 @@ def composed_evaluator(
             zs = R_DC_OHM + z_fw + z_sub
             conductance = [
                 [a["shunt_admittance_s"][0] / a["frequency_hz"] ** 2, a["frequency_hz"]]
-                for a in anchors
+                for a in conductance_anchors
             ]
             g = f**2 * _linear(conductance, f)
             y = complex(g, point["shunt_admittance_s"][1])
@@ -191,18 +228,31 @@ def line_evaluator(
 def run_mom_preset(name: str, work: Path, results: dict[str, Any]) -> dict[str, Any]:
     start = time.monotonic()
     preset = {**MOM_ANCHOR_RUNS, **MOM_RUNS}[name]
+    digests = {}
     if name in MOM_ANCHOR_RUNS:
-        points = mom_evaluator({"stack": "wafer", **preset}, work)(
-            preset["frequencies_hz"]
-        )
+        if preset.get("shunt_only"):
+            evaluate = shunt_evaluator(preset, work)
+        else:
+            evaluate = mom_evaluator({"stack": "wafer", **preset}, work)
+        points = evaluate(preset["frequencies_hz"])
     else:
         if preset["stack"] == "wafer":
-            anchors = results["mom"][preset["substrate_from"]]["points"]
-            evaluate = composed_evaluator(preset, anchors, work)
+            # What this run is computed from: `save` refuses it if the
+            # record's anchors have changed by the time it is written.
+            digests = anchor_digests(results, preset)
+            evaluate = composed_evaluator(
+                preset,
+                results["mom"][preset["substrate_from"]]["points"],
+                work,
+                results["mom"][preset["conductance_from"]]["points"],
+            )
         else:
             evaluate = mom_evaluator(preset, work)
         if preset.get("line"):
             evaluate = line_evaluator(evaluate)
         points = sample(evaluate)
     print(f"[klt mom] {name}: {len(points)} samples, {time.monotonic() - start:.0f}s")
-    return {"preset": preset, "points": points}
+    run = {"preset": preset}
+    if digests:
+        run["anchors_sha256"] = digests
+    return {**run, "points": points}

@@ -6,6 +6,8 @@ no solver is needed to replay the recorded results.
 from __future__ import annotations
 
 import cmath
+import hashlib
+import json
 import math
 from collections.abc import Callable
 from typing import Any
@@ -80,10 +82,9 @@ def _peak(points: list[dict[str, Any]], i: int, stride: int) -> tuple[float, flo
 
 
 def _crossing(points: list[dict[str, Any]], i: int) -> tuple[float, float]:
-    """The resonance between samples `i` and `i + 1`, and its interpolation
-    error. `Im(1/Z)` vanishes where `Im Z` does and is nearly linear there,
-    where `Im Z` itself is not; the error is the difference between the linear
-    and the three-sample quadratic interpolation."""
+    """The resonance between samples `i` and `i + 1` by the three-sample
+    quadratic and by linear interpolation. `Im(1/Z)` vanishes where `Im Z`
+    does and is nearly linear there, where `Im Z` itself is not."""
 
     def b(k: int) -> float:
         return (1.0 / _z(points[k])).imag
@@ -100,12 +101,13 @@ def _crossing(points: list[dict[str, Any]], i: int) -> tuple[float, float]:
     for _ in range(20):
         value = b0 + d1 * (root - x0) + a * (root - x0) * (root - x1)
         root -= value / (d1 + a * (2.0 * root - x0 - x1))
-    return root, abs(root - linear)
+    return root, linear
 
 
 def summarize(points: list[dict[str, Any]]) -> dict[str, Any]:
-    """The compared quantities of one run's samples, and the frequency
-    sampling error of each. A quantity the samples do not bracket raises."""
+    """The compared quantities of one run's samples, what each becomes under
+    a coarser sampling rule (`resampled`), and the difference between the two
+    (`sampling_error`). A quantity the samples do not bracket raises."""
     points = sorted(points, key=lambda p: p["frequency_hz"])
     i = _peak_index(points)
     j = _crossing_index(points)
@@ -116,20 +118,25 @@ def summarize(points: list[dict[str, Any]]) -> dict[str, Any]:
     # sampling is worth.
     wide = 2 if 2 <= i < len(points) - 2 else 1
     f_wide, q_wide = _peak(points, i, wide)
-    srf, srf_error = _crossing(points, j)
+    srf, srf_linear = _crossing(points, j)
     low = points[0]
-    return {
+    values = {
         "q_peak": q_peak,
         "q_peak_frequency_hz": f_peak,
         "srf_hz": srf,
         "l_1ghz_h": _z(low).imag / (2.0 * math.pi * low["frequency_hz"]),
         "r_1ghz_ohm": _z(low).real,
-        "sampling_error": {
-            "q_peak": abs(q_wide - q_peak),
-            "q_peak_frequency_hz": abs(f_wide - f_peak),
-            "srf_hz": srf_error,
-            "l_1ghz_h": 0.0,
-        },
+    }
+    resampled = {
+        "q_peak": q_wide,
+        "q_peak_frequency_hz": f_wide,
+        "srf_hz": srf_linear,
+        "l_1ghz_h": values["l_1ghz_h"],
+    }
+    return {
+        **values,
+        "resampled": resampled,
+        "sampling_error": {k: abs(resampled[k] - values[k]) for k in resampled},
     }
 
 
@@ -219,12 +226,37 @@ def with_resistance(points: list[dict[str, Any]], extra_ohm: float) -> list[dict
     return out
 
 
+def anchor_digests(results: dict[str, Any], preset: dict[str, Any]) -> dict[str, str]:
+    """A digest of the samples of each anchor run a composed `preset` reads,
+    as `results` holds them now. A missing anchor has an empty digest."""
+    digests = {}
+    names = {preset.get("substrate_from"), preset.get("conductance_from")} - {None}
+    for name in sorted(names):
+        points = results.get("mom", {}).get(name, {}).get("points")
+        text = json.dumps(points, sort_keys=True).encode()
+        digests[name] = hashlib.sha256(text).hexdigest() if points else ""
+    return digests
+
+
+def stale_runs(results: dict[str, Any]) -> list[str]:
+    """The composed runs not computed from the anchor samples in `results`."""
+    out = []
+    for name, run in results.get("mom", {}).items():
+        digests = anchor_digests(results, run.get("preset", {}))
+        if digests and (run.get("anchors_sha256") != digests or "" in digests.values()):
+            out.append(name)
+    return out
+
+
 def check_comparable(results: dict[str, Any]) -> None:
-    """Refuse runs of another preset, solver revision, driver or mesh source."""
+    """Refuse runs of another preset, solver revision, driver or mesh source,
+    and composed runs whose anchors have changed."""
     for side, presets in (("fem", FEM_RUNS), ("mom", {**MOM_ANCHOR_RUNS, **MOM_RUNS})):
         for name, run in results.get(side, {}).items():
             if run.get("preset") != presets.get(name):
                 raise ValueError(f"{side} run {name!r} does not match its preset")
+    if stale := stale_runs(results):
+        raise ValueError(f"not computed from the recorded anchors: {sorted(stale)}")
     sources = {
         (run.get("geode_fem_commit"), run.get("driver_sha256"), run.get("mesh_sha256"))
         for run in results.get("fem", {}).values()
@@ -246,6 +278,23 @@ def extrapolate(levels: list[float]) -> tuple[float, float, float | None]:
     return levels[2], abs(second), ratio
 
 
+def _fem_reference(
+    levels: dict[str, dict[str, float]], key: str
+) -> tuple[float, float, float | None]:
+    """`(reference, mesh error, step ratio)`: the extrapolation of the three
+    finest meshes plus the box change of the medium one."""
+    mesh_ref, mesh_error, ratio = extrapolate(
+        [levels[level][key] for level in ("medium", "fine", "finer")]
+    )
+    box = levels["box_large"][key] - levels["medium"][key]
+    return mesh_ref + box, mesh_error, ratio
+
+
+def _mom_reference(roles: dict[str, dict[str, float]], key: str) -> float:
+    """The fine run plus the panel change."""
+    return roles["fine"][key] + roles["panel_fine"][key] - roles["panel_base"][key]
+
+
 def cross_check(results: dict[str, Any]) -> dict[str, Any]:
     """Reference values, error estimates and differences per stack.
 
@@ -253,8 +302,10 @@ def cross_check(results: dict[str, Any]) -> dict[str, Any]:
     (`extrapolate`) plus the box change of the medium mesh (`mid` to
     `large`). The `klt mom` reference is its fine run plus its panel change
     (`MOM_ROLES`). The other error terms are the last step of their sweeps in
-    absolute value, and the frequency sampling error of both references is
-    added. A difference larger than the sum is flagged.
+    absolute value. The sampling term of each reference is its change when
+    every run it combines is read with the coarser sampling rule, so it goes
+    through the extrapolation and the corrections as the values do. A
+    difference larger than the sum is flagged.
     """
     check_comparable(results)
     out: dict[str, Any] = {}
@@ -272,21 +323,20 @@ def cross_check(results: dict[str, Any]) -> dict[str, Any]:
         roles = {role: mom[name] for role, name in MOM_ROLES[stack].items()}
         rows = {}
         for key in QUANTITIES:
-            mesh_ref, mesh_error, ratio = extrapolate(
-                [fem[level][key] for level in ("medium", "fine", "finer")]
-            )
-            fem_ref = mesh_ref + fem["box_large"][key] - fem["medium"][key]
+            fem_ref, mesh_error, ratio = _fem_reference(fem, key)
             panel = roles["panel_fine"][key] - roles["panel_base"][key]
-            mom_ref = roles["fine"][key] + panel
+            mom_ref = _mom_reference(roles, key)
+            coarse_fem = {n: r["resampled"] for n, r in fem.items()}
+            coarse_mom = {n: r["resampled"] for n, r in roles.items()}
             fem_terms = {
                 "mesh": mesh_error,
                 "box": abs(fem["box_large"][key] - fem["medium"][key]),
-                "sampling": fem["finer"]["sampling_error"][key],
+                "sampling": abs(_fem_reference(coarse_fem, key)[0] - fem_ref),
             }
             mom_terms = {
                 "segment": abs(roles["fine"][key] - roles["segment_step"][key]),
                 "panel": abs(panel),
-                "sampling": roles["fine"]["sampling_error"][key],
+                "sampling": abs(_mom_reference(coarse_mom, key) - mom_ref),
             }
             if "substrate_step" in roles:
                 mom_terms["substrate"] = abs(

@@ -90,8 +90,18 @@ def _direct(segment: float, panel: float) -> dict[str, Any]:
     }
 
 
+#: The run holding `klt mom`'s wafer shunt conductance for each panel size.
+#: No 2.5 um solve is recorded, so that panel step holds the 5 um conductance.
+_CONDUCTANCE_FROM = {
+    20.0: "wafer/anchor_seg30",
+    5.0: "wafer/shunt_panel5",
+    2.5: "wafer/shunt_panel5",
+}
+
+
 def _composed(fw: float, sub: str, panel: float) -> dict[str, Any]:
     return {
+        "conductance_from": _CONDUCTANCE_FROM[panel],
         "stack": "wafer",
         "series_segment_size_um": fw,
         "substrate_from": sub,
@@ -107,8 +117,9 @@ BETWEEN_HZ = [3e9, 8.11e9, 14e9, 27e9, 34e9, 40e9, 64e9]
 #: Over the wafer the substrate kernel costs minutes per frequency at fine
 #: cells, so it is solved at `ANCHOR_HZ` (`MOM_ANCHOR_RUNS`) and the model is
 #: recomposed at each sample from its own reported parts: the series kernel
-#: and the shunt at their own fine meshes, the substrate correction
-#: interpolated (`composed_evaluator`).
+#: and the shunt susceptance at their own fine meshes, the substrate
+#: correction and the shunt conductance interpolated (`composed_evaluator`),
+#: the conductance from solves at the run's own panel size.
 MOM_ANCHOR_RUNS: dict[str, dict[str, Any]] = {
     f"wafer/anchor_seg{segment:.0f}": {
         "segment_size_um": segment,
@@ -119,6 +130,14 @@ MOM_ANCHOR_RUNS: dict[str, dict[str, Any]] = {
         (30.0, ANCHOR_HZ),
         (15.0, ANCHOR_FINE_HZ),
     )
+}
+# A `shunt_only` solve over the wafer: no series kernel, so it runs at the
+# reference runs' own panel size.
+MOM_ANCHOR_RUNS[_CONDUCTANCE_FROM[5.0]] = {
+    "segment_size_um": 60.0,
+    "panel_size_um": 5.0,
+    "shunt_only": True,
+    "frequencies_hz": ANCHOR_FINE_HZ,
 }
 MOM_ANCHOR_RUNS["wafer/between_seg30"] = {
     **MOM_ANCHOR_RUNS["wafer/anchor_seg30"],

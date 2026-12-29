@@ -1128,7 +1128,9 @@ agreement is partly chance: `R_dc` omits how the current crowds round the
 conductor (about 1.25 to 1.3 times the loss), which offsets the lumped shunt
 ([#12006](https://github.com/2AMLogic/klayout-tools/issues/12006)). These
 values use 3.75 µm cells and 5 µm panels; coarse panels move the SRF by
-several percent. See
+several percent. The recorded FEM runs drive the opposite terminal to
+`klt mom`'s port 1, so these differences are provisional (about 1% on the
+ground-plane meshes re-run so far). See
 [the comparison](../design/mom-validation.md#the-independent-solver-comparison-of-the-two-port-result).
 
 ### Worked example: two-wire transmission line

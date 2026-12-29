@@ -53,6 +53,7 @@ from spiral_summary import (
     cross_check,
     extrapolate,
     sample,
+    stale_runs,
     summarize,
     table,
 )
@@ -186,32 +187,32 @@ def run_fem_preset(name: str, binary: Path, work: Path) -> dict[str, Any]:
         # The driver is done: free its memory before the sweep.
         process.stdin.close()
         process.wait()
-        sweep = fem_solve.Sweep(system)
+        with fem_solve.Sweep(system) as sweep:
 
-        def evaluate(frequencies_hz: list[float]) -> list[dict[str, Any]]:
-            out = []
-            for frequency in frequencies_hz:
-                z, residual = sweep.solve(frequency, Z0_OHM, width)
-                out.append(
-                    {
-                        "frequency_hz": frequency,
-                        "z_ohm": [z.real, z.imag],
-                        "residual_rel": residual,
-                    }
-                )
-                print(f"[geode-fem] {name}: {out[-1]}", flush=True)
-            return out
+            def evaluate(frequencies_hz: list[float]) -> list[dict[str, Any]]:
+                out = []
+                for frequency in frequencies_hz:
+                    z, residual = sweep.solve(frequency, Z0_OHM, width)
+                    out.append(
+                        {
+                            "frequency_hz": frequency,
+                            "z_ohm": [z.real, z.imag],
+                            "residual_rel": residual,
+                        }
+                    )
+                    print(f"[geode-fem] {name}: {out[-1]}", flush=True)
+                return out
 
-        points = sample(evaluate)
-        check = None
-        if direct:
-            (mine,) = evaluate([CHECK_HZ])
-            check = {
-                "frequency_hz": CHECK_HZ,
-                "faer_z_ohm": direct["z_ohm"],
-                "pardiso_z_ohm": mine["z_ohm"],
-            }
-            print(f"[geode-fem] {name}: {check}", flush=True)
+            points = sample(evaluate)
+            check = None
+            if direct:
+                (mine,) = evaluate([CHECK_HZ])
+                check = {
+                    "frequency_hz": CHECK_HZ,
+                    "faer_z_ohm": direct["z_ohm"],
+                    "pardiso_z_ohm": mine["z_ohm"],
+                }
+                print(f"[geode-fem] {name}: {check}", flush=True)
     finally:
         process.stdin.close()
         process.wait()
@@ -238,7 +239,11 @@ def missing_runs(results: dict[str, Any]) -> list[str]:
 
 
 def save(out: Path, side: str, name: str, run: dict[str, Any]) -> None:
-    """Add one run to `out`, under a lock so concurrent replays can share it."""
+    """Add one run to `out`, under a lock so concurrent replays can share it.
+
+    A replaced anchor run drops the composed runs made from it, which then
+    count as missing. A composed run made from anchors that `out` no longer
+    holds is refused, and `out` is left as it was."""
     from klayout_tools._file_lock import lock_writer
 
     fd = os.open(out.with_name(f".{out.name}.lock"), os.O_RDWR | os.O_CREAT, 0o644)
@@ -246,6 +251,12 @@ def save(out: Path, side: str, name: str, run: dict[str, Any]) -> None:
         lock_writer(fd)
         results = json.loads(out.read_text()) if out.exists() else {}
         results.setdefault(side, {})[name] = run
+        stale = stale_runs(results)
+        if name in stale:
+            raise ValueError(f"{name} was not computed from the anchors in {out}")
+        for other in stale:
+            del results["mom"][other]
+            print(f"dropped {other}: its anchors changed, run it again")
         if not missing_runs(results):
             results["cross_check"] = cross_check(results)
         else:

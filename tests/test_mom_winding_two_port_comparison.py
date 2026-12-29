@@ -96,9 +96,11 @@ def test_the_differences_beyond_the_error_are_the_reported_findings(recorded):
         for key, row in recorded["cross_check"][stack]["quantities"].items()
         if row["exceeds_estimate"]
     }
-    both = ("q_peak", "q_peak_frequency_hz", "srf_hz")
+    both = ("q_peak_frequency_hz", "srf_hz")
     assert found == {
         *((stack, key) for stack in ("grounded_oxide", "wafer") for key in both),
+        # Over the ground plane the Q difference is within the estimate.
+        ("wafer", "q_peak"),
         # The return strap and ports, which `klt mom` does not have.
         ("wafer", "l_1ghz_h"),
     }
@@ -174,7 +176,7 @@ def test_interpolating_the_substrate_correction_is_not_the_disagreement(
     assert len(recorded["mom"]["wafer/between_seg30"]["points"]) >= 5
 
 
-def test_closure_filaments_follow_the_neumann_closed_form(compare):
+def test_closure_filaments_follow_the_neumann_closed_form():
     closure = runpy.run_path(str(EXAMPLE / "spiral_unmatched.py"))
     length, apart = 100.0, 20.0
     bar = ((0.0, 0.0, 0.0), (length, 0.0, 0.0))
@@ -191,7 +193,7 @@ def test_closure_filaments_follow_the_neumann_closed_form(compare):
     assert closure["mutual_h"](bar, across) == 0.0
 
 
-def test_cross_section_solution_follows_the_round_wire_closed_forms(compare):
+def test_cross_section_solution_follows_the_round_wire_closed_forms():
     """A round wire over a plane: capacitance `2 pi eps / acosh(h / a)`, and a
     surface current that loses `h / sqrt(h^2 - a^2)` times a uniform one."""
     unmatched = runpy.run_path(str(EXAMPLE / "spiral_unmatched.py"))
@@ -217,6 +219,79 @@ def test_recomposed_wafer_model_matches_klt_mom(compare, recorded, tmp_path):
     anchors = recorded["mom"]["wafer/anchor_seg30"]["points"]
     direct = next(p for p in anchors if p["frequency_hz"] == 37e9)
     preset = compare["MOM_RUNS"]["wafer/preset_mesh"]
+    assert preset["conductance_from"] == "wafer/anchor_seg30"
     evaluate = runpy.run_path(str(EXAMPLE / "spiral_mom.py"))["composed_evaluator"]
-    (point,) = evaluate(preset, anchors, tmp_path)([direct["frequency_hz"]])
+    composed = evaluate(preset, anchors, tmp_path, anchors)
+    (point,) = composed([direct["frequency_hz"]])
     assert point["z_ohm"] == pytest.approx(direct["z_ohm"], rel=1e-3)
+
+
+def test_the_sampling_term_goes_through_the_reference(compare, recorded):
+    """The reference combines runs nonlinearly, so its sampling error is its
+    own change under the coarser rule, not one input run's."""
+
+    def reference(runs, key):
+        levels = [runs[n]["resampled"][key] for n in ("medium", "fine", "finer")]
+        box = runs["box_large"]["resampled"][key] - runs["medium"]["resampled"][key]
+        return compare["extrapolate"](levels)[0] + box
+
+    for stack in ("grounded_oxide", "wafer"):
+        check = recorded["cross_check"][stack]
+        for key, row in check["quantities"].items():
+            shift = abs(reference(check["fem_runs"], key) - row["fem"])
+            assert row["fem_error"]["sampling"] == pytest.approx(shift, abs=1e-15)
+
+
+def test_the_wafer_conductance_is_solved_at_each_runs_panel_size(compare, recorded):
+    for name, preset in compare["MOM_RUNS"].items():
+        if preset["stack"] != "wafer":
+            continue
+        source = preset["conductance_from"]
+        anchor = compare["MOM_ANCHOR_RUNS"][source]
+        # The 2.5 um panel step holds the 5 um conductance.
+        assert anchor["panel_size_um"] == max(preset["panel_size_um"], 5.0), name
+        # ... and the recorded samples used it: `G / f^2` is within its range.
+        solved = [
+            a["shunt_admittance_s"][0] / a["frequency_hz"] ** 2
+            for a in recorded["mom"][source]["points"]
+        ]
+        for point in recorded["mom"][name]["points"]:
+            used = point["shunt_admittance_s"][0] / point["frequency_hz"] ** 2
+            assert min(solved) * (1 - 1e-9) <= used <= max(solved) * (1 + 1e-9), name
+
+
+def test_a_changed_anchor_invalidates_its_composed_runs(compare, recorded, tmp_path):
+    results = copy.deepcopy(recorded)
+    anchor = results["mom"]["wafer/anchor_seg15"]
+    point = next(p for p in anchor["points"] if p["frequency_hz"] == 9e9)
+    point["substrate_impedance_ohm"][0] += 0.25
+    with pytest.raises(ValueError, match="recorded anchors"):
+        compare["cross_check"](results)
+
+    out = tmp_path / "comparison.json"
+    out.write_text(json.dumps(recorded))
+    compare["save"](out, "mom", "wafer/anchor_seg15", anchor)
+    saved = json.loads(out.read_text())
+    assert "cross_check" not in saved
+    assert "wafer/fine" in compare["missing_runs"](saved)
+    assert "wafer/substrate_step" in saved["mom"]  # made from `anchor_seg30`
+
+    # A writer that computed its run from the old anchor saves nothing.
+    before = out.read_text()
+    with pytest.raises(ValueError, match="was not computed from the anchors"):
+        compare["save"](out, "mom", "wafer/fine", recorded["mom"]["wafer/fine"])
+    assert out.read_text() == before
+
+
+def test_closing_a_sweep_releases_pardiso_even_after_an_error():
+    np = pytest.importorskip("numpy")
+    sweep_type = runpy.run_path(str(EXAMPLE / "fem_solve.py"))["Sweep"]
+    # No MKL: stand in for the constructor and the library call.
+    sweep = sweep_type.__new__(sweep_type)
+    sweep.np, sweep.n, sweep.analysed = np, 2, True
+    phases = []
+    sweep._pardiso = lambda phase, *arrays: phases.append(phase)
+    with pytest.raises(RuntimeError, match="boom"), sweep:
+        raise RuntimeError("boom")
+    sweep.close()
+    assert phases == [-1]
