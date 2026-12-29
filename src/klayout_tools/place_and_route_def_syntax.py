@@ -1,9 +1,11 @@
-"""Check DEF statement terminators before KLayout reads the layout."""
+"""DEF lexing: check statement terminators before KLayout reads the layout,
+and lay a DEF out for the line-based section scans."""
 
 from __future__ import annotations
 
 import re
 
+from ._text import read_text
 from .place_and_route_base import PlaceAndRouteError
 
 #: The boundaries :func:`_reject_def_empty_statements` has to look at while
@@ -15,6 +17,69 @@ from .place_and_route_base import PlaceAndRouteError
 #: makes it a literal, never a boundary, while an even run is part of the
 #: preceding token and the character is a real boundary.
 _DEF_SCAN_BOUNDARY_RE = re.compile(r'(?<!\\)(?:\\\\)*["#;]')
+
+
+#: What decides where a DEF's statements fall, matched as KLayout's DEF reader
+#: reads it: a quoted string (either quote) or a ``#`` comment opens only at
+#: the start of a token, a backslash in a string takes the next character, a
+#: line break included, and ``;`` ends a statement only as a token of its own
+#: (``a;``, ``\;`` and ``\\;`` are parts of names). The leading lookahead and
+#: the unrolled string patterns keep the scan quick on a large DEF.
+_DEF_LAYOUT_RE = re.compile(
+    r"""(?=["'#;E])(?:"""
+    r'(?P<literal>(?<!\S)(?:"[^"\\]*(?:\\[\s\S][^"\\]*)*"'
+    r"""|'[^'\\]*(?:\\[\s\S][^'\\]*)*'))"""
+    r"|(?P<comment>(?<!\S)#[^\n]*)"
+    r"""|(?P<terminator>(?<![^\s"']);(?!\S))"""
+    r"|(?<!\S)END\s+(?P<section>BLOCKAGES|COMPONENTS|DESIGN|FILLS|GROUPS"
+    r"|NETS|NONDEFAULTRULES|PINPROPERTIES|PINS|PROPERTYDEFINITIONS|REGIONS"
+    r"|SCANCHAINS|SLOTS|SPECIALNETS|STYLES|VIAS)(?!\S)"
+    r")"
+)
+
+#: All that may sit between a statement boundary (a ``;`` or an ``END
+#: <section>``) and the next statement: whitespace, or the one section header
+#: that takes no ``;``.
+_DEF_BETWEEN_STATEMENTS_RE = re.compile(r"\s*(?:PROPERTYDEFINITIONS\s+)?")
+
+
+def def_statement_lines(text: str) -> str:
+    """``text`` laid out for a line-based scan: a line break after every
+    statement's ``;`` and around every ``END <section>``, comments dropped and
+    no line break inside a quoted string. A string spanning lines has its line
+    breaks replaced by spaces, so strings are not preserved byte for byte.
+
+    DEF is token-based, so where ``END <section>`` or the next header sits on
+    a line says nothing (issue #12038). ``END <section>`` closes a section
+    only where a statement may start; inside one, as in the connection
+    ``( END NETS )``, the words are names and stay put. Line breaks are only
+    added, so a section scan reads every layout of a DEF alike and no section
+    name in a comment or string opens or closes one. A header itself must
+    still be on one line.
+    """
+    boundary = 0  # just past the last statement boundary
+
+    def lay_out(match: re.Match[str]) -> str:
+        nonlocal boundary
+        if match["literal"]:
+            return " ".join(match["literal"].splitlines())
+        if not match["terminator"] and not _DEF_BETWEEN_STATEMENTS_RE.fullmatch(
+            text, boundary, match.start()
+        ):
+            return "" if match["comment"] else match[0]
+        boundary = match.end()
+        if match["terminator"]:
+            return ";\n"
+        return f"\nEND {match['section']}\n" if match["section"] else ""
+
+    return _DEF_LAYOUT_RE.sub(lay_out, text)
+
+
+def read_def_statement_lines(path: str) -> str | None:
+    """The DEF at ``path`` laid out by :func:`def_statement_lines`, or ``None``
+    if it cannot be read (see :func:`~klayout_tools._text.read_text`)."""
+    text = read_text(path)
+    return None if text is None else def_statement_lines(text)
 
 
 def _scan_def_line_for_stray_terminator(

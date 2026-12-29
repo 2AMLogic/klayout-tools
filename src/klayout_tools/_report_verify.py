@@ -22,8 +22,8 @@ The result carries a verification ``status``:
   mode: no verdict-bearing field drifted).
 - ``"drifted"`` -- a hash differs, a baseline is absent, or a full rerun
   changed a verdict-bearing field.
-- ``"unverifiable"`` -- LVS, extract and ``klt synthesize`` cheap checks could
-  not hash a recorded file and found no independent drift.
+- ``"unverifiable"`` -- LVS, extract, ``klt synthesize`` and ``klt equiv`` cheap
+  checks could not re-derive a recorded hash and found no independent drift.
 
 ``drc.py``/``lvs.py``/``extract.py``/``synthesize.py``/``place_and_route.py``
 each supply the verb-specific pieces (which hashes to re-derive, how to re-run

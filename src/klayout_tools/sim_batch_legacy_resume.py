@@ -182,14 +182,12 @@ def _adopt_checkpoint(
     written when none were."""
     from . import sim_batch_shards
 
-    completed, engine_version, _, recorded, libraries, _, inits = _load_checkpoint(
-        path, adoption.stored
-    )
+    loaded = _load_checkpoint(path, adoption.stored)
     digest = sim_batch_shards.resume_request_sha256(request)
-    if completed and recorded != digest:
+    if loaded.completed and loaded.request_sha256 != digest:
         print_diagnostic(
             f"klt sim: notice: --resume: {path} does not record that its "
-            f"{len(completed)} unit(s) were collected for this request, so none "
+            f"{len(loaded.completed)} unit(s) were collected for this request, so none "
             "is taken from it; they are collected again from their shard jobs, "
             "or run again"
         )
@@ -197,7 +195,7 @@ def _adopt_checkpoint(
     by_id = {point.corner_id: point for point in corner_points}
     verified: dict[str, dict[str, Any]] = {}
     unverified: dict[str, str] = {}
-    for corner_id, corner in completed.items():
+    for corner_id, corner in loaded.completed.items():
         reason = legacy.bound_evidence(corner_id, corner, by_id.get(corner_id))
         if reason is None:
             verified[corner_id] = corner
@@ -206,5 +204,10 @@ def _adopt_checkpoint(
     adoption.record(list(verified), unverified)
     checkpoint = _Checkpoint(path, now)
     checkpoint.request_sha256 = digest
-    checkpoint.record_many(verified.items(), engine_version, libraries, dict(inits))
+    checkpoint.record_many(
+        verified.items(),
+        loaded.engine_version,
+        loaded.models_lib,
+        dict(loaded.ngspice_init),
+    )
     return len(verified)

@@ -168,7 +168,7 @@ from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist, receipt
 from .sim_batch_paid_launch import run_paid_launch
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
-from .sim_batch_pdk import _compare_staged_model_inputs
+from .sim_batch_pdk_staged import _compare_staged_model_inputs
 from .sim_batch_prelaunch import (
     HeldWarning,
     _enforce_published_runner_features,
@@ -361,12 +361,14 @@ from .sim_batch_corner_jobs import (
     _ShardResult,
     attribute_to_job,
 )
+from .sim_batch_errored_retry import note_collected
 from .sim_batch_job_timeout import (
     BATCH_POLL_KNOB_CODE,
     _resolve_job_ceiling_check,
     _resolve_max_units_per_job,
     assess_caller_job_timeout,
     resolve_job_timeout_s,
+    resolve_launch_timeout_s,
     resolve_poll_interval_s,
     resolve_poll_timeout_s,
 )
@@ -476,6 +478,7 @@ class BatchConfig:
     request_listing_sha256: str | None = field(
         default_factory=submitting_sha256, compare=False
     )
+    launch_timeout_s: float = _BATCH_LAUNCH_TIMEOUT_S  #: Per paid launch (#11162).
 
     def job_document(self, spec: BatchJobSpec) -> dict[str, Any]:
         """``job.json`` as this configuration uploads ``spec``."""
@@ -656,24 +659,22 @@ def resolve_batch_config(
     for_launch: bool = False,
     check_budget_ceiling: bool = True,
 ) -> BatchConfig:
-    """Resolve every ``batch.*`` knob, raising
-    :class:`~klayout_tools.sim.SimError` before any S3 write. Per-field
-    resolution order: ``request.batch.<field>``, then a ``KLT_BATCH_*``
-    environment variable, then 2am's own ``batch-fleet.env`` beside the
-    provision script, then (profile and jobs prefix only) a documented
-    literal default. An unresolvable bucket errors naming all three sources;
-    ``models.pdk`` is validated first, even without a fleet configuration.
+    """Resolve every ``batch.*`` knob, raising :class:`~klayout_tools.sim.SimError`
+    before any S3 write. Per-field resolution order: ``request.batch.<field>``, then a
+    ``KLT_BATCH_*`` environment variable, then 2am's own ``batch-fleet.env`` beside the
+    provision script, then (profile and jobs prefix only) a documented literal default.
+    An unresolvable bucket errors naming all three sources; ``models.pdk`` is validated
+    first, even without a fleet configuration.
 
-    Last, the runner ``klt`` the batch image pointer publishes is compared with
-    this client (:func:`_assess_published_runner`, issue #2851): under
-    ``enforce`` a known mismatch raises ``batch_runner_version_mismatch`` (an
-    unknown runner only warns on stderr, issue #9009). A pin excluded by
-    every published engine version also fails before any upload or launch
-    (#5851). Collection skips these gates (#11251) and the ceiling (#10357).
-    A *minimum* pin a published runner ``klt`` may not parse leaves a held
-    warning on the config (#11264); it never refuses.
-    ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
-    budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
+    Last, the runner ``klt`` the batch image pointer publishes is compared with this
+    client (:func:`_assess_published_runner`, issue #2851): under ``enforce`` a known
+    mismatch raises ``batch_runner_version_mismatch`` (an unknown runner only warns on
+    stderr, issue #9009). A pin excluded by every published engine version also fails
+    before any upload or launch (#5851). Collection skips these gates (#11251) and the
+    ceiling (#10357). A *minimum* pin a published runner ``klt`` may not parse leaves a
+    held warning on the config (#11264); it never refuses. ``capacity_wait_flag``
+    preserves the CLI source (#9729). With no explicit budget, ``for_launch`` lets ``klt
+    sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
     _validate_batch_pdk(request)
     _validate_batch_models_lib(request)
@@ -744,6 +745,7 @@ def resolve_batch_config(
         max_launch_attempts=max_launch_attempts,
         capacity=capacity,
         staged_capacity=batch_spec.get("capacity") if sim_set else None,
+        launch_timeout_s=resolve_launch_timeout_s(batch_spec),
         capacity_retries=resolve_capacity_retries(batch_spec),
         runner_version_check=runner_version_check,
         max_job_seconds=max_job_seconds,
@@ -1129,20 +1131,19 @@ def launch_job(
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
     --profile <profile>`` (running the report-only form first when capped).
 
-    Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered
-    capped backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling
-    ``on_refusal`` before each sleep (#4018) and tracking elapsed wait in
-    ``history`` (#9729). So does an unconfirmed reservation, up to its own retry
-    limit (#10485, :class:`~klayout_tools.sim_batch_launch.RefusalWait`). All
-    other failures (including :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise
-    immediately. Every launch gets the AWS metadata timeout/attempt defaults.
-    ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
-    on such a refusal, and ``allocated`` when the fleet confirms an instance.
-    A shared vCPU budget refusal serializes paid launches until one succeeds
-    (#11274); backoff ends early once a fleet status fits the named hold
+    Capacity, vCPU-budget, and concurrency-cap refusals retry with jittered capped
+    backoff while ``config.capacity_wait_s > 0`` (#2721, #2917), calling ``on_refusal``
+    before each sleep (#4018) and tracking elapsed wait in ``history`` (#9729). So does
+    an unconfirmed reservation, up to its own retry limit (#10485,
+    :class:`~klayout_tools.sim_batch_launch.RefusalWait`). All other failures (including
+    :data:`BATCH_LAUNCH_CREDENTIALS_CODE`) raise immediately. Every launch gets the AWS
+    metadata timeout/attempt defaults. ``on_phase`` records ``launching`` before each
+    paid command, ``launch_refused`` on such a refusal, and ``allocated`` when the fleet
+    confirms an instance. A shared vCPU budget refusal serializes paid launches until
+    one succeeds (#11274); backoff ends early once a fleet status fits the named hold
     (#11399). ``abort`` raises before a retry or while queued, once interrupted.
-    ``capacity_backoff_cap_s`` caps each retry delay (#11352).
-    ``capacity_wait_s`` sets the total wait budget.
+    ``capacity_backoff_cap_s`` caps each retry delay (#11352). ``capacity_wait_s`` sets
+    the total wait budget.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -2218,7 +2219,6 @@ def _run_batch_job(
     attach_target: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
-
     Each shard supplies ``explicit_points`` (including derived Monte Carlo
     seeds). A single job forwards the original corner matrix. Fleet failures and
     poll timeouts yield unrun corner reports; transport errors raise BatchError.
@@ -2417,9 +2417,8 @@ def _poll_and_collect(
     recorded_submission: object = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The wait-and-collect tail shared by a fresh submit and ``--attach``.
-
-    ``timestamps`` records the client's submit or recovery launch, if any.
-    The terminal and collection times are filled in here.
+    ``timestamps`` records any submit/recovery launch; terminal and collection
+    times are filled in here. Ran-and-errored units go to stderr (#11689).
 
     ``receipt_path``/``receipt`` (issues #3065, #11678) describe the receipt
     from a fresh submit or recovery launch. ``on_state`` runs before each
@@ -2491,6 +2490,7 @@ def _poll_and_collect(
             include_sources=include_sources,
             recorded_submission=recorded_submission,
         )
+        note_collected(job_id, failed_corners)  # recovered units too (#11689)
         return (
             failed_corners,
             identity.get("runner_engine_version"),
@@ -2547,6 +2547,7 @@ def _poll_and_collect(
             for point in corner_points
         ]
     engine_version = (report.get("environment") or {}).get("engine_version")
+    note_collected(job_id, corners)
     return corners, engine_version, environment
 
 
@@ -2628,10 +2629,9 @@ def _run_batch(
     ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for a
     split reroute without a checkpoint (no ``--resume``): the split still writes its
     shard map, so a stopped client leaves a record of which jobs were launched.
-
-    ``attach_job_id`` collects using the original request. Only recovery of a
-    submitted, unlaunched shard needs the runner gates (#11251).
-    ``capacity_wait_flag`` is ``--wait-for-capacity`` before the fold (#9729).
+    ``attach_job_id`` collects using the original request; only recovery of a
+    submitted, unlaunched shard needs the runner gates (#11251). ``capacity_wait_flag``
+    is ``--wait-for-capacity`` before the fold (#9729).
     """
     from . import sim_batch_shards as shards
 

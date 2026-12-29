@@ -459,6 +459,19 @@ def add_place_and_route_parser(
             "See docs/cli/place-and-route.md, 'Resuming an interrupted run'"
         ),
     )
+    place_and_route_parser.add_argument(
+        "--route-checkpoint",
+        dest="route_checkpoint",
+        metavar="PASS",
+        type=int,
+        default=None,
+        help=(
+            "with --resume on the local backend, finish the route stage from "
+            "detailed_route pass PASS (0 is the initial route). A failed run "
+            "lists saved passes in error.route_checkpoints. For examples, see "
+            "docs/cli/place-and-route.md"
+        ),
+    )
     _add_flow_verify_args(
         place_and_route_parser,
         verb="place-and-route",
