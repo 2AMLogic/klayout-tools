@@ -9,8 +9,10 @@
   a distinct ID per requested unit. Reported coordinates, including supply
   rail names, parameters, solver options, node hints, initial conditions,
   per-corner analysis arguments, scaled supply waveforms, variants and Monte
-  Carlo samples, must agree even when the ID matches. The row of a unit that
-  never ran now reports its `initial_conditions`, `mismatch_scale` and
+  Carlo samples, must agree even when the ID matches. The one exception is a
+  sample's drawn seeds beside an adopted legacy shard map (#11555): those are
+  still judged per unit, under `environment.remote.legacy_fingerprint`. The
+  row of a unit that never ran now reports its `initial_conditions`, `mismatch_scale` and
   injected draws, as the row of one that ran does. A worker's own spelling can still
   collect, by coordinates only: a receipt or shard map that ties the job to
   those units does not excuse a report for other ones, such as a sibling

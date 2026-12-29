@@ -471,21 +471,25 @@ def notice_unverified(adoption: LegacyAdoption, action: str) -> None:
         )
 
 
-def verified_attach(
-    result: _ShardResult,
-    artifacts_dir: str,
-    points: list[CornerPoint],
-    measurements_spec: list[dict[str, Any]],
-) -> _ShardResult:
-    """``--attach <job id>`` beside an adopted map: that job may be one the
-    adoption retained, so its corners get the same check as a harvest's."""
+def directory_adoption(artifacts_dir: str) -> LegacyAdoption | None:
+    """The adoption recorded by the shard map in ``artifacts_dir``, if any."""
     from . import sim_batch
 
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     document = read_map(path)
     if document is None:
-        return result
-    adoption = recorded_adoption(document, path, str(document["fingerprint"]))
+        return None
+    return recorded_adoption(document, path, str(document["fingerprint"]))
+
+
+def verified_attach(
+    result: _ShardResult,
+    adoption: LegacyAdoption | None,
+    points: list[CornerPoint],
+    measurements_spec: list[dict[str, Any]],
+) -> _ShardResult:
+    """``--attach <job id>`` beside an adopted map: that job may be one the
+    adoption retained, so its corners get the same check as a harvest's."""
     if adoption is None:
         return result
     corners, engine_version, environment = verified_result(

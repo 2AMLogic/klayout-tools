@@ -2712,9 +2712,7 @@ def _run_batch(
             adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         )
     if attach_job_id is not None:
-        from . import sim_batch_legacy_fingerprint
-
-        attached = attach_recorded_job(
+        return attach_recorded_job(
             config=config,
             job_id=attach_job_id,
             attach_evidence=attach_evidence,
@@ -2730,9 +2728,6 @@ def _run_batch(
             request=request,
             measurements_spec=measurements_spec,
             request_dir=request_dir,
-        )
-        return sim_batch_legacy_fingerprint.verified_attach(
-            attached, artifacts_dir, corner_points, measurements_spec
         )
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).

@@ -14,6 +14,11 @@ rows are passed on in the worker's report order. A row matched under a
 worker's own ID is noted (:func:`sim_corner_report.note_row_units`) so the
 statistics that join on requested IDs still find it.
 
+Beside an adopted legacy shard map the drawn seeds have one owner,
+:mod:`sim_batch_legacy_fingerprint` (issue #11555): a row under its requested
+ID that differs from its unit only in the seeds is admitted here, then set
+aside by that check as an unrun unit. Everywhere else it is refused.
+
 Both facts travel by context, like a followed receipt
 (:mod:`sim_batch_reattach`): collection runs synchronously in the thread
 that decided them.
@@ -32,7 +37,7 @@ from collections.abc import Callable, Iterator
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch_receipt
+from . import sim_batch_legacy_fingerprint, sim_batch_receipt
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BatchError
 from .sim_batch_corner_jobs import AttachEvidence
@@ -51,11 +56,12 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch import BatchConfig
     from .sim_batch_netlist import BatchNetlist
 
-#: The direct attach's verifier for settings the row does not report. ``None`` selects
-#: the fresh-submit/resume rules. Any thread-pool handoff must propagate this
-#: context, or it would skip direct attach validation.
+#: The direct attach's ``(verifier, seeds_deferred)``: the check of settings the
+#: row does not report, and whether an adopted map's check follows. ``None``
+#: selects the fresh-submit/resume rules. Any thread-pool handoff must propagate
+#: this context, or it would skip direct attach validation.
 _ATTACH_SCOPE: contextvars.ContextVar[
-    Callable[[list[CornerPoint], Any], None] | None
+    tuple[Callable[[list[CornerPoint], Any], None], bool] | None
 ] = contextvars.ContextVar("klt_batch_attach_scope", default=None)
 
 #: ``(job id, environment.remote.shard block)`` of the attach being collected.
@@ -67,9 +73,13 @@ _SHARD_SCOPE: contextvars.ContextVar[tuple[str, dict[str, Any]] | None] = (
 @contextlib.contextmanager
 def direct_attach_scope(
     verify_evidence: Callable[[list[CornerPoint], Any], None],
+    *,
+    seeds_deferred: bool = False,
 ) -> Iterator[None]:
-    """Validate a direct attach, with or without proof of its submitted units."""
-    token = _ATTACH_SCOPE.set(verify_evidence)
+    """Validate a direct attach, with or without proof of its submitted units.
+    ``seeds_deferred`` only when the caller then runs
+    :func:`sim_batch_legacy_fingerprint.verified_attach` on the rows."""
+    token = _ATTACH_SCOPE.set((verify_evidence, seeds_deferred))
     try:
         yield
     finally:
@@ -96,15 +106,19 @@ def matches_sample(corner: dict[str, Any], point: CornerPoint) -> bool:
     )
 
 
-def _sample_values_match(corner: dict[str, Any], point: CornerPoint) -> bool:
-    if not matches_sample(corner, point):
-        return False
+def _sample_values_match(
+    corner: dict[str, Any], point: CornerPoint, seeds_deferred: bool
+) -> bool:
     if point.mc_seed is None:
-        return True
+        return corner["monte_carlo"] is None
     sample = corner["monte_carlo"]
+    drawn = sim_batch_legacy_fingerprint.seed_evidence(corner, point) is None
+    if sample["sample_index"] != point.sample_index or not (drawn or seeds_deferred):
+        return False
     expected = monte_carlo_report(point) or {}
     return (
-        sample.get("injected", []) == expected.get("injected", [])
+        # Injected values are drawn from the seeds, so they differ with them.
+        (not drawn or sample.get("injected", []) == expected.get("injected", []))
         and sample.get("mismatch_scale") == point.mc_seed.get("mismatch_scale")
         and sample.get("seed_mode", "derived")
         == point.mc_seed.get("seed_mode", "derived")
@@ -123,8 +137,11 @@ def _waveform_rails_match(corner: dict[str, Any], point: CornerPoint) -> bool:
     return rails == set(point.supply_waveforms)
 
 
-def same_unit(corner: dict[str, Any], point: CornerPoint) -> bool:
-    """Check the reported unit coordinates independently of its ID spelling."""
+def same_unit(
+    corner: dict[str, Any], point: CornerPoint, *, seeds_deferred: bool = False
+) -> bool:
+    """Check the reported unit coordinates independently of its ID spelling;
+    ``seeds_deferred`` leaves the drawn seeds to the adopted map's check."""
     try:
         reported = {name: corner[name] for name in UNIT_FIELDS if corner.get(name)}
         return (
@@ -134,7 +151,7 @@ def same_unit(corner: dict[str, Any], point: CornerPoint) -> bool:
             and reported == unit_report_fields(point)
             and _waveform_rails_match(corner, point)
             and corner.get("variant") == point.variant
-            and _sample_values_match(corner, point)
+            and _sample_values_match(corner, point, seeds_deferred)
         )
     except (KeyError, TypeError):
         return False
@@ -147,6 +164,14 @@ def _missing_problem(missing: list[str], expected: int) -> str:
     )
 
 
+def _contradiction_problem(contradicting: list[str], expected: int) -> str:
+    return (
+        f"has a row that does not match its requested unit's coordinates for "
+        f"{len(contradicting)} of {expected} requested corner(s), first "
+        f"{contradicting[0]!r}"
+    )
+
+
 def _row_count_problem(returned: int, expected: int) -> str | None:
     if returned == expected:
         return None
@@ -154,7 +179,10 @@ def _row_count_problem(returned: int, expected: int) -> str | None:
 
 
 def _match_units(
-    corners: list[dict[str, Any]], points: list[CornerPoint]
+    corners: list[dict[str, Any]],
+    points: list[CornerPoint],
+    *,
+    seeds_deferred: bool,
 ) -> tuple[str | None, list[tuple[dict[str, Any], str]]]:
     """Hold a direct attach's rows to ``points``, one distinct row per unit.
 
@@ -176,10 +204,11 @@ def _match_units(
     respelled = [row for cid, row in rows.items() if cid not in requested]
     pairs = []
     missing = []
+    contradicting = []
     for cid, point in requested.items():
         if cid in rows:
-            if not same_unit(rows[cid], point):
-                missing.append(cid)
+            if not same_unit(rows[cid], point, seeds_deferred=seeds_deferred):
+                contradicting.append(cid)
             continue
         matching = [row for row in respelled if same_unit(row, point)]
         if len(matching) != 1:
@@ -187,6 +216,8 @@ def _match_units(
             continue
         respelled.remove(matching[0])
         pairs.append((matching[0], cid))
+    if contradicting:
+        return _contradiction_problem(contradicting, len(points)), []
     if missing:
         return _missing_problem(missing, len(points)), []
     return _row_count_problem(len(corners), len(points)), pairs
@@ -200,9 +231,10 @@ def report_scope_problem(
     environment: Any = None,
 ) -> str | None:
     """Describe unusable unit coverage before the report is graded."""
-    verify_evidence = _ATTACH_SCOPE.get()
-    if verify_evidence is not None:
-        problem, pairs = _match_units(corners, points)
+    direct = _ATTACH_SCOPE.get()
+    if direct is not None:
+        verify_evidence, seeds_deferred = direct
+        problem, pairs = _match_units(corners, points, seeds_deferred=seeds_deferred)
         if problem is None:
             verify_evidence(points, environment)
             note_row_units(pairs)
@@ -374,7 +406,8 @@ def attach_recorded_job(
     collection or launch -- then collect the job without submitting it.
     A closure that only the nonces of worker-read includes keep from the
     receipt's is collected too, and the report names those entries as
-    unverified (issue #11346).
+    unverified (issue #11346). Beside an adopted map the rows then get its
+    check of the drawn seeds (issue #11555).
     ``BatchError`` becomes the ``SimError`` every backend entry point raises.
     """
     from .sim_batch import _run_batch_job
@@ -401,8 +434,10 @@ def attach_recorded_job(
         batch_netlist,
         tied=tied,
     )
+    # Read once: admitting other seeds and setting them aside must not disagree.
+    adoption = sim_batch_legacy_fingerprint.directory_adoption(artifacts_dir)
     try:
-        with direct_attach_scope(verify_evidence):
+        with direct_attach_scope(verify_evidence, seeds_deferred=adoption is not None):
             corners, engine_version, environment = _run_batch_job(
                 config=config,
                 job_id=job_id,
@@ -427,4 +462,9 @@ def attach_recorded_job(
         sim_batch_receipt.note_closure_verification(environment, "receipt")
     elif checked.unverified and environment is not None:
         environment[UNVERIFIED_CLOSURE] = list(checked.unverified)
-    return corners, engine_version, environment
+    return sim_batch_legacy_fingerprint.verified_attach(
+        (corners, engine_version, environment),
+        adoption,
+        corner_points,
+        measurements_spec,
+    )

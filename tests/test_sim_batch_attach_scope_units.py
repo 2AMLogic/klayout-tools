@@ -8,6 +8,7 @@ import pytest
 from klayout_tools import sim
 from klayout_tools import sim_batch_attach_scope as scope
 from klayout_tools.sim_batch_reattach import following
+from klayout_tools.sim_corner_report import monte_carlo_report
 
 
 def _unit(temp, **kwargs):
@@ -78,3 +79,39 @@ def test_a_shards_scope_is_found_by_unit_id_not_object(tmp_path, capsys):
 
     assert "narrows this request's 4 units" in capsys.readouterr().err
     assert scope.shard_environment("job", {})["shard"]["unit_start"] == 2
+
+
+def _sample(index=3, process_seed=2, injected=None, temp=27):
+    seed = {"rndseed": 1, "process_seed": process_seed, "mismatch_seed": 3}
+    return _unit(temp, sample_index=index, mc_seed=seed, mc_injected=injected)
+
+
+@pytest.mark.parametrize(
+    ("measured", "deferred_admits"),
+    [
+        (_sample(process_seed=9), True),
+        # Injected draws are taken from the seeds, so they differ with them.
+        (_sample(process_seed=9, injected=[{"name": "m1", "value": 1.0}]), True),
+        (_sample(injected=[{"name": "m1", "value": 1.0}]), False),
+        (_sample(index=4, process_seed=9), False),
+        (_sample(process_seed=9, temp=28), False),
+    ],
+    ids=["seeds", "seeds-and-draws", "draws-only", "another-sample", "another-temp"],
+)
+def test_only_the_drawn_seeds_are_left_to_an_adopted_maps_check(
+    measured, deferred_admits
+):
+    requested = _sample()
+    row = _row(measured)
+    row["corner_id"] = requested.corner_id
+    row["monte_carlo"] = monte_carlo_report(measured)
+
+    assert not scope.same_unit(row, requested)
+    assert scope.same_unit(row, requested, seeds_deferred=True) is deferred_admits
+    with scope.direct_attach_scope(lambda points, environment: None):
+        problem = scope.report_scope_problem("job", [row], [requested])
+    # The row is in the report, so it is not described as a missing result.
+    assert problem == (
+        "has a row that does not match its requested unit's coordinates for "
+        f"1 of 1 requested corner(s), first {requested.corner_id!r}"
+    )

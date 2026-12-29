@@ -9441,8 +9441,13 @@ carries the expected seeds too, so it is no evidence: neither a unit that
 never ran nor one the PDK gate withheld (`pdk_stamp_mismatch`,
 `pdk_stamp_not_comparable`, still reported beside `lost_shard`). A harvested
 job with a unit set aside is not re-attached: its outstanding units take a new
-job. Every run that reads an adopted map records what it found under
-`environment.remote.legacy_fingerprint`:
+job. A `--attach <job id>` beside an adopted map is judged the same way: a row
+under its requested id that differs only in its drawn seeds, and the injected
+draws taken from them, is listed as unverified, while any other difference
+still refuses the whole attach
+([#11633](https://github.com/2AMLogic/klayout-tools/issues/11633)). Without an
+adoption record, other seeds refuse the attach too. Every run that reads an
+adopted map records what it found under `environment.remote.legacy_fingerprint`:
 
 ```json
 {
