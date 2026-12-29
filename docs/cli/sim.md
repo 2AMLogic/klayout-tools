@@ -226,7 +226,10 @@ this document (and the code) win.
   [Previewing what a job would ship](#previewing-what-a-job-would-ship---dry-run)),
   and `warnings[]` (unknown top-level request keys; a warning only, never an
   error; on `remote`/`batch` with `models.pdk` set, also one entry per
-  staged include read from another PDK tree, see the same section), plus a
+  staged include read from another PDK tree, see the same section; on
+  `remote`/`batch`, also one entry per runner-resolved `options.osdi_preload`
+  string, see
+  [Image-baked `.osdi` resolve on the runner](#image-baked-osdi)), plus a
   top-level `diagnostics[]` when a report-level finding applies (the runner
   and save/warning entries above, and `monte_carlo_instances_offhost` when
   the resolved `remote`/`batch` backend would refuse an ihp-sg13g2
@@ -1062,10 +1065,9 @@ whatever the host's own init file sets.
 **What was in effect is recorded (issue
 [#5648](https://github.com/2AMLogic/klayout-tools/issues/5648)).** A run-directory
 `.spiceinit` *replaces* `$HOME/.spiceinit` rather than merging with it, and
-klt also writes one on requests that declared nothing whenever it pins the
-thread count (`options.threads_per_worker`, or `local-parallel` with more than
-one worker and unit) — so the same request can read the host's ambient init on
-`--backend local` and ignore it on `--backend local-parallel`. The report's
+klt also writes one when it pins the thread count. This includes an explicit
+`options.threads_per_worker`, concurrent workers, and a lone ngspice worker
+on an oversubscribed host (see "Threads per worker"). The report's
 `environment.ngspice_init` is `{source, lines, sha256}` (`null` for xyce);
 `source` is `"request"`, `"thread_pin"`, `"home"`, `"none"`, or `"runner"` for
 `remote`/`batch` (resolved by the worker). The digest identifies the effective init file's bytes. Batch corner reports
@@ -1835,24 +1837,31 @@ Off-host, the job instance classifies against its own cgroup and memory and
 its report carries the field.
 
 **Threads per worker (issue [#2970](https://github.com/2AMLogic/klayout-tools/issues/2970)).**
-When several workers share a host, klt gives each ngspice process `OMP_NUM_THREADS=1` and writes
-`set num_threads=1` to its corner's `.spiceinit`. A single worker inherits the
-ambient settings. Set `options.threads_per_worker` to a positive integer to
-override either default on `local` or `local-parallel`, including a batch
-worker. Invalid values return exit 1. A declared `options.ngspice_init` line
-runs after the generated pin, and the netlist's `.control` runs later still.
-`environment.threads_per_worker` records the count klt requested when it set
-one.
+When several workers run concurrently, klt gives each ngspice corner process
+`OMP_NUM_THREADS=1` and writes `set num_threads=1` to its `.spiceinit`. A
+lone ngspice worker gets the same pin if the executing host's one-minute load
+average exceeds its logical CPU count. At or below that threshold, or if
+either reading is unavailable, a lone worker inherits the ambient settings.
+The fail-fast probe and all pending corners share the pin klt resolves
+before dispatch. The generated file replaces the host's `~/.spiceinit`,
+with a warning on stderr if the home file exists.
+
+Set `options.threads_per_worker` to a positive integer to choose a count
+independent of load on `local` or `local-parallel`, including a batch worker.
+Invalid values return exit 1. Declared `options.ngspice_init` lines run
+after the generated pin, and the netlist's `.control` runs later still.
+In the executing ngspice run's report, `environment.threads_per_worker`
+records the launch pin. Its absence means klt chose no thread count.
 
 Deck lists follow the same rule
 ([#9908](https://github.com/2AMLogic/klayout-tools/issues/9908)):
 `options.threads_per_worker` pins every deck, a one-deck request included,
-and with the option unset each unit of a deck pool that can run more than one
-of the job's pending decks at once gets `set num_threads=1` as the first line
-of the `.spiceinit` klt writes in its directory. The pool is the one resolved
-on the executing host -- `$KLT_SIM_MAX_WORKERS` and `options.mem_per_worker_mb`
-included -- and a unit whose own `inputs[]` stage a `.spiceinit` keeps those
-bytes after the pin, so they override it as a declared line does. The file
+and with the option unset each pending deck gets `set num_threads=1` as the
+first line of its generated `.spiceinit` if several decks can run concurrently
+or the executing host exceeds the load threshold above. The host applies
+`$KLT_SIM_MAX_WORKERS` and `options.mem_per_worker_mb` before checking how
+many decks can run at once. A unit whose `inputs[]` stage a `.spiceinit`
+keeps those bytes after the pin, so they override it as a declared line does. The file
 klt generates for each pending deck takes the place of the executing host's
 `$HOME/.spiceinit`. If the ambient file exists, klt emits the corner path's
 stderr warning once
@@ -1865,7 +1874,7 @@ On the `batch` backend an explicit deck-list pin needs a fleet runner
 a `0.10.0` worker predates #9908 and runs the decks unpinned, so the submit is
 refused before launch under the default `runner_version_check: "enforce"` and
 reported `runner_request_features.status: "unsupported"` under `warn`. The
-implicit pool pin is resolved on the executing host and needs no runner
+implicit pin is resolved on the executing host and needs no runner
 feature. See "Request features and minimum runner version".
 
 With `engine: "xyce"`, klt still validates `options.threads_per_worker`.
@@ -4599,8 +4608,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `status: "dry_run"` entry per member. For a valid request, its `plan.unit_count`
   counts the expanded corners, decks or command units. `plan.shard_count` is the
   number of planned batch jobs, including a single job for a command list.
-  `plan.warnings` lists the member's ceiling advisories and is empty when there
-  are none. Text output shows the counts and warnings below each member.
+  `plan.warnings` lists the member's ceiling advisories, plus one entry per
+  [runner-resolved `options.osdi_preload` string](#image-baked-osdi), and is
+  empty when there are none. Text output shows the counts and warnings below each member.
   It never contacts the fleet and writes
   no `set-manifest.json` or output directory. A failing member exits `1` with
   `batch_set_preflight_failed`, as without the flag.
@@ -7316,7 +7326,7 @@ in the deck path), exactly as corner jobs do.
 | `options.timeout_s` | number | Default per-unit timeout (see `decks[].timeout_s`); positive and finite. |
 | `options.max_workers` | integer | Worker-pool size for `local-parallel`; overridable with `--max-workers`, capped by `$KLT_SIM_MAX_WORKERS`, same as corners. |
 | `options.mem_per_worker_mb` | number | Per-worker memory footprint in MiB (positive). Lowers the `local-parallel` pool to what the running host's available memory fits, same as corners (see "Memory cap"); forwarded in the worker request for `remote`/`batch`. An invalid value is an application error (exit 1) before any upload or launch. |
-| `options.threads_per_worker` | integer | Same meaning and rule as corners ("Threads per worker"): a positive integer pins every unit through `set num_threads=<N>`, the first line of the `.spiceinit` klt writes in each unit's directory, a one-deck request included. Unset, units that would share the host — the pool resolved on the executing host can run more than one of the job's pending decks at once — get `set num_threads=1`; a lone worker keeps the ambient settings. Forwarded in the worker request for `remote`/`batch`, so the pin resolves where the decks run. An invalid value is an application error (exit 1) before any upload or launch. A `batch` deck list carrying the option needs a fleet runner `>= 0.10.8` ([#11400](https://github.com/2AMLogic/klayout-tools/issues/11400)): a runner that predates it drops the pin, so under the default `runner_version_check: "enforce"` the submit (and `--dry-run`) is refused before launch when the published image is known to be older, a runner learned only on the instance is refused by the job's own feature gate before `klt sim` runs, and under `warn` the report reads `runner_request_features.status: "unsupported"` with `worker_environment.threads_per_worker: null`. With the option unset no pin feature is required. To reach an older runner, put `set num_threads=<N>` in `options.ngspice_init` instead. |
+| `options.threads_per_worker` | integer | Same meaning and rule as corners ("Threads per worker"): a positive integer pins every unit through `set num_threads=<N>`, the first line of the `.spiceinit` klt writes in each unit's directory, a one-deck request included. With the option unset, klt pins to one when several decks can run concurrently or the executing host's one-minute load average exceeds its logical CPU count. Otherwise a lone worker inherits the ambient settings. Forwarded in the worker request for `remote`/`batch`, so the pin resolves where the decks run. An invalid value is an application error (exit 1) before any upload or launch. A `batch` deck list carrying the option needs a fleet runner `>= 0.10.8` ([#11400](https://github.com/2AMLogic/klayout-tools/issues/11400)): a runner that predates it drops the pin, so under the default `runner_version_check: "enforce"` the submit (and `--dry-run`) is refused before launch when the published image is known to be older, a runner learned only on the instance is refused by the job's own feature gate before `klt sim` runs, and under `warn` the report reads `runner_request_features.status: "unsupported"` with `worker_environment.threads_per_worker: null`. With the option unset no pin feature is required. To reach an older runner, put `set num_threads=<N>` in `options.ngspice_init` instead. |
 | `options.ngspice_binary` | string | Same resolution rules as corners (issue #2423). Interpreted on the *executing* host. |
 | `options.ngspice_init` | array\<string\> | Same meaning as corners (issue #2520): each string becomes one line of the `.spiceinit` written into every unit's own directory before `ngspice -b` runs there (issue #5738), on every backend. Replaces the executing host's `$HOME/.spiceinit` — lines must be complete. A unit staging its own `.spiceinit` while this is set is rejected by name (with the option unset the staged file is kept, after the thread pin when one is in effect). A `batch` deck list carrying the option needs a fleet runner `>= 0.10.0` (issue #9024): a runner that predates it drops the lines, so under the default `runner_version_check: "enforce"` the submit (and `--dry-run`) is refused before launch when the published image is known to be older, and a runner learned only after the run is reported `runner_request_features.status: "unsupported"`. A runner that meets that floor but predates the `0.10.8` recording floor applies the lines yet records no `ngspice_init` provenance ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): `klt sim` warns before launch and the report carries `batch_deck_ngspice_init_unrecorded` -- a warning, never a refusal. |
 | `options.prune_staged_includes` | boolean | Issue [#11730](https://github.com/2AMLogic/klayout-tools/issues/11730). Defaults to `false`. With `true`, `local` and `local-parallel` remove every unit's staged include closure copies -- each `.include`/`.inc` and `.lib <file> <section>` target and the `pre_osdi` file, exactly the names in `units[].include_sha256` -- from `<outdir>/<id>/` once the engine is gone, whatever the unit's status, so a campaign of N units sharing one model library leaves no library copy behind. The deck, `inputs[]`, `stdout.bin`/`stderr.bin`, `unit.json` and every declared output stay, `include_sha256` is still reported, the source files are never touched, and `--resume` still skips a pruned unit (see "Resuming a deck run"). An empty directory the prune emptied goes too. The copies are plain copies, never links, so the caller's files cannot be modified through them. A copy that cannot be removed (a directory the engine put in its place) is named on a `warning` diagnostic, `staged_include_prune_failed`, without changing the unit's status. **Refused by name on `remote` and `batch`, `--dry-run` included** (exit 1, before any upload or launch): those runs bring each unit's staged closure back into `outdir` unchanged. A non-boolean value is refused by name. |
@@ -8126,14 +8136,14 @@ same record carries the launch configuration under `launch` --
 `environment` holds them -- so a job killed before it published one reports,
 under `environment.remote.worker_environment`, the `threads_per_worker` and
 `ngspice_init` a published report from the same run would carry: an explicit
-`options.threads_per_worker` and the automatic multi-unit pin alike, when no
+`options.threads_per_worker` and the automatic pin alike, when no
 deck finished too, on a blocking run, `--attach` and each shard of a split
 run (its own, beside its `unit_ids` on `remote.shards[]`). A published
 report always wins over the record. Both stay `null` for a runner image
 predating the block, when the job's outputs were not collected, or for a
 record that is malformed or names another run's decks -- never filled in
-from the request. A lone worker with the option unset records no pin and
-reports `threads_per_worker: null`, as a published report would.
+from the request. A lone worker keeping ambient settings reports
+`threads_per_worker: null`, as a published report would.
 
 **The pre-submit advisory.** The client cannot see the job instance's pool,
 so before any upload — in `--dry-run` too — a deck list that omits
@@ -14624,7 +14634,13 @@ them with the job
   files where they are.
 - **What is staged.** `models.lib`, every per-section `lib` of a
   `corners.process` bundle (and the same refs inside a fleet shard's
-  internal `_explicit_points`), and every `options.osdi_preload` entry.
+  internal `_explicit_points`), and every `options.osdi_preload` entry
+  **except** the runner-resolved strings: a literal `$PDK_ROOT/<rel>` (or
+  `${PDK_ROOT}/<rel>`), or a path under `models.pdk_root`. Those are **not
+  staged**, even with this option on -- the runner reads its own copy. To
+  stage this host's copy of a PDK `.osdi`, set `models.pdk` and write the
+  entry as `{"pdk_relative": "<path inside the variant>"}` (see
+  [Image-baked `.osdi` resolve on the runner](#image-baked-osdi)).
   Sources are resolved **on the submitting host** with the same rules a
   local run uses — a relative `lib` joins the PDK variant directory when
   `models.pdk`/`models.pdk_root` is set, otherwise the request file's
@@ -15003,14 +15019,25 @@ loads the staged filename. Lists preserve order and repeated entries.
   off-host backend came from the host default (`$KLT_SIM_BACKEND`), the run
   steps back to `local` instead, like every other "this run cannot leave
   this host" case. Run OSDI-model sweeps on `local`/`local-parallel`.
-- **Image-baked `.osdi` resolve on the runner.** An entry written as a
+- <a id="image-baked-osdi"></a>**Image-baked `.osdi` resolve on the runner.** An entry written as a
   literal `$PDK_ROOT/<rel>` (or `${PDK_ROOT}/<rel>`), or an absolute path
   under `models.pdk_root`, names a file the fleet image already carries, so
   on `remote`/`batch` it is *runner-resolved* — the same two reasons the
   `.include` rule uses (`env_var`, `pdk_root`). It is not existence-checked,
   staged or hashed on the submitting host, is forwarded to the worker
   unexpanded in declared order, and neither triggers the refusal above nor
-  makes a host-default off-host backend step back to `local`. When some
+  makes a host-default off-host backend step back to `local`. Because
+  nothing here knows whether the image has the file, klt names each such
+  string entry
+  ([#11825](https://github.com/2AMLogic/klayout-tools/issues/11825)), saying
+  it resolves on the runner and is not staged or checked, plus the
+  `pdk_relative` remedy when `options.stage_model_inputs` is on. A
+  `--dry-run` lists them in `warnings[]`, or in each member's `plan.warnings`
+  under `--batch-set` (`warning:` lines under `--format text`). A real run,
+  `--submit-only` and `--batch-set` included, prints one `klt sim: notice:`
+  line per entry to stderr before submitting, under `--format json` too. It
+  changes no status, exit code, `staged_files[]` or worker request. A run
+  that executes on this host says nothing. When some
   *other* reason steps that host default back to `local` anyway — a
   single-unit run, or `options.resume` recovering a local checkpoint — the
   list is re-settled against the backend that actually executes (issue #5492):
@@ -19011,13 +19038,13 @@ the *response* echoes back.
 | `options.waveforms`      | boolean           | Capture the optional waveform artifact (see above). Defaults to `false`.                                                                                               |
 | `options.max_workers`    | integer           | Worker-pool size for the `local-parallel` backend; ignored by `local`. Must be a positive integer. Defaults to a conservative estimate derived from the local CPU count (see "Execution backends" above). Overridable with the `--max-workers` CLI flag, and capped by the host's `KLT_SIM_MAX_WORKERS` when set (a larger value is clamped, not refused). |
 | `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Corner and deck-list requests alike. Forwarded unevaluated to `remote`/`batch` workers. On `batch`, also the demand of the pre-submit instance-memory assessment (`options.max_workers` × this value, against the fleet's admitted instance types; refused under `job_ceiling_check: "enforce"`, else warned). See "Memory cap" and "Batch: pre-submit instance-memory assessment" under "Execution backends". |
-| `options.threads_per_worker` | integer       | OpenMP threads each ngspice worker may use (`OMP_NUM_THREADS`). Positive integer. Defaults to `1` when more than one worker runs concurrently, otherwise the ambient environment. Corner and deck-list requests alike; a deck unit gets the pin as the first line of the `.spiceinit` klt writes in its directory. `engine: "ngspice"` only; validated but accepted-and-ignored for `"xyce"` (neither `OMP_NUM_THREADS` nor the `.spiceinit` pin is applied). See "Threads per worker" under "Execution backends". |
+| `options.threads_per_worker` | integer       | OpenMP threads each ngspice worker may use (`OMP_NUM_THREADS`). Positive integer. Defaults to `1` when multiple workers run concurrently or the executing host's one-minute load average exceeds its logical CPU count. Otherwise a lone worker inherits the ambient settings. Corner and deck-list requests share this rule. A deck unit gets the pin as the first line of its generated `.spiceinit`. `engine: "ngspice"` only; validated but accepted-and-ignored for `"xyce"` (neither `OMP_NUM_THREADS` nor the `.spiceinit` pin is applied). See "Threads per worker" under "Execution backends". |
 | `options.wall_clock_budget_s` | number       | Overall wall-clock budget in seconds for the whole sweep. Must be a positive, finite number. Defaults to unbounded (today's behaviour). Overridable with the `--budget-s` CLI flag. See "Wall-clock budget, orphan safety, and resume" above. |
 | `options.resume`         | boolean           | Resume from a matching on-disk checkpoint under `--outdir`, skipping corners already completed by a prior interrupted run of this same request. Defaults to `false`. Overridable with the `--resume` CLI flag. Not supported with `backend: "remote"` (application error, exit 1). See "Wall-clock budget, orphan safety, and resume" above. |
 | `options.fail_fast_probe` | boolean          | Two-pass fail-fast probe (issue #1694): run a bounded calibration `tran` slice on the grid's first corner before dispatching any real corner, and abort the whole grid if the measured rate implies `options.timeout_s` cannot plausibly cover the full analysis window. Defaults to `false`. Overridable with the `--fail-fast-probe` CLI flag. Only applies to `kind: "tran"` analyses on the `local`/`local-parallel` backends. See "Timeout-budget preflight" above. |
 | `options.fail_on_diagnostic` | array\<string\> | Issue #2492. Diagnostic `code`s whose presence makes a corner `status: "inconclusive"` rather than `pass`/`fail` — matched on the code *before* the recovered-stepping severity downgrade, so it is how a caller says they do not trust a solve that needed gmin/source stepping to converge. Defaults to unset/`[]` (no behavior change: every count, status and statistic is exactly as before). An unrecognized code is an application error (exit 1), and so is any code marked **Emitted, never selectable** in the classification table above (issue #8552); a valid code this run never emits is a no-op. Repeatable `--fail-on-diagnostic <code>` CLI flag overrides it. See "Grading a recovered diagnostic as inconclusive" above. |
 | `options.osdi_preload`   | array\<string or {pdk_relative}\>   | Issue #2513. Compiled OSDI (Verilog-A) shared libraries to load with `pre_osdi`, emitted in declared order at the top of the generated `.control` block. `$VAR`/`~` expand; relative paths resolve against the request file's directory. Each must exist (checked before any corner runs; exit 1 otherwise). Refused for `backend: "remote"`/`"batch"` unless `options.stage_model_inputs` is `true` — except runner-resolved entries (literal `$PDK_ROOT/<rel>` or under `models.pdk_root`, issue #3819), which are forwarded unchecked — and always for `engine: "xyce"`. Defaults to unset (no `pre_osdi` lines — the deck is unchanged). See "OSDI (Verilog-A) model preload" above. |
-| `options.stage_model_inputs` | boolean       | Issue #2668. For `backend: "remote"`/`"batch"`, upload `models.lib`, per-section corner libraries and `options.osdi_preload` binaries — with their full `.include`/file-bearing `.lib` closure — and point the worker request at the staged copies. Defaults to `false` (models resolve on the runner image, unchanged). A non-boolean is an application error (exit 1); no effect on `local`/`local-parallel`. See "Staging the request's model inputs" above. |
+| `options.stage_model_inputs` | boolean       | Issue #2668. For `backend: "remote"`/`"batch"`, upload `models.lib`, per-section corner libraries and `options.osdi_preload` binaries — with their full `.include`/file-bearing `.lib` closure — and point the worker request at the staged copies. String `$PDK_ROOT/<rel>` (or `${PDK_ROOT}/<rel>`) and under-`models.pdk_root` OSDI entries are **not** staged: the runner resolves them, and klt names each one (issue #11825); use the `{"pdk_relative": …}` object to stage the file. Defaults to `false` (models resolve on the runner image, unchanged). A non-boolean is an application error (exit 1); no effect on `local`/`local-parallel`. See "Staging the request's model inputs" above. |
 | `options.pdk_revision`   | string            | Issue #5325. Caller-asserted PDK revision/stamp for a run with `options.stage_model_inputs` on an off-host backend; echoed as `environment.pdk_revision_asserted` (`{value, scope: "caller-asserted"}`), separate from the worker-observed `worker_environment.pdk`. The value is **validated on every run** — a non-string, empty or whitespace-only value is an application error (exit 1) whatever the backend and whether or not staging is on — but it is only *echoed* by a run that actually stages model inputs off-host; on any other run (staging off, or a `local`/`local-parallel` backend) a valid value is **accepted and ignored**, exactly as `options.stage_model_inputs` itself is a no-op on-host, and the report carries no `pdk_revision_asserted` field. Unset: no field. Issue #5593: on the `batch` backend, a declared value additionally yields the advisory `environment.pdk_revision_comparison` (see "Staging the request's model inputs" above) whenever a worker stamp is readable — matched by `stamp_sha256`, the `SOURCES` revision token or the `open_pdks <token>` revision line carrying it when it is the whole value (issue #10978), `mismatch` otherwise, `not_comparable` without a readable stamp; it never changes the run's outcome. |
 | `options.ngspice_binary` | string            | Issue #2423. Explicit `ngspice` binary name or path, overriding `$KLT_NGSPICE_BINARY` and the bare `ngspice` name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. Only read for `engine: "ngspice"` (the default) — see "Which ngspice binary is run" above. |
 | `options.save_mode`      | string            | Issue #2732. `"all"` (default; omitted means the same) keeps the generated `save all`; `"netlist"` suppresses it so the netlist's own `.save` cards decide the resident vector set, and the caller owns measurement/waveform coverage. Any other value (including `null`) is an application error (exit 1); an explicit value is refused for `engine: "xyce"`. Off-host workers must include this implementation. See "Opting out: `options.save_mode`" above. |

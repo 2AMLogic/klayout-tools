@@ -119,6 +119,30 @@ def _run_cli_json(capsys, request_path: str, def_path: str, *extra: str) -> dict
     return json.loads(capsys.readouterr().out)
 
 
+def test_cli_forwards_the_request_via_pad_bound_to_the_merge(
+    tmp_path, monkeypatch, capsys
+):
+    """Issue #11779: ``--from-def`` honours ``via_pad_max_placements`` while
+    merging its private snapshot of the DEF."""
+    request_path, def_path = _build_env(tmp_path, monkeypatch)
+    _fail_if_openroad_invoked(monkeypatch)
+    request = json.loads(Path(request_path).read_text(encoding="utf-8"))
+    request["via_pad_max_placements"] = 7
+    Path(request_path).write_text(json.dumps(request), encoding="utf-8")
+    merge = place_and_route_merge_only._merge_def_to_gds
+    bounds = []
+
+    def _record(**kwargs):
+        bounds.append(kwargs["via_pad_max_placements"])
+        return merge(**kwargs)
+
+    monkeypatch.setattr(place_and_route_merge_only, "_merge_def_to_gds", _record)
+
+    _run_cli_json(capsys, request_path, def_path)
+
+    assert bounds == [7]
+
+
 def test_cli_merge_only_runs_no_openroad_and_reports_repairs(
     tmp_path, monkeypatch, capsys
 ):

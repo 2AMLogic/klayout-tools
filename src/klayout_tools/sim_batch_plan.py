@@ -383,7 +383,8 @@ def preflight_batch_request(
     ``remote.hosts`` (its own, or ``--hosts``) sizes the assessed job: its
     largest shard, not the whole request as one job (issue #8011). Dry runs
     and attaches skip the environment default for launch capacity waits.
-    When supplied, ``plan_out`` receives the set member's unit/shard summary."""
+    When supplied, ``plan_out`` receives the set member's unit/shard summary,
+    its ``warnings`` including the runner-resolved OSDI entries (#11825)."""
     from . import sim_commands
     from .sim import (
         _prepare_sim_request,
@@ -392,6 +393,7 @@ def preflight_batch_request(
         with_pdk_root_override,
     )
     from .sim_decks_batch import preflight_deck_member
+    from .sim_osdi_settle import disclose_runner_resolved_osdi
     from .sim_request_overrides import (
         _with_capacity_wait_override,
         _with_max_units_override,
@@ -468,10 +470,15 @@ def preflight_batch_request(
     )
     if plan_out is not None:
         warning = job_ceiling.get("warning")
+        osdi_notices = disclose_runner_resolved_osdi(
+            resolved.osdi_runner_environment,
+            resolved.stage_model_inputs,
+            dry_run=True,
+        )
         plan_out.update(
             unit_count=len(points),
             shard_count=hosts,
-            warnings=[warning] if warning else [],
+            warnings=([warning] if warning else []) + osdi_notices,
         )
     return job_ceiling
 
