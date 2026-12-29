@@ -384,3 +384,114 @@ def test_closing_a_sweep_releases_pardiso_even_after_an_error():
         raise RuntimeError("boom")
     sweep.close()
     assert phases == [-1]
+
+
+@pytest.mark.parametrize("build", [None, "0" * 16])
+def test_runs_of_more_than_one_solver_build_are_refused(compare, recorded, build):
+    results = copy.deepcopy(recorded)
+    results["mom"]["grounded_oxide/fine"]["solver_fingerprint"] = build
+    with pytest.raises(ValueError, match="solver builds"):
+        compare["cross_check"](results)
+
+
+def test_only_shunt_solves_may_be_carried_over_from_another_build(compare, recorded):
+    carried = {n for n, r in recorded["mom"].items() if "reused_from_fingerprint" in r}
+    assert carried == {"wafer/shunt_panel5", "wafer/shunt_panel2p5"}
+    # A solve by the recorded build agrees with the carried samples.
+    (direct,) = recorded["mom"]["wafer/direct_panel_fine"]["points"]
+    shunt = recorded["mom"]["wafer/shunt_panel2p5"]["points"]
+    point = next(p for p in shunt if p["frequency_hz"] == direct["frequency_hz"])
+    assert point["shunt_admittance_s"] == pytest.approx(
+        direct["shunt_admittance_s"], rel=1e-9
+    )
+    results = copy.deepcopy(recorded)
+    results["mom"]["grounded_oxide/fine"]["reused_from_fingerprint"] = "0" * 16
+    with pytest.raises(ValueError, match="must be solved"):
+        compare["cross_check"](results)
+
+
+def test_a_rerun_by_another_solver_build_is_never_mixed_in(compare, recorded, tmp_path):
+    out = tmp_path / "comparison.json"
+    out.write_text(json.dumps(recorded))
+    other = "0" * 16
+
+    # A composed run from another build than its anchors saves nothing.
+    composed = {**recorded["mom"]["wafer/fine"], "solver_fingerprint": other}
+    before = out.read_text()
+    with pytest.raises(ValueError, match="was not computed from the anchors"):
+        compare["save"](out, "mom", "wafer/fine", composed)
+    assert out.read_text() == before
+
+    # A direct run from another build drops every run of the recorded one.
+    direct = {
+        **recorded["mom"]["wafer/direct_panel_fine"],
+        "solver_fingerprint": other,
+    }
+    compare["save"](out, "mom", "wafer/direct_panel_fine", direct)
+    saved = json.loads(out.read_text())
+    assert list(saved["mom"]) == ["wafer/direct_panel_fine"]
+    assert saved["fem"] == recorded["fem"]
+    assert "cross_check" not in saved
+
+
+def test_staging_never_writes_to_the_supplied_checkout(compare, tmp_path):
+    checkout = tmp_path / "geode-fem"
+    keep = checkout / "examples/spiral_two_port/keep.txt"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("mine")
+    # `--work` set to the checkout's parent would stage inside the input.
+    with pytest.raises(ValueError, match="pass another --work"):
+        compare["build_driver"](checkout, tmp_path)
+    assert keep.read_text() == "mine"
+
+
+def test_staging_replaces_only_its_own_directory(compare, tmp_path, monkeypatch):
+    keep = tmp_path / "work/geode-fem/examples/spiral_two_port/keep.txt"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("mine")
+
+    class Done:
+        stdout = compare["GEODE_FEM_COMMIT"]
+
+    monkeypatch.setattr(compare["subprocess"], "run", lambda *a, **k: Done())
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    build = compare["build_driver"]
+    with pytest.raises(ValueError, match="was not staged by this script"):
+        build(tmp_path / "input", tmp_path / "work")
+    assert keep.read_text() == "mine"
+
+    # What it staged itself it may stage again.
+    keep.unlink()
+    keep.parent.rmdir()
+    for _ in range(2):
+        build(tmp_path / "input", tmp_path / "work")
+    assert (keep.parent / "Cargo.toml").is_file()
+
+
+def test_the_fem_materials_follow_the_stackup(compare, recorded, monkeypatch):
+    """A change to `driver.STACKUP` reaches the FEM mesh, and marks the
+    recorded FEM runs as made from another stackup."""
+    np = pytest.importorskip("numpy")
+    import fem_mesh
+    import spiral_mom
+
+    driver = spiral_mom._driver()
+    winding, wafer, oxide = copy.deepcopy(driver.STACKUP)
+    winding["conductivity_S_per_m"] = 4.0e7
+    wafer.update(conductivity_S_per_m=5000.0, permittivity=11.0, z0_um=-500.0)
+    oxide["permittivity"] = 4.1
+    driver.STACKUP = [winding, wafer, oxide]
+    monkeypatch.setattr(spiral_mom, "_driver", lambda: driver)
+
+    args = fem_mesh.parser().parse_args(["--stack", "wafer", "--out", "unused"])
+    domain = fem_mesh._Domain(args)
+    assert domain.floor == -500.0
+    assert domain.inputs["winding_conductivity_s_per_m"] == 4.0e7
+    # One tetrahedron below `z = 0` and one above it.
+    corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)]
+    materials = fem_mesh._materials(
+        np.array(corners, dtype=float), np.array([[0, 1, 2, 3], [0, 1, 2, 4]]), domain
+    )
+    assert materials == {"eps_r": [11.0, 4.1], "sigma_s_per_m": [5000.0, 0.0]}
+    with pytest.raises(ValueError, match="another stackup"):
+        compare["cross_check"](recorded)

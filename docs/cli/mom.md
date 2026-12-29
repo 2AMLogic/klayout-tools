@@ -1220,9 +1220,9 @@ Touchstone comments); numbers in `docs/design/mom-validation.md`.
 spiral at (-30, -30) µm and ground its (0, 0) µm terminal. On the recorded
 mesh study, `klt mom` puts the self-resonant frequency 8.4% below geode-fem
 over the ground plane and 8.2% below it over the conductive wafer. Distributing
-the shunt along the path reduces this difference. The Q peak is 7.3% high over
-the ground plane and 2.6% high over the wafer. Its frequency is respectively
-8.1% low and 4.1% high. The lumped shunt and the omission of conductor
+the shunt along the path reduces this difference. The Q peak is 7.4% high over
+the ground plane and 2.9% high over the wafer. Its frequency is respectively
+8.2% low and 4.5% high. The lumped shunt and the omission of conductor
 current crowding partly offset one another in Q.
 See the [comparison and numerical error estimates](../design/mom-validation.md#the-independent-solver-comparison-of-the-two-port-result),
 the [shunt finding](https://github.com/2AMLogic/klayout-tools/issues/11946)

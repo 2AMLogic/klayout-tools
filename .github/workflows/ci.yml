@@ -2154,6 +2154,7 @@ jobs:
           uv run --frozen --extra dev --group numerical pytest \
             tests/test_ir_solver_numpy_crosscheck.py \
             tests/test_mom_winding_two_port_comparison.py::test_fem_drives_the_outer_sheet_and_shorts_the_inner_one \
+            tests/test_mom_winding_two_port_comparison.py::test_the_fem_materials_follow_the_stackup \
             -vv --capture=tee-sys \
             | tee /tmp/numpy-crosscheck-pytest.log
 

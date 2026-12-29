@@ -4,7 +4,16 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+from helpers.mom_winding_fixtures import (
+    CONDUCTIVITY_S_PER_M,
+    THICKNESS_UM,
+    WIDTH_UM,
+)
 
 #: The geode-fem revision the recorded runs were built against (0.10.0).
 GEODE_FEM_COMMIT = "5ef7b05cf5139813aefa822c802340ef565c4f6f"
@@ -13,16 +22,14 @@ STACKS = ("grounded_oxide", "wafer")
 
 QUANTITIES = ("q_peak", "q_peak_frequency_hz", "srf_hz", "l_1ghz_h")
 
-#: Conductor: 5.8e7 S/m (1.75e-8 ohm m), 2 x 2 um.
-SIGMA_WINDING_S_PER_M = 1.0 / 1.75e-8
 
-WIDTH_UM = THICKNESS_UM = 2.0
+def surface_resistance_ohm(sigma_s_per_m: float) -> float:
+    """The FEM walls' surface resistance: the one whose uniform current gives
+    `klt mom`'s DC resistance per length, `perimeter / (sigma * area)`."""
+    return (2e-6 * (WIDTH_UM + THICKNESS_UM)) / (
+        sigma_s_per_m * WIDTH_UM * THICKNESS_UM * 1e-12
+    )
 
-#: The FEM walls' surface resistance: the one whose uniform current gives
-#: `klt mom`'s DC resistance per length, `perimeter / (sigma * area)`.
-SURFACE_RESISTANCE_OHM = (2e-6 * (WIDTH_UM + THICKNESS_UM)) / (
-    SIGMA_WINDING_S_PER_M * WIDTH_UM * THICKNESS_UM * 1e-12
-)
 
 Z0_OHM = 50.0
 
@@ -30,7 +37,7 @@ Z0_OHM = 50.0
 PATH_UM = 660.0
 
 #: Its DC resistance, ohm.
-R_DC_OHM = PATH_UM * 1e-6 / (SIGMA_WINDING_S_PER_M * WIDTH_UM * THICKNESS_UM * 1e-12)
+R_DC_OHM = PATH_UM * 1e-6 / (CONDUCTIVITY_S_PER_M * WIDTH_UM * THICKNESS_UM * 1e-12)
 
 #: Mesh steps shrinking more slowly than this are not extrapolated.
 MAX_RATIO = 0.8

@@ -66,7 +66,11 @@ uv run --extra dev --with gmsh==5.0.0 --with numpy --with scipy --with mkl \
     --geode-fem-dir ~/GitHub/geode-fem
 ```
 
-`--only <run>` re-runs one run and `--out` writes another file. On one CPU
+`--only <run>` re-runs one run and `--out` writes another file. A record
+holds `klt mom` runs of one solver build: saving a run from another build
+drops the rest, which then need re-running. `--work <dir>` keeps the geode-fem
+clone; the script refuses to stage inside `--geode-fem-dir`, or over a driver
+directory it did not create. On one CPU
 core a medium FEM mesh takes a few minutes and the finest about half an hour
 and 4 GB (geode-fem's own direct check at the medium mesh, 7 GB); run the FEM
 presets one at a time.

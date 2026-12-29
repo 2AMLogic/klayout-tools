@@ -26,21 +26,22 @@ def _driver():
     return module
 
 
+def solver_fingerprint() -> str:
+    """Which `klt_mom_native` is loaded: the digest of the Rust sources it was
+    built from."""
+    import klt_mom_native
+
+    return klt_mom_native.__source_fingerprint__
+
+
 def mom_stackup(stack: str) -> list[dict[str, Any]]:
     """`driver.STACKUP`, or the same winding over a ground plane at `z = 0`."""
     driver = _driver()
 
     if stack == "wafer":
         return driver.STACKUP
-    return [
-        driver.STACKUP[0],
-        {
-            "z0_um": 0.0,
-            "z1_um": driver.OXIDE_TOP_UM,
-            "permittivity": 3.9,
-            "ground_plane": True,
-        },
-    ]
+    winding, _, oxide = driver.STACKUP
+    return [winding, {**oxide, "ground_plane": True}]
 
 
 def _run_mom(
@@ -60,7 +61,7 @@ def _run_mom(
     spec.write_text(
         json.dumps(
             {
-                "background_permittivity": 3.9,
+                "background_permittivity": driver.STACKUP[-1]["permittivity"],
                 "segment_size_um": segment_um,
                 "frequencies_hz": frequencies_hz,
                 **spec_keys,
@@ -240,6 +241,13 @@ def run_mom_preset(name: str, work: Path, results: dict[str, Any]) -> dict[str, 
             # What this run is computed from: `save` refuses it if the
             # record's anchors have changed by the time it is written.
             digests = anchor_digests(results, preset)
+            for anchor in digests:
+                made_by = results["mom"][anchor].get("solver_fingerprint")
+                if made_by != solver_fingerprint():
+                    raise ValueError(
+                        f"{anchor} was solved by another klt_mom_native build;"
+                        " run it again first"
+                    )
             evaluate = composed_evaluator(
                 preset,
                 results["mom"][preset["substrate_from"]]["points"],
@@ -252,7 +260,7 @@ def run_mom_preset(name: str, work: Path, results: dict[str, Any]) -> dict[str, 
             evaluate = line_evaluator(evaluate)
         points = sample(evaluate)
     print(f"[klt mom] {name}: {len(points)} samples, {time.monotonic() - start:.0f}s")
-    run = {"preset": preset}
+    run = {"preset": preset, "solver_fingerprint": solver_fingerprint()}
     if digests:
         run["anchors_sha256"] = digests
     return {**run, "points": points}

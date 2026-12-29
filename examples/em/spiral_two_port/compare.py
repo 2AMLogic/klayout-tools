@@ -45,8 +45,8 @@ from spiral_runs import (
     GEODE_FEM_COMMIT,
     MOM_ANCHOR_RUNS,
     MOM_RUNS,
-    SURFACE_RESISTANCE_OHM,
     Z0_OHM,
+    surface_resistance_ohm,
 )
 from spiral_summary import (
     check_comparable,
@@ -76,6 +76,9 @@ _DRIVER_SRC = _DIR / "geode_driver"
 
 _RESULTS = _DIR / "comparison.json"
 
+#: Marks a driver directory this script staged, and so may replace.
+_STAGE_MARKER = ".staged-by-compare"
+
 
 def driver_sha256(root: Path = _DRIVER_SRC) -> str:
     """Digest of the local FEM driver's manifest and Rust sources."""
@@ -94,8 +97,15 @@ def mesh_source_sha256() -> str:
 
 def build_driver(geode_fem_dir: Path, work: Path) -> Path:
     """Stage the driver in a scratch clone of geode-fem at the recorded
-    revision (`work / "geode-fem"`, reused when it exists) and build it."""
+    revision (`work / "geode-fem"`, reused when it exists) and build it.
+
+    `geode_fem_dir` itself is never written to, and an existing driver
+    directory is replaced only if an earlier run staged it."""
     checkout = work / "geode-fem"
+    if checkout.resolve().is_relative_to(geode_fem_dir.resolve()):
+        raise ValueError(
+            f"{checkout} is inside {geode_fem_dir}; pass another --work directory"
+        )
     if not checkout.exists():
         subprocess.run(
             [
@@ -125,8 +135,17 @@ def build_driver(geode_fem_dir: Path, work: Path) -> Path:
     if head != GEODE_FEM_COMMIT:
         raise ValueError(f"{checkout} is at {head}, not {GEODE_FEM_COMMIT}")
     staged = checkout / "examples" / "spiral_two_port"
-    shutil.rmtree(staged, ignore_errors=True)
-    shutil.copytree(_DRIVER_SRC, staged)
+    if staged.exists():
+        if not (staged / _STAGE_MARKER).is_file():
+            raise ValueError(
+                f"{staged} was not staged by this script; move it or pass another"
+                " --work directory"
+            )
+        shutil.rmtree(staged)
+    # Marked first, so an interrupted copy can still be replaced.
+    staged.mkdir(parents=True)
+    (staged / _STAGE_MARKER).touch()
+    shutil.copytree(_DRIVER_SRC, staged, dirs_exist_ok=True)
     target = Path(os.environ.get("CARGO_TARGET_DIR") or checkout / "target")
     subprocess.run(
         ["cargo", "build", "--release", "-j", "2", "-p", "spiral_two_port"],
@@ -142,6 +161,8 @@ def run_fem_preset(name: str, binary: Path, work: Path) -> dict[str, Any]:
     import fem_solve
 
     preset = FEM_RUNS[name]
+    inputs = fem_mesh.stack_inputs(preset["stack"])
+    surface_ohm = surface_resistance_ohm(inputs["winding_conductivity_s_per_m"])
     mesh_path, system = work / "mesh.json", work / "system.bin"
     argv = ["--out", str(mesh_path)]
     for key, value in preset.items():
@@ -159,7 +180,7 @@ def run_fem_preset(name: str, binary: Path, work: Path) -> dict[str, Any]:
             "--mesh",
             str(mesh_path),
             "--surface-resistance-ohm",
-            repr(SURFACE_RESISTANCE_OHM),
+            repr(surface_ohm),
             "--port-resistance-ohm",
             repr(Z0_OHM),
             "--export",
@@ -222,6 +243,7 @@ def run_fem_preset(name: str, binary: Path, work: Path) -> dict[str, Any]:
     stats.pop("assemble_seconds")
     run = {
         "preset": preset,
+        "stack_inputs": inputs,
         "driver_sha256": driver_sha256(),
         "mesh_sha256": mesh_source_sha256(),
         "geode_fem_commit": GEODE_FEM_COMMIT,
@@ -243,9 +265,10 @@ def missing_runs(results: dict[str, Any]) -> list[str]:
 def save(out: Path, side: str, name: str, run: dict[str, Any]) -> None:
     """Add one run to `out`, under a lock so concurrent replays can share it.
 
-    A replaced anchor run drops the composed runs made from it, which then
-    count as missing. A composed run made from anchors that `out` no longer
-    holds is refused, and `out` is left as it was."""
+    A replaced anchor run drops the composed runs made from it, and a `klt mom`
+    run drops those of every other solver build; dropped runs count as
+    missing. A composed run made from anchors that `out` does not hold, from
+    the same build, is refused, and `out` is left as it was."""
     from klayout_tools._file_lock import lock_writer
 
     fd = os.open(out.with_name(f".{out.name}.lock"), os.O_RDWR | os.O_CREAT, 0o644)
@@ -253,10 +276,15 @@ def save(out: Path, side: str, name: str, run: dict[str, Any]) -> None:
         lock_writer(fd)
         results = json.loads(out.read_text()) if out.exists() else {}
         results.setdefault(side, {})[name] = run
-        stale = stale_runs(results)
-        if name in stale:
+        if name in stale_runs(results):
             raise ValueError(f"{name} was not computed from the anchors in {out}")
-        for other in stale:
+        if side == "mom":
+            build = run.get("solver_fingerprint")
+            for other, old in list(results["mom"].items()):
+                if old.get("solver_fingerprint") != build:
+                    del results["mom"][other]
+                    print(f"dropped {other}: another solver build made it")
+        for other in stale_runs(results):
             del results["mom"][other]
             print(f"dropped {other}: its anchors changed, run it again")
         if not missing_runs(results):

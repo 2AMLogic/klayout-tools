@@ -3,7 +3,8 @@
 
 The winding is the `klt mom` fixture's own boxes
 (`tests/helpers/mom_winding_fixtures.py`), removed from the volume so that
-its walls carry the surface impedance. Two stacks:
+its walls carry the surface impedance. Layer heights and materials are read
+from the stackup `klt mom` is given (`stack_inputs`). Two stacks:
 
 - `grounded_oxide`: a perfect ground plane at `z = 0`, permittivity 3.9
   above it. Both solvers represent the ports' return path exactly.
@@ -36,19 +37,37 @@ from typing import Any, NamedTuple
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from spiral_mom import mom_stackup  # noqa: E402
+from spiral_runs import STACKS  # noqa: E402
+
 from helpers.mom_winding_fixtures import (  # noqa: E402
     THICKNESS_UM,
     WIDTH_UM,
     _tiled_spiral_boxes,
 )
 
-OXIDE_EPS = 3.9
-WAFER_EPS = 11.9
-WAFER_SIGMA_S_PER_M = 1.0e4
-WAFER_UM = 750.0
-#: The winding occupies `z = 3..5 um`.
-Z0_UM, Z1_UM = 3.0, 3.0 + THICKNESS_UM
-STACKS = ("grounded_oxide", "wafer")
+
+def stack_inputs(stack: str) -> dict[str, Any]:
+    """`stack`'s layer heights and materials, as `klt mom` is given them: the
+    winding, the oxide above `z = 0` and the substrate below it (if any)."""
+    inputs: dict[str, Any] = {"substrate": None}
+    for layer in mom_stackup(stack):
+        z_um = [layer["z0_um"], layer["z1_um"]]
+        if "conductor" in layer:
+            inputs["winding_z_um"] = z_um
+            inputs["winding_conductivity_s_per_m"] = layer["conductivity_S_per_m"]
+            continue
+        inputs["substrate" if layer["z1_um"] <= 0.0 else "oxide"] = {
+            "z_um": z_um,
+            "eps_r": layer["permittivity"],
+            "sigma_s_per_m": layer.get("conductivity_S_per_m", 0.0),
+        }
+    return inputs
+
+
+#: The winding's `z` extent, the same over either reference.
+Z0_UM, Z1_UM = stack_inputs("wafer")["winding_z_um"]
 
 
 def footprint() -> list[tuple[float, float, float, float]]:
@@ -86,7 +105,8 @@ class _Domain:
         self.cy = 0.5 * (min(b[1] for b in self.boxes) + max(b[3] for b in self.boxes))
         self.half, self.top = args.box_half_um, args.box_top_um
         self.wafer = args.stack == "wafer"
-        self.floor = -WAFER_UM if self.wafer else 0.0
+        self.inputs = stack_inputs(args.stack)
+        self.floor = self.inputs["substrate"]["z_um"][0] if self.wafer else 0.0
         first, last = self.boxes[0], self.boxes[-1]
         start = _Sheet((first[0], first[1]), (first[0], first[3]))
         end = _Sheet((last[0], last[1]), (last[2], last[1]))
@@ -125,7 +145,7 @@ def _geometry(occ, domain: _Domain) -> None:
     volumes, _ = occ.cut([(3, air)], winding)
     volumes = list(volumes)
     if domain.wafer:
-        below = occ.addBox(x, y, domain.floor, 2 * half, 2 * half, WAFER_UM)
+        below = occ.addBox(x, y, domain.floor, 2 * half, 2 * half, -domain.floor)
         volumes.append((3, below))
     sheets = [
         sheet([(*s.lo, 0), (*s.hi, 0), (*s.hi, Z0_UM), (*s.lo, Z0_UM)])
@@ -248,9 +268,22 @@ def _faces(nodes, tets, domain: _Domain) -> dict[str, Any]:
     }
 
 
+def _materials(nodes, tets, domain: _Domain) -> dict[str, list[float]]:
+    """Each tetrahedron's permittivity and conductivity, by its side of
+    `z = 0`."""
+    import numpy as np
+
+    below = nodes[tets][:, :, 2].mean(axis=1) < 0.0
+    oxide = domain.inputs["oxide"]
+    substrate = domain.inputs["substrate"] or oxide
+    return {
+        key: np.where(below, substrate[key], oxide[key]).tolist()
+        for key in ("eps_r", "sigma_s_per_m")
+    }
+
+
 def build(args: argparse.Namespace) -> dict[str, Any]:
     import gmsh
-    import numpy as np
 
     domain = _Domain(args)
     gmsh.initialize()
@@ -265,12 +298,10 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     nodes, tets = _tetrahedra(gmsh)
     gmsh.finalize()
 
-    in_wafer = nodes[tets][:, :, 2].mean(axis=1) < 0.0
     return {
         "nodes": nodes.tolist(),
         "tets": tets.tolist(),
-        "eps_r": np.where(in_wafer, WAFER_EPS, OXIDE_EPS).tolist(),
-        "sigma_s_per_m": np.where(in_wafer, WAFER_SIGMA_S_PER_M, 0.0).tolist(),
+        **_materials(nodes, tets, domain),
         **_faces(nodes, tets, domain),
         "port1_um": list(domain.driven.center_um),
         "port_width_um": domain.driven.width_um,
