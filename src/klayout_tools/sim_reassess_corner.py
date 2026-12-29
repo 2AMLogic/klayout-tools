@@ -31,6 +31,7 @@ from . import (
     sim_convergence_retry,
     sim_homotopy,
     sim_noise_spectrum,
+    sim_on_absent,
     sim_stepping_narration,
     sim_values_artifact,
     sim_waveform_artifact,
@@ -184,7 +185,9 @@ def _split_post_grade(
 
     DC lint is computed from the request by the live producer. Its code
     overlaps genuine measurement failures, so match its entire diagnostic.
-    The old inconclusive marker is itself an output of grading.
+    The grading markers -- the old inconclusive one, and the unevaluated
+    one an opted-in absent measurement earned (issue #11903) -- are themselves
+    outputs of grading, dropped here so _settle recomputes them.
     """
     from . import sim
 
@@ -196,13 +199,27 @@ def _split_post_grade(
         sim.CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",
     }
+    markers = {
+        sim.INCONCLUSIVE_DIAGNOSTIC_CODE,
+        sim_on_absent.UNEVALUATED_DIAGNOSTIC_CODE,
+    }
     for index, diag in enumerate(diagnostics):
         code = diag.get("code")
-        if code == sim.INCONCLUSIVE_DIAGNOSTIC_CODE:
-            return diagnostics[:index], diagnostics[index + 1 :]
+        if code in markers:
+            # The markers are adjacent at the window's end, in grading order.
+            return diagnostics[:index], _after_markers(diagnostics[index:], markers)
         if code in post_codes or diag in lint or _artifact_warning(diag):
             return diagnostics[:index], diagnostics[index:]
     return diagnostics[:], []
+
+
+def _after_markers(
+    diagnostics: list[dict[str, Any]], markers: set[str]
+) -> list[dict[str, Any]]:
+    for index, diag in enumerate(diagnostics):
+        if diag.get("code") not in markers:
+            return diagnostics[index:]
+    return []
 
 
 def _artifact_warning(diag: dict[str, Any]) -> bool:
@@ -368,7 +385,8 @@ def _settle(
     )
     if recovered:
         sim._downgrade_stepping_diagnostics(window, bool(specs), analysis_kind)
-    corner["status"] = sim._grade_corner(window, results, disqualifying)
+    absent = sim_on_absent.unevaluated(specs, results)
+    corner["status"] = sim._grade_corner(window, results, disqualifying, absent)
     corner["diagnostics"] = window
     for diagnostic in post:
         if (

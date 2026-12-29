@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from helpers.batch_status_fakes import missing_until_launched
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, job_upload_of
 from klayout_tools import sim, sim_batch_transport
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
@@ -240,8 +240,9 @@ def _serve_uploaded_contracts(monkeypatch):
 
     def serve(argv, timeout_s):
         joined = " ".join(argv)
-        if joined.endswith("/job.json --only-show-errors"):
-            uploaded[job_id_of(argv[-2])] = Path(argv[-3]).read_text()
+        if pair := job_upload_of(argv):
+            source, key = pair
+            uploaded[job_id_of(key)] = Path(source).read_text()
         result = transport(argv, timeout_s)
         if joined.endswith("/job.json -") and job_id_of(argv[-2]) in uploaded:
             return fake_completed(uploaded[job_id_of(argv[-2])])

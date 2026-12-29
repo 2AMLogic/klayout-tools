@@ -7,7 +7,11 @@ from contextlib import contextmanager
 import pytest
 
 from helpers.batch_memory_fakes import deck_fleet_read
-from helpers.subprocess_fakes import fake_completed, stub_subprocess_run
+from helpers.subprocess_fakes import (
+    fake_completed,
+    job_upload_of,
+    stub_subprocess_run,
+)
 from klayout_tools import sim_batch as sb
 from klayout_tools import (
     sim_batch_observer,
@@ -17,7 +21,7 @@ from klayout_tools import (
 )
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_cancel import withdrawal_state
-from test_sim_batch import _config, _FakeClock, _status
+from test_sim_batch import _config, _FakeClock, _status, job_id_of
 from test_sim_batch_fleet_status import AT, instance, inventory
 from test_sim_decks import write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet, _request
@@ -342,8 +346,8 @@ def test_queued_split_shard_never_submits_after_set_returns(
             pause("launch")
             return fake_completed(returncode=75, stderr="capacity refused")
         if "--only-show-errors" in argv:
-            if argv[-2].endswith("/job.json"):
-                uploads.append(argv[-2].split("/")[-2])
+            if pair := job_upload_of(argv):
+                uploads.append(job_id_of(pair[1]))
             return fake_completed()
         return deck_fleet_read(argv, {})
 
