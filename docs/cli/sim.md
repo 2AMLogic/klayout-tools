@@ -1520,6 +1520,8 @@ deck run" below for the supported backends and per-unit recovery. An
 explicit flag or
 request field is never overridden —
 pass `--backend local` to keep a multi-corner run on the host on purpose.
+A one-unit run that stepped back from `batch` ignores `--wait-for-capacity`
+and says so (see that flag below).
 
 `$KLT_SIM_BACKEND` was introduced in `klt` **0.7.0** (the first tag that
 reads it). An older client never reads the variable, so `KLT_SIM_BACKEND=batch`
@@ -3710,7 +3712,8 @@ made. Things worth knowing:
   over** the request field (`--wait-for-capacity 0` forces a single attempt even
   if the request asks for a wait). It applies to the blocking path and to
   `--submit-only`; an invalid value is refused before any S3 write, like the
-  request field. It requires the `batch` backend and is refused with `--attach`,
+  request field. It requires the `batch` backend (with the one-unit exception
+  below) and is refused with `--attach`,
   `--job-status`; with `--batch-set` it is applied to every member request and
   coexists with `--capacity-retries`. It applies to deck-list requests too. On expiry the run fails with the existing `batch_no_capacity` /
   `batch_concurrency_cap` code. `--submit-only`'s reported `request_sha256`
@@ -3718,6 +3721,19 @@ made. Things worth knowing:
   submission-only `batch.capacity_wait_s` and `batch.max_concurrent_jobs`
   (they never change what a shard computes), so a shard map submitted with
   `--wait-for-capacity` still attaches without repeating it.
+  **One unit under a `batch` host default**
+  ([#11793](https://github.com/2AMLogic/klayout-tools/issues/11793)): when
+  `$KLT_SIM_BACKEND=batch` chose the backend and the single-unit rule kept one
+  corner or one deck on this host (with or without `--resume`), the flag is
+  ignored instead of refused, so a harness can pass it on every call. The run
+  exits as it would without the flag. Its report carries an `info`
+  `capacity_wait_ignored` entry in `diagnostics[]` and stderr has a
+  `klt sim: note:` line; pass `--backend batch` to send the unit to the fleet.
+  A bad value is still refused. So is the flag on every other `local` run: an
+  explicit `--backend local` or `request.backend`, and a host default that
+  stepped back for another reason (`engine: "xyce"`, `request.adapt`, a
+  host-local `options.osdi_preload`, `netlist_overrides`, or `--resume` of a
+  multi-unit local checkpoint).
 - **`$KLT_BATCH_CAPACITY_WAIT_S`** ([#9930](https://github.com/2AMLogic/klayout-tools/issues/9930))
   is the environment-wide default for the budget: a block harness that
   drives `klt sim` from many repositories sets it once per environment

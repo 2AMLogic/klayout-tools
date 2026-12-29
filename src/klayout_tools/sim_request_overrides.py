@@ -11,9 +11,13 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import sim_closure_paths
+from . import _warn, sim_closure_paths
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
+
+#: Report-level ``diagnostics[]`` code: ``--wait-for-capacity`` was ignored
+#: because the single-unit rule kept the run local (issue #11793).
+CAPACITY_WAIT_IGNORED_CODE = "capacity_wait_ignored"
 
 
 def _with_max_units_override(
@@ -248,6 +252,20 @@ def refuse_unsupported_submit_only(
         raise SimError(f"--submit-only {reason}", code=SUBMIT_ONLY_UNSUPPORTED_CODE)
 
 
+def refuse_deck_flag_conflicts(
+    dry_run: bool, submit_only: bool, attach_job_id: str | None, hosts: int | None
+) -> None:
+    """Refuse the flag combinations a deck-list request has no meaning for."""
+    if dry_run and (submit_only or attach_job_id is not None):
+        raise SimError("--dry-run cannot be combined with --submit-only or --attach")
+    if hosts is not None and hosts != 1:
+        raise SimError(
+            "--hosts/remote.hosts sharding is not supported for "
+            "deck-list requests -- one off-host job runs the whole deck "
+            "list across its own worker pool (options.max_workers)"
+        )
+
+
 def refuse_sharded_deck_submit(hosts: int | None) -> None:
     """Deck lists stay one job; only corner requests shard (#5281)."""
     from .sim_batch_async import SUBMIT_ONLY_UNSUPPORTED_CODE
@@ -261,11 +279,28 @@ def refuse_sharded_deck_submit(hosts: int | None) -> None:
 
 
 def _check_capacity_wait_applies(
-    capacity_wait_s: Any, backend: str, attach_job_id: Any
-) -> None:
-    """Refuse ``--wait-for-capacity`` where it has nothing to wait for."""
+    capacity_wait_s: Any,
+    backend: str,
+    attach_job_id: Any,
+    pre_yield: str | None = None,
+    units: int = 1,
+) -> list[dict[str, Any]]:
+    """Refuse ``--wait-for-capacity`` where it has nothing to wait for.
+
+    The exception (issue #11793) is a one-unit run that the single-unit rule
+    moved from a ``batch`` host default to ``local``. The caller did not choose
+    ``local``, so the flag is ignored and the returned list holds the note for
+    the report's ``diagnostics[]``. It is empty otherwise.
+
+    ``pre_yield`` is the backend before that rule was applied (``None`` where
+    another rule may also move the run) and ``units`` the run's unit count.
+    An explicit choice is never moved, so it is refused as before.
+    """
     if capacity_wait_s is None:
-        return
+        return []
+    single_unit = units == 1 and pre_yield == "batch" and backend == "local"
+    if single_unit and attach_job_id is None:
+        return [_ignored_capacity_wait_note(capacity_wait_s)]
     if backend != "batch":
         raise SimError(
             f"--wait-for-capacity requires backend 'batch' (got '{backend}')"
@@ -275,3 +310,29 @@ def _check_capacity_wait_applies(
             "--wait-for-capacity cannot be combined with --attach: attach "
             "launches nothing, so there is no capacity to wait for"
         )
+    return []
+
+
+def _ignored_capacity_wait_note(capacity_wait_s: Any) -> dict[str, Any]:
+    """The ``diagnostics[]`` entry for an ignored wait, also said on stderr.
+    A bad value is still refused, by the resolver ``batch`` runs apply."""
+    from .sim_batch import resolve_capacity_wait_s
+
+    resolve_capacity_wait_s({"capacity_wait_s": capacity_wait_s})
+    message = (
+        "--wait-for-capacity ignored: the single-unit rule ran this one-unit "
+        "request locally instead of on the $KLT_SIM_BACKEND=batch host default; "
+        "pass --backend batch to send it to the fleet"
+    )
+    _warn.warn(f"klt sim: note: {message}")
+    return {"severity": "info", "code": CAPACITY_WAIT_IGNORED_CODE, "message": message}
+
+
+def with_report_notes(
+    report: dict[str, Any], notes: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Append ``notes`` to ``report["diagnostics"]``, leaving the report alone
+    when there is nothing to say."""
+    if notes:
+        report["diagnostics"] = [*(report.get("diagnostics") or []), *notes]
+    return report

@@ -509,9 +509,11 @@ from .sim_request_overrides import (
     _with_capacity_wait_override,
     _with_forwarded_budget,
     refuse_corner_only_flags,
+    refuse_deck_flag_conflicts,
     refuse_sharded_deck_submit,
     refuse_unsupported_submit_only,
     with_forwarded_max_workers,
+    with_report_notes,
 )
 from .sim_request_overrides import (
     _with_max_concurrent_override as _with_max_concurrent_override,
@@ -1642,23 +1644,19 @@ def _dispatch_deck_request(
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
     resolving the backend as for corners (flag > request > host default)
     and refusing corner-only flags by name."""
-    resolved_backend, from_host_default = resolve_backend(backend, request)
-    if resolved_backend not in SUPPORTED_BACKENDS:
+    host_backend, from_host_default = resolve_backend(backend, request)
+    if host_backend not in SUPPORTED_BACKENDS:
         source = f" (from ${BACKEND_ENV})" if from_host_default else ""
         raise SimError(
-            f"unsupported backend '{resolved_backend}'{source} "
+            f"unsupported backend '{host_backend}'{source} "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    # A deck request's engine is always ngspice (plan_deck_units
-    # enforces it), so the host-default's ngspice-only condition holds. A
-    # single deck is one unit: like a one-corner request it stays local
-    # under a host default rather than waiting on a Spot instance -- unless
-    # a required PDK match (issue #9399) keeps it on batch, or is refused.
+    # A deck request's engine is always ngspice (plan_deck_units enforces it).
+    # One deck stays local under a host default, like a one-corner request,
+    # unless a required PDK match (issue #9399) keeps it on batch (or refuses).
     resolved_backend = yield_host_default_backend(
-        resolved_backend,
-        sim_batch_pdk.allow_backend_fallback(
-            request, resolved_backend, from_host_default
-        ),
+        host_backend,
+        sim_batch_pdk.allow_backend_fallback(request, host_backend, from_host_default),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
     # Validate detached deck submissions before dispatching a job or shard map.
@@ -1677,17 +1675,12 @@ def _dispatch_deck_request(
     # Issue #5378: the split knobs fold into `request.batch` for a deck list.
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
-    _check_capacity_wait_applies(capacity_wait_s, resolved_backend, attach_job_id)
+    notes = _check_capacity_wait_applies(
+        capacity_wait_s, resolved_backend, attach_job_id, host_backend
+    )
     # Issue #4543: folded in and validated before any S3 write; #9944 passes it on.
     request = _with_capacity_wait_override(request, capacity_wait_s)
-    if dry_run and (submit_only or attach_job_id is not None):
-        raise SimError("--dry-run cannot be combined with --submit-only or --attach")
-    if hosts is not None and hosts != 1:
-        raise SimError(
-            "--hosts/remote.hosts sharding is not supported for "
-            "deck-list requests -- one off-host job runs the whole deck "
-            "list across its own worker pool (options.max_workers)"
-        )
+    refuse_deck_flag_conflicts(dry_run, submit_only, attach_job_id, hosts)
     if resume is None:
         resume = attach_job_id is None and bool(
             sim_errors.request_options(request).get("resume")
@@ -1743,7 +1736,9 @@ def _dispatch_deck_request(
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only, request_dir
     )
-    return sim_list_report.scope_list_outdir(report, outdir, request_dir)
+    return with_report_notes(
+        sim_list_report.scope_list_outdir(report, outdir, request_dir), notes
+    )
 
 
 @dataclass(frozen=True)
@@ -1785,6 +1780,7 @@ class _ResolvedSimRequest:
     mismatch_sensitivity: Any
     netlist_path: Any
     netlist_source: Any
+    pre_yield: Any
     ngspice_binary: Any
     ngspice_init_lines: Any
     ngspice_options: Any
@@ -2459,6 +2455,7 @@ def _prepare_sim_request(
     # so it stays rejected, mirroring the existing `hosts > 1` + `remote`
     # restriction above rather than inventing a new error shape.
     offhost_before_yield = backend in OFFHOST_BACKENDS
+    pre_yield = None if netlist_overrides_report else backend
     backend = sim_batch_complete.resume_yield(
         backend, backend_from_host_default, resume, artifacts_dir, len(corner_points)
     )
@@ -2532,6 +2529,7 @@ def _prepare_sim_request(
         mismatch_sensitivity=sensitivity_plan,
         netlist_path=netlist_path,
         netlist_source=netlist_source,
+        pre_yield=pre_yield,
         ngspice_binary=ngspice_binary,
         ngspice_init_lines=ngspice_init_lines,
         ngspice_options=ngspice_options,
@@ -2954,7 +2952,9 @@ def _run_sim_corners(
         submit_only,
         collect_partial,
     )
-    _check_capacity_wait_applies(capacity_wait_s, backend, attach_job_id)
+    report_warnings += _check_capacity_wait_applies(
+        capacity_wait_s, backend, attach_job_id, resolved.pre_yield, len(corner_points)
+    )
 
     # Issue #2668: stage the complete job closure once, before any backend
     # runs; see `_preflight_staged_model_inputs` for the rationale.
