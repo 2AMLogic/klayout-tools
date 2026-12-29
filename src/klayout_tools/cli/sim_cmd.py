@@ -40,9 +40,9 @@ from ..env_provenance import render_path_field
 from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
-from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
+from . import _sim_portable
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_check_models_cmd import reject_stray_pdk
 from .sim_check_models_cmd import run as _run_check_models
@@ -181,9 +181,8 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
     except (SimError, OutputLockError) as exc:
         return emit_sweep_error(exc, args)
 
-    report = portable_batch_report(
-        report, enabled=getattr(args, "portable_paths", False), backend=args.backend
-    )
+    printer = _sim_portable.text_printer(_print_text, args, report)
+    report = _sim_portable.apply(report, args)
     if (
         write_failure := _write_report_out(report, args, implicit_outdir=True)
     ) is not None:
@@ -202,7 +201,6 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
         return EXIT_PASS
 
     deck_mode = report.get("mode") in ("decks", "commands")
-    printer = _print_text
     if deck_mode:
         renderer = (
             _print_deck_text if report["mode"] == "decks" else _print_commands_text

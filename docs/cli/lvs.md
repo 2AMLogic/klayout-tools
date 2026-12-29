@@ -2082,6 +2082,10 @@ When `counts.pins.layout` is smaller than expected, inspect `warnings` and
 on a pin-label layer, `warnings` lists the layer/datatype pairs where text
 was actually drawn. For example, a SKY130 layout whose li1 labels are on
 67/10 can select that purpose with `"label_layers": {"metal0": [67, 10]}`.
+Spelling that override `metal1` instead would re-point a role whose
+conductor the layout never draws — `metal0` is the level `contact` lands on
+— and `warnings` then names the role, the override and the absent conductor
+(issue #11715; see "Reading names off a different label purpose" below).
 Text inside an instance does not establish that the top cell has port text.
 Under `"klayout-runset"` there is no curated deck to point at another
 purpose: the runset's own text layers decide, and a compared top with no
@@ -6491,6 +6495,24 @@ under `sg13cmos5l`, whose default is `.pin` (datatype 2):
   "reference": { "netlist": "schematic.spice", "top": "TOP" }
 }
 ```
+
+`metal<i>` is indexed from the level the deck's `contact` lands on, not from
+the PDK's own metal names: `metal0` is that first level (`Metal1` on the IHP
+decks, `li1` on sky130) and `metal1` the level above it, so `metal1` is
+**not** necessarily the PDK's `Metal1`. A `metal<i>` override whose
+conductor the layout never draws anywhere under the selected top cell cannot
+take effect — its text has no metal to bind to — and it also silences the
+"no text on the deck's pin label layers" notice, since the overridden layer
+joins the set that notice scans. So `warnings` names the override itself
+(issue #11715; `klt extract` emits the same entry with its own flag):
+
+```
+layout.label_layers re-points label role 'metal1' to 67/10, but that role's conductor 68/20 draws no shape under 'TOP', so the override reads no net name. Metal roles are indexed from the level `contact` lands on: metal0 is 67/20 on this deck (issue #11715)
+```
+
+The entry is advisory: it never changes `status`, `mismatches` or the pin
+counts, and `--check --rerun` leaves it out of the comparison so a report
+committed before it existed reruns as `match`.
 
 - **Extraction-only.** It needs `layout.file` + `layout.deck`. Given with the
   pre-extracted `layout.netlist` shape it is an application error rather

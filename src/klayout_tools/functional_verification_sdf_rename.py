@@ -43,6 +43,7 @@ from __future__ import annotations
 import os
 import re
 
+from . import sdf_syntax
 from ._text import read_text as _read_text
 
 #: One SDF hierarchical path token: escaped characters or anything that is
@@ -58,8 +59,8 @@ _SDF_INTERCONNECT_RE = re.compile(
     r"(\(INTERCONNECT\s+)" + _SDF_PATH_TOKEN + r"(\s+)" + _SDF_PATH_TOKEN
 )
 
-#: The ``(DIVIDER <char>)`` header.
-_SDF_DIVIDER_RE = re.compile(r"\(DIVIDER\s+(\S+?)\)")
+#: The ``(DIVIDER <char>)`` header, searched for in comment-masked text.
+_SDF_DIVIDER_RE = re.compile(r"\(\s*DIVIDER\s+([^\s()]+)\s*\)", re.IGNORECASE)
 
 #: A Verilog escaped identifier: a backslash, then everything up to the
 #: terminating whitespace.
@@ -70,8 +71,10 @@ _VERILOG_SIMPLE_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
 def _sdf_divider(text: str) -> str:
-    """The SDF's ``DIVIDER`` character (SDF's default, ``.``, when absent)."""
-    match = _SDF_DIVIDER_RE.search(text)
+    """The SDF's ``DIVIDER`` character (SDF's default, ``.``, when absent),
+    with any whitespace or comments inside the header, as Icarus reads it. A
+    commented-out or quoted header is not one."""
+    match = _SDF_DIVIDER_RE.search(sdf_syntax.mask_syntax(text))
     return match.group(1) if match else "."
 
 
@@ -103,6 +106,27 @@ def _sdf_component_is_unresolvable(component: str, divider: str) -> bool:
     escaped ``.`` (under any divider) or an escaped occurrence of the file's
     own divider."""
     return "\\." in component or ("\\" + divider) in component
+
+
+def _sdf_escaped_identifier(instance: str, divider: str) -> str | None:
+    """The Verilog name of an SDF ``INSTANCE`` that is one escaped identifier
+    -- a single path component spelled with ``\\`` escapes, such as
+    ``u_blk\\/_1_`` or ``q_reg\\[0\\]``, which Icarus resolves as it does a
+    plain name (verified live on Icarus 13.0, in an ``INSTANCE`` and in an
+    ``INTERCONNECT`` endpoint alike) -- or ``None`` for any other spelling:
+    one without an escape, one with an unescaped ``divider`` (a hierarchical
+    path), one Icarus mis-splits (:func:`_sdf_component_is_unresolvable`),
+    under a divider that is not one character, or a malformed one (a
+    backslash escaping nothing)."""
+    if (
+        "\\" not in instance
+        or len(divider) != 1
+        or _sdf_component_is_unresolvable(instance, divider)
+        or len(_split_sdf_path(instance, divider)) != 1
+    ):
+        return None
+    name = re.sub(r"\\(.)", r"\1", instance)
+    return None if "\\" in name else name
 
 
 def _sdf_unresolvable_pin_tokens(text: str) -> list[str]:

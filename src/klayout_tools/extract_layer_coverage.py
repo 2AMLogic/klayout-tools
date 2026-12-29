@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -34,26 +35,34 @@ def capture_layout_coverage(
     top: kdb.Cell,
     deck: ExtractionDeck,
     label_scope: str | None = None,
+    *,
+    label_layers: Mapping[str, tuple[int, int] | None] | None = None,
 ) -> None:
     """Fill ``target`` -- ``klt lvs``'s ``ignored_layers``/``warnings``/
     ``substrate_net`` coverage block -- for the stream under ``top``; a no-op
     for ``None``. ``warnings`` carries the "top cell has no label text"
-    notice and, under ``label_scope="top"`` (issue #9298), the disclosure
+    notice, the issue #11715 entries for ``label_layers`` overrides whose
+    conductor the hierarchy never draws (``label_layers``, the request's own
+    mapping), and under ``label_scope="top"`` (issue #9298) the disclosure
     that extraction is flat and named nets from top-cell labels alone."""
     if target is None:
         return
     import klayout.db as kdb
 
-    from .extract_label_scope import LABEL_SCOPE_TOP, flat_extraction_notice
+    from .extract_label_scope import (
+        LABEL_SCOPE_TOP,
+        dangling_label_override_warnings,
+        flat_extraction_notice,
+    )
 
-    label_layers = {deck.well_label, deck.poly_label, *deck.metal_labels}
+    label_layers_in_use = {deck.well_label, deck.poly_label, *deck.metal_labels}
     text_layers = set()
     for index in layout.layer_indexes():
         if next(top.shapes(index).each(kdb.Shapes.STexts), None) is not None:
             info = layout.get_info(index)
             text_layers.add((info.layer, info.datatype))
     warnings = []
-    if text_layers and not text_layers.intersection(label_layers):
+    if text_layers and not text_layers.intersection(label_layers_in_use):
         pairs = ", ".join(
             f"{layer}/{datatype}" for layer, datatype in sorted(text_layers)
         )
@@ -61,6 +70,11 @@ def capture_layout_coverage(
             f"Top cell '{top.name}' has no text on the deck's pin label layers. "
             f"Text is drawn on {pairs}. Check layout.label_layers."
         )
+    warnings.extend(
+        dangling_label_override_warnings(
+            layout, top, deck, label_layers, flag="layout.label_layers"
+        )
+    )
     if label_scope == LABEL_SCOPE_TOP:
         warnings.append(
             flat_extraction_notice(layout, top, deck, flag="layout.label_scope")
