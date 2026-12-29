@@ -10,6 +10,7 @@ means neither is still running.
 from __future__ import annotations
 
 import errno
+import inspect
 import json
 import os
 import signal
@@ -272,7 +273,7 @@ def test_launcher_progress_names_each_pid_or_why_it_cannot(fleet):
 
 # The launcher was not read as gone, and has exited by the time it is killed.
 def test_fleet_teardown_kills_past_a_pid_gone_at_the_kill(tmp_path, monkeypatch):
-    teardown = harness.fleet._get_wrapped_function()(tmp_path)
+    teardown = inspect.unwrap(harness.fleet)(tmp_path)
     fake = next(teardown)
     sleeper = subprocess.Popen(["sleep", "300"])
     (fake.root / "pids.job-1").write_text(f"{_NO_PID} {sleeper.pid}")
@@ -289,7 +290,7 @@ def test_fleet_teardown_lets_a_permission_error_through(tmp_path, monkeypatch):
     def refuse(pid, signum):
         raise PermissionError(errno.EPERM, "not ours")
 
-    teardown = harness.fleet._get_wrapped_function()(tmp_path)
+    teardown = inspect.unwrap(harness.fleet)(tmp_path)
     (next(teardown).root / "pids.job-1").write_text(str(_NO_PID))
     monkeypatch.setattr(harness, "os", SimpleNamespace(kill=refuse))
     with pytest.raises(PermissionError):
