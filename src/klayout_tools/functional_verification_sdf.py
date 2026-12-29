@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import cache
 from typing import Any
 
@@ -70,6 +70,10 @@ from .functional_verification_sdf_instance import (
     _find_gate_level_module,
     _load_sdf_scope_context,
     _non_ansi_gate_level_chunk,
+)
+from .functional_verification_sdf_module_index import (
+    _VERILOG_MODULE_CHUNK_TEMPLATE,
+    _VerilogModuleIndex,
 )
 from .functional_verification_sdf_rename import (
     _sdf_divider,
@@ -1216,12 +1220,6 @@ def _drop_sdf_zero_delay_alias_port_interconnects(
 # place to fail loudly, never silently remove a real delay.
 # --------------------------------------------------------------------------- #
 
-#: A ``module <name> ... endmodule`` block for a *named* cell, matched
-#: non-greedily so the first ``endmodule`` closes it. Used by
-#: :func:`_sdf_cell_model_is_physical_only` to find a destination instance's
-#: model text among the run's own sources.
-_VERILOG_MODULE_CHUNK_TEMPLATE = r"\bmodule\s+{name}\b.*?\bendmodule\b"
-
 #: Any declaration that disqualifies a model from being "physical-only".
 #: ``specify`` identifies timing declared by the cell model. An
 #: ``output``/``inout`` declaration also disqualifies the model because
@@ -1234,27 +1232,28 @@ _VERILOG_TIMING_CAPABLE_RE = re.compile(r"\b(?:specify|output|inout)\b")
 _VERILOG_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
 
 
-def _sdf_cell_model_is_physical_only(cell: str, source_texts: list[str]) -> bool:
+def _sdf_cell_model_is_physical_only(
+    cell: str, indexes: Sequence[_VerilogModuleIndex]
+) -> bool:
     """``True`` when every definition of Verilog module ``cell`` found in
-    ``source_texts`` declares no ``specify`` block, no ``output`` port, and
-    no ``inout`` port. These declarations identify a timing-empty model
-    for the physical-only drop (issue #2363).
+    ``indexes`` declares no ``specify`` block, no ``output`` port, and no
+    ``inout`` port. These declarations identify a timing-empty model for
+    the physical-only drop (issue #2363).
 
     ``False`` when no definition is found at all, and ``False`` the moment
     any definition is timing-capable. Both defaults are deliberate: this
     predicate only ever authorises *removing* an SDF entry, so every
     uncertainty has to resolve toward leaving the entry in place, where it
     fails loudly rather than silently disappearing.
+
+    One :class:`_VerilogModuleIndex` per source text, built once for every
+    cell by the caller (issue #11968): no text is read once per cell.
     """
-    pattern = re.compile(
-        _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(cell)), re.DOTALL
-    )
     found = False
-    for text in source_texts:
-        for chunk_match in pattern.finditer(text):
+    for index in indexes:
+        for chunk in index.chunks(cell):
             found = True
-            chunk = _VERILOG_COMMENT_RE.sub(" ", chunk_match.group(0))
-            if _VERILOG_TIMING_CAPABLE_RE.search(chunk):
+            if _VERILOG_TIMING_CAPABLE_RE.search(_VERILOG_COMMENT_RE.sub(" ", chunk)):
                 return False
     return found
 
@@ -1310,7 +1309,7 @@ def _collect_sdf_physical_only_instances(
     non-alias continuous assignments), none of which that deliberately
     narrow gate-level grammar models. The *cell models* are then classified
     by plain text scan (:func:`_sdf_cell_model_is_physical_only`), which is
-    exactly what that grammar cannot parse.
+    exactly what that grammar cannot parse, read once per source (issue #11968).
 
     Returns an empty set -- never raises -- whenever the instance list
     cannot be derived (see :func:`_find_gate_level_instances`): an empty
@@ -1322,13 +1321,14 @@ def _collect_sdf_physical_only_instances(
     """
     source_texts = _read_verilog_source_texts(source_paths)
     instances = _find_gate_level_instances(source_texts, hdl_toplevel)
+    indexes = [_VerilogModuleIndex(text) for text in source_texts]
 
     physical_only: dict[str, bool] = {}
     names: set[str] = set()
     for instance in instances:
         cell = str(instance["cell"])
         if cell not in physical_only:
-            physical_only[cell] = _sdf_cell_model_is_physical_only(cell, source_texts)
+            physical_only[cell] = _sdf_cell_model_is_physical_only(cell, indexes)
         if physical_only[cell]:
             names.add(str(instance["name"]))
     return names
