@@ -249,9 +249,9 @@ this document (and the code) win.
   a `--format text` dry run prints a `batch plan:` line with the unit count
   and planned job count. A top-level `diagnostics[]` carries the report-level
   pre-flight warnings the real run would report (`model_bin_range_preflight`,
-  `save_all_supersedes`, `supply_v_near_miss`, `model_option_excluded`), each
-  printed as a `diagnostic:` line by the text rendering; it is absent when
-  there is none (issue #10314).
+  `save_all_supersedes`, `supply_v_near_miss`, `model_option_excluded`,
+  `res_mismatch_offset`), each printed as a `diagnostic:` line by the text
+  rendering; it is absent when there is none (issue #10314).
 - `--fail-on-diagnostic` — grade any corner that emitted this diagnostic
   `code` as `status: "inconclusive"` rather than `pass`/`fail` ("the solve
   did not convincingly converge", reported as a distinct claim from "the
@@ -15513,6 +15513,24 @@ Put `exclude` at the top level of the request, alongside `corners`.
     terms are `gauss()` draws gated on `mm_ok`, while the plain `res_<corner>`
     and `res_typ_stat` sections include `resistors_mod.lib`, which pins them
     to the constant `1` (IHP-Open-PDK v0.3.0, 2026-12-08, #9479).
+    <a id="sg13g2-resistor-mismatch-offset"></a>
+    **The v0.3.0 resistor draws are not centred on the nominal value**
+    ([#11914](https://github.com/2AMLogic/klayout-tools/issues/11914)). They are
+    `gauss(1, 1, (mm_ok != 1 ? 0 : 1))` with `sw_mman=1`, so their mean is `1`,
+    not `0`: under a `res_*_mismatch` section, gated (`mm_ok=0`) and sampled
+    `rsil`/`rppd`/`rhigh` alike are centred at **+1 sigma** of `rsh`, `w` and
+    `l`, not at the `res_<corner>` value (the plain sections set `sw_mman=0`,
+    which leaves their constant `1`s unapplied). A delta against a nominal run
+    is therefore biased, with or without `monte_carlo.instances`. Measured on
+    ngspice-47 against `res_typ` with `mm_ok=0`: `rhigh` `w=0.5u l=0.96u` reads
+    3644 Ω instead of 3431 Ω (+6.2%), `rppd` `w=l=0.5u` +2.0% and `rsil`
+    `w=l=0.5u` +0.7%; 400 sampled `rhigh` of that size averaged 3663 Ω
+    (standard deviation 268 Ω). **IHP-Open-PDK v.0.4.0 changes the model**: the
+    section names stay, `resistors_mod_mismatch.lib` is gone, `resistors_mod.lib`
+    gates `sw_mman` on `mm_ok` and draws `agauss(0, 1, ...)`, and these
+    subcircuits default `mm_ok=0`. klt does not patch either model; it reports
+    `res_mismatch_offset` (see "Failure classification") when the model it reads
+    has the offset.
     `cornerCAP.lib` and `cornerHBT.lib` follow the same two-section pattern
     for two more families (#9494). `cap_typ_mismatch`, `cap_bcs_mismatch` and
     `cap_wcs_mismatch` include `capacitors_mod_mismatch.lib`, whose
@@ -16470,7 +16488,9 @@ because the PDKs differ structurally:
 - **ihp-sg13g2 — instance-parameter mode**
   ([#5487](https://github.com/2AMLogic/klayout-tools/issues/5487)). sg13g2 has
   no global switch to shadow: its `*_mismatch.lib` device subcircuits write
-  every term as `agauss(nom, sigma, (mm_ok != 1 ? 0 : 1))` and default
+  every term as `agauss(nom, sigma, (mm_ok != 1 ? 0 : 1))` (the v0.3.0 poly
+  resistors write `gauss(1, 1, ...)`, see the
+  [offset caveat](#sg13g2-resistor-mismatch-offset)) and default
   `mm_ok=1` *inside each subcircuit*, which shadows any enclosing `.param`.
   klt therefore rewrites the unselected instance's own line to carry
   `mm_ok=0` (replacing an `mm_ok=` already on the line rather than duplicating
@@ -16551,6 +16571,12 @@ under the plain `mos_tt` section. A gated instance's operating point can still
 move at the ~4e-9 relative level with what else is in the deck, so treat
 "within 1e-6 relative of the mismatch-off run", not exact equality, as the
 negative-control criterion.
+
+**That identity was measured on MOSFETs only.** It does not hold for the
+IHP-Open-PDK v0.3.0 poly resistors: `mm_ok=0` removes their spread but leaves
+them at [+1 sigma](#sg13g2-resistor-mismatch-offset), so an instance reported
+`randomised: false` (or a whole `negative_control` run) differs from the
+`res_<corner>` run. The report says so with `res_mismatch_offset`.
 
 **Verified on ngspice 46 with sky130A (2026-10-16, #3442).** Wrapping every
 `X` instance under `tt_mm` removed all spread (8/8 samples exactly `0.0`, the
@@ -18223,6 +18249,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `mismatch_scale_unreached_family` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5486](https://github.com/2AMLogic/klayout-tools/issues/5486)): `monte_carlo.mismatch_scale` on a scanned family (sg13g2) scales only the MOS mismatch sigmas, and the run also selected a `*_mismatch` section for another device family the netlist instantiates — `families`/`sections` name them. Their magnitudes are unscaled, so the run is not a clean control for them; select that family's plain (non-`_mismatch`) section via `corners.process` to switch it off instead. Absent for a switch family (sky130, gf180mcu) and when only `mos_*_mismatch` sections are selected. |
 | `mc_no_spread` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#9441](https://github.com/2AMLogic/klayout-tools/issues/9441)): `monte_carlo.vary` is `"mismatch"` or `"both"` and every sample of the named measurements is identical within each population (each `by_corner[]` row), so their `stddev` is `0` because nothing varied — typically the deck's model-level mismatch switch (`sw_stat_mismatch` on gf180mcu) stayed at its off default because no `mismatch_scale` was declared. `measurements` lists them (rollup order) and `mismatch_switch` is the family's switch (`null` for a family without one). Absent for `vary: "process"`, without a `monte_carlo` block, when any `by_corner[]` population of a measurement spreads (the pooled block is judged only when there are no rows), and when no population has `n >= 2` trusted samples. Never changes a status or the exit code. See "Monte Carlo statistics". |
 | `mc_frozen_stat_param` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#9655](https://github.com/2AMLogic/klayout-tools/issues/9655)): a static check, made once before any corner is dispatched and only when the request carries a `monte_carlo` block. The model-library closure the decks' `.lib <file> <section>` cards pull in (`models.lib` and the per-corner library refs, following `.include` and `.lib`) holds a `gauss(...)` or `agauss(...)` call with fewer than three top-level, comma-separated arguments — typically a PDK `*_stat` card that dropped the comma before its third argument (`gauss(p_norm, 0.0235  num_sigmas)`). ngspice accepts that two-argument form and evaluates it to the nominal value in every sample, so the parameter is never randomised, its contribution is missing from every reported sigma, and the status still reads `pass`. `calls[]` names every such call in the order the library walk meets them: `file` (`$PDK_ROOT/<relative>` inside the PDK, checkout-relative inside the request's checkout, else the basename — never a host directory), `line` (1-based physical line), `param` (the name the call is the value of, `null` when none), `function` (`gauss` or `agauss`) and `args` (the argument count); `message` spells out the first five. It reads arguments, not sampled values: a three-argument call whose deviation resolves to `0` is `mc_no_spread`'s to report, not this code's. Only the sections the request selects are read, a library this host cannot read contributes nothing, the request's own netlist is not scanned, a call that several selected sections reach is reported once, and the walk keeps the budget the `monte_carlo.instances` declaration scan has (128 files, 16 `.include`/`.lib` levels deep), so a call in a file past it is not seen. Never changes a status or the exit code; also present on `--dry-run`, which reads the same inputs. Absent without a `monte_carlo` block, so a plain run's report is unchanged. Additive: `schema_version` is unchanged. The cards are named, not fixed. See "Monte Carlo statistics". |
+| `res_mismatch_offset` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#11914](https://github.com/2AMLogic/klayout-tools/issues/11914)): a static check, made once before any corner is dispatched, with or without a `monte_carlo` block. A resistor mismatch model this run reads applies `r3_cmc` sigma counts (`sw_mman` not the literal `0`) and draws one or more of `nsmm_rsh`/`nsmm_w`/`nsmm_l` with `gauss`/`agauss` around a non-zero mean, so those resistors are centred off the nominal `res_<corner>` value: IHP-Open-PDK v0.3.0 behind every `res_*_mismatch` section, not v.0.4.0 (see [the offset caveat](#sg13g2-resistor-mismatch-offset)). `elements[]` names each element line once: `file` (spelled as for `mc_frozen_stat_param`, never a host directory), `line` (1-based physical line the element starts on), `subckt` (`null` outside one), `terms` (the off-centre parameters) and `mean` (the first one's mean, in sigma). Read from the `res_*_mismatch` sections the corners select (`models.lib` and the per-corner library refs), from the netlist and `models.param_file` with their includes, and from their own `.lib` cards naming such a section; no other section is walked, so a project section that pulls in `res_*_mismatch` itself is not followed, and neither are `decks` requests. A library this host cannot read contributes nothing, and a mean that is not a plain number is not judged. It says nothing about which instances the netlist holds. Never changes a status, an exit code, a simulation input or a measured value; also present on `--dry-run`. Additive: `schema_version` is unchanged. |
 | `process_leg_check` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5385](https://github.com/2AMLogic/klayout-tools/issues/5385)): two or more `corners.process` legs returned bit-identical values for every finite measurement at each supply/temperature, so they may not have been applied; `legs` lists the identical groups. Absent with one leg or when legs differ. The text output also prints a per-corner value table under each measurement (JSON already carries it in `corners[].measurements[]`). |
 | `batch_convergence_all_failed` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#6720](https://github.com/2AMLogic/klayout-tools/issues/6720)): every unit (at least two) of a `batch` run errored with `singular_matrix` or `nonconvergence`. The message quotes the worker-reported fields to compare against a `--backend local` run and names the one-corner canary; additive `unit_count` and `workers[]` (one per job or `fleet[]` shard: `fleet_index`, `capture`, `engine_build_comparison`, `ngspice_init` as `{source, sha256}`, `omp_num_threads`, `threads_per_worker`) carry the same values as the worker reported them, `null` where the report has no worker capture, never the client's values. Absent when any unit is ok, on any other backend and for other codes. A valid `options.fail_on_diagnostic` code, but a no-op (it never sits on a corner, so it matches none), like its report-level siblings. See "Transient convergence differs between local and batch". |
 | `batch_poll_timeout` | The corner's result was never observed: `batch.poll_timeout_s` elapsed with the job still non-terminal, or the job never published a `status.json` within 1800s (the message says it never started). The job may still be running on the fleet — this is what the client knows, not a claim the run failed. |
