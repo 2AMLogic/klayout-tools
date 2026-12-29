@@ -9014,29 +9014,28 @@ that many seconds for each corner in turn.
 
 #### Fleet image profile (`request.batch.image_profile`, issue #9421)
 
-Every job names the fleet's `heavy` image profile in its `job.json`. That
-image carries `openroad`; the default `sim` image does not, so before this
-field existed each unit failed on the runner — after a Spot instance had
-already been launched for it — with `could not launch openroad: ... No such
-file or directory`. The launcher reads the profile from `job.json` (`klt`
-passes no `--image-profile`), so it also overrides the routing
-`pdk_variant` would otherwise select, an `ihp-*` variant's included.
+Both supported profiles use the fleet's OpenROAD image. Each job's
+`job.json` names the selected profile, which takes precedence over the
+launcher's normal `pdk_variant` selection, including for `ihp-*` variants.
 
-| `request.batch.image_profile` | Result |
-| --- | --- |
-| omitted | `heavy` |
-| `"heavy"` | `heavy` |
-| anything else — `"sim"` and `"simlong"` included | Refused before any upload or launch with `batch_image_profile_invalid`, the message naming `request.batch.image_profile`. |
+| `request.batch.image_profile` | 2am fleet instances | Whole-job ceiling |
+| --- | --- | --- |
+| Omitted or `"heavy"` | Includes 16-vCPU `.4xlarge` instances | 7200 s (2 h), `BATCH_HEAVY_MAX_JOB_SECONDS` |
+| `"heavylong"` | 32-vCPU `.8xlarge` instances | 28800 s (8 h), `BATCH_HEAVYLONG_MAX_JOB_SECONDS` |
 
-The refusal is by profile name only: whether the published image actually
-carries OpenROAD is not knowable from this repo. The fleet's own vocabulary
-is the authority — `heavy` is the one profile 2am's `repo-script-submit.py`
-documents as "yosys, OpenROAD, klt" — and the other profiles that run that
-image (`heavylong`, `stage`) are not accepted here. The profile's own job
-ceiling (`BATCH_HEAVY_MAX_JOB_SECONDS` in the fleet config, 7200 s in 2am's)
-still clamps a job regardless of `request.batch.job_timeout_s`; a route
-expected to outlive it needs a fleet-side change, not a larger
-`job_timeout_s`.
+Set both fields in the request to allow the full eight hours.
+
+```json
+{"batch": {"image_profile": "heavylong", "job_timeout_s": 28800}}
+```
+
+`job_timeout_s` defaults to 14400 s (4 h), including on `heavylong`. The
+worker applies the lower of the job timeout and the profile ceiling. The
+client's default polling timeout allows for the job timeout plus provisioning.
+Selecting `heavylong` requires `BATCH_HEAVYLONG_MAX_JOB_SECONDS` in the
+`batch-fleet.env` beside the provision script. A missing or invalid ceiling, or an unsupported
+profile name (including `sim`, `simlong` and `stage`) raises
+`batch_image_profile_invalid` before upload or launch.
 
 The submit-side runner gates above read the **sim** image pointer. The
 heavy image publishes no pointer, so the job's own runner-side preflight is
@@ -9159,7 +9158,8 @@ the bucket, region and profile it resolves.
 **The manifest** is the only state the two sessions share, so a new session
 needs nothing but it and the request file. It holds `schema_version`, `job_id`,
 `bucket`, `region`, `jobs_prefix`, `launched_at`, `request` (the request's file
-name), `request_sha256`, `deck_content_hash`, `hdl_toplevel` and `target_stage`.
+name), `request_sha256`, `deck_content_hash`, `hdl_toplevel`, `target_stage`,
+`image_profile` and the requested `job_timeout_s` (`null` for the default).
 It lives under `.klt/place-and-route/`, which the upload excludes, and stays in
 place after collection (attaching again re-collects the same job). A submit that cannot
 write it fails with `par_manifest_write_failed`, naming the launched job id
@@ -9179,13 +9179,14 @@ values relative to the request directory using their real paths. Hash the
 UTF-8 bytes of `json.dumps(unit, sort_keys=True)` with SHA-256. This uses the
 original macro spellings before upload rewrites them to archive members.
 Changing the thread count, capacity wait, poll interval or job timeout leaves
-the digest unchanged. The manifest's bucket, region and jobs prefix must
-also match the attaching host's fleet config.
+the digest unchanged. Attach uses the saved profile and job timeout when
+the request omits them. Older manifests used `heavy`. An explicit profile,
+the bucket, region and jobs prefix must match the submitted job.
 
 | `error.code` | When |
 | --- | --- |
 | `par_async_unsupported` | Refused before anything is uploaded: `--submit-only` with `--attach`, `--job-status`, `--check`/`--rerun`, `--from-def` or `--resume`; either flag with a multi-corner `pdk.rebuild_corners`, `request.outputs.dir`, or a run that resolves to the local backend (an explicit `--backend local`, or a host-default `$KLT_SIM_BACKEND=batch` keeping a single unit local: pass `--backend batch`); `--attach` or `--job-status` with `--wait-for-capacity` (they launch nothing); `--job-status` with a local backend. |
-| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, or names a job id outside `[A-Za-z0-9._-]`. |
+| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, `image_profile` or `job_timeout_s`, or names a job id outside `[A-Za-z0-9._-]`. |
 | `par_manifest_mismatch` | The request's `request_sha256` or the resolved fleet config differs from the manifest's. |
 | `par_manifest_write_failed` | The job launched but its manifest could not be written. |
 | `batch_poll_timeout` | `--attach` waited out `request.batch.poll_timeout_s`; the job may still finish and the manifest stays valid, so attach again later. |
@@ -9208,7 +9209,7 @@ place-and-route` returns, whether or not the route passed, and once more when
 the harness ends the job at its ceiling: the harness runs the command under
 `timeout`, whose `TERM` reaches the job's shell as well as `klt`, and the
 shell copies the tree before it exits. A route that outlives the lower of the
-profile's ceiling ([`BATCH_HEAVY_MAX_JOB_SECONDS`](#fleet-image-profile-requestbatchimage_profile-issue-9421))
+[selected profile's ceiling](#fleet-image-profile-requestbatchimage_profile-issue-9421)
 and `request.batch.job_timeout_s` therefore still uploads what it had written
 so far:
 

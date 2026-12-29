@@ -101,6 +101,7 @@ def test_opt_in_controls_the_uploaded_job_and_ceiling(request_on_fleet):
     "value",
     [
         "heavy",
+        "heavylong",
         "lean",
         "kicad",
         "radiant",
