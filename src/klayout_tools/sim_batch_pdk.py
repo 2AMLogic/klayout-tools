@@ -241,8 +241,10 @@ def require_expected_stamp(
     ``models.pdk_expect`` pin and no PDK stamp on this host (issue #11852),
     whose units would all be ``pdk_stamp_not_comparable`` after the job ran.
     Staging is checked first, since no pin would help it. A truthy ``attach``
-    refuses nothing: it collects a job already run and fails closed in
-    grading. A truthy ``submit_only`` skips only the no-stamp check: the
+    refuses nothing here: it collects a job already run and fails closed in
+    grading, and a shard map attach that still has to launch a shard calls
+    :func:`require_gradable_launch` there. A truthy ``submit_only`` skips only
+    the no-stamp check: the
     collector may hold a pin or an install, but it grades the same request,
     so staging stays refused."""
     if attach or not require_pdk_match_requested(request):
@@ -259,6 +261,23 @@ def require_expected_stamp(
             "variant installed on this host with a readable SOURCES or "
             ".pdk-store.json"
         )
+
+
+def require_gradable_launch(request: dict[str, Any]) -> None:
+    """The check a ``--attach <shard map>`` makes before it launches a shard an
+    interrupted submit left unstarted (issue #11965). Only staging is
+    refused: as under ``--submit-only``, a later collector may hold a pin or
+    an install."""
+    if not require_pdk_match_requested(request):
+        return
+    try:
+        _refuse_staged_model_inputs(request)
+    except SimError as exc:
+        raise SimError(
+            f"{exc}. The shard was already submitted and no recovery instance "
+            "was launched; --attach <shard map> --collect-partial collects the "
+            "launched shards and leaves this one unstarted"
+        ) from exc
 
 
 def _refuse_staged_model_inputs(request: dict[str, Any]) -> None:

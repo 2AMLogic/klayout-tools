@@ -15034,11 +15034,15 @@ than reporting a stamp comparison. The refusal applies with the gate from
 `models.pdk_expect` pin, under `--dry-run` and `--resume`, and to a
 `--batch-set` member (the whole set is refused). Unlike the no-stamp case,
 `--submit-only` is refused too: the collecting invocation grades the same
-request, so nothing it could hold would satisfy the gate. `--attach` is not
-refused. To grade the revision that ran, unset `options.stage_model_inputs`;
-to run your own model files, drop the gate and compare the staged-file
-digests in `worker_environment.staged_model_comparison`. Deck-list requests
-are not affected: they never stage.
+request, so nothing it could hold would satisfy the gate. An `--attach` that
+only collects is not refused. One that would have to launch a shard, because
+an interrupted submit left it unstarted, is: no instance is launched for it,
+its job ID stays in the shard map, and `--attach <shard map> --collect-partial`
+still collects the launched shards. To grade the revision that ran, unset
+`options.stage_model_inputs`; to run your own model files, drop the gate and
+compare the staged-file digests in
+`worker_environment.staged_model_comparison`. Both mean a new submission.
+Deck-list requests are not affected: they never stage.
 
 **Deck-list requests.** The policy is the submitter's: it is never sent to
 the worker, and `--submit-only` grades nothing — the check runs when the job
