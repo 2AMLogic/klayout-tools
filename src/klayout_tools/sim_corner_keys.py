@@ -111,9 +111,11 @@ def warn_unknown_remote_keys(request: dict[str, Any]) -> list[str]:
     """Put :func:`remote_key_warnings` on stderr, so a real run says it too, and
     return them. Under ``--format json`` a run that ends in the error envelope
     (perhaps after its job was submitted) carries them in ``error.warnings``."""
+    warnings = remote_key_warnings(request)
+    if not warnings:  # a quiet library run must not load the CLI and klayout.db
+        return warnings
     from .cli._stdout_encoding import escaped  # ``cli`` imports this module
 
-    warnings = remote_key_warnings(request)
     for warning in warnings:
         _warn.warn(f"klt sim: warning: {escaped(warning)}", retain=warning)
     return warnings

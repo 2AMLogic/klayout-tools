@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -336,3 +338,32 @@ def test_command_list_hint_offers_no_cap():
     request = {"commands": [], "remote": {"max_units_per_job": 1}}
 
     assert remote_key_warnings(request) == [_ONE_JOB_CAP]
+
+
+_QUIET_DRY_RUN = """
+import sys
+from klayout_tools import sim
+
+assert "klayout_tools.cli" not in sys.modules
+assert sim.run_sim(sys.argv[1], dry_run=True)["status"] == "valid"
+assert "klayout_tools.cli" not in sys.modules
+"""
+
+
+@pytest.mark.parametrize("extra", [{}, {"remote": {"hosts": 1}}])
+def test_quiet_library_dry_run_does_not_load_the_cli(tmp_path, extra):
+    """A fresh process: importing ``cli`` costs seconds and over 100 MiB."""
+    _write_body(tmp_path)
+    request = {
+        "backend": "local",
+        "netlist": "body.spice",
+        "analysis": {"kind": "tran", "args": "1n 1u"},
+        **extra,
+    }
+    path = str(_write_request(tmp_path, request))
+
+    run = subprocess.run(
+        [sys.executable, "-c", _QUIET_DRY_RUN, path], capture_output=True, text=True
+    )
+
+    assert run.returncode == 0, run.stderr
