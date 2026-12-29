@@ -33,6 +33,7 @@ from typing import Any, ParamSpec, TypeVar
 from ._broken_pipe import print_diagnostic
 from .remote_launcher import _signal_handlers_install, _signal_handlers_restore
 from .sim_batch_contract import BatchClientInterrupted
+from .sim_batch_observer import ignore_phase
 
 #: Seconds a stopped launcher's process group has between SIGTERM and SIGKILL:
 #: 2am's provisioner releases its reservation from an EXIT trap.
@@ -213,20 +214,38 @@ def interrupted_fields() -> dict[str, bool]:
 
 
 def interruptible(launch: Callable[..., Any]) -> Callable[..., Any]:
-    """``launch(config, job_id, ...)`` for ``klt sim``: an interrupt ends the
-    launcher and is reported on stderr with the job id."""
+    """Stop the launcher on interrupt and report recovery for its job ID.
+
+    Once ``launching`` is recorded, only a refusal or a skipped launch
+    rules out a paid attempt reaching the fleet.
+    """
 
     @functools.wraps(launch)
-    def _launch(config: Any, job_id: str, **kwargs: Any) -> Any:
+    def _launch(
+        config: Any,
+        job_id: str,
+        *,
+        on_phase: Callable[[str], None] = ignore_phase,
+        **kwargs: Any,
+    ) -> Any:
+        phase = "submitted"
+
+        def record_phase(state: str) -> None:
+            nonlocal phase
+            on_phase(state)
+            phase = state
+
         def describe(name: str) -> str:
+            outstanding = phase not in ("submitted", "launch_refused", "launch_skipped")
+            recovery = _recovery(job_id, outstanding=outstanding)
             return (
-                f"client terminated by {name} while launching job {job_id} "
-                f"(region {config.region}); {_recovery(job_id)}"
+                f"client terminated by {name} for job {job_id} "
+                f"(region {config.region}). {recovery}"
             )
 
         try:
             with interrupts(describe, job_id):
-                return launch(config, job_id, **kwargs)
+                return launch(config, job_id, on_phase=record_phase, **kwargs)
         except BatchClientInterrupted as exc:
             report_interrupt(job_id, exc)
             raise
@@ -246,17 +265,23 @@ def run(
     return _run_launcher(argv, timeout_s, env)
 
 
-def _recovery(job_id: str) -> str:
+def _recovery(job_id: str, *, outstanding: bool) -> str:
+    if not outstanding:
+        return "No launch is outstanding."
     return (
-        "the launcher is stopped. The job may or may not have launched: check "
+        "The launcher is stopped. The job may or may not have launched: check "
         f"klt sim --job-status {job_id}, withdraw it with klt sim --cancel {job_id}"
     )
 
 
-def _interrupted(job_id: str, signum: int, *, started: bool) -> BatchClientInterrupted:
+def _interrupted(
+    job_id: str, signum: int, *, started: bool, paid: bool = True
+) -> BatchClientInterrupted:
     name = signal.Signals(signum).name
     kind = BatchClientInterrupted if started else LaunchNotStarted
-    detail = _recovery(job_id) if started else "its launcher was not started"
+    detail = _recovery(job_id, outstanding=started and paid)
+    if not started:
+        detail = f"its launcher was not started. {detail}"
     return kind(
         f"client terminated by {name}; job {job_id}: {detail}",
         job_id=job_id,
@@ -329,7 +354,12 @@ def _run_launcher(
     else:  # stopped from outside, or the supervisor itself died
         returncode = supervisor.returncode or -signal.SIGTERM
     if (signum := _stop_signum()) is not None and returncode != 0:
-        raise _interrupted(job_id, signum, started=kind != "not-started")
+        raise _interrupted(
+            job_id,
+            signum,
+            started=kind != "not-started",
+            paid="--apply" in argv,
+        )
     return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 

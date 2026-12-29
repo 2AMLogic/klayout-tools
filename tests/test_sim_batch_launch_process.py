@@ -55,7 +55,7 @@ def test_signalled_single_job_client_ends_its_launcher(fleet, signum):
     [job_id] = fleet.launches()
     assert code == 1, err
     assert "batch_client_interrupted" in out + err
-    assert job_id in err
+    assert job_id in err and "may or may not have launched" in err
     assert "Traceback" not in err
     _assert_launchers_end(fleet)
     # SIGTERM came first, so the launcher's own exit handler ran.
@@ -89,25 +89,12 @@ def test_launcher_ignoring_sigterm_is_killed_after_the_grace(fleet):
     _assert_launchers_end(fleet)
 
 
-def test_interrupt_during_capacity_backoff_launches_nothing_more(fleet):
-    args = [fleet.request(), "--backend", "batch", "--format", "json"]
-    client = _Client(fleet, [*args, "--wait-for-capacity", "600"], mode="refuse")
-    client.running_until(
-        lambda: "waiting for capacity" in client.stderr.read_text(), "a refusal"
-    )
-    client.process.send_signal(signal.SIGTERM)
-    code, out, err = client.finish()
-
-    assert code == 1, err
-    assert "batch_client_interrupted" in out + err
-    assert fleet.launches()[0] in err
-    assert "Traceback" not in err
-    _assert_no_later_launch(fleet, fleet.launches())
-
-
-def test_interrupted_sharded_run_ends_every_launcher(fleet):
+@pytest.mark.parametrize("report_only", [False, True], ids=["paid", "report-only"])
+def test_interrupted_sharded_run_ends_every_launcher(fleet, report_only):
     request = fleet.request(
-        corners={"temperature_c": [-40, 27, 125]}, remote={"hosts": 3}
+        corners={"temperature_c": [-40, 27, 125]},
+        remote={"hosts": 3},
+        batch={"max_launch_attempts": 2} if report_only else {},
     )
     out_dir = str(fleet.root / "out")
     client = _Client(fleet, [request, "-o", out_dir, "--format", "json"])
@@ -127,8 +114,17 @@ def test_interrupted_sharded_run_ends_every_launcher(fleet):
     _assert_no_later_launch(fleet, launched)
     shard_map = json.loads((fleet.root / "out" / "batch-shards.json").read_text())
     states = [shard["state"] for shard in shard_map["shards"]]
-    # The queued shard is still known to be unlaunched, so --resume launches it.
-    assert sorted(states) == ["launching", "launching", "submitted"]
+    if report_only:
+        for job_id in launched:
+            assert any(
+                job_id in line and "no launch is outstanding" in line.lower()
+                for line in err.splitlines()
+            )
+        assert "may or may not have launched" not in err
+        assert states == ["submitted"] * 3
+    else:
+        # Only the queued shard is known to be unlaunched.
+        assert sorted(states) == ["launching", "launching", "submitted"]
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])

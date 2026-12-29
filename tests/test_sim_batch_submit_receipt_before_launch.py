@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 
 import pytest
@@ -103,6 +104,38 @@ def test_the_receipt_names_the_job_before_the_paid_command(tmp_path, out, fleet)
     assert (final["job_id"], final["state"]) == (job_id, None)
     assert final["launched_at"]
     assert records(out) == []
+
+
+@pytest.mark.parametrize("submit_only", [False, True], ids=["blocking", "submit-only"])
+def test_sigterm_during_paid_launch_keeps_the_job_for_resume(
+    tmp_path, out, fleet, monkeypatch, submit_only
+):
+    path = corner_case(tmp_path)
+
+    def interrupt(_job_id):
+        assert callable(signal.getsignal(signal.SIGTERM))
+        signal.raise_signal(signal.SIGTERM)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fleet, "on_launch", interrupt)
+        with pytest.raises(
+            sim.SimError, match="may or may not have launched"
+        ) as interrupted:
+            sim.run_sim(str(path), submit_only=submit_only, artifacts_dir=str(out))
+
+    assert interrupted.value.code == "batch_client_interrupted"
+    [first_launch] = fleet.argvs_matching("launch", "--apply")
+    job_id = first_launch[3]
+    receipt = _read(out)
+    assert receipt["job_id"] == job_id and receipt["state"] == "launching"
+    assert receipt["launch_ended_at"]
+
+    fleet.calls.clear()
+    assert _collected_by(_resume(path, out)) == job_id
+    [retry] = fleet.argvs_matching("launch", "--apply")
+    assert retry[3] == job_id
+    probe = fleet.argvs_matching(f"/{job_id}/status.json")[0]
+    assert fleet.calls.index(probe) < fleet.calls.index(retry)
 
 
 # -- A receipt that cannot be written refuses the launch -------------------- #
