@@ -283,17 +283,16 @@ def _adopt_unkeyed_checkpoint(
     keeping the corners whose recorded worker evidence does not contradict the
     assertion. One already marked, or naming a request, is left to the ordinary
     reuse rule. Returns how many were kept."""
-    completed, engine_version, _, recorded, libraries, keyed, inits = _load_checkpoint(
-        path, now
-    )
-    if keyed or recorded is not None:
+    loaded = _load_checkpoint(path, now)
+    if loaded.init_keyed or loaded.request_sha256 is not None:
         return 0
     verified: dict[str, dict[str, Any]] = {}
     unverified: dict[str, str] = {}
-    for corner_id, corner in completed.items():
+    for corner_id, corner in loaded.completed.items():
         if legacy.never_ran(corner):
             continue
-        observed = {"worker_environment": {"ngspice_init": inits.get(corner_id)}}
+        init = loaded.ngspice_init.get(corner_id)
+        observed = {"worker_environment": {"ngspice_init": init}}
         reason = adoption.judge(corner_id, corner, None, observed)
         if reason is None:
             verified[corner_id] = corner
@@ -301,5 +300,10 @@ def _adopt_unkeyed_checkpoint(
             unverified[corner_id] = reason
     adoption.record(verified, unverified)
     checkpoint = _Checkpoint(path, now)
-    checkpoint.record_many(verified.items(), engine_version, libraries, dict(inits))
+    checkpoint.record_many(
+        verified.items(),
+        loaded.engine_version,
+        loaded.models_lib,
+        dict(loaded.ngspice_init),
+    )
     return len(verified)
