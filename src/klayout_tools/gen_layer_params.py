@@ -294,12 +294,17 @@ _PDK_SD_IMPLANT_MIN_SPACE_UM: dict[str, float] = {
 }
 
 
-def _device_implant(family: str, flavor: str) -> tuple[Any, float, float]:
+def _device_implant(
+    family: str, flavor: str, voltage_flavor: str = ""
+) -> tuple[Any, float, float]:
     """Drawing layer, active enclosure and inter-island spacing, in µm."""
     if family == "sg13g2" and flavor == "pfet":
         import klayout.db as kdb
 
-        return kdb.LayerInfo(14, 0), 0.18, 0.31  # pSD.c and pSD.b
+        # The channel ends at the active edge. Give pSD.i/i1 one 5 nm
+        # grid step of headroom for independently rounded implant and gate edges.
+        margin = 0.405 if voltage_flavor == "hv" else 0.305
+        return kdb.LayerInfo(14, 0), margin, 0.31  # pSD.b
     role = "nplus" if flavor == "nfet" else "pplus"
     return (
         _role_layer_info(family, role),
@@ -1775,16 +1780,9 @@ def _device_layer_params(
     unit-device drawing (via :func:`_diff_pair_layer_params`) and so inherits
     the resolved clearance with no separate lookup needed.
 
-    Also resolves three more geometry/layer knobs, all issue #1577, all
-    ``0.0``/absent on every family except gf180mcu (whose real signoff deck
-    needs each -- see each constant's own docstring for the exact rule ids):
-    ``contact_gate_offset_um`` (:func:`_contact_gate_extra_offset_um`, a
-    contact-to-gate spacing floor), ``bottom_endcap_um``
-    (:func:`_gate_bottom_endcap_um`, a gate-stripe bottom-edge endcap
-    extension), and ``sd_implant_layer``/``sd_implant_present``/
-    ``sd_implant_margin_um`` (a source/drain implant covering the unit's
-    ``active`` box, selected by ``params.flavor`` between the family's
-    ``"nplus"``/``"pplus"`` roles -- see :func:`_sd_implant_margin_um`)."""
+    The device also receives the family's contact-to-gate offset, bottom and top
+    gate endcaps, and the source/drain implant layer, enclosure and spacing
+    resolved by :func:`_device_implant` for its polarity and voltage class."""
     import klayout.db as kdb
 
     family = pdk_family(pdk_info["variant"])
@@ -1811,8 +1809,9 @@ def _device_layer_params(
             f"on PDK family '{family}' (no PMOS counterpart); use "
             "flavor='nfet'"
         )
-    flavor = params.get("flavor", "nfet")
-    sd_implant, sd_implant_margin, sd_implant_space = _device_implant(family, flavor)
+    sd_implant, sd_implant_margin, sd_implant_space = _device_implant(
+        family, params.get("flavor", "nfet"), voltage_flavor
+    )
     # MOS capacitor (issue #3283): the marker layer must resolve and `w_um`
     # must clear the deck's own COMP min-width rule for the selected oxide,
     # else the request fails here rather than drawing an unmarked or

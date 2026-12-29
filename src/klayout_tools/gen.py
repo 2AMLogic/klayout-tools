@@ -265,8 +265,8 @@ from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
 from .gen_res_width import _res_width_default
 from .gen_ring_layout import (
     _guard_ring_layer_params,
+    _resolve_device_ring,
     _ring_layout,
-    _validate_device_ring_implant_gap,
     _validate_standalone_ring_implant_gap,
 )
 from .gen_spec import _GeneratorSpec
@@ -3094,7 +3094,7 @@ def _resolve_params(
         resolve_diode_voltage_class(raw_params, resolved, pdk_info["variant"])
     spec.validate(resolved)
     if spec.name in ("mos_array", "diff_pair"):
-        _validate_device_ring_implant_gap(spec, resolved, pdk_info)
+        _resolve_device_ring(spec, resolved, pdk_info)
     return resolved
 
 

@@ -418,7 +418,7 @@ def _sd_implant_hints(
     """Report the same layer and active enclosure used by the drawing PCell."""
     flavor = params.get("flavor", "nfet")
     sd_implant_role = "nplus" if flavor == "nfet" else "pplus"
-    layer, margin, _ = _device_implant(family, flavor)
+    layer, margin, _ = _device_implant(family, flavor, params.get("voltage_flavor", ""))
     present = layer is not None and margin > 0
     if not present:
         notes.append(

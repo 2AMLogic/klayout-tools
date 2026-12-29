@@ -7,51 +7,138 @@ from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
 
 
-@pytest.mark.parametrize(
-    ("generator", "params", "well_um"),
-    [
-        ("mos_array", {"dummy": 0}, 0.31),
-        ("mos_array", {"cols": 3, "rows": 2}, 0.31),
-        ("mos_array", {"voltage_flavor": "hv", "add_guard_ring": True}, 0.62),
-        ("diff_pair", {}, 0.31),
-        ("diff_pair", {"voltage_flavor": "hv", "add_guard_ring": False}, 0.62),
-        ("diff_pair", {"voltage_flavor": "hv", "splits": 3, "mirror": True}, 0.62),
-    ],
-)
-def test_pfet_device_and_dummy_active_have_psd_and_well(
-    tmp_path, generator, params, well_um
-):
+def _generate_layout(tmp_path, generator, params):
     root = tmp_path / "pdk"
     (root / "ihp-sg13g2" / "libs.tech").mkdir(parents=True)
-    path = tmp_path / "pfet.gds"
+    path = tmp_path / "mos.gds"
     report = generate(
         {
             "generator": generator,
             "pdk": {"variant": "ihp-sg13g2", "root": str(root)},
-            "params": {"w_um": 1.6, "l_um": 0.4, "flavor": "pfet", **params},
+            "params": params,
             "options": {"output": str(path)},
         }
     )
-    assert report["drc_hints"]["sd_implant_present"]
     layout = kdb.Layout()
     layout.read(str(path))
-    top = layout.top_cell()
+    return path, layout, report
 
-    def region(layer):
-        return kdb.Region(top.begin_shapes_rec(layout.layer(layer, 0))).merged()
 
-    device = region(1).overlapping(region(5))
-    assert not device.is_empty()
-    if generator == "diff_pair" and params.get("add_guard_ring", True):
-        tap = region(1) - device
+def _region(layout, layer):
+    return kdb.Region(
+        layout.top_cell().begin_shapes_rec(layout.layer(layer, 0))
+    ).merged()
+
+
+@pytest.mark.parametrize(
+    ("generator", "params", "gate_count"),
+    [
+        ("mos_array", {}, 8),
+        # The second row lies on a half-dbu boundary. Independently rounding
+        # a nominal 0.30 µm implant here can leave only 0.299 µm at the gate.
+        ("mos_array", {"pitch_y_um": 2.0015}, 8),
+        ("mos_array", {"rows": 1, "cols": 1, "dummy": 0, "gate_contact": True}, 1),
+        ("mos_array", {"w_um": 1.6, "l_um": 0.4, "dummy": 0}, 4),
+        ("mos_array", {"voltage_flavor": "hv", "rows": 2, "cols": 2, "dummy": 1}, 8),
+        (
+            "mos_array",
+            {
+                "rows": 2,
+                "cols": 3,
+                "w_um": 1.6,
+                "l_um": 0.4,
+                "ring_padding_um": 0,
+                "add_guard_ring": True,
+            },
+            10,
+        ),
+        (
+            "mos_array",
+            {"voltage_flavor": "hv", "add_guard_ring": True, "fingers": 2},
+            16,
+        ),
+        ("diff_pair", {}, 4),
+        ("diff_pair", {"voltage_flavor": "hv"}, 4),
+        (
+            "diff_pair",
+            {"voltage_flavor": "hv", "w_um": 1.6, "l_um": 0.4, "add_guard_ring": False},
+            4,
+        ),
+        ("diff_pair", {"ring_padding_um": 0.25, "dummy": 1, "gate_contact": True}, 8),
+        (
+            "diff_pair",
+            {
+                "ring_padding_um": 0.35,
+                "voltage_flavor": "hv",
+                "splits": 3,
+                "mirror": True,
+            },
+            6,
+        ),
+    ],
+)
+def test_pfet_device_and_dummy_active_have_psd_and_well(
+    tmp_path, generator, params, gate_count
+):
+    path, layout, report = _generate_layout(
+        tmp_path, generator, {"flavor": "pfet", **params}
+    )
+    assert report["drc_hints"]["sd_implant_present"]
+    active, poly, psd, well = (_region(layout, n) for n in (1, 5, 14, 31))
+    gates = active & poly
+    assert gates.count() == gate_count
+    hv = params.get("voltage_flavor") == "hv"
+    if hv:
+        assert (gates - _region(layout, 44)).is_empty()
+    assert (gates.sized(round((0.40 if hv else 0.30) / layout.dbu)) - psd).is_empty()
+
+    device = active.overlapping(poly)
+    assert (device.sized(round(0.18 / layout.dbu)) - psd).is_empty()
+    assert (device.sized(round((0.62 if hv else 0.31) / layout.dbu)) - well).is_empty()
+    assert psd.space_check(round(0.31 / layout.dbu)).is_empty()
+    tap = active - device
+    if params.get("add_guard_ring", generator == "diff_pair"):
         assert not tap.is_empty()
-        assert (tap & region(14)).is_empty()
-    assert region(14).space_check(round(0.31 / layout.dbu)).is_empty()
-    assert (device.sized(round(0.18 / layout.dbu)) - region(14)).is_empty()
-    assert (device.sized(round(well_um / layout.dbu)) - region(31)).is_empty()
+        assert (tap - well).is_empty()
+        assert (tap.sized(round(0.03 / layout.dbu)) & psd).is_empty()
+        _check_reported_tap_centers(report, tap.bbox(), layout.dbu)
+    else:
+        assert tap.is_empty()
     drc = run_drc(str(path), "sg13g2")
-    assert drc["violation_count"] == 0
+    assert drc["violation_count"] == 0, drc["violations"]
     assert "implant_warnings" not in drc["coverage"]
+
+
+def _check_reported_tap_centers(report, bbox, dbu):
+    ports = {p["name"]: p for p in report["ports"] if p["name"].startswith("TAP_")}
+    for side, edge, axis, sign in (
+        ("W", bbox.left, "x_um", 1),
+        ("E", bbox.right, "x_um", -1),
+        ("S", bbox.bottom, "y_um", 1),
+        ("N", bbox.top, "y_um", -1),
+    ):
+        port = ports[f"TAP_{side}"]
+        assert port[axis] == pytest.approx(
+            edge * dbu + sign * port["width_um"] / 2, abs=dbu
+        )
+
+
+@pytest.mark.parametrize("generator", ["mos_array", "diff_pair"])
+@pytest.mark.parametrize("ring", [False, True])
+def test_nfet_psd_only_covers_the_substrate_tap(tmp_path, generator, ring):
+    _, layout, report = _generate_layout(
+        tmp_path,
+        generator,
+        {"flavor": "nfet", "add_guard_ring": ring, "voltage_flavor": "hv"},
+    )
+    assert not report["drc_hints"]["sd_implant_present"]
+    active, poly, psd = (_region(layout, n) for n in (1, 5, 14))
+    device = active.overlapping(poly)
+    assert not device.is_empty()
+    assert (device & psd).is_empty()
+    tap = active - device
+    assert tap.is_empty() is (not ring)
+    assert (tap.sized(round(0.18 / layout.dbu)) ^ psd).is_empty()
 
 
 @pytest.mark.parametrize(

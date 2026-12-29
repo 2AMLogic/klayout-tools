@@ -159,8 +159,29 @@ def _mos_array_ring_layout(
     )
 
 
-def _validate_device_ring_implant_gap(
+def _resolve_device_ring(
     spec: _GeneratorSpec, params: dict[str, Any], pdk_info: dict[str, Any]
+) -> None:
+    """Resolve the ring padding once for both the PCell and its port report."""
+    if not params["add_guard_ring"]:
+        return
+    family = pdk_family(pdk_info["variant"])
+    if family == "sg13g2" and params["flavor"] == "pfet":
+        _, margin, _ = gen_layer_params._device_implant(
+            family, params["flavor"], params["voltage_flavor"]
+        )
+        # pSD.d1 needs 0.03 µm after the inner tap edge snaps inward.
+        grid = mfg_grid_um(family, PDK_ROLE_LAYERS[family]["contact"])
+        padding = margin + 0.03 + grid
+        if spec.name == "mos_array":
+            # Array padding starts at the well edge. Pair padding starts at active.
+            padding -= gen_layer_params._device_well_enclosure_um(family, params)
+        params["ring_padding_um"] = max(params["ring_padding_um"], padding)
+    _validate_device_ring_implant_gap(spec, params, pdk_info, family)
+
+
+def _validate_device_ring_implant_gap(
+    spec: _GeneratorSpec, params: dict[str, Any], pdk_info: dict[str, Any], family: str
 ) -> None:
     """Check drawn ring openings on SG13G2 devices and GF180MCU MOS arrays.
 
@@ -179,14 +200,13 @@ def _validate_device_ring_implant_gap(
     )
     from .gen_pcells.diff_pair import _diff_pair_pcell_layout
 
-    family = pdk_family(pdk_info["variant"])
     side = params["ring_gap_side"]
     supported = (family, spec.name) in {
         ("sg13g2", "mos_array"),
         ("sg13g2", "diff_pair"),
         ("gf180mcu", "mos_array"),
     }
-    if not supported or not side or not params["add_guard_ring"]:
+    if not supported or not side:
         return
     layer = spec.layer_params(pdk_info, params)
     if not layer["ring_implant_present"]:
