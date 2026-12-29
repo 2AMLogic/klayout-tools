@@ -2269,14 +2269,14 @@ def test_sg13cmos5l_text_purpose_names_promote_no_pins_by_default(tmp_path: Path
     # label of any kind): every drawn name is gone.
     assert [net["name"] for net in report["nets"] if net["pin"]] == ["vsubs"]
     assert not any(net["name"] in {"S", "G", "D"} for net in report["nets"])
-    # The exact warning issue #2656 quotes, naming the `.pin` layers scanned.
+    # Issue #2656's warning; `vsubs` is a pin, so no zero-pin claim (#11864).
     (zero_labels,) = [
         warning
         for warning in report["warnings"]
         if "found 0 pin-name label(s)" in warning
     ]
     assert "8/2" in zero_labels and "126/2" in zero_labels
-    assert "0 top-level pins will be promoted" in zero_labels
+    assert "0 top-level pins" not in zero_labels
 
 
 def test_sg13cmos5l_label_layer_override_reads_the_text_purpose(tmp_path: Path):

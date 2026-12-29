@@ -361,8 +361,10 @@ from .sim_netlist_includes import expand_netlist_includes as _expand_netlist_inc
 from .sim_netlist_source import SUPPORTED_NETLIST_SOURCES, gate_level_caveat
 from .sim_osdi_pin import osdi_pdk_root_pin, resolve_request_osdi
 from .sim_osdi_settle import (
+    disclose_runner_resolved_osdi,
     finalize_osdi_preload,
     osdi_runner_environment_fields,
+    refuse_unstaged_offhost_osdi,
     resettle_osdi_preload_for_local,
 )
 from .sim_pdk_ambiguity import warn_pdk_ambiguity as _warn_pdk_ambiguity
@@ -2044,18 +2046,9 @@ def _prepare_sim_request(
         backend_from_host_default,
         reason_ok=not osdi_preload or stage_model_inputs,
     )
-    if osdi_preload and backend in OFFHOST_BACKENDS and not stage_model_inputs:
-        raise SimError(
-            f"options.osdi_preload is not supported for backend {backend!r}: "
-            "an `.osdi` file is a host-architecture shared library compiled "
-            "against this host's ngspice, so it is neither staged to nor "
-            "resolved on the off-host instance -- run OSDI-model sweeps with "
-            "backend 'local' or 'local-parallel', or set "
-            "options.stage_model_inputs: true to upload binaries built for "
-            "the runner's platform and ngspice OSDI ABI, or name an "
-            "image-baked `.osdi` as `$PDK_ROOT/<rel>` (or under "
-            "models.pdk_root) so the runner resolves it"
-        )
+    refuse_unstaged_offhost_osdi(
+        osdi_preload, backend, backend in OFFHOST_BACKENDS, stage_model_inputs
+    )
     osdi_preload, osdi_runner_environment = finalize_osdi_preload(
         options,
         request_dir,
@@ -2863,7 +2856,7 @@ def _run_sim_corners(
 
     # Hoisted above the probe (issue #6047): it takes the corners' pinned init.
     effective_threads = _effective_threads_per_worker(
-        threads_per_worker, backend, max_workers, len(dispatch_points)
+        threads_per_worker, backend, max_workers, len(dispatch_points), engine
     )
     # Two-pass fail-fast probe (issue #1694, opt-in via `fail_fast_probe`/
     # `options.fail_fast_probe`): run once per grid, before any real corner
@@ -2892,6 +2885,7 @@ def _run_sim_corners(
             ngspice_init=_with_thread_pin(
                 ngspice_init_lines, effective_threads, engine
             ),
+            threads_per_worker=effective_threads,
             osdi_preload=osdi_preload,
             save_mode=save_mode,
             ngspice_options=ngspice_options,
@@ -3005,6 +2999,10 @@ def _run_sim_corners(
     save_diagnostic = sim_save_diagnostic.preflight(
         netlist_path, engine, save_mode, save_vectors, want_waveforms
     )
+    # Issue #11825: said after preflight and before anything is submitted.
+    osdi_notices = disclose_runner_resolved_osdi(
+        osdi_runner_environment, stage_model_inputs, dry_run
+    )
     if dry_run:
         published_runner: dict[str, Any] = {}
         prelaunch_diagnostics: list[dict[str, Any]] = []
@@ -3026,6 +3024,7 @@ def _run_sim_corners(
             save_diagnostic=save_diagnostic,
             published_runner=published_runner or None,
             report_warnings=report_warnings,
+            request_notices=osdi_notices,
             engine=engine,
             backend=backend,
             hosts=hosts,
@@ -3592,6 +3591,7 @@ def _build_dry_run_report(
     published_runner: dict[str, Any] | None = None,
     report_warnings: Sequence[dict[str, Any]] = (),
     instance_refusal: dict[str, Any] | None = None,
+    request_notices: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The ``klt sim --dry-run`` response (issue #3064): the request as
     :func:`_run_sim_corners` expanded it, with nothing simulated or submitted.
@@ -3627,6 +3627,7 @@ def _build_dry_run_report(
         units.append(unit)
     warnings = unknown_key_warnings(request, _KNOWN_REQUEST_KEYS)
     warnings += staged_model_environment.get("closure_warnings", [])
+    warnings += request_notices
     report: dict[str, Any] = {
         "dry_run": True,
         "status": "valid",
@@ -4744,9 +4745,7 @@ def _worker_env_kwargs(
 
 
 def _threads_environment(effective: int | None) -> dict[str, int]:
-    """Additive/optional ``environment.threads_per_worker`` (issue #2970): the
-    OpenMP thread count each ngspice worker actually ran with. Absent when the
-    ambient environment decided (a single worker, nothing requested)."""
+    """Record the resolved launch pin when klt chose a thread count."""
     return {} if effective is None else {"threads_per_worker": effective}
 
 
@@ -4760,28 +4759,19 @@ def _validate_threads_per_worker(value: Any) -> int | None:
 
 
 def _effective_threads_per_worker(
-    explicit: int | None, backend: str, max_workers: int | None, units: int
+    explicit: int | None, backend: str, max_workers: int | None, units: int, engine: str
 ) -> int | None:
-    """Resolve the per-worker OpenMP thread count (issue #2970); ``None`` for
-    the off-host backends, whose worker re-resolves it from the forwarded
-    request.
-
-    An explicit ``options.threads_per_worker`` always wins. Otherwise
-    workers sharing a host run single-threaded: N workers x ngspice's default
-    OpenMP team oversubscribes the cores (measured 270x per-unit slowdown on
-    the batch fleet). A lone worker keeps the ambient behaviour. A netlist
-    that itself ``set num_threads=N`` still overrides this (it runs later).
-    """
+    """Resolve the pin once on the executing host, before probing or dispatch."""
     if backend in OFFHOST_BACKENDS:
         return None
     if explicit is not None:
         return explicit
-    if (
-        backend == "local-parallel"
-        and min(sim_memory_cap.resolve_max_workers(max_workers), units) > 1
-    ):
-        return 1
-    return None
+    workers = (
+        sim_memory_cap.resolve_max_workers(max_workers)
+        if backend == "local-parallel"
+        else 1
+    )
+    return sim_spiceinit.default_threads_per_worker(min(workers, units), engine)
 
 
 def _mc_seed_optional_echo(mc_seed: dict[str, Any]) -> dict[str, Any]:
@@ -6402,6 +6392,7 @@ def _run_calibration_probe(
     keep_artifacts: bool,
     ngspice_binary: str | None = None,
     ngspice_init: tuple[str, ...] = (),
+    threads_per_worker: int | None = None,
     osdi_preload: tuple[str, ...] = (),
     save_mode: str = DEFAULT_SAVE_MODE,
     ngspice_options: dict[str, Any] | None = None,
@@ -6478,6 +6469,7 @@ def _run_calibration_probe(
                 text=True,
                 timeout=probe_timeout_s,
                 cwd=probe_dir,
+                **_worker_env_kwargs(threads_per_worker),
             )
         except subprocess.TimeoutExpired:
             timed_out = True
@@ -6508,6 +6500,7 @@ def _run_fail_fast_probe(
     keep_artifacts: bool,
     ngspice_binary: str | None = None,
     ngspice_init: tuple[str, ...] = (),
+    threads_per_worker: int | None = None,
     osdi_preload: tuple[str, ...] = (),
     save_mode: str = DEFAULT_SAVE_MODE,
     ngspice_options: dict[str, Any] | None = None,
@@ -6556,6 +6549,7 @@ def _run_fail_fast_probe(
         keep_artifacts=keep_artifacts,
         ngspice_binary=ngspice_binary,
         ngspice_init=ngspice_init,
+        threads_per_worker=threads_per_worker,
         osdi_preload=osdi_preload,
         save_mode=save_mode,
         ngspice_options=ngspice_options,

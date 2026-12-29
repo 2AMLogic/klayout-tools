@@ -272,7 +272,7 @@ def _stub_engine(monkeypatch, tmp_path: Path, *, routed: int = 1, moves: bool = 
             )
             (out / "top_eco_route_drc.rpt").write_text("", encoding="utf-8")
             for name in ("top_eco.odb", "top_eco.def", "top_eco.v"):
-                (out / name).write_text("fake\n", encoding="utf-8")
+                (out / name).write_text(f"fake {name}\n", encoding="utf-8")
             return fake_completed(stdout=_repair_stdout(routed=routed, moves=moves))
         assert script_path.endswith("_eco_after.tcl"), script_path
         return fake_completed(stdout=_AFTER_STDOUT)
