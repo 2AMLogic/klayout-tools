@@ -73,6 +73,8 @@ from .functional_verification_sdf_instance import (
 )
 from .functional_verification_sdf_module_index import (
     _VERILOG_MODULE_CHUNK_TEMPLATE,
+    _find_toplevel_header,
+    _module_body,
     _VerilogModuleIndex,
 )
 from .functional_verification_sdf_rename import (
@@ -290,62 +292,6 @@ def _write_sdf_annotate_shim(path: str, *, sdf_paths: list[str], scope: str) -> 
             f"  initial begin\n{calls}\n  end\n"
             "endmodule\n"
         )
-
-
-def _balanced_group(text: str, start: int) -> tuple[str, int] | None:
-    """``(inner, end)`` of the parenthesised group opening at ``text[start]``
-    (``end`` is the index after the closing paren), or ``None`` when
-    ``text[start]`` is not ``(`` or the group never closes."""
-    if start >= len(text) or text[start] != "(":
-        return None
-    depth = 0
-    for index in range(start, len(text)):
-        if text[index] == "(":
-            depth += 1
-        elif text[index] == ")":
-            depth -= 1
-            if depth == 0:
-                return text[start + 1 : index], index + 1
-    return None
-
-
-def _find_toplevel_header(
-    source_paths: list[str], hdl_toplevel: str
-) -> tuple[str | None, tuple[str, str] | None]:
-    """``(source_text, (parameter_list, port_list))`` for the first source
-    declaring ``module <hdl_toplevel>``, with an optional ``#( ... )``
-    parameter list (empty string when absent) -- issue #4521. Balanced
-    parentheses, since a default such as ``(2+3)`` nests. ``(None, None)``
-    when no source has the declaration."""
-    start_re = re.compile(
-        r"\bmodule\s+" + re.escape(hdl_toplevel) + r"(?![A-Za-z0-9_$])\s*"
-    )
-    for path in source_paths:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        except OSError:
-            continue
-        for match in start_re.finditer(text):
-            position = match.end()
-            parameters = ""
-            if text.startswith("#", position):
-                group = _balanced_group(text, text.find("(", position))
-                if (
-                    group is None
-                    or text[position + 1 : text.find("(", position)].strip()
-                ):
-                    continue
-                parameters, position = group
-                while position < len(text) and text[position].isspace():
-                    position += 1
-            ports = _balanced_group(text, position)
-            if ports is None:
-                continue
-            rest = text[ports[1] :].lstrip()
-            if rest.startswith(";"):
-                return text, (parameters, ports[0])
-    return None, None
 
 
 def _parse_toplevel_parameters(
@@ -2158,21 +2104,6 @@ def _resolve_sdf_scope_module(
             return None
         module = inst.group(1)
     return module
-
-
-def _module_body(source_texts: list[str], module: str) -> str | None:
-    """Comment-stripped text of ``module``'s declaration after its header's
-    terminating ``;``, from the first source defining it."""
-    for text in source_texts:
-        chunk = re.search(
-            _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(module)),
-            text,
-            re.DOTALL,
-        )
-        if chunk is not None:
-            stripped = _VERILOG_COMMENT_RE.sub(" ", chunk.group(0))
-            return stripped[stripped.find(";") + 1 :]
-    return None
 
 
 def _reject_sdf_mis_scoped_top_cell(

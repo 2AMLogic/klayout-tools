@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 from .functional_verification_base import (
     FunctionalVerificationError,
 )
+from .functional_verification_hdl_units import _hdl_code
 from .functional_verification_sdf_rename import _sdf_divider
 
 if TYPE_CHECKING:
@@ -132,7 +133,11 @@ def _find_gate_level_module(
         _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(hdl_toplevel)), re.DOTALL
     )
     for text in source_texts:
-        chunk_match = chunk_re.search(text)
+        # A commented-out declaration is not the module (issue #12086). The raw
+        # search only spares lexing a text that cannot hold it.
+        if chunk_re.search(text) is None:
+            continue
+        chunk_match = chunk_re.search(_hdl_code(text))
         if chunk_match is None:
             continue
         try:
