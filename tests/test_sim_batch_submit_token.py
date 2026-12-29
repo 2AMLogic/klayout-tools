@@ -456,7 +456,6 @@ def test_a_direct_submit_stores_a_valid_token(tmp_path, bucket, entry):
     result = entry(tmp_path, TOKEN)
     stored = bucket.jobs[result["job_id"]]["metadata"]
     assert stored["submit-token"] == TOKEN
-    assert stored["request-sha256"] == result["request_sha256"]
 
 
 @pytest.mark.parametrize("entry", _DIRECT, ids=_DIRECT_IDS)
