@@ -14,6 +14,8 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_submit_plan as plan
 from klayout_tools import sim_batch_transport
 from klayout_tools.cli import main
+from klayout_tools.sim import load_request
+from klayout_tools.sim_batch_job_identity import listing_sha256
 from test_sim_batch import _split_runner, _write_staged_models, job_id_of
 from test_sim_batch_async import _launch_dies_on
 from test_sim_batch_async_hosts import _cli_error, _cli_request
@@ -98,18 +100,13 @@ def test_a_retry_cannot_revise_the_settings_of_uploaded_jobs(
     receipt = json.loads(capsys.readouterr().out)
     assert [shard["job_id"] for shard in receipt["shards"]] == jobs
     assert _launched_jobs(runner) == jobs
-    # Existing jobs retain the original digest. A job uploaded on the retry
-    # gets its new request digest and its slot in the recovered two-shard plan.
-    original_digest = json.loads(before)["request_sha256"]
-    assert original_digest != receipt["request_sha256"]
+    # The retry changed only flags, so every upload carries one identity even
+    # though the receipt's dispatched-request digest changed.
+    assert json.loads(before)["request_sha256"] != receipt["request_sha256"]
+    digest = listing_sha256(load_request(cli[1]))
     for argv in runner.calls:
         if pair := job_upload_of(argv):
             index = jobs.index(job_id_of(pair[1]))
-            digest = (
-                receipt["request_sha256"]
-                if index == 1 and interrupted_at == "upload"
-                else original_digest
-            )
             assert argv[argv.index("--metadata") + 1] == (
                 f"request-sha256={digest},unit-count=2,shard-index={index},shard-count=2"
             )
