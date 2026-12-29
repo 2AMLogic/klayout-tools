@@ -236,7 +236,7 @@ def stage1_failure_report(
         opaque_check,
         report_ctx.inputs.gold,
         report_ctx.inputs.gate,
-        report_ctx.output_dir,
+        report_ctx.output_dir or ".",
         report_ctx.timeout_s,
         report_ctx.yosys_binary or "yosys",
         sequential=True,

@@ -1,7 +1,7 @@
-"""A proof that stops at a declared opaque module (issues #9652, #10887).
+"""The named opaque cut, past a module a proof cannot model (issue #10869).
 
-An unmodelled blackbox makes a proof inconclusive. A named cut (issue #10869)
-validates one macro on both sides and exposes its pins before optimization;
+An unmodelled blackbox makes a proof inconclusive. A named cut validates one
+macro on both sides and exposes its pins before optimization;
 a list of names cuts several at once (issue #11639). Every proof stage
 consumes those prepared designs. The solver shares the macro outputs and
 compares its inputs under the same-macro assumption.
