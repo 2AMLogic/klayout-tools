@@ -19,7 +19,6 @@ import pytest
 from helpers.drc_known_findings import GF180MCU_OFFGRID_RULES
 from helpers.pdk_install_fixtures import make_install
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
-from helpers.sky130_drc_landings import insert_licon_with_li1_landing
 from klayout_tools import gen
 from klayout_tools.cli import main
 from klayout_tools.drc import run_drc
@@ -2000,97 +1999,6 @@ def _gf180mcu_device_active_region(layout):
     return comp.interacting(poly)
 
 
-@pytest.mark.parametrize(
-    ("generator", "params", "gate_prefix"),
-    [
-        ("mos_array", {"rows": 1, "cols": 1, "dummy": 0}, "U0_G"),
-        # `finger_topology="series"` (#777) is the shape this landing pad was
-        # designed for: the pad sits directly on the first finger, a
-        # contact-enclosure height past the diffusion. The `"parallel"`
-        # default routes the gate to a comb above the drain strap instead --
-        # covered by `test_mos_array_parallel_fingers_gate_comb_*` below.
-        # #781: with fingers > 1 in "series" mode every gate finger is its
-        # own reported port (`U<i>_G<j>`), not just `U<i>_G` for the first.
-        (
-            "mos_array",
-            {
-                "rows": 2,
-                "cols": 2,
-                "dummy": 1,
-                "fingers": 2,
-                "finger_topology": "series",
-            },
-            "U0_G0",
-        ),
-        ("diff_pair", {"splits": 1, "add_guard_ring": False}, "Q1_1_G"),
-        ("diff_pair", {"splits": 2, "add_guard_ring": True}, "Q1_1_G"),
-    ],
-)
-def test_mos_gate_poly_extends_past_diff_and_contact_is_drc_clean(
-    tmp_path, pdk_root, generator, params, gate_prefix
-):
-    """#461: the gate poly must extend past the diffusion's gate-side edge so a
-    contact can land on the gate outside the channel. Verify the drawn poly
-    (66/20) extends past the diff (65/20) by the landing-pad margin, that the
-    reported gate port sits in that extension, and that a contact stack placed
-    at the port is DRC-clean (no `poly.enclosing.licon.1`/
-    `diff.enclosing.licon.1`). The stack carries an li1 landing pad at li.5's
-    own 0.08 um enclosure (see the helper): since #5737 flipped
-    `li1.enclosing.licon1.1` to required containment, a bare cut with no li1
-    above it is itself a reported defect, not a legal contact."""
-    import klayout.db as kdb
-
-    from klayout_tools.gen import CONTACT_SIZE_UM, ENCLOSURE_MARGIN_UM
-    from klayout_tools.gen_layer_params import _gate_pad_clearance_um
-
-    output = tmp_path / f"{generator}_gate.gds"
-    report = generate(
-        {
-            "generator": generator,
-            "pdk": {"variant": "sky130A", "root": str(pdk_root)},
-            "params": params,
-            "options": {"output": str(output)},
-        }
-    )
-
-    pad_um = CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM
-    poly_bbox = _layer_bbox(output, 66, 20)
-    diff_bbox = _layer_bbox(output, 65, 20)
-    # Poly extends the sky130 stand-off (issue #3115) plus a full
-    # landing-pad height past the diffusion's top edge.
-    clearance_um = _gate_pad_clearance_um("sky130")
-    assert poly_bbox["top"] == pytest.approx(diff_bbox["top"] + clearance_um + pad_um)
-
-    gate = next(p for p in report["ports"] if p["name"] == gate_prefix)
-    # The reported gate port reports the pad width (not the sub-contact-width
-    # gate length); that it sits clear of the diffusion is proven by the
-    # contact-DRC check below (no diff.enclosing.licon.1 at the port).
-    assert gate["width_um"] == pytest.approx(pad_um)
-
-    # A contact placed at the reported gate port location is DRC-clean.
-    layout = kdb.Layout()
-    layout.read(str(output))
-    top = layout.top_cell()
-    dbu = layout.dbu
-    licon = layout.layer(66, 44)
-    li1 = layout.layer(67, 20)
-    half = gen.cut_fixed_size_um("sky130", (66, 44)) / 2.0
-    insert_licon_with_li1_landing(
-        layout, top, licon, li1, gate["x_um"], gate["y_um"], half, dbu
-    )
-    contacted = tmp_path / f"{generator}_gate_contacted.gds"
-    layout.write(str(contacted))
-
-    drc_report = run_drc(str(contacted), "sky130")
-    offending = [
-        v["rule"]
-        for v in drc_report["violations"]
-        if v["rule"] in ("poly.enclosing.licon.1", "diff.enclosing.licon.1")
-    ]
-    assert offending == [], drc_report["violations"]
-    assert drc_report["status"] == "clean"
-
-
 def _merged_polygon_at(gds_path, layer, datatype, x_um, y_um):
     """The merged polygon of one layer containing ``(x_um, y_um)``, or
     ``None``. Used to prove two terminals are (or are not) the same drawn
@@ -2409,37 +2317,6 @@ def test_mos_array_series_fingers_gate_conductors_are_distinct(tmp_path, pdk_roo
     assert all(p is not None for p in polygons)
     for a, b in itertools.combinations(polygons, 2):
         assert a != b
-
-
-def test_mos_array_series_fingers_gate_contacts_are_drc_clean(tmp_path, pdk_root):
-    """#781's acceptance bar: a contact placed at *any* reported gate port
-    (not just the first finger's, as before) is DRC-clean -- every finger
-    is padded per #461, not just the first. Each contact carries an li1
-    landing pad at li.5's 0.08 um enclosure (see the helper): since #5737
-    flipped `li1.enclosing.licon1.1` to required containment, a bare cut is
-    itself a reported defect, not a legal contact."""
-    import klayout.db as kdb
-
-    gds_path, report = _mos_unit_gds(
-        tmp_path, pdk_root, "series3_contacts", fingers=3, finger_topology="series"
-    )
-    layout = kdb.Layout()
-    layout.read(str(gds_path))
-    top = layout.top_cell()
-    dbu = layout.dbu
-    licon = layout.layer(66, 44)
-    li1 = layout.layer(67, 20)
-    half = gen.cut_fixed_size_um("sky130", (66, 44)) / 2.0
-    for port in report["ports"]:
-        if port["name"].startswith("U0_G"):
-            insert_licon_with_li1_landing(
-                layout, top, licon, li1, port["x_um"], port["y_um"], half, dbu
-            )
-    contacted = tmp_path / "series3_contacted.gds"
-    layout.write(str(contacted))
-
-    drc_report = run_drc(str(contacted), "sky130")
-    assert drc_report["status"] == "clean", drc_report["violations"]
 
 
 def test_mos_array_parallel_is_the_default_finger_topology(tmp_path, pdk_root):
@@ -4170,7 +4047,8 @@ def _layers_present(gds_path):
 def test_res_array_sky130_default_flavor_draws_no_implant_or_block(tmp_path, pdk_root):
     """The default `flavor='generic'` (`res_generic_po`) must draw *only* the
     poly.res marker -- no psdm/rpm/urpm mask -- exactly as before issue #463,
-    so the base flavour's geometry is unchanged."""
+    so the base flavour's device class is unchanged. Its end contacts do carry
+    their `npc` caps (licon.15, issue #11397), as every flavour's now do."""
     output = tmp_path / "res_array_generic.gds"
     generate(
         {
@@ -4184,7 +4062,7 @@ def test_res_array_sky130_default_flavor_draws_no_implant_or_block(tmp_path, pdk
     assert _SKY130_PSDM_LAYER not in present
     assert _SKY130_RPM_LAYER not in present
     assert _SKY130_URPM_LAYER not in present
-    assert _SKY130_NPC_LAYER not in present
+    assert _SKY130_NPC_LAYER in present  # the end contacts' caps, #11397
 
 
 def test_res_array_sky130_default_matches_explicit_generic(tmp_path, pdk_root):

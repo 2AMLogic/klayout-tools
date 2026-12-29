@@ -58,9 +58,10 @@ from .signoff_power_delivery_substrate import (
     substrate_undecidable_gate,
 )
 from .signoff_power_delivery_supply_pairing import (
+    _REASON_LVS_SUPPLY_UNPROVEN,
+    _analog_branch_reason,
     _closed_over_tie_groups,
     _erc_spec_same_net_as,
-    _lvs_reference_carries_supplies,
 )
 from .signoff_power_delivery_tie_coverage import (
     _REASON_TIE_COVERAGE_INCOMPLETE,
@@ -179,6 +180,8 @@ from .signoff_unmet_reasons import (
 #:   reference-side net -- itself or any name in its declared
 #:   ``nets[].same_net_as`` tie group (issue #9563) -- so the supplies were
 #:   not part of the compare.
+#: - the pairing module's `_REASON_LVS_NET_CORRESPONDENCE_OMITTED` -- the
+#:   cited LVS report dropped its rows (issue #11147; documented at the constant).
 #: - :data:`_REASON_LVS_DID_NOT_PASS` -- the ERC half of the item *is*
 #:   complete (every declared supply resolved to its declared island count,
 #:   every declared tie was computed and found, no supply-side finding), and
@@ -197,7 +200,6 @@ _REASON_SUPPLY_SPEC_INCOMPLETE = "supply_spec_incomplete"
 _REASON_SUPPLY_SPEC_DISCLOSED_UNEXPRESSIBLE = "supply_spec_disclosed_unexpressible"
 _REASON_SUPPLY_SPEC_DISCLOSED_TOOL_LIMITATION = "supply_spec_disclosed_tool_limitation"
 _REASON_SUPPLY_NOT_CONTINUOUS = "supply_not_continuous"
-_REASON_LVS_SUPPLY_UNPROVEN = "lvs_supply_unproven"
 _REASON_LVS_DID_NOT_PASS = "lvs_did_not_pass"
 #: Issue #4193: the cited set resolved cleanly but lacks the ``erc`` and/or
 #: the ``lvs`` part. Distinct from ``wrong_kind`` ("cite a different
@@ -1587,9 +1589,10 @@ def _grade_power_delivery(
     (``"unchecked"`` does **not** satisfy item 11, unlike item 4, where it
     means "the question does not apply here"). Without one, the LVS half is
     that the reference carried the supply nets
-    (:func:`_lvs_reference_carries_supplies`) -- which a signal-only
-    ``gate-level-verilog`` reference cannot satisfy, so an RTL-flow digital
-    block cannot reach ``"met"`` by simply omitting its P&R citation.
+    (:func:`_analog_branch_reason`, which a report compacted with ``klt lvs
+    --omit-net-correspondence`` never satisfies: issue #11147) -- which a
+    signal-only ``gate-level-verilog`` reference cannot satisfy, so an RTL-flow
+    digital block cannot reach ``"met"`` by simply omitting its P&R citation.
 
     **A failing LVS citation blocks both branches, and the reason says which
     half is missing** (issue #2495). The ERC half is therefore resolved
@@ -1619,7 +1622,7 @@ def _grade_power_delivery(
     :data:`_REASON_SUPPLY_SPEC_DISCLOSED_UNEXPRESSIBLE`,
     :data:`_REASON_SUPPLY_SPEC_DISCLOSED_TOOL_LIMITATION`,
     :data:`_REASON_SUPPLY_NOT_CONTINUOUS`,
-    :data:`_REASON_LVS_SUPPLY_UNPROVEN`,
+    :data:`_REASON_LVS_SUPPLY_UNPROVEN`, :data:`_REASON_LVS_NET_CORRESPONDENCE_OMITTED`,
     :data:`_REASON_LVS_DID_NOT_PASS`,
     :data:`_REASON_POWER_DELIVERY_PARTS_MISSING`) are reserved for a cited set that
     resolved cleanly and still does not prove power delivery.
@@ -1685,17 +1688,13 @@ def _grade_power_delivery(
         return "unmet", reason, parts_citation, detail
 
     par = by_kind.get("place-and-route")
-    pdn_detail: dict[str, Any] = {}
+    branch_detail: dict[str, Any] = {}
     if par is not None:
-        reason, pdn_detail = _pdn_branch_reason(par, lvs, supply_spec, erc)
-    elif _lvs_reference_carries_supplies(
-        lvs["envelope"], supply_spec["supply_nets"], supply_spec["same_net_as"]
-    ):
-        reason = None
+        reason, branch_detail = _pdn_branch_reason(par, lvs, supply_spec, erc)
     else:
-        reason = _REASON_LVS_SUPPLY_UNPROVEN
+        reason, branch_detail = _analog_branch_reason(lvs["envelope"], supply_spec)
     if reason is not None:
-        return "unmet", reason, parts_citation, pdn_detail
+        return "unmet", reason, parts_citation, branch_detail
 
     # Issue #2839: the port-accessibility half, graded only once everything
     # above is proven and only when the requirement is in force for this

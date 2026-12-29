@@ -981,7 +981,10 @@ stage, and only the merge and the pass run.
 With [`macro_views`](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141),
 the route checkpoint retains a timing model based on global-routing
 parasitics. Resuming with the pass disabled publishes that model. Resuming
-with the pass re-enabled writes the Liberty in the `read_spef` session.
+with the pass re-enabled writes the Liberty in the `read_spef` session. With
+[boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785)
+there is no such checkpoint model: every run writes the Liberty after the
+stages, in a session of its own.
 
 Before issue #11401 the three keys were hashed, so dropping the pass
 re-ran every stage and deleted its record. On upgrade, a request that named
@@ -2874,6 +2877,76 @@ The output side follows the same shape. Details that are deliberate:
 - **A request without the maps is unchanged.** With both fields omitted or
   `{}`, the generated Tcl is byte-identical to the scalar-only Tcl above and
   the response carries neither echo.
+
+### Boundary data constraints (input transition, driving cell, output load, issue #11785)
+
+The delays say when data arrives and is required at a port. These fields say
+what is on the other side of it. Without them `repair_design` and
+`repair_timing` optimise for ideal input edges and unloaded outputs, so a
+port driver can be left too small for its real load, and the in-flow slacks
+and violation counts cannot be compared with a `klt sta` run that declares
+them.
+
+```json
+"constraints": {
+  "clock_port": "clk",
+  "clock_period_ns": 10.0,
+  "driving_cell": {"cell": "sky130_fd_sc_hd__buf_2", "pin": "X"},
+  "driving_cells": {
+    "data[0]": {"cell": "sky130_fd_sc_hd__inv_2", "pin": "Y", "input_pin": "A"}
+  },
+  "input_transitions": {"rst_n": 0.4},
+  "output_load_pf": 0.05,
+  "output_loads": {"q": 0.2}
+}
+```
+
+The names, shapes, units (ns, pF) and request errors are
+[`klt sta`'s](sta.md), from the same validator. `klt sta`'s
+`clock_driving_cell` is not accepted here.
+
+| Field | Applies to |
+| --- | --- |
+| `input_transition_ns` | every data input not in `input_transitions` |
+| `input_transitions` | exactly the named ports |
+| `driving_cell` | every data input not in `driving_cells` or `input_transitions` |
+| `driving_cells` | exactly the named ports |
+| `output_load_pf` | every output not in `output_loads` |
+| `output_loads` | exactly the named ports |
+
+- **No declared clock port takes an input default**, and naming one in
+  `input_transitions` or `driving_cells` is a request error. `klt sta`'s
+  `input_transition_ns` and `driving_cell` defaults leave out only the first
+  clock's port, so on a multi-clock design its other clock ports do receive
+  them.
+- **No clock is needed.** A virtual-clock or unconstrained run applies the
+  defaults to every input. An unconstrained run still skips the timing-driven
+  passes, so nothing is repaired for them there.
+- **Every timing session applies them**, after it links or reloads the design
+  and before it places, repairs or times anything: the four stages, each
+  corner sweep session, the `post_route_spef` pass (so a `post_route_sdf`
+  file carries them too) and both [`--eco`](#incremental-post-route-repair---eco-issue-11364)
+  sessions.
+- **Mapped keys are checked in the session** with `klt sta`'s port check. A
+  missing port, a whole bus, a wildcard or a port of the wrong direction
+  stops `floorplan`, before any stage work:
+
+  ```text
+  constraints.output_loads rejected: constraints.output_loads['nope']: no port with exactly this name in the design
+  ```
+
+  An unknown driving cell or pin is the engine's own error (`STA-0453`,
+  `STA-0455`, `STA-0457`).
+- **Timing models do not carry them.** `write_timing_model` would bake a
+  declared load or driver into the block's arcs, and a parent would then
+  count it twice. With any of these fields,
+  [`macro_views.lib`](#abstract-lef-and-timing-model-of-the-routed-block-macro_views-issue-11141)
+  is written by a session of its own that does not apply them, as the
+  per-corner `timing_models[]` are. `output_loads` and the other fields still
+  shape the routed design the models describe.
+- **The response echoes each field the request gave** (an empty map counts as
+  omitted). With all six omitted, the generated Tcl and the response are
+  unchanged.
 
 ### Multicycle paths
 
@@ -5714,6 +5787,9 @@ live re-measurement above.
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful — "the port is valid exactly at the clock edge"); **requires** a real or virtual clock, since `set_input_delay` is defined relative to a named clock. Omitted (the default) emits no `set_input_delay` line, byte-identical to this command's behavior before this field existed. Without it, a design whose only timing paths run *input port → register* has no constrained startpoint and every slack field degrades to the unconstrained sentinel — see "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation, same clock requirement, and same omitted-default behavior as `input_delay_ns` above; the two are independently optional (either alone is valid). Covers the *register → output port* half of the same gap. |
 | `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #10678), per-port I/O delays in `klt sta`'s shape and through its validator: `{"<port>": {"min_ns": n, "max_ns": n, "clock": "<declared clock>"}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry) and a bound an entry omits stays unconstrained; values are finite numbers and may be negative, with `min_ns <= max_ns` when both are given. A bound is a number here: the per-corner `{corner: ns}` map `klt sta` accepts with `pdk.corners` (issue #11280) is a request error on this verb, which has no `pdk.corners`. Keys are literal names of one scalar port or one bus bit (`data[3]`), never a wildcard, a whole bus or Tcl. `clock` may name any `constraints.clocks` port or `constraints.generated_clocks` name; without it the entry uses the clock the scalars use, the first clock or `klt_virtual_clk` on a port-less run. The scalars become the default for the ports absent from the map, and every declared clock port still stays out of the scalar input default. Omitted or `{}` emits nothing, byte-identical to before the fields existed. Requires a clock, as the scalars do. Echoed as `input_delays` / `output_delays`, only when given. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
+| `constraints.input_transition_ns` / `.input_transitions` | number / object \| omitted | Additive fields (issue #11785), `klt sta`'s fields through its validator. The scalar (ns) → `set_input_transition` on every data input the map leaves out; `{"<port>": ns}` sets one port or bus bit. Values are finite numbers `>= 0`. No clock is required. See [Boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785). |
+| `constraints.driving_cell` / `.driving_cells` | object \| omitted | Additive fields (issue #11785): `{"cell": "<lib cell>", "pin": "<out pin>", "input_pin"?: "<pin>"}` → `set_driving_cell -lib_cell -pin [-from_pin]` on every data input that `driving_cells` and `input_transitions` leave out; the `driving_cells` map sets one port each. Cannot be combined with the scalar `input_transition_ns`. |
+| `constraints.output_load_pf` / `.output_loads` | number / object \| omitted | Additive fields (issue #11785). The scalar (pF, `>= 0`) → `set_load` on every output the map leaves out; `{"<port>": pF}` sets one port or bus bit. |
 | `constraints.setup_margin_ns` / `.hold_margin_ns` | number \| omitted | Additive field (issue #8464) → `repair_timing -setup_margin <ns>` / `-hold_margin <ns>`, appended to the `place` stage's `repair_timing` and to both `cts` repairs (`repair_timing`, then `repair_timing -hold`; issue #10098). Each is independently optional; a finite number `>= 0` when given (`0` is valid and explicit — the flag is still emitted). Booleans, negative numbers, NaN/infinity and non-numbers are request errors naming the field. **Requires** a real or virtual clock and `resizer_repair` on: on an unconstrained run, or with `resizer_repair: false`, `repair_timing` is skipped, so a margin there is an error. The margin is the slack `repair_timing` *targets* at the repair corner (`pdk.corner`), against that stage's `estimate_parasitics -placement` basis — the lever for the in-flow → extracted-SPEF slack gap, without distorting `clock_period_ns` (which shifts every reported slack, `fmax_mhz`, `corners[]` and `spef_sta`). Reported slack is unchanged by it: the corner sweep and `post_route_spef` STA still measure true slack against `clock_period_ns`. Omitted, the generated Tcl is byte-identical to before this field existed. Echoed in `timing_repair`. See [Timing-repair margins](#timing-repair-margins). |
 | `seed` | integer | Placement/routing seed. **Required** — P&R is genuinely stochastic; a stored result must be reproducible. Echoed unchanged in the response. |
 | `target_stage` | string | One of `"floorplan"`, `"place"`, `"cts"`, `"route"` (default) — how far this run is asked to go. See "Partial completion" below. |
@@ -6577,6 +6653,9 @@ uncapped.
 | `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. When no clocks are declared the count includes all linked registers. Both fields are `null` when the engine omits the measurement. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
 | `input_delays` | object | Additive field (issue #10678), present only when the request gave `constraints.input_delays`: the applied map in the request's shape, each port with the bounds and `clock` its entry gave and an omitted bound still omitted. Absent for a request without the map or with `{}`, which then also generates the previous Tcl byte for byte. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
 | `output_delays` | object | Additive field (issue #10678): the same echo of `constraints.output_delays`, under the same rule. |
+| `input_transition_ns` / `input_transitions` | number / object | Additive fields (issue #11785), each present only when the request gave it: the applied value in the request's shape. See [Boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785). |
+| `driving_cell` / `driving_cells` | object | Additive fields (issue #11785): the same echo of the driving cells. |
+| `output_load_pf` / `output_loads` | number / object | Additive fields (issue #11785): the same echo of the output loads. |
 | `stage_reached` | string | The last stage this run actually completed. Always equal to or beyond the request's own `target_stage` in a successful response. A `--from-def` merge-only response reports `"merge"`: no flow stage ran (issue #11569). |
 | `seed` | integer | Echo of the request. |
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |
@@ -7118,6 +7197,11 @@ sweep was not used.
   incomplete net annotation there adds a `warnings[]` entry. Otherwise it is
   published from the `route` stage session's estimate and labelled
   `"global_routing_estimate"`: do not read it as a post-route measurement.
+- With any [boundary data constraint](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785)
+  (issue #11785), neither stage session writes a timing model. After the
+  stages, one more session without those constraints writes `lib` (from the
+  SPEF with `post_route_spef`, else `timing-estimate.lib`, which `lib` is
+  published from). `--resume` writes it again.
 - The views describe the **routed OpenROAD database**. Repairs that
   the DEF-to-GDS merge applies to `gds_path` afterwards (minimum-area
   patches, via-pad trims and the like) are not in the LEF.
