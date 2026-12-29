@@ -31,9 +31,9 @@ from .sim_batch_contract import (
 )
 from .sim_batch_earlier_receipt import EarlierReceipt
 from .sim_batch_refusal import (
-    UNCONFIRMED_SHARD_WAY_OUT,
     BatchLaunchUnknown,
     attach_through,
+    unconfirmed_shard_way_out,
 )
 from .sim_batch_transport import BatchCredentialError, run_aws
 from .sim_errors import SimError
@@ -399,7 +399,7 @@ def confirmed_shard(
             str(entry["job_id"]),
             sim_batch._run_subprocess,
             sleep,
-            way_out=UNCONFIRMED_SHARD_WAY_OUT,
+            way_out=unconfirmed_shard_way_out(str(entry["job_id"])),
         )
     manifest.mark(index, "launched")
     return {**entry, "state": "launched"}
