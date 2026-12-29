@@ -208,7 +208,8 @@ def repair_fields(
 ) -> dict[str, Any]:
     """Repair violating nets and publish the repaired netlist when needed.
 
-    ``dont_use`` is the request's resolved ``cell_exclusions.effective`` list.
+    ``dont_use`` is the run's ``-dont_use`` list: ``cell_exclusions.effective``
+    as it stood before the netlist check of issue #11930.
     The resizer picks its own buffers and drivers, so it must not choose a cell
     the request excludes from mapping. The argument is required so a caller
     cannot forget it.

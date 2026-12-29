@@ -89,6 +89,7 @@ use num_complex::Complex64;
 use super::sommerfeld::{bessel_j0, gl16, J0_FIRST_ZERO};
 use super::{Layer, LayeredMedium};
 
+pub(in crate::layered) mod cells;
 mod check;
 mod fill;
 

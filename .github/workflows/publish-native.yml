@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # abi3: one wheel per platform covers every CPython >= 3.10 (the
+      # abi3: one wheel per platform covers every CPython >= 3.11 (the
       # project's `requires-python`), instead of a wheel per interpreter. The
       # feature is passed here, not in `[tool.maturin]`, so the checkout's
       # from-source dev build is unchanged.
@@ -104,7 +104,7 @@ jobs:
           working-directory: native/${{ needs.plan.outputs.crate }}
           target: ${{ matrix.target == 'macos-arm64' && 'aarch64-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
           manylinux: ${{ matrix.manylinux }}
-          args: --release --out dist --features pyo3/abi3-py310
+          args: --release --out dist --features pyo3/abi3-py311
 
       - uses: actions/upload-artifact@v7
         with:
@@ -141,9 +141,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-x86_64, runner: ubuntu-24.04, python: "3.10" }
+          - { target: linux-x86_64, runner: ubuntu-24.04, python: "3.11" }
           - { target: linux-x86_64, runner: ubuntu-24.04, python: "3.13" }
-          - { target: macos-arm64, runner: macos-15, python: "3.10" }
+          - { target: macos-arm64, runner: macos-15, python: "3.11" }
           - { target: macos-arm64, runner: macos-15, python: "3.13" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

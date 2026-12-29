@@ -188,6 +188,49 @@ def test_attach_needs_nothing_but_the_manifest_and_the_request(fake):
     assert (_stage_root(request_path) / par_async.MANIFEST_NAME).is_file()
 
 
+def test_attach_treats_a_legacy_manifest_as_heavy(fake):
+    request_path = _single(fake)
+    manifest = Path(_submit(request_path)["manifest_path"])
+    document = json.loads(manifest.read_text())
+    del document["image_profile"], document["job_timeout_s"]
+    manifest.write_text(json.dumps(document))
+
+    report = _attach(request_path, str(manifest))
+
+    assert report["environment"]["remote"]["image_profile"] == "heavy"
+
+
+def test_attach_refuses_a_profile_that_differs_from_the_submitted_job(fake, tmp_path):
+    (tmp_path / "batch-fleet.env").write_text("BATCH_HEAVYLONG_MAX_JOB_SECONDS=28800\n")
+    request_path = _single(fake)
+    manifest = _submit(request_path)["manifest_path"]
+    _edit_request(request_path, batch={"image_profile": "heavylong"})
+
+    with pytest.raises(PlaceAndRouteError, match="image_profile") as exc:
+        _attach(request_path, manifest)
+
+    assert exc.value.code == par_async.MANIFEST_MISMATCH_CODE
+    assert len(fake.launched) == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("image_profile", "sim"), ("job_timeout_s", -1)]
+)
+def test_attach_rejects_an_invalid_saved_profile_or_timeout(fake, field, value):
+    request_path = _single(fake)
+    manifest = Path(_submit(request_path)["manifest_path"])
+    document = json.loads(manifest.read_text())
+    document[field] = value
+    manifest.write_text(json.dumps(document))
+    fake.calls.clear()
+
+    with pytest.raises(PlaceAndRouteError, match=field) as exc:
+        _attach(request_path, str(manifest))
+
+    assert exc.value.code == par_async.MANIFEST_INVALID_CODE
+    assert fake.calls == []
+
+
 def test_attach_to_a_job_still_running_times_out_without_collecting(fake):
     request_path = _single(fake)
     manifest = _submit(request_path)["manifest_path"]

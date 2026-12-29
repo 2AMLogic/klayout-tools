@@ -352,12 +352,13 @@ def _layout_conversion_replay(
     return spec
 
 
-#: The two categories whose ``device.layout`` may carry KLayout's anonymous
-#: per-run device counter (issue #8736). Every other mismatch category keeps
-#: its existing comparison rule.
+#: The parameter disclosures whose ``device.layout`` may carry KLayout's
+#: anonymous per-run device counter (issue #8736). Every other mismatch
+#: category keeps its existing comparison rule.
 _ANONYMOUS_HANDLE_CATEGORIES = (
     "device.parameter_tolerated",
     "device.parameter_excluded",
+    "device.parameter_tile_matched",
 )
 #: ``--backend batch``'s transport record (issue #10076): where the compare
 #: ran, never what it compared, and a local replay cannot produce it.
@@ -367,8 +368,8 @@ _TRANSPORT_PATHS = frozenset({("environment", "remote")})
 def _canonicalize_lvs_report_for_rerun_diff(report: dict[str, Any]) -> dict[str, Any]:
     """The ``--rerun`` / ``klt evidence canonicalize --kind lvs`` view of an LVS
     report (issue #8736): for an extracted layout, ``device.layout`` of every
-    ``device.parameter_tolerated`` / ``device.parameter_excluded`` disclosure
-    that holds an anonymous handle (``\\$70``) reads as
+    disclosure in :data:`_ANONYMOUS_HANDLE_CATEGORIES` that holds an anonymous
+    handle (``\\$70``) reads as
     a JSON object distinct from every named string. KLayout allocates handles
     per run, so an unchanged replay could renumber them and report ``drifted``.
 

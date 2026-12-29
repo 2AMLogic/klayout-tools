@@ -173,6 +173,7 @@ class DeckJob:
             self.spec,
             staged_inputs_root=self.upload_root,
             unit_count=len(self.ids),
+            shard=(self.index, manifest.hosts),
         )
         manifest.mark(self.index, "submitted")
         self.upload_root = None
