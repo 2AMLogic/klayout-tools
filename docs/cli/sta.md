@@ -3282,17 +3282,22 @@ The global `worst_hold_path` is still `rst_n → ff_a/RESET_B`.
   |---|---|
   | `arrival_ns` | Data arrival time at the endpoint: the path report's `data arrival time`. |
   | `arrival_edge` | Data transition at the endpoint, `rise` or `fall`. |
-  | `slew_ns` | Slew of that transition at the endpoint. An input port with no input transition or driving cell has the engine's `0.0`. |
+  | `slew_ns` | Slew of that transition at the endpoint. With no input transition or driving cell, the engine can report `0.0` at the input port itself. The endpoint after a buffer can still have nonzero slew. |
   | `launch_clock` | Name of the clock that launches the path. |
   | `launch_clock_edge` | `rise` or `fall`, the edge of that clock's own waveform. A register behind a clock inverter launches on `fall` (the engine's path report writes this `clock clk' (rise edge)`). |
 
-- **What the arrival includes.** `arrival_ns` is a time on the clock
-  waveforms' axis, not a delay from the launch edge: it is the launch edge's
-  own time, plus clock latency (source latency, and network latency under a
-  propagated clock), plus the input delay for a path that starts at an input
-  port, plus the data path delay. So a falling-edge launch, or a launch timed
-  from a later cycle of a second clock, carries that edge time. For an output
-  port launched at time 0 it is the clock-to-output time.
+- **Time reference.** `arrival_ns` uses the same reference as the engine's
+  path report for that check. It includes the data path delay and any input
+  delay.
+  - For a **clock-relative check**, the time is on the clock waveforms' axis.
+    It includes the launch edge time, even for a falling edge or a later
+    cycle, plus source latency and, under a propagated clock, network latency.
+  - For an **absolute `path_delays` bound** (`max` or `min`), the time is
+    measured from the launch edge. With `ignore_clock_latency: true` the
+    engine also excludes launch clock latency. For example, a path launched
+    at 2 ns with 0.26151 ns of clock-to-output delay under an ideal clock
+    reports 2.26151 ns for ordinary setup and 0.26151 ns under a `max` bound.
+    A `max`-only bound leaves the hold check clock-relative.
 - **It is the worst-slack path's arrival**, which is not necessarily the latest
   (`setup`) or earliest (`hold`) arrival over both transitions. For one
   transition's path, use [`report_paths`](#selected-path-queries-constraintsreport_paths-issue-10679)

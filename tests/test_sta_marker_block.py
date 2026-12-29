@@ -64,6 +64,19 @@ def test_extract_block_repeated_markers_take_first_begin_and_first_end_after_it(
     assert extract_block(f"{BEGIN}a{BEGIN}b{END}", BEGIN, END) == f"a{BEGIN}b"
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_whole_line_markers_ignore_embedded_text(newline):
+    text = newline.join([f"warning {BEGIN}", BEGIN, f"row\t{END}", f"{END}more", END])
+    block = extract_block(text, BEGIN, END, whole_lines=True)
+    assert block is not None
+    assert block.splitlines() == ["", f"row\t{END}", f"{END}more"]
+
+
+def test_whole_line_markers_require_both_delimiters():
+    assert extract_block(f"pre{BEGIN}\n{END}", BEGIN, END, whole_lines=True) is None
+    assert extract_block(f"{BEGIN}\nrow {END}", BEGIN, END, whole_lines=True) is None
+
+
 def _spef_block(body: str) -> str:
     return f"noise\n{SPEF_MISSING_NETS_BEGIN}\n{body}{SPEF_MISSING_NETS_END}\nmore"
 

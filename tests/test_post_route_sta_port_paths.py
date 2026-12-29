@@ -176,6 +176,22 @@ def test_arrival_fields_come_from_the_minimum_slack_path_end():
     assert _values(entry["hold"]) == (4.0, "rise", 0.04, "d", "fall")
 
 
+def test_clock_name_with_marker_text_preserves_both_ports():
+    clock = f"ext{port_paths._PORT_PATHS_END}"
+    stdout = _block(
+        "DIR\tp\tinput",
+        _row("max", "1e-9", "2e-9", "v", "2e-11", clock, f"2 s vmax {clock} ^ x"),
+        "DIR\tq\toutput",
+        "PATH\tq\tmax\tsetup\t3e-9\tff/Q\tq\t1e-9\t^\t0\tclk\t3 s ^max clk ^ x",
+    )
+
+    result = post_route_sta._port_paths(stdout, ["p", "q"])
+
+    assert result["p"]["setup"]["slack_ns"] == 1.0
+    assert _values(result["p"]["setup"]) == (2.0, "fall", 0.02, clock, "rise")
+    assert result["q"]["setup"]["slack_ns"] == 3.0
+
+
 def test_values_the_engine_cannot_give_are_null_and_keep_the_slack():
     stdout = _block(
         "DIR\tp\tinput",
@@ -362,9 +378,12 @@ _PORTS = {"a_in", "s_in", "u_in", "oe", "io", "q_a", "q_n", "q_s", "u_out"}
 _REPORTED = ["a_in", "io", "q_a", "q_n", "q_s", "u_out"]
 
 
-def _live_request(folder, **constraints):
+def _live_request(folder, *, bounded, **constraints):
     delay = {"min_ns": 0.5, "max_ns": 0.5}
     load = {"min_ns": 0.2, "max_ns": 0.2}
+    path_delays = [{"from_port": "u_in", "to_port": "u_out", "max": 3.0}]
+    if bounded:
+        path_delays.append({"from": "ff_n", "to_port": "q_n", "max": 0.8})
     _write(folder / "top.v", _NETLIST)
     return _write_request(
         folder / "request.json",
@@ -380,7 +399,7 @@ def _live_request(folder, **constraints):
                 "input_delays": {port: delay for port in ("a_in", "s_in", "oe", "io")},
                 "output_delays": {port: load for port in ("q_a", "q_n", "q_s", "io")},
                 "input_transition_ns": 0.1,
-                "path_delays": [{"from_port": "u_in", "to_port": "u_out", "max": 3.0}],
+                "path_delays": path_delays,
                 "report_ports": _REPORTED,
                 **constraints,
             },
@@ -401,10 +420,11 @@ def _selection(record: dict) -> dict:
 
 @_LIVE_ONLY
 @pytest.mark.usefixtures("real_build_identity_git")
-def test_live_engine_port_arrival_matches_report_paths(tmp_path):
+@pytest.mark.parametrize("bounded", [False, True], ids=["clock-relative", "max-delay"])
+def test_live_engine_port_arrival_matches_report_paths(tmp_path, bounded):
     """Issue #11786: each record's ``arrival_ns`` / ``slew_ns`` is the last
     stage of the equivalent ``report_paths`` query's one path."""
-    report = run_sta(_live_request(tmp_path), pdk_variant="sky130A")
+    report = run_sta(_live_request(tmp_path, bounded=bounded), pdk_variant="sky130A")
     records = {
         (port, side): report["port_paths"][port][side]
         for port in _REPORTED
@@ -413,7 +433,11 @@ def test_live_engine_port_arrival_matches_report_paths(tmp_path):
     timed = {key: rec for key, rec in records.items() if rec["status"] == "ok"}
 
     again = run_sta(
-        _live_request(tmp_path, report_paths=[_selection(r) for r in timed.values()]),
+        _live_request(
+            tmp_path,
+            bounded=bounded,
+            report_paths=[_selection(r) for r in timed.values()],
+        ),
         pdk_variant="sky130A",
     )
 
@@ -438,8 +462,12 @@ def test_live_engine_port_arrival_matches_report_paths(tmp_path):
     assert clocks["q_n", "setup"] == ("clk", "fall")
     assert clocks["q_s", "setup"] == ("clk2", "rise")
     assert clocks["u_out", "setup"] == (None, None)
-    # The arrival includes the launch edge's own time and the input delay.
-    assert 2.0 < timed["q_n", "setup"]["arrival_ns"] < 3.0
+    # The max delay measures from the falling edge at 2 ns, so its time drops out.
+    q_n_arrival = timed["q_n", "setup"]["arrival_ns"]
+    if bounded:
+        assert 0.0 < q_n_arrival < 0.8
+    else:
+        assert 2.0 < q_n_arrival < 3.0
     assert 6.0 < timed["q_s", "setup"]["arrival_ns"] < 7.0
     assert 0.5 < timed["a_in", "hold"]["arrival_ns"] < 1.0
     assert timed["a_in", "hold"]["slew_ns"] > 0

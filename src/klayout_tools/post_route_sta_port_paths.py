@@ -11,10 +11,12 @@ file-size ceilings; ``post_route_sta`` re-imports the names it uses.
 Engine facts behind the #11786 values, measured on OpenROAD 26Q3-1510
 (sky130A):
 
-- ``PathEnd::data_arrival_time`` is the path report's ``data arrival time``,
-  in SI seconds: launch edge time, clock latency and input delay included.
-  ``Path::arrival`` is not the same number -- it leaves the launch edge time
-  out when the check is timed against a later edge (unequal clock periods).
+- ``PathEnd::data_arrival_time`` is the path report's ``data arrival time``
+  in SI seconds. Clock-relative checks include the launch edge time, clock
+  latency and any input delay. An absolute ``path_delays`` bound measures
+  from the launch edge, excluding its time and, with ``ignore_clock_latency``,
+  the launch clock latency. ``Path::arrival`` can omit the launch edge time
+  even for a clock-relative check timed against a later edge.
 - ``PathEnd::end_transition`` is ``^`` or ``v``, and ``Vertex::slew`` of the
   end vertex for that transition and side is the report's ``Slew`` column, in
   seconds.
@@ -249,7 +251,8 @@ def _parse_port_path_rows(
     (``None`` with a ``reason`` when the port's query failed, its record was
     malformed, or the block/port is absent). Lines that are neither ``DIR``,
     ``PATH`` nor ``ERROR`` rows (stray engine warnings) are ignored."""
-    block = _extract_block(stdout, _PORT_PATHS_BEGIN, _PORT_PATHS_END)
+    # A launch clock name and its path tag can contain either marker.
+    block = _extract_block(stdout, _PORT_PATHS_BEGIN, _PORT_PATHS_END, whole_lines=True)
     if block is None:
         reason = "per-port path records absent from engine output"
         return {port: (None, None, reason) for port in ports}
