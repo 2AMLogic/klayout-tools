@@ -437,5 +437,6 @@ def test_the_verilog_bench_passes_sdf_warn_after_the_vvp_file(tmp_path, monkeypa
     )
 
     vvp = next(cmd for cmd in commands if cmd[0] == "vvp")
-    assert vvp[1].endswith("sim.vvp") and vvp[2:] == [SDF_WARN_VVP_ARG]
+    assert vvp[1] == "-i" and vvp[2].endswith("sim.vvp")
+    assert vvp[3:] == [SDF_WARN_VVP_ARG]
     assert report["environment"]["sdf"]["dropped"][_CLASS]["count"] == 1

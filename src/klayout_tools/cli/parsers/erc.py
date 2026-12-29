@@ -201,7 +201,10 @@ def add_erc_parser(
     erc_input_group.add_argument(
         "--pnr-response",
         metavar="RUN",
-        help="generate a Sky130 HD supply spec from a routed place-and-route response",
+        help=(
+            "generate a supply spec from a routed place-and-route response "
+            "(sky130hd, gf180mcu, IHP SG13 or ASAP7 RVT standard cells)"
+        ),
     )
     erc_input_group.add_argument(
         "--validate-spec",
