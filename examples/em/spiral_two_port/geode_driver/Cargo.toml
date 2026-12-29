@@ -1,0 +1,22 @@
+[package]
+name = "spiral_two_port"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "klayout-tools reproducibility-seam driver (not part of geode-fem upstream -- see examples/em/spiral_two_port/compare.py in the klayout-tools repo): driven edge-element FEM of a spiral winding with a lumped port, the independent oracle for klt mom's two-port winding result (klayout-tools issue #10061)."
+
+[[bin]]
+name = "spiral_two_port"
+path = "src/main.rs"
+
+[dependencies]
+geode-core = { path = "../../crates/geode-core", features = ["testing"] }
+# `c64` for the impedance arithmetic.
+faer = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"

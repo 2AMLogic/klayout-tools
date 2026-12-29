@@ -1,0 +1,147 @@
+"""The recorded runs of the two-port spiral comparison (klayout-tools issue
+#10061): the fixture's constants and each solver's presets.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+#: The geode-fem revision the recorded runs were built against (0.10.0).
+GEODE_FEM_COMMIT = "5ef7b05cf5139813aefa822c802340ef565c4f6f"
+
+STACKS = ("grounded_oxide", "wafer")
+
+QUANTITIES = ("q_peak", "q_peak_frequency_hz", "srf_hz", "l_1ghz_h")
+
+#: Conductor: 5.8e7 S/m (1.75e-8 ohm m), 2 x 2 um.
+SIGMA_WINDING_S_PER_M = 1.0 / 1.75e-8
+
+WIDTH_UM = THICKNESS_UM = 2.0
+
+#: The FEM walls' surface resistance: the one whose uniform current gives
+#: `klt mom`'s DC resistance per length, `perimeter / (sigma * area)`.
+SURFACE_RESISTANCE_OHM = (2e-6 * (WIDTH_UM + THICKNESS_UM)) / (
+    SIGMA_WINDING_S_PER_M * WIDTH_UM * THICKNESS_UM * 1e-12
+)
+
+Z0_OHM = 50.0
+
+#: The winding's centreline length, um (`R_dc` is this over `sigma * area`).
+PATH_UM = 660.0
+
+#: Mesh steps shrinking more slowly than this are not extrapolated.
+MAX_RATIO = 0.8
+
+#: Where geode-fem's own direct solve checks `fem_solve.py`, Hz.
+CHECK_HZ = 3.0e10
+
+#: FEM mesh levels: cell size on the winding, growth with distance and the
+#: largest cell. Each level refines all three.
+_MESHES = {
+    "coarse": {"h_um": 1.6, "slope": 0.6, "h_far_um": 100.0},
+    "medium": {"h_um": 1.1, "slope": 0.45, "h_far_um": 80.0},
+    "fine": {"h_um": 0.75, "slope": 0.3, "h_far_um": 60.0},
+    "finer": {"h_um": 0.52, "slope": 0.3, "h_far_um": 60.0},
+}
+
+#: PEC box half-width and ceiling, um. The mesh levels share the middle one.
+_BOXES = {"small": 200.0, "mid": 300.0, "large": 450.0}
+
+
+def _fem_preset(
+    stack: str, mesh: str = "medium", box: str = "mid", strap_um: float = 2.0
+) -> dict[str, Any]:
+    return {
+        "stack": stack,
+        **_MESHES[mesh],
+        "box_half_um": _BOXES[box],
+        "box_top_um": _BOXES[box],
+        "strap_width_um": strap_um,
+    }
+
+
+FEM_RUNS: dict[str, dict[str, Any]] = {}
+
+for _stack in STACKS:
+    for _mesh in _MESHES:
+        FEM_RUNS[f"{_stack}/{_mesh}"] = _fem_preset(_stack, _mesh)
+    for _box in ("small", "large"):
+        FEM_RUNS[f"{_stack}/box_{_box}"] = _fem_preset(_stack, box=_box)
+
+#: The wafer's ports need a ground strap that `klt mom` does not have; this
+#: run widens it to measure what it is worth.
+FEM_RUNS["wafer/strap_wide"] = _fem_preset("wafer", strap_um=6.0)
+
+#: The frequencies, Hz, at which the wafer's substrate correction is solved.
+ANCHOR_HZ = [1e9, 2e9, 4e9, 7e9, 11e9, 17e9, 24e9, 31e9, 37e9, 44e9, 54e9, 75e9]
+
+#: Fewer for the finest substrate mesh, which costs four times as much.
+ANCHOR_FINE_HZ = [1e9, 4e9, 9e9, 17e9, 27e9, 37e9, 52e9, 75e9]
+
+
+def _direct(segment: float, panel: float) -> dict[str, Any]:
+    return {
+        "stack": "grounded_oxide",
+        "segment_size_um": segment,
+        "panel_size_um": panel,
+    }
+
+
+def _composed(fw: float, sub: str, panel: float) -> dict[str, Any]:
+    return {
+        "stack": "wafer",
+        "series_segment_size_um": fw,
+        "substrate_from": sub,
+        "panel_size_um": panel,
+    }
+
+
+#: `klt mom` over the ground plane is cheap enough to run at every sample.
+#: Over the wafer the substrate kernel costs minutes per frequency at fine
+#: cells, so it is solved at `ANCHOR_HZ` (`MOM_ANCHOR_RUNS`) and the model is
+#: recomposed at each sample from its own reported parts: the series kernel
+#: and the shunt at their own fine meshes, the substrate correction
+#: interpolated (`composed_evaluator`).
+MOM_ANCHOR_RUNS: dict[str, dict[str, Any]] = {
+    f"wafer/anchor_seg{segment:.0f}": {
+        "segment_size_um": segment,
+        "panel_size_um": 20.0,
+        "frequencies_hz": frequencies,
+    }
+    for segment, frequencies in (
+        (60.0, ANCHOR_HZ),
+        (30.0, ANCHOR_HZ),
+        (15.0, ANCHOR_FINE_HZ),
+    )
+}
+
+MOM_RUNS: dict[str, dict[str, Any]] = {
+    # The mesh of the recorded `klt mom` preset (`results.json`, `fine`).
+    "grounded_oxide/preset_mesh": _direct(30.0, 20.0),
+    "grounded_oxide/fine": _direct(3.75, 5.0),
+    "grounded_oxide/segment_step": _direct(7.5, 5.0),
+    "grounded_oxide/panel_fine": _direct(7.5, 2.5),
+    "wafer/preset_mesh": _composed(30.0, "wafer/anchor_seg30", 20.0),
+    "wafer/fine": _composed(3.75, "wafer/anchor_seg15", 5.0),
+    "wafer/segment_step": _composed(7.5, "wafer/anchor_seg15", 5.0),
+    "wafer/substrate_step": _composed(3.75, "wafer/anchor_seg30", 5.0),
+    "wafer/panel_fine": _composed(7.5, "wafer/anchor_seg15", 2.5),
+}
+
+#: How `cross_check` reads them: the reference is `fine` plus the panel change
+#: from `panel_base` to `panel_fine`; the error terms are the other steps.
+MOM_ROLES = {
+    "grounded_oxide": {
+        "fine": "fine",
+        "segment_step": "segment_step",
+        "panel_base": "segment_step",
+        "panel_fine": "panel_fine",
+    },
+    "wafer": {
+        "fine": "fine",
+        "segment_step": "segment_step",
+        "substrate_step": "substrate_step",
+        "panel_base": "segment_step",
+        "panel_fine": "panel_fine",
+    },
+}

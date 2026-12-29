@@ -1,0 +1,143 @@
+"""Replay of the recorded two-port spiral comparison (issue #10061): `klt mom`
+against geode-fem, `examples/em/spiral_two_port/comparison.json`.
+
+No FEM solver, mesher or native extension is needed except where a test says
+so: the recorded samples are reduced again by the example's own code, so the
+recorded values, error estimates and findings cannot drift from them. See
+`docs/design/mom-validation.md`'s "Two-port winding result".
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import runpy
+import sys
+from pathlib import Path
+
+import pytest
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples/em/spiral_two_port"
+RESULTS = EXAMPLE / "comparison.json"
+
+
+@pytest.fixture(scope="module")
+def compare():
+    """The globals of `compare.py`."""
+    saved = sys.path.copy()
+    try:
+        yield runpy.run_path(str(EXAMPLE / "compare.py"))["main"].__globals__
+    finally:
+        sys.path[:] = saved
+
+
+@pytest.fixture(scope="module")
+def recorded():
+    return json.loads(RESULTS.read_text())
+
+
+def _assert_close(actual, expected, path="cross_check"):
+    if isinstance(expected, dict):
+        assert actual.keys() == expected.keys(), path
+        for key, value in expected.items():
+            _assert_close(actual[key], value, f"{path}.{key}")
+    elif isinstance(expected, float):
+        assert actual == pytest.approx(expected, rel=1e-9, abs=1e-15), path
+    else:
+        assert actual == expected, path
+
+
+def test_recorded_cross_check_follows_from_the_recorded_samples(compare, recorded):
+    assert compare["missing_runs"](recorded) == []
+    _assert_close(compare["cross_check"](recorded), recorded["cross_check"])
+
+
+def test_recorded_fem_runs_match_the_committed_sources(compare, recorded):
+    for name, run in recorded["fem"].items():
+        assert run["driver_sha256"] == compare["driver_sha256"](), name
+        assert run["mesh_sha256"] == compare["mesh_source_sha256"](), name
+
+
+def test_recorded_solves_are_converged_and_checked(recorded):
+    checks = 0
+    for name, run in recorded["fem"].items():
+        assert max(p["residual_rel"] for p in run["points"]) < 1e-8, name
+        if check := run.get("solver_check"):
+            # geode-fem's own direct solve against the exported system.
+            assert check["pardiso_z_ohm"] == pytest.approx(
+                check["faer_z_ohm"], rel=1e-7
+            ), name
+            checks += 1
+    assert checks == 2, "one solver check per stack"
+
+
+@pytest.mark.parametrize("side, name", [("fem", "wafer/fine"), ("mom", "wafer/fine")])
+def test_a_run_of_another_preset_is_refused(compare, recorded, side, name):
+    results = copy.deepcopy(recorded)
+    results[side][name]["preset"]["panel_size_um" if side == "mom" else "h_um"] = 9.0
+    with pytest.raises(ValueError, match="does not match its preset"):
+        compare["cross_check"](results)
+
+
+def test_mixed_fem_sources_are_refused(compare, recorded):
+    results = copy.deepcopy(recorded)
+    results["fem"]["wafer/fine"]["driver_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="mixed"):
+        compare["cross_check"](results)
+
+
+# The summary and the sampling rule, on a circuit with closed forms: a series
+# R-L branch with a capacitor across the port.
+_R, _L, _C = 3.0, 0.6e-9, 40e-15
+
+
+def _rlc(frequencies_hz):
+    out = []
+    for f in frequencies_hz:
+        w = 2.0 * math.pi * f
+        z = 1.0 / (1.0 / complex(_R, w * _L) + 1j * w * _C)
+        out.append({"frequency_hz": f, "z_ohm": [z.real, z.imag]})
+    return out
+
+
+def test_sampling_and_summary_recover_a_known_resonance(compare):
+    points = compare["sample"](_rlc)
+    summary = compare["summarize"](points)
+    srf = math.sqrt(1.0 / (_L * _C) - (_R / _L) ** 2) / (2.0 * math.pi)
+    # Q = w (L - C R^2 - w^2 L^2 C) / R peaks at w^2 = (L - C R^2)/(3 L^2 C).
+    w_peak = math.sqrt((_L - _C * _R**2) / (3.0 * _L**2 * _C))
+    q_peak = w_peak * (_L - _C * _R**2 - (w_peak * _L) ** 2 * _C) / _R
+    assert summary["srf_hz"] == pytest.approx(srf, rel=1e-4)
+    assert summary["q_peak"] == pytest.approx(q_peak, rel=2e-3)
+    assert summary["q_peak_frequency_hz"] == pytest.approx(
+        w_peak / (2.0 * math.pi), rel=3e-2
+    )
+    assert abs(summary["srf_hz"] - srf) <= summary["sampling_error"]["srf_hz"] + 1.0
+
+
+def test_summary_never_extrapolates(compare):
+    with pytest.raises(ValueError, match="do not bracket"):
+        compare["summarize"](_rlc([1e9, 2e9, 4e9]))
+
+
+def test_extrapolation_sums_shrinking_steps_only(compare):
+    reference, error, ratio = compare["extrapolate"]([1.0, 1.5, 1.75])
+    assert (reference, error, ratio) == pytest.approx((2.0, 0.25, 0.5))
+    # A step that grows, or turns back, leaves the finest value.
+    assert compare["extrapolate"]([1.0, 1.1, 1.3])[:2] == pytest.approx((1.3, 0.2))
+    assert compare["extrapolate"]([1.0, 1.5, 1.4])[:2] == pytest.approx((1.4, 0.1))
+
+
+def test_recomposed_wafer_model_matches_klt_mom(compare, recorded, tmp_path):
+    """The wafer sweeps recompose `klt mom`'s two-port model from its parts;
+    at the preset's mesh that is the recorded `klt mom` run."""
+    pytest.importorskip("klt_mom_native", reason="klt_mom_native is not built")
+    direct = json.loads((EXAMPLE / "results.json").read_text())["fine"]["points"][5]
+    anchors = recorded["mom"]["wafer/anchor_seg30"]["points"]
+    preset = compare["MOM_RUNS"]["wafer/preset_mesh"]
+    evaluate = runpy.run_path(str(EXAMPLE / "spiral_mom.py"))["composed_evaluator"]
+    (point,) = evaluate(preset, anchors, tmp_path)([direct["frequency_hz"]])
+    assert point["z_ohm"] == pytest.approx(
+        direct["driving_point_impedance_ohm"], rel=1e-3
+    )
