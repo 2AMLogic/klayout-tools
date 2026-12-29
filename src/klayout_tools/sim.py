@@ -166,6 +166,7 @@ from . import (
 from . import remote_fleet as remote_fleet
 from . import remote_transport as remote_transport
 from . import sim_adapt as sim_adapt
+from . import sim_alter_rejection as sim_alter_rejection
 from . import sim_analysis_overrides as _sao
 from . import sim_batch_corner_recovery as corner_recovery
 from . import sim_bin_range as sim_bin_range
@@ -200,6 +201,7 @@ from .ngspice_build import probe_engine_build as _probe_engine_build
 from .pdk import PdkNotFoundError, find_pdk
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
+from .sim_alter_rejection import alterparam_failures as _alterparam_failures
 from .sim_alter_scan import (
     AlterNetlistScan,
     _included_elements,
@@ -4627,40 +4629,6 @@ def _classify_engine_diagnostics(
     return classify_diagnostics(log_text, netlist_path, analysis=analysis)
 
 
-#: ngspice's reply to an ``alterparam`` whose target is not a ``.param`` it
-#: knows: ``Error: parameter 'bogus' not found,`` / ``command 'alterparam'
-#: skipped`` -- printed, but the run continues and exits 0 (issue #3035).
-_ALTERPARAM_FAILURE_RE = re.compile(
-    r"parameter '(?P<name>[^']+)' not found|command 'alterparam' skipped",
-    re.IGNORECASE,
-)
-
-
-def _alterparam_failures(point: CornerPoint, log_text: str) -> list[dict[str, Any]]:
-    """An error diagnostic when the engine refused an ``alterparam`` target,
-    so a corner that simulated the nominal value can never grade ``pass``.
-    A no-op for a corner with no ``params`` axis."""
-    if not point.params:
-        return []
-    match = _ALTERPARAM_FAILURE_RE.search(log_text)
-    if match is None:
-        return []
-    named = match.group("name")
-    return [
-        {
-            "severity": "error",
-            "code": "netlist",
-            "message": (
-                "corners.params could not be applied: the engine rejected "
-                "`alterparam`"
-                + (f" for {named!r}" if named else "")
-                + " (no such top-level .param), so this corner would have "
-                "simulated the netlist's own default"
-            ),
-        }
-    ]
-
-
 def _grade_corner(
     diagnostics: list[dict[str, str]],
     measurement_results: list[dict[str, Any]],
@@ -4971,6 +4939,15 @@ def _run_corner(
                 _alterparam_failures(point, log_text + "\n" + stdout_text)
             )
             diagnostics.extend(_nodeset_failures(point, log_text + "\n" + stdout_text))
+            # Issue #12014: an `alter` the deck issued that ngspice rejected
+            # (`no such device or model name`) leaves every later solve at the
+            # netlist's own value, yet ngspice exits 0 -- so the corner itself
+            # must fail. Attributed by name against the deck's own targets.
+            diagnostics.extend(
+                sim_alter_rejection.corner_diagnostics(
+                    deck_path, log_text + "\n" + stdout_text
+                )
+            )
             if engine_exit_code and not log_text and not os.path.exists(log_path):
                 diagnostics.append(
                     {
