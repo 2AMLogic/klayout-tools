@@ -36,7 +36,11 @@ def test_stage_script_order(cell_library, stage):
     library = _validate_library({"dont_use": patterns})
     baseline = _stage_lines(cell_library, stage)
     lines = _stage_lines(cell_library, stage, library=library)
-    expected = [f"set_dont_use {{{p}}}" for p in [*defaults, "AOI[12]?", "BUF_?!"]]
+    expected = [
+        *(f"set_dont_use {{{p}}}" for p in defaults),
+        r"set_dont_use [get_lib_cells -regexp {\A(?:AOI[12].)\Z}]",
+        r"set_dont_use [get_lib_cells -regexp {\A(?:BUF_.!)\Z}]",
+    ]
     if stage == "floorplan":
         assert lines == baseline
         return

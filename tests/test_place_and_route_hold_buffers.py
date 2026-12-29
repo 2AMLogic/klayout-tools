@@ -13,6 +13,9 @@ it to ``BUFx2``.
 
 import dataclasses
 import json
+import os
+import re
+import shutil
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -29,6 +32,7 @@ from klayout_tools.place_and_route_tap_gap import tap_gap_risk
 from klayout_tools.place_and_route_timing_repair import TimingRepairMargins
 from test_place_and_route_eco import _parse
 from test_place_and_route_library import _stage_lines
+from test_place_and_route_verilog import _LEF, _LIBERTY, _openroad
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -153,6 +157,57 @@ def test_caller_exclusion_stays_in_force_during_hold_repair(name, stage, pattern
     assert at_end == _ALL
 
 
+@pytest.mark.live_openroad
+@pytest.mark.skipif(
+    not shutil.which("openroad") or os.environ.get("KLT_SKIP_OPENROAD_TESTS") == "1",
+    reason="requires OpenROAD",
+)
+@pytest.mark.parametrize("stage", ["place", "cts"])
+@pytest.mark.parametrize(
+    ("pattern", "kept"),
+    [
+        ("HB[1234]*", _ALL),
+        ("*HB[1-2]*xp*_ASAP7*", frozenset(sorted(_ALL)[:2])),
+        ("HB[!234]*", _HB1),
+    ],
+)
+def test_openroad_applies_caller_character_classes_at_each_hold(
+    tmp_path, stage, pattern, kept
+):
+    # A linked design with physical masters also lets OpenROAD load a Liberty
+    # that KLT cannot decode. The engine must still enforce the exclusions.
+    macro = _LEF[_LEF.index("MACRO INV") : _LEF.index("END LIBRARY")]
+    cells_lef = "".join(macro.replace("INV", cell) for cell in sorted(_ALL))
+    (tmp_path / "cells.lef").write_text(
+        _LEF.replace("END LIBRARY", cells_lef + "END LIBRARY")
+    )
+    header, cell_body = _LIBERTY.removesuffix("}").split("  cell (INV)", 1)
+    cells_lib = "".join(
+        f"  cell ({cell}){cell_body}" for cell in ["INV", *sorted(_ALL)]
+    )
+    (tmp_path / "cells.lib").write_text(
+        header + "  /* 90° */\n" + cells_lib + "}", encoding="latin-1"
+    )
+    (tmp_path / "top.v").write_text(
+        "module top(input a, output y); INV u(.A(a), .Y(y)); endmodule\n"
+    )
+    name = "asap7sc7p5t_rvt"
+    lines = _lines(name, stage, library=_library(name, dont_use=[pattern]))
+    # Ask OpenROAD about the exclusion state at each generated repair call
+    # and once more after the last default is restored.
+    commands = [
+        "report_dont_use" if line.startswith("repair_timing") else line
+        for line in lines
+        if line.startswith(("set_dont_use", "unset_dont_use", "repair_timing"))
+    ]
+    log = _openroad(tmp_path, "top.v", "\n".join([*commands, "report_dont_use"]))
+    states = [
+        frozenset(section.split()) - {"none"}
+        for section in re.findall(r"Don't Use Cells:\n((?:  [^\n]+\n)+)", log)
+    ]
+    assert states == [_ALL, *([kept] * (2 if stage == "cts" else 1)), _ALL], log
+
+
 @pytest.mark.parametrize("stage", ["place", "cts"])
 @pytest.mark.parametrize("name", _NAMES)
 def test_unconstrained_stages_repair_no_timing(name, stage):
@@ -250,6 +305,8 @@ def test_tap_gap_still_counts_an_over_wide_hold_buffer(tmp_path, name):
         ([_PATTERN], [_PATTERN], []),
         # A broader pattern leaves the lift with no cell to allow.
         (["HB*"], [_PATTERN, "HB*"], []),
+        (["HB[1234]*"], [_PATTERN, "HB[1234]*"], []),
+        (["HB[12]*"], [_PATTERN, "HB[12]*"], [_PATTERN]),
     ],
 )
 @pytest.mark.parametrize("name", _NAMES)
@@ -259,7 +316,8 @@ def test_cell_exclusions_reports_what_hold_repair_lifts(
     liberty = tmp_path / "cells.lib"
     liberty.write_text(
         'library (test) {\n  cell ("BUFx2_ASAP7_75t_R") { }\n'
-        '  cell ("HB1xp67_ASAP7_75t_R") { }\n}\n'
+        '  cell ("HB1xp67_ASAP7_75t_R") { }\n'
+        '  cell ("HB3xp67_ASAP7_75t_R") { }\n}\n'
     )
     fields = cell_exclusion_fields(
         name,
@@ -274,3 +332,22 @@ def test_cell_exclusions_reports_what_hold_repair_lifts(
         "validated": True,
         "lifted_for_hold_repair": lifted,
     }
+
+
+@pytest.mark.parametrize(
+    ("requested", "lifted"),
+    [(_PATTERN, []), ("HB*", []), ("H*", []), ("HB1*", None), ("HB[1234]*", None)],
+)
+def test_cell_exclusions_with_unreadable_liberty_cell_list(tmp_path, requested, lifted):
+    liberty = tmp_path / "cells.lib"
+    liberty.write_bytes(
+        b"library (test) { /* 90\xb0 */ cell (HB1xp67_ASAP7_75t_R) {} }"
+    )
+    block = cell_exclusion_fields(
+        "asap7sc7p5t_rvt",
+        {"dont_use": [requested]},
+        str(liberty),
+        error_cls=pnr.PlaceAndRouteError,
+    )["cell_exclusions"]
+    assert block["validated"] is None
+    assert block["lifted_for_hold_repair"] == lifted

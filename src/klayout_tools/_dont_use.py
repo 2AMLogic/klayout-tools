@@ -1,7 +1,8 @@
 """Resolve and validate OpenROAD cell exclusions for a place-and-route request."""
 
+import re
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
+from fnmatch import fnmatchcase, translate
 from typing import Any
 
 from .place_and_route_asap7 import RVT_LIBRARIES
@@ -14,6 +15,7 @@ from .synthesize_driving_cell import (
 )
 
 _FIELD = "request.library.dont_use"
+_PREFIX_GLOB = re.compile(r"[^*?\[]*\*+")
 
 #: Per-library defaults that only hold repair may use (issue #11927). ASAP7's
 #: ``HB*`` masters are dedicated delay cells: the resizer must not pick one for
@@ -54,9 +56,21 @@ def effective_patterns(
     )
 
 
+def _lib_cells_arg(glob: str) -> str:
+    """Tcl argument for applying a glob to OpenROAD's loaded Liberty cells."""
+    if not (glob.startswith("-") or any(token in glob for token in ("[", "?", "**"))):
+        return f"{{{glob}}}"
+    # OpenSTA's basic matcher lacks character classes, counts bytes for '?',
+    # and doesn't collapse consecutive stars. Use the same glob translation
+    # as validation, and pass Liberty cell handles to the resizer.
+    # Tcl's regex is dot-all by default and has no atomic groups. Drop the
+    # Python (?s:...) shell and its end anchor (\Z or \z), and anchor in Tcl.
+    body = translate(glob)[4:-3].replace("(?>", "(?:")
+    return rf"[get_lib_cells -regexp {{\A(?:{body})\Z}}]"
+
+
 def _set_lines(patterns: tuple[str, ...]) -> list[str]:
-    """Brace-quote the patterns so Tcl passes them unchanged to OpenROAD."""
-    return [f"set_dont_use {{{glob}}}" for glob in patterns]
+    return [f"set_dont_use {_lib_cells_arg(glob)}" for glob in patterns]
 
 
 def dont_use_lines(
@@ -80,13 +94,34 @@ class HoldRepairExclusions:
         if not self.lifted:
             return [hold_repair]
         return [
-            *(f"unset_dont_use {{{glob}}}" for glob in self.lifted),
+            *(f"unset_dont_use {_lib_cells_arg(glob)}" for glob in self.lifted),
             # `unset_dont_use` clears cells, not the pattern that set them, so
             # a caller pattern overlapping a lifted one is applied again.
             *_set_lines(self.requested),
             hold_repair,
             *_set_lines(self.lifted),
         ]
+
+    def reported_lifts(self, cells: frozenset[str] | None) -> list[str] | None:
+        """Defaults that free a cell, or None if the cell list is needed."""
+        if cells is not None:
+            return [
+                glob
+                for glob in self.lifted
+                if any(
+                    fnmatchcase(cell, glob)
+                    and not first_matching_glob(cell, self.requested)
+                    for cell in cells
+                )
+            ]
+        # A caller's literal prefix followed by '*' can prove full coverage
+        # even without cell names. Identical patterns were already removed.
+        prefixes = tuple(
+            glob.rstrip("*") for glob in self.requested if _PREFIX_GLOB.fullmatch(glob)
+        )
+        return (
+            None if any(not glob.startswith(prefixes) for glob in self.lifted) else []
+        )
 
 
 #: A library with no hold-repair-only default: nothing to toggle.
@@ -167,15 +202,6 @@ def cell_exclusion_fields(
         "validated": True if cells else None,
     }
     if cell_library in HOLD_REPAIR_ONLY_GLOBS:
-        lifted = hold_repair_exclusions(cell_library, library).lifted
-        # A lift the request's own patterns cover entirely allows nothing.
-        block["lifted_for_hold_repair"] = [
-            glob
-            for glob in lifted
-            if cells is None
-            or any(
-                fnmatchcase(cell, glob) and not first_matching_glob(cell, requested)
-                for cell in cells
-            )
-        ]
+        hold = hold_repair_exclusions(cell_library, library)
+        block["lifted_for_hold_repair"] = hold.reported_lifts(cells)
     return {"cell_exclusions": block}

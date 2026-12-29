@@ -5952,9 +5952,11 @@ antenna diode are rejected. An explicit `library.antenna_diode: null` disables
 the diode check.
 
 Every post-floorplan stage applies the built-in library patterns first, then the
-requested patterns, keeping the first occurrence of each. With this field set,
-the response records the original deduplicated list in `cell_exclusions.requested`,
-the built-ins in `library_defaults`, the emitted order in `effective`, and
+requested patterns, keeping the first occurrence of each. In OpenROAD, patterns
+such as `HB[1234]*` are resolved to loaded Liberty cells before being applied.
+With this field set, the response records the original deduplicated list in
+`cell_exclusions.requested`, the built-ins in `library_defaults`, the pattern
+order in `effective`, and
 whether the zero-match check actually ran in `cell_exclusions.validated`
 (issue #7388): `true` when each requested pattern was matched against the
 resolved Liberty's own cell names, `null` when that cell list could not be
@@ -5983,7 +5985,8 @@ A bare `repair_timing` repairs setup and then hold, so for these libraries the
 stage scripts run the two phases as separate calls, with the same margin flags:
 
 ```tcl
-set_dont_use {HB*xp*_ASAP7*}      ; when the stage opens
+# When the stage opens
+set_dont_use {HB*xp*_ASAP7*}
 repair_timing -setup
 unset_dont_use {HB*xp*_ASAP7*}
 repair_timing -hold
@@ -6005,8 +6008,10 @@ with no clock repairs no timing, so nothing is lifted there.
 In `cell_exclusions`, the default appears in `library_defaults` and
 `effective`, and `lifted_for_hold_repair` (present for these three libraries
 only) lists the defaults that give hold repair at least one cell. It is `[]`
-when your own patterns cover all of a default's cells. A cell matching one of
-your patterns stays excluded even when a default listed there also matches it.
+when no cells become available. If klt cannot establish the Liberty cell list,
+the field is `null` unless the requested patterns already prove full exclusion,
+as with `["HB*"]`. A cell matching one of your patterns stays excluded even
+when a default listed there also matches it.
 
 For ASAP7 RVT, [`lvs.md`](lvs.md#keeping-the-lvs-limited-masters-out-of-a-routed-block-issue-8080)
 derives the list from the LVS known-limitation table, so a block avoids the
