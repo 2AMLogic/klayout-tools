@@ -40,9 +40,9 @@ _TOKEN_RE = re.compile(
 
 #: Keywords that may be followed by ``#(`` as a *delay*, not a parameter list.
 _DELAY_KEYWORDS = frozenset(
-    "and assign buf bufif0 bufif1 cmos nand nmos nor not notif0 notif1 or pmos "
-    "pulldown pullup rcmos rnmos rpmos rtran tran tranif0 tranif1 rtranif0 "
-    "rtranif1 wire xnor xor".split()
+    "and assign begin buf bufif0 bufif1 cmos else end fork join nand nmos nor not "
+    "notif0 notif1 or pmos pulldown pullup rcmos rnmos rpmos rtran rtranif0 "
+    "rtranif1 tran tranif0 tranif1 wire xnor xor".split()
 )
 
 

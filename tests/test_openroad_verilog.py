@@ -17,6 +17,7 @@ from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from klayout_tools.post_route_sta_verify import check_sta_report, rerun_sta_report
 from klayout_tools.synthesize import check_synthesize_report, run_synthesize
+from klayout_tools.synthesize_constrained_timing import constrained_timing_fields
 from test_place_and_route import (
     _setup_success_env as _setup_pnr_env,
 )
@@ -202,6 +203,13 @@ def test_override_forms(statement, instances, parameters):
         pytest.param(
             "module top #(parameter W = 1) (input a);\nendmodule\n", id="module-header"
         ),
+        pytest.param(
+            "module top;\n  initial begin #(5) check(q); end\nendmodule\n",
+            id="statement-delay",
+        ),
+        pytest.param(
+            "module top;\n  ram #(.P(1) u0 (.a(a));\nendmodule\n", id="unbalanced"
+        ),
     ],
 )
 def test_other_text_is_not_rewritten(netlist):
@@ -328,6 +336,38 @@ def test_sta_engine_error_does_not_leak_the_derived_path(tmp_path, monkeypatch):
         run_sta(request_path)
 
     assert str(tmp_path) not in str(excinfo.value)
+
+
+# -- klt synthesize's mapped-netlist STA ------------------------------------- #
+
+
+@pytest.mark.parametrize("copied", [True, False])
+def test_constrained_timing_names_what_sta_did_not_see(tmp_path, monkeypatch, copied):
+    sta_report = {
+        "geometry_source": "netlist_estimate",
+        "worst_slack_ns": 1.0,
+        "worst_hold_slack_ns": 0.5,
+        "timing_status": "met",
+        "multicycle_paths": [],
+    }
+    if copied:
+        sta_report["engine_netlist"] = {"removed_parameter_overrides": _REMOVED}
+    monkeypatch.setattr(
+        "klayout_tools.post_route_sta.run_sta", lambda *args, **kwargs: sta_report
+    )
+
+    timing = constrained_timing_fields(
+        {"clocks": [{"port": "clk", "period_ns": 2.0}]},
+        netlist_path=str(tmp_path / "top_synth.v"),
+        hdl_toplevel="top",
+        cell_library="sky130_fd_sc_hd",
+        corner="tt_025C_1v80",
+        sta_macros=[],
+        pdk_variant=None,
+        pdk_root=None,
+    )["constrained_timing"]
+
+    assert timing.get("removed_parameter_overrides") == (_REMOVED if copied else None)
 
 
 # -- klt place-and-route (stubbed engine) ------------------------------------ #

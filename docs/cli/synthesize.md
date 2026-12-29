@@ -1246,6 +1246,9 @@ timing status, and a `multicycle_paths` record per entry. Each record includes
 the selectors, matched endpoint count, and setup and hold slacks with and without
 that entry. For example, a four-cycle feedback exception can improve setup slack
 on that feedback path while an adjacent register retains its single-cycle check.
+When that analysis had to read a copy without
+[`#(...)` parameter overrides](sta.md#parameter-overrides--issue-11854), the
+result also lists them in `removed_parameter_overrides`.
 The existing `sta` field measures native, SDC-free delay. The `timing` and
 `clock_targets` fields describe ABC mapping.
 
