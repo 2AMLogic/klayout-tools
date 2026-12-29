@@ -171,7 +171,7 @@ from .place_and_route_pin_connectivity import (
     apply_pin_connectivity,
     audit_pin_connectivity,
 )
-from .place_and_route_pins import netlist_top_ports, pin_abutment, read_def_pins
+from .place_and_route_pins import netlist_top_ports
 from .place_and_route_portable import finish_response as _finish_response
 from .place_and_route_post_route import post_route_scope
 
@@ -183,6 +183,7 @@ from .place_and_route_power_audit import (
 )
 from .place_and_route_power_echo import power_response_block
 from .place_and_route_power_pins import _POWER_PIN_PATTERNS as _POWER_PIN_PATTERNS
+from .place_and_route_preplaced_pins import def_pin_fields
 from .place_and_route_reports import (
     build_congestion,
     detailed_route_convergence,
@@ -1492,20 +1493,7 @@ def _run_single_corner(
         "def_path": def_path,
         # Additive fields (issue #11872): the routed ODB and its digest.
         **routed_odb_fields(checkpoint_path, target_stage),
-        # Additive field (issue #3885): final edge/coordinates of every
-        # top-level pin, read from the DEF above (`null` at "floorplan").
-        "pins": read_def_pins(audited_def_path) if audited_def_path else None,
-        # Additive field (issue #4156): facing-pin abutment check over the
-        # `pins` above for opposite-edge `io.pin_constraints` entries.
-        "pin_abutment": (
-            pin_abutment(
-                (io_spec or {}).get("pin_constraints"),
-                netlist_top_ports(netlist_path, hdl_toplevel),
-                read_def_pins(audited_def_path),
-            )
-            if audited_def_path
-            else None
-        ),
+        **def_pin_fields(audited_def_path, io_spec, netlist_path, hdl_toplevel),
         "instance_groups": final_group_reports(
             audited_def_path, groups, PlaceAndRouteError, output_dir, hdl_toplevel
         ),

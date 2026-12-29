@@ -6067,7 +6067,8 @@ live re-measurement above.
 | `floorplan.tracks` | array\<object\> \| omitted | Additive field (issue #4088). Explicit `make_tracks` definitions (`layer`, `x_offset_um`, `x_pitch_um`, `y_offset_um`, `y_pitch_um`) replacing the bare `make_tracks`; needed for a tech LEF with a negative routing-layer `OFFSET`, which is otherwise rejected at request time. Repeated layers are allowed (issue #5671) and accumulate in list order — one `make_tracks` call per entry, exactly as listed; only a byte-identical repeated entry (same `layer` and all four numbers) is a request error. See "Explicit tracks" above. |
 | `io.layer_h` / `.layer_v` | string | Horizontal/vertical I/O routing layers for `place_pins`. Required once `target_stage` reaches `"place"` or later. `place_pins` is skipped when a `floorplan.method: "def"` DEF already places every top-level port (issue #8293, see "Floorplan methods"). The layers are still required then, because `io.layer_v` also drives `set_wire_rc`. |
 | `io.pin_constraints` | array\<object\> \| omitted | Additive field (issue #3885). Pins top-level ports to a die edge so a block can abut or tile with a neighbour. Each entry: `pins` (non-empty array of port names or globs; bus bits are `a[3]`, `a[*]` matches a bus), `edge` (`"north"` \| `"east"` \| `"south"` \| `"west"`), `range_um` (optional `[lo, hi]` offset along that edge, `0 <= lo < hi`), `ordered` (optional boolean, default `false`; keeps the matched pins in listed order via `-group -order`). Each entry emits one `set_io_pin_constraint` before `place_pins`. A pattern matching no top-level port of `netlist`, or a port matched by two entries, is a request error. A `range_um` with fewer pin slots than the entry has pins fails `place`; the error names the `pin_constraints[i]` entry (or quotes OpenROAD's `PPL-0110` line) with its pin and slot counts. See "Pin placement" for slot pitch and range semantics. Omitted or `[]`, the Tcl is byte-identical to before. |
-| `pins` (response) | array\<object\> \| null | Additive field (issue #3885). Final placement of every top-level pin, read from the DEF this run wrote: `name`, `edge` (nearest die edge), `x_um`, `y_um`, `layer`. Present for every run that reaches `place` (constrained or not); `null` at `target_stage: "floorplan"`. Lets a caller verify abutment from the envelope without parsing the DEF. |
+| `io.macro_pins` | array\<object\> \| omitted | Each entry names an exact `port`, hard macro `instance`, and signal `pin` on the same two-terminal net. The port takes its position and layer from the placed macro. See [Ports on hard macro pins](#ports-on-hard-macro-pins). |
+| `pins` (response) | array\<object\> \| null | Additive field (issue #3885). Final placement of every top-level pin, read from the DEF this run wrote: `name`, `edge` (nearest die edge, or `null` for an `io.macro_pins` assignment), `x_um`, `y_um`, `layer`. Present for every run that reaches `place` (constrained or not); `null` at `target_stage: "floorplan"`. Lets a caller verify abutment from the envelope without parsing the DEF. |
 | `pin_abutment` (response) | array\<object\> \| null | Additive field (issue #4156). Facing-pin abutment check over `pins[]`; see "Pin placement". `[]` without opposite-edge `io.pin_constraints` entries; `null` at `target_stage: "floorplan"`. |
 | `instance_groups` | array\<object\> \| omitted | Additive field (issue #4344). Names sets of instances whose final proximity the response reports. Each entry: `name` (unique non-empty string), `instances` (non-empty array of instance names or globs; `[`/`]` are literal), `max_extent_um` (optional number `> 0`), `region_um` (optional `[x0, y0, x1, y1]`, finite, `x0 < x1`, `y0 < y1`), `order` (optional `{axis: "x"\|"y", pitch_um?: number > 0, fixed_origin_um?: [x, y]}`; requires exact instance names, no globs, listed in the expected order). Groups measure final placement by default. Supplying `fixed_origin_um` and `pitch_um` fixes the listed standard cells before global placement. See [Fixed instance groups](#fixed-instance-groups). Set `enforce_region: true` with `region_um` to apply an OpenROAD placement region to the listed instances, named exactly or by glob; `region_type` (optional, `"fence"` or `"guide"`, default `"fence"`; requires `enforce_region: true`) selects a hard fence or an advisory guide -- see [Placement regions](#placement-regions). Globs match the instance names in the written DEF: the post-synthesis (yosys/ABC-renamed) names visible in `verilog_path`, or `<child instance>/<cell>` (`u_child_0/_01_`) for a netlist that keeps its module hierarchy. Omitted or `[]`, the request and response are unchanged apart from `instance_groups: []`. |
 | `dont_touch` | object \| omitted | Additive field (issue #11745). `{"instances": [...], "nets": [...]}`, either array optional, of exact names in the linked netlist that the resizer and clock-tree synthesis must leave as they are. A name the linked design does not have fails the run. Echoed in `applied.dont_touch`. Refused by `--eco`. See [Protecting instances and nets](#protecting-instances-and-nets-dont_touch-issue-11745). |
@@ -10386,7 +10387,7 @@ directly, the way the snippet above does.
 
 ## Pin placement
 
-Without `io.pin_constraints`, OpenROAD chooses every pin's edge and position. To make a block tile, constrain the ports to facing edges:
+By default, OpenROAD chooses each pin's edge and position. To make a block tile, constrain the ports to facing edges:
 
 ```json
 "io": {
@@ -10407,6 +10408,52 @@ Notes when sizing ranges (issue #4155):
 - **Slot pitch** follows the pin layer's track pitch: observed ~0.96 um on a vertical-layer edge and ~0.84 um on a horizontal-layer edge on sg13g2 (single observation, re-measure for your PDK). A group of N pins needs a `range_um` at least N x pitch wide.
 - **A range does not fix a position.** A `range_um` wider than the pins need leaves OpenROAD free to choose the offset, so two entries with the same range on opposite edges can land ~2.5 um apart. Facing edges only line up when each range equals its group's slot span.
 - **`VDD`/`VSS` in `pins[]`** report `edge` as the nearest die edge although they sit mid-die (TopMetal2); consumers filtering by edge should special-case them.
+
+### Ports on hard macro pins
+
+Use `io.macro_pins` when a parent block should reach a signal directly at a
+hard macro. For example, this request places `probe` on the mirrored
+`u_sensor/A` terminal and assigns `y` to the west edge. The mapped netlist
+`top.v` declares `probe` as an input and connects it with
+`sensor u_sensor (.A(probe));`.
+
+```json
+{
+  "netlist": "top.v",
+  "hdl_toplevel": "top",
+  "seed": 1,
+  "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
+  "floorplan": {
+    "method": "explicit", "site": "unithd",
+    "die_area_um": [0, 0, 100.28, 100.64],
+    "core_area_um": [5.06, 5.44, 95.22, 95.2]
+  },
+  "macros": [{
+    "instance": "u_sensor", "lef": "sensor.lef", "gds": "sensor.gds",
+    "x_um": 40.48, "y_um": 40.8, "orientation": "MY"
+  }],
+  "io": {
+    "layer_h": "met3", "layer_v": "met2",
+    "macro_pins": [{"port": "probe", "instance": "u_sensor", "pin": "A"}],
+    "pin_constraints": [{"pins": ["y"], "edge": "west"}]
+  }
+}
+```
+
+Each declaration requires a linked signal net containing exactly one top-level
+port and one signal pin of a logical hard macro in `macros[]`. The floorplan
+stage fixes the port to the first positive-area routing rectangle OpenDB
+reports for that pin, including its placed orientation and translation.
+It marks the net do-not-touch so timing repair preserves the connection.
+Extra terminals, missing geometry, duplicate port assignments, overlapping
+edge constraints (including globs), and a supplied floorplan DEF are errors.
+
+On the ordinary route path the shared rectangle connects the two terminals.
+The DEF records the fixed pin, the GDS carries the port label on the mapped
+label layer, and `congestion.completeness.abutted_nets` reports nets connected
+by contact (up to its reporting limit). The `pins[]` entry gives the DEF
+rectangle centre in micrometres and its routing layer, with `edge: null` for
+the macro assignment.
 
 ### Checking instance proximity
 

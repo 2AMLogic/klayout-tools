@@ -68,6 +68,7 @@ from .place_and_route_macro_halo import (
 )
 from .place_and_route_macro_pg_pins import stub_lines
 from .place_and_route_macro_pin_tracks import pin_track_probe_lines
+from .place_and_route_macro_ports import macro_placement_lines
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import (
     _pdn_instances_arg,
@@ -706,14 +707,7 @@ def _stage_script_lines(
         lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
         lines += multicycle_lines(multicycle, mode="validate")
         lines += _floorplan_init_lines(floorplan)
-        # Fix the caller's macro locations after linking and floorplan initialization.
-        # Brace-quote literal names for the later glob/list site (#4701, #4715).
-        lines += [
-            f"place_macro -macro_name {{{macro['instance']}}} "
-            f"-location {{{macro['x_um']} {macro['y_um']}}} "
-            f"-orientation {macro['orientation']} -exact"
-            for macro in macros
-        ]
+        lines += macro_placement_lines(macros, io_spec)
         # Issue #2635: `request.macros[].halo` -- a hard placement blockage
         # over each halo'd macro's footprint plus its margin. After
         # `place_macro` (the footprint is only meaningful once the macro has

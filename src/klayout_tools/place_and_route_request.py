@@ -66,6 +66,7 @@ from .place_and_route_layers import (
 )
 from .place_and_route_macro_halo import validate_macro_margin
 from .place_and_route_macro_pg_pins import macro_pg_record
+from .place_and_route_macro_ports import check_port_geometry, macro_pin_fields
 from .place_and_route_pdn_presets import (
     _PDN_PRESETS as _PDN_PRESETS,
 )
@@ -271,24 +272,9 @@ def _validate_io(
             "request.io.layer_h/layer_v must both be non-empty strings"
         )
 
-    # Issue #2473: a top-level pin placed on a layer the router is never
-    # allowed to route signals on is only *geometrically* placed -- OpenROAD
-    # writes the DEF `PINS` port rectangle to that layer's LEF `PIN`/`LEFPIN`
-    # purpose and reaches the cell pin from above through a via, leaving no
-    # conductor of that layer under the port. The run still succeeds, the GDS
-    # is DRC-clean, and `klt lvs` still reports "match" (its structural
-    # comparer does not need pins) -- but `klt extract` sees no net there, so
-    # most declared top-level pins silently do not exist in the extracted
-    # netlist. Rejected here, at request time, rather than after a full
-    # route: this is the cheapest point in the whole chain at which the
-    # mistake is knowable.
-    #
-    # Deliberately narrow: only a layer this library's own routing stack
-    # declares but its signal-routing *range* excludes is rejected. A name
-    # the stack does not know at all (a typo, a layer from another PDK) is
-    # left to OpenROAD's own loud error, and an unverified `cell_library`
-    # (absent from either reference table) skips the check entirely -- so no
-    # request that worked before can be rejected on a guess.
+    # Issue #2473: a pin outside the signal routing range can have pin-purpose
+    # geometry but no underlying conductor in the routed GDS. Reject known
+    # out-of-range layers here and let OpenROAD diagnose unknown layer names.
     routable = _signal_routing_layers(cell_library, library)
     if routable is not None:
         stack = _ROUTING_LAYER_STACK[cell_library]
@@ -312,7 +298,7 @@ def _validate_io(
     pin_constraints = _validate_pin_constraints(io_spec.get("pin_constraints"))
     if pin_constraints:
         result["pin_constraints"] = pin_constraints
-    return result
+    return {**result, **macro_pin_fields(io_spec, pin_constraints)}
 
 
 def _validate_instance_groups(raw: Any, stage: str = "route") -> list[dict[str, Any]]:
@@ -428,6 +414,7 @@ def _validate_macros(
     netlist_path: str | None = None,
     *,
     pdk_root: PdkRootSource = None,
+    macro_pins: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Validate optional ``request.macros`` placement entries (issues #438/#2635).
 
@@ -443,7 +430,14 @@ def _validate_macros(
         raise PlaceAndRouteError("request.macros must be a list")
 
     validated = [
-        _validate_macro_entry(macro, i, request_dir, netlist_path, pdk_root=pdk_root)
+        _validate_macro_entry(
+            macro,
+            i,
+            request_dir,
+            netlist_path,
+            pdk_root=pdk_root,
+            macro_pins=macro_pins,
+        )
         for i, macro in enumerate(macros)
     ]
 
@@ -462,6 +456,7 @@ def _validate_macro_entry(
     netlist_path: str | None,
     *,
     pdk_root: PdkRootSource = None,
+    macro_pins: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Validate one ``request.macros[i]`` entry and return its validated
     record; see :func:`_validate_macros` for the entry shape."""
@@ -494,6 +489,7 @@ def _validate_macro_entry(
     no_port_pin_names = sorted(
         pin["name"] for pin in macro_record["pins"] if not pin["has_port"]
     )
+    check_port_geometry(macro_pins or [], instance, no_port_pin_names)
     if no_port_pin_names and netlist_path is not None:
         _reject_wired_port_less_pins(
             index=i,

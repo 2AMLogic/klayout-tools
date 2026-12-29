@@ -36,6 +36,7 @@ from .place_and_route_layers import RouteLayerSettings, _signal_layer_range
 from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
 from .place_and_route_macro_pg_pins import check_stubs_have_power
 from .place_and_route_macro_pin_tracks import with_require_pins_on_track
+from .place_and_route_macro_ports import check_macro_targets
 from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pin_access import PinAccessSettings
@@ -317,20 +318,19 @@ def _validate_request_level(
     floorplan = _resolve_floorplan_def_path(floorplan, request_dir)
     library = _validate_library(request.get("library"), cell_library)
     io_spec = _validate_io(request.get("io"), cell_library, library)
-    # Issue #3885: a pattern naming no real port is an error, never a silent
-    # no-op.
     check_io_pin_constraints(io_spec, netlist_path, hdl_toplevel)
-    # Issue #8293: constraints on a DEF that already places every port could
-    # never take effect (that run emits no `place_pins`).
     check_preplaced_pin_constraints(floorplan, io_spec, netlist_path, hdl_toplevel)
+    macro_pins = (io_spec or {}).get("macro_pins", [])
     macros = _validate_macros(
         request.get("macros"),
         request_dir,
         netlist_path,
+        macro_pins=macro_pins,
         pdk_root=lazy_pdk_root_for_cell_library(
             cell_library, PlaceAndRouteError, variant=pdk_variant, root=pdk_root
         ),
     )
+    check_macro_targets(macro_pins, macros, floorplan)
     macros = with_require_pins_on_track(
         macros, request.get("macros"), PlaceAndRouteError
     )
