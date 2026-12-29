@@ -301,14 +301,15 @@ class SimulatedPairing:
             return []
         fixed = [[("gold", left), ("gate", right)] for left, right, _ in named]
         leftover = [("gold", b) for b in gold] + [("gate", b) for b in gate]
-        flip_flops = {
-            register.cell
-            for _, state_bit in leftover + [m for pair in fixed for m in pair]
-            for register in state_bit.members
-        }
+        members = leftover + [member for pair in fixed for member in pair]
         try:
             sides = {
-                side: _Side(modules[side], flip_flops) for side in ("gold", "gate")
+                # Cell names are unique within a side only.
+                side: _Side(
+                    modules[side],
+                    {r.cell for s, bit in members if s == side for r in bit.members},
+                )
+                for side in ("gold", "gate")
             }
             classes = _refine(sides, fixed, leftover, self._out_of_time)
         except (KeyError, TypeError, IndexError, CycleError):

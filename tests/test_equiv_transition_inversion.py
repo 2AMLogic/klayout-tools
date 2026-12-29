@@ -30,7 +30,13 @@ from klayout_tools.equiv_transition_inversion import (
 from klayout_tools.equiv_transition_map import plan
 from klayout_tools.equiv_transition_miter import build_miter
 from klayout_tools.equiv_yosys import _YosysRunResult
-from test_equiv_transition_map import _document, _dut, _two_registers
+from test_equiv_transition_map import (
+    _document,
+    _dut,
+    _flip_flop,
+    _module,
+    _two_registers,
+)
 
 HAVE_YOSYS = shutil.which("yosys") is not None
 needs_yosys = pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed")
@@ -356,6 +362,43 @@ def test_same_side_registers_differing_in_reset_value_are_not_duplicates():
     assert isinstance(plan(_document(gold, _resetting(0, 70))), str)
 
 
+def test_a_cell_name_shared_across_sides_hides_no_logic(tmp_path):
+    def inverter(data: int, out: int) -> dict:
+        directions = {"A": "input", "Y": "output"}
+        connections = {"A": [data], "Y": [out]}
+        return {
+            "type": "$_NOT_",
+            "port_directions": directions,
+            "connections": connections,
+        }
+
+    def flop(q: int, data: int) -> dict:
+        return _flip_flop("$_DFF_PP0_", q, data, 2, reset=5)
+
+    gold = _module(
+        {"r": flop(10, 3), "s": flop(12, 20), "shared": inverter(3, 20)},
+        {"a": [10], "b": [12]},
+        {"d": {"direction": "input", "bits": [3]}},
+    )
+    # Gate's flip-flop carries the name of gold's inverter.
+    gate = _module(
+        {"n": inverter(3, 80), "shared": flop(70, 80), "t": flop(72, 3)},
+        {"c": [70], "e": [72]},
+        {"d": {"direction": "input", "bits": [3]}},
+    )
+    document = _document(gold, gate)
+    (tmp_path / "equiv_seq_transition_pairing_design.json").write_text(
+        json.dumps(document), encoding="utf-8"
+    )
+    mapped = plan(document, pairer=_pairing(tmp_path, _result()))
+
+    assert not isinstance(mapped, str), mapped
+    assert sorted((left.q, right.q) for left, right, _ in mapped.pairs) == [
+        (10, 72),
+        (12, 70),
+    ]
+
+
 @pytest.mark.parametrize(
     ("block", "tolerated"),
     [
@@ -368,6 +411,16 @@ def test_rerun_tolerates_a_block_written_before_the_field(block, tolerated):
     path = ("transition_check", "complemented_registers")
 
     assert (path in tolerated_absent_paths({"transition_check": block})) is tolerated
+
+
+def _result(returncode: int = 0, *, timed_out: bool = False, elapsed_s: float = 0.1):
+    return _YosysRunResult(
+        timed_out=timed_out,
+        returncode=returncode,
+        stdout="",
+        stderr="",
+        elapsed_s=elapsed_s,
+    )
 
 
 def _pairing(tmp_path: Path, run: _YosysRunResult, timeout_s: float = 60):
@@ -387,23 +440,25 @@ def _leftovers(document: dict) -> tuple[list, list]:
 
 
 @pytest.mark.parametrize(
-    ("run", "lowered", "timeout_s"),
+    ("run", "lowered", "timeout_s", "paired"),
     [
-        (_YosysRunResult(1, "", "boom", False, 0.1), None, 60),
-        (_YosysRunResult(0, "", "", True, 0.1), None, 60),
-        (_YosysRunResult(0, "", "", False, 0.1), None, 60),
-        (_YosysRunResult(0, "", "", False, 0.1), {"gold": {}}, 60),
-        (_YosysRunResult(0, "", "", False, 0.1), None, 0),
-        (_YosysRunResult(0, "", "", False, 90), "design", 60),
+        (_result(), "design", 60, 1),
+        (_result(1), "design", 60, 0),
+        (_result(timed_out=True), "design", 60, 0),
+        (_result(), None, 60, 0),
+        (_result(), {"gold": {}}, 60, 0),
+        (_result(), "design", 0, 0),
+        (_result(elapsed_s=90), "design", 60, 0),
     ],
-    ids=["error", "timeout", "no-export", "not-a-design", "no-budget", "overrun"],
+    ids=["usable", "error", "timeout", "none", "not-a-design", "no-budget", "overrun"],
 )
 def test_pairing_without_a_usable_export_gives_no_hint(
-    tmp_path, run, lowered, timeout_s
+    tmp_path, run, lowered, timeout_s, paired
 ):
+    # Two registers that hold their value, so the usable export pairs them.
     document = _document(
-        _dut({"a": [10]}, 10, 11, 2, "$_DFF_PP1_", reset=9),
-        _dut({"b": [70]}, 70, 71, 62, "$_DFF_PP0_", reset=69),
+        _dut({"a": [10]}, 10, 10, 2, "$_DFF_PP1_", reset=9),
+        _dut({"b": [70]}, 70, 70, 2, "$_DFF_PP0_", reset=69),
     )
     gold, gate = _leftovers(document)
     if lowered is not None:
@@ -412,7 +467,7 @@ def test_pairing_without_a_usable_export_gives_no_hint(
             json.dumps({"modules": export}), encoding="utf-8"
         )
 
-    assert _pairing(tmp_path, run, timeout_s)([], gold, gate) == []
+    assert len(_pairing(tmp_path, run, timeout_s)([], gold, gate)) == paired
 
 
 def test_pairing_is_not_tried_without_a_reset_value_or_an_equal_count(tmp_path):
