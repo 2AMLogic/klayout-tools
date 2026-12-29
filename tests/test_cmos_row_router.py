@@ -6,6 +6,9 @@ last tests run as a cross-check.
 """
 
 import json
+import os
+import subprocess
+import sys
 
 import klayout.db as kdb
 import pytest
@@ -22,6 +25,7 @@ from cmos_row_geometry_support import (
 )
 from cmos_row_plan_support import cell
 from klayout_tools.cmos_row import RowError
+from klayout_tools.cmos_row_negotiate import MAX_ROUNDS
 from klayout_tools.cmos_row_plan import plan_row
 from klayout_tools.cmos_row_router import (
     SCHEMA_VERSION,
@@ -60,10 +64,11 @@ def tg_mux(pdk):
 
 
 def routable():
-    """Every in-tree row plus the sky130 transmission gate mux."""
+    """Every in-tree row plus the transmission gate mux of both families."""
     yield from ((("sky130", name), row, plan) for name, row, plan in cases())
     yield from ((("gf180mcu", name), row, plan) for name, row, plan in gf180mcu_cases())
     yield ("sky130", "tgmux"), *tg_mux("sky130")
+    yield ("gf180mcu", "tgmux"), *tg_mux("gf180mcu")
 
 
 ROUTABLE = [key for key, _, _ in routable()]
@@ -137,7 +142,13 @@ def test_every_net_is_one_conductor_and_nets_stay_apart(key, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "key", [("sky130", "nand"), ("gf180mcu", "chain"), ("sky130", "tgmux")]
+    "key",
+    [
+        ("sky130", "nand"),
+        ("gf180mcu", "chain"),
+        ("sky130", "tgmux"),
+        ("gf180mcu", "tgmux"),
+    ],
 )
 def test_spacing_vias_and_area_independent_of_the_deck(key):
     """On the merged, per-net metal: every shape is at least the minimum
@@ -178,7 +189,9 @@ def test_spacing_vias_and_area_independent_of_the_deck(key):
             assert (region & single(pad)).area() == single(pad).area()
 
 
-@pytest.mark.parametrize("key", [("sky130", "nand"), ("gf180mcu", "chain")])
+@pytest.mark.parametrize(
+    "key", [("sky130", "nand"), ("gf180mcu", "chain"), ("gf180mcu", "tgmux")]
+)
 def test_routed_rows_are_clean_on_the_curated_deck(key, tmp_path):
     doc, routing = routed(key)
     path = write_row_routing(doc, routing, tmp_path / "row.gds")
@@ -285,12 +298,138 @@ def test_single_terminal_nets_draw_nothing():
     assert not [v for v in routing["vias"] if v["net"] == "MID"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="On gf180mcu the TG mux's SB, A and Y nets compete for the two "
-    "M2 crossings of the gate band; the router reports them unroutable "
-    "within its net-order budget. Negotiated search is tracked in #11933.",
-)
 def test_gf180mcu_tg_mux_routes():
+    """``SB``, ``A`` and ``Y`` compete for the gate band: the joint route
+    needs one of them to take a way that is longer than its own shortest."""
     row, plan = tg_mux("gf180mcu")
     route_row(build(row, plan), variant="gf180mcuD")
+
+
+def test_a_dead_end_tree_is_grown_from_another_terminal():
+    """A random row whose net ``x`` has a tree from another terminal than its
+    first: growing only from the first one ends with no path."""
+    row = sized(
+        tied(
+            cell(
+                {"N1": ("Z", "A", "Z"), "N2": ("B", "x", "y")},
+                {"P1": ("x", "x", "x"), "P2": ("y", "y", "Z")},
+            )
+        )
+    )
+    routing = route_row(build(row, plan_row(row)))
+    assert "x" in {wire["net"] for wire in routing["wires"]}
+
+
+def test_two_cuts_of_one_net_keep_the_cut_spacing():
+    """A random row on which the cheapest trees put two vias of one net 0.03 um
+    apart: metal spacing alone does not catch that."""
+    row = sized(
+        tied(
+            cell(
+                {
+                    "N1": ("Z", "A", "Z"),
+                    "N2": ("y", "B", "VSS"),
+                    "N3": ("x", "B", "A"),
+                },
+                {
+                    "P1": ("x", "x", "y"),
+                    "P2": ("x", "A", "VDD"),
+                    "P3": ("B", "A", "x"),
+                },
+            )
+        )
+    )
+    doc = build(row, plan_row(row))
+    routing = route_row(doc)
+    loaded = routed_layout(doc, routing)
+    cuts = kdb.Region(loaded.top_cell().shapes(loaded.layer(68, 44))).merged()
+    assert cuts.count() == len(routing["vias"])
+    assert cuts.space_check(dbu(FAMILIES["sky130"]["via_space"])).count() == 0
+
+
+def one_gap(*nets):
+    """A sky130 cell cut in two by a wall: M2 is shut from top to bottom, and
+    M1 has one gap that holds a single track. Each net of ``nets`` has a
+    terminal on either side."""
+    m1, m2, via = FAMILIES["sky130"]["layers"]
+    rows = {"A": 600, "B": 3000}
+    return {
+        "schema_version": "klt.cmos_row.geometry/1",
+        "pdk": "sky130",
+        "dbu_um": 0.001,
+        "bounds_dbu": [0, 0, 4000, 4000],
+        "access": [
+            {
+                "net": net,
+                "layer": m1,
+                "box_dbu": [x, rows[net], x + 400, rows[net] + 400],
+            }
+            for net in nets
+            for x in (200, 3400)
+        ],
+        "obstacles": [
+            {"layer": m1, "box_dbu": [1800, 0, 2200, 1700], "net": None},
+            {"layer": m1, "box_dbu": [1800, 2300, 2200, 4000], "net": None},
+            {"layer": m2, "box_dbu": [1800, 0, 2200, 4000], "net": None},
+        ],
+    }
+
+
+def test_an_unresolvable_conflict_ends_at_the_round_bound():
+    """Each net has a path alone and there is room for only one: the router
+    gives up after its rounds, not when ``max_nodes`` runs out."""
+    for net in "AB":
+        assert route_row(one_gap(net))["wires"]
+    with pytest.raises(RowError) as exc:
+        route_row(one_gap("A", "B"), max_nodes=10**12)
+    assert exc.value.code == "unroutable"
+    message = str(exc.value)
+    assert "Net 'A'" in message and "net 'B'" in message
+    assert MAX_ROUNDS == 50 and "after 50 rounds" in message
+
+
+def test_max_nodes_bounds_the_expansions_of_every_round():
+    """A budget that covers each net alone runs out while they negotiate."""
+    alone = sum(least_max_nodes(one_gap(net)) for net in "AB")
+    with pytest.raises(RowError) as exc:
+        route_row(one_gap("A", "B"), max_nodes=2 * alone)
+    assert exc.value.code == "search_limit"
+    assert "raise max_nodes" in str(exc.value)
+
+
+def least_max_nodes(doc):
+    """The smallest ``max_nodes`` under which ``doc`` routes."""
+    low, high = 0, 100_000
+    while low < high:
+        middle = (low + high) // 2
+        try:
+            route_row(doc, max_nodes=middle)
+        except RowError as error:
+            assert error.code == "search_limit"
+            low = middle + 1
+        else:
+            high = middle
+    return low
+
+
+def test_the_route_does_not_depend_on_hash_order():
+    """The row that negotiates longest routes the same under two hash seeds."""
+    row, plan = tg_mux("gf180mcu")
+    script = (
+        "import json, sys\n"
+        "from klayout_tools.cmos_row_router import route_row\n"
+        "doc = json.load(sys.stdin)\n"
+        "print(json.dumps(route_row(doc, variant='gf180mcuD')))\n"
+    )
+    routes = {
+        subprocess.run(
+            [sys.executable, "-c", script],
+            input=json.dumps(build(row, plan)),
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for seed in ("1", "2")
+    }
+    assert len(routes) == 1
