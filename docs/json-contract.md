@@ -3766,6 +3766,16 @@ per-field here too. There is no tool-wide signal for "which shape does field
 X use today" beyond this table; re-check it (and this table's own `git log`)
 before writing a consumer that assumes one shape tool-wide.
 
+For `klt equiv` with `engine: "yosys-sequential"`, the optional boolean
+`transition_first` (default `false`) tries the register-transition check
+before stage 1. An early proof sets `transition_check.status` to `"proven"`.
+Its evidence is in `artifacts.transition_*`. The skipped stage's
+`artifacts.script_path`, `artifacts.netlist_path`, `artifacts.log_path`,
+`coverage.equiv_cells` and `coverage.registers` are `null`. If the check falls back, stage 1 and
+any bounded search keep their own budgets. A killed stage retains its
+partial log for diagnosis. Only a completed stage-1 checkpoint can be
+adopted by `--resume`. See [the sequential engine](cli/equiv.md#yosys-sequential--register-correspondence-sequential).
+
 ### Repo-relative provenance in *committed* artifacts (issue #2224)
 
 The table above describes what `klt` **emits**. The rule for what a consumer
