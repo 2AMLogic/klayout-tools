@@ -100,7 +100,7 @@ def stamp_units(
     sim_batch_pdk.mark_required(worker, strict)
     comparison = worker["pdk_stamp_comparison"]
     pdk = worker["pdk"] or {}
-    stamp = {key: pdk.get(key) for key in sim_batch_pdk.STAMP_KEYS}
+    stamp: dict[str, Any] = {key: pdk.get(key) for key in sim_batch_pdk.STAMP_KEYS}
     unusable = (
         not all(stamp.values())
         or comparison.get("reason") in ("models_staged", "stamp_scope_image")
