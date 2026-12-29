@@ -535,6 +535,10 @@ real S9 — see §5.)
 | `klt` verbs | `klt signoff` (shipped, #309/#1321). |
 | Failure modes | See the vocabulary note below — today's dominant failure mode at this stage is not a wrong verdict but an **ungradeable** one. |
 
+D11 says nothing about how efficient the design is against an alternative. That
+is the optional [workload efficiency claim](#8-optional-workload-efficiency-claim-outside-signoff),
+which is neither a D11 input nor part of its verdict.
+
 **Recorded decision — this stage uses `sta` and `functional-verification` as
 its envelope-kind tokens, and #1959 has not shipped.** As of this document,
 `klt signoff`'s `_classify` recognizes exactly seven native kinds — `drc`,
@@ -772,6 +776,109 @@ is checked against the committed `results.json` snapshot and the two design
 docs above. A live re-run needs a provisioned OpenROAD + sky130A host and is
 `loom:operator-only` work in the canary's own repo, per
 [`sky130-modexp-canary-signoff-status.md`](sky130-modexp-canary-signoff-status.md).
+
+## 8. Optional: workload efficiency claim (outside signoff)
+
+D11 reports whether the design is clean and timed. It does not report how good
+the design is at its job against a named alternative. A block that wants to say
+so records a **workload efficiency claim**: one figure, for one workload,
+against one baseline. It is a set of required fields written in prose, not a
+schema: no `klt` verb emits, reads or grades it.
+
+**It is separate from signoff, in both directions:**
+
+- The claim is optional. It adds no D11 input, no `klt signoff` verdict, no T1
+  checklist item and no tier, and its absence fails nothing. Do not wrap it in a
+  `generic` envelope to count it toward an item.
+- A signoff verdict implies no efficiency claim. `tier: "T1"` says nothing about
+  energy or throughput against anything, and an efficiency figure says nothing
+  about DRC, LVS, timing closure or tier.
+- It covers the named block on the named workload only, never another workload
+  or the chip around the block (T1 is
+  [block-scoped](../design-evidence-tiers.md#what-a-t1-claim-is-scoped-to) in
+  the same way).
+
+### Required fields
+
+State all five together wherever the figure is quoted:
+
+| Field | What it must say |
+| --- | --- |
+| **Metric** | The quantity, its value and unit, and which direction is better: for example energy per operation (nJ, lower is better) or throughput (operations/s). Quote a ratio ("2× more efficient") only beside both absolute values. |
+| **Baseline** | The named hardware part or reference design (with its revision), and the source of *its* figure: datasheet, publication, or a run of your own with its report. Say whether that figure is an estimate or a measurement, and at what process node, voltage and clock. |
+| **Workload** | What one unit of work is, precisely enough to rerun: the operation, operand sizes and input data. Both sides run the same workload. |
+| **Measurement source** | `estimate` (from tool reports, such as synthesis or P&R power; name each report and its basis fields) or `measurement` (from fabricated parts on a bench). Stated for the design and for the baseline, never blended. |
+| **Design stage** | The furthest §1 stage the design had reached when the figure was taken, every gate at or before it that had not passed, and the design revision. |
+
+If a field cannot be filled, write `unavailable` and quote no comparison. A
+committed claim follows the tier doc's
+[provenance hygiene](../design-evidence-tiers.md#provenance-hygiene-in-evidence-records)
+rule.
+
+### What can feed an estimate
+
+`klt` reports can supply the metric's value and its basis. The baseline, the
+workload definition and the design stage come from the claim's author.
+
+| `klt` output | Feeds | Limits |
+| --- | --- | --- |
+| [`klt sta`](../cli/sta.md): `estimated_power_mw`, `power_breakdown_mw`, `power_basis` | Power term, per corner | No VCD/SAIF input: activity is the engine's default, one global pair, or per-pin numbers the caller supplies. `power_basis.parasitics` is `spef_annotated` or `estimate_only`. Untimed black-box macros (`blackboxed_cells`) are excluded. |
+| [`klt place-and-route`](../cli/place-and-route.md): `estimated_power_mw`, `power_basis` | Power term, in flow | Default or global activity only; parasitics are `estimate_only`. |
+| [`klt synthesize`](../cli/synthesize.md): `leakage_power_nw` | Static leakage only | Not a total-power figure. |
+| [`klt functional-verification`](../cli/functional-verification.md): `tests[].sim_time_ns` | Time term, from a test that runs the workload | Simulated time: it depends on the testbench's clock and includes that test's reset and setup cycles. |
+| `klt sta` / `klt place-and-route`: `fmax_mhz` | Clock rate for turning a cycle count into throughput | An estimate with [documented path exclusions](../cli/sta.md); it can overstate the achievable clock. |
+
+[`klt power`](../cli/power.md) is **not** a source of total power. It takes
+per-instance currents (or toggle rate, capacitance and voltage) from the caller
+and reports IR drop and EM.
+
+Three rules apply:
+
+1. **Default activity is not the workload.** A figure with
+   `power_basis.activity_source: "engine_default"` does not reflect the named
+   workload and must not be presented as if it did. A `"global"` or `"pins"`
+   figure reflects it only as far as the supplied numbers were derived from that
+   workload. `klt` does not derive them, so say how they were obtained.
+2. **Use one clock.** `estimated_power_mw` is computed at the request's clock
+   period, and its internal and switching terms scale with that clock rate.
+   Energy per operation is that power × cycles × that same period. Do not
+   combine power at the constraint clock with a rate at `fmax_mhz`.
+3. **Quote the basis with the number:** corner, `activity_source` and
+   `parasitics`.
+
+### What a measured figure still needs
+
+Nothing in this repo produces one. At least these are missing:
+
+- Fabricated parts of that design revision on that PDK: the silicon the
+  [T3 row of the tier ladder](../design-evidence-tiers.md#the-ladder) describes.
+  A measured claim does not by itself grant that tier.
+- A bench that runs the named workload on those parts and records clock, supply
+  voltage and temperature.
+- Supply instrumentation that isolates the block's power, or a statement of what
+  else shares the rail.
+- Somewhere to hold the data: no `klt` verb drives a bench or ingests its
+  readings, and no `klt` envelope holds them.
+
+### Worked example: `sky130-modexp`
+
+The five fields applied to §7's canary, using what this repo records
+([`results.json`](../../tests/corpus/sky130_modexp_canary/results.json) and
+[`modexp.v`](../../tests/corpus/sky130_modexp_canary/sources/modexp.v)):
+
+| Field | `sky130-modexp` |
+| --- | --- |
+| Metric | Energy per operation, nJ, lower is better. **Value unavailable:** neither a power figure nor a cycle count is recorded. |
+| Baseline | **Unavailable.** No efficiency baseline is recorded. The [ORFS comparison](sky130-modexp-canary-openroad-ground-truth.md) builds the same RTL to check the tool and records no power. |
+| Workload | One 16-bit modular exponentiation (`WIDTH = 16`), `base_in ** exp_in mod mod_in`, with `base_in = 0x1234`, `exp_in = 0xFFFF`, `mod_in = 0xFFF1`. Defined here for the example; no recorded run uses these operands. |
+| Measurement source | `estimate` is the only route open, since no fabricated part is recorded. No workload estimate has been taken. |
+| Design stage | D10, partially (§7), RTL commit `1b38ab4`: routed, DRC clean, LVS match, in-flow timing at the nominal corner only. Not passed or not recorded: D6's coverage and mutation floors, D7's `klt equiv` gate, D9's ERC, D10's corner sweep and SDF-annotated regression. |
+
+**Outcome: this canary supports no efficiency claim today.** Its recorded
+`fmax_mhz: 180.292` is not a throughput (there is no cycle count), and its area
+and timing results say nothing about efficiency. A `klt sta` run without
+supplied activity would add a power number, but under `engine_default`, so it
+still would not describe this workload.
 
 ## Out of scope for this doc
 
