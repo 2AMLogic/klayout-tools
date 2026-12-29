@@ -24,7 +24,13 @@ _OPEN_INPUT_COUNTS = ("open_input_pins", "undriven_nets")
 def synthesize_structural_clean(envelope: Mapping[str, Any]) -> bool:
     """Whether a `klt synthesize` envelope's ``structural`` block carries no
     finding: no latch, loop, multiply-driven net, open input pin or
-    undriven net, and no residual generic logic under a custom ABC mapping."""
+    undriven net, and no residual generic logic under a custom ABC mapping.
+
+    A generic-target report (``target``, issue #12001) is never clean: its
+    netlist is not mapped to any standard-cell library, so it is not the
+    design netlist of a block."""
+    if envelope.get("target") is not None:
+        return False
     structural = envelope.get("structural")
     if not isinstance(structural, dict):
         return False

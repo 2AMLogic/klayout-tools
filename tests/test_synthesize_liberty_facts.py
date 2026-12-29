@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import synthesize
+from klayout_tools import synthesize, synthesize_liberty_facts
 from klayout_tools.synthesize import run_synthesize
 from test_synthesize import (
     _GCD_MODULE_STATS,
@@ -59,10 +59,12 @@ def _install_liberty(tmp_path: Path) -> Path:
 
 
 def _count_opens_of(monkeypatch, path: Path) -> list:
-    """Shadow ``open`` for the :mod:`klayout_tools.synthesize` module only,
-    recording every open of ``path``. Scoping to that module keeps the count
-    to the report's own reads: the provenance hash reads the same declared
-    input from ``_provenance``, which is not these calculations."""
+    """Shadow ``open`` for :mod:`klayout_tools.synthesize` and
+    :mod:`klayout_tools.synthesize_liberty_facts` (where the report's Liberty
+    facts are read) only, recording every open of ``path``. Scoping to those
+    modules keeps the count to the report's own reads: the provenance hash
+    reads the same declared input from ``_provenance``, which is not these
+    calculations."""
     opens: list = []
     real_open = builtins.open
 
@@ -71,7 +73,8 @@ def _count_opens_of(monkeypatch, path: Path) -> list:
             opens.append(opened)
         return real_open(opened, *args, **kwargs)
 
-    monkeypatch.setattr(synthesize, "open", count_open, raising=False)
+    for module in (synthesize, synthesize_liberty_facts):
+        monkeypatch.setattr(module, "open", count_open, raising=False)
     return opens
 
 

@@ -478,25 +478,40 @@ its routing as a `klayout.db` layout, and `write_row_routing` writes it.
   is routed; its distinct boxes are its terminals. A net with one terminal
   draws nothing.
 * **Grid and stubs.** Each net routes on the `build_row_grid` its handoff
-  gives it, with every wire, pad and cut drawn for an earlier net fed back as
-  an obstacle. A terminal no track node lies in is reached by a *stub*: one
-  wire along a track through the pad's centre line, or two wires along the
-  pad's centre line to a track and then along that track for at most one
-  pitch. A via may also land under a pad's centre, with the same stubs on
+  gives it, clear of the row's static conductors. A terminal no track node
+  lies in is reached by a *stub*: one wire along a track through the pad's
+  centre line, or two wires along the pad's centre line to a track and then
+  along that track for at most one pitch. A via may also land under a pad's centre, with the same stubs on
   M2. A bend costs an extra pitch and a wire that runs beside its own pad
   another, so straight stubs inside the pad come first.
 * **Search.** A net's terminals are joined by a tree of shortest paths over
   the grid: a wire costs its length and a via one pitch, so a detour under a
-  pitch beats a via, and ties break by node index. Two shapes of one net
+  pitch beats a via, and ties break by node index. A tree that runs into a
+  dead end is grown again from each other terminal. Two shapes of one net
   closer than the spacing rule without touching would be a notch or an
   isolation violation, since DRC does not know nets: a path that leaves one
   loses the edges behind it and is searched again, and the finished route is
   checked on the merged metal of each layer, together with the metal the
-  geometry drew for that net. The same check enforces each metal's minimum
+  geometry drew for that net. Two cuts of one net keep the cut spacing from
+  each other in the same way. The same check enforces each metal's minimum
   area (`m1.6` / `m2.6`, `M1.3` / `M2.3`, now resolved in `cmos_row_rules`).
-* **Order.** Nets route in lexical order. A net that order cannot route
-  goes to the front, the nets routed before it pay a pitch more per edge
-  they drew, and the row routes again; at most `3 * nets + 1` attempts.
+* **Negotiation.** Nets share the row by negotiated congestion
+  (`cmos_row_negotiate`). Each net first routes alone, so two may draw metal
+  that conflicts. While any wire, pad or cut of one net is within the spacing
+  rule of another's, a new **round** rips up every net and reroutes it in
+  lexical order against the others' latest routes. An edge of base cost `w`
+  then costs `w * (1 + h(a) + h(b)) * (4 + (round + 3) * c)`: `c` is the
+  number of other nets whose metal or cuts it does not clear, and `h(p)`
+  counts the conflicting edges that ended at the grid point `p` in earlier
+  rounds. `h` is shared by all nets and only grows, so a contested place gets
+  dearer until a net that has another way takes it. A net whose prices leave
+  it no legal tree keeps its last route for that round.
+* **Bound.** There are at most **50 rounds** after the first
+  (`cmos_row_negotiate.MAX_ROUNDS`). A route that still conflicts then is
+  `unroutable`, whatever `max_nodes` is. `max_nodes` counts the node
+  expansions of every round, so a large row that cannot be routed may reach
+  it first and report `search_limit`. The default is 100,000; the rows in the
+  tests need under 10,000.
 * **Output.** `wires` are the merged rectilinear runs
   `{net, layer, start_dbu, end_dbu, width_dbu}`, one axis apart, whose
   rectangle spans `start - width // 2` to `end + width - width // 2` on the
@@ -504,14 +519,10 @@ its routing as a `klayout.db` layout, and `write_row_routing` writes it.
   cut_box_dbu, lower_box_dbu, upper_box_dbu}` with the fixed cut and the
   two landing pads. Identical input gives the identical document.
 
-Of the rows in `tests/cmos_row_geometry_support.py`, the six in-tree rows and
-the sky130 transmission-gate mux route. On gf180mcu that mux does not: its
-`SB`, `A` and `Y` nets compete for the two M2 crossings of the gate band
-(the gate pads leave no M1 crossing), and the router reports the last
-failing net as `unroutable` within its attempts. A joint route exists, so
-this is a gap in the search, not an infeasible row: a negotiated-congestion
-search is tracked in
-[#11933](https://github.com/2AMLogic/klayout-tools/issues/11933).
+The six in-tree rows of `tests/cmos_row_geometry_support.py` and the
+transmission-gate mux with its select inverter route on both families. The
+search is a heuristic: `unroutable` after the last round does not prove that
+no joint route exists.
 
 ## Errors and reusable fixtures
 
@@ -535,7 +546,7 @@ as ordinary Python exceptions.
 | `invalid_port_constraint` | Port reference, edge, constraint keys or integer X is invalid. |
 | `invalid_input` | Planner: the document is not a `klt.cmos_row.input/1` input with well-formed devices and `n` / `p` pinned orders. Scheduler: not a `klt.cmos_row.input/1` input with a device list of well-formed devices. |
 | `pinned_adjacency_conflict` | Two pinned neighbors cannot share a common net without a break. The message names the polarity and the pair. |
-| `search_limit` | Planner: the `max_nodes` budget ran out before the optimum was proven. Router: the route's node expansions ran past `max_nodes`. No plan or route is returned. |
+| `search_limit` | Planner: the `max_nodes` budget ran out before the optimum was proven. Router: the node expansions of all rounds ran past `max_nodes`. No plan or route is returned. |
 | `invalid_limit` | `max_nodes` is not a non-negative `int` (planner and router). |
 | `narrow_width` | Scheduler: a device's `w_dbu` is below the deck's diffusion width rule for the voltage column of its model or of the diffusion segment it shares. The message gives the deficit in DBU and, for a segment, names the Dualgate device. |
 | `invalid_plan` | Scheduler: not a `klt.cmos_row.plan/1` consistent with the input. Rows must list each device once with opposite S and D labels, breaks must name later devices once, neighbors that share diffusion must present one net, and each pair must name one n and one p device of its net that no other pair uses. |
@@ -551,7 +562,7 @@ as ordinary Python exceptions.
 | `unsupported_scale` | Grid: a DBU scale that cannot express the fixed via size exactly. Geometry: a DBU scale that does not divide the manufacturing grid. |
 | `no_room` | Grid: a cell axis has no aligned track where the wire widths fit. Geometry: a schedule that leaves a gate no endcap under the p strip, the n strip less than the well clearance, a tie band too narrow for a contact, or diffusion outside tap reach. |
 | `deck_rule_mismatch` | A curated deck rule the grid reads is missing from the deck. |
-| `unroutable` | Router: a terminal no track node or stub reaches, no legal path on the grid joining a terminal to its net, two shapes of one net closer than the spacing rule without joining, a shape under the metal's minimum area, or no net order routing every net within the attempts. The message names the net and the terminal. No partial route is returned. |
+| `unroutable` | Router: a net that cannot route alone (a terminal no track node or stub reaches, no legal path on the grid joining a terminal to its net, two shapes of one net closer than the spacing rule without joining, two of its cuts closer than the cut spacing, or a shape under the metal's minimum area), or a route that still conflicts with another net's after 50 rounds of negotiation. The message names the net and, for a terminal or path failure, the terminal; for a conflict, both nets and the place. No partial route is returned. |
 
 The reusable [sky130 fixture](../../tests/data/cmos_row/sky130.spice) and
 [gf180mcu fixture](../../tests/data/cmos_row/gf180mcu.spice) both declare
