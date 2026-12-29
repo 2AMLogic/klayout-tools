@@ -3840,6 +3840,10 @@ register-to-register hold was timed and passed.
   them does (a path no query follows, such as data passing through a
   transparent latch) -- and a disagreement is `status: "inconsistent"` with a `reason` naming
   the figure; the counts are still the engine's and still reported.
+  On a latch design a class `worst_path` can read better than the session's
+  worst path to the same endpoint, since time borrowed through a
+  transparent latch is not in it; this is flagged only when it hides a
+  violation.
 - **Unavailable, never zero.** `status: "unavailable"` with a `reason`
   means the query failed (an engine error inside the block) or its rows
   are missing, malformed or incomplete (a slack that is not finite in
