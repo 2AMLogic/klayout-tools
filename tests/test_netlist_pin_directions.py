@@ -56,7 +56,7 @@ endmodule
 
     assert summary == (
         "netlist 'top_synth.v' has 1 input pin(s) with no connection and "
-        "1 net(s) that cells read and nothing drives:\n"
+        "1 undriven net(s) with live loads:\n"
         "  module 'top', instance 'u1' ('nand2'), port 'A2' (line 7)\n"
         "  (+1 more)"
     )

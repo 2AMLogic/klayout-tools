@@ -1,15 +1,18 @@
-"""The per-port constraint check: its Tcl, its stdout block and its error.
+"""The port-name checks on request constraints: their Tcl, their stdout
+blocks and their error.
 
-Shared by ``klt sta`` and ``klt place-and-route``, which verify the same
-``input_delays``/``output_delays`` maps in their own sessions.
+The per-port map check is shared by ``klt sta`` and ``klt place-and-route``,
+which verify the same ``input_delays``/``output_delays`` maps in their own
+sessions. The clock-port check is ``klt sta``'s (``klt place-and-route``
+resolves its clock ports in ``place_and_route_clock``).
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ._sta_io_delay_clock import IoDelayMap
-from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_instance_paths import _instance_check_lines
 
@@ -19,6 +22,10 @@ from .post_route_sta_instance_paths import _instance_check_lines
 #: block means every key named exactly one port of an allowed direction.
 _PORT_CHECK_BEGIN = "===KLT_STA_PORT_CHECK_BEGIN==="
 _PORT_CHECK_END = "===KLT_STA_PORT_CHECK_END==="
+#: Issue #11853: the same rows for the port-clock check
+#: (:func:`clock_port_check_lines`), under markers of its own.
+_CLOCK_PORT_CHECK_BEGIN = "===KLT_STA_CLOCK_PORT_CHECK_BEGIN==="
+_CLOCK_PORT_CHECK_END = "===KLT_STA_CLOCK_PORT_CHECK_END==="
 #: Exit status the generated script uses to stop a session whose per-port
 #: map named a missing/ambiguous/wrong-direction port, *before* any timing is
 #: reported -- so a typo can never silently constrain no ports.
@@ -30,6 +37,55 @@ _INPUT_PORT_DIRECTIONS = ("input", "inout", "bidirect")
 _OUTPUT_PORT_DIRECTIONS = ("output", "inout", "bidirect")
 #: Issue #3042: ``constraints.report_ports`` accepts a port of any direction.
 _ANY_PORT_DIRECTIONS = ("input", "output", "inout", "bidirect")
+
+
+def clock_port_check_lines(clock_ports: Sequence[str]) -> list[str]:
+    """Verify every port-clock source before the first ``create_clock``
+    (issue #11853): each of ``clock_ports`` must match **exactly one** input
+    or inout port whose full name equals it literally. Two port objects may
+    report one full name (DEF ``bus[0]`` and ``bus\\[0\\]``), so the objects
+    are kept apart; an inout both enumerations return counts once.
+
+    Clock creation and I/O constraints use ``get_ports``, which can return a
+    different object even for a unique full name (e.g. ``clk[00]`` resolves
+    to bus bit ``clk[0]``). Require that lookup to return the same object.
+    On failure, emit one diagnostic row per rejected name and stop the
+    session before applying any constraints."""
+    names = " ".join(_tcl_literal(port) for port in clock_ports)
+    allowed = " ".join(_INPUT_PORT_DIRECTIONS)
+    return [
+        "set klt_clock_named [dict create]",
+        "foreach klt_port [concat [all_inputs] [all_outputs]] {",
+        "    dict set klt_clock_named [get_full_name $klt_port] $klt_port 1",
+        "}",
+        "set klt_clock_errors {}",
+        f"foreach klt_name [list {names}] {{",
+        "    if {![dict exists $klt_clock_named $klt_name]} {",
+        '        lappend klt_clock_errors "$klt_name\\tnot_found"',
+        "        continue",
+        "    }",
+        "    set klt_matches [dict keys [dict get $klt_clock_named $klt_name]]",
+        "    if {[llength $klt_matches] != 1} {",
+        '        lappend klt_clock_errors "$klt_name\\tmatches_[llength $klt_matches]"',
+        "        continue",
+        "    }",
+        "    set klt_port [lindex $klt_matches 0]",
+        "    set klt_dir [get_property $klt_port direction]",
+        f"    if {{[lsearch -exact {{{allowed}}} $klt_dir] < 0}} {{",
+        '        lappend klt_clock_errors "$klt_name\\tdirection_$klt_dir"',
+        "    } elseif {[catch {get_ports -quiet $klt_name} klt_lookup]",
+        "            || [llength $klt_lookup] != 1",
+        "            || [lindex $klt_lookup 0] ne $klt_port} {",
+        '        lappend klt_clock_errors "$klt_name\\tlookup_mismatch"',
+        "    }",
+        "}",
+        "if {[llength $klt_clock_errors] > 0} {",
+        f'    puts "{_CLOCK_PORT_CHECK_BEGIN}"',
+        '    foreach klt_err $klt_clock_errors {puts "clock\\t$klt_err"}',
+        f'    puts "{_CLOCK_PORT_CHECK_END}"',
+        f"    exit {_PORT_CHECK_EXIT_CODE}",
+        "}",
+    ]
 
 
 def port_check_lines(
@@ -128,16 +184,26 @@ def port_check_lines(
 
 
 def parse_port_check_errors(stdout: str) -> list[tuple[str, str, str]]:
-    """``(side, port, problem)`` rows from :func:`port_check_lines`' block,
-    or ``[]`` when the block is absent or empty."""
-    block = _extract_block(stdout, _PORT_CHECK_BEGIN, _PORT_CHECK_END)
-    if block is None:
-        return []
+    """``(side, port, problem)`` rows from the block of
+    :func:`clock_port_check_lines` or :func:`port_check_lines`, or ``[]`` when
+    both are absent or empty. A failed check exits, so one session prints at
+    most one of them."""
+    lines = stdout.splitlines()
     rows: list[tuple[str, str, str]] = []
-    for line in block.splitlines():
-        parts = line.split("\t")
-        if len(parts) == 3:
-            rows.append((parts[0], parts[1], parts[2]))
+    for begin, end in (
+        (_CLOCK_PORT_CHECK_BEGIN, _CLOCK_PORT_CHECK_END),
+        (_PORT_CHECK_BEGIN, _PORT_CHECK_END),
+    ):
+        # A request value may contain either marker inside a diagnostic row.
+        try:
+            start = lines.index(begin) + 1
+            stop = lines.index(end, start)
+        except ValueError:
+            continue
+        for line in lines[start:stop]:
+            parts = line.split("\t")
+            if len(parts) == 3:
+                rows.append((parts[0], parts[1], parts[2]))
     return rows
 
 
@@ -163,12 +229,45 @@ _PORT_CHECK_PREFIXES: dict[str | None, str] = {
     "input_transition": "constraints.input_transitions rejected",
     "driving_cell": "constraints.driving_cells rejected",
     "output_load": "constraints.output_loads rejected",
+    "clock": "clock port rejected",
 }
 
 
-def port_check_error_message(rows: list[tuple[str, str, str]]) -> str:
+def _clock_port_detail(field: str, port: str, problem: str) -> str:
+    """One :func:`clock_port_check_lines` row as an error detail."""
+    if problem == "not_found":
+        reason = (
+            "no port with exactly this name in the design (the name is "
+            "literal, never a wildcard or a whole bus)"
+        )
+    elif problem == "lookup_mismatch":
+        reason = "the engine port lookup does not resolve to that single literal port"
+    elif problem.startswith("matches_"):
+        reason = (
+            f"{problem.removeprefix('matches_')} distinct ports of the design "
+            "report this name, so the clock source is ambiguous"
+        )
+    else:
+        reason = (
+            f"port direction is '{problem.removeprefix('direction_')}', not an "
+            "input or inout (a clock forwarded out of the design is declared "
+            "with constraints.generated_clocks)"
+        )
+    return f"{field} {port!r}: {reason}"
+
+
+def port_check_error_message(
+    rows: list[tuple[str, str, str]],
+    clock_fields: Mapping[str, str] | None = None,
+) -> str:
+    """The request error for failed check ``rows``. ``clock_fields`` maps each
+    declared clock port to the request field naming it, for ``clock`` rows."""
     details = []
     for side, port, problem in rows:
+        if side == "clock":
+            field = (clock_fields or {}).get(port, "constraints.clock_port")
+            details.append(_clock_port_detail(field, port, problem))
+            continue
         if side == "input_transition":
             field = f"constraints.input_transitions[{port!r}]"
             side = "input"

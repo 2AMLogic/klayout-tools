@@ -163,8 +163,7 @@ def fleet(tmp_path):
     recorded, _ = fake.recorded()
     for pids in recorded.values():  # a failed test must not leak sleepers
         for pid in pids:
-            if not _is_gone(pid):
-                os.kill(pid, signal.SIGKILL)
+            _sigkill(pid)
 
 
 @pytest.fixture
@@ -195,20 +194,30 @@ def _proc_state(pid: int) -> str:
     """``gone``, ``zombie``, ``running (<kernel state>)`` or ``unknown``."""
     try:
         os.kill(pid, 0)
+        try:  # a zombie still answers signal 0, but is not running
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            # Reaped since the probe, or /proc unreadable: asking again tells.
+            os.kill(pid, 0)
+            return "unknown"
     except ProcessLookupError:
         return "gone"
     except OSError:
         return "unknown"
-    try:  # a zombie still answers signal 0, but is not running
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return "unknown"
     state = stat.rsplit(")", 1)[1].split()[0]
+    if state == "X":  # dead: reaped, on its way out of the process table
+        return "gone"
     return "zombie" if state == "Z" else f"running ({state})"
 
 
 def _is_gone(pid: int) -> bool:
     return _proc_state(pid) in _ENDED
+
+
+def _sigkill(pid: int) -> None:
+    """SIGKILL ``pid``, which may exit at any moment before the signal."""
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
 
 
 def _assert_launchers_end(fleet: _Fleet) -> None:
@@ -301,8 +310,7 @@ class _Client:
         recorded, _ = self.fleet.recorded()
         pids = [pid for group in recorded.values() for pid in group]
         for pid in pids:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
+            _sigkill(pid)
         deadline = time.monotonic() + WAIT_S
         while True:
             # One reading per pid both filters and describes it: a launcher

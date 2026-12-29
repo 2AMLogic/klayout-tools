@@ -55,15 +55,18 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .place_and_route_def_syntax import def_statement_lines
+
 #: ``UNITS DISTANCE MICRONS <n> ;`` -- the scale that turns every DEF
 #: integer into microns (same statement
 #: :func:`~klayout_tools.place_and_route_merge_checks._parse_def_die_area_um`
 #: reads for the same reason).
 _DEF_UNITS_RE = re.compile(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)")
 
-#: The two wiring sections a DRCFILL item can live in. Anchored like
-#: ``extract_spef``'s ``NETS`` pair so a section name inside a comment or a
-#: property string cannot open a phantom section.
+#: The two wiring sections a DRCFILL item can live in. Line-anchored, so they
+#: read text laid out by :func:`def_statement_lines`: an ``END`` sharing its
+#: line with the last record still closes the section, and a section name
+#: inside a comment or a property string cannot open a phantom one.
 _SPECIALNETS_BEGIN_RE = re.compile(r"^\s*SPECIALNETS\s+\d+\s*;\s*$")
 _SPECIALNETS_END_RE = re.compile(r"^\s*END\s+SPECIALNETS\s*$")
 _NETS_BEGIN_RE = re.compile(r"^\s*NETS\s+\d+\s*;\s*$")
@@ -247,7 +250,7 @@ def scan_def_drcfill(
     """
     try:
         with open(def_path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
+            text = def_statement_lines(handle.read())
     except OSError as exc:
         return _skipped(f"could not read DEF '{def_path}': {exc}")
 
@@ -353,7 +356,8 @@ def _skipped(reason: str) -> dict[str, Any]:
 
 
 def _records(text: str, begin_re: Any, end_re: Any) -> list[str]:
-    """Each ``- <netName> ... ;`` record's joined text inside one section."""
+    """Each ``- <netName> ... ;`` record's joined text inside one section of
+    ``text``, as laid out by :func:`def_statement_lines`."""
     records: list[str] = []
     body: list[str] = []
     in_section = False
@@ -364,6 +368,8 @@ def _records(text: str, begin_re: Any, end_re: Any) -> list[str]:
             continue
         if end_re.match(line):
             break
+        if not line.strip():
+            continue
         if _NET_RECORD_START_RE.match(line) and body:
             records.append(" ".join(body))
             body = []

@@ -18,6 +18,9 @@ from ._dont_use import hold_repair_exclusions
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
+from .place_and_route_antenna import _antenna_diode_absent as _antenna_diode_absent
+from .place_and_route_antenna import _repair_iterations as _repair_iterations
+from .place_and_route_antenna import _route_diode_cell as _route_diode_cell
 from .place_and_route_antenna import antenna_check_lines
 from .place_and_route_base import (
     _GLOBAL_PLACEMENT_DENSITY,
@@ -32,7 +35,6 @@ from .place_and_route_base import (
     PlaceAndRouteError,
 )
 from .place_and_route_cell_libraries import (
-    _ANTENNA_DIODE_CELLS,
     _CTS_BUFFER_CELLS,
     _FILLER_CELLS,
     _ROW_RAIL_STRAP,
@@ -607,26 +609,6 @@ def _row_rail_lines(cell_library: str) -> list[str]:
     ]
 
 
-def _antenna_diode_absent(library: dict[str, Any] | None) -> bool:
-    """True when the request states ``library.antenna_diode: null`` (#4274)."""
-    return library is not None and library.get("antenna_diode", ()) is None
-
-
-def _route_diode_cell(cell_library: str, library: dict[str, Any] | None) -> str | None:
-    """The antenna-repair diode master, or ``None`` when the library has none."""
-    if _antenna_diode_absent(library):
-        return None
-    if library is not None and "antenna_diode" in library:
-        return library["antenna_diode"][0]
-
-    return _ANTENNA_DIODE_CELLS[cell_library][0]
-
-
-def _repair_iterations(diode_cell: str | None, requested: int) -> int:
-    """Antenna-repair iterations to emit: 0 when there is no diode to insert."""
-    return 0 if diode_cell is None else requested
-
-
 def _global_placement_call(
     density: float | None, default_density: float, seed: int, *, unconstrained: bool
 ) -> str:
@@ -677,7 +659,11 @@ def _stage_script_lines(
     multicycle: list[dict[str, Any]] | None = None,
     timing_margins: TimingRepairMargins | None = None,
     antenna_repair_ratio_margin: int = 0,
+    route_from_pass: int | None = None,
 ) -> list[str]:
+    """One stage's Tcl; ``route_from_pass`` (issue #11979) resumes the route
+    stage from a pass checkpoint: ``checkpoint_in`` is that checkpoint, so the
+    row rail, ``global_route`` and the passes up to it do not run."""
     from ._power_activity import power_activity_lines
 
     clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
@@ -815,17 +801,18 @@ def _stage_script_lines(
         # related call in this module) and why it is deliberately scoped to
         # `cell_library`s with a verified :data:`_ROW_RAIL_STRAP` entry only.
         row_rail_active = power is None and cell_library in _ROW_RAIL_STRAP
-        if row_rail_active:
+        if row_rail_active and route_from_pass is None:
             lines += _row_rail_lines(cell_library)
         lines += (route_layers or RouteLayerSettings()).script_lines(routing_range)
         lines += pin_net_dump_lines(macros, output_dir, hdl_toplevel)  # issue #10486
-        lines += _global_route_lines(
-            output_dir,
-            hdl_toplevel,
-            route_critical_nets_percentage,
-            route_congestion_iterations,
-            route_allow_congestion,
-        )
+        if route_from_pass is None:
+            lines += _global_route_lines(
+                output_dir,
+                hdl_toplevel,
+                route_critical_nets_percentage,
+                route_congestion_iterations,
+                route_allow_congestion,
+            )
         lines += detailed_route_pass_lines(
             output_dir,
             hdl_toplevel,
@@ -835,6 +822,7 @@ def _stage_script_lines(
             ratio_margin=antenna_repair_ratio_margin,
             pin_access=route_pin_access,
             detailed=route_detailed,
+            first_pass=0 if route_from_pass is None else route_from_pass + 1,
         )
         # Issue #11364: then the as-built guides `--eco` reads back with a DEF.
         lines += finish_detour_lines(max_antenna_repair_iterations) + [

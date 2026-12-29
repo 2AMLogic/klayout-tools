@@ -46,6 +46,21 @@ def test_stage_script_order(cell_library, stage):
     assert baseline == lines[: end + len(defaults)] + lines[end + len(expected) :]
 
 
+@pytest.mark.parametrize(
+    "cell_library",
+    [SKY, "gf180mcu_fd_sc_mcu9t5v0", "sg13g2_stdcell"],
+)
+def test_other_libraries_keep_the_bare_repair_calls(cell_library):
+    for stage, expected in (
+        ("place", ["repair_design", "repair_timing"]),
+        ("cts", ["repair_timing", "repair_timing -hold"]),
+    ):
+        lines = _stage_lines(cell_library, stage)
+        assert [
+            line for line in lines if line.startswith(("repair_", "unset_dont_use"))
+        ] == expected
+
+
 def setup_run(tmp_path, monkeypatch, library, *, cells):
     path = _setup_success_env(tmp_path, monkeypatch, library=library)
     (liberty,) = (tmp_path / "install").rglob("*.lib")

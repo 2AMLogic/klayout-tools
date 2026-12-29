@@ -50,7 +50,15 @@ def _library(name, **extra):
     return _validate_library({**fixture, **extra}, name)
 
 
-def _lines(name, stage, *, library=None, clock_period_ns=10.0, margins=None):
+def _lines(
+    name,
+    stage,
+    *,
+    library=None,
+    clock_period_ns=10.0,
+    margins=None,
+    route_from_pass=None,
+):
     constrained = clock_period_ns is not None
     return pnr._stage_script_lines(
         stage=stage,
@@ -79,6 +87,7 @@ def _lines(name, stage, *, library=None, clock_period_ns=10.0, margins=None):
         max_antenna_repair_iterations=0,
         library=library if library is not None else _library(name),
         timing_margins=margins,
+        route_from_pass=route_from_pass,
     )
 
 
@@ -287,23 +296,15 @@ def test_unconstrained_stages_repair_no_timing(name, stage):
 
 
 @pytest.mark.parametrize("name", _NAMES)
-def test_route_stage_runs_no_resizer_step_with_hold_buffers_excluded(name):
-    assert _replay(_lines(name, "route")) == ([], _ALL)
-
-
-@pytest.mark.parametrize(
-    "cell_library",
-    ["sky130_fd_sc_hd", "gf180mcu_fd_sc_mcu9t5v0", "sg13g2_stdcell"],
-)
-def test_other_libraries_keep_the_bare_repair_calls(cell_library):
-    for stage, expected in (
-        ("place", ["repair_design", "repair_timing"]),
-        ("cts", ["repair_timing", "repair_timing -hold"]),
-    ):
-        lines = _stage_lines(cell_library, stage)
-        assert [
-            line for line in lines if line.startswith(("repair_", "unset_dont_use"))
-        ] == expected
+@pytest.mark.parametrize("route_from_pass", [None, 0])
+def test_route_stage_runs_no_resizer_step_with_hold_buffers_excluded(
+    name, route_from_pass
+):
+    lines = _lines(name, "route", route_from_pass=route_from_pass)
+    assert _replay(lines) == ([], _ALL)
+    assert any(line.startswith("global_route ") for line in lines) is (
+        route_from_pass is None
+    )
 
 
 @pytest.mark.parametrize("name", _NAMES)

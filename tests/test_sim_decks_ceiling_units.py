@@ -15,6 +15,7 @@ which sits at its file-size ceiling. Same fake fleet as
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -174,6 +175,93 @@ def test_an_over_ceiling_list_keeps_its_verdict_and_remedy(tmp_path, monkeypatch
     # The units are described all the same: 34 decks a job would have fit.
     assert (ceiling["unit_count"], ceiling["job_unit_count"]) == (45, 45)
     assert (ceiling["per_unit_timeout_s"], ceiling["max_units_per_job"]) == (100.0, 34)
+
+
+# --------------------------------------------------------------------------- #
+# The over-ceiling text names batch.job_timeout_s (issue #11898)
+# --------------------------------------------------------------------------- #
+
+
+def _stated_bound_remedy(ceiling_s: int) -> str:
+    return (
+        "state a realistic whole-job bound, startup included, as "
+        f"batch.job_timeout_s (at most {ceiling_s}s; it does not make the job "
+        "finish sooner, and a job still running at that bound is killed)"
+    )
+
+
+@pytest.mark.parametrize(
+    "batch",
+    [
+        pytest.param({"max_units_per_job": 8}, id="cap"),
+        pytest.param({"job_ceiling_check": "split"}, id="split"),
+        pytest.param({"job_ceiling_check": "enforce"}, id="enforce"),
+    ],
+)
+def test_the_refusal_names_the_stated_bound_remedy(tmp_path, monkeypatch, batch):
+    fleet = _fleet(monkeypatch)
+    # "split" slices to one deck a job, so only a deck over the ceiling alone
+    # refuses it.
+    timeout_s = 3600 if batch.get("job_ceiling_check") == "split" else 3300
+
+    with pytest.raises(SimError) as err:
+        _dry_run(tmp_path, _timed(tmp_path, [timeout_s] * 8, **batch))
+
+    assert err.value.code == sim_batch.BATCH_JOB_CEILING_CODE
+    message = str(err.value)
+    assert "lower the sum of decks[].timeout_s to at most 3480s, or " in message
+    assert _stated_bound_remedy(3600) in message
+    assert fleet.specs == {}
+    # Taking the remedy gets the same list accepted.
+    stated = _timed(tmp_path, [timeout_s] * 8, job_timeout_s=3420, **batch)
+    assert _dry_run(tmp_path, stated)["job_ceiling"]["exceeds_ceiling"] is False
+
+
+def test_the_warning_names_the_stated_bound_remedy(tmp_path, monkeypatch, capsys):
+    _fleet(monkeypatch)
+
+    ceiling = _dry_run(tmp_path, _timed(tmp_path, [3300] * 8))["job_ceiling"]
+
+    assert ceiling["warning"].endswith(
+        "lower the sum of decks[].timeout_s to at most 3480s, or "
+        + _stated_bound_remedy(3600)
+    )
+    assert f"klt sim: warning: {ceiling['warning']}" in capsys.readouterr().err
+
+
+def test_the_remedy_survives_a_ceiling_below_the_overhead(tmp_path, monkeypatch):
+    """No sum of deck timeouts fits, but a stated bound, which carries no added
+    overhead, still can."""
+    _fleet(monkeypatch)
+    request = _timed(tmp_path, [60], max_job_seconds=100)
+
+    warning = _dry_run(tmp_path, request)["job_ceiling"]["warning"]
+
+    assert warning.endswith(
+        "leaves no time for decks[].timeout_s; " + _stated_bound_remedy(100)
+    )
+    request["batch"]["job_timeout_s"] = 100
+    assert _dry_run(tmp_path, request)["job_ceiling"]["exceeds_ceiling"] is False
+
+
+def test_the_displayed_maxima_are_accepted_when_copied_back(tmp_path, monkeypatch):
+    """Six significant digits would print both limits of a 3599.999s ceiling
+    rounded up, to values that are refused again."""
+    _fleet(monkeypatch)
+    batch = {"job_ceiling_check": "split", "max_job_seconds": 3599.999}
+
+    with pytest.raises(SimError) as err:
+        _dry_run(tmp_path, _timed(tmp_path, [3600], **batch))
+
+    message = str(err.value)
+    stated = re.search(r"batch\.job_timeout_s \(at most ([\d.]+)s", message)
+    summed = re.search(r"decks\[\]\.timeout_s to at most ([\d.]+)s", message)
+    assert stated and summed
+    for request in (
+        _timed(tmp_path, [3600], job_timeout_s=float(stated[1]), **batch),
+        _timed(tmp_path, [float(summed[1])], **batch),
+    ):
+        assert _dry_run(tmp_path, request)["job_ceiling"]["exceeds_ceiling"] is False
 
 
 # --------------------------------------------------------------------------- #

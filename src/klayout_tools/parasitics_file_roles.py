@@ -5,7 +5,9 @@ Split out of :mod:`klayout_tools.parasitics_file_schema`, which owns the
 primitive checks this module reuses and calls into it from
 ``coefficient_deck``. A role in a coupling row is ``"poly"``, a ``metals``
 index or the ``name`` of a ``sub_metals`` level; a gate-sidewall row's other
-role may also be ``"contact"``, the deck's own contact cut layer.
+role may also be ``"contact"``, the deck's own contact cut layer. The layer
+declarations in ``correspondence_ignore_layers`` (issue #11907) are checked
+here too, against the layers the effective deck reads.
 """
 
 from __future__ import annotations
@@ -279,6 +281,35 @@ def reject_occupied_layers(
                 raise ParasiticsFileError(
                     f"{where} is {layer[0]}/{layer[1]}, a layer {source} already reads"
                 )
+
+
+def ignored_correspondence_layers(
+    document: Mapping[str, Any], deck: ExtractionDeck
+) -> tuple[tuple[int, int], ...]:
+    """``correspondence_ignore_layers`` (issue #11907): source layer/datatypes
+    the user declares the LVS runset never reads, so the merged ``klt pex``
+    route does not compare unnamed runset layers with them. A layer the
+    effective deck reads cannot be declared."""
+    key = "correspondence_ignore_layers"
+    value = document.get(key)
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ParasiticsFileError(
+            f"{key} must be an array of '<layer>/<datatype>' strings (got {value!r})"
+        )
+    pairs: list[tuple[int, int]] = []
+    for index, entry in enumerate(value):
+        where = f"{key}[{index}]"
+        pair = _layer(where, entry)
+        if pair in pairs:
+            raise ParasiticsFileError(f"{where} {entry!r} is listed twice")
+        if pair in deck.connectivity_layers:
+            raise ParasiticsFileError(
+                f"{where} is {pair[0]}/{pair[1]}, a layer the extraction deck reads"
+            )
+        pairs.append(pair)
+    return tuple(pairs)
 
 
 def reject_duplicate_layers(deck: ExtractionDeck) -> None:
