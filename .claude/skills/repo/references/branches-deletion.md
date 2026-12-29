@@ -32,8 +32,9 @@ establish this scope.
 ## The block
 
 Run this in one call per SAFE record, with its step 1 branch assignment, its
-original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
-`no unique commits`, `-D` for a `landed` tag).
+original `<branch-sha>`, the `<delete-flag>` for its tag (`-d` for
+`no unique commits`, `-D` for a `landed` tag), and `<common-dir>` filled with
+the physical common Git directory that `REPO_PRUNE_WORKTREE_SCOPE` carries.
 
 ```bash
 (
@@ -57,6 +58,13 @@ original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
     -d|-D) ;;
     *) keep_branch 'unverifiable: the delete mode must be -d or -D' ;;
   esac
+  # The command guard cannot follow a variable to an rm target and denies the
+  # whole call (repo#1622), so every lock is removed under the common Git
+  # directory spelled out as a literal below: the physical path that
+  # REPO_PRUNE_WORKTREE_SCOPE carries.
+  release_lock() {
+    rm -f -- '<common-dir>'/"$1"
+  }
   ref="refs/heads/$branch"
   if ! current_tip=$(git show-ref --verify --hash "$ref") ||
      [ "$current_tip" != "$branch_sha" ]; then
@@ -71,24 +79,35 @@ original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
      ! common=$(CDPATH= cd "$common" && pwd -P); then
     keep_branch 'unverifiable: cannot locate the common git dir'
   fi
+  # Prove the literal names the directory git just answered with, before any
+  # lock depends on it: a file written through the variable must vanish through
+  # the literal. A stray lock would outlive the run.
+  probe="repo-branch-prune.probe.$$"
+  : > "$common/$probe" || keep_branch 'unverifiable: cannot write the common git dir'
+  release_lock "$probe"
+  if [ -e "$common/$probe" ]; then
+    printf 'The probe file %s is left in place; remove it by its literal path.\n' "$common/$probe" >&2
+    keep_branch 'unverifiable: the literal in release_lock does not name the common git dir'
+  fi
   [ "${REPO_PRUNE_WORKTREE_SCOPE:-}" = "$common" ] ||
     keep_branch 'unverifiable: exclusive access to all worktrees is not established'
-  scratch=$(mktemp -d "${TMPDIR:-/tmp}/repo-branch-prune.XXXXXX") ||
-    keep_branch 'unverifiable: cannot create a temporary directory'
-  lock_token=${scratch##*/}
+  # Each lock file holds this token; a lock is released only while it still
+  # does. The token also names the ref lock's fifo, under the common dir.
+  lock_token="$$-$RANDOM"
+  ref_lock="repo-branch-prune.$lock_token"
   writer_lock="$common/repo-worktree-write.lock"
   owns_writer_lock=false
   held_locks=()
   release_prune_locks() {
-    for lock in ${held_locks[@]+"${held_locks[@]}"}; do
+    for held in ${held_locks[@]+"${held_locks[@]}"}; do
+      lock="$common/$held"
       if [ -f "$lock" ] && [ ! -L "$lock" ] &&
          IFS= read -r lock_owner < "$lock" && [ "$lock_owner" = "$lock_token" ]; then
-        rm -f -- "$lock"
+        release_lock "$held"
       fi
     done
     if [ "$owns_writer_lock" = true ]; then rmdir "$writer_lock"; fi
-    rm -f -- "$scratch/ref-lock"
-    rmdir "$scratch"
+    release_lock "$ref_lock"
   }
   trap release_prune_locks EXIT
   trap 'exit 1' HUP INT TERM
@@ -127,7 +146,7 @@ original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
        ! (set -o noclobber; printf '%s\n' "$lock_token" > "$lock") 2>/dev/null; then
       keep_branch 'unverifiable: a worktree index is locked or could not be locked'
     fi
-    held_locks+=("$lock")
+    held_locks+=("${lock#"$common"/}")
   done
   worktrees=$(git worktree list --porcelain) ||
     keep_branch 'unverifiable: git worktree list failed'
@@ -185,7 +204,7 @@ original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
        ! (set -o noclobber; printf '%s\n' "$lock_token" > "$common/config.lock") 2>/dev/null; then
       keep_branch 'unverifiable: the repository config is locked or could not be locked'
     fi
-    config_lock="$common/config.lock"
+    config_lock=config.lock
     held_locks+=("$config_lock")
 
     rows=$(git for-each-ref --format='%(refname)%09%(upstream)' -- "$ref") ||
@@ -229,7 +248,7 @@ original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
     keep_branch "unverifiable: could not delete the reviewed tip, or the merge target changed ($delete_error)"
   fi
   # Config cleanup below needs git to take this lock itself.
-  [ -z "$config_lock" ] || rm -f -- "$config_lock"
+  [ -z "$config_lock" ] || release_lock "$config_lock"
 
   remove_and_check_branch_config() {
     config_keys=$(git config --local --no-includes --name-only --list) || return 1
@@ -259,9 +278,9 @@ original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
 
   clean_deleted_branch_config() (
     # Keep the name locked with a prepared verification of an absent ref.
-    mkfifo "$scratch/ref-lock" || return 1
-    exec 4< <(git update-ref --stdin < "$scratch/ref-lock")
-    exec 3> "$scratch/ref-lock" || return 1
+    mkfifo "$common/$ref_lock" || return 1
+    exec 4< <(git update-ref --stdin < "$common/$ref_lock")
+    exec 3> "$common/$ref_lock" || return 1
     printf 'start\noption no-deref\nverify %s\nprepare\n' "$ref" >&3 || return 1
     IFS= read -r response <&4 && [ "$response" = 'start: ok' ] &&
       IFS= read -r response <&4 && [ "$response" = 'prepare: ok' ] || return 1
@@ -315,6 +334,12 @@ commit and its ref in place.
   query through deletion. `git branch --set-upstream-to` is refused meanwhile;
   an existing lock keeps the branch. Settings in included or worktree config
   files are not covered by that lock, only by the writer exclusion above.
+- The index locks are released through `release_lock` — under `<common-dir>`
+  spelled out as a literal — and only while each still holds this run's token.
+  The prepared verification's fifo, `repo-branch-prune.<token>`, is created
+  under the common dir and removed the same way. A run that is killed leaves
+  whatever it held, as it always did a lock file; remove the leftovers by
+  their literal paths.
 - A delete mode other than `-d` or `-D`, including an unfilled placeholder,
   keeps the branch.
 - After deletion, a prepared `git update-ref` verification locks the ref name
@@ -326,6 +351,26 @@ commit and its ref in place.
 Cleanup checks effective repository-local and worktree settings in the main
 and linked worktrees, including active config includes. Settings left in those
 scopes produce `PARTIAL` and remain available for inspection.
+
+## Guard note
+
+> **Guard note.** The destructive-command guard (default `guards.rmScope=repo`)
+> denies an `rm` whose target it cannot resolve to a path
+> (`rm-scope-unresolved-var`) and fails the whole Bash call closed, so a lock
+> released through a variable (`rm -f -- "$lock"`) never ran at all: nothing
+> was deleted, and `/repo:branches --prune` stopped at every record
+> (repo#1622). `release_lock` therefore spells `<common-dir>` out as a
+> literal, which the guard judges like any other path: inside the repository it
+> is allowed, outside it is denied (`rm-scope-outside-repo`), and the block
+> itself keeps the branch unless the literal names the directory git answers
+> with. Do not fold the literal back into a variable.
+>
+> A repository that holds a Loom-managed worktree is denied as well, whatever
+> `<common-dir>` says: the Bash write-confinement guard treats the common Git
+> directory as the main checkout and refuses the block's lock writes
+> (`worktree-write-confinement-unresolved-var`). The block cannot run from a
+> builder's issue worktree. Run it from a session with
+> `guards.worktreeIsolation` off, or when no managed worktree exists.
 
 ## Reading a `-d` refusal
 

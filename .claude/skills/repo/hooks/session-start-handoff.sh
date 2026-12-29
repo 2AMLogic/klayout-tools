@@ -13,6 +13,15 @@
 # that never gets absorbed lingers silently. handoff.md calls a stale note "a
 # trap of its own". This hook makes both facts visible at session start.
 #
+# WHERE THE NOTE IS LOOKED FOR (issue #1618): first in the current checkout's
+#         own .claude/handoff.md, exactly as before. If it has none and it is
+#         a LINKED worktree, in the main checkout's .claude/handoff.md instead.
+#         /repo:handoff writes a worktree's note there, because Loom removes a
+#         merged worktree once git reports it clean and an ignored file does
+#         not make it dirty: a note left in the worktree went with it, and the
+#         next session, opened in the main checkout, never saw it.
+#         See main_checkout_note for how the main checkout is recognised.
+#
 # =============================================================================
 # STABLE INTERFACE (the contract install.sh/uninstall.sh and the tests rely on)
 # =============================================================================
@@ -270,6 +279,33 @@ emit_context() {  # <additionalContext text>
     printf '%s\n' "$out"
 }
 
+# main_checkout_note <repo-root> -> prints <main-checkout>/.claude/handoff.md
+# when <repo-root> is a LINKED worktree, or nothing.
+#
+# The main checkout is where git keeps the repository's own .git directory:
+# `--git-common-dir` names it from every worktree, and a linked worktree is the
+# one checkout whose own git dir (`--absolute-git-dir`) is something else. Run
+# with -C <repo-root> so a relative answer is relative to the checkout, not to
+# wherever the session's cwd sits. Anything else prints nothing, and the note
+# stays where this checkout keeps it: the main checkout itself (same answer
+# either way), a bare repository's worktrees (common dir `x.git`: there is no
+# main checkout to hold a note), a separate git dir, or not a git repository.
+# Mirrors the NOTE_ROOT rule in commands/repo/handoff.md check 4 and in the
+# Antigravity preflight block of skills/repo/references/handoff-runtimes.md -
+# hooks are installed as standalone scripts, so it is duplicated, not sourced,
+# and test-session-start-handoff.sh holds the three equal. Every failure is
+# "no main checkout", never an error.
+main_checkout_note() {  # <repo-root>
+    local common gitdir
+    common=$(git -C "$1" rev-parse --git-common-dir 2>/dev/null) || return 0
+    [[ -n "$common" ]] || return 0
+    [[ "$common" == /* ]] || common="$1/$common"
+    [[ "$common" == */.git ]] || return 0
+    gitdir=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 0
+    [[ -n "$gitdir" && "$gitdir" != "$common" ]] || return 0
+    printf '%s/.claude/handoff.md' "${common%/.git}"
+}
+
 # sibling_context -> echoes the sibling-note context text, or nothing at all.
 #
 # Opt-in (issue #257): does nothing unless REPO_HANDOFF_SIBLING_ROOT names an
@@ -399,11 +435,24 @@ fi
 REPO_ROOT=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null) || REPO_ROOT=""
 [[ -n "$REPO_ROOT" ]] || REPO_ROOT="$CWD"
 
+# This checkout's own note first: a note in the main checkout, or one left in
+# this worktree by an older /repo:handoff, is read exactly as before.
 NOTE="$REPO_ROOT/.claude/handoff.md"
+NOTE_HOME=""
 if [[ ! -f "$NOTE" || ! -r "$NOTE" ]]; then
-    # No note HERE. Before going silent, the opt-in sibling scan (issue #257)
-    # gets a chance to say whether there is one somewhere else - path and age
-    # only. Unset root => sibling_context prints nothing => unchanged silence.
+    # No note HERE. A linked worktree's note is written to the main checkout
+    # (issue #1618, see the header), so look there before concluding anything.
+    MAIN_NOTE=$(main_checkout_note "$REPO_ROOT") || MAIN_NOTE=""
+    if [[ -n "$MAIN_NOTE" && -f "$MAIN_NOTE" && -r "$MAIN_NOTE" ]]; then
+        NOTE="$MAIN_NOTE"
+        NOTE_HOME="the main checkout"
+    fi
+fi
+if [[ ! -f "$NOTE" || ! -r "$NOTE" ]]; then
+    # No note in this repository. Before going silent, the opt-in sibling scan
+    # (issue #257) gets a chance to say whether there is one somewhere else -
+    # path and age only. Unset root => sibling_context prints nothing =>
+    # unchanged silence.
     SIB_CONTEXT=$(sibling_context) || SIB_CONTEXT=""
     [[ -n "$SIB_CONTEXT" ]] || exit 0
     emit_context "$SIB_CONTEXT"
@@ -418,6 +467,15 @@ CONTEXT="A /repo:handoff note is pending in this repository.
 
   Path: $NOTE
   Age:  $AGE_LABEL"
+
+if [[ -n "$NOTE_HOME" ]]; then
+    # Read from a linked worktree: say why the Path is outside this checkout,
+    # so it is not mistaken for the sibling scan's do-not-touch foreign note.
+    CONTEXT="$CONTEXT
+  Home: $NOTE_HOME. /repo:handoff writes a worktree's note there so that it
+        survives the worktree's removal (issue #1618); the Path above is the
+        file to read, and to delete once absorbed."
+fi
 
 if (( AGE_H >= STALE_HOURS )); then
     CONTEXT="$CONTEXT

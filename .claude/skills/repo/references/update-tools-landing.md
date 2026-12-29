@@ -47,6 +47,19 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
    ```bash
    if [ "$APPLY" != "$LAND" ]; then
      # Staged Loom: a fresh checkout, so its own status is the whole footprint.
+     # But a checkout hook may have STAGED content when that checkout was
+     # created, and Loom withholds its own commit recipe when the index
+     # differs from HEAD (repo#1622). `git add` would stage the update on top
+     # of it — replacing a staged version of any path the update touches —
+     # and `git commit` carries whatever is staged. So the index must still
+     # be HEAD's before anything is staged.
+     index_state=0
+     git -C "$APPLY" diff --cached --quiet --no-ext-diff --ignore-submodules=none HEAD -- || index_state=$?
+     if [ "$index_state" -eq 1 ]; then
+       echo "ERROR: the staging worktree $APPLY already holds STAGED changes that are not this update's — a checkout hook left them. Nothing was staged or committed, and $APPLY is kept. Inspect its index (git -C $APPLY diff --cached) and working tree (git -C $APPLY diff); commit the update there by hand, or unstage the hook's paths and re-run step 5 from this block." >&2; exit 1
+     elif [ "$index_state" -ne 0 ]; then
+       echo "ERROR: the index of the staging worktree $APPLY could not be compared with HEAD (git diff --cached exited $index_state). Nothing was staged or committed, and $APPLY is kept — inspect it (git -C $APPLY status --untracked-files=all)." >&2; exit 1
+     fi
      git -C "$APPLY" status --porcelain --untracked-files=all | sed 's/^...//' | sort > /tmp/update-tools-changed.txt
    else
      git -C "$APPLY" status --porcelain --untracked-files=all | sed 's/^...//' | sort > /tmp/update-tools-post.txt
@@ -64,6 +77,18 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
    tooling block below does both itself, and on Loom's staged path also drops
    the now-idle staging worktree with a plain `worktree remove`, which
    refuses one that is not clean instead of discarding it.
+
+   On the staged path the block first requires the staging index to still be
+   `HEAD`'s (repo#1622). A checkout hook may have staged content when the
+   staging worktree was created, and Loom withholds its own commit recipe for
+   exactly that index. `git add` used to stage the update on top of it and
+   `git commit` carried whatever was staged: the hook's content rode along in
+   the update commit, and a staged version of a path the update touches was
+   replaced. The block now stops instead: nothing staged, nothing committed,
+   the staging worktree kept and named. Inspect its index
+   (`git -C "$APPLY" diff --cached`) against its working tree
+   (`git -C "$APPLY" diff`), then commit the update there by hand, or unstage
+   the hook's paths and re-run the block.
 
    **For a direct update this recipe is unchanged whether step 4 ran a resync
    or a full installer re-run for a `layout_version` bump** — `post − pre`
@@ -188,6 +213,17 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
 
    ```bash
    if [ "$LAND_SHAPE" = "tooling" ]; then
+     # $LAND must still be on $BRANCH, the branch step 4 selected (repo#1622).
+     # A switch in that checkout since then would take the commit — for a staged
+     # Loom run, the fast-forward — onto whatever branch it finds, and report
+     # "Landed on '$BRANCH'". Nothing is committed until that is verified.
+     land_branch=$(git -C "$LAND" symbolic-ref --quiet --short HEAD 2>/dev/null) || land_branch=
+     if [ -z "${BRANCH:-}" ] || [ "$land_branch" != "$BRANCH" ]; then
+       if [ "$APPLY" != "$LAND" ]; then
+         echo "ERROR: '$LAND' is on '${land_branch:-a detached HEAD}', not '${BRANCH:-no branch}' — the branch step 4 selected. Nothing was committed or landed; the update is intact in the staging worktree at $APPLY (working tree and index), and nothing was removed. Put '$LAND' back on '$BRANCH' and re-run step 5 from this block." >&2; exit 1
+       fi
+       echo "ERROR: '$LAND' is on '${land_branch:-a detached HEAD}', not '${BRANCH:-no branch}' — the branch step 4 selected. Nothing was committed or landed; the update is intact in $LAND's working tree and index. Put '$LAND' back on '$BRANCH' and re-run step 5 from this block." >&2; exit 1
+     fi
      # An empty changed list = the updater was a no-op (repo#1614): land nothing,
      # and on Loom's staged path drop the idle staging worktree — a PLAIN remove,
      # which refuses one that still holds changes instead of discarding them.
@@ -218,6 +254,18 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
        if [ "$APPLY" != "$LAND" ]; then
          git -C "$LAND" merge --ff-only --no-autostash --no-overwrite-ignore "$(git -C "$APPLY" rev-parse HEAD)" \
            || { echo "ERROR: '$BRANCH' refused the fast-forward. Nothing was lost: $LAND keeps its own uncommitted changes — an ignored file too — and the complete update commit is in $APPLY (git -C $APPLY show --stat HEAD). Inspect it (git -C $APPLY status --untracked-files=all), resolve $LAND's edits (commit or stash them, or move an ignored file aside), then retry the merge (keep --no-autostash --no-overwrite-ignore) or cherry-pick that commit by sha. Do not remove $APPLY until the update has landed." >&2; exit 1; }
+       fi
+       # $BRANCH must hold the update commit before the landing is claimed or
+       # $APPLY is removed (repo#1622): a switch of $LAND between the check at
+       # the top of this block and the merge lands it on another branch.
+       update_commit=$(git -C "$APPLY" rev-parse HEAD)
+       if ! git -C "$LAND" merge-base --is-ancestor "$update_commit" "refs/heads/$BRANCH" 2>/dev/null; then
+         now_branch=$(git -C "$LAND" symbolic-ref --quiet --short HEAD 2>/dev/null) || now_branch=
+         kept=""
+         if [ "$APPLY" != "$LAND" ]; then kept=" The staging worktree at $APPLY is kept."; fi
+         echo "ERROR: '$BRANCH' does not hold the update commit $update_commit, so nothing is reported as landed: $LAND is on '${now_branch:-a detached HEAD}', and the commit went there. Switch '$LAND' back to '$BRANCH' and cherry-pick $update_commit onto it, or fast-forward it from wherever it sits.$kept" >&2; exit 1
+       fi
+       if [ "$APPLY" != "$LAND" ]; then
          # A PLAIN remove: the worktree is clean once its commit is on the branch.
          # Never --force here — that is what discarded a refused commit.
          # -c status.showUntrackedFiles=normal: the remove's clean check must
@@ -246,6 +294,18 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
    `merge --ff-only --no-autostash --no-overwrite-ignore`, or cherry-pick that
    commit onto `$BRANCH` by sha; remove `$APPLY` — with a plain
    `worktree remove`, never `--force` — only after the update has landed.
+
+   The tooling block first verifies that `$LAND` is still on `$BRANCH`, the
+   branch step 4 selected (repo#1622). A switch in that checkout since then
+   would take the commit — for a staged Loom run, the fast-forward — onto
+   whatever branch it finds, and still report `Landed on '$BRANCH'`. Off the
+   branch nothing is committed or landed: the update stays intact in
+   `$APPLY`'s working tree and index, and the stop names the branch it found.
+   Put `$LAND` back on `$BRANCH` and re-run the block. After the fast-forward
+   the block verifies that `$BRANCH` holds the update commit before it
+   reports the landing or removes `$APPLY`: a switch of `$LAND` in between
+   lands the commit on another branch, and the stop names that branch and the
+   commit to cherry-pick onto `$BRANCH`.
 
    Fast-forward-merging into local `$DEFAULT` here would be worse than useless
    — the commit would exist only where the operator cannot push it, and

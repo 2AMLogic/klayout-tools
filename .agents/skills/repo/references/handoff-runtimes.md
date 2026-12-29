@@ -13,11 +13,22 @@ verdict on `.claude/handoff.md`; only the reader check decides the block's
 exit status.
 
 ```bash
+# Where the note lives (step 4): a linked worktree's note goes to the main
+# checkout, which Loom's cleanup does not remove. NOTE_ROOT is the checkout
+# that holds it, so check 4 asks there.
+NOTE_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || NOTE_ROOT="$PWD"
+COMMON="$(git -C "$NOTE_ROOT" rev-parse --git-common-dir 2>/dev/null)" || COMMON=""
+GITDIR="$(git -C "$NOTE_ROOT" rev-parse --absolute-git-dir 2>/dev/null)" || GITDIR=""
+if test "$COMMON" = "${COMMON#/}"; then COMMON="$NOTE_ROOT/$COMMON"; fi
+case "$COMMON" in */.git)
+  if test -n "$GITDIR" && test "$GITDIR" != "$COMMON"; then NOTE_ROOT="${COMMON%/.git}"; fi ;;
+esac
+
 # Check 4 — is the note safe from being committed? Non-blocking: it
 # auto-fixes (see below), so it prints its verdict and never the exit status.
-if git check-ignore -q .claude/handoff.md; then
+if git -C "$NOTE_ROOT" check-ignore -q .claude/handoff.md; then
   echo "check 4: .claude/handoff.md is gitignored"
-elif git ls-files --error-unmatch .claude/handoff.md >/dev/null 2>&1; then
+elif git -C "$NOTE_ROOT" ls-files --error-unmatch .claude/handoff.md >/dev/null 2>&1; then
   echo "check 4: .claude/handoff.md is TRACKED — no ignore rule protects it"
 else
   echo "check 4: .claude/handoff.md is not gitignored — add the entry"
@@ -77,16 +88,16 @@ activate a compatible version in the recorded channel. If
 The check-4 verdict never blocks; it auto-fixes, exactly as check 4 does in
 the Claude Code path. `install.sh` writes no `.claude/handoff.md` rule, so a
 fresh install reports `not gitignored` until the entry exists: add a
-`.claude/handoff.md` line to `.gitignore`, only if that file does not already
-carry that line, and say that it was added. Then rerun
-`git check-ignore -q .claude/handoff.md`: an existing or new line can lose to
-a later `!` rule. If it still fails, name the winning rule to the operator
-(`git check-ignore -v .claude/handoff.md`) and do not write the note to disk.
-Under `--dry-run`, report the verdict and add nothing. `TRACKED` means the
-note is already in the index, which no ignore rule can protect: do not add
-one, report it, and leave
-`git rm --cached .claude/handoff.md` to the operator. Until then step 4 leaves
-the file as it is and gives the note in the conversation.
+`.claude/handoff.md` line to `$NOTE_ROOT/.gitignore`, only if that file does
+not already carry that line, and say that it was added. Then rerun
+`git -C "$NOTE_ROOT" check-ignore -q .claude/handoff.md`: an existing or new
+line can lose to a later `!` rule. If it still fails, name the winning rule to
+the operator (`git -C "$NOTE_ROOT" check-ignore -v .claude/handoff.md`) and do
+not write the note to disk. Under `--dry-run`, report the verdict and add
+nothing. `TRACKED` means the note is already in the index, which no ignore
+rule can protect: do not add one, report it, and leave
+`git -C "$NOTE_ROOT" rm --cached .claude/handoff.md` to the operator. Until
+then step 4 leaves the file as it is and gives the note in the conversation.
 
 ## Version check (step 3)
 
@@ -106,5 +117,5 @@ even under `--force`.
 
 | Runtime | Quit | Update | Relaunch | Note |
 |---|---|---|---|---|
-| Antigravity CLI | `Ctrl+D Ctrl+D` or `/exit` | `agy update` | `cd <repo-root> && agy` (`agy -c` resumes) | announced by the `.agents/hooks.json` SessionStart hook when the reader preflight passes. After a forced reader failure, run `cat .claude/handoff.md`. |
-| Codex CLI | `Ctrl+C` or `/exit` | `npm update -g @openai/codex` | `cd <repo-root> && codex` | not announced: `cat .claude/handoff.md` |
+| Antigravity CLI | `Ctrl+D Ctrl+D` or `/exit` | `agy update` | `cd <repo-root> && agy` (`agy -c` resumes) | announced by the `.agents/hooks.json` SessionStart hook when the reader preflight passes. After a forced reader failure, run `cat <note-path>`. |
+| Codex CLI | `Ctrl+C` or `/exit` | `npm update -g @openai/codex` | `cd <repo-root> && codex` | not announced: `cat <note-path>` (`$NOTE_ROOT/.claude/handoff.md`, expanded) |

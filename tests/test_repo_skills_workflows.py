@@ -200,6 +200,67 @@ def test_staged_update_preserves_rejected_commit(
 
 
 @pytest.mark.parametrize("runtime", [".claude", ".agents"])
+def test_staged_update_preserves_checkout_hook_index(
+    runtime: str, staged_update: tuple[Path, Path]
+) -> None:
+    land, stage = staged_update
+    old_head = git(land, "rev-parse", "HEAD")
+    # Simulate a post-checkout hook staging its own version of an updated path.
+    (stage / "payload").write_text("hook version\n")
+    git(stage, "add", "payload")
+
+    result = land_update(land, stage, runtime)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert str(stage) in result.stderr
+    assert "Landed on" not in result.stdout
+    assert git(land, "rev-parse", "HEAD") == old_head
+    assert git(stage, "rev-parse", "HEAD") == old_head
+    assert git(stage, "show", ":payload") == "hook version"
+    assert (stage / "payload").read_text() == "v2\n"
+
+
+@pytest.mark.parametrize("runtime", [".claude", ".agents"])
+@pytest.mark.parametrize("switch_during_commit", [False, True], ids=["early", "late"])
+def test_staged_update_refuses_wrong_landing_branch(
+    repo: Path,
+    runtime: str,
+    staged_update: tuple[Path, Path],
+    switch_during_commit: bool,
+) -> None:
+    land, stage = staged_update
+    old_head = git(land, "rev-parse", "HEAD")
+    other_branch = "feature/other"
+    if switch_during_commit:
+        hook = repo / ".git/hooks/post-commit"
+        hook.write_text(
+            "#!/bin/sh\n"
+            # Clear the staging checkout's Git environment before switching LAND.
+            "unset $(git rev-parse --local-env-vars)\n"
+            f"git -C {shlex.quote(str(land))} switch -c {other_branch}\n"
+        )
+        hook.chmod(0o755)
+    else:
+        git(land, "switch", "-c", other_branch)
+
+    result = land_update(land, stage, runtime)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert str(stage) in result.stderr
+    assert "Landed on" not in result.stdout
+    assert git(land, "rev-parse", TOOLING_BRANCH) == old_head
+    assert git(land, "branch", "--show-current") == other_branch
+    if switch_during_commit:
+        assert git(land, "rev-parse", "HEAD") == git(stage, "rev-parse", "HEAD")
+        assert git(stage, "rev-parse", "HEAD^") == old_head
+        assert git(stage, "show", "HEAD:payload") == "v2"
+        assert git(stage, "show", "HEAD:new-file") == "added"
+    else:
+        assert git(land, "rev-parse", "HEAD") == old_head
+        assert git(stage, "rev-parse", "HEAD") == old_head
+        assert git(stage, "show", ":payload") == "v2"
+        assert git(stage, "show", ":new-file") == "added"
+
+
+@pytest.mark.parametrize("runtime", [".claude", ".agents"])
 @pytest.mark.parametrize("overlap", ["tracked", "autostash", "ignored"])
 def test_staged_update_refuses_local_overlap(
     runtime: str, staged_update: tuple[Path, Path], overlap: str
@@ -266,7 +327,10 @@ def test_resync_local_modification_check(
     output = (
         'echo "resync refused" >&2'
         if dry_run_status == 1
-        else 'echo "  would update roles/guide.md"'
+        else 'printf "  would update roles/guide.md\\n'
+        "  would sync .claude/commands/repo/docs.md\\n"
+        "  would sync CLAUDE.md\\n"
+        '  would sync AGENTS.md\\n"'
     )
     resync.write_text(
         f'#!/bin/sh\n[ "$1" = --dry-run ] || exit 99\n{output}\nexit {dry_run_status}\n'
@@ -286,11 +350,15 @@ def test_resync_local_modification_check(
         assert not paths.exists()
     else:
         assert result.returncode == 0, result.stderr
-        assert paths.read_text().splitlines() == ["roles/guide.md"]
+        assert paths.read_text().splitlines() == [
+            "roles/guide.md",
+            ".claude/commands/repo/docs.md",
+        ]
 
 
 @pytest.mark.parametrize("runtime", [".claude", ".agents"])
-def test_antigravity_handoff_preflight(repo: Path, runtime: str) -> None:
+@pytest.mark.parametrize("linked", [False, True], ids=["main", "linked"])
+def test_antigravity_handoff_preflight(repo: Path, runtime: str, linked: bool) -> None:
     for relative in (
         ".gitignore",
         ".agents/hooks.json",
@@ -301,9 +369,37 @@ def test_antigravity_handoff_preflight(repo: Path, runtime: str) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, destination)
 
+    git(repo, "add", ".gitignore", ".agents/hooks.json", ".claude/skills/repo/hooks")
+    git(repo, "commit", "-m", "install handoff hooks")
+    checkout = repo
+    if linked:
+        checkout = repo.parent / "topic worktree"
+        git(repo, "worktree", "add", "-b", "topic", str(checkout))
+
     preflight = recipe(runtime, "handoff-runtimes", "AGY_CMDS=")
-    result = run_recipe(repo, preflight, repo.parent)
+    note = "Local session context"
+    write_note = (
+        f'printf "%s\\n" {shlex.quote(note)}'
+        ' > "${NOTE_ROOT:-$PWD}/.claude/handoff.md"'
+    )
+    result = run_recipe(checkout, f"{preflight}\n{write_note}", repo.parent)
     assert result.returncode == 0, result.stdout + result.stderr
 
-    (repo / ".claude/handoff.md").write_text("Local session context\n")
-    assert git(repo, "status", "--porcelain", "--", ".claude/handoff.md") == ""
+    read_handoff = """
+        session_start=$(jq -r '."repo-skills-handoff".SessionStart[0].command' \
+            .agents/hooks.json)
+        jq -cn --arg cwd "$PWD" '{cwd:$cwd, hookEventName:"SessionStart"}' |
+            (cd .agents && LOOM_ROLE= REPO_HANDOFF_SIBLING_ROOT= "$session_start")
+    """
+    before_cleanup = run_recipe(checkout, read_handoff, repo.parent)
+    assert before_cleanup.returncode == 0, before_cleanup.stderr
+    assert note in before_cleanup.stdout
+    assert git(checkout, "status", "--porcelain", "--", ".claude/handoff.md") == ""
+
+    if linked:
+        git(repo, "worktree", "remove", str(checkout))
+
+    after_cleanup = run_recipe(repo, read_handoff, repo.parent)
+    assert after_cleanup.returncode == 0, after_cleanup.stderr
+    assert note in after_cleanup.stdout
+    assert (repo / ".claude/handoff.md").read_text() == f"{note}\n"

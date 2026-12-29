@@ -33,8 +33,7 @@ note, and exact restart instructions.
 **Relationship to `/compact`:** compaction handles the *soft* boundary —
 context pressure within a continuous session. `/repo-handoff` handles the
 *hard* boundary: process restart, CLI upgrade, or a deliberate fresh start. If
-the version check below finds no update and the only pressure is context size,
-say so — a `/compact` may be all that's needed.
+the only pressure is context size, a `/compact` may be all that's needed.
 
 ## Usage
 
@@ -150,8 +149,17 @@ test -x .claude/skills/repo/hooks/session-start-handoff.sh
 #     3: expand ${CLAUDE_PROJECT_DIR} to the repo root, THEN test it.
 test -x "$D" && test -x "$(dirname "$(dirname "$D")")/skills/repo/hooks/session-start-handoff.sh"
 
-# 4. Is the note safe from being committed?
-git check-ignore -q .claude/handoff.md
+# 4. Is the note safe from being committed? Ask where the note will live
+#    (NOTE_ROOT: from a linked worktree the main checkout — see step 4), and
+#    add the .gitignore entry there too.
+NOTE_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || NOTE_ROOT="$PWD"
+COMMON="$(git -C "$NOTE_ROOT" rev-parse --git-common-dir 2>/dev/null)" || COMMON=""
+GITDIR="$(git -C "$NOTE_ROOT" rev-parse --absolute-git-dir 2>/dev/null)" || GITDIR=""
+if test "$COMMON" = "${COMMON#/}"; then COMMON="$NOTE_ROOT/$COMMON"; fi
+case "$COMMON" in */.git)
+  if test -n "$GITDIR" && test "$GITDIR" != "$COMMON"; then NOTE_ROOT="${COMMON%/.git}"; fi ;;
+esac
+git -C "$NOTE_ROOT" check-ignore -q .claude/handoff.md
 ```
 
 The rules that make those checks correct — each guards a branch, so keep its
@@ -192,9 +200,11 @@ sentence here even when compressing:
   `./install.sh` is the wrong repair: it only ever copies to
   `.claude/skills/repo/hooks/`, and 2b makes it defer on the wiring, so the
   dangling entry survives. Fix or delete the foreign entry by hand first.
-- **Check 4 auto-fixes** rather than blocks — adding the entry is the
-  archetypal safe fix and step 4 would have done it anyway. Say that it was
-  added. Under `--dry-run`, report it and add nothing.
+- **Check 4 asks at the note's root (`NOTE_ROOT`)** — from a linked worktree
+  the main checkout — and **auto-fixes** rather than blocks: its
+  `git check-ignore` repair adds the entry where step 4 writes, the
+  archetypal safe fix. Say that it was added. Under `--dry-run`, report it and
+  add nothing.
 - **Check 1b picks the checks by mode.** `"mode": "linked"` in
   `.repo/install-metadata.json` is a linked consumer: run 2L and 3L and skip
   2a, 2b and the first line of 3. A linked consumer has no
@@ -321,8 +331,8 @@ On another runtime use `agy --version` (upgrade: `agy update`) or
 `codex --version` instead, per the step-0 runtime guide.
 
 Report one of: **update available** (restart is worth it — note both versions),
-**current** (a restart gains nothing; if the motive was context pressure,
-suggest `/compact` instead), or **unknown** (say so plainly — do not guess).
+**current** (a restart gains nothing; for context pressure suggest `/compact`),
+or **unknown** (say so plainly — do not guess).
 
 ### 4. Write the handoff note last
 
@@ -331,39 +341,27 @@ reset actually did — any earlier and it is speculative.
 
 **Where it lives (both halves required):**
 
-1. `.claude/handoff.md`, never committed. Just before writing, run
-   `git check-ignore -q` on it, adding the `.gitignore` entry if missing. If
-   it fails (tracked, or a `!` rule wins), write neither half: say why and give
-   the note in chat.
+1. `$NOTE_ROOT/.claude/handoff.md` (re-run check 4's lines for `NOTE_ROOT`: a
+   new shell has none), never committed. From a linked worktree that is the
+   main checkout, which outlives the worktree Loom removes after its merge.
+   Just before writing, run `git check-ignore -q` on it — in `$NOTE_ROOT` —
+   adding that checkout's `.gitignore` entry if missing. If it fails (tracked,
+   or a `!` rule wins), write neither half: say why and give the note in chat.
 2. **Claude Code only:** a pointer in the agent's auto-memory index
-   (`MEMORY.md` in the memory directory, when one exists): a single line —
-   `- Handoff note at .claude/handoff.md — READ FIRST, then delete note + this line.`
-   The memory index is read automatically at session start, but it arrives as
-   passive background context, not an instruction — so the pointer is a
-   *best-effort backup*, not a guarantee the note is read (a live handoff has
-   been observed to slip past it). The mechanism that actively announces the
-   note is the `session-start-handoff.sh` **SessionStart hook** — whose
-   presence and wiring step 0 has already verified rather than assumed —
-   which surfaces the note as session context on startup and resume — the
-   full body inlined when the note is small, a header outline plus an
-   oversize warning when it is large.
+   (`MEMORY.md` in the memory directory, when one exists): a single line, the
+   path absolute so it leads to the surviving file —
+   `- Handoff note at $NOTE_ROOT/.claude/handoff.md — READ FIRST, then delete note + this line.`
+   The memory index is passive background context, so the pointer is a
+   *best-effort backup*, not a guarantee the note is read. What announces it
+   is the `session-start-handoff.sh` **SessionStart hook** (verified in step
+   0): the full note inlined when small, a header outline plus an oversize
+   warning when large.
 
-**Both halves are repo-scoped, and that is the point** — a note belongs to the
-repo it was written in, and is invisible from any other one. The cost is that
-"no note in this repo" and "no note anywhere" look identical at session start,
-which has already lost a real handoff (a note in a sibling checkout, found only
-after minutes of searching). The optional remedy is an environment variable read
-by the same hook:
-
-```bash
-export REPO_HANDOFF_SIBLING_ROOT="$HOME/GitHub"   # where your checkouts live
-```
-
-Unset (the default) nothing changes. Set, and **only when the current repo has
-no note of its own**, the hook additionally lists which repos directly under
-that root do have one — **path and age only, never the body**, because a note is
-one-shot for the repo it belongs to. Absorb it by starting a session there; the
-scan is read-only, single-level, and capped at 64 directories.
+**Both halves are repo-scoped:** a note belongs to the repository it was
+written in, from any of its worktrees, and is invisible from any other one.
+`REPO_HANDOFF_SIBLING_ROOT` (step 0) opts into a list of the sibling checkouts
+that have one — **path and age only, never the body**, and only when this
+repository has no note; absorb one by starting a session there.
 
 **What goes in — only what is not recoverable from the repo:**
 
@@ -407,8 +405,7 @@ For Claude Code, give the operator this block to run.
 claude update
 #   3. Relaunch in this repo:
 cd <repo-root> && claude
-# The SessionStart hook announces the handoff note to the new session
-# (the memory-index pointer is a best-effort backup).
+# The SessionStart hook announces the handoff note to the new session.
 ```
 
 On Antigravity (`agy update`) or Codex, use that runtime's row in
@@ -420,7 +417,7 @@ announcement in the restart block with this manual read.
 
 ```
 # Reader preflight failed. The new note will NOT be announced.
-# After relaunching, read it yourself:  cat .claude/handoff.md
+# After relaunching, read it yourself:  cat <note-path>   # $NOTE_ROOT/.claude/handoff.md, expanded
 ```
 
 Then stop. The operator handles the restart.

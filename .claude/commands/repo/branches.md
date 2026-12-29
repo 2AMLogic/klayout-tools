@@ -424,8 +424,8 @@ commit added since the tip read would go with the branch.
 (or `.agents/skills/repo/references/branches-deletion.md`). At confirmation,
 establish exclusive access to all worktree writers as described there. If
 access cannot be established, report KEEP. Inside that scope, run its block in
-one call per SAFE record, with its step 1 branch assignment, its original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
-`no unique commits`, `-D` for a `landed` tag). The block removes the ref only
+one call per SAFE record, with its step 1 branch assignment, its original `<branch-sha>`, the `<delete-flag>` for its tag (`-d` for
+`no unique commits`, `-D` for a `landed` tag), and `<common-dir>` as the guide defines it. The block removes the ref only
 while it still holds `<branch-sha>`, and keeps a branch that is checked out in
 a worktree, under a rebase or bisect, or — for `-d` — not merged.
 
