@@ -57,7 +57,7 @@ from itertools import chain
 from typing import Any
 
 from ._netlist_connectivity_lex import _ArrayBounds, _bits_in_order, _expr_refs
-from ._netlist_connectivity_live import live_reads
+from ._netlist_connectivity_live import input_reads, live_reads
 from ._netlist_connectivity_parse import (
     _GATE_PRIMITIVES,
     _Instance,
@@ -87,15 +87,17 @@ class CellPins:
     order: tuple[str, ...] | None = None
 
 
-#: Each Verilog gate primitive as a cell: its first positional connection
-#: the output, later ones inputs.
-_GATE_ORDER = ("o", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8")
-_GATE_PINS: dict[str, CellPins] = {
-    name: CellPins(
-        inputs=frozenset(_GATE_ORDER[1:]), outputs=frozenset({"o"}), order=_GATE_ORDER
-    )
-    for name in _GATE_PRIMITIVES
-}
+#: The gate primitives that drive every terminal but the last, their one input.
+#: Every other gate or switch drives only its first terminal.
+_FAN_OUT_GATES = frozenset({"buf", "not"})
+
+
+def _gate_pins(gate: str, terminals: int) -> CellPins:
+    """A gate primitive instance of ``terminals`` connections as a cell."""
+    drivers = max(terminals - 1, 1) if gate in _FAN_OUT_GATES else 1
+    outputs = ["o", *(f"o{k}" for k in range(2, drivers + 1))]
+    inputs = [f"i{k}" for k in range(1, terminals - drivers + 1)]
+    return CellPins(frozenset(inputs), frozenset(outputs), (*outputs, *inputs))
 
 
 def _module_pins(modules: dict[str, _Module]) -> dict[str, CellPins]:
@@ -109,6 +111,17 @@ def _module_pins(modules: dict[str, _Module]) -> dict[str, CellPins]:
         )
         for name, module in modules.items()
     }
+
+
+def _input_widths(module: _Module) -> dict[str, int]:
+    """The bit width of each ``input`` port whose declaration establishes it."""
+    widths = {}
+    for port, direction in module.directions.items():
+        bounds = module.declared.get(port)
+        if direction != "input" or isinstance(bounds, _ArrayBounds) or bounds == ():
+            continue
+        widths[port] = abs(bounds[0] - bounds[1]) + 1 if bounds else 1
+    return widths
 
 
 def _reachable(modules: dict[str, _Module], top: str | None) -> list[_Module]:
@@ -126,20 +139,21 @@ def _reachable(modules: dict[str, _Module], top: str | None) -> list[_Module]:
     return [module for name, module in modules.items() if name in seen]
 
 
-def _bind(module: _Module, instance: _Instance, cell: CellPins) -> None:
+def _bind(
+    module: _Module, instance: _Instance, cell: CellPins, widths: dict[str, int]
+) -> None:
     """Record what ``instance`` reads and drives through its connections. A
     connection whose pin role is unknown makes its nets uncertain: they may
     be driven, so they are never reported undriven."""
     order = cell.order or ()
-    if instance.cell in _GATE_PRIMITIVES:  # a gate takes any number of inputs
-        order += order[-1:] * (len(instance.positional) - len(order))
     positional = (
         (order[k] if k < len(order) else None, expression)
         for k, expression in enumerate(instance.positional)
     )
     for pin, expression in chain(instance.named.items(), positional):
         if pin in cell.inputs:
-            module.load(_expr_refs(expression, read_selectors=True), instance.line)
+            width = None if instance.arrayed else widths.get(pin)
+            module.load(input_reads(module, expression, width), instance.line)
         elif pin in cell.outputs:
             module.drive(_expr_refs(expression))
         else:
@@ -200,11 +214,7 @@ def _undriven(module: _Module) -> list[dict[str, Any]]:
     reads = live_reads(module)
     undriven: dict[str, set[int]] = {}
     for base, index in reads:
-        if (
-            base in module.parameters
-            or base in module.uncertain
-            or (base, None) in module.driven
-        ):
+        if base in module.uncertain or (base, None) in module.driven:
             continue
         if index is None:
             rng = module.declared.get(base)
@@ -260,23 +270,21 @@ def scan_open_inputs(
     """
     modules = parse_modules(netlist_text)
     defined = _module_pins(modules)
+    widths = {name: _input_widths(module) for name, module in modules.items()}
     open_pins: list[dict[str, Any]] = []
     undriven: list[dict[str, Any]] = []
     unchecked: set[str] = set()
     for module in _reachable(modules, top):
         for instance in module.instances:
-            cell = (
-                defined.get(instance.cell)
-                or pin_directions.get(instance.cell)
-                or _GATE_PINS.get(instance.cell)
-            )
+            cell = defined.get(instance.cell) or pin_directions.get(instance.cell)
+            if cell is None and instance.cell in _GATE_PRIMITIVES:
+                cell = _gate_pins(instance.cell, len(instance.positional))
             if cell is None:
-                if instance.cell not in _GATE_PRIMITIVES:
-                    unchecked.add(instance.cell)
+                unchecked.add(instance.cell)
                 for expression in chain(instance.named.values(), instance.positional):
                     module.uncertain.update(base for base, _ in _expr_refs(expression))
                 continue
-            _bind(module, instance, cell)
+            _bind(module, instance, cell, widths.get(instance.cell, {}))
             open_pins.extend(_open_pins(module, instance, cell))
         undriven.extend(_undriven(module))
     return {

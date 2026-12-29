@@ -29,8 +29,8 @@ _Bounds = tuple[int, int] | tuple[()] | _ArrayBounds | None
 
 
 class _Tok(NamedTuple):
-    kind: str  # "ident" | "number" | "punct"
-    value: str  # identifier (escape stripped), number text, or one punctuation char
+    kind: str  # "ident" | "escaped" | "number" | "string" | "constant" | "punct"
+    value: str  # identifier (escape stripped), literal text, or one punctuation char
     line: int
     offset: int
 
@@ -53,7 +53,7 @@ _GAP = r"(?:\s|//[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*"
 _TOKEN_RE = re.compile(
     r"\s+"
     r"|//[^\n]*|/\*.*?\*/"
-    r'|"(?:\\.|[^"\\])*"'
+    r'|(?P<string>"(?:\\.|[^"\\])*")'
     r"|(?P<escaped>\\\S+)"
     rf"|(?P<number>(?:\d[\d_]*{_GAP})?'[sS]?[bBoOdDhH]{_GAP}[0-9a-fA-FxXzZ_?]+"
     r"|'[xXzZ](?![A-Za-z0-9_$])|\d[\d_]*)"
@@ -69,6 +69,16 @@ _BLOCK_CLOSERS = ("end", "join", "join_any", "join_none")
 
 #: Opening and closing brackets, paired.
 _BRACKETS = {"(": ")", "[": "]", "{": "}"}
+
+#: Keywords declaring elaboration constants, which are not nets, and the
+#: keywords opening and closing the scopes such a declaration is local to.
+_CONSTANT_KEYWORDS = frozenset({"parameter", "localparam", "specparam", "genvar"})
+_SCOPE_OPENERS = frozenset(_BLOCK_OPENERS + ("function", "task"))
+_SCOPE_CLOSERS = frozenset(_BLOCK_CLOSERS + ("endfunction", "endtask"))
+
+#: A based literal without its separators: size, signedness, base and digits.
+_LITERAL_RE = re.compile(r"(\d*)'([sS]?)([bBoOdDhH])([0-9a-fA-F]+)\Z")
+_BASES = {"b": 2, "o": 8, "d": 10, "h": 16}
 
 
 def _tokenize(text: str) -> list[_Tok]:
@@ -141,8 +151,8 @@ def _split_top_level(
 def _top_level_end(tokens: Sequence[_Tok], i: int, stop: set[str]) -> int:
     """Index of the first token at or after ``i`` that lies outside every
     bracket and whose value is in ``stop`` -- the end of the current
-    statement (``{";"}``) or list item (``{";", ","}``); past the end when
-    unterminated."""
+    statement (``{";"}``) or list item (``{";", ","}``), or the bracket
+    closing around it; past the end when unterminated."""
     depth = 0
     while i < len(tokens):
         value = tokens[i].value
@@ -150,6 +160,8 @@ def _top_level_end(tokens: Sequence[_Tok], i: int, stop: set[str]) -> int:
             depth += 1
         elif value in _BRACKETS.values():
             depth -= 1
+            if depth < 0:
+                break
         elif value in stop and depth == 0:
             break
         i += 1
@@ -168,6 +180,33 @@ def _terminal_list(item: Sequence[_Tok]) -> int | None:
             return i
         i = j
     return None
+
+
+def _connections(
+    tokens: Sequence[_Tok],
+) -> tuple[dict[str, Sequence[_Tok]], list[list[_Tok]], bool]:
+    """Split the instance's named, positional and wildcard connections."""
+    named: dict[str, Sequence[_Tok]] = {}
+    positional: list[list[_Tok]] = []
+    wildcard = False
+    for item in _split_top_level(tokens, keep_empty=True):
+        if not item or item[0].value != ".":
+            positional.append(item)
+            continue
+        if len(item) == 2 and item[1].value == "*":
+            wildcard = True
+            continue
+        if len(item) < 2 or not _is_name(item[1]):
+            continue
+        port = item[1].value
+        k = 2
+        if k < len(item) and item[k].value == "[":
+            k = _skip_matched(item, k, "[")
+            port += "".join(tok.value for tok in item[2:k])
+        named[port] = (
+            item[k + 1 : -1] if k < len(item) and item[k].value == "(" else item[1:k]
+        )
+    return named, positional, wildcard
 
 
 def _skip_statement(tokens: Sequence[_Tok], i: int, *, blocks: bool = False) -> int:
@@ -208,26 +247,121 @@ def _skip_label(tokens: Sequence[_Tok], i: int) -> int:
     return i
 
 
-def _parameter_names(tokens: Sequence[_Tok]) -> Iterator[str]:
-    """Names of the constants declared by a parameter list or statement."""
+def _declared_names(tokens: Sequence[_Tok]) -> Iterator[str]:
+    """The name each declarator of a declaration declares: the last one
+    before its initializer, outside every bracket."""
     for item in _split_top_level(tokens):
-        eq = _top_level_end(item, 0, {"="})
-        if 0 < eq < len(item) and _is_name(item[eq - 1]):
-            yield item[eq - 1].value
+        name = None
+        i = 0
+        while i < len(item) and item[i].value != "=":
+            if item[i].value in _BRACKETS:
+                i = _skip_matched(item, i, item[i].value)
+                continue
+            if _is_name(item[i]):
+                name = item[i].value
+            i += 1
+        if name is not None:
+            yield name
+
+
+def _construct_end(tokens: Sequence[_Tok], i: int) -> int:
+    """Index just past the generate construct at ``tokens[i]``: a block or
+    statement, with the ``for``/``if`` headers and ``else`` branches around
+    it."""
+    while i < len(tokens):
+        value = tokens[i].value
+        if value in ("for", "if") and i + 1 < len(tokens):
+            i = _skip_matched(tokens, i + 1, "(")
+            continue
+        if value == "begin":
+            i = _skip_label(tokens, _skip_statement(tokens, i) + 1)
+        elif value == "case":
+            i = _skip_to_keyword(tokens, i, "endcase")
+        else:
+            i = _top_level_end(tokens, i, {";"}) + 1
+        if i >= len(tokens) or tokens[i].value != "else":
+            break
+        i += 1
+    return i
+
+
+def _names_a_constant(
+    tokens: Sequence[_Tok], i: int, scopes: Sequence[tuple[dict[str, bool], int]]
+) -> bool:
+    """Whether the name at ``tokens[i]`` resolves to a constant. A port name
+    (``.W(x)``), cell type or instance name is in another namespace."""
+    if i and tokens[i - 1].value == ".":
+        return False
+    after = tokens[i + 1] if i + 1 < len(tokens) else None
+    if after is not None and (_is_name(after) or after.value in ("(", "#")):
+        return False
+    name = tokens[i].value
+    return next((names[name] for names, _ in reversed(scopes) if name in names), False)
+
+
+def _mark_constants(
+    tokens: Sequence[_Tok], inherited: Sequence[str], net_keywords: frozenset[str]
+) -> Sequence[_Tok]:
+    """``tokens`` with every use of an elaboration constant retyped
+    ``constant``, so that it no longer names a net. A constant is visible only
+    in the block or ``for`` loop declaring it, where it hides a net of the same
+    name; a nested net declaration hides it in turn."""
+    if not inherited and _CONSTANT_KEYWORDS.isdisjoint(tok.value for tok in tokens):
+        return tokens  # the usual synthesized netlist
+    marked = list(tokens)
+    # Per open scope: name -> whether it is a constant, and where it ends.
+    scopes = [(dict.fromkeys(inherited, True), len(tokens))]
+    for i, tok in enumerate(tokens):
+        while len(scopes) > 1 and i >= scopes[-1][1]:
+            scopes.pop()
+        keyword = tok.value if tok.kind == "ident" else None
+        if keyword in _SCOPE_OPENERS:
+            scopes.append(({}, len(tokens)))
+        elif keyword in _SCOPE_CLOSERS:
+            if len(scopes) > 1:
+                scopes.pop()
+        elif keyword == "for" and [t.value for t in tokens[i + 1 : i + 3]] == [
+            "(",
+            "genvar",
+        ]:
+            scopes.append(({}, _construct_end(tokens, i)))
+        elif keyword in _CONSTANT_KEYWORDS or keyword in net_keywords:
+            end = _top_level_end(tokens, i + 1, {";"})
+            names = _declared_names(tokens[i + 1 : end])
+            scopes[-1][0].update(dict.fromkeys(names, keyword in _CONSTANT_KEYWORDS))
+        elif _is_name(tok) and _names_a_constant(tokens, i, scopes):
+            marked[i] = tok._replace(kind="constant")
+    return marked
+
+
+def _number(token: _Tok) -> int:
+    """The value of a constant index. Raises ``ValueError`` for a name, a
+    literal with ``x``/``z`` digits, or a negative signed literal."""
+    if token.kind != "number":
+        raise ValueError
+    text = re.sub(r"\s+|//[^\n]*\n|/\*.*?\*/", "", token.value, flags=re.DOTALL)
+    text = text.replace("_", "")
+    if "'" not in text:
+        return int(text)
+    match = _LITERAL_RE.match(text)
+    if match is None:
+        raise ValueError
+    size, sign, base, digits = match.groups()
+    width = int(size) if size else 32
+    value = int(digits, _BASES[base.lower()]) % (1 << width)
+    if sign and value >> (width - 1):
+        raise ValueError
+    return value
 
 
 def _int_range(tokens: Sequence[_Tok]) -> tuple[int, int] | None:
     """``(msb, lsb)`` of a numeric ``[msb:lsb]`` range, else ``None``."""
-    if len(tokens) == 3 and tokens[1].value == ":" and _numeric_endpoints(tokens):
+    if len(tokens) == 3 and tokens[1].value == ":":
         try:
-            return int(tokens[0].value), int(tokens[2].value)
+            return _number(tokens[0]), _number(tokens[2])
         except ValueError:
             return None
     return None
-
-
-def _numeric_endpoints(tokens: Sequence[_Tok]) -> bool:
-    return tokens[0].kind == tokens[-1].kind == "number"
 
 
 def _dimensions(
@@ -251,23 +385,18 @@ def _select_refs(base: str, tokens: Sequence[_Tok]) -> list[NetRef]:
     """The bits a ``name[...]`` select names: one per bit of a numeric
     index, range or ``+:``/``-:`` part-select; a whole-net reference when
     the select is an expression this scan cannot evaluate."""
-    if len(tokens) == 1 and tokens[0].kind == "number":
+    if len(tokens) == 1:
         try:
-            return [(base, int(tokens[0].value))]
+            return [(base, _number(tokens[0]))]
         except ValueError:
             return [(base, None)]
     bounds = _int_range(tokens)
     if bounds is not None:
         return [(base, bit) for bit in _bits_in_order(*bounds)]
     # ``[i+:w]``/``[i-:w]``: the tokenizer splits ``+:`` into two tokens.
-    if (
-        len(tokens) == 4
-        and tokens[2].value == ":"
-        and tokens[1].value in {"+", "-"}
-        and _numeric_endpoints(tokens)
-    ):
+    if len(tokens) == 4 and tokens[2].value == ":" and tokens[1].value in {"+", "-"}:
         try:
-            start, width = int(tokens[0].value), int(tokens[3].value)
+            start, width = _number(tokens[0]), _number(tokens[3])
         except ValueError:
             return [(base, None)]
         if width > 0:

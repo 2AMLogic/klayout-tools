@@ -25,12 +25,9 @@ def _net_bits(module: _Module, tokens: Sequence[_Tok]) -> Iterator[NetRef]:
     """One wire or static select, least significant bit first."""
     name = tokens[0].value
     bounds = module.declared.get(name)
-    # An array select may name a word, and parameter widths need elaboration.
-    if (
-        not _is_name(tokens[0])
-        or isinstance(bounds, _ArrayBounds)
-        or name in module.parameters
-    ):
+    # An array select may name a word, and a constant's or string's width is
+    # not established.
+    if not _is_name(tokens[0]) or isinstance(bounds, _ArrayBounds):
         raise ValueError
     if len(tokens) == 1:
         if bounds == ():
@@ -107,6 +104,20 @@ def _wire_bits(
         yield from (None for _ in range(_constant_width(first.value)))
     else:
         yield from _net_bits(module, tokens)
+
+
+def input_reads(
+    module: _Module, expression: Sequence[_Tok], width: int | None
+) -> Iterable[NetRef]:
+    """The nets an input connection loads. A formal of known ``width`` takes
+    only the low bits of a wider actual."""
+    if width is not None:
+        try:
+            bits = list(islice(_wire_bits(module, expression, rhs=True), width))
+            return [bit for bit in bits if bit is not None]
+        except (ValueError, RecursionError):
+            pass
+    return _expr_refs(expression, read_selectors=True)
 
 
 def _dependencies(

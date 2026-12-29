@@ -18,12 +18,15 @@ from ._netlist_connectivity_lex import (
     _BLOCK_OPENERS,
     NetRef,
     _Bounds,
+    _connections,
+    _declared_names,
     _dimensions,
     _expr_refs,
     _is_name,
-    _parameter_names,
+    _mark_constants,
     _skip_label,
     _skip_matched,
+    _skip_selects,
     _skip_statement,
     _skip_to_keyword,
     _split_top_level,
@@ -51,9 +54,18 @@ _DECLARATION_MODIFIERS = frozenset(
         "tri1",
         "wand",
         "wor",
+        "triand",
+        "trior",
+        "trireg",
+        "uwire",
         "signed",
         "unsigned",
         "integer",
+        "int",
+        "byte",
+        "shortint",
+        "longint",
+        "time",
     }
 )
 _NET_DECLARATIONS = _SUPPLY_NETS | (_DECLARATION_MODIFIERS - {"signed", "unsigned"})
@@ -131,8 +143,18 @@ _OPAQUE_PRIMITIVES = frozenset(
 _STEPPED_OVER = _STRUCTURAL_KEYWORDS | _DECLARATION_MODIFIERS
 _PRIMITIVES = _GATE_PRIMITIVES | _OPAQUE_PRIMITIVES
 
-_INTEGER_BOUNDS = (31, 0)
-_DECLARATION_SIGN = {"signed": True, "unsigned": False, "integer": True}
+#: The types that carry their own packed width, and their signedness.
+_TYPE_BOUNDS = {
+    "integer": (31, 0),
+    "int": (31, 0),
+    "byte": (7, 0),
+    "shortint": (15, 0),
+    "longint": (63, 0),
+    "time": (63, 0),
+}
+_DECLARATION_SIGN = {"signed": True, "unsigned": False} | {
+    keyword: keyword != "time" for keyword in _TYPE_BOUNDS
+}
 
 
 @dataclass
@@ -140,6 +162,8 @@ class _Instance:
     cell: str
     name: str
     line: int
+    #: An instance array spreads a connection's bits over its instances.
+    arrayed: bool = False
     #: An empty connection has no tokens. Pin directions determine reference roles.
     named: dict[str, Sequence[_Tok]] = field(default_factory=dict)
     positional: list[list[_Tok]] = field(default_factory=list)
@@ -153,8 +177,6 @@ class _Module:
     directions: dict[str, str] = field(default_factory=dict)
     declared: dict[str, _Bounds] = field(default_factory=dict)
     signed: set[str] = field(default_factory=set)
-    #: Elaboration constants (parameters and genvars), which are not nets.
-    parameters: set[str] = field(default_factory=set)
     port_order: list[str] = field(default_factory=list)
     instances: list[_Instance] = field(default_factory=list)
     assignments: list[tuple[Sequence[_Tok], Sequence[_Tok]]] = field(
@@ -214,6 +236,7 @@ class _Module:
                 signed = False
                 k += 1
             k, rng, signed = _declaration_prefix(item, k, rng, signed)
+            k, rng = _skip_user_type(item, k, rng)
             if k >= len(item) or not _is_name(item[k]):
                 continue
             self.port_order.append(item[k].value)
@@ -229,9 +252,11 @@ def _declaration_prefix(
     while i < len(tokens):
         tok = tokens[i]
         if tok.kind == "ident" and tok.value in _DECLARATION_MODIFIERS:
+            # Verilog-2005 lets ``int`` or ``byte`` name the net itself.
+            if i + 1 >= len(tokens) or tokens[i + 1].value in {",", ";", "=", ")"}:
+                break
             signed = _DECLARATION_SIGN.get(tok.value, signed)
-            if tok.value == "integer":
-                bounds = _INTEGER_BOUNDS
+            bounds = _TYPE_BOUNDS.get(tok.value, bounds)
         elif tok.value == "[":
             i, bounds = _dimensions(tokens, i)
             continue
@@ -246,6 +271,19 @@ def _declaration_prefix(
     return i, bounds, signed
 
 
+def _skip_user_type(
+    tokens: Sequence[_Tok], i: int, bounds: _Bounds
+) -> tuple[int, _Bounds]:
+    """Step over a user-defined type before a declarator's name. Its width is
+    unknown."""
+    while i < len(tokens) and _is_name(tokens[i]):
+        j = _skip_selects(tokens, i + 1)
+        if j >= len(tokens) or not _is_name(tokens[j]):
+            break
+        i, bounds = j, ()
+    return i, bounds
+
+
 def _declarator_bounds(
     tokens: Sequence[_Tok], i: int, packed: _Bounds
 ) -> tuple[int, _Bounds]:
@@ -258,10 +296,10 @@ def _declaration(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     """Record the nets or ports in a declaration and their initializers."""
     keyword = tokens[i].value
     direction = keyword if keyword in _DIRECTIONS else None
-    integer = keyword == "integer"
     start, bounds, signed = _declaration_prefix(
-        tokens, i + 1, _INTEGER_BOUNDS if integer else None, integer
+        tokens, i + 1, _TYPE_BOUNDS.get(keyword), _DECLARATION_SIGN.get(keyword, False)
     )
+    start, bounds = _skip_user_type(tokens, start, bounds)
     end = _top_level_end(tokens, start, {";"})
     for item in _split_top_level(tokens[start:end]):
         name = item[0]
@@ -287,33 +325,6 @@ def _assign(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     return min(end + 1, len(tokens))
 
 
-def _connections(
-    tokens: Sequence[_Tok],
-) -> tuple[dict[str, Sequence[_Tok]], list[list[_Tok]], bool]:
-    """Split the instance's named, positional and wildcard connections."""
-    named: dict[str, Sequence[_Tok]] = {}
-    positional: list[list[_Tok]] = []
-    wildcard = False
-    for item in _split_top_level(tokens, keep_empty=True):
-        if not item or item[0].value != ".":
-            positional.append(item)
-            continue
-        if len(item) == 2 and item[1].value == "*":
-            wildcard = True
-            continue
-        if len(item) < 2 or not _is_name(item[1]):
-            continue
-        port = item[1].value
-        k = 2
-        if k < len(item) and item[k].value == "[":
-            k = _skip_matched(item, k, "[")
-            port += "".join(tok.value for tok in item[2:k])
-        named[port] = (
-            item[k + 1 : -1] if k < len(item) and item[k].value == "(" else item[1:k]
-        )
-    return named, positional, wildcard
-
-
 def _instance(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     """One instantiation statement, ``cell #(params) name [range] ( ... )
     [ , name ( ... ) ] ;``, every instance recorded. A statement that is not
@@ -327,14 +338,15 @@ def _instance(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
     while i < n and _is_name(tokens[i]):
         line, name = tokens[i].line, tokens[i].value
         i += 1
-        if i < n and tokens[i].value == "[":
+        arrayed = i < n and tokens[i].value == "["
+        if arrayed:
             i = _skip_matched(tokens, i, "[")
         if i >= n or tokens[i].value != "(":
             return i
         j = _skip_matched(tokens, i, "(")
         named, positional, wildcard = _connections(tokens[i + 1 : j - 1])
         module.instances.append(
-            _Instance(cell, name, line, named, positional, wildcard)
+            _Instance(cell, name, line, arrayed, named, positional, wildcard)
         )
         i = j
         if i < n and tokens[i].value == ",":
@@ -366,9 +378,10 @@ def _primitive(module: _Module, tokens: Sequence[_Tok], i: int) -> int:
             )
             continue
         for k, connection in enumerate(connections):
-            module.uncertain.update(base for base, _ in _expr_refs(connection))
-            if k == 2 and keyword.endswith(("if0", "if1")):
+            if k == 2 and keyword.endswith(("if0", "if1")):  # control: a load
                 module.load(_expr_refs(connection, read_selectors=True), line)
+            else:
+                module.uncertain.update(base for base, _ in _expr_refs(connection))
     return min(end + 1, len(tokens))
 
 
@@ -385,14 +398,7 @@ def _skip_non_structural(module: _Module, tokens: Sequence[_Tok], i: int) -> int
             return _skip_to_keyword(tokens, i, _PROCESS_BLOCK_END[value])
         return _skip_statement(tokens, i, blocks=True)
     if value in _SKIPPED_TO_SEMICOLON:
-        end = _skip_statement(tokens, i)
-        if value in _PARAMETERS:
-            module.parameters.update(_parameter_names(tokens[i + 1 : end - 1]))
-        elif value == "genvar":
-            # ``genvar i, j;`` or a loop header's ``genvar i = 0;``.
-            items = _split_top_level(tokens[i + 1 : end - 1])
-            module.parameters.update(item[0].value for item in items)
-        return end
+        return _skip_statement(tokens, i)
     if value in _SKIPPED_BLOCK_END:
         return _skip_to_keyword(tokens, i, _SKIPPED_BLOCK_END[value])
     if value in _PRIMITIVES:
@@ -421,9 +427,11 @@ def _scan_body(module: _Module, tokens: Sequence[_Tok]) -> None:
             i = skipped if skipped is not None else _instance(module, tokens, i)
 
 
-def _split_modules(tokens: Sequence[_Tok]) -> Iterator[tuple[_Module, Sequence[_Tok]]]:
-    """``(module, body tokens)`` per ``module`` ... ``endmodule`` block, the
-    header (parameter block and port list) consumed into the module."""
+def _split_modules(
+    tokens: Sequence[_Tok],
+) -> Iterator[tuple[_Module, list[str], Sequence[_Tok]]]:
+    """``(module, header parameters, body tokens)`` per ``module`` ...
+    ``endmodule`` block, the port list consumed into the module."""
     i = 0
     n = len(tokens)
     while i < n:
@@ -437,9 +445,10 @@ def _split_modules(tokens: Sequence[_Tok]) -> Iterator[tuple[_Module, Sequence[_
             name, line = tokens[j].value, tokens[j].line
             j += 1
         module = _Module(name, line)
+        constants: list[str] = []
         if j + 1 < n and tokens[j].value == "#" and tokens[j + 1].value == "(":
             k = _skip_matched(tokens, j + 1, "(")
-            module.parameters.update(_parameter_names(tokens[j + 2 : k - 1]))
+            constants = list(_declared_names(tokens[j + 2 : k - 1]))
             j = k
         header: Sequence[_Tok] = ()
         if j < n and tokens[j].value == "(":
@@ -455,7 +464,7 @@ def _split_modules(tokens: Sequence[_Tok]) -> Iterator[tuple[_Module, Sequence[_
         ):
             end += 1
         module.header_ports(header)
-        yield module, tokens[j:end]
+        yield module, constants, tokens[j:end]
         i = end + 1
 
 
@@ -465,9 +474,9 @@ def parse_modules(netlist_text: str) -> dict[str, _Module]:
     yields nothing."""
     modules: dict[str, _Module] = {}
     tokens = _strip_attributes(_tokenize(netlist_text))
-    for module, body in _split_modules(tokens):
+    for module, constants, body in _split_modules(tokens):
         if module.name not in modules:
-            _scan_body(module, body)
+            _scan_body(module, _mark_constants(body, constants, _NET_DECLARATIONS))
             modules[module.name] = module
     return modules
 
