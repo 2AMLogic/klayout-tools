@@ -311,6 +311,7 @@ from .functional_verification_tools import (
     _check_required_tool,
 )
 from .functional_verification_verilator_python import verilator_build_python
+from .functional_verification_visibility import public_in_effect, resolve_build_args
 from .request_paths import RequestPaths, resolve_request_path
 from .verilog_cell_models import sequential_elements
 
@@ -558,7 +559,7 @@ def _resolve_options(
         )
 
     defines = _resolve_defines(options.get("defines"))
-    build_args = _resolve_build_args(options.get("build_args"))
+    build_args = resolve_build_args(options, engine)
     includes = _resolve_includes(
         options.get("includes"), request_dir, require_dirs=require_include_dirs
     )
@@ -960,26 +961,6 @@ def _write_scoped_define_wrappers(
         if source_dir not in include_dirs:
             include_dirs.append(source_dir)
     return build_sources, include_dirs
-
-
-def _resolve_build_args(build_args: Any) -> list[str]:
-    """Validate the optional ``request.options.build_args`` array and return
-    it unchanged (or ``[]`` when omitted).
-
-    Composed with -- never replacing -- the fixed :data:`COVERAGE_BUILD_ARGS`
-    list when ``options.coverage: true``: the caller appends these *after*
-    the coverage args, so a user-supplied flag can still override a coverage
-    default if the two conflict (see :func:`run_functional_verification`).
-    """
-    if build_args is None:
-        return []
-    if not isinstance(build_args, list) or not all(
-        isinstance(entry, str) and entry for entry in build_args
-    ):
-        raise FunctionalVerificationError(
-            "request.options.build_args must be an array of non-empty strings"
-        )
-    return list(build_args)
 
 
 def _resolve_includes(
@@ -1923,6 +1904,7 @@ def run_functional_verification(
                 # Additive (issue #5697): `request.parameters` echo; `{}` when absent.
                 "parameters": parameters,
                 "plusargs": plusargs,  # additive, issue #6906; `[]` when absent
+                "public": public_in_effect(options, user_build_args),  # #11911
                 # Additive (#2998): `null` unless `options.initial_state` was set;
                 # `seeds` the effective seeds (empty for mode "x"), `runs` one per seed.
                 "initial_state": _initial_state_echo(
