@@ -38,8 +38,8 @@ from .equiv_coverage import coverage_block
 from .equiv_elaboration import check_elaboration
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_option, separator_checks
-from .equiv_opaque import opaque_cut_checks
 from .equiv_opaque_buffers import recorded_assumptions
+from .equiv_opaque_request import opaque_cut_checks
 from .equiv_opaque_sources import recorded_input_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_rerun import tolerated_absent_paths

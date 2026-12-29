@@ -161,22 +161,25 @@ def _print_text(report: dict) -> None:
 
 def _print_opaque_cut(cut: dict | None) -> None:
     """Issue #10869: a verdict around a cut instance is relative to it, so name
-    the instance and the assumption next to the status. A list selection
+    the instance and each assumption next to the status. A list selection
     (issue #11639) names every instance it cut."""
     if cut is None:
         return
+    two_state = cut.get("assumes_two_state_outputs")
     if "instance" in cut:
+        outputs = ", and that its outputs are always 0 or 1" if two_state else ""
         print(
             f"opaque_cut: instance={cut['instance']}  module={cut['module']}  "
-            "(verdict assumes both sides instantiate the same macro)"
+            f"(verdict assumes both sides instantiate the same macro{outputs})"
         )
         return
     cuts = ", ".join(
         f"{entry['instance']} ({entry['module']})" for entry in cut["instances"]
     )
+    outputs = ", and that their outputs are always 0 or 1" if two_state else ""
     print(
         f"opaque_cut: instances={cuts}  "
-        "(verdict assumes both sides instantiate the same macros)"
+        f"(verdict assumes both sides instantiate the same macros{outputs})"
     )
 
 
