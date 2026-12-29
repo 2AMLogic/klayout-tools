@@ -290,11 +290,14 @@ def test_run_sta_reports_the_field_and_value(
         '"clk',
         "-clk",
         "clk\x01",
+        "clk\x80",
+        "clk\x9f",
+        "clk[1:0]",
     ],
 )
 @pytest.mark.parametrize("secondary", [False, True], ids=["primary", "secondary"])
-def test_a_name_the_engine_would_reread_never_reaches_it(
-    tmp_path, monkeypatch, setup, port, secondary
+def test_cli_rejects_unsupported_clock_names_before_running_the_engine(
+    tmp_path, monkeypatch, capsys, setup, port, secondary
 ):
     if secondary:
         clocks = [
@@ -306,16 +309,23 @@ def test_a_name_the_engine_would_reread_never_reaches_it(
         constraints = {"clock_port": port, "clock_period_ns": 2.0}
         field = "constraints.clock_port"
     request_path = setup(tmp_path, monkeypatch, constraints=constraints)
-    scripts = _stub_rejection(monkeypatch, "unused")
 
-    with pytest.raises(sta.PostRouteStaError) as excinfo:
-        sta.run_sta(request_path)
+    def unexpected_engine_call(cmd, **kwargs):
+        pytest.fail(f"invalid clock port reached the engine: {cmd}")
 
-    assert f"clock port rejected: {field} {port!r}: " in str(excinfo.value)
-    assert scripts == []
+    patch_openroad_run(monkeypatch, unexpected_engine_call)
+    assert main(["sta", request_path, "--format", "json"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == "sta"
+    assert f"clock port rejected: {field} {port!r}: " in error["message"]
 
 
-@pytest.mark.parametrize("port", ["clk[0]", "clk$1", "u.clk", "core/clk", "clk;a"])
+@pytest.mark.parametrize(
+    "port", ["clk[0]", "clk[1][0]", "clk:pad[0]", "clk$1", "u.clk", "core/clk", "clk;a"]
+)
 def test_a_name_the_engine_reads_literally_is_kept(port):
     constraints = {"clock_port": port, "clock_period_ns": 2.0}
 

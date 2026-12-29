@@ -203,6 +203,9 @@ primary clock’s ideal slew during analysis.
 
 - The name is literal. A wildcard (`clk*`) is not expanded, and a whole bus
   name does not stand for its bits: name one bit, such as `clk[0]`.
+- A colon inside brackets denotes a range. Both clock declaration forms
+  reject names such as `clk[1:0]` before starting OpenROAD, even when an
+  escaped identifier gives a single port that literal name.
 - A name may not contain whitespace, control characters, a leading dash or any
   of `\ { } " * ?`, even if a port is literally called that (an escaped
   identifier such as `\clk* `). The engine looks the name up again as a

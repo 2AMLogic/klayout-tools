@@ -5,4 +5,5 @@
   expanded; a typo left every register unclocked). So is a name that two
   distinct ports report, one the engine resolves to a different port (such
   as `clk[00]` resolving to `clk[0]`), or one containing whitespace, control
-  characters, a leading dash or any of `\ { } " * ?`.
+  characters, a leading dash, a bracketed range such as `clk[1:0]`, or any of
+  `\ { } " * ?`.

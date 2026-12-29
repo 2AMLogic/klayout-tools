@@ -65,11 +65,12 @@ _NAME_RULE = (
 )
 
 
-#: What a later lookup of a port-clock name would re-interpret: an option
-#: dash, a Tcl-list separator or quoting character, or a wildcard. Narrower
-#: than :data:`_NAME`, since ``$``, ``;`` and bus-bit brackets are allowed.
-#: The engine-side check verifies the resulting port object.
-_REINTERPRETED_PORT = re.compile(r'^-|[\s\x00-\x1f\x7f\\{}"*?]')
+#: OpenSTA parses a bracketed range even when an enumerated port has that
+#: literal name. Keep single bit indices for the engine-side identity check.
+_REINTERPRETED_PORT = re.compile(
+    r'^-|[\s\x00-\x1f\x7f-\x9f\\{}"*?]'  # option, separator, control or glob
+    r"|\[[^\[\]:]*:[^\[\]]*\]"  # a colon inside a pair of brackets
+)
 
 
 def _name(entry: Any, where: str) -> str:
@@ -210,9 +211,8 @@ def checked_clock_port_fields(constraints: dict[str, Any]) -> dict[str, str]:
     if rejected:
         raise PostRouteStaError(
             f"clock port rejected: {'; '.join(rejected)}: a clock port name may "
-            "not contain whitespace, control characters, a leading dash or any "
-            'of \\ { } " * ? (the name is literal, and the engine would read '
-            "these as something else)"
+            "not contain whitespace, control characters, a leading dash, a "
+            'bracketed range such as [1:0], or any of \\ { } " * ?'
         )
     return fields
 
