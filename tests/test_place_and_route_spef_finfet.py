@@ -1,8 +1,7 @@
 """`post_route_spef` on a FinFET deck abstracts nothing (issues #10309, #10321).
 
-`klt extract --deck asap7` refuses `--abstract-cells`, `--abstract-cell-lef`
-and `--pdk` before it reads a device: its own recogniser has no cell-level
-black-box mode. The pass handed it the macros' and the standard cells' LEFs
+Before #12082 FinFET extraction refused cell abstraction. The pass used to
+supply the macros' and standard cells' LEFs
 on every deck (#9312, #9324), so an ASAP7 route that reached
 `post_route_spef` failed there instead of writing a SPEF or an SDF -- the
 failure #9759's stubbed test recorded as not observed, because that stub
@@ -26,9 +25,8 @@ Four tests, none with a stub on `run_extract`:
   macro pins is kept, both for a port net and for an internal macro-to-macro net.
 - **The control for that**, through the extractor's front door: without
   `--def-net-names` the net is still purged.
-- **The control for the first**: the arguments the pass built before #10309
-  -- both patterns, with their LEFs -- are refused by that same extractor,
-  naming both options.
+- **Explicit opt-in**: direct extraction of the routed macro as a pin-only
+  cell preserves the attached nets.
 """
 
 from __future__ import annotations
@@ -195,11 +193,9 @@ def _run_post_route_spef(tmp_path, monkeypatch, *, abstract_macro=False):
 def test_post_route_spef_extracts_a_finfet_deck_flat_through_the_real_extractor(
     tmp_path, monkeypatch
 ):
-    """Issue #10309: `klt extract` refuses every abstraction on a FinFET deck,
-    so the pass gives it none. On the ASAP7 deck, with a hard macro and a cell
-    LEF that each declare `PORT` boxes and a PDK the request resolved, the
-    pass's own `run_extract` -- real, not stubbed -- is asked for nothing but
-    the extraction, completes, and the SPEF and SDF are written: the four
+    """Issue #10309: the pass requests no FinFET abstraction. Even with LEF ports
+    and a resolved PDK, the pass searches the macro and the standard cells
+    for devices. The SPEF and SDF are written: the four
     routed nets are there with their DEF-derived `*CONN` entries, and the
     cells' interiors are still searched for devices, the macro's included.
     This is the pass `klt 0.10.0` ran."""
@@ -227,10 +223,9 @@ def test_post_route_spef_keeps_a_net_that_reaches_only_an_abstract_only_macro(
     tmp_path, monkeypatch
 ):
     """Issue #10321: a hard macro whose merged GDS is abstract-only (pin
-    metal, no device layers) contributes no device on a deck that cannot
-    abstract it, and KLayout's own netlist purge takes a net wired only to
-    that macro with the device-free cell -- `in_a`, `( PIN in_a ) ( u_macro A
-    )`, left the SPEF with no error and no warning, so `spef_sta` timed it
+    metal, no device layers) contributes no device without abstraction. KLayout's own
+    netlist purge removes a net wired only to that macro with the cell.
+    As a result `in_a` once disappeared from the SPEF and `spef_sta` timed it
     with no parasitics. The pass's extraction names nets from the DEF, and
     that keeps the net: its `*D_NET` block and its port are in the SPEF, with
     the DEF-derived `*CONN` entry for the macro pin, and the macro's interior
@@ -290,27 +285,35 @@ def test_a_bare_finfet_extraction_still_purges_a_net_wired_only_to_a_device_free
     assert kept["net_count"] == 5
 
 
-def test_extract_refuses_the_abstraction_on_a_finfet_deck(tmp_path):
-    """The control for the test above, through the real extractor's front
-    door: the arguments the pass built before #10309 -- the macro's and the
-    library's patterns, with their two LEFs -- fail `klt extract --deck asap7`
-    before a device is recognised, naming both options."""
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    macro_lef, cell_lef = _write_finfet_lefs(tmp_path)
+def test_direct_extraction_can_keep_the_macro_as_a_subcircuit(tmp_path):
+    macro_lef, _ = _write_finfet_lefs(tmp_path)
     gds_path = tmp_path / "TOP.gds"
-    _make_routed_finfet_layout().write(str(gds_path))
-
-    with pytest.raises(
-        extract_module.ExtractError, match="FinFET extraction deck"
-    ) as excinfo:
-        extract_module.run_extract(
-            str(gds_path),
-            "asap7",
-            output=str(tmp_path / "out.spice"),
-            top="TOP",
-            parasitics=True,
-            abstract_cell_patterns=("macro_block", _ASAP7_INV),
-            abstract_cell_lef_paths=(str(macro_lef), str(cell_lef)),
+    _make_routed_finfet_layout(abstract_macro=True).write(str(gds_path))
+    out = tmp_path / "out.spice"
+    report = extract_module.run_extract(
+        str(gds_path),
+        "asap7",
+        output=str(out),
+        top="TOP",
+        parasitics=True,
+        abstract_cell_patterns=("macro_block",),
+        abstract_cell_lef_paths=(str(macro_lef),),
+    )
+    assert report["instantiated_device_counts"] == {"nmos_rvt": 1}
+    assert report["abstracted_cells"] == [
+        {
+            "cell": "macro_block",
+            "instance_count": 3,
+            "pin_count": 2,
+            "resolution_source": "lef_abstract",
+            "lef_path": str(macro_lef),
+        }
+    ]
+    assert "in_a" in {net["name"] for net in report["nets"] if net["pin"]}
+    assert (
+        sum(
+            line.startswith("X") and line.endswith(" macro_block")
+            for line in out.read_text().splitlines()
         )
-
-    assert "--abstract-cell-lef, --abstract-cells" in str(excinfo.value)
+        == 3
+    )

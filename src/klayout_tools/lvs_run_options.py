@@ -409,19 +409,21 @@ def _parse_lvs_run_options(
     )
     ignore_mos_bulk = parse_ignore_mos_bulk(options, engine)
     supply_nets = parse_supply_nets(options)
-    # Issue #1085: opt-in, per-side structural flatten -- see
-    # `_flatten_netlist_safely`'s docstring for the full rationale (`klt
-    # extract` is always flat, so a hierarchical reference/pre-extracted
-    # layout netlist otherwise can never structurally match it).
-    # Issue #4462: a FinFET layout is extracted flat at the transistor level,
-    # so a gate-level reference (expanded to cell bodies) defaults to flat too.
-    flatten_reference = _parse_flatten_reference(
-        options,
-        bool(finfet_layout and reference_spec.get("form") == "gate-level-verilog"),
+    # FinFET gate-level references default to transistor-level flattening.
+    finfet_gate_level = (
+        finfet_layout and reference_spec.get("form") == "gate-level-verilog"
     )
+    flatten_reference = _parse_flatten_reference(options, bool(finfet_gate_level))
     # Issue #4165: opt-in deadline for the `klayout` engine's compare.
     compare_timeout_s = parse_compare_timeout(options, engine)
-    flatten_layout = bool(options.get("flatten_layout", False))
+    # Expand the standard cells on both sides of a mixed FinFET compare.
+    # The layout flatten retains the selected macro boundaries.
+    flatten_standard_cells = (
+        finfet_gate_level
+        and layout_spec.get("abstract_cells")
+        and flatten_reference is True
+    )
+    flatten_layout = bool(options.get("flatten_layout", flatten_standard_cells))
     # Issue #1205: echoed verbatim (not resolved against `request_dir`), the
     # same convention `layout`/`reference` are echoed under -- so the
     # response's `options` block round-trips back into a request document

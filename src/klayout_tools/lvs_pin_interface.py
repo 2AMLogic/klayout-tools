@@ -159,9 +159,9 @@ def _abstract_cell_pin_findings(
 
     Every cell ``abstracted_cells`` names whose circuit both netlists still
     hold is checked, and a reference circuit declaring more pins than the
-    layout circuit yields :func:`_stub_pins_absent_from_cell`. Deliberately
-    narrow: a layout circuit declaring pins the stub lacks and an equal
-    count under other names are left to the comparer as before.
+    layout circuit yields :func:`_stub_pins_absent_from_cell`. A FinFET
+    macro retained for pin comparison must have the same names on both
+    sides, including at equal arity.
 
     ``pre_flatten`` (issue #9160) is the ``(layout, reference)`` pair of
     :func:`_declared_cell_pins` snapshots the two stages took before their
@@ -184,7 +184,9 @@ def _abstract_cell_pin_findings(
         if layout_circuit is not None and reference_circuit is not None:
             findings.extend(
                 _stub_pins_absent_from_cell(
-                    _circuit_pins(layout_circuit), _circuit_pins(reference_circuit)
+                    _circuit_pins(layout_circuit),
+                    _circuit_pins(reference_circuit),
+                    exact=layout_circuit.dont_purge,
                 )
             )
         elif (
@@ -212,7 +214,7 @@ def _flattened_cell_pin_findings(
 
 
 def _stub_pins_absent_from_cell(
-    layout_cell: _CellPins, reference_cell: _CellPins
+    layout_cell: _CellPins, reference_cell: _CellPins, *, exact: bool = False
 ) -> list[dict[str, Any]]:
     """Issue #9149: one ``pin.unmatched`` error per reference pin the
     abstracted cell's layout circuit lacks, ``[]`` when the reference
@@ -223,10 +225,11 @@ def _stub_pins_absent_from_cell(
     other names out of the report; inside it the missing names follow from
     the pin counts, so the result is never empty. Names compare without
     regard to case, the way the comparer pairs a pin-only circuit's pins,
-    and a repeated pin name counts once per instance."""
+    and a repeated pin name counts once per instance. With ``exact``
+    (FinFET macro boundaries), report missing names on either side at any arity."""
     layout_name, layout_pins = layout_cell
     reference_name, reference_pins = reference_cell
-    if len(reference_pins) <= len(layout_pins):
+    if not exact and len(reference_pins) <= len(layout_pins):
         return []
     excess = Counter(map(str.upper, reference_pins)) - Counter(
         map(str.upper, layout_pins)
@@ -253,6 +256,30 @@ def _stub_pins_absent_from_cell(
                 details={"layout_pins": layout_pins, "reference_pins": reference_pins},
             )
         )
+    if exact:
+        # A FinFET macro is retained across flattening specifically to
+        # compare *all* of its named terminals. Equal arity with a renamed
+        # terminal is otherwise enough for the topology comparer to pass.
+        extra_layout = Counter(map(str.upper, layout_pins)) - Counter(
+            map(str.upper, reference_pins)
+        )
+        for pin in sorted(set(layout_pins)):
+            if pin.upper() in extra_layout:
+                findings.append(
+                    _mismatch(
+                        CATEGORY_PIN_UNMATCHED,
+                        "error",
+                        f"abstracted cell '{layout_name}': layout pin '{pin}' "
+                        "has no counterpart in the reference stub",
+                        "layout",
+                        net={"layout": pin, "reference": None},
+                        circuit={"layout": layout_name, "reference": reference_name},
+                        details={
+                            "layout_pins": layout_pins,
+                            "reference_pins": reference_pins,
+                        },
+                    )
+                )
     return findings
 
 

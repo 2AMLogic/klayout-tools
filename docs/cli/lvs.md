@@ -1939,11 +1939,16 @@ below).
   not connect (`VDD`, `VSS`, `VNW`, `VPW`, `GND`) is tied to the
   module-level net of that name; any other unconnected pin gets its own
   unconnected net.
-- `options.flatten_reference` defaults to **true** on this route (the
-  FinFET layout is extracted flat); it is echoed and can be set `false`. A
-  request that supplies its own hierarchical `layout.netlist` under this
-  default gets a `topology.hierarchy_mismatch` advisory naming
-  `options.flatten_layout: true` (see below).
+- `options.flatten_reference` defaults to `true`. To compare a hard macro
+  at its pins, declare a device-less `.SUBCKT` in a reference pin-order file
+  and select the master in `layout.abstract_cells`, for example
+  `"abstract_cells": ["SRAM*"], "abstract_cell_lef": ["sram.lef"]`.
+  In-cell pin labels can supply the interface in place of a LEF. With this
+  selection and `flatten_reference: true`, `flatten_layout` also defaults to
+  `true`. Both flattens retain the paired macro boundaries while the standard
+  cells compare at transistor level. An explicit `flatten_layout` setting
+  takes precedence. A reference flatten keep-list must include the macro.
+  See [ASAP7 pin-only hard macros](extract.md#pin-only-hard-macros).
 - **`power_connectivity` starts `unchecked`, and is graded after the
   compare** (issue #5757): the stub-form pin-to-net audit does not apply
   because the expanded cells carry their own power pins, so supply
@@ -1962,28 +1967,25 @@ below).
   rails float on internal nets under other names proves nothing about
   the top-level grid). The derived block keeps the block's usual key
   set; `klt signoff` item 11 grades it exactly as a stub-form `"match"`.
-- **A device-less macro withholds the derived `match`** (issue #11263).
-  Only a cell expanded to a transistor-level body carries its supplies
-  into the compare. A hard macro the library declares as a `.SUBCKT`
-  with pins and no devices (an abstract LEF view merged into the GDS as
-  pin metal alone; `layout.abstract_cells` is refused on a FinFET deck)
-  has no such body, and the default `options.flatten_reference` deletes
-  its instance, so the compare matches whatever net each of its pins is
-  tied to — a rail, a signal net, or nothing. `klt` cannot tell which of
-  such a cell's pins are supplies (`VDDPE`), so a matched compare derives
-  `"match"` only when **no** cell beneath the reference top both holds no
-  device — its own, or through the sub-calls it makes — and declares a
-  pin that is neither a rail pin (`VDD`, `VSS`, `VNW`, `VPW`, `GND`) nor
-  an entry of `options.supply_nets`. Otherwise `power_connectivity.status`
-  stays `"unchecked"` and the `reason` names every such cell with **all**
-  of its pins (`MACRO (VDD, A)`), saying that none of them took part in
-  the compare. A device-less cell with rail pins alone (the filler shape)
-  declares nothing a device would have to verify, and does not withhold
-  the verdict from the routed blocks that instantiate it. A mismatched
-  compare or `options.power_connectivity: false` keeps the original
-  reason whatever the reference holds. The cells are read from the
-  reference before any flatten, so `options.flatten_reference: false`
-  and `options.normalize_stacks` see the same list.
+- **Macro pins and the derived power verdict** (issues #11263, #12082).
+  The selected macro must declare the same pin names on both sides. LVS
+  compares the parent connections at every instance, including signals and
+  supplies with names such as `VDDPE`. A swapped signal pair, a cut wire,
+  or a pin on the wrong supply can produce a mismatch even when every
+  transistor is wired correctly. A matched compare can grade
+  `power_connectivity` as `"match"` when the paired supply condition above
+  holds and every device-less macro retained its complete interface in the
+  compare. The paired supply must be a net of the compared top circuits; a
+  macro's own pin rows do not count. The reason names the compared macros.
+  Any other device-less reference cell keeps the mixed compare's power
+  verdict `"unchecked"`, as does an applied `hints.equivalent_pins` group on
+  a cell beneath the top.
+- Without macro abstraction, flattening a device-less reference cell deletes
+  its instances. A cell whose expansion contains no devices and whose pins
+  include a name outside both the built-in rail names and
+  `options.supply_nets` withholds the power verdict. The `"unchecked"` reason
+  lists that cell and all its pins. A rail-only filler can still allow a
+  derived `"match"` on this route.
 - **Tap-less blocks.** In ASAP7 logic cells without taps, the CDL bulk (`VSS` /
   `VDD`) has no counterpart in the layout and the compare mismatches on the
   bulk nets. Grade such a block with `options.finfet_bulk` (see below); the
@@ -7005,9 +7007,10 @@ devices and passes the stub calls through as ordinary subcircuit instances.
   the cell on both sides and `details` listing what each side's circuit
   declares. `status` is then `"mismatch"` (exit 3) however the rest of the
   compare went, including when every stub terminal lands on the same
-  parent net. Only a pin the *layout* lacks is reported: a layout cell
+  parent net. On planar decks only a pin the *layout* lacks is reported: a layout cell
   declaring pins the stub does not, and an equal count under other names,
-  are left to the comparer as before. The check does not depend on
+  are left to the comparer as before. A FinFET macro requires the full
+  named interface on both sides. The check does not depend on
   `flatten_layout`/`flatten_reference`: `klt lvs` notes each abstracted
   cell's declared pins before either flatten runs, so a request that
   flattens both sides reports the same `pin.unmatched` entry where it used

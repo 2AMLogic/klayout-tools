@@ -7,6 +7,7 @@ per-file size ceiling.
 from __future__ import annotations
 
 import fnmatch
+from glob import escape
 from typing import Any
 
 from .verilog_netlist import RAIL_PIN_NAMES
@@ -107,7 +108,7 @@ def resolved_keep(
         )
         eligible = instantiated if needs_instance else declared
         if name in eligible:
-            keep.append(circuit.name)
+            keep.append(escape(circuit.name))
     return keep or None
 
 

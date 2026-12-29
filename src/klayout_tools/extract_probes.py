@@ -163,6 +163,89 @@ def _extend_finfet_probes(
         )
 
 
+def _macro_pin_accesses(
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: FinFETExtractionDeck,
+    wanted: set[int],
+) -> list[list[tuple[str, kdb.Point]]]:
+    """For each placed pin of an abstracted master (cell indexes ``wanted``)
+    with more than one labelled access, the ``(probe role, top-level point)``
+    of every access."""
+    import klayout.db as kdb
+
+    targets = [(deck.well_label, "well"), (deck.poly_label, "poly")]
+    targets += [(ld, f"metal{i}") for i, ld in enumerate(deck.metal_labels)]
+    groups: dict[tuple[int, str, str], list[tuple[str, kdb.Point]]] = {}
+    for ld, role in targets:
+        if ld is None:
+            continue
+        shapes = top_cell.begin_shapes_rec(layout.layer(*ld))
+        while not shapes.at_end():
+            if shapes.cell_index() in wanted and shapes.shape().is_text():
+                text = shapes.shape().text
+                trans = shapes.trans()
+                key = (shapes.cell_index(), str(trans), text.string)
+                point = trans * kdb.Point(text.x, text.y)
+                groups.setdefault(key, []).append((role, point))
+            shapes.next()
+    return [group for group in groups.values() if len(group) > 1]
+
+
+def _registered_conductors(
+    l2n: kdb.LayoutToNetlist, metal_count: int
+) -> tuple[Any, ...]:
+    """The probe conductors of a finished FinFET run, as :func:`_probe_regions`
+    takes them. A metal with resistor bodies cut out connects as its terminals."""
+    metals = []
+    for level in range(1, metal_count + 1):
+        terminals = l2n.layer_by_name(f"metal{level}_terminals")
+        metals.append(
+            l2n.layer_by_name(f"metal{level}") if terminals is None else terminals
+        )
+    return l2n.layer_by_name("gate"), l2n.layer_by_name("well"), None, metals
+
+
+def _join_pin_rows(
+    l2n: kdb.LayoutToNetlist,
+    circuit: kdb.Circuit,
+    rows: list[dict[str, Any]],
+    pin_accesses: Sequence[Sequence[tuple[str, kdb.Point]]],
+    conductors: tuple[Any, ...],
+) -> None:
+    """Report one net for probes that a macro pin joins. The flattened copy
+    has no master circuit to join a pin's accesses in, so do it on the rows."""
+    parent: dict[int, int] = {}
+    names: dict[int, set[str]] = {}
+
+    def find(net_id: int) -> int:
+        while parent.setdefault(net_id, net_id) != net_id:
+            net_id = parent[net_id]
+        return net_id
+
+    for group in pin_accesses:
+        first = None
+        for role, point in group:
+            for region in _probe_regions(role, *conductors):
+                net = l2n.probe_net(region, point)
+                if net is None:
+                    continue
+                names[net.cluster_id] = set(net.name.split(",")) if net.name else set()
+                first = find(net.cluster_id) if first is None else first
+                parent[find(net.cluster_id)] = first
+    final_ids = {net.cluster_id for net in circuit.each_net()}
+    for row in rows:
+        if not row["found"] or row["cluster_id"] not in parent:
+            continue
+        root = find(row["cluster_id"])
+        members = sorted(i for i in list(parent) if find(i) == root)
+        labels = set().union(*(names[i] for i in members))
+        kept = [i for i in members if i in final_ids]
+        row["cluster_id"] = min(kept, key=lambda i: (not names[i], i))
+        if labels:
+            row["net"] = spice_safe_net_name(",".join(sorted(labels)))
+
+
 def _flat_probe_copy(layout: kdb.Layout, top_cell: kdb.Cell) -> kdb.Layout:
     """A copy of ``layout`` with ``top_cell`` flattened, for :func:`_finfet_probes`.
 
@@ -210,11 +293,15 @@ def _finfet_probes(
     another net, so an unnamed net is returned as ``net: null`` with
     ``found: true``. The copy takes the options ``klt extract`` can combine
     with ``--probe``; see :func:`_flat_probe_copy` for ``--def-net-names``.
+    The copy has no abstracted master to join a pin's accesses in, so the
+    rows are joined afterwards (:func:`_join_pin_rows`).
     """
     probes = options.get("probes") or ()
     results = options.get("probe_results")
     if not probes or results is None or not top_cell.child_instances():
         return {"probes": probes, "probe_results": results}
+    masters = {index for index, _ in options.get("abstract_instances") or ()}
+    accesses = _macro_pin_accesses(layout, top_cell, deck, masters)
     flat = _flat_probe_copy(layout, top_cell)
     rows: list[dict[str, Any]] = []
     held: list[kdb.LayoutToNetlist] = []
@@ -230,9 +317,12 @@ def _finfet_probes(
         probe_results=rows,
         extractor_out=held,
     )
+    circuit = held[0].netlist().circuit_by_name(top_cell.name)
+    if accesses:
+        conductors = _registered_conductors(held[0], len(deck.metals))
+        _join_pin_rows(held[0], circuit, rows, accesses, conductors)
     for row in rows:
         if row["found"]:
-            circuit = held[0].netlist().circuit_by_name(top_cell.name)
             if not circuit.net_by_cluster_id(row["cluster_id"]).name:
                 row["net"] = None
             row["cluster_id"] = -row["cluster_id"]

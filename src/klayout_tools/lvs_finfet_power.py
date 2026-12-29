@@ -35,17 +35,13 @@ A ``match`` is derived only when every input that could refute it holds:
   (``options.supply_nets: []``, the documented way to disable the
   fragmentation finding) proves nothing and never derives a verdict, and
   rails floating under names the allowlist does not cover are never counted.
-* and no library cell beneath the reference top is a device-less macro
-  (issue #11263): a hard macro the GDS carries as pin metal alone has a
-  ``.SUBCKT`` with pins and no devices, so none of its pins is tied to a
-  device and the compare -- which by default also flattens the empty cell
-  away -- says nothing about them. ``klt`` cannot tell which of such a
-  cell's pins are supplies (``VDDPE``), so
-  :func:`ungraded_device_less_cells` lists every cell whose expansion holds
-  no device and that declares at least one pin filed as neither a rail
+* and the compare accounts for the device-less reference cells. With explicit
+  abstraction, every such cell must survive on both sides with the same named
+  interface. Otherwise :func:`ungraded_device_less_cells` lists the cells
+  with no device and at least one pin filed as neither a rail
   (:data:`klayout_tools.verilog_netlist.RAIL_PIN_NAMES`) nor an entry of
-  ``options.supply_nets``, with all of its pins. Such a cell keeps the
-  verdict ``unchecked``, with a ``reason`` naming each cell and its pins.
+  ``options.supply_nets`` (issue #11263). An ungraded cell keeps the verdict
+  ``unchecked``, with a ``reason`` naming each cell and its pins.
 
 Any input not holding leaves the ``unchecked`` block exactly as
 ``lvs_reference_stage`` wrote it, byte-identical -- including its reason --
@@ -64,7 +60,12 @@ from .lvs_base import POWER_STATUS_MATCH
 from .verilog_netlist import RAIL_PIN_NAMES
 
 
-def paired_supply_names(net_correspondence: Any, supply_nets: list[str]) -> list[str]:
+def paired_supply_names(
+    net_correspondence: Any,
+    supply_nets: list[str],
+    *,
+    tops: tuple[str, str] | None = None,
+) -> list[str]:
     """The entries of a resolved ``options.supply_nets`` allowlist that a
     LVS report's ``net_correspondence`` proves, sorted -- the same rule
     :func:`klayout_tools.signoff_power_delivery._lvs_reference_carries_supplies`
@@ -87,11 +88,18 @@ def paired_supply_names(net_correspondence: Any, supply_nets: list[str]) -> list
     the caller decides what the intersection means. An empty allowlist
     (or no qualifying row) returns ``[]`` -- no supply is proven, and the
     caller must not grade that as evidence.
+
+    ``tops`` names the compared ``(layout, reference)`` top circuits and drops
+    every other circuit's rows: a retained macro's own ``VSS ↔ VSS`` pin row
+    says nothing about the grid its instances are wired to.
     """
     requested = {name.upper() for name in supply_nets}
     paired: set[str] = set()
     for row in net_correspondence or []:
         if not isinstance(row, dict):
+            continue
+        circuits = (row.get("layout_circuit"), row.get("reference_circuit"))
+        if tops is not None and circuits != tops:
             continue
         layout = row.get("layout")
         reference = row.get("reference")
@@ -101,7 +109,7 @@ def paired_supply_names(net_correspondence: Any, supply_nets: list[str]) -> list
 
 
 def ungraded_device_less_cells(
-    circuits: Iterable[Any], supply_nets: list[str]
+    circuits: Iterable[Any], supply_nets: list[str], *, include_all: bool = False
 ) -> list[dict[str, Any]]:
     """Issue #11263: the reference cells whose pins no part of the FinFET
     gate-level compare grades, as ``[{"cell": <name>, "pins": [<every declared
@@ -123,9 +131,8 @@ def ungraded_device_less_cells(
     so it is not listed and does not withhold a verdict from the routed
     blocks that instantiate it. A cell with no pins is not listed either.
 
-    Nothing here reads the layout: the macro's pins cannot be compared on
-    this route whatever the layout holds, so "which net each was compared
-    on" has no answer and the question is only which cells took no part.
+    With explicit macro abstraction, include every device-less cell. Only
+    after comparing can a surviving pair of named interfaces be credited.
     """
     supplies = {name.upper() for name in supply_nets}
     expanded: dict[str, bool] = {}
@@ -145,7 +152,7 @@ def ungraded_device_less_cells(
         if _holds_devices(circuit):
             continue
         pins = [pin.name() for pin in circuit.each_pin()]
-        if any(
+        if include_all or any(
             pin.upper() not in RAIL_PIN_NAMES and pin.upper() not in supplies
             for pin in pins
         ):
@@ -174,6 +181,45 @@ def _withheld_reason(ungraded: list[dict[str, Any]], paired_supplies: list[str])
     )
 
 
+def _compared_macro_names(
+    layout_top: Any, reference_top: Any, selected: list[dict[str, Any]]
+) -> set[str]:
+    """Credit only instances still present on both sides of the final compare,
+    with the same complete named pin interface (independent of CDL order)."""
+    from .lvs import _reachable_circuits
+
+    names = {entry["cell"].upper() for entry in selected}
+
+    def interfaces(top: Any, side: str) -> dict[str, list[str]]:
+        return {
+            c.name.upper(): sorted(pin.name().upper() for pin in c.each_pin())
+            for c in _reachable_circuits(top.netlist(), top.name, side)[1:]
+            if c.name.upper() in names
+        }
+
+    layout = interfaces(layout_top, "layout")
+    reference = interfaces(reference_top, "reference")
+    return {
+        name
+        for name in layout.keys() & reference.keys()
+        if layout[name] == reference[name]
+    }
+
+
+def _equivalenced_cells(
+    equivalent_pins: Any, compared_tops: tuple[Any, Any] | None
+) -> list[str]:
+    """The cells beneath the top whose applied ``hints.equivalent_pins`` let
+    the compare exchange two differently named pins."""
+    top = compared_tops[1].name.upper() if compared_tops else None
+    return sorted(
+        name
+        for name, groups in (equivalent_pins or {}).items()
+        if name.upper() != top
+        and any(len({pin.upper() for pin in group}) > 1 for group in groups)
+    )
+
+
 def derive_finfet_gate_level_power(
     power_connectivity: Any,
     status: Any,
@@ -184,6 +230,9 @@ def derive_finfet_gate_level_power(
     power_connectivity_enabled: bool,
     supply_nets: list[str],
     ungraded_cells: Iterable[dict[str, Any]] | None = None,
+    abstracted_cells: list[dict[str, Any]] | None = None,
+    compared_tops: tuple[Any, Any] | None = None,
+    equivalent_pins: dict[str, list[list[str]]] | None = None,
 ) -> dict[str, Any]:
     """The ``power_connectivity`` block a FinFET gate-level compare's own
     evidence supports (issue #5757), or the input block unchanged.
@@ -203,8 +252,8 @@ def derive_finfet_gate_level_power(
     * the final compare ``status`` is ``"match"`` -- a failed compare
       evidences nothing;
     * the requested supply nets (``supply_nets``, the resolved
-      ``options.supply_nets`` allowlist) intersected with the matched rows'
-      layout-side names is non-empty
+      ``options.supply_nets`` allowlist) intersected with the layout-side
+      names of the matched rows of the ``compared_tops`` is non-empty
       (:func:`paired_supply_names`) -- the guard that keeps a
       trivially-matching reference (its expanded rails floating on internal
       nets under names the allowlist does not cover) from grading as a
@@ -219,11 +268,13 @@ def derive_finfet_gate_level_power(
     and both guards that were applied.
 
     ``ungraded_cells`` (issue #11263) is :func:`ungraded_device_less_cells`'s
-    list for the reference, read before any flatten. Checked last, once
-    every input above held: a non-empty list keeps ``status`` ``"unchecked"``
-    and replaces only the ``reason``, with one that names each cell and its
-    pins -- the stub's reason would otherwise claim supplies took part in a
-    compare that never saw them. An empty list derives exactly as before.
+    list for the reference, read before any flatten. Remove entries for
+    abstracted cells whose named interfaces survived the final comparison.
+    Any remaining entry withholds the verdict and is named with all its pins.
+
+    ``equivalent_pins`` is the applied ``hints.equivalent_pins``. A cell that
+    may exchange pins has no proven connection per terminal, so it withholds
+    the verdict too.
     """
     if reference_form != "gate-level-verilog" or not finfet_layout:
         return power_connectivity
@@ -233,13 +284,31 @@ def derive_finfet_gate_level_power(
         return power_connectivity
     if status != "match":
         return power_connectivity
-    paired_supplies = paired_supply_names(net_correspondence, supply_nets)
+    tops = (compared_tops[0].name, compared_tops[1].name) if compared_tops else None
+    paired_supplies = paired_supply_names(net_correspondence, supply_nets, tops=tops)
     if not paired_supplies:
         return power_connectivity
     ungraded = list(ungraded_cells or ())
+    compared = set()
+    if abstracted_cells and compared_tops:
+        compared = _compared_macro_names(*compared_tops, abstracted_cells)
+        ungraded = [
+            entry for entry in ungraded if entry["cell"].upper() not in compared
+        ]
     if ungraded:
         withheld = dict(power_connectivity)
         withheld["reason"] = _withheld_reason(ungraded, paired_supplies)
+        return withheld
+
+    swappable = _equivalenced_cells(equivalent_pins, compared_tops)
+    if swappable:
+        withheld = dict(power_connectivity)
+        withheld["reason"] = (
+            "reference.form is 'gate-level-verilog' on a FinFET layout.deck: the "
+            "compare matched, but the derived 'match' is withheld because "
+            "hints.equivalent_pins lets these cells exchange pins, so the "
+            "connection of each terminal is unproven: " + ", ".join(swappable)
+        )
         return withheld
 
     derived = dict(power_connectivity)
@@ -253,4 +322,12 @@ def derive_finfet_gate_level_power(
         "grid to its reference supplies -- the stub-form pin-to-net check "
         "does not apply on this route"
     )
+    if compared:
+        derived["reason"] = (
+            "derived from the expanded-cell compare: the transistor connectivity "
+            f"and all pins of the abstracted cells ({', '.join(sorted(compared))}) "
+            "matched, and the requested supply nets that paired in "
+            f"net_correspondence ({', '.join(paired_supplies)}) tie the layout "
+            "grid to its reference supplies"
+        )
     return derived

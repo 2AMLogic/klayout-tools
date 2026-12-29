@@ -44,16 +44,9 @@ from the deck's. Each raises :class:`FinFETGeometryError` (``error.code``
 ``finfet_malformed_geometry`` / ``finfet_dbu_mismatch`` under
 ``--format json``) listing every offending location in micrometres.
 
-Scope
------
-
-A child cell extracts as its own circuit, unlike the flat planar path.
-``--parasitics`` runs the shared ``_compute_parasitics`` pass over the deck's metal
-stack (issue #4558); ``--def-net-names`` and ``--pins`` reuse the planar
-reconciliation so a routed ASAP7 GDS names its nets from the DEF (issue #4559);
-``--probe`` (issue #10828) reads this connectivity. Planar-only options (abstract
-cells, DEF pin promotion, ``--subcircuit``, ...) are rejected up front by
-:func:`reject_unsupported_options` rather than half-applied.
+Child cells retain their hierarchy. Abstract masters retain their named ports.
+The shared parasitics, declared-pin, DEF-name and probe passes operate on
+this deck's connectivity. See ``docs/cli/extract.md`` for supported options.
 """
 
 from __future__ import annotations
@@ -61,6 +54,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from ._netlist_purge import purge_unconnected_nets
 from .decks.finfet import FinFETExtractionDeck
 from .extract_abstract import (
     DEF_NET_NAME_PROPERTY_ID,
@@ -68,6 +62,7 @@ from .extract_abstract import (
     _def_net_name_probes,
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
+from .extract_finfet_abstract import AbstractMaster, connect_masters, prepare_masters
 from .extract_net_locations import extracted_netlist
 from .extract_probes import _extend_finfet_probes, _finfet_probes
 from .extract_spef import ExtractError
@@ -838,6 +833,7 @@ def _extract_with_parasitics(
     deck_name: str,
     parasitics_deck: Any,
     *,
+    abstract_masters: Sequence[AbstractMaster] = (),
     def_net_names: bool = False,
     declared_pins: frozenset[str] | None = None,
     join_same_named_nets: bool = False,
@@ -874,24 +870,28 @@ def _extract_with_parasitics(
     def_net_name_probes = (
         _def_net_name_probes(layout, top_cell, deck.metals) if def_net_names else {}
     )
+    connect_masters(l2n, abstract_masters)
     _extract_connected_netlist(l2n, join_same_named_nets)
     netlist = l2n.netlist()
+    for master in abstract_masters:
+        master.complete_interface(netlist)
     drop_ignored_cell_devices(
         layout, top_cell, deck, netlist.circuit_by_name(top_cell.name), *ignore_devices
     )
     pin_warnings: list[str] = []
     if def_net_names:
-        # Planar-path ordering: after `extract_netlist`, before pins/purge.
         pin_warnings = _def_net_name_warnings(
             l2n, layers.metals, def_net_name_probes, top_cell.name
         )
     netlist.combine_devices()
     netlist.make_top_level_pins()
-    # As the planar path (#539): keep a labelled net with no device terminal.
     _promote_orphan_named_nets(netlist)
     if declared_pins is not None:
         _apply_declared_pins(netlist, top_cell.name, declared_pins, pin_warnings)
-    _purge_preserving_named_nets(netlist, keep_subcircuit_only_nets=def_net_names)
+    if abstract_masters:
+        purge_unconnected_nets(netlist)
+    else:
+        _purge_preserving_named_nets(netlist, keep_subcircuit_only_nets=def_net_names)
     _extend_finfet_probes(l2n, netlist, top_cell, probes, probe_results, layout, layers)
 
     has_devices = any(
@@ -946,9 +946,7 @@ def refuse_run_options(
     pdk_variant: str | None,
     pdk_root: str | None,
 ) -> None:
-    """``run_extract``'s early guard: name ``--pdk`` as unsupported for a
-    FinFET deck before any PDK lookup reports a less precise error.
-    ``--parasitics`` is supported (issue #4558) and not refused."""
+    """Refuse ``--pdk`` before attempting a lookup on a FinFET deck."""
     if is_finfet_deck_name(deck_name):
         reject_unsupported_options(
             deck_name, **{"--pdk": pdk_variant is not None or pdk_root is not None}
@@ -956,8 +954,7 @@ def refuse_run_options(
 
 
 def refuse_layout_options(deck: object, deck_name: str, **options: Any) -> None:
-    """``extract_netlist_from_layout``'s guard: :func:`reject_unsupported_options`
-    for a FinFET ``deck``, a no-op for any other deck."""
+    """Refuse planar-only layout options on a FinFET deck."""
     if is_finfet_deck(deck):
         reject_unsupported_options(deck_name, **options)
 
@@ -975,12 +972,14 @@ def extract_netlist_tuple(
         for key, value in options.items()
         if key == "parasitics_top_cell_only" or key.startswith("resistance_")
     }
+    masters = prepare_masters(layout, deck, options)
     netlist, warnings, parasitic_nets = _extract_with_parasitics(
         layout,
         top_cell,
         deck,
         _extraction_deck_name(deck) or "finfet",
         parasitics_deck,
+        abstract_masters=masters,
         def_net_names=bool(options.get("def_net_names", False)),
         declared_pins=options.get("declared_pins"),
         join_same_named_nets=options.get("join_same_named_nets", False),
@@ -992,7 +991,8 @@ def extract_netlist_tuple(
         **_finfet_probes(_extract_with_parasitics, layout, top_cell, deck, options),
         **parasitics_options,
     )
-    tail: tuple[Any, ...] = ([], 0, [], [], [], None, {}, {}, None, None, None)
+    reports = [master.report for master in masters]
+    tail: tuple[Any, ...] = ([], 0, [], reports, [], None, {}, {}, None, None, None)
     return (netlist, warnings, parasitic_nets) + tail
 
 

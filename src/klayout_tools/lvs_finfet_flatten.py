@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from glob import escape
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -23,7 +24,13 @@ def flatten_layout_netlist(
     ``warnings``); for a FinFET layout re-merge the exactly-parallel fingers the
     flatten brought together (the extractor only merges within one circuit).
     ``top`` names the circuit the compare will select (issue #10816)."""
-    warning = _flatten_netlist_safely(netlist, "layout", top=top)
+    # The extractor marks the requested pin-only boundaries as precious.
+    keep = (
+        [escape(c.name) for c in netlist.each_circuit() if c.dont_purge]
+        if finfet
+        else None
+    )
+    warning = _flatten_netlist_safely(netlist, "layout", keep=keep, top=top)
     if warning is not None:
         warnings.append(warning)
     if finfet:

@@ -357,15 +357,9 @@ def assemble_lvs_report(
         # See `_power_connectivity_report` and
         # `docs/design/pg-connectivity-check-decision.md`.
         #
-        # Issue #5757: on the FinFET gate-level route the stub block this
-        # stage starts from is graded here, after the compare -- the one
-        # place the final `status` and the `net_correspondence` are both in
-        # scope -- so a matched compare whose requested supplies paired
-        # reports the evidence the compare itself produced. Every
-        # non-deriving path returns the block unchanged (byte-identical),
-        # except the one a device-less macro withholds (issue #11263):
-        # `ungraded_cells` names the reference cells whose pins took no part,
-        # read off the reference before any flatten removed them.
+        # The power verdict needs the final compare status and supply pairs
+        # (#5757). A device-less reference cell seen before flatten (#11263)
+        # can now be credited if its named macro interface survived (#12082).
         "power_connectivity": derive_finfet_gate_level_power(
             power_connectivity,
             status,
@@ -375,6 +369,9 @@ def assemble_lvs_report(
             power_connectivity_enabled=opts.power_connectivity_enabled,
             supply_nets=opts.supply_nets,
             ungraded_cells=ungraded_cells,
+            abstracted_cells=layout_abstracted_cells,
+            compared_tops=(layout_circuit, reference_circuit),
+            equivalent_pins=equivalent_pins_applied,
         ),
         # Issue #1983: whether this layout's MOS body terminals were resolved
         # from real drawn/labelled geometry or from a deck-synthesized net --

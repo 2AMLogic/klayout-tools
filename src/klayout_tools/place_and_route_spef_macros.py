@@ -33,13 +33,9 @@ recognition over the flat standard cells and fillers costs about 20 s, and
 the pass's time is in the parasitics computation over the routing metal an
 abstracted cell keeps.
 
-None of this applies to a FinFET deck (``asap7``, issue #10309). ``klt
-extract`` refuses ``--abstract-cells``, ``--abstract-cell-lef`` and ``--pdk``
-on one outright -- its own recogniser has no cell-level black-box mode -- so
-:func:`abstract_cell_kwargs` builds nothing there and the pass extracts flat:
-every macro and standard cell is searched for devices, as they were before
-#9312 and #9324. On such a deck a hard macro is back to the flat search #9312
-exists to avoid.
+The post-route SPEF pass searches every macro and standard cell for devices
+on a FinFET deck (issue #10309). Direct FinFET extraction can opt into
+pin-only macro interfaces for LVS (#12082).
 
 What the mode does to the layout is ``klt extract``'s own contract (see
 :func:`klayout_tools.extract.run_extract`'s ``abstract_cell_patterns``
@@ -142,12 +138,8 @@ def abstract_cell_kwargs(
 ) -> dict[str, Any]:
     """Build the abstraction keyword arguments for ``run_extract``.
 
-    Two empty tuples for a FinFET deck (``asap7``, issue #10309): ``klt
-    extract`` refuses ``--abstract-cells``, ``--abstract-cell-lef`` and
-    ``--pdk`` on one before it looks at the layout, so there is nothing to
-    build and the pass extracts flat -- a macro's interior and the standard
-    cells' searched for devices, as before #9312 and #9324 -- instead of
-    failing on the refusal. Neither LEF is read on that path.
+    A FinFET deck returns two empty tuples. The pass searches macro and
+    standard-cell interiors for devices and reads neither LEF (#10309).
 
     Otherwise start with the hard macros from :func:`abstract_cell_args` and
     append every ``MACRO`` and the LEF path from the platform's ``cell_lef``
