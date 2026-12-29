@@ -23,8 +23,8 @@ from .post_route_sta_limit_census import (
     _MIN_PERIOD_CENSUS_END,
     _MIN_PULSE_CENSUS_BEGIN,
     _MIN_PULSE_CENSUS_END,
-    _limit_census_by_class,
     _limit_census_lines,
+    _limit_report_fields,
 )
 
 #: Marker pairs and sentinels for the per-corner ``electrical_checks`` block
@@ -392,24 +392,40 @@ def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
     Each class also carries ``limit_census`` (issue #11278): how many pins
     or checks had a limit, how many had none, and how many the engine
     skipped, read from that class's own census block independently of the
-    violator table."""
-    census = _limit_census_by_class(stdout)
+    violator table. The two minimum-limit classes also report the smallest
+    slack and its pin from this all-check report."""
     return {
         "parasitics_source": "spef" if has_spef else "none",
         "max_transition": {
             **_parse_electrical_check(stdout, _MAX_SLEW_BEGIN, _MAX_SLEW_END, "ns"),
-            "limit_census": census["max_transition"],
+            **_limit_report_fields(
+                stdout, _MAX_SLEW_CENSUS_BEGIN, _MAX_SLEW_CENSUS_END, "pins"
+            ),
         },
         "max_capacitance": {
             **_parse_electrical_check(stdout, _MAX_CAP_BEGIN, _MAX_CAP_END, "pF"),
-            "limit_census": census["max_capacitance"],
+            **_limit_report_fields(
+                stdout, _MAX_CAP_CENSUS_BEGIN, _MAX_CAP_CENSUS_END, "pins"
+            ),
         },
         "min_pulse_width": {
             **_parse_electrical_slack_check(stdout, _MIN_PULSE_BEGIN, _MIN_PULSE_END),
-            "limit_census": census["min_pulse_width"],
+            **_limit_report_fields(
+                stdout,
+                _MIN_PULSE_CENSUS_BEGIN,
+                _MIN_PULSE_CENSUS_END,
+                "checks",
+                with_slack=True,
+            ),
         },
         "min_period": {
             **_parse_electrical_slack_check(stdout, _MIN_PERIOD_BEGIN, _MIN_PERIOD_END),
-            "limit_census": census["min_period"],
+            **_limit_report_fields(
+                stdout,
+                _MIN_PERIOD_CENSUS_BEGIN,
+                _MIN_PERIOD_CENSUS_END,
+                "pins",
+                with_slack=True,
+            ),
         },
     }

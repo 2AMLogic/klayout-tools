@@ -195,6 +195,48 @@ def test_emitted_tcl_censuses_the_stubbed_design(tmp_path):
     assert block["min_period"]["worst_pin"] == "ff1/RESET_B"
 
 
+@needs_tclsh
+@pytest.mark.parametrize(
+    ("slacks", "minimum", "worst_row", "violations"),
+    [
+        (["0.12000", "0.77000", "0.08500"], 0.085, 2, 0),
+        (["0.00000", "0.70000", "0.08500"], 0.0, 0, 0),
+        (["0.20000", "-0.35000", "-0.07500"], -0.35, 1, 2),
+        ([], None, None, 0),
+    ],
+    ids=["all-pass", "exact-limit", "mixed", "no-limits"],
+)
+@pytest.mark.parametrize("key", ["min_period", "min_pulse_width"])
+def test_all_check_minimum(tmp_path, key, slacks, minimum, worst_row, violations):
+    pins = (
+        ["lat1/GATE (low)", "ff1/CLK (low)", "ff1/CLK (high)"]
+        if key == "min_pulse_width"
+        else ["lat1/GATE", "ff1/CLK", "ff1/RESET_B"]
+    )
+    rows = [
+        f"{pins[i]} 1.00000 {1 + float(slack):.5f} {slack} "
+        + ("(VIOLATED)" if float(slack) < 0 else "(MET)")
+        for i, slack in enumerate(slacks)
+    ]
+    flag = "-" + key
+    result = _run_census_tcl(
+        tmp_path,
+        tables={flag: _table(*(row for row in rows if "(VIOLATED)" in row))},
+        census_tables={flag: _table(*rows) if rows else ""},
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    assert "(MET)" not in result.stdout
+    assert result.stdout.count("KLT_LIMIT_MIN_SLACK ") == int(bool(rows))
+    check = electrical._electrical_checks_block(result.stdout, has_spef=False)[key]
+    worst_pin = pins[worst_row].split()[0] if worst_row is not None else None
+    assert (check["coverage"], check["violation_count"]) == ("checked", violations)
+    assert (check["min_slack_ns"], check["min_slack_pin"]) == (minimum, worst_pin)
+    assert (check["worst_slack_ns"], check["worst_pin"]) == (
+        (minimum, worst_pin) if violations else (None, None)
+    )
+    assert check["limit_census"]["limited_count"] == len(rows)
+
+
 #: Ways a census table can be damaged, applied to its last row.
 _DAMAGE = {
     "trailing_junk": lambda table: table + " {x",
@@ -228,9 +270,33 @@ def test_emitted_tcl_reports_unknown_on_an_unreadable_row(tmp_path, key, flag, d
     unit = _EXPECTED[key]["count_unit"]
     assert block[key]["limit_census"] == census._empty_census(unit)
     assert block["max_transition"]["violation_count"] == 1
+    if key in ("min_period", "min_pulse_width"):
+        assert (block[key]["min_slack_ns"], block[key]["min_slack_pin"]) == (None, None)
+        assert (block[key]["coverage"], block[key]["violation_count"]) == ("checked", 1)
     for other, expected in _EXPECTED.items():
         if other != key:
             assert block[other]["limit_census"] == expected, other
+            if other in ("min_period", "min_pulse_width"):
+                assert block[other]["min_slack_ns"] == block[other]["worst_slack_ns"]
+
+
+@needs_tclsh
+@pytest.mark.parametrize("key", ["min_period", "min_pulse_width"])
+@pytest.mark.parametrize(
+    "columns", ["NaN 2.0 1.0", "1.0 Inf 1.0", "1.0 2.0 -1e999", "0x1 2.0 1.0"]
+)
+def test_nonfinite_or_malformed_column_discards_all_check_margin(
+    tmp_path, key, columns
+):
+    pin = "ff1/CLK (low)" if key == "min_pulse_width" else "ff1/CLK"
+    flag = "-" + key
+    result = _run_census_tcl(
+        tmp_path, census_tables={flag: _TABLES[flag] + f"\n{pin} {columns} (MET)"}
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    check = electrical._electrical_checks_block(result.stdout, has_spef=False)[key]
+    assert (check["min_slack_ns"], check["min_slack_pin"]) == (None, None)
+    assert check["violation_count"] == 1
 
 
 @needs_tclsh

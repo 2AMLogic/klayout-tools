@@ -15,6 +15,7 @@ from klayout_tools import post_route_sta_electrical as electrical
 from klayout_tools.post_route_sta import run_sta
 from klayout_tools.post_route_sta_limit_census import _empty_census
 from test_post_route_sta import _LIVE_ONLY, _write_request
+from test_post_route_sta_limit_census import _census_block
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -120,14 +121,24 @@ def test_live_engine_min_pulse_width_issue_5241(tmp_path):
     assert clean["min_pulse_width"]["coverage"] == "checked"
     assert clean["min_pulse_width"]["violation_count"] == 0
     assert clean["min_pulse_width"]["worst_slack_ns"] is None
+    assert clean["min_pulse_width"]["min_slack_ns"] > 0
+    assert clean["min_pulse_width"]["min_slack_pin"].endswith("/CLK")
 
     fast = run(0.05)
     assert fast["min_pulse_width"]["coverage"] == "checked"
     assert fast["min_pulse_width"]["violation_count"] >= 1
     assert fast["min_pulse_width"]["worst_slack_ns"] < 0
     assert fast["min_pulse_width"]["worst_pin"].endswith("/CLK")
+    assert (
+        fast["min_pulse_width"]["min_slack_ns"]
+        == fast["min_pulse_width"]["worst_slack_ns"]
+    )
     assert fast["min_period"]["coverage"] == "checked"
     assert fast["min_period"]["violation_count"] == 0
+    assert (
+        fast["min_period"]["min_slack_ns"],
+        fast["min_period"]["min_slack_pin"],
+    ) == (None, None)
 
 
 @pytest.mark.parametrize("marker", ["(violated)", "(Violated)"])
@@ -195,6 +206,50 @@ _SLACK_CLEAN = [
     "ff1/CLK (low) 0.08338 0.00782 -0.07557 (VIOLATED)",
     "ff2/CLK (high) 0.05872 0.03645 -0.02227 (VIOLATED)",
 ]
+
+
+_MARGIN_ROW = "KLT_LIMIT_MIN_SLACK -0.07557 ff1/CLK"
+
+
+@pytest.mark.parametrize(("key", "begin", "end"), _SLACK_CLASSES)
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (_MARGIN_ROW, ""),
+        ("_CENSUS_END===", "_CENSUS_"),
+        ("KLT_LIMIT_CENSUS_OK", ""),
+        ("KLT_LIMIT_CENSUS_OK", "KLT_LIMIT_CENSUS_UNSUPPORTED"),
+        ("limited=2", "limited=3"),
+        (_MARGIN_ROW, "KLT_LIMIT_MIN_SLACK -0.07557"),
+        ("-0.07557", "NaN"),
+        ("-0.07557", "-1e999"),
+        (_MARGIN_ROW, _MARGIN_ROW + "\n" + _MARGIN_ROW),
+        (_MARGIN_ROW + "\nKLT_LIMIT_CENSUS_OK", "KLT_LIMIT_CENSUS_OK\n" + _MARGIN_ROW),
+    ],
+)
+def test_incomplete_all_check_data_keeps_independent_violator(
+    key, begin, end, old, new
+):
+    block = _census_block(key, (2, 2, 0, 0), margin=(-0.07557, "ff1/CLK"))
+    edge = " (low)" if key == "min_pulse_width" else ""
+    violator = f"ff1/CLK{edge} 0.08338 0.00782 -0.07557 (VIOLATED)\nKLT_ELECTRICAL_OK"
+    stdout = _slack_block(begin, end, violator) + "\n" + block.replace(old, new)
+    check = electrical._electrical_checks_block(stdout, has_spef=False)[key]
+    assert (check["min_slack_ns"], check["min_slack_pin"]) == (None, None)
+    assert (check["coverage"], check["violation_count"]) == ("checked", 1)
+    assert (check["worst_slack_ns"], check["worst_pin"]) == (-0.07557, "ff1/CLK")
+
+
+@pytest.mark.parametrize(("key", "begin", "end"), _SLACK_CLASSES)
+def test_complete_margin_is_independent_of_unreadable_violator(key, begin, end):
+    stdout = _slack_block(begin, end, "bad (VIOLATED)\nKLT_ELECTRICAL_OK")
+    stdout += "\n" + _census_block(key, (2, 2, 0, 0), margin=(-0.125, "ff2/CLK"))
+    check = electrical._electrical_checks_block(stdout, has_spef=False)[key]
+    assert (check["min_slack_ns"], check["min_slack_pin"]) == (-0.125, "ff2/CLK")
+    assert (check["coverage"], check["violation_count"]) == ("unsupported", None)
+    assert check["unparsed_row_count"] == 1
+
+
 #: Corrupted the way issue #9589's max-slew rows were: a spliced tail, a
 #: duplicated fragment, a malformed number (matches the row pattern but is not
 #: a float, which used to raise ``ValueError`` from the parser), and a value
@@ -225,6 +280,8 @@ def test_slack_unparsed_rows_stay_unsupported_with_diagnostics_issue_9589(
         "violation_count": None,
         "worst_slack_ns": None,
         "worst_pin": None,
+        "min_slack_ns": None,
+        "min_slack_pin": None,
         "readable_violation_count": 2,
         "unparsed_row_count": 5,
         "unparsed_sample": _SLACK_BAD,
