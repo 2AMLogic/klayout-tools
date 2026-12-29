@@ -33,6 +33,7 @@ from .functional_verification_hdl_units import (
     _verilog_time_units,
 )
 from .functional_verification_sdf_rename import _sdf_divider, _split_sdf_path
+from .functional_verification_sdf_timing_windows import apply_negative_limits
 from .functional_verification_sdf_unit_syntax import (
     _SDF_CELL_RE,
     _sdf_cell_target,
@@ -100,7 +101,10 @@ class _Declared:
     """One ``TIMINGCHECK`` entry of the annotated SDF, as the report names
     it: monitorable once ``refs`` (full hierarchical references, one per
     pin) is set, else unevaluated for ``reason``, with the specific
-    ``detail``."""
+    ``detail``. ``limits_fs`` are signed; ``window`` is the ``(before,
+    after)`` pair of a window a negative limit shifts off the clock edge, on
+    the entry whose monitor evaluates it, and ``carried_by`` the number of
+    that entry on any other one it covers (issue #11858)."""
 
     ident: int
     kind: str
@@ -111,6 +115,8 @@ class _Declared:
     pins: tuple[_Pin, ...] = ()
     limits_fs: tuple[int, ...] = ()
     refs: tuple[str, ...] = ()
+    window: tuple[int, int] | None = None
+    carried_by: int | None = None
 
 
 def _items(text: str, syntax: str, start: int, end: int) -> list[tuple]:
@@ -151,10 +157,11 @@ def _corner_member(rvalue: str, corner: str) -> Decimal | None:
 
 
 def _limit_fs(rvalue: str, corner: str, unit_fs: int) -> int | None:
-    """The selected member in integer femtoseconds, rounded up so a
-    separation shorter than the limit can never read as meeting it."""
+    """The selected member, sign included, in integer femtoseconds, rounded
+    up: a separation shorter than a limit can never read as meeting it, and
+    the near edge of a window a negative limit bounds only moves outwards."""
     member = _corner_member(rvalue, corner)
-    if member is None or member < 0:
+    if member is None:
         return None
     return int((member * unit_fs).to_integral_value(rounding=ROUND_CEILING))
 
@@ -227,6 +234,9 @@ def _parse_entry(
     limits = [
         _limit_fs(rvalue, context["corner"], context["unit_fs"]) for rvalue in rvalues
     ]
+    # Only a pair of limits can shift a window: a negative width means nothing.
+    if kind == "WIDTH" and limits[0] is not None and limits[0] < 0:
+        limits = [None]
     if None in limits:
         unreadable = rvalues[limits.index(None)]
         return _unimplemented(
@@ -242,7 +252,8 @@ def _parse_entry(
 
 def _declare_timing_checks(sdf_paths: Sequence[str], corner: str) -> list[_Declared]:
     """Every ``TIMINGCHECK`` entry of ``sdf_paths`` in file order, numbered
-    from 1 -- the numbering the generated monitors report under."""
+    from 1 -- the numbering the generated monitors report under. Negative
+    limits are resolved last, across entries (:func:`apply_negative_limits`)."""
     declared: list[_Declared] = []
     for path in sdf_paths:
         text = read_text(path)
@@ -273,7 +284,7 @@ def _declare_timing_checks(sdf_paths: Sequence[str], corner: str) -> list[_Decla
                     declared.append(
                         _parse_entry(text, syntax, entry_start, entry_end, **context)
                     )
-    return declared
+    return apply_negative_limits(declared, corner, UNSUPPORTED_FORM)
 
 
 def _instance_component(component: str) -> tuple[str, str]:
