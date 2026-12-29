@@ -14,6 +14,7 @@ from . import sim_batch, sim_batch_init_lines
 from ._batch_common import is_job_id
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
 from .sim_batch_legacy_fingerprint import ADOPTED_KEY
+from .sim_batch_owner import RECORD_KEY as OWNER_RECORD_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
 from .sim_batch_shard_nonce import CLOSURE_KEY
 from .sim_checkpoint_file import FINGERPRINT_SCHEME, FINGERPRINT_SCHEME_KEY
@@ -97,6 +98,7 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         CLOSURE_KEY,
         DISPATCH_DIGEST_FIELD,
         ADOPTED_KEY,
+        OWNER_RECORD_KEY,
     )
     kept = {key: stored[key] for key in fields if key in stored}
     marker = sim_batch_init_lines.INIT_KEYED

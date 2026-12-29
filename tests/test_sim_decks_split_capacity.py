@@ -11,6 +11,7 @@ from threading import Event
 import pytest
 
 from helpers.batch_memory_fakes import deck_fleet_read
+from helpers.batch_owner_fakes import answers_heartbeats
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
@@ -65,6 +66,7 @@ class _Fleet(_MultiFleet):
         self.reported: dict[int, Event] = defaultdict(Event)
         self.settled: dict[int, Event] = defaultdict(Event)
 
+    @answers_heartbeats
     def read(self, argv, timeout_s):
         if argv[1] == "status":
             return fake_completed(json.dumps(inventory()))

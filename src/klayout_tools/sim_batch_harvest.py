@@ -40,7 +40,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, NamedTuple
 
-from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
+from . import sim_batch, sim_batch_owner, sim_batch_resume_status, sim_batch_shard_map
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
@@ -439,6 +439,8 @@ def harvest_resume_shards(
         check_budget_ceiling=False,
     )
     verify_corner_location(path, document, request, config, "--resume")
+    if token := sim_batch_owner.admit(path, document, config, "--resume"):
+        document[sim_batch_owner.RECORD_KEY] = token  # refused while owned (#12049)
     by_id = {point.corner_id: point for point in corner_points}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     writes = _MapWrites(path, document)
