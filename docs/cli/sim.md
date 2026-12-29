@@ -4646,7 +4646,8 @@ collecting already use.
 
 The report of a `--resume` or `--attach` of an existing map says what it found
 as `environment.remote.submitter` (additive; absent on a run that wrote a new
-map; the `--submit-only` payload does not carry it):
+map, or that had nothing left to read the map for; the `--submit-only` payload
+does not carry it):
 
 ```json
 "submitter": {
