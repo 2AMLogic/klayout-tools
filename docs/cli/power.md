@@ -286,7 +286,8 @@ The spec file is a JSON object:
 - `max_decomposition_cells` (optional positive integer, default `4096`) —
   the mesh-cell cap a non-rectangular merged polygon may need before its
   island is declared unsolved (see "When a polygon cannot be decomposed
-  exactly" below). Raise it when a large `li1`-class polygon on a
+  exactly" below; for a polygon with 45° edges it caps the vertex count).
+  Raise it when a large `li1`-class polygon on a
   chip-scale layout reports `unsolved_reason` "... needs up to N mesh
   cells, over this build's 4096-mesh-cell cap": set it to at least the N
   named there and the full model solves. A value that is not an integer, is
@@ -457,6 +458,9 @@ connectivity graph uses, scoped down to only the layers this spec declares.
 - A **non-rectangular** merged polygon — the normal shape of a real PDN
   ring, or of any L/T/comb-shaped bus — is **decomposed, not
   approximated**. See "Non-rectangular segments" below.
+- A merged polygon with **45° edges** (a mitred bus, a diagonal strap) is
+  modelled along its **centrelines** when it is an unbranched conductor in the
+  supported class, and left unsolved otherwise. See "45-degree segments" below.
 - Each via role's net geometry becomes **one via edge per merged via
   polygon**, connecting, on each of the two metal roles it bridges, the node
   *nearest* (straight-line distance) the via's center **among the nodes of
@@ -482,7 +486,8 @@ re-derive a globally unique key as `(net, island_id, id)` if you need one.
 
 ### Non-rectangular segments: decomposed, or declared unsolved
 
-A merged polygon that is not a rectangle is cut into the grid of rectangles
+A merged polygon that is not a rectangle, and whose edges are all horizontal
+or vertical, is cut into the grid of rectangles
 formed by extending every one of its own vertex coordinates across it, and
 **each rectangle becomes its own resistor**:
 
@@ -522,8 +527,8 @@ reported as **unsolved** rather than approximated: `islands[].unsolved_reason`
 is a non-null string, `nodes`/`edges` are empty, `node_count`/`edge_count`
 are `0`, and a `warnings` entry says so. Two cases reach this:
 
-- the polygon is **not axis-aligned** (45° geometry has no exact
-  decomposition into rectangles), or
+- the polygon has edges that are **not axis-aligned** and the centreline
+  model below cannot cover it, or
 - its grid would exceed the spec's `max_decomposition_cells` cap (default
   4096) — a pathological, thousands-of-vertices segment would otherwise
   explode into a network no consumer can read. Raise the field to solve it.
@@ -533,6 +538,88 @@ only its resistor model is missing), contributes no nodes for a pad or an
 instance to attach to, and contributes no edges for the EM verdict to check.
 Refusing is deliberate: an IR/EM verdict that is *absent* is recoverable,
 one that is quietly optimistic is not.
+
+#### 45-degree segments: a centreline model (issue #11992)
+
+45° geometry has no exact decomposition into rectangles, so a merged polygon
+with any diagonal edge (an *octilinear* polygon: every edge a multiple of 45°)
+is modelled as a graph of centrelines instead. Only one class of conductor is
+modelled; anything else is left unsolved.
+
+**Supported geometry.** All of the following:
+
+- unbranched: an open conductor or a closed ring, with no tap, T or cross;
+- every bend is a 45° mitre, at the same width on both sides;
+- any change of width is a square step on a straight stretch, symmetric about
+  the centreline (a neck, for instance);
+- open ends are cut square;
+- every straight run is long enough (table below), measured along its
+  centreline between bends, steps and ends, in multiples of its own width.
+
+| Run | Shortest length |
+|---|---|
+| Between two bends, or a straight conductor with no bend | 1.6 widths |
+| From an open end to one bend | 1.0 width |
+| Beside a width step (either side of it) | 2.0 times the **wider** of the two widths |
+
+This is checked, not assumed: the outline of that conductor is rebuilt from
+the straight runs found, and it must match the polygon to within 6 database
+units everywhere. Each run then becomes two edges, node to centre node to
+node, each `sheet_resistance_ohm_per_sq * length_um / cross_um`. `length_um`
+is along the centreline and `cross_um` is the width **perpendicular to it**,
+for a diagonal run too, so `current_limit_a` and both current densities are
+judged across the metal. A narrow diagonal neck is flagged at its own width.
+
+Pads, loads and vias snap to these nodes (bends, steps, run centres and
+ends). The cross-section pooling described under "A split arm is judged on its
+cross-section" below is for the rectangle mesh; a diagonal edge is always
+judged on its own width. A `warnings` entry names the net and island:
+
+```text
+power net 'VPWR' island 'VPWR#0': octilinear (45-degree) resistor model applied
+to 1 segment(s), as 3 straight run(s) -- resistance is modelled along each
+centreline at the width perpendicular to it, with each bend lumped to a point
+```
+
+Polygons with only horizontal and vertical edges never take this path; their
+reports are unchanged.
+
+**Reference and bound.** The reference is the **centreline estimate**, the sum
+over the runs of `sheet_resistance_ohm_per_sq * centreline_length / width`.
+
+| Supported geometry | Stated bound on pad-to-load resistance |
+|---|---|
+| Constant width: mitred bends and straight diagonals, in any octilinear orientation | within **1 %** of the centreline estimate, and **−3 % to +6 %** of a fine field solution |
+| With width steps | within **1 %** of the centreline estimate, and **−6 % to +1 %** of a fine field solution |
+
+For example, a 10 µm mitred bus with runs of 50, 42 and 50 µm at
+0.1 Ω/sq solves to 1.424 Ω (1.4286 Ω on a gridded outline whose field solution
+is 1.4107 Ω, +1.3 %). The excess over a field solution comes from the current
+cutting the inside of each bend (about 0.09 squares per bend), so bends err
+toward more droop. A width step errs the other way, as in the rectangle mesh:
+the resistance of the current spreading out of the narrow section is not
+modelled. `tests/test_power_octilinear.py` asserts both halves of the bound.
+
+The island stays **unsolved**, with the cause in `unsolved_reason`, when the
+polygon:
+
+- has an edge that is not a multiple of 45° (allowing 4 database units of
+  vertex rounding);
+- has no straight constant-width segment (a triangle, for instance);
+- branches (a tap, T or cross junction);
+- turns by 90° or 135°, changes width at a bend, or has a one-sided step or
+  jog;
+- has an outline its straight runs do not account for (a taper, notch, slit,
+  tab, or a chamfered or slanted end);
+- has runs that do not join into one conductor (a link too thin to carry a
+  run);
+- has a run shorter than the table above allows (a square piece, for
+  instance, which has no evident direction of flow); or
+- has more vertices than `max_decomposition_cells`.
+
+So a mitred grid drawn as one merged polygon per layer, with taps or
+crossings on that layer, is not solved. `klt extract --resistance-graph` is
+still Manhattan-only.
 
 ### Device bodies are not wires (`devices[]`, issue #2260)
 
@@ -1119,7 +1206,7 @@ the shared envelope (`schema_version`, error shape, exit codes).
 | `networks[].islands` | array\<object\>    | One entry per electrically distinct cluster (see "Why a named net is usually several islands" above). |
 | `islands[].island_id` | string            | `"<net>#<index>"`, stable within one run, in ascending internal net-id order (not guaranteed stable across `klt` versions/KLayout builds). |
 | `islands[].node_count`/`edge_count` | integer | This island's own totals (both `0` when `unsolved_reason` is set).                                 |
-| `islands[].unsolved_reason` | string \| null | `null` on a modelled island. A non-null string means this island's geometry could not be modelled exactly (not axis-aligned, or over the decomposition cap) and **no** resistor network was emitted for it — see "Non-rectangular segments" above. Never accompanied by an approximate network. |
+| `islands[].unsolved_reason` | string \| null | `null` on a modelled island. A non-null string means this island's geometry could not be modelled (an angle or shape the 45-degree centreline model does not cover, or over the decomposition cap) and **no** resistor network was emitted for it — see "Non-rectangular segments" and "45-degree segments" above. Never accompanied by an approximate network. |
 | `islands[].nodes[]`  | array\<object\>    | `{"id", "layer", "x_um", "y_um"}` — `id` is scoped to this island (see "Resistor-network model" above). |
 | `islands[].edges[]`  | array\<object\>    | `{"id", "kind", "layer", "from", "to", "resistance_ohm", "length_um", "cross_um", "area_um2", "current_limit_a", "current_limit_source", "resistance_ohm_source", "n_cuts", "n_cuts_source"}` — `kind` is `"metal"` or `"via"`; `from`/`to` reference sibling `nodes[].id` values; `layer` names the contributing `stackup`/`vias` entry. `length_um`/`cross_um` (issue #2345) are the geometry a **metal** edge's resistance — and per-width EM limit — were computed from (`resistance_ohm = sheet_resistance_ohm_per_sq * length_um / cross_um`; for a decomposed polygon's sub-segment, the half-cell extent and its conducting width). `area_um2` (issue #2345) is a **via** edge's merged polygon area — the flat per-shape resistance/limit model applies to the merged shape as a whole, so that is what is reported. The geometry an edge's kind does not have is `null`. `current_limit_a`/`current_limit_source` (issue #846, Phase 1c) are this edge's own EM current-density limit and its citation, `null` when that role declared none. `resistance_ohm_source` (issue #5791) is the contributing role's free-text citation of where its resistance came from — `stackup[].sheet_resistance_source` on a metal edge, `vias[].resistance_ohm_source` on a via edge — `null` when that role declared none. `n_cuts` / `n_cuts_source` (issue #3401) are a **via** edge's cut count and its provenance: `"spec"` when the via's `cut_size_um`/`cut_space_um` derived it, `"assumed"` (count 1) when they are absent; both `null` on a metal edge. A via edge's `resistance_ohm` is already divided by `n_cuts`. |
 | `node_count`/`edge_count`/`island_count` | integer | Totals across every requested net.                                                    |
@@ -1128,7 +1215,7 @@ the shared envelope (`schema_version`, error shape, exit codes).
 | `em_verdict`         | object \| null     | The per-net EM current-density verdict, or `null` when the spec declared neither `pads` nor `current_model` (the same condition under which `ir_drop_map` is `null`) — see below. |
 | `devices`            | array\<object\>    | One entry per `devices[]` spec declaration, in declaration order: `{"name", "body_layer", "on", "body_area_um2"}`. `body_area_um2` is the area this declaration **actually** subtracted — the marker intersected with the `on` role's own drawn region, not the marker layer's own area — so `0.0` means the declaration changed nothing. `[]` when the spec declares no `devices`. See "Device bodies are not wires" below. |
 | `max_decomposition_cells` | integer      | The effective decomposition cap this run used: the spec's `max_decomposition_cells`, or the default `4096` when omitted. |
-| `warnings`           | array\<string\>    | Non-fatal diagnostics — an unmatched `power_nets` entry (listing the net names actually present), a count of non-rectangular segments decomposed into sub-segments, an island declared unsolved, a via that lands on no modelled segment of one of the roles it declares, an island whose emitted network is more than one connected component (some real connection is not modelled), a pad/instance on a net with no geometry, current stranded on a padless island, an aggregate count of quiet unloaded padless islands, or a count of edges over their declared EM limit. Empty on a clean run.            |
+| `warnings`           | array\<string\>    | Non-fatal diagnostics — an unmatched `power_nets` entry (listing the net names actually present), a count of non-rectangular segments decomposed into sub-segments, a notice naming each island the 45-degree centreline model was applied to, an island declared unsolved, a via that lands on no modelled segment of one of the roles it declares, an island whose emitted network is more than one connected component (some real connection is not modelled), a pad/instance on a net with no geometry, current stranded on a padless island, an aggregate count of quiet unloaded padless islands, or a count of edges over their declared EM limit. Empty on a clean run.            |
 | `resistance_corner`  | string             | **Only with `--deck`** (issue #3400): the corner used (`nominal`/`high`/`low`). Absent otherwise. |
 | `vias`               | array\<object\>    | **Only with `--deck`** (issue #3400): per spec via, `{"name", "layer", "resistance_ohm", "resistance_source"}`; `resistance_source` is `"spec"` or `"deck:<name>:<corner>"`. Absent otherwise. |
 | `provenance`         | object             | The shared reproducibility block (issue #2349) — see "Provenance" above and [`docs/json-contract.md`](../json-contract.md)'s "Shared `provenance` block": `klt_version`, `klayout_version`, `pdk` (always `null` for this verb), `deck` (`null` unless `--deck` is given), `input.content_hash` (the layout) and the verb-local `spec.content_hash` (the spec's contents), plus `top_cell`. |
@@ -1377,8 +1464,9 @@ criterion 4):**
   bounding box.** A rectangular merged polygon becomes exactly one resistor
   edge from its longer-axis length/width. A non-rectangular one (an L/T/
   comb-shaped bus, a PDN ring) is decomposed into rectangles and modelled
-  per sub-segment; one that cannot be decomposed exactly (non-Manhattan, or
-  over the cell cap) makes its island `unsolved_reason`-flagged with no
+  per sub-segment, or, with 45° edges, modelled along its centrelines; one
+  that neither model covers (another angle, an uncovered octilinear shape,
+  or over the cell cap) makes its island `unsolved_reason`-flagged with no
   network at all. Either way the bounding box is never used as a stand-in —
   it understated resistance and overstated EM headroom. The mesh is still a
   finite-difference approximation of a 2-D current distribution (current
