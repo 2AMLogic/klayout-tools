@@ -198,7 +198,7 @@ def detailed_route_lines(
     stale = [drc_report, maze_log]
     if checkpoint_odb is not None:
         stale += [checkpoint_odb, f"{checkpoint_odb}.tmp"]
-    lines = [f"file delete -force {' '.join(stale)}"]
+    lines = ["file delete -force " + " ".join(tcl_literal(path) for path in stale)]
     if pass_index != final_pass:
         lines.append(f'utl::push_metrics_stage "route_pass:{pass_index}__{{}}"')
     flags = "".join(
@@ -207,8 +207,8 @@ def detailed_route_lines(
     lines += route_operation_lines(
         f"detailed_route:{pass_index}",
         [
-            f"detailed_route -output_drc {drc_report} -output_maze {maze_log} "
-            f"-or_seed {seed}{flags}"
+            f"detailed_route -output_drc {tcl_literal(drc_report)} "
+            f"-output_maze {tcl_literal(maze_log)} -or_seed {seed}{flags}"
         ],
     )
     if checkpoint_odb is not None:
