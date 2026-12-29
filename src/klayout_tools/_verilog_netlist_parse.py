@@ -43,7 +43,7 @@ _DIRECTION_KEYWORDS = ("input", "output", "inout")
 
 _DIRECTION_STMT_RE = re.compile(
     r"^(?P<direction>" + "|".join(_DIRECTION_KEYWORDS) + r")\b\s*"
-    r"(?:reg\b\s*)?"
+    r"(?:reg\b\s*)?(?:signed\b\s*)?"
     r"(?:\[\s*(?P<msb>-?\d+)\s*:\s*(?P<lsb>-?\d+)\s*\]\s*)?"
     r"(?P<names>.*)$",
     re.S,

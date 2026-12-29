@@ -2,14 +2,16 @@
 
 Compare the flat mapped reference with OpenROAD's export by pin, port and
 constant, independent of internal net names. The repair may split a net
-across buffers. An assign propagates a driver only from right to left.
+across buffers. An assign propagates a driver only from right to left, so
+every driver must still reach the loads it reached before, inout ports
+included: their external driver may release the pad.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -35,7 +37,38 @@ class FlatNetlist:
 
     # Only endpoints whose connected name differs from the Liberty member.
     sta_names: dict[Endpoint, str] = field(default_factory=dict)
-    undriven: set[Endpoint] = field(default_factory=set)
+    # Directed wiring, before assignments merge the names above. An inout, or
+    # a pin of unknown direction, is both a driver and a load.
+    drives: dict[Endpoint, str] = field(default_factory=dict)
+    loads: dict[Endpoint, str] = field(default_factory=dict)
+    assigns: dict[str, str] = field(default_factory=dict)  # sink -> source
+
+    def reaching_drivers(
+        self, buffers: Mapping[str, tuple[str, str]] | None = None
+    ) -> dict[Endpoint, set[Endpoint]]:
+        """``{load: drivers}`` by directed assignments, seeing through each of
+        ``buffers``, ``{instance: (input pin, output pin)}``."""
+        buffers = buffers or {}
+        sinks: dict[str, list[str]] = defaultdict(list)
+        for sink, source in self.assigns.items():
+            sinks[source].append(sink)
+        for instance, (source, sink) in buffers.items():
+            sinks[self.loads[instance, source]].append(self.drives[instance, sink])
+        reached: dict[str, set[Endpoint]] = defaultdict(set)
+        for driver, net in self.drives.items():
+            if driver[0] in buffers:
+                continue
+            pending = [net]
+            while pending:
+                current = pending.pop()
+                if driver not in reached[current]:
+                    reached[current].add(driver)
+                    pending.extend(sinks.get(current, ()))
+        return {
+            load: reached.get(net, set())
+            for load, net in self.loads.items()
+            if load[0] not in buffers
+        }
 
     def sta_name(self, endpoint: Endpoint) -> str:
         instance, pin = endpoint
@@ -74,39 +107,28 @@ def _connected_pins(
 
 
 def _pin_drives(library: Library, cell: str, pin: str) -> bool:
-    return library.pins(cell).get(pin, ("", ""))[0] in ("output", "inout")
+    return library.direction(cell, pin) in ("output", "inout")
 
 
-def _undriven_loads(
+def _directed_wiring(
     raw: GateLevelModule, port_bits: dict[str, str], library: Library
-) -> set[Endpoint]:
-    """Loads with no known driver upstream of their directed assignments."""
-    drivers = set(CONST_NETS)
-    loads: dict[Endpoint, str] = {}
+) -> tuple[dict[Endpoint, str], dict[Endpoint, str]]:
+    """``(drives, loads)``: the net bit each endpoint drives and reads."""
+    # Seen from inside the module, an input port drives like a cell output.
+    inward = {"input": "output", "output": "input"}
+    ends: dict[Endpoint, tuple[str, str]] = {}
     for port, bit in port_bits.items():
-        if raw.port_directions.get(bit) in ("input", "inout"):
-            drivers.add(bit)
-        else:
-            loads["", port] = bit
+        way = raw.port_directions.get(bit, "")
+        ends["", port] = (inward.get(way, way), bit)
     for inst in raw.instances:
         for pin, _, bit in _connected_pins(
             inst.name, inst.cell, inst.connections, library
         ):
-            if _pin_drives(library, inst.cell, pin):
-                drivers.add(bit)
-            else:
-                loads[inst.name, pin] = bit
-
-    sinks: dict[str, list[str]] = defaultdict(list)
-    for sink, source in raw.aliases.items():
-        sinks[source].append(sink)
-    pending = list(drivers)
-    while pending:
-        for sink in sinks.get(pending.pop(), ()):
-            if sink not in drivers:
-                drivers.add(sink)
-                pending.append(sink)
-    return {end for end, net in loads.items() if net not in drivers}
+            ends[inst.name, pin] = (library.direction(inst.cell, pin), bit)
+    drives = {("", net): net for net in CONST_NETS}
+    drives.update({end: bit for end, (way, bit) in ends.items() if way != "input"})
+    loads = {end: bit for end, (way, bit) in ends.items() if way != "output"}
+    return drives, loads
 
 
 def read_flat_netlist(path: Path, library: Library) -> FlatNetlist:
@@ -140,7 +162,8 @@ def read_flat_netlist(path: Path, library: Library) -> FlatNetlist:
         {port: aliases.get(port, port) for port in module["ports"]},
         {port: raw.port_directions.get(bit, "") for port, bit in port_bits.items()},
         sta_names,
-        _undriven_loads(raw, port_bits, library),
+        *_directed_wiring(raw, port_bits, library),
+        raw.aliases,
     )
 
 
@@ -320,6 +343,22 @@ def _require_buffer_tree(
         )
 
 
+def _require_same_drivers(
+    before: FlatNetlist, after: FlatNetlist, added: list[str], library: Library
+) -> None:
+    """No load may lose a driver to a reversed or missing assignment."""
+    buffers = {
+        name: library.buffer_pins(after.cells[name]) or ("", "") for name in added
+    }
+    now = after.reaching_drivers(buffers)
+    for load, drivers in sorted(before.reaching_drivers().items()):
+        if lost := drivers - now.get(load, set()):
+            raise SynthesizeError(
+                f"preplacement repair left '{_name(load)}' undriven by "
+                f"'{_name(min(lost))}'"
+            )
+
+
 def _violating(
     before: FlatNetlist, library: Library, names: list[str]
 ) -> set[Endpoint]:
@@ -409,8 +448,7 @@ def check_repair(
             )
         buffered.add(tree.original)
     resizes, resized_nets = _driver_resizes(before, after, library, violating)
-    if lost := after.undriven - before.undriven:
-        raise SynthesizeError(f"preplacement repair left '{_name(min(lost))}' undriven")
+    _require_same_drivers(before, after, added, library)
     repaired = buffered | resized_nets
 
     sinks = [

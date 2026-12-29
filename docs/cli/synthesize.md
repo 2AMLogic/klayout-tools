@@ -1610,8 +1610,12 @@ For a hierarchical design, Yosys flattens the mapped netlist to
 feedthrough assignments from top-level ports to internal nets. The
 structural checks compare the candidate with a bitwise Yosys reference,
 `<top>_preplacement.original.v`, produced from the repair input. They follow
-assignments in the direction of the signal and reject a load that loses its
-driver. Loads already undriven in the mapped design can remain undriven.
+assignments in the direction of the signal and reject a load that loses any
+of its drivers, including an internal driver of an `inout` port or of the
+loads it feeds. Pin directions come from the Liberty files, then from the
+macros' Verilog declarations (a caller's `verilog_blackbox` or the stub
+generated from LEF), which Yosys reads with `preplacement_macros.ys`. Loads
+already undriven in the mapped design can remain undriven.
 
 ### Hierarchical designs
 

@@ -79,6 +79,8 @@ class _Flow:
         self.repeats = {1: self.candidate.read_text(), 2: self.candidate.read_text()}
         monkeypatch.setattr(verify, "run_equiv", self._run_equiv)
         monkeypatch.setattr(verify, "_write_flat_netlist", self._flat_reference)
+        # Reading macro declarations is Yosys too (test_..._drivers.py runs it).
+        monkeypatch.setattr(verify, "_declared_directions", lambda *args: {})
 
     def _flat_reference(self, source, top, suffix, command):
         assert (source, suffix, command) == (

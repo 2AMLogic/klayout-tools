@@ -271,6 +271,35 @@ def _write_flat_netlist(source: Path, top: str, suffix: str, command: str) -> Pa
     return target
 
 
+def _declared_directions(
+    directory: Path, macro_inputs: list[dict[str, str]]
+) -> dict[str, dict[str, str]]:
+    """``{cell: {port: direction}}`` of the macros declared in Verilog, as
+    Yosys reads them for synthesis (a caller's blackbox or the LEF stub)."""
+    paths = [m["path"] for m in macro_inputs if m["source"] != "liberty"]
+    if not paths:
+        return {}
+    from .synthesize import _run_yosys
+    from .synthesize_script import _write_script_text
+
+    script = directory / "preplacement_macros.ys"
+    target = script.with_suffix(".json")
+    lines = [
+        *(f"read_verilog -lib {yosys_filename(Path(p).resolve())}" for p in paths),
+        f"write_json {yosys_path_token(target.name)}",
+    ]
+    _write_script_text(str(script), "\n".join(lines) + "\n")
+    _run_yosys(str(script.resolve()), cwd=str(directory))
+    try:
+        modules = json.loads(target.read_text(encoding="utf-8"))["modules"]
+    except (OSError, ValueError) as exc:
+        raise SynthesizeError(f"cannot read macro pin directions: {exc}") from exc
+    return {
+        cell: {port: data["direction"] for port, data in module["ports"].items()}
+        for cell, module in modules.items()
+    }
+
+
 def prepare_repair_input(mapped: Path, top: str) -> Path:
     """Resolve hierarchy before OpenROAD can lose a feedthrough port binding."""
     from .synthesize import _netlist_is_hierarchical
@@ -308,7 +337,7 @@ def verify_repair(
     # it fails before anything compares them.
     separator = hierarchy_separator(original, top, strict=structural_fallback)
     directory = candidate.parent
-    library = Library(libraries)
+    library = Library(libraries, _declared_directions(directory, macro_inputs))
     # Keep mixed concatenations of constants and bus slices bit-exact in
     # the structural reader, without splitting ports in the repair itself.
     flat = _write_flat_netlist(repair_input, top, "original", "splitnets -ports")

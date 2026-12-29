@@ -70,7 +70,7 @@ def test_macro_inout_can_drive_a_buffer_tree(tmp_path):
             + " endmodule\n"
         )
         flat = read_flat_netlist(path, library)
-        assert not flat.undriven
+        assert all(flat.reaching_drivers().values())
         netlists.append(flat)
 
     diff = check_repair(*netlists, library, ["p/IO"])
