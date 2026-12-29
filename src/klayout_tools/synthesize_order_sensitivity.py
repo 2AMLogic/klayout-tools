@@ -415,7 +415,7 @@ def _measure_variant(
             abc_timeout_s=options.abc_timeout_s,
             abc_fast=options.abc_fast,
             abc_script_path=options.abc_script_path,
-            memory_nordff=options.memory_nordff,
+            state=options.state,
             script_path=script_path,
             sources=sources,
             hdl_toplevel=top,

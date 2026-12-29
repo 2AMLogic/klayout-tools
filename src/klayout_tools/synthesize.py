@@ -1095,7 +1095,7 @@ def run_synthesize(
         abc_fast=abc_fast,
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
-        memory_nordff=abc.memory_nordff,
+        state=abc.state,
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1138,7 +1138,7 @@ def run_synthesize(
         abc_timeout_s=engine_options.abc_timeout_s,
         abc_fast=engine_options.abc_fast,
         abc_script_path=engine_options.abc_script_path,
-        memory_nordff=engine_options.memory_nordff,
+        state=engine_options.state,
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1256,7 +1256,7 @@ def run_synthesize(
         liberty_path=liberty_path or None,
         defines=defines,
         macro_inputs=tuple(macro_inputs),
-        memory_nordff=engine_options.memory_nordff,
+        state=engine_options.state,
     )
     # Computed after the instance counts (issue #2635) so the missing-area
     # disclosure can be one more entry in the same `warnings` block every
@@ -1295,6 +1295,7 @@ def run_synthesize(
                 else {}
             ),
             **_dont_use_unsupported_warning(cell_exclusions),
+            **engine_options.state.warnings(memory_mapping),
             **sequential_exclusion_warning,
             **_macro_area_warning(
                 cells_without_area,
@@ -2368,7 +2369,7 @@ def _write_script(
     abc_script_path: str | None = None,
     abc_timeout_s: float | None = None,
     stats_capture: AbcStatsCapture | None = None,
-    memory_nordff: bool = False,
+    state: synthesize_abc.StateOptions = synthesize_abc.DEFAULT_MAPPING.state,
     genlib_path: str | None = None,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
@@ -2547,10 +2548,8 @@ def _write_script(
     are per source (issue #10756): one list shared by two copies lets one
     resolve the other's same-named include. None emits the identical line.
 
-    ``memory_nordff`` (issue #11130, ``request.synthesis.memory_nordff``)
-    adds ``-nordff`` to the ``synth`` line, whichever script carries it, so no
-    flip-flop is merged into a memory or ROM read port. False emits the
-    identical line.
+    ``state`` (:class:`~klayout_tools.synthesize_state.StateOptions`, issues
+    #11130 and #12093) decides which registers survive ``synth``.
 
     ``genlib_path`` (issue #11667) swaps the ``abc`` line's ``-liberty`` for
     ``-genlib <path>`` and drops its ``-constr``/``-D``/``-dont_use``/``tee``
@@ -2594,6 +2593,7 @@ def _write_script(
         abc_fast=abc_fast,
         pdk_root=pdk_root,
         genlib_path=genlib_path,
+        state=state,
     )
     frontend, tail = render(repo_root=repo_root)
     run_frontend = run_tail = None
@@ -2611,7 +2611,7 @@ def _write_script(
         run_frontend=run_frontend,
         run_tail=run_tail,
         encfile_path=synthesize_abc.fsm_encoding_path(netlist_path, hdl_toplevel),
-        memory_nordff=memory_nordff,
+        state=state,
     )
 
 
