@@ -29,10 +29,10 @@ from .extract_on_resistance_devices import (
     Refusal,
     StripeKey,
     conducting_channels,
+    contact_overrides,
     port_net,
     select_channels,
 )
-from .extract_parasitics_roles import _gate_keys
 from .extract_resistance_graph import (
     LandingInput,
     PortInput,
@@ -45,10 +45,11 @@ from .extract_sub_metals import conductor_key, sub_metal_landings
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-    from .decks import ExtractionDeck, ParasiticsDeck
+    from .decks import ExtractionDeck, LayerRC, ParasiticsDeck
     from .extract_declared_ports import ResistancePort
     from .extract_graph_mos import GraphRole
     from .extract_on_resistance import OnResistanceRequest
+    from .extract_sub_metals import SubMetalLanding
 
 
 class CutType(NamedTuple):
@@ -63,6 +64,7 @@ class OnResistanceNetwork:
 
     graph: ResistanceGraph
     channels: list[Channel]
+    class_roles: dict[str, str]
     source: str
     sink: str
     cut_types: dict[tuple[str, str], CutType]
@@ -89,7 +91,7 @@ def _net_diffusion(
     net: kdb.Net,
     deck: ExtractionDeck,
     parasitics_deck: ParasiticsDeck,
-    layers: dict[str, int],
+    cut_regions: Sequence[kdb.Region],
     selected: dict[str, kdb.Region],
     contact: dict[str, float],
 ) -> tuple[dict[str, kdb.Region], dict[str, int]]:
@@ -107,10 +109,11 @@ def _net_diffusion(
         if index in extended:  # a drain extension is not ideal diffusion
             region -= l2n.polygons_of_net(net, extended[index])
         every[role] = every.get(role, kdb.Region()) + region
-    cuts: list[kdb.Box] = []
-    if "contact" in layers:
-        shapes = l2n.polygons_of_net(net, layers["contact"]).merged()
-        cuts = [polygon.bbox() for polygon in checked(shapes.each())]
+    cuts = [
+        polygon.bbox()
+        for region in cut_regions
+        for polygon in checked(region.merged().each())
+    ]
     reach = PieceIndex(cuts)
     resolve = cut_resistance_resolver(None, parasitics_deck)
     diffusion = {role: region.dup() for role, region in selected.items()}
@@ -143,55 +146,51 @@ def _omitted_diffusion(net: str, omitted: dict[str, int]) -> list[dict[str, Any]
     ]
 
 
+def routing_layers(
+    deck: ExtractionDeck, rc: ParasiticsDeck
+) -> list[tuple[str, str, LayerRC | None]]:
+    """Public role, extracted layer key and sheet model for each routing layer."""
+    conductors: list[tuple[str, str, LayerRC | None]] = [("poly", "poly", rc.poly)]
+    sub_metals = iter(rc.sub_metals)
+    conductors += [
+        (level.name, conductor_key(level), next(sub_metals, None))
+        for level in deck.sub_metals
+    ]
+    metals = iter(rc.metals)
+    conductors += [
+        (f"metal{i}", f"metal{i}", next(metals, None)) for i in range(len(deck.metals))
+    ]
+    return conductors
+
+
 def _net_roles(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
-    deck: ExtractionDeck,
-    parasitics_deck: ParasiticsDeck,
+    conductors: Sequence[tuple[str, str, LayerRC | None]],
     layers: dict[str, int],
     diffusion: dict[str, kdb.Region],
 ) -> list[GraphRole]:
-    """The net's conductors with their sheet resistances, its ``diffusion``
-    (ideal) first. Gate poly over channels is not routing."""
+    """Ideal diffusion and routing, including continuous poly over gates."""
     roles: list[GraphRole] = [
         (role, 0.0, region.merged(), None) for role, region in diffusion.items()
-    ]
-    conductors: list[tuple[str, str, Any]] = [("poly", "poly", parasitics_deck.poly)]
-    rcs = [*parasitics_deck.sub_metals, *[None] * len(deck.sub_metals)]
-    conductors += [
-        (level.name, conductor_key(level), rc)
-        for level, rc in zip(deck.sub_metals, rcs, strict=False)
-    ]
-    metals = [*parasitics_deck.metals, *[None] * len(deck.metals)]
-    conductors += [
-        (f"metal{i}", f"metal{i}", rc)
-        for i, rc in zip(range(len(deck.metals)), metals, strict=False)
     ]
     for role, layer, rc in conductors:
         if layer not in layers:
             continue
         region = l2n.polygons_of_net(net, layers[layer])
-        if role == "poly":
-            for gate in _gate_keys(deck):
-                if gate in layers:
-                    region -= l2n.polygons_of_net(net, layers[gate])
         if not region.is_empty():
             sheet = None if rc is None else rc.sheet_res_ohm_sq
             roles.append((role, sheet, region.merged(), None))
     return roles
 
 
-def _net_landings(
+def _cut_layers(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     deck: ExtractionDeck,
     layers: dict[str, int],
-    roles: list[GraphRole],
-    parasitics_deck: ParasiticsDeck,
-    contact: dict[str, float],
-    dbu: float,
-) -> list[LandingInput]:
-    """Every contact and via cut of the net that joins two of ``roles``."""
+) -> tuple[kdb.Region, list[kdb.Region], list[SubMetalLanding]]:
+    """The physical cuts used to find passive diffusion and to stamp the mesh."""
     import klayout.db as kdb
 
     def shapes(name: str) -> kdb.Region:
@@ -199,6 +198,23 @@ def _net_landings(
             return kdb.Region()
         return l2n.polygons_of_net(net, layers[name])
 
+    return (
+        shapes("contact"),
+        [shapes(f"via{i}") for i in range(len(deck.vias))],
+        sub_metal_landings(l2n, net, deck, layers),
+    )
+
+
+def _net_landings(
+    roles: list[GraphRole],
+    contacts: kdb.Region,
+    vias: list[kdb.Region],
+    sub_cuts: Sequence[SubMetalLanding],
+    parasitics_deck: ParasiticsDeck,
+    contact: dict[str, float],
+    dbu: float,
+) -> list[LandingInput]:
+    """Every cut that joins two of the modelled roles, with its resistance."""
     base = cut_resistance_resolver(None, parasitics_deck)
 
     def resolve(lower: str, upper: str) -> float | None:
@@ -206,14 +222,7 @@ def _net_landings(
             return contact[lower]
         return base(lower, upper)
 
-    joins = _graph_landings_and_ports(
-        roles,
-        shapes("contact"),
-        [shapes(f"via{i}") for i in range(len(deck.vias))],
-        dbu,
-        resolve,
-        sub_metal_landings(l2n, net, deck, layers),
-    )
+    joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolve, sub_cuts)
     for landing in joins.landings:
         if landing.r_cut_ohm is None and landing.lower_role in MOS_SD_ROLES:
             raise Refusal(
@@ -256,15 +265,17 @@ def _port_input(
 
 
 def _cell_box(
-    l2n: kdb.LayoutToNetlist, parasitics_deck: ParasiticsDeck, layers: dict
+    l2n: kdb.LayoutToNetlist,
+    conductors: Sequence[tuple[str, str, LayerRC | None]],
+    layers: dict,
 ) -> kdb.Box:
     """The bounding box of the priced drawn metal, which edge ports refer to."""
     import klayout.db as kdb
 
     box = kdb.Box()
-    for i, rc in enumerate(parasitics_deck.metals):
-        if rc is not None and f"metal{i}" in layers:
-            box += l2n.layer_by_index(layers[f"metal{i}"]).bbox()
+    for role, layer, rc in conductors:
+        if role != "poly" and rc is not None and layer in layers:
+            box += l2n.layer_by_index(layers[layer]).bbox()
     return box
 
 
@@ -377,6 +388,7 @@ def build_network(
     circuit: kdb.Circuit,
     l2n: kdb.LayoutToNetlist,
     deck: ExtractionDeck,
+    conductors: Sequence[tuple[str, str, LayerRC | None]],
     dbu: float,
 ) -> OnResistanceNetwork:
     """The network of ``request``, or :class:`Refusal`."""
@@ -384,12 +396,15 @@ def build_network(
     layers = {name: l2n.layer_index(name) for name in l2n.layer_names()}
     nets = [port_net(circuit, port) for port in request.ports]
     models = {model.device_class: model for model in request.channels}
-    selected, open_channels = select_channels(l2n, deck, circuit, models, nets)
-    channels, stripes, contact = conducting_channels(l2n, deck, selected, dbu)
+    selected, open_channels, class_roles = select_channels(
+        l2n, deck, circuit, models, nets
+    )
+    contact = contact_overrides(models, class_roles)
+    channels, stripes = conducting_channels(l2n, deck, selected)
 
     import klayout.db as kdb
 
-    cell_box = _cell_box(l2n, parasitics_deck, layers)
+    cell_box = _cell_box(l2n, conductors, layers)
     role_inputs: list[RoleInput] = []
     landings: list[LandingInput] = []
     port_inputs: list[PortInput] = []
@@ -400,13 +415,15 @@ def build_network(
         for key, polygon in stripes.items():
             if key[0] == side:
                 chosen.setdefault(key[1], kdb.Region()).insert(polygon)
+        contacts, vias, sub_cuts = _cut_layers(l2n, net, deck, layers)
+        sd_cuts = [contacts, *(c.region for c in sub_cuts if c.joins == "diffusion")]
         diffusion, unpriced = _net_diffusion(
-            l2n, net, deck, parasitics_deck, layers, chosen, contact
+            l2n, net, deck, parasitics_deck, sd_cuts, chosen, contact
         )
         omitted += _omitted_diffusion(port.net, unpriced)
-        roles = _net_roles(l2n, net, deck, parasitics_deck, layers, diffusion)
+        roles = _net_roles(l2n, net, conductors, layers, diffusion)
         side_landings = _net_landings(
-            l2n, net, deck, layers, roles, parasitics_deck, contact, dbu
+            roles, contacts, vias, sub_cuts, parasitics_deck, contact, dbu
         )
         port_input, entry = _port_input(roles, port, cell_box, dbu)
         prefix = f"p{side}/"
@@ -459,6 +476,7 @@ def build_network(
     return OnResistanceNetwork(
         graph,
         _channel_nodes(graph, channels, stripes),
+        class_roles,
         terminals[request.ports[0].name],
         terminals[request.ports[1].name],
         _cut_types(parasitics_deck, landings, contact),

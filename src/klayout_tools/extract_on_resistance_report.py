@@ -24,12 +24,15 @@ if TYPE_CHECKING:
 
 #: Largest accepted ``|sum of contributions - R| / R``.
 BALANCE_TOLERANCE = 1e-6
+#: Largest accepted node current mismatch as a fraction of the injected ampere.
+CURRENT_TOLERANCE = 1e-6
 
 
 def _model() -> dict[str, Any]:
     return {
         "channel": "ohm_um_over_width",
         "diffusion": "ideal",
+        "gate_poly": "poly_sheet",
         "unselected_channels": "open",
         "current_density_basis": "conductor_width",
     }
@@ -101,9 +104,9 @@ def _cut_centre(
 
 def _level(role: str) -> tuple[int, str]:
     """Stack order of a conductor role."""
-    if role.startswith("metal"):
+    if role.startswith("metal") and role[5:].isdecimal():
         return 2 + int(role[5:]), role
-    return (0 if role.endswith("_sd") else 1), role
+    return (0 if role in ("nfet_sd", "pfet_sd") else 1), role
 
 
 class _Loads:
@@ -122,6 +125,7 @@ class _Loads:
                     if port.kind == "port":
                         self.under.setdefault(port.id, []).append(piece)
         self.cuts: dict[tuple[str, str], dict[str, Any]] = {}
+        self.ideal_cuts: set[tuple[str, str]] = set()
         self.layers: dict[str, dict[str, Any]] = {}
 
     def role(self, node: GraphNode) -> str:
@@ -154,10 +158,14 @@ class _Loads:
         cuts = max(1, round(kind.ohm_per_cut / ohm)) if ohm else 1
         entry["count"] += cuts
         if current is None:  # an ideal cut: its load is not determined
+            self.ideal_cuts.add(pair)
+            entry["peak_current_a"] = entry["peak_at_um"] = None
             return
         entry["resistance_ohm"] += current * current * ohm
         load = abs(current) / cuts
-        if entry["peak_current_a"] is None or load > entry["peak_current_a"]:
+        if pair not in self.ideal_cuts and (
+            entry["peak_current_a"] is None or load > entry["peak_current_a"]
+        ):
             entry["peak_current_a"] = load
             centre = _cut_centre(self.under[a], self.under[b])
             entry["peak_at_um"] = _um(*centre, self.dbu)
@@ -233,12 +241,11 @@ def _channel_entries(
             for channel, current in zip(network.channels, currents, strict=True)
             if channel.device_class == model.device_class
         ]
-        roles = sorted({end[1] for channel, _ in mine for end in channel.ends})
-        contacts = [
-            network.cut_types[role, "metal0"]
-            for role in roles
-            if (role, "metal0") in network.cut_types
-        ]
+        role = network.class_roles[model.device_class]
+        contact = next(
+            (cut for (lower, _), cut in network.cut_types.items() if lower == role),
+            None,
+        )
         # A requested class may have no finger between the port nets.
         worst = max(mine, key=lambda item: item[1] / item[0].width_um, default=None)
         entries.append(
@@ -246,10 +253,8 @@ def _channel_entries(
                 {
                     "class": model.device_class,
                     "ohm_um": model.ohm_um,
-                    "contact_ohm_per_cut": contacts[0].ohm_per_cut
-                    if contacts
-                    else None,
-                    "contact_source": contacts[0].source if contacts else None,
+                    "contact_ohm_per_cut": contact.ohm_per_cut if contact else None,
+                    "contact_source": contact.source if contact else None,
                     "count": len(mine),
                     "total_width_um": math.fsum(c.width_um for c, _ in mine),
                     "resistance_ohm": math.fsum(i * i * c.ohm for c, i in mine),
@@ -279,9 +284,14 @@ def _unresolved(cuts: Sequence[dict[str, Any]]) -> list[dict[str, str]]:
         },
     ]
     out += [
-        {"element": cut["cut"], "reason": "declared ideal (0 ohm): no load per cut"}
+        {
+            "element": cut["cut"],
+            "reason": "declared ideal (0 ohm): no load per cut"
+            if cut["ohm_per_cut"] == 0
+            else "positive resistance treated as ideal by the mesh: no peak load",
+        }
         for cut in cuts
-        if cut["ohm_per_cut"] == 0
+        if cut["peak_current_a"] is None
     ]
     return out
 
@@ -368,6 +378,13 @@ def report_solution(
             "element dissipation does not add up to the port resistance; the "
             "solve is not accurate enough to report",
             {"relative_error": error if math.isfinite(error) else None},
+        )
+    if solution.max_current_imbalance_a > CURRENT_TOLERANCE:
+        raise _refusal(
+            network,
+            "current_balance_failed",
+            "branch currents do not balance at an electrical node",
+            {"max_residual_per_amp": solution.max_current_imbalance_a},
         )
     block = {
         **_block(request),

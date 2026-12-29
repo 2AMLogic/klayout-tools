@@ -28,6 +28,7 @@ from _on_resistance_support import (
     _refused,
     switch_array,
 )
+from helpers.parasitics_file_fixtures import curated_document, write_file
 
 
 def _branch(tap_y):
@@ -94,7 +95,7 @@ def test_third_net_channels_on_one_stripe_are_dead_ends(tmp_path):
     assert block["open_channels"] == {"unselected": 0, "dead_end": 2}
 
 
-def _two_pads_on_open_diffusion(implant, marker):
+def _two_pads_on_open_diffusion(implant, marker, far_cut=LICON):
     """A selected nfet from S to D, and a second device off the selection whose
     source diffusion alone joins S's pad to a second li1 pad."""
     draw = _Draw()
@@ -103,8 +104,8 @@ def _two_pads_on_open_diffusion(implant, marker):
     draw.rect(implant, -150, 1850, 1750, 3150)
     draw.rect(marker, -200, 1800, 1800, 3200)
     draw.rect(POLY, 700, 1800, 900, 3200)
-    for y in (2200, 2800):
-        draw.cut(LICON, 250, y)
+    draw.cut(LICON, 250, 2200)
+    draw.cut(far_cut, 250, 2800)
     draw.rect(LI1, 100, 100, 400, 2350)
     draw.rect(LI1, 100, 2650, 400, 2900)
     draw.rect(LI1, 1200, 100, 1500, 900)
@@ -145,6 +146,37 @@ def test_passive_diffusion_without_contact_data_is_named(tmp_path):
             d for d in block["diagnostics"] if d["code"] == "passive_diffusion_omitted"
         ]
         assert omitted["detail"] == {"net": "S", "role": "pfet_sd", "count": 1}
+
+
+def test_idle_class_prices_its_passive_diffusion(tmp_path):
+    layout = _two_pads_on_open_diffusion(PSDM, NWELL).layout
+    block = _measure(
+        tmp_path,
+        layout,
+        ports=(FAR_PAD, PAD_PORTS[1]),
+        channels=(CHANNEL, "class=pfet,ohm_um=9000,contact_ohm=250"),
+    )
+    assert block["status"] == "ok", block["diagnostics"]
+    idle = _by(block["channels"], "class")["pfet"]
+    assert (idle["count"], idle["contact_ohm_per_cut"], idle["contact_source"]) == (
+        0,
+        250,
+        "caller",
+    )
+    cut = _by(block["cuts"], "lower")["pfet_sd"]
+    assert cut["count"] == 2
+    assert cut["resistance_ohm"] == pytest.approx(500.0)
+    assert "passive_diffusion_omitted" not in _codes(block)
+
+
+def test_idle_and_participating_classes_must_agree_on_contact_price(tmp_path):
+    layout = _two_pads_on_open_diffusion(NSDM, LVTN).layout
+    block = _measure(
+        tmp_path,
+        layout,
+        channels=(CHANNEL, "class=nfet_lvt,ohm_um=3000,contact_ohm=50"),
+    )
+    _refused(block, "conflicting_contact_resistance")
 
 
 def test_a_requested_class_with_no_finger_between_the_ports(tmp_path):
@@ -217,8 +249,26 @@ def _finger_of_width(width):
             {"channels": ["class=nfet,ohm_um=5e-324,contact_ohm=0"]},
             "non_finite_result",
         ),
+        (
+            lambda: _finger_of_width(2000),
+            {"channels": ["class=nfet,ohm_um=5e-324,contact_ohm=100"]},
+            "non_finite_result",
+        ),
+        # Both 100 ohm contacts carry the injected current, but the drop
+        # across the series channel is below voltage resolution.
+        (
+            lambda: _finger_of_width(2000),
+            {"channels": ["class=nfet,ohm_um=1e-20,contact_ohm=100"]},
+            "current_balance_failed",
+        ),
     ],
-    ids=["overflow", "unbalanced", "zero"],
+    ids=[
+        "overflow",
+        "unbalanced",
+        "zero",
+        "zero-with-contacts",
+        "lost-channel-current",
+    ],
 )
 def test_numerical_failures_keep_the_unsupported_shape(tmp_path, build, extra, code):
     layout, ports = build()
@@ -232,3 +282,101 @@ def test_numerical_failures_keep_the_unsupported_shape(tmp_path, build, extra, c
         assert block[key] is None
     assert block["network"] is None and block["open_channels"] is None
     assert block["channels"] == block["conductors"] == block["cuts"] == []
+
+
+def test_positive_contact_collapsed_by_the_mesh_has_an_unresolved_peak(tmp_path):
+    block = _measure(
+        tmp_path,
+        _one_finger().layout,
+        channels=["class=nfet,ohm_um=1000,contact_ohm=1e-10"],
+    )
+    assert block["status"] == "ok", block["diagnostics"]
+    (cut,) = block["cuts"]
+    assert cut["ohm_per_cut"] == 1e-10 and cut["count"] == 2
+    assert cut["peak_current_a"] is None and cut["peak_at_um"] is None
+    reason = _by(block["unresolved_loads"], "element")[cut["cut"]]["reason"]
+    assert "mesh" in reason and "ideal" in reason
+
+
+def _poly_strap(*, active, cut):
+    """Two li1 pads connected by a poly strap and a much longer li1 detour."""
+    draw = _one_finger()
+    for y in (500, 5500):
+        draw.rect(LI1, -40500, y - 100, -2900, y + 100)
+        draw.rect(LI1, -3350, y - 150, -2850, y + 150)
+        draw.cut(LICON, -3100, y)
+    draw.rect(LI1, -40500, 400, -40300, 5600)
+    draw.rect(LI1, -3200, 350, 300, 650)  # near pad to the selected source
+    draw.rect(POLY, -3250, 300, -2950, 4000 if cut else 5700)
+    if cut:
+        draw.rect(POLY, -3250, 4200, -2950, 5700)
+    if active:
+        draw.rect(DIFF, -3900, 2200, -2100, 3200)
+        draw.rect(NSDM, -4000, 2100, -2000, 3300)
+        draw.rect(LVTN, -4100, 2000, -1900, 3400)
+    return draw.layout
+
+
+def test_poly_strap_conducts_across_an_open_mos_gate(tmp_path):
+    ports = ("name=A,net=S,layer=metal0,box=-3.35:5.35:-2.85:5.65", PAD_PORTS[1])
+    intact, no_gate, severed = [
+        _measure(tmp_path, _poly_strap(active=active, cut=cut), ports=ports)
+        for active, cut in [(True, False), (False, False), (True, True)]
+    ]
+    for block in (intact, no_gate, severed):
+        assert block["status"] == "ok", block["diagnostics"]
+    assert intact["resistance_ohm"] == pytest.approx(no_gate["resistance_ohm"])
+    assert intact["resistance_ohm"] < severed["resistance_ohm"] / 2
+    assert intact["model"]["gate_poly"] == "poly_sheet"
+    assert _by(intact["conductors"], "layer")["poly"]["resistance_ohm"] > 0
+
+
+def _sub_metal_deck(tmp_path, role):
+    level = {
+        "name": role,
+        "layer": "950/0",
+        "sheet_res_ohm_sq": 10.0,
+        "cap_area_ff_um2": 0.1,
+        "cap_perim_ff_um": 0.05,
+        "cuts": [{"name": "down", "layer": "951/0", "joins": "diffusion"}],
+    }
+    return str(write_file(tmp_path, curated_document("sky130", sub_metals=[level])))
+
+
+@pytest.mark.parametrize("role", ["local", "metal_local"])
+def test_priced_sub_metal_serves_as_port_and_report_layer(tmp_path, role):
+    draw = _one_finger()
+    draw.rect((950, 0), -2200, 350, 420, 650)
+    draw.cut((951, 0), 250, 500)
+    deck = _sub_metal_deck(tmp_path, role)
+    ordinary = _measure(tmp_path, draw.layout, parasitics_file=deck)
+    assert ordinary["resistance_ohm"] == pytest.approx(1200.0)
+    ports = (f"name=A,net=S,layer={role},edge=left", PAD_PORTS[1])
+    block = _measure(
+        tmp_path,
+        draw.layout,
+        ports=ports,
+        parasitics_file=deck,
+    )
+    assert block["status"] == "ok", block["diagnostics"]
+    assert block["ports"][0]["edge_um"] == pytest.approx(-2.2)
+    assert _by(block["conductors"], "layer")[role]["resistance_ohm"] > 0
+    assert _by(block["cuts"], "upper")[role]["peak_current_a"] == pytest.approx(0.01)
+
+
+def test_sub_metal_contact_and_metal0_contact_join_through_passive_diffusion(tmp_path):
+    draw = _two_pads_on_open_diffusion(PSDM, NWELL, far_cut=(951, 0))
+    draw.rect((950, 0), 100, 2650, 400, 2900)
+    ports = (FAR_PAD.replace("metal0", "local"), PAD_PORTS[1])
+    block = _measure(
+        tmp_path,
+        draw.layout,
+        ports=ports,
+        channels=(CHANNEL, "class=pfet,ohm_um=9000,contact_ohm=250"),
+        parasitics_file=_sub_metal_deck(tmp_path, "local"),
+    )
+    assert block["status"] == "ok", block["diagnostics"]
+    cuts = {c["upper"]: c for c in block["cuts"] if c["lower"] == "pfet_sd"}
+    assert set(cuts) == {"local", "metal0"}
+    for cut in cuts.values():
+        assert cut["resistance_ohm"] == pytest.approx(250.0)

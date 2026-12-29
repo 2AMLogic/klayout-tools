@@ -61,7 +61,14 @@ PAD_PORTS = (
 )
 
 
-def _measure(tmp_path, layout, ports=PAD_PORTS, channels=(CHANNEL,), **extra):
+def _measure(
+    tmp_path,
+    layout,
+    ports=PAD_PORTS,
+    channels=(CHANNEL,),
+    parasitics_file=None,
+    **extra,
+):
     path = tmp_path / "switch.gds"
     layout.write(str(path))
     request = {"ports": list(ports), "channels": list(channels), "current_a": 0.01}
@@ -71,6 +78,7 @@ def _measure(tmp_path, layout, ports=PAD_PORTS, channels=(CHANNEL,), **extra):
         "sky130",
         output=str(tmp_path / "switch.spice"),
         parasitics=True,
+        parasitics_file=parasitics_file,
         on_resistance=request,
     )
     return report["on_resistance"]

@@ -10,6 +10,7 @@ is refused.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -136,20 +137,38 @@ def _refuse_third_net_paths(
             )
 
 
+def contact_overrides(
+    models: dict[str, ChannelModel], roles: dict[str, str]
+) -> dict[str, float]:
+    """A class prices its polarity's contacts even if none of its fingers
+    conducts between the ports."""
+    contact: dict[str, float] = {}
+    for name, model in models.items():
+        role = roles[name]
+        ohm = model.contact_ohm
+        if ohm is not None and contact.setdefault(role, ohm) != ohm:
+            raise Refusal(
+                "conflicting_contact_resistance",
+                f"selected classes give different contact_ohm for {role}",
+                {"role": role, "values": sorted((contact[role], ohm))},
+            )
+    return contact
+
+
 def select_channels(
     l2n: kdb.LayoutToNetlist,
     deck: ExtractionDeck,
     circuit: kdb.Circuit,
     models: dict[str, ChannelModel],
     nets: Sequence[kdb.Net],
-) -> tuple[list[_Device], dict[str, int]]:
+) -> tuple[list[_Device], dict[str, int], dict[str, str]]:
     """The selected devices whose channel lies between the two port nets (or
     within one), and how many channels touching them stay open."""
     import klayout.db as kdb
 
     side_of = {net.cluster_id: side for side, net in enumerate(nets)}
     selected: list[_Device] = []
-    present: set[str] = set()
+    roles: dict[str, str] = {}
     unselected = 0
     others = UnionFind()
     leaving: list[_Leaving] = []
@@ -160,7 +179,9 @@ def select_channels(
         ids = [None if net is None else net.cluster_id for net in ends]
         sides = [None if i is None else side_of.get(i) for i in ids]
         class_name = _class_name(device)
-        present.add(class_name)
+        roles[class_name] = (
+            "nfet_sd" if device.device_class().name == deck.nfet_class else "pfet_sd"
+        )
         model = models.get(class_name)
         if model is None:
             unselected += sides != [None, None]
@@ -179,11 +200,11 @@ def select_channels(
                 )
                 if side is not None
             ]
-    if missing := sorted(set(models) - present):
+    if missing := sorted(models.keys() - roles.keys()):
         raise Refusal(
             "channel_class_not_found",
             f"the layout has no MOS device of class {', '.join(missing)}",
-            {"classes": missing, "available": sorted(present)},
+            {"classes": missing, "available": sorted(roles)},
         )
     _refuse_third_net_paths(l2n, deck, others, leaving)
     if not selected:
@@ -191,7 +212,8 @@ def select_channels(
             "no_selected_channels",
             "no device of a selected class has its channel on the port nets",
         )
-    return selected, {"unselected": unselected, "dead_end": len(leaving)}
+    counts = {"unselected": unselected, "dead_end": len(leaving)}
+    return selected, counts, {name: roles[name] for name in models}
 
 
 def _terminal_stripe(
@@ -223,14 +245,11 @@ def conducting_channels(
     l2n: kdb.LayoutToNetlist,
     deck: ExtractionDeck,
     selected: Sequence[_Device],
-    dbu: float,
-) -> tuple[list[Channel], dict[StripeKey, kdb.Polygon], dict[str, float]]:
-    """Each selected finger with the stripes it joins, the stripes, and the
-    caller's contact resistance by diffusion role."""
+) -> tuple[list[Channel], dict[StripeKey, kdb.Polygon]]:
+    """Each participating finger with its resistance and the stripes it joins."""
     sd = mos_sd_layers(l2n, deck.mos_flavours)
     channels: list[Channel] = []
     stripes: dict[StripeKey, kdb.Polygon] = {}
-    contact: dict[str, float] = {}
     for device, model, sides in checked(selected):
         name = device.expanded_name()
         if device.property(MOS_FLAVOUR_PROPERTY) in sd.asymmetric:
@@ -247,27 +266,27 @@ def conducting_channels(
                 f"device {name!r} has no positive width",
                 {"device": name},
             )
+        ohm = model.ohm_um / width
+        if not (math.isfinite(ohm) and ohm > 0):
+            raise Refusal(
+                "non_finite_result",
+                f"the channel resistance of {name!r} is not positive and finite",
+                {"device": name},
+            )
         keys = []
         for terminal, side in zip(("S", "D"), sides, strict=True):
             role, polygon = _terminal_stripe(l2n, device, terminal, sd)
             key = _stripe_key(side, role, polygon)
             stripes.setdefault(key, polygon)
             keys.append(key)
-            ohm = model.contact_ohm
-            if ohm is not None and contact.setdefault(role, ohm) != ohm:
-                raise Refusal(
-                    "conflicting_contact_resistance",
-                    f"selected classes give different contact_ohm for {role}",
-                    {"role": role, "values": sorted((contact[role], ohm))},
-                )
         at = device.trans.disp
         channels.append(
             Channel(
                 model.device_class,
                 width,
-                model.ohm_um / width,
+                ohm,
                 (round(at.x, 6), round(at.y, 6)),
                 (keys[0], keys[1]),
             )
         )
-    return channels, stripes, contact
+    return channels, stripes

@@ -10,6 +10,7 @@ current follows from the node voltages.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -31,6 +32,7 @@ class PortPairSolution:
 
     resistance_ohm: float
     edge_current_a: list[float | None]
+    max_current_imbalance_a: float
 
 
 def solve_port_pair(
@@ -43,6 +45,12 @@ def solve_port_pair(
     conducting path joins them."""
     index = {node: i for i, node in enumerate(node_ids)}
     joined = UnionFind(range(len(index)))
+    # Kirchhoff's current law applies to the whole equipotential node.
+    # Its individual mesh pieces exchange unknown currents over ideal edges.
+    for a, b, ohm in checked(edges):
+        if ohm == 0:
+            joined.union(index[a], index[b])
+    electrical_node = {node: joined.find(i) for node, i in index.items()}
     for a, b, _ohm in checked(edges):
         joined.union(index[a], index[b])
     root = joined.find(index[source])
@@ -65,8 +73,18 @@ def solve_port_pair(
     if volts is None:
         raise SingularNetworkError
     voltage = dict(zip(inside, volts, strict=True))
-    currents = [
-        None if ohm == 0.0 else (voltage[a] - voltage[b]) / ohm if a in members else 0.0
-        for a, b, ohm in checked(edges)
-    ]
-    return PortPairSolution(voltage[source], currents)
+    residual = [0.0] * len(index)
+    residual[electrical_node[source]] -= 1.0
+    residual[electrical_node[sink]] += 1.0
+    currents: list[float | None] = []
+    for a, b, ohm in checked(edges):
+        if ohm == 0.0:
+            currents.append(None)
+            continue
+        current = (voltage[a] - voltage[b]) / ohm if a in members else 0.0
+        if not math.isfinite(current):
+            raise SingularNetworkError
+        residual[electrical_node[a]] += current
+        residual[electrical_node[b]] -= current
+        currents.append(current)
+    return PortPairSolution(voltage[source], currents, max(map(abs, residual)))

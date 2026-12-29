@@ -17,9 +17,9 @@ from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_finite_number, is_int
 from .extract_base import ExtractError
-from .extract_declared_ports import ResistancePort, _modelled_roles, _parse_entry
+from .extract_declared_ports import ResistancePort, _parse_entry
 from .extract_on_resistance_devices import ChannelModel, Refusal
-from .extract_on_resistance_network import build_network
+from .extract_on_resistance_network import build_network, routing_layers
 from .extract_on_resistance_report import report_solution, unsupported_report
 
 if TYPE_CHECKING:
@@ -75,7 +75,7 @@ def _entries(value: Any, flag: str) -> Sequence[Any]:
     return value
 
 
-def _port(entry: Any, roles: Sequence[str]) -> ResistancePort:
+def _port(entry: Any) -> ResistancePort:
     """One port, in the grammar of ``--resistance-port`` without terminals."""
     try:
         port = _parse_entry(entry)
@@ -86,11 +86,6 @@ def _port(entry: Any, roles: Sequence[str]) -> ResistancePort:
         raise ExtractError(
             f"{PORT_FLAG} {port.name!r}: a physical port is layer plus box or "
             "edge; terminals= is not supported"
-        )
-    if port.layer not in roles:
-        raise ExtractError(
-            f"{PORT_FLAG} {port.name!r}: unsupported measurement port layer "
-            f"{port.layer!r} (available: {', '.join(roles)})"
         )
     return port
 
@@ -172,8 +167,7 @@ def resolve_on_resistance(
     if not is_int(max_nodes) or max_nodes <= 0:
         raise ExtractError(f"{NODES_FLAG} must be a positive integer")
 
-    roles = [role for role in _modelled_roles(deck) if role != "diffusion"]
-    source, sink = (_port(entry, roles) for entry in ports)
+    source, sink = map(_port, ports)
     if source.name == sink.name or source.net == sink.net:
         raise ExtractError(
             f"{PORT_FLAG}: the two ports need distinct names on distinct nets "
@@ -200,11 +194,19 @@ def measure_on_resistance(
     ``extractors`` holds the live ``LayoutToNetlist`` the netlist came from."""
     if request is None:
         return {}
+    conductors = routing_layers(deck, request.deck)
+    roles = [role for role, _, rc in conductors if rc is not None]
+    for port in request.ports:
+        if port.layer not in roles:
+            raise ExtractError(
+                f"{PORT_FLAG} {port.name!r}: unsupported measurement port layer "
+                f"{port.layer!r} (available: {', '.join(roles)})"
+            )
     circuit = netlist.circuit_by_name(top_cell_name)
     try:
         if circuit is None or not extractors:
             raise Refusal("no_selected_channels", "the extraction has no devices")
-        network = build_network(request, circuit, extractors[0], deck, dbu)
+        network = build_network(request, circuit, extractors[0], deck, conductors, dbu)
         report = report_solution(request, network, dbu)
     except Refusal as refusal:
         report = unsupported_report(request, refusal.diagnostics)
