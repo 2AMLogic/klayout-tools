@@ -37,15 +37,19 @@ cell of the named GDS: each tap it selects reaches the matching rail
 text and the LEF/DEF map's ``NAME`` purpose. These are the deck's
 ``metal_labels`` except on SG13CMOS5L, whose cells and ``sg13cmos5l.map``
 use the ``.text`` purpose (datatype 25), not the deck's ``.pin``.
+
+**Decks load on demand**, inside each platform's builder. The CLI parser
+imports this module, so a module-scope deck import would let one broken deck
+crash every ``klt`` command before it could emit a JSON error.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any, cast
 
-from .decks import asap7, gf180mcu, sg13cmos5l, sg13g2, sky130
 from .place_and_route_asap7 import RVT_LIBRARIES, RVT_LIBRARY_DEFAULTS
 from .place_and_route_cell_libraries import _TAPCELL_CELLS
 from .place_and_route_power_pins import _LIBRARY_RAILS
@@ -146,6 +150,8 @@ def _profile(
 
 
 def _sky130(library: str) -> SupplyProfile:
+    from .decks import sky130
+
     return _profile(
         sky130,
         library,
@@ -162,6 +168,8 @@ def _sky130(library: str) -> SupplyProfile:
 
 
 def _gf180mcu(library: str) -> SupplyProfile:
+    from .decks import gf180mcu
+
     deck = gf180mcu.EXTRACTION_DECK
     return _profile(
         gf180mcu,
@@ -178,7 +186,10 @@ def _gf180mcu(library: str) -> SupplyProfile:
 
 
 def _ihp(
-    deck_module: ModuleType, library: str, process: str, label_datatype: int | None
+    deck_module: ModuleType,
+    library: str,
+    process: str,
+    label_datatype: int | None = None,
 ) -> SupplyProfile:
     deck = deck_module.EXTRACTION_DECK
     return _profile(
@@ -196,7 +207,21 @@ def _ihp(
     )
 
 
+def _sg13g2(library: str) -> SupplyProfile:
+    from .decks import sg13g2
+
+    return _ihp(sg13g2, library, "sg13g2")
+
+
+def _sg13cmos5l(library: str) -> SupplyProfile:
+    from .decks import sg13cmos5l
+
+    return _ihp(sg13cmos5l, library, "sg13cmos5l", label_datatype=25)
+
+
 def _asap7(library: str) -> SupplyProfile:
+    from .decks import asap7
+
     deck = asap7.EXTRACTION_DECK
     return _profile(
         asap7,
@@ -213,11 +238,19 @@ def _asap7(library: str) -> SupplyProfile:
     )
 
 
-SUPPLY_PROFILES: dict[str, SupplyProfile] = {
-    "sky130_fd_sc_hd": _sky130("sky130_fd_sc_hd"),
-    "gf180mcu_fd_sc_mcu7t5v0": _gf180mcu("gf180mcu_fd_sc_mcu7t5v0"),
-    "gf180mcu_fd_sc_mcu9t5v0": _gf180mcu("gf180mcu_fd_sc_mcu9t5v0"),
-    "sg13g2_stdcell": _ihp(sg13g2, "sg13g2_stdcell", "sg13g2", None),
-    "sg13cmos5l_stdcell": _ihp(sg13cmos5l, "sg13cmos5l_stdcell", "sg13cmos5l", 25),
-    **{lib: _asap7(lib) for lib in ("asap7sc7p5t_28", *RVT_LIBRARIES)},
+_BUILDERS: dict[str, Callable[[str], SupplyProfile]] = {
+    "sky130_fd_sc_hd": _sky130,
+    "gf180mcu_fd_sc_mcu7t5v0": _gf180mcu,
+    "gf180mcu_fd_sc_mcu9t5v0": _gf180mcu,
+    "sg13g2_stdcell": _sg13g2,
+    "sg13cmos5l_stdcell": _sg13cmos5l,
+    **dict.fromkeys(("asap7sc7p5t_28", *RVT_LIBRARIES), _asap7),
 }
+#: The libraries with a verified tap convention, listed without loading a deck.
+SUPPLY_LIBRARIES: tuple[str, ...] = tuple(_BUILDERS)
+
+
+def supply_profile(library: str) -> SupplyProfile | None:
+    """``library``'s profile, or ``None`` when no tap convention is verified."""
+    builder = _BUILDERS.get(library)
+    return None if builder is None else builder(library)

@@ -7,7 +7,12 @@ import re
 from typing import Any
 
 from .erc_spec import ErcError
-from .place_and_route_supply_profiles import SUPPLY_PROFILES, Layer, SupplyProfile
+from .place_and_route_supply_profiles import (
+    SUPPLY_LIBRARIES,
+    Layer,
+    SupplyProfile,
+    supply_profile,
+)
 
 
 def _object(value: Any, field: str) -> dict[str, Any]:
@@ -28,12 +33,12 @@ def _check_profile(report: dict[str, Any]) -> SupplyProfile:
     variant = _object(provenance.get("pdk"), "provenance.pdk").get("name")
     deck = _object(provenance.get("deck"), "provenance.deck").get("name")
     library, _, corner = deck.partition("__") if isinstance(deck, str) else ("", "", "")
-    profile = SUPPLY_PROFILES.get(library)
+    profile = supply_profile(library)
     if profile is None or not corner:
         raise ErcError(
             f"unsupported provenance.deck.name {deck!r}; expected "
             "<cell_library>__<corner> for a library with a verified tap "
-            f"convention ({', '.join(SUPPLY_PROFILES)})"
+            f"convention ({', '.join(SUPPLY_LIBRARIES)})"
         )
     if not isinstance(variant, str) or not re.fullmatch(profile.variants, variant):
         raise ErcError(

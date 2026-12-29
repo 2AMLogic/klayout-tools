@@ -2,6 +2,8 @@
 (issue #11813). Sky130's output is pinned by ``tests/test_erc_pnr.py``."""
 
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -17,7 +19,10 @@ from klayout_tools.place_and_route_power_pins import (
     _POWER_PIN_PATTERNS,
     rail_label_evidence,
 )
-from klayout_tools.place_and_route_supply_profiles import SUPPLY_PROFILES
+from klayout_tools.place_and_route_supply_profiles import (
+    SUPPLY_LIBRARIES,
+    supply_profile,
+)
 
 #: library -> (PDK variant, LEF/DEF map resolution, map file, preset, fixture)
 _CASES = {
@@ -66,7 +71,7 @@ def _report(library, *, preset=True, power_net="VDD", ground_net="VSS"):
         "global_connect": True,
         "power_net": power_net,
         "ground_net": ground_net,
-        "tapcell_master": SUPPLY_PROFILES[library].tapcell_master,
+        "tapcell_master": supply_profile(library).tapcell_master,
         "straps": [dict(s) for s in _PDN_PRESETS[preset_name]["straps"]],
     }
     power.update(rail_label_evidence(power, library, _library_block(library)))
@@ -330,18 +335,39 @@ def test_every_supported_library_and_preset_has_a_profile():
     convention here, and the tap masters stay the ones P&R places."""
     for library in {*_TAPCELL_CELLS, *_NO_TAPCELL_LIBRARIES}:
         master = _TAPCELL_CELLS.get(library, (None,))[0]
-        assert SUPPLY_PROFILES[library].tapcell_master == master
-    assert set(SUPPLY_PROFILES) == set(_LIBRARY_RAILS)
+        assert supply_profile(library).tapcell_master == master
+    assert set(SUPPLY_LIBRARIES) == set(_LIBRARY_RAILS)
     for name, preset in _PDN_PRESETS.items():
         for library in (
             preset["cell_library"],
             *preset.get("also_cell_libraries", ()),
         ):
             layers = {strap["layer"] for strap in preset["straps"]}
-            assert layers <= set(SUPPLY_PROFILES[library].strap_layers), name
+            assert layers <= set(supply_profile(library).strap_layers), name
     for library, pins in _POWER_PIN_PATTERNS.items():
         assert rail_label_evidence(
             {"power_net": "A", "ground_net": "B"}, library, None
         )["library_rail_labels"] == dict(
             zip(_LIBRARY_RAILS[library], ("A", "B"), strict=True)
         ), pins
+
+
+def test_cli_parser_loads_no_supply_platform_deck():
+    """A deck is read only when its own profile is built, so one that fails to
+    import cannot crash an unrelated ``klt`` command before the JSON error
+    envelope exists."""
+    script = (
+        "import json, sys\n"
+        "from klayout_tools.cli import create_parser\n"
+        "create_parser()\n"
+        "print(json.dumps(sorted(sys.modules)))\n"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    loaded = set(json.loads(run.stdout))
+    assert "klayout_tools.place_and_route_supply_profiles" in loaded
+    assert not loaded & {
+        f"klayout_tools.decks.{name}"
+        for name in ("asap7", "gf180mcu", "sg13cmos5l", "sg13g2", "sky130")
+    }
