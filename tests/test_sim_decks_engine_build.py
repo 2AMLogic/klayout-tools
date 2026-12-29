@@ -41,6 +41,14 @@ from test_sim_decks_worker_env import _IMAGE_CAPTURE, _CapturingFleet
 _WORKER_BANNER = "ngspice-46 worker build\nfeatures: osdi"
 _ABSENT = object()
 
+#: What a capture that says nothing about its executable contributes to the
+#: launcher keys (issue #11664): a worker image predating the account.
+_UNSAID = {
+    "binary_kind": None,
+    "launcher_target": None,
+    "launcher_target_sha256": None,
+}
+
 #: What a report without a usable worker capture carries: no observed
 #: banner, no probe code, and nothing borrowed from the submitter.
 _ABSENT_BUILD = {
@@ -48,6 +56,7 @@ _ABSENT_BUILD = {
     "binary_sha256": None,
     "probe": "absent",
     "reason": "the worker reported no --version banner",
+    **_UNSAID,
 }
 
 #: The worker's banner without a usable hash: still evidence of the build,
@@ -57,6 +66,7 @@ _BANNER_ONLY = {
     "binary_sha256": None,
     "probe": "ok",
     "reason": None,
+    **_UNSAID,
 }
 
 
@@ -193,6 +203,7 @@ def test_collected_report_names_the_workers_binary_not_the_submitters(
         "binary_sha256": worker_digest,
         "probe": "ok",
         "reason": None,
+        **_UNSAID,
     }
     environment = report["environment"]
     assert "client_engine_build" not in environment
@@ -236,6 +247,7 @@ def test_attach_reads_the_same_digest_from_the_same_artifacts(tmp_path, monkeypa
             "binary_sha256": digest,
             "probe": "ok",
             "reason": None,
+            **_UNSAID,
         }
         assert "client_engine_build" not in report["environment"]
 
@@ -257,6 +269,7 @@ def test_attach_reads_the_same_digest_from_the_same_artifacts(tmp_path, monkeypa
                 "binary_sha256": None,
                 "probe": "unavailable",
                 "reason": "the worker's --version probe reported 'unavailable'",
+                **_UNSAID,
             },
         ),
         (
@@ -266,6 +279,7 @@ def test_attach_reads_the_same_digest_from_the_same_artifacts(tmp_path, monkeypa
                 "binary_sha256": None,
                 "probe": "timeout",
                 "reason": "the worker's --version probe reported 'timeout'",
+                **_UNSAID,
             },
         ),
         (None, _ABSENT_BUILD),

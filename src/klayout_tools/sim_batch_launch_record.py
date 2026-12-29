@@ -214,6 +214,23 @@ EarlierReceipt`). Any other failure leaving :meth:`run` keeps the record:
         sim_batch._write_batch_receipt(self._path, document)
 
 
+def _write_batch_receipt(path: str, receipt: dict[str, Any]) -> bool:
+    """Atomically (temp + rename) write the submit receipt. A failure to
+    write is a stderr warning, never a failed sweep: the receipt is
+    provenance, not part of the result. (It lived in :mod:`sim_batch`, which
+    re-exports it, until that module's file-size ratchet had no room for the
+    batch job ledger, issue #11686.)"""
+    from . import sim_batch_shard_map
+
+    try:
+        sim_batch_shard_map._publish_batch_json(path, receipt)
+    except OSError as exc:
+        with contextlib.suppress(OSError):  # stderr may be on the same full disk
+            _warn.warn(f"klt sim: warning: could not write batch receipt {path}: {exc}")
+        return False
+    return True
+
+
 def _age_s(receipt: dict[str, Any], field: str) -> float:
     """Seconds since the time in ``field``; ``0`` (just now, the cautious
     reading) when the receipt does not hold a usable one."""

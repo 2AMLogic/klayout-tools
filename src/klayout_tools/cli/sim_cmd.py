@@ -73,11 +73,9 @@ EXIT_CORNER_ERRORED = 4
 def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
     """Usage failures of the single-request form of ``klt sim`` (``None`` =
     the arguments are fine)."""
-    # A bare ``klt sim`` is a usage error (exit 2), worded as argparse words
-    # a missing positional. The job-by-id modes (``--job-status`` #5810,
-    # ``--cancel`` #4351) need no request; ``--op-lint`` does (it reads it).
-    # Presence, not truthiness: an empty id (``--job-status ""``) must still
-    # reach the job-id validator and fail as ``batch_job_id_invalid`` (#7651).
+    # A bare ``klt sim`` is a usage error (exit 2). The job-by-id modes need
+    # no request (``--op-lint`` reads it). Presence, not truthiness: an empty id
+    # (``--job-status ""``) must still reach the job-id validator (#7651).
     in_job_id_mode = (
         vars(args).get("job_status") is not None or vars(args).get("cancel") is not None
     )
@@ -175,6 +173,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             command_approvals=getattr(args, "command_approvals", None),
             pdk_root=getattr(args, "pdk_root", None),
             collect_partial=getattr(args, "collect_partial", False),
+            adopt_legacy_fingerprint=getattr(args, "adopt_legacy", False),
             timeout_s=getattr(args, "timeout_s", None),
             report_out=getattr(args, "report_out", None),
             _ownership=ownership,
@@ -309,6 +308,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
             dry_run=getattr(args, "dry_run", False),
             collect_partial=bool(getattr(args, "collect_partial", False)),
+            adopt_legacy_fingerprint=getattr(args, "adopt_legacy", False),
         )
     except SimError as exc:
         return emit_sim_error(exc, args.format, requests=args.batch_set)

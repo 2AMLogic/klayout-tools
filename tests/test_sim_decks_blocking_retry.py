@@ -24,14 +24,14 @@ def archived_fleet(tmp_path, monkeypatch):
     fleet, _ = _fleet(monkeypatch)
     archive = tmp_path / "fleet"
 
-    def submit(config, job_id, spec, *, staged_inputs_root):
+    def submit(config, job_id, spec, *, staged_inputs_root, **kwargs):
         root = archive / job_id
         shutil.copytree(staged_inputs_root, root)
         inputs = tuple(
             replace(item, local_path=str(root / item.name)) if item.local_path else item
             for item in spec.inputs
         )
-        fleet.submit(config, job_id, replace(spec, inputs=inputs))
+        fleet.submit(config, job_id, replace(spec, inputs=inputs), **kwargs)
 
     def read(argv, timeout_s):
         if "--recursive" in argv and "cp" in argv:

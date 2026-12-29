@@ -183,6 +183,25 @@ def _local_path(report: dict, key: str) -> str | None:
     return (report["environment"].get(key) or {}).get("path")
 
 
+def _print_runs(runs: list | None) -> None:
+    """One line per run of a `testbench.runs` list (issue #11696); nothing
+    on an ordinary request."""
+    if runs is None:
+        return
+    for run in runs:
+        selection = run["testcase"]
+        if selection is None:
+            selection = "*"
+        elif isinstance(selection, list):
+            selection = ",".join(selection)
+        print(
+            f"run[{run['index']}]: {run['status']}  "
+            f"passed: {run['passed_count']}  failed: {run['failed_count']}  "
+            f"skipped: {run['skipped_count']}  testcase: {escaped(selection)}  "
+            f"plusargs: {escaped(' '.join(run['plusargs']))}"
+        )
+
+
 def _print_log_lines(report: dict) -> None:
     test_log = _local_path(report, "test_log")
     status = report["status"]
@@ -239,7 +258,8 @@ def _print_text(report: dict) -> None:
     for test in report["tests"]:
         sim_time = test.get("sim_time_ns")
         sim_time_text = "" if sim_time is None else f"  {sim_time:.1f} ns"
-        print(f"[{test['status']}] {escaped(test['name'])}{sim_time_text}")
+        run_text = "" if "run_index" not in test else f"  run: {test['run_index']}"
+        print(f"[{test['status']}] {escaped(test['name'])}{run_text}{sim_time_text}")
         if test["status"] == "failed":
             _print_failure(test)
 
@@ -272,6 +292,7 @@ def _print_text(report: dict) -> None:
     if random_seed is not None:
         print(f"random_seed: {random_seed}")
     _print_initial_state(environment.get("initial_state"))
+    _print_runs(environment.get("runs"))
     # Printed only on an SDF-annotated run (issue #1002): a reader glancing
     # at a gate-level report has no other way to tell a delay-annotated
     # verdict from a zero-delay one, and the two mean very different things.

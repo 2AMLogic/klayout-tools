@@ -55,14 +55,14 @@ def _verilog_top_fields(testbench: dict[str, Any], options: Any) -> dict[str, An
     unknown = sorted(
         set(testbench)
         - set(VERILOG_TOP_FIELDS)
-        - {"search_path", "testcase", "plusargs"}
+        - {"search_path", "testcase", "plusargs", "runs"}
     )
     if unknown:
         raise _fv.FunctionalVerificationError(
             "request.testbench has unknown field(s) for verilog_top: "
             + ", ".join(unknown)
         )
-    for cocotb_only in ("search_path", "testcase"):
+    for cocotb_only in ("search_path", "testcase", "runs"):
         if testbench.get(cocotb_only) is not None:
             raise _fv.FunctionalVerificationError(
                 f"request.testbench.{cocotb_only} applies to a cocotb "

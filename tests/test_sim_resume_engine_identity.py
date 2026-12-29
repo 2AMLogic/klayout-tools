@@ -150,6 +150,9 @@ def test_local_engine_identity_is_the_resolved_executable(tmp_path, monkeypatch)
         "ngspice_binary": str(binary),
         "binary_sha256": hashlib.sha256(b"#!/bin/sh\nexit 0\n").hexdigest(),
         "version_banner": IDENTITY["version_banner"],
+        # A ``#!`` file is a launcher; this one execs nothing klt can read.
+        "launcher_target": None,
+        "launcher_chain_sha256": None,
     }
     assert sim_resume_engine.local_engine_identity(None) is None
 
@@ -165,6 +168,8 @@ def test_a_failed_probe_leaves_its_field_unread(tmp_path, monkeypatch):
         "ngspice_binary": str(binary),
         "binary_sha256": hashlib.sha256(b"#!").hexdigest(),
         "version_banner": None,
+        "launcher_target": None,
+        "launcher_chain_sha256": None,
     }
 
 

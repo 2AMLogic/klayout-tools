@@ -13,20 +13,39 @@ from typing import TYPE_CHECKING, Any
 
 from . import remote_transport, sim_batch_receipt
 from .sim_batch_contract import (
+    _BATCH_PREFLIGHT_REJECT_EXIT,
     _BATCH_STDERR_TAIL_BYTES,
     BATCH_REPORT_FILENAME,
+    BATCH_RUNNER_FEATURE_CODE,
+    BATCH_RUNNER_MISMATCH_CODE,
+    BATCH_RUNNER_UNKNOWN_CODE,
     BATCH_STDERR_FILENAME,
     BatchError,
+    BatchJobInterrupted,
+    BatchPollTimeout,
 )
+from .sim_batch_features import annotate_gap, annotate_unrecovered_failure, gap_note
 from .sim_batch_observer import current_job_observer
 from .sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE, BatchCredentialError
+from .sim_exit_reason import status_exit_code
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
+    from .sim_corner_point import CornerPoint
 
 
 BATCH_JOB_FAILED_CODE = "batch_job_failed"
 BATCH_REPORT_INVALID_CODE = "batch_report_invalid"
+
+#: Failures that say a ``done`` job's outputs cannot be used, so a re-attach
+#: or a ``--resume`` harvest may submit another job in their place. Every
+#: other collection failure -- a download that was throttled, denied, timed
+#: out or could not be spawned -- says nothing about the outputs, which may
+#: still be there: those hold the job's units back for a later ``--resume``
+#: instead of paying for them twice (#11010).
+UNUSABLE_OUTPUT_CODES = frozenset(
+    {BATCH_OUTPUTS_MISSING_CODE, BATCH_REPORT_INVALID_CODE}
+)
 _FAILURE_PROBE_INTERVAL_S = 120.0
 
 
@@ -222,3 +241,92 @@ def _read_failure_outputs(
             if runner_error is not None:
                 return {"state": "failed", "runner_error": runner_error}
     return None
+
+
+def _annotate_preflight_rejection(
+    corners: list[dict[str, Any]],
+    runner_error: dict[str, Any] | None,
+    identity: dict[str, Any],
+) -> None:
+    """When the runner preflight rejected the job before ``klt sim`` ran
+    (a version mismatch/unknown ``runner_error``), carry the two ``klt``
+    identities on each matching diagnostic so the cause is machine-readable.
+    A no-op for any other failure."""
+    if runner_error is None or runner_error.get("code") not in (
+        BATCH_RUNNER_MISMATCH_CODE,
+        BATCH_RUNNER_UNKNOWN_CODE,
+        BATCH_RUNNER_FEATURE_CODE,
+    ):
+        return
+    for corner in corners:
+        for diagnostic in corner.get("diagnostics") or []:
+            if diagnostic.get("runner_code") == runner_error["code"]:
+                annotate_gap(diagnostic, identity, versions=True)
+
+
+def _annotate_unrecovered_preflight_reject(
+    corners: list[dict[str, Any]],
+    status: dict[str, Any],
+    identity: dict[str, Any],
+) -> None:
+    """Issue #4161: a job that exited :data:`_BATCH_PREFLIGHT_REJECT_EXIT` but whose
+    klt error envelope could not be recovered (no ``report.json``, no ``stderr.log``)
+    would otherwise read as the bare ``job command exited 87``. Say what the exit means
+    and, when the post-run runner identity shows a major.minor mismatch, classify the
+    failure as a version mismatch (``runner_code`` :data:`BATCH_RUNNER_MISMATCH_CODE`
+    plus both klt identities). Any other non-zero exit code gets the generic
+    :func:`.sim_batch_features.annotate_unrecovered_failure` wording (issue #4217)."""
+    exit_code = status_exit_code(status)
+    if exit_code is None or exit_code == 0:
+        return
+    if exit_code != _BATCH_PREFLIGHT_REJECT_EXIT:
+        annotate_unrecovered_failure(corners, exit_code)
+        return
+    note = (
+        f"exit {_BATCH_PREFLIGHT_REJECT_EXIT} is the runner preflight reject "
+        "(the fleet runner's klt version/feature gate refused the request "
+        "before klt sim ran); the runner's error envelope was not recovered"
+    )
+    mismatch = identity.get("runner_compatibility") == "mismatch"
+    if mismatch:
+        note += (
+            f"; the runner ran klt {identity.get('runner_klt_version')} but the "
+            f"client is {identity.get('client_klt_version')} -- update the "
+            "runner image, use a compatible client, or set "
+            'request.batch.runner_version_check to "warn" to submit anyway'
+        )
+    note += gap_note(identity)
+    for corner in corners:
+        for diagnostic in corner.get("diagnostics") or []:
+            if diagnostic.get("code") != "batch_job_failed":
+                continue
+            diagnostic["message"] = f"{diagnostic['message']} [{note}]"
+            annotate_gap(diagnostic, identity, versions=mismatch)
+            if mismatch:
+                diagnostic["runner_code"] = BATCH_RUNNER_MISMATCH_CODE
+
+
+def _poll_timeout_corners(
+    corner_points: list[CornerPoint],
+    measurements_spec: list[dict[str, Any]],
+    exc: BatchPollTimeout,
+) -> list[dict[str, Any]]:
+    """Every unit of a job whose wall-clock poll budget elapsed, reported
+    through the shared unrun-corner shape (``batch_poll_timeout``, or
+    ``batch_job_interrupted`` for :class:`BatchJobInterrupted`). The job
+    may well still be running on the fleet -- which is exactly why this is
+    not a ``SimError``: the sweep reports what it knows instead of claiming
+    the run failed."""
+    from .sim_remote import _unrun_corner_report
+
+    return [
+        _unrun_corner_report(
+            point,
+            measurements_spec,
+            "batch_job_interrupted"
+            if isinstance(exc, BatchJobInterrupted)
+            else "batch_poll_timeout",
+            message=str(exc),
+        )
+        for point in corner_points
+    ]

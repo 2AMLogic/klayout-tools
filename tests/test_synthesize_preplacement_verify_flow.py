@@ -64,6 +64,7 @@ class _Flow:
         self.dir = directory
         self.liberty = str(directory / "tiny.lib")
         self.original = directory / "top_synth.v"
+        self.repair_input = self.original
         self.candidate = directory / "top_preplacement.pending.v"
         self.violators = directory / "preplacement_repair.rpt"
         Path(self.liberty).write_text(_LIBERTY)
@@ -77,6 +78,18 @@ class _Flow:
         # The export each repeat run writes; None writes nothing.
         self.repeats = {1: self.candidate.read_text(), 2: self.candidate.read_text()}
         monkeypatch.setattr(verify, "run_equiv", self._run_equiv)
+        monkeypatch.setattr(verify, "_write_flat_netlist", self._flat_reference)
+        # Reading macro declarations is Yosys too (test_..._drivers.py runs it).
+        monkeypatch.setattr(verify, "_declared_directions", lambda *args: {})
+
+    def _flat_reference(self, source, top, suffix, command):
+        assert (source, suffix, command) == (
+            self.repair_input,
+            "original",
+            "splitnets -ports",
+        )
+        self.events.append("reference")
+        return self.repair_input
 
     def _run_equiv(self, request_path, *, timeout_s):
         self.events.append("proof")
@@ -90,10 +103,7 @@ class _Flow:
         self.sessions[stage] = SimpleNamespace(
             netlist=netlist, commands=repair_commands, threads=threads
         )
-        if stage == "original":
-            flat = repair_commands[0].removeprefix("write_verilog ")
-            Path(flat).write_text(self.original.read_text())
-        elif stage in _METRICS:
+        if stage in _METRICS:
             metrics = verify.session_files(netlist.parent, stage)[2]
             values = _METRICS[stage].copy()
             if not (self.dir / "preplacement_sinks.txt").read_text().splitlines():
@@ -108,6 +118,7 @@ class _Flow:
             "run_session": self.run_session,
             "repair_commands": lambda export: [f"set candidate {export}"],
             "original": self.original,
+            "repair_input": self.repair_input,
             "candidate": self.candidate,
             "violators": self.violators,
             "libraries": [self.liberty],
@@ -171,7 +182,7 @@ def test_unrelated_constant_polarity_cannot_change(flow, old, new):
     flow.events.clear()
     with pytest.raises(SynthesizeError, match=r"constant.*u_pad/B"):
         flow.run()
-    assert flow.events == ["original"]
+    assert flow.events == ["reference"]
 
 
 @pytest.mark.parametrize(
@@ -319,7 +330,7 @@ def test_every_check_runs_cheapest_first_and_is_reported(flow):
 
     # The comparison and the proof come before the timing runs and the repeats.
     assert flow.events == [
-        "original",
+        "reference",
         "proof",
         "baseline",
         "candidate",
@@ -380,7 +391,7 @@ def test_a_damaged_export_fails_before_the_proof_and_every_analysis(flow):
     flow.candidate.write_text(_verilog(damaged))
     with pytest.raises(SynthesizeError, match="changed connections beyond inserting"):
         flow.run()
-    assert flow.events == ["original"]
+    assert flow.events == ["reference"]
 
 
 @pytest.mark.parametrize(
@@ -420,21 +431,21 @@ def test_a_proof_that_does_not_pass_stops_before_any_timing_analysis(
     flow.verdict = verdict
     with pytest.raises(SynthesizeError, match=message):
         flow.run()
-    assert flow.events == ["original", "proof"]
+    assert flow.events == ["reference", "proof"]
 
 
 def test_an_unwritable_proof_request_is_a_refusal_not_a_crash(flow):
     (flow.dir / "preplacement_equiv").write_text("a file where a directory goes")
     with pytest.raises(SynthesizeError, match="could not be completed"):
         flow.run()
-    assert flow.events == ["original"]
+    assert flow.events == ["reference"]
 
 
 def test_an_unwritable_sink_list_is_a_refusal_not_a_crash(flow):
     (flow.dir / "preplacement_sinks.txt").mkdir()
     with pytest.raises(SynthesizeError, match="could not write the sink list"):
         flow.run()
-    assert flow.events == ["original", "proof"]
+    assert flow.events == ["reference", "proof"]
 
 
 @pytest.mark.parametrize("threads", [1, 2])

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -13,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from .equiv_errors import EquivError
+from .equiv_opaque_parameters import CUT_FIELD
 from .equiv_stage import write_stage_record
+from .equiv_yosys import OPAQUE_CUT_READY
 from .output_lock import CODE_LOCKED, OutputLockError, hold_output_dir
 from .output_lock_details import lock_details
 
@@ -34,6 +38,41 @@ def _copy_atomically(source: Path, target: Path) -> None:
     scratch = target.with_name(f".{target.name}.tmp")
     shutil.copyfile(source, scratch)
     os.replace(scratch, target)
+
+
+#: Strip directories up to the first basename with a Yosys location suffix
+#: (e.g. ``$add$/work$20dir/top.v:6$2``). A dollar within the path can
+#: be literal or encode a byte such as a space ($20) or a tab ($09).
+_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/"]*/)*?(?=[^\s/"]*:\d+\$)')
+# Flatten preserves the original module and cell locations on $scopeinfo cells.
+_RTLIL_LOCATION_RE = re.compile(r"\s*attribute \\(?:src|module_src|cell_src) ")
+
+
+def publish_cut_design(path: str, output_dir: str, label: str) -> tuple[str, str]:
+    """Move a validated design to a name taken from its content, so the proof
+    stages and the resume fingerprint refer to exactly this one.
+
+    The digest ignores source-location attributes and source directories: the
+    same request checked out elsewhere must still resume.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+        text = "\n".join(
+            _RTLIL_DIR_RE.sub("", line)
+            for line in lines
+            if not _RTLIL_LOCATION_RE.match(line)
+        )
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        published = os.path.join(
+            output_dir, f"{OPAQUE_CUT_READY}_{label}_{digest[:16]}.il"
+        )
+        os.replace(path, published)
+    except (OSError, ValueError) as exc:
+        raise EquivError(
+            f"{CUT_FIELD} could not keep the validated {label} design: {exc}"
+        ) from exc
+    return published, digest
 
 
 class ProofWorkspace:
