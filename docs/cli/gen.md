@@ -1552,8 +1552,10 @@ drawn with:
 `f6eeac7d`, KLayout 0.30.12, run 2026-12-21, `--deck-var threads=2`) the
 default `generic` cell (width omitted; six units; also at `rows` 3), the folded
 `length_um: 10`, `width_um: 0.8`, `num: 4`, `rows: 2`, `dummy: 0` cell report
-no `PRES.*`, `PP.9` or `SB.*` violation. A `width_um` below `0.8` on `generic` is **not** refused or widened: the unit is
-drawn as requested, `warnings[]` names `PRES.1`, and the deck reports `PRES.1`
+no `PRES.*`, `PP.9` or `SB.*` violation; the curated deck checks the `PRES.*`
+rules itself since issue #11191 and reports none on the same cells (see
+[`klt drc`](drc.md)). A `width_um` below `0.8` on `generic` is **not** refused or widened: the unit is
+drawn as requested, `warnings[]` names `PRES.1`, and both decks report `PRES.1`
 once per unit.
 
 **gf180mcu high-sheet flavours — the native `HRES` stack (issue #10214).**
