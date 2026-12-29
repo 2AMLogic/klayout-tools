@@ -319,6 +319,38 @@ def test_checkpoint_naming_this_request_is_reused_without_a_second_read(
     assert _block(report)["asserted_units"] == []
 
 
+def test_skip_saved_in_an_old_checkpoint_is_not_judged_as_a_result(
+    tmp_path, monkeypatch
+):
+    """An old checkpoint may hold a skipped corner; it is no result to keep."""
+    fleet, path, artifacts, shard_map = _old_run(tmp_path, monkeypatch, checkpoint=True)
+    unit = _units(shard_map, 0)[0]
+    skip = [{"code": "budget_exceeded", "severity": "error", "message": "skipped"}]
+    _edit(
+        artifacts / "checkpoint.json",
+        lambda d: d["completed"][unit].update(diagnostics=skip),
+    )
+
+    report = _run(path, artifacts, **ADOPT)
+
+    assert report["status"] == "pass"  # the job's own row for it is taken
+    assert _samples(fleet) == list(range(25, 30))
+
+
+def test_unit_filed_twice_in_an_old_job_report_is_not_reused(tmp_path, monkeypatch):
+    fleet, path, artifacts, shard_map = _old_run(tmp_path, monkeypatch)
+    job_id = _jobs(shard_map)[0]
+    unit = _units(shard_map, 0)[0]
+    report = json.loads(fleet.runner.outputs_by_job[job_id]["report.json"])
+    report["corners"].append(report["corners"][0])
+    fleet.runner.outputs_by_job[job_id] = {"report.json": json.dumps(report)}
+
+    result = _run(path, artifacts, **ADOPT)
+
+    assert unit not in _block(result)["asserted_units"]
+    assert unit in [u["corner_id"] for u in _block(result)["unverified_units"]]
+
+
 def test_failed_read_of_a_job_keeps_its_checkpointed_units(
     tmp_path, monkeypatch, capsys
 ):
