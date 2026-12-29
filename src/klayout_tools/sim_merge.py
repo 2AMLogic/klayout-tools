@@ -383,13 +383,29 @@ def merge_reports(manifest_path: str, report_paths: list[str]) -> dict[str, Any]
     return _merge(manifest, reports)
 
 
+def _all_summarised(reports: list[dict[str, Any]]) -> bool:
+    """Whether every shard's ``coverage`` is a summarised block (issue #11820).
+
+    The merged block is rebuilt from the union of the shards' corners, so a
+    summarised shard is accepted like any other; the form is kept only when
+    every shard asked for it, and a mixed set falls back to the complete
+    per-corner rows rather than dropping evidence one shard recorded.
+    """
+    return all(
+        isinstance(r.get("coverage"), dict) and "summary" in r["coverage"]
+        for r in reports
+    )
+
+
 def _merge(manifest: dict[str, Any], reports: list[dict[str, Any]]) -> dict[str, Any]:
     sim_artifact_paths.align_shard_outdirs(reports)
     corners = [copy.deepcopy(c) for r in reports for c in r["corners"]]
     specs = _measurement_specs(reports[0])
 
     measurements = sim_report_rollup.rollup_measurements(specs, corners, None)
-    coverage = sim_report_rollup.build_coverage(measurements, corners)
+    coverage = sim_report_rollup.build_coverage(
+        measurements, corners, summarise=_all_summarised(reports)
+    )
     graded = sim_report_rollup.grade_corners(corners, measurements, coverage)
 
     merged: dict[str, Any] = copy.deepcopy(reports[0])

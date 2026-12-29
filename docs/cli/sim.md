@@ -15531,7 +15531,11 @@ parameters (`AGAUSS`/`GAUSS` calls, e.g. sky130's `mc_mm_switch`/
 
 Each sample is reported as its own `corners[]` entry (raw, per-sample
 values), *and* reduced to a per-measurement statistical verdict under
-`measurements[].monte_carlo` — see "Monte Carlo statistics" below.
+`measurements[].monte_carlo` — see "Monte Carlo statistics" below. The
+`coverage` block lists one checked identity per sample and bound; a large
+`n` that will be kept as committed evidence can fold them with
+`options.summarise_coverage` — see
+[Summarised coverage for large sample sets](#summarised-coverage-for-large-sample-sets-optionssummarise_coverage-11820).
 
 - **`monte_carlo.n`** (integer, required) — number of samples per expanded
   corner point. Must be a positive integer.
@@ -18045,6 +18049,63 @@ It waives only "nothing was checked": a corner `error` (including
 is computed client-side after the corners are collected, so the option
 behaves the same on the `batch` and `remote` backends.
 
+### Summarised coverage for large sample sets (`options.summarise_coverage`, [#11820](https://github.com/2AMLogic/klayout-tools/issues/11820))
+
+The `coverage` block lists one `checked` identity per corner x measurement x
+applied bound (`limit:[corner_index, corner_id, name, key]`). A Monte Carlo
+run reports each sample as its own corner, so an `n: 1000` request of one
+corner with 30 two-sided measurements emits 60,000 identities — a 3 MB
+block, several times the rest of the report's metadata. A harness that keeps
+the envelope as committed evidence can fold those rows with
+`options.summarise_coverage: true` (boolean, default `false`):
+
+```json
+{ "monte_carlo": {"n": 1000, "seed": 20260801, "vary": "mismatch"},
+  "options": {"summarise_coverage": true} }
+```
+
+Every per-corner row is replaced by one **group** row per `(measurement,
+bound, outcome)` — the aggregate identities the
+[coverage contract](../coverage-contract.md#summarised-sample-groups-issue-11820)
+already allows — and the block gains a `summary` object with the unit totals
+the groups stand for:
+
+| Unsummarised | Summarised | Meaning |
+|---|---|---|
+| `limit:[k,"tt/1.80V/27C/mc0","vout","max"]` (one per sample) | `limit_group:["vout","max"]` in `checked` | the bound was applied at **at least one** sample |
+| the same id in `skipped` with a `reason` (one per sample) | `{"id": "limit_group:[\"vout\",\"max\",\"not_reached\"]", "reason": "not_reached", "count": 39}` | 39 samples did not check it, for that reason |
+| `measurement:[k,"…","vout"]/observation`, `…/limits` | `measurement_group:["vout"]/observation`, `measurement_group:["vout","characterization_without_limits"]/limits` | a no-limit characterisation, folded the same way |
+| `corner:[k,"…"]/waveform_capture` | `corner_group:[]/waveform_capture` | a capture-only run |
+
+A checked group carries no count (the common contract allows `count` only on
+`skipped`/`inapplicable` records), so `summary.checked_units`,
+`summary.skipped_units` and `summary.inapplicable_units` hold the totals —
+exactly `checked.length`, `skipped.length` and `inapplicable.length` of the
+unsummarised block for the same run. A skip record's identity ends in its
+reason so two reasons on one group stay distinct. Grid-wide rows (a `derive`
+group's `derived_limit:…`, a `probit_sigma` grid bound, the empty-matrix
+skip) are never per-corner and pass through unchanged. For the n=1000 run
+above the block is ~2 kB whatever `n` is: only the digit count of
+`corners_simulated` and `summary.checked_units` tracks the sample count.
+
+What does **not** change between the forms: `status`, the exit code,
+`nothing_checked`, `nothing_checked_reasons`, `known`, `corners_simulated`,
+`measurements_declared`, `measurements_with_limits`, `unrecognized_limit_keys`
+— the common rollup rule reads the same `checked`/`skipped`/`inapplicable`
+*shape*, so a run with every sample errored is still `not_checked`/`error`
+with its reasons, and a run with some samples unchecked is still
+`pass_partial`. `klt signoff` credits a bound from a summarised block only
+when its group is in `checked` **and** no sample skipped it — the same two
+facts it reads from the per-corner identities. `klt sim-merge` accepts
+summarised shards and keeps the form when every shard has it (a mixed set
+falls back to per-corner rows); `--regrade` rebuilds its own block and
+`--check` compares like with like. `environment.remote.corner_ids` is left
+as is: it is ~24 kB at n=1000, it is the evidence the `--resume`
+model-library comparison lists per library
+([rule](#resume-models-lib-reuse)), and `corners[]` itself is far larger.
+Any request may set the option; a request that does not is unchanged, and a
+non-boolean value is a request error (exit 1).
+
 ### Complex-valued (`ac`/`sp`) rawfiles
 
 An `ac`/`sp` rawfile declares `Flags: complex` in its header, and ngspice
@@ -18925,6 +18986,11 @@ unavailable measurement values, null bounds, and unrecognized limit keys
 are explicit skips. Only `min` and `max` are applied. A typo such as
 `{"maximum": 1.8}` cannot count as an applied bound. Partial valid bounds
 and skipped bounds remain distinguishable by identity.
+
+By default the block is per corner, so a large Monte Carlo run's grows with
+every sample; `options.summarise_coverage` folds it into sample groups
+without changing anything below — see
+[Summarised coverage for large sample sets](#summarised-coverage-for-large-sample-sets-optionssummarise_coverage-11820).
 
 `klt signoff` does not count an envelope with `measurements_declared > 0` and
 `measurements_with_limits == 0` as passing corner-verification evidence
