@@ -19,7 +19,7 @@ from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools import pdk
 from klayout_tools.extract import run_extract
 from klayout_tools.gen import generate
-from klayout_tools.gen_compose import compose
+from klayout_tools.gen_compose import GenComposeError, compose
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
@@ -131,3 +131,43 @@ def test_compose_refines_a_lef_grid_block_onto_the_finfet_deck_grid(tmp_path):
         )
     ).bbox()
     assert box == kdb.Box(0, 0, 20000, 20000)
+
+
+def test_compose_refuses_a_refinement_that_would_wrap_a_coordinate(tmp_path):
+    """A lone 10 um block on the 0.001 grid still enters the x4 refinement for
+    asap7. Its far-off child coordinates would not fit once scaled, although
+    the opposite displacement keeps the block itself near the origin."""
+    root = tmp_path / "install"
+    _asap7_install_with_lef_dbu(root)
+    block = kdb.Layout()
+    block.dbu = 0.001
+    top = block.create_cell("macro_top")
+    child = block.create_cell("far_child")
+    child.shapes(block.layer(67, 20)).insert(
+        kdb.Box(600_000_000, 0, 600_010_000, 10_000)
+    )
+    offset = kdb.Trans(kdb.Vector(-600_000_000, 0))
+    top.insert(kdb.CellInstArray(child.cell_index(), offset))
+    macro_gds = str(tmp_path / "macro.gds")
+    block.write(macro_gds)
+    composed = tmp_path / "composed.gds"
+
+    with pytest.raises(GenComposeError) as excinfo:
+        compose(
+            {
+                "pdk": {"variant": "asap7A", "root": str(root)},
+                "blocks": [
+                    {
+                        "id": "macro",
+                        "cell": {"gds_path": macro_gds, "cell_name": "macro_top"},
+                    }
+                ],
+                "placement": {"strategy": "row", "order": ["macro"]},
+                "options": {"cell_name": "composed_0", "output": str(composed)},
+            }
+        )
+
+    message = str(excinfo.value)
+    assert "block 'macro'" in message and macro_gds in message, message
+    assert "signed 32-bit limit" in message, message
+    assert not composed.exists()

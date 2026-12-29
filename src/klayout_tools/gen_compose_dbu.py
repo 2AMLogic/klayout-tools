@@ -248,9 +248,11 @@ def _extent_corners(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
             yield what, box.p2
 
 
-def _stored_scalars(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
-    """Each path's width and end extensions and each text's size across
-    ``cells``, as a ``(value, 0)`` point, with a description of it."""
+def _stored_shape_values(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
+    """Each path's centerline points, width and end extensions and each
+    text's size across ``cells``, with a description of it (a scalar comes as
+    a ``(value, 0)`` point). A negative end extension leaves a centerline
+    point outside the outline, so no bounding box covers the points."""
     import klayout.db as kdb
 
     flags = kdb.Shapes.SPaths | kdb.Shapes.STexts
@@ -263,6 +265,8 @@ def _stored_scalars(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
                     yield f"a text size {where}", kdb.Point(shape.text.size, 0)
                     continue
                 path = shape.path
+                for point in path.each_point():
+                    yield f"a path point {where}", point
                 for value in (path.width, path.bgn_ext, path.end_ext):
                     yield f"a path width or extension {where}", kdb.Point(value, 0)
 
@@ -274,15 +278,15 @@ def assert_scale_fits(layout: Any, top_cell: Any, factor: int) -> None:
 
     Each cell is measured in its own coordinates: a far-off child can sit
     under an opposite displacement, so the top cell's bounding box alone does
-    not bound what is stored. ``Layout.transform`` also scales path widths,
-    extensions and text sizes, which an outline does not bound, so those are
-    measured too."""
+    not bound what is stored. ``Layout.transform`` also scales path points,
+    widths, extensions and text sizes, which an outline does not bound, so
+    those are measured too."""
     limit = MAX_DBU_FACTOR // factor
     cells = _reachable_cells(layout, top_cell)
     for what, point in chain(
         _instance_vectors(layout, cells),
         _extent_corners(layout, cells),
-        _stored_scalars(layout, cells),
+        _stored_shape_values(layout, cells),
     ):
         if max(abs(point.x), abs(point.y)) > limit:
             raise DbuReconcileError(
@@ -330,7 +334,8 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
     rescale warning.
 
     ``src_layout.dbu > target_dbu`` (#1514's refinement direction) scales
-    integer coordinates *up* by the exact integer ratio -- always lossless.
+    integer coordinates *up* by the exact integer ratio -- lossless as long as
+    every scaled value fits, which :func:`assert_scale_fits` checks first.
     ``src_layout.dbu < target_dbu`` (#5721's coarsening direction) divides
     coordinates, which is exact only when every coordinate is already a
     multiple of the ratio: :func:`_assert_grid_exact` measures the whole
@@ -358,6 +363,7 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
                 f"cannot be refined: factor {ratio} exceeds the signed 32-bit "
                 f"limit of {MAX_DBU_FACTOR}"
             )
+        assert_scale_fits(src_layout, top_cell, ratio)
         import klayout.db as kdb
 
         src_layout.transform(kdb.ICplxTrans(float(ratio)))

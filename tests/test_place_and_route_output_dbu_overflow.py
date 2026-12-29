@@ -145,3 +145,28 @@ def test_refinement_measures_stored_values_no_outline_bounds(shape, what):
         _refine_dbu(layout, top, 2, 0.001)
 
     assert layout.dbu == pytest.approx(0.001)
+
+
+def test_refinement_measures_path_points_outside_the_drawn_outline():
+    """A negative end extension puts the stored endpoint past everything the
+    path draws: the outline fits under the factor, the endpoint does not."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("top")
+    child = layout.create_cell("child")
+    points = [kdb.Point(536_870_000, 0), kdb.Point(536_872_000, 0)]
+    child.shapes(layout.layer(*_METAL1)).insert(kdb.Path(points, 10, 0, -1200))
+    offset = kdb.Trans(kdb.Vector(-536_870_000, 0))
+    top.insert(kdb.CellInstArray(child.cell_index(), offset))
+    box = child.bbox()
+    assert box.right == 536_870_800  # x4 still fits; the endpoint's does not
+
+    with pytest.raises(
+        PlaceAndRouteError,
+        match=r"a path point on layer 34/0 in cell 'child' carries coordinate "
+        r"\(536872000, 0\)",
+    ):
+        _refine_dbu(layout, top, 4, 0.001)
+
+    assert layout.dbu == pytest.approx(0.001)
+    assert child.bbox() == box
