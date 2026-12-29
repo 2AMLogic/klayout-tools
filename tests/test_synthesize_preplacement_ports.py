@@ -49,3 +49,29 @@ def test_a_buffer_driving_the_input_port_fails(tmp_path):
 def test_a_changed_port_direction_fails(tmp_path):
     with pytest.raises(SynthesizeError, match="changed the direction of port 'y'"):
         _check(tmp_path, "assign y = a;", direction="inout", violations=())
+
+
+def test_macro_inout_can_drive_a_buffer_tree(tmp_path):
+    liberty = tmp_path / "tiny.lib"
+    liberty.write_text(
+        _LIBERTY.rstrip().removesuffix("}")
+        + "cell (pad) { pin (IO) { direction : inout; } } }"
+    )
+    library = Library([str(liberty)])
+    netlists = []
+    for name, connection in (
+        ("before", "assign y = n;"),
+        ("after", "buf_1 b (.A(n), .X(y));"),
+    ):
+        path = tmp_path / f"{name}.v"
+        path.write_text(
+            "module top(y); output y; wire n; pad p (.IO(n)); "
+            + connection
+            + " endmodule\n"
+        )
+        flat = read_flat_netlist(path, library)
+        assert all(flat.reaching_drivers().values())
+        netlists.append(flat)
+
+    diff = check_repair(*netlists, library, ["p/IO"])
+    assert diff.summary["connectivity"]["inserted_buffers"] == 1
