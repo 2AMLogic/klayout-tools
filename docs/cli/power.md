@@ -590,11 +590,18 @@ shapes, not guarantees:
 
 | Shape | Measured error |
 |---|---|
-| T junction, 45° tap | +3 % to +5 % |
+| 45° tap, current passing straight along the rail | +1 % to +3 % |
+| 45° tap, current turning into the tap by 45° | +3 % to +14 % (larger for a narrower tap) |
+| 45° tap, current turning back into the tap (by 135°) | +22 % to +25 % |
 | 45° taper between two widths | +3 % to +16 % (larger with the width ratio) |
 | Corner whose runs are only as long as the width | up to +17 % |
 | Wide pad, short wide stub or chamfered end face | −5 % to +2 % |
-| A piece about as short as it is wide, with obliquely cut ends | up to +40 % against equipotential end faces |
+| A piece about as short as it is wide, with obliquely cut ends | up to +42 % against equipotential end faces |
+
+A junction is solved as its centreline estimate, which is longer than the path
+the current takes through it: the tap figures err high (more droop), like the
+rectangle mesh at a T (about +10 % for a narrow 90° stem). Do not read the 1 %
+bound into a branched net's droop.
 
 Runs shorter than the width can also miss the centreline estimate (−10 % was
 seen on a sub-width stub after a right-angle turn).
