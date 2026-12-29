@@ -1,9 +1,9 @@
 """What the client does once it has read a state of a shard's job (issue
 #10670). Such a job was launched and is paid for: a map entry left
-``launching`` is later waited out as never started and its units submitted
-again, and so is a job replaced because re-attaching to it failed. The
-``--resume`` harvest, the dispatch's poll, the partial-attach probe and the
-lost-shard probe all apply the rules here."""
+``launching`` whose job was never seen is launched again under its own id
+once its launch can no longer land, and so is a job replaced because
+re-attaching to it failed. The ``--resume`` harvest, the dispatch's poll, the
+partial-attach probe and the lost-shard probe all apply the rules here."""
 
 from __future__ import annotations
 
@@ -59,8 +59,7 @@ def publish_shard_map(
                 f"may still be running, but {path} could not record it as "
                 f"launched: {exc}. Before any further --resume, make the "
                 'file writable and, in this job\'s entry, set "state" to '
-                f'"launched" and "{sim_batch_shard_map.UNSTARTED_WAITED_FIELD}"'
-                " to null; an unedited map can submit its units again",
+                '"launched"; an unedited map can launch its job again',
                 code=BATCH_LAUNCH_RECORD_CODE,
             ) from exc
 

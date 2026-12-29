@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -165,6 +164,7 @@ def _force_exact(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_array_of_squares_is_scanned_by_klayout_not_shape_by_shape(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reverse: bool
 ) -> None:
+    """Check native routing in both input orders. The benchmark measures speed."""
     files = [
         _write(_array(dbu), tmp_path / f"{i}.gds")
         for i, dbu in enumerate((0.001, 0.0005))
@@ -455,30 +455,6 @@ def test_cells_outside_the_roots_do_not_decide_the_route() -> None:
     assert exact_placement_layers(layout, [top]) == ExactLayers(
         {layout.layer(5, 0), layout.layer(6, 0)}, set()
     )
-
-
-def test_the_native_scan_is_several_times_faster_than_the_exact_placement(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The regression this issue records: a ratio, so a slow host still passes."""
-    files = [
-        _write(_array(dbu), tmp_path / f"{i}.gds")
-        for i, dbu in enumerate((0.001, 0.0005))
-    ]
-
-    def run() -> dict:
-        return diff_report(*files, flattened=True)
-
-    assert run()["equivalent"] is True  # warm-up
-    start = time.monotonic()
-    run()
-    native = time.monotonic() - start
-    _force_exact(monkeypatch)
-    start = time.monotonic()
-    run()
-    exact = time.monotonic() - start
-    # Measured five times and more; half is a floor that still catches the regression.
-    assert exact > 2 * native
 
 
 def test_the_benchmark_script_reports_the_three_passes() -> None:

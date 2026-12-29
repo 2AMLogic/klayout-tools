@@ -33,10 +33,12 @@ def _spec(tmp_path, *, wire="wire", **net_fields):
     return str(path)
 
 
-def _layout(tmp_path, *, severed, bridge=False, other_label=False):
+def _layout(tmp_path, *, severed, bridge=False, other_label=False, gate=False):
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
+    if gate:
+        top.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 20, 20, 22))
     wire = top.shapes(layout.layer(2, 0))
     wire.insert(kdb.Box(0, 10, 20, 12))  # Independent unlabelled wire
     wire.insert(kdb.Box(0, 0, 5 if severed else 20, 2))
@@ -123,21 +125,110 @@ def test_invalid_footprint(tmp_path, value):
         validate_erc_spec(_spec(tmp_path, expected_conductor_boxes=value))
 
 
-@pytest.mark.parametrize(
-    "conflict",
-    [
-        {"roles": ["wire"]},
-        {"unlabelled_allowed_boxes": []},
-        {"unlabelled_allow_device_connected": False},
-        {"extractor_global": True},
-    ],
-)
-def test_footprint_conflicts(tmp_path, conflict):
+def test_footprint_conflicts_with_extractor_global(tmp_path):
     spec = _spec(
-        tmp_path, expected_conductor_boxes={"wire": [[0, 0, 1, 1]]}, **conflict
+        tmp_path,
+        expected_conductor_boxes={"wire": [[0, 0, 1, 1]]},
+        extractor_global=True,
     )
     with pytest.raises(ErcError, match="expected_conductor_boxes"):
         validate_erc_spec(spec)
+
+
+@pytest.mark.parametrize(
+    "exclusion",
+    [
+        {"unlabelled_allowed_boxes": [[0, 0, 1, 1]]},
+        {"unlabelled_allow_device_connected": True},
+    ],
+)
+def test_footprint_does_not_stand_in_for_roles(tmp_path, exclusion):
+    spec = _spec(
+        tmp_path, expected_conductor_boxes={"wire": [[0, 0, 1, 1]]}, **exclusion
+    )
+    with pytest.raises(ErcError, match=r"needs a non-empty nets\[\].roles"):
+        validate_erc_spec(spec)
+
+
+#: The whole severed wire, in micrometres.
+_FOOTPRINT = {"wire": [[0, 0, 0.020, 0.002]]}
+
+#: A carve-out over the independent wire of :func:`_layout`.
+_CARVE_OUT = [[0, 0.010, 0.020, 0.012]]
+
+
+@pytest.mark.parametrize(
+    ("carve_out", "gating_islands"), [([], 2), (_CARVE_OUT, 1)], ids=["raw", "carved"]
+)
+def test_severed_fragment_is_graded_by_both_checks(tmp_path, carve_out, gating_islands):
+    spec = _spec(
+        tmp_path,
+        roles=["wire"],
+        unlabelled_allowed_boxes=carve_out,
+        expected_conductor_boxes=_FOOTPRINT,
+    )
+    report = run_erc(_layout(tmp_path, severed=True), spec)
+    findings = {f["rule"]: f for f in report["erc_findings"]}
+    assert len(findings) == len(report["erc_findings"]) == 3
+    assert findings["erc.missing_conductor"]["bbox"] == {
+        "left": 5,
+        "bottom": 0,
+        "right": 6,
+        "top": 2,
+    }
+    assert findings["erc.unreachable_conductor"]["bbox"] == {
+        "left": 6,
+        "bottom": 0,
+        "right": 20,
+        "top": 2,
+    }
+    assert len(findings["erc.unlabelled_conductor"]["islands"]) == gating_islands
+    # The raw measurement is not narrowed by the carve-out.
+    assert report["nets"][0]["unlabelled_islands"] == 2
+    assert report["nets"][0]["unlabelled_allowed_islands"] == 2 - gating_islands
+
+
+@pytest.mark.parametrize(
+    "ownership",
+    [
+        {"roles": ["wire"]},
+        {"roles": ["wire"], "unlabelled_allowed_boxes": _CARVE_OUT},
+        {"roles": ["wire", "gate"], "unlabelled_allow_device_connected": True},
+    ],
+    ids=["roles", "allowed_boxes", "device_connected"],
+)
+@pytest.mark.parametrize("severed", [False, True])
+def test_combined_entry_is_the_union_of_the_single_key_runs(
+    tmp_path, severed, ownership
+):
+    # The gate shape gives `unlabelled_allow_device_connected` an island to excuse.
+    gds = _layout(tmp_path, severed=severed, gate=True)
+
+    def run(**net_fields):
+        return run_erc(gds, _spec(tmp_path, **net_fields))
+
+    footprint = run(expected_conductor_boxes=_FOOTPRINT)
+    owned = run(**ownership)
+    both = run(expected_conductor_boxes=_FOOTPRINT, **ownership)
+
+    def ordered(findings):
+        return sorted(findings, key=lambda f: json.dumps(f, sort_keys=True))
+
+    assert ordered(both["erc_findings"]) == ordered(
+        footprint["erc_findings"] + owned["erc_findings"]
+    )
+    assert both["nets"] == [
+        {
+            **owned["nets"][0],
+            "expected_conductor_boxes": footprint["nets"][0][
+                "expected_conductor_boxes"
+            ],
+        }
+    ]
+    assert both["provenance"]["net_exclusions"] == owned["provenance"]["net_exclusions"]
+    assert owned["nets"][0]["unlabelled_allowed_islands"] == (
+        0 if list(ownership) == ["roles"] else 1
+    )
 
 
 def test_each_box_must_survive_grid_conversion(tmp_path):
@@ -169,7 +260,8 @@ def test_out_of_range_box_exits_through_the_error_envelope(tmp_path, capsys, ext
     assert "exceeds the layout grid range" in message
 
 
-def test_absent_conductors_report_each_missing_region_by_role(tmp_path):
+@pytest.mark.parametrize("roles", [[], ["wire"]], ids=["footprint", "roles"])
+def test_absent_conductors_report_each_missing_region_by_role(tmp_path, roles):
     layout = kdb.Layout()
     layout.dbu = 0.001
     layout.create_cell("TOP")
@@ -179,7 +271,8 @@ def test_absent_conductors_report_each_missing_region_by_role(tmp_path):
         "wire": [[0, 0, 0.01, 0.01], [0.02, 0, 0.03, 0.01]],
         "bridge": [[0, 0, 0.03, 0.01]],
     }
-    report = run_erc(str(gds), _spec(tmp_path, expected_conductor_boxes=boxes))
+    spec = _spec(tmp_path, roles=roles, expected_conductor_boxes=boxes)
+    report = run_erc(str(gds), spec)
     assert report["nets"][0]["expected_conductor_boxes"] == boxes
     assert report["nets"][0]["matched_islands"] == 0
     assert sorted(

@@ -40,6 +40,7 @@ from .equiv_errors import EquivError
 from .equiv_flatten import flatten_option, separator_checks
 from .equiv_gold_x import ignore_gold_x_checks
 from .equiv_opaque import opaque_cut_checks
+from .equiv_opaque_buffers import recorded_assumptions
 from .equiv_opaque_sources import recorded_input_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_policy import policy_checks
@@ -212,7 +213,7 @@ def _build_report(
     elapsed_s: float,
     counterexample: dict[str, Any] | None,
     diagnostics: list[dict[str, str]],
-    script_path: str,
+    script_path: str | None,
     netlist_path: str,
     log_path: str,
     resume: dict[str, Any] | None = None,
@@ -254,7 +255,8 @@ def _build_report(
         "elapsed_s": elapsed_s,
         "induction_depth": induction_depth,
         "counterexample": counterexample,
-        "diagnostics": diagnostics,
+        # Issue #11734: what the verdict assumed about an opaque cut's wiring.
+        "diagnostics": diagnostics + recorded_assumptions(gold, gate),
         # Issue #11252: what the verdict covered. `stage_coverage` is the
         # sequential engine's stage-1 half once its log exists; `null` for
         # every value a run did not establish.

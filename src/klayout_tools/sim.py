@@ -116,11 +116,11 @@ from . import (
     sim_homotopy,
     sim_injected,
     sim_list_report,
-    sim_mc_frozen_stat,
     sim_mismatch_declarations,
     sim_mismatch_scale,
     sim_mismatch_sensitivity,
     sim_model_bins,
+    sim_model_warnings,
     sim_noise,
     sim_noise_mechanism,
     sim_noise_spectrum,
@@ -133,6 +133,7 @@ from . import (
     sim_probit_sigma,
     sim_report_destination,
     sim_search,
+    sim_search_progress,
     sim_settled,
     sim_slope_band_meas,
     sim_snm_meas,
@@ -174,6 +175,7 @@ from . import sim_environment_report as sim_env_report
 from . import sim_memory_cap as sim_memory_cap
 from . import sim_memory_kill as sim_memory_kill
 from . import sim_netlist_identity as sim_netlist_identity
+from . import sim_on_absent as sim_on_absent
 from . import sim_op_check as sim_op_check
 from . import sim_peak_rss as sim_peak_rss
 from . import sim_post_commands as sim_post_commands
@@ -224,6 +226,7 @@ from .sim_batch_features import (
     worker_ngspice_binary,
 )
 from .sim_batch_hints import attach_runner_hints as _attach_runner_hints
+from .sim_batch_job_identity import submission_scope, submitting
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
@@ -283,6 +286,9 @@ from .sim_corners import _normalize_nodeset_values as _normalize_nodeset_values
 from .sim_corners import (
     validate_nodeset_rules as _validate_nodeset_rules,
 )
+from .sim_coverage_block import build_coverage as _build_coverage
+from .sim_coverage_block import capture_only_requested as _capture_only_requested
+from .sim_coverage_block import summarise_coverage_requested
 from .sim_decks import run_deck_request
 from .sim_diagnostic_patterns import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS
 from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
@@ -297,6 +303,7 @@ from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
     _require_params_echo,
     _require_supply_echo,
     check_ngspice_options_echo,
+    require_on_absent_grade,
 )
 from .sim_engine_version import ENGINE_VERSION_UNMET_CODE as ENGINE_VERSION_UNMET_CODE
 from .sim_engine_version import (
@@ -318,6 +325,9 @@ from .sim_environment_report import (
 )
 from .sim_expr_hint import unsupported_function_hint
 from .sim_expr_log import expr_control_lines
+from .sim_fail_on_diagnostic import (
+    INCONCLUSIVE_DIAGNOSTIC_CODE as INCONCLUSIVE_DIAGNOSTIC_CODE,
+)
 from .sim_memory_cap import MAX_WORKERS_ENV as MAX_WORKERS_ENV
 
 #: Moved to ``sim_mismatch_activity`` (issue #8020) so this module stays
@@ -376,7 +386,6 @@ from .sim_pin_settle import (
     settle_version_pins,
 )
 from .sim_process_legs import attach_process_leg_check
-from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
@@ -665,7 +674,7 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "mismatch_scale_unreached_family",
         # Report-level (top-level `diagnostics[]`, #9441 and #9655); warnings.
         "mc_no_spread",
-        sim_mc_frozen_stat.FROZEN_STAT_CODE,
+        *sim_model_warnings.CODES,
         # Report-level (top-level `diagnostics[]`, issue #6720); a warning.
         "batch_convergence_all_failed",
         # Report-level (`diagnostics[]`, #9463): near-miss supply_v key over
@@ -676,11 +685,6 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
     }
 )
 
-#: The marker diagnostic :func:`_grade_corner` attaches to a corner it graded
-#: ``inconclusive``, naming the ``options.fail_on_diagnostic`` code(s) that
-#: disqualified it (issue #2492) -- so the report says *why* a corner that
-#: produced perfectly good-looking numbers is not being reported as a pass.
-INCONCLUSIVE_DIAGNOSTIC_CODE = "inconclusive"
 INCONCLUSIVE_DIAGNOSTIC_PREFIX = (
     "graded inconclusive: options.fail_on_diagnostic lists "
 )
@@ -699,6 +703,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         INCONCLUSIVE_DIAGNOSTIC_CODE,
         IMPLAUSIBLE_DIAGNOSTIC_CODE,
         MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE,
+        sim_on_absent.UNEVALUATED_DIAGNOSTIC_CODE,  # issue #11903
         sim_homotopy.DC_HOMOTOPY_RECOVERY_CODE,
         WAVEFORM_TOO_LARGE_CODE,
         *sim_waveform_artifact.POST_GRADING_CODES,
@@ -1316,6 +1321,7 @@ def _ngspice_options_card(ngspice_options: dict[str, Any] | None) -> str | None:
 
 
 @output_lock.owns_run
+@submission_scope()
 def run_sim(
     request_path: str,
     *,
@@ -1361,7 +1367,7 @@ def run_sim(
       or graded -- to the selected backend. Same arguments minus the
       corner-only ``budget_s``/``plot_dir``/``fail_fast_probe``/
       ``fail_on_diagnostic``/``pdk_root``/``timeout_s``, ``hosts`` greater
-      than 1, and ``resume`` on ``remote`` or with ``require_pdk_match``:
+      than 1, and ``resume`` on ``remote``:
       all refused by name. See
       :func:`klayout_tools.sim_decks.run_deck_request` and the guide's
       "Pre-composed decks (`decks` requests)" for the deck report's shape.
@@ -1414,9 +1420,9 @@ def run_sim(
       ``status: "inconclusive"``; an unrecognised code raises
       :class:`SimError`. See the guide's
       "Grading a recovered diagnostic as inconclusive".
-    - ``require_pdk_match``: ``batch`` corner and deck-list requests --
-      grade each unit against its worker's PDK revision. See the guide's
-      "Requiring a PDK revision match".
+    - ``require_pdk_match``: ``batch`` corner and deck-list requests -- grade
+      each unit against its worker's PDK revision; an unpinned blocking run
+      with no local stamp is refused. See "Requiring a PDK revision match".
     - ``pdk_root`` (``--pdk-root``): pin the PDK install root like
       ``models.pdk_root``, winning over it (issue #4758).
     - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
@@ -1474,12 +1480,11 @@ def run_sim(
     assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_batch_pdk.apply_request_gate(
-        load_request(request_path), require_pdk_match
+        submitting(load_request(request_path)), require_pdk_match
     )
     if attach_decks is not None:
         request = _select_attach_decks(request, attach_job_id, attach_decks)
-    # Deck dispatch resolves its output root separately so it also has the
-    # original -o spelling the CLI uses for the implicit attach report.
+    # Decks resolve their own root, from the -o spelling an implicit attach uses.
     absolute_artifacts_dir = (
         os.path.abspath(artifacts_dir) if artifacts_dir is not None else None
     )
@@ -1669,11 +1674,9 @@ def _dispatch_deck_request(
             f"unsupported backend '{resolved_backend}'{source} "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    # A deck request's engine is always ngspice (plan_deck_units
-    # enforces it), so the host-default's ngspice-only condition holds. A
-    # single deck is one unit: like a one-corner request it stays local
-    # under a host default rather than waiting on a Spot instance -- unless
-    # a required PDK match (issue #9399) keeps it on batch, or is refused.
+    # Deck engines are always ngspice (plan_deck_units enforces it). A single deck
+    # is one unit, so like a one-corner request it stays local under a host default
+    # (no Spot wait), unless a required PDK match (#9399) keeps or refuses batch.
     resolved_backend = yield_host_default_backend(
         resolved_backend,
         sim_batch_pdk.allow_backend_fallback(
@@ -1712,10 +1715,11 @@ def _dispatch_deck_request(
         resume = attach_job_id is None and bool(
             sim_errors.request_options(request).get("resume")
         )
-    sim_decks_resume.refuse(request, resume, resolved_backend)
+    sim_decks_resume.refuse(resume, resolved_backend)
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
+    sim_batch_pdk.require_expected_stamp(request, submit_only or attach_job_id)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #3625: the `engine_version` pin (issue #3041) applies to decks too
     # -- they run on ngspice just like corners. Local backends are probed
@@ -1828,6 +1832,7 @@ class _ResolvedSimRequest:
     stimulus_lines: Any
     stimulus_signals: Any
     stimulus_by_corner: Any
+    summarise_coverage: bool
     sweep_started: Any
     report_warnings: Any
     threads_per_worker: Any
@@ -2115,6 +2120,7 @@ def _prepare_sim_request(
     capture_only = _capture_only_requested(
         options, want_waveforms=want_waveforms, measurements_spec=measurements_spec
     )
+    summarise_coverage = summarise_coverage_requested(options)
 
     max_workers = max_workers if max_workers is not None else options.get("max_workers")
     if max_workers is not None:
@@ -2368,8 +2374,8 @@ def _prepare_sim_request(
         netlist_path, corner_points, library_context
     )
     report_warnings = _validate_supply_override_targets(*checked)
-    # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
-    report_warnings += sim_mc_frozen_stat.warnings_for(
+    # Issues #9655 and #11914: static model-library checks ride the same list.
+    report_warnings += sim_model_warnings.warnings_for(
         request, request_dir, corner_points, provenance_pdk, repo_root, netlist_path
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
@@ -2569,6 +2575,7 @@ def _prepare_sim_request(
         stimulus_lines=stimulus_lines,
         stimulus_signals=stimulus_signals,
         stimulus_by_corner=stimulus_by_corner,
+        summarise_coverage=summarise_coverage,
         sweep_started=sweep_started,
         report_warnings=report_warnings,
         threads_per_worker=threads_per_worker,
@@ -2608,12 +2615,11 @@ def _run_sim_corners(
     adopt_legacy_fingerprint: bool = False,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
-    """The corner-sweep body of :func:`run_sim` -- every parameter, the
-    request/response contract, and the deck-list dispatch alternative
-    are documented there. Kept as its own function so the deck dispatch
-    in ``run_sim`` adds nothing to this sweep's own complexity budget.
-    ``request`` is ``run_sim``'s already-loaded request, passed through so
-    the request file is read and expanded once per run."""
+    """The corner-sweep body of :func:`run_sim`, which documents every
+    parameter, the request/response contract and the deck-list alternative.
+    Its own function so the deck dispatch adds nothing to this sweep's
+    complexity budget. ``request`` is ``run_sim``'s already-loaded one, so the
+    file is read and expanded once per run."""
     resolved = _prepare_sim_request(
         request_path,
         request=request,
@@ -2634,6 +2640,7 @@ def _run_sim_corners(
         timeout_s=timeout_s,
         dry_run=dry_run,
     )
+    sim_batch_pdk.require_expected_stamp(resolved.request, submit_only or attach_job_id)
     analysis = resolved.analysis
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
     continuing = resolved.resume or attach_job_id is not None
@@ -2694,6 +2701,7 @@ def _run_sim_corners(
     stimulus_lines = resolved.stimulus_lines
     stimulus_signals = resolved.stimulus_signals
     stimulus_by_corner = resolved.stimulus_by_corner
+    summarise_coverage = resolved.summarise_coverage
     sweep_started = resolved.sweep_started
     report_warnings = resolved.report_warnings
     threads_per_worker = resolved.threads_per_worker
@@ -3185,6 +3193,7 @@ def _run_sim_corners(
     corners = sim_batch_resume.reassemble_corners(
         bool(resume), corner_points, corners_new, pre_completed, remote_environment
     )
+    require_on_absent_grade(per_corner_specs, corners, backend)
     _attach_meas_lint(corners, analysis, per_corner_specs)
     engine_version = (
         backend_engine_version
@@ -3305,7 +3314,11 @@ def _run_sim_corners(
 
     grid_stats = sim_probit_sigma.rollup(monte_carlo_stats, corner_points, corners)
     coverage = _build_coverage(
-        measurements_rollup, corners, capture_only=capture_only, grid_stats=grid_stats
+        measurements_rollup,
+        corners,
+        capture_only=capture_only,
+        grid_stats=grid_stats,
+        summarise=summarise_coverage,
     )
     measurements_rollup.extend(grid_stats)
     graded = grade_corners(corners, measurements_rollup, coverage)
@@ -4655,18 +4668,22 @@ def _grade_corner(
     diagnostics: list[dict[str, str]],
     measurement_results: list[dict[str, Any]],
     disqualifying: list[str],
+    absent: Sequence[str] = (),
 ) -> str:
     """One corner's aggregate ``status``: ``error > inconclusive > fail > pass``.
 
-    Engine or measurement errors outrank diagnostic policy. A policy match
-    appends an inconclusive marker, while implausible values already carry an
-    inconclusive measurement status. Both outrank a limit failure. The caller
-    samples ``disqualifying`` before downgrading recovered stepping messages.
+    Engine or measurement errors outrank diagnostic policy. A policy match or
+    an absent ``on_absent: "inconclusive"`` measurement (``absent``, issue
+    #11903) appends an inconclusive marker, while implausible values already
+    carry an inconclusive measurement status. All outrank a limit failure; the
+    caller samples ``disqualifying`` before downgrading recovered stepping.
     """
     if any(d["severity"] == "error" for d in diagnostics) or any(
         m["status"] == "error" for m in measurement_results
     ):
         return "error"
+    if absent:
+        diagnostics.append(sim_on_absent.unevaluated_diagnostic(absent))
     if disqualifying:
         diagnostics.append(
             {
@@ -4676,7 +4693,7 @@ def _grade_corner(
             }
         )
         return _INCONCLUSIVE_STATUS
-    if any(m["status"] == _INCONCLUSIVE_STATUS for m in measurement_results):
+    if absent or any(m["status"] == _INCONCLUSIVE_STATUS for m in measurement_results):
         return _INCONCLUSIVE_STATUS
     if any(m["status"] == "fail" for m in measurement_results):
         return "fail"
@@ -4947,6 +4964,8 @@ def _run_corner(
             output_tail = _prepend_engine_log_error(output_tail, log_text)
             tail_suffix = f"; last output:\n{output_tail}" if output_tail else ""
             if engine_killed_by_signal is not None:
+                phase = sim_search_progress.killed_clause(measurements_spec, log_text)
+                tail_suffix = phase + tail_suffix  # issue #11980
                 diagnostics.append(oom_watch.engine_killed(engine_name, tail_suffix))
                 engine_aborted = True
             classified = _classify_engine_diagnostics(
@@ -4986,16 +5005,12 @@ def _run_corner(
                 engine_aborted = True
 
         # Both engines fold a `.meas`/`.measure` card's name to lower-case in
-        # their own report output (Xyce actually upper-cases, but
-        # `_parse_xyce_measurements` lower-cases its keys to normalize that);
-        # `_parse_engine_measurements` -> `_parse_measurements` for ngspice does
-        # the same, storing keys exactly as the (already lower-cased) log
-        # printed them. `_harvest_measurement_value` folds the requested `name`
-        # to lower-case on a miss for both engines and both measurement forms
-        # (#2546) -- an upper/mixed-case `spice`-form name (e.g. `Vout`) still
-        # harvests even though ngspice's own report prints `vout = ...`. The
-        # *response* below still echoes the caller's original `name` spelling --
-        # only the internal lookup is case-folded.
+        # their own report output (Xyce upper-cases, but
+        # `_parse_xyce_measurements` lower-cases its keys to normalize that).
+        # `_harvest_measurement_value` folds the requested `name` to lower-case
+        # on a miss for both engines and both measurement forms (#2546), so a
+        # `spice`-form `Vout` still harvests from `vout = ...`. The *response*
+        # below still echoes the caller's original `name` spelling.
         measurement_values = _parse_engine_measurements(log_text, engine)
         # Issue #2868: crossings series are read from this corner's own working
         # directory now, before it is cleaned up below -- so the reduced array is
@@ -5151,7 +5166,8 @@ def _run_corner(
                 diagnostics, bool(measurements_spec), analysis["kind"]
             )
 
-        status = _grade_corner(diagnostics, measurement_results, disqualifying)
+        absent = sim_on_absent.unevaluated(measurements_spec, measurement_results)
+        status = _grade_corner(diagnostics, measurement_results, disqualifying, absent)
         diagnostics.extend(sim_homotopy.recovery_diagnostics(engine, log_text))
         diagnostics.extend(  # issues #8317/#11331: outside grading, like the cap
             sim_waveform_artifact.post_grading_diagnostics(
@@ -5447,19 +5463,12 @@ def _ac_sweep_too_few_points(log_text: str) -> bool:
     return bool(rows) and int(rows[-1]) < 2
 
 
-def _is_legitimately_absent(cause: str | None) -> bool:
-    """Whether a value-less ``optional`` measurement is absent data rather than
-    an engine failure: no ngspice ``Error: measure`` reason at all, or the
-    "out of interval" (never crossed) reason."""
-    return cause is None or sim_cause._MEAS_ABSENT_CAUSE_RE.search(cause) is not None
-
-
 def _absent_measurement(
     spec: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """``(result, diagnostic)`` for an ``optional: true`` measurement with no
-    value: ``value``/``margin`` null, ``status: "absent"``, and an
-    info-severity diagnostic. ``limits`` are not evaluated (no pass/fail claim)."""
+    """``(result, diagnostic)`` for an ``optional: true`` measurement with no value:
+    ``value``/``margin`` null, ``status: "absent"``, an info diagnostic; ``limits``
+    are not evaluated. ``on_absent`` decides what that does to the corner (#11903)."""
     name = spec["name"]
     result = {
         "name": name,
@@ -5491,7 +5500,7 @@ def _no_value_measurement(
     ``.meas`` error was tied to this measurement by name (issue #2826)."""
     name = spec["name"]
     cause = meas_errors.get(str(name).lower()) if spec.get("spice") else None
-    if spec.get("optional") is True and _is_legitimately_absent(cause):
+    if spec.get("optional") is True and sim_on_absent.is_legitimately_absent(cause):
         result, diagnostic = _absent_measurement(spec)
         return result, diagnostic, cause is not None
     message = _no_value_message(spec, save_mode=save_mode)
@@ -6996,41 +7005,6 @@ def _parse_measurements(log_text: str) -> dict[str, float]:
     for name in failed:
         values.pop(name, None)
     return values
-
-
-def _capture_only_requested(
-    options: dict[str, Any],
-    *,
-    want_waveforms: bool,
-    measurements_spec: list[dict[str, Any]],
-) -> bool:
-    """Validate and return ``request.options.capture_only`` (issue #3158).
-
-    Absent means ``False``. ``true`` declares "capture the waveforms, check
-    nothing", so it only makes sense for a request that does capture them
-    (``options.waveforms`` or ``--plot``) and declares no measurements --
-    anything else would turn the flag into a general "suppress exit 4"
-    switch for a genuinely unchecked run, so it is a request error.
-    """
-    value = options.get("capture_only", False)
-    if not isinstance(value, bool):
-        raise SimError(
-            f"request.options.capture_only must be a boolean (got {value!r})"
-        )
-    if not value:
-        return False
-    if not want_waveforms:
-        raise SimError(
-            "request.options.capture_only requires options.waveforms: true "
-            "(or --plot): there is nothing to capture otherwise"
-        )
-    if measurements_spec:
-        raise SimError(
-            "request.options.capture_only conflicts with a non-empty "
-            "`measurements` list: declare measurements to be checked, or "
-            "none to capture waveforms only"
-        )
-    return True
 
 
 # --------------------------------------------------------------------------- #

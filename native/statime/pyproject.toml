@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "klt-statime-native"
 version = "0.1.0"
 description = "Compiled pyo3 extension backing klt synthesize's integrated timing report (2AMLogic/klayout-tools, issue #925) -- not published standalone"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 classifiers = ["Programming Language :: Rust"]
 

@@ -256,11 +256,16 @@ def _print_counterexample(counterexample: dict | None) -> None:
 
 def _print_artifacts(artifacts: dict) -> None:
     print()
-    print(f"script: {artifacts['script_path']}")
+    if artifacts["script_path"]:
+        print(f"script: {artifacts['script_path']}")
+    elif artifacts.get("transition_script_path"):
+        print(f"transition script: {artifacts['transition_script_path']}")
     if artifacts["netlist_path"]:
         print(f"netlist: {artifacts['netlist_path']}")
     if artifacts["log_path"]:
         print(f"log: {artifacts['log_path']}")
+    elif artifacts.get("transition_log_path"):
+        print(f"transition log: {artifacts['transition_log_path']}")
     if artifacts.get("stage2_script_path"):
         print(f"stage2 script: {artifacts['stage2_script_path']}")
     if artifacts.get("stage2_log_path"):

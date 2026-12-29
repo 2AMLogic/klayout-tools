@@ -34,6 +34,9 @@ import klayout_tools
 #: Where the package may write to ``sys.stderr`` or hand it on, by module and
 #: enclosing function, and what keeps each safe once the reader has gone.
 _GUARDED = {
+    ("_bounded_call.py", "_flush_std_streams"): (
+        "only flushes before fork; silences a broken pipe and drops other flush errors"
+    ),
     ("_broken_pipe.py", "ensure_stderr"): "opens the null device for a missing stderr",
     ("_broken_pipe.py", "print_diagnostic"): "writes inside ignore_closed_stderr",
     ("_broken_pipe.py", "print_best_effort"): (
@@ -46,6 +49,8 @@ _GUARDED = {
     ("_c_stdout.py", "native_stdout_to_stderr"): "copies inside ignore_closed_stderr",
     # Stdlib-only so a chip repo can vendor the file: it inlines the remedy.
     ("artifact_verify.py", "_stderr_line"): "silences stderr on EPIPE",
+    # Stdlib-only because the job command embeds the program's source.
+    ("_deck_thread_pin_program.py", "_stderr_line"): "silences stderr on EPIPE",
     ("cli/_error_envelope.py", "write_error"): "writes inside ignore_closed_stderr",
     ("cli/parser.py", "_no_subcommand_handler._handler"): (
         "DocArgumentParser._print_message prints inside ignore_closed_stderr"

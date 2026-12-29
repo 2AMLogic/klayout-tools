@@ -110,6 +110,30 @@ def _validate_resistance_graph_r_cut(
         )
 
 
+def _validate_exclude_mom_cap_metal(
+    exclude: Any, *, parasitics: Any, mom_net: Any, resistance_graph: Any
+) -> None:
+    """``--parasitics-exclude-mom-cap-metal`` (issue #11794) edits the lumped-RC
+    pass's geometry, so it needs ``--parasitics`` and refuses the two options
+    that read a net's full drawn metal themselves."""
+    if not exclude:
+        return
+    flag = "--parasitics-exclude-mom-cap-metal"
+    if not parasitics:
+        raise ExtractError(f"{flag} requires --parasitics")
+    if mom_net is not None:
+        raise ExtractError(
+            f"{flag} cannot be combined with --mom-net: that field solve reads "
+            "the net's full drawn metal"
+        )
+    if resistance_graph:
+        raise ExtractError(
+            f"{flag} cannot be combined with --resistance-graph (or the options "
+            "that require it): the graph's device terminals sit on the excluded "
+            "metal"
+        )
+
+
 def validate_run_extract_args(
     *,
     mom_net: Any,
@@ -121,6 +145,7 @@ def validate_run_extract_args(
     parasitics_nets: Any,
     parasitic_variants: Any,
     parasitics_top_cell_only: Any,
+    parasitics_exclude_mom_cap_metal: Any,
     resistance_graph: Any,
     resistance_graph_r_cut_ohm: Any,
     resistance_graph_caps: Any,
@@ -222,6 +247,12 @@ def validate_run_extract_args(
     # `--parasitics-net`/`--critical-net` above.
     if parasitics_top_cell_only and not parasitics:
         raise ExtractError("--parasitics-top-cell-only requires --parasitics")
+    _validate_exclude_mom_cap_metal(
+        parasitics_exclude_mom_cap_metal,
+        parasitics=parasitics,
+        mom_net=mom_net,
+        resistance_graph=resistance_graph,
+    )
 
     # `--resistance-graph` (issue #2982) attaches to the same per-net
     # `parasitics.nets[]` entries, so it needs `--parasitics`.

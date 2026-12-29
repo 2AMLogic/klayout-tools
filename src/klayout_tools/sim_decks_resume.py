@@ -6,32 +6,32 @@ ceiling (scripts/check_file_size_baseline.py, issue #2766); the resume
 lookup, the fold-back into a partial report, the backend gate and the
 refusals that precede any submission live here. Unit completion records
 (`unit.json`) are written by `sim_decks.run_deck_unit` and read back by
-`_find_resumable`.
+`_find_resumable`; a `batch` collection adds the worker's PDK stamp to them
+(`stamp_units`), which a resume under a required PDK match reads (#11978).
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 from . import (
     _digest,
     _warn,
+    sim_batch,
     sim_batch_observer,
     sim_batch_pdk,
     sim_batch_shards,
     sim_decks_record,
 )
 from .sim_batch_knobs import _resolve_capacity
-from .sim_errors import SimError
+from .sim_errors import SimError, request_options
 
 
-def refuse(request: dict[str, Any], resume: bool | None, backend: str) -> None:
+def refuse(resume: bool | None, backend: str) -> None:
     """Refuse ``--resume``/``options.resume`` for a deck-list request before
-    anything is submitted or written: on ``remote``, which has no resume, and
-    combined with a required PDK revision match (issue #9399) -- a completion
-    record does not say which PDK revision its worker used, so a skipped unit
-    could not be graded."""
+    anything is submitted or written on ``remote``, which has no resume."""
     if not resume or sim_batch_observer.capacity_retry_report() is not None:
         return
     if backend == "remote":
@@ -39,13 +39,6 @@ def refuse(request: dict[str, Any], resume: bool | None, backend: str) -> None:
             "--resume/options.resume is not yet supported for deck-list "
             "requests on backend 'remote' -- use backend 'local', "
             "'local-parallel' or 'batch'"
-        )
-    if sim_batch_pdk.require_pdk_match_requested(request):
-        raise SimError(
-            "--resume/options.resume cannot be combined with "
-            "--require-pdk-match/options.require_pdk_match for a deck-list "
-            "request -- a completion record does not say which PDK revision "
-            "its worker used"
         )
 
 
@@ -87,6 +80,42 @@ def tracked_source_digests() -> dict[str, str]:
     return {}
 
 
+def stamp_units(
+    units: list[dict[str, Any]], collected: str, request: dict[str, Any]
+) -> None:
+    """Write the PDK stamp of the job's worker into every unit record of its
+    fresh download ``collected``, before the unit trees are installed: a stamp
+    only ever travels with the results it describes, and goes when a later run
+    replaces their record (issue #11978). ``request`` is the staged layout as
+    graded (:func:`sim_decks_collect.grading_request`).
+
+    No record gets a stamp where the worker's cannot vouch for the results: a
+    missing or malformed capture, an incomplete stamp, one that does not
+    describe the models that ran (staged, or image-scoped, #7981), and one the
+    gate in ``request`` has just failed."""
+    # Read as the gate reads it, which drops a shortened or invalid digest.
+    options = {**request_options(request), "require_pdk_match": True}
+    strict = {**request, "options": options}
+    worker = sim_batch._read_worker_environment(collected, strict)
+    sim_batch_pdk.mark_required(worker, strict)
+    comparison = worker["pdk_stamp_comparison"]
+    pdk = worker["pdk"] or {}
+    stamp: dict[str, Any] = {key: pdk.get(key) for key in sim_batch_pdk.STAMP_KEYS}
+    unusable = (
+        not all(stamp.values())
+        or comparison.get("reason") in ("models_staged", "stamp_scope_image")
+        or (
+            sim_batch_pdk.require_pdk_match_requested(request)
+            and comparison["status"] != "match"
+        )
+    )
+    for unit in units:
+        sim_decks_record.set_worker_pdk(
+            os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME, unit["id"]),
+            None if unusable else stamp,
+        )
+
+
 def _find_resumable(
     units: list[dict[str, Any]],
     *,
@@ -95,9 +124,12 @@ def _find_resumable(
     engine_version: str | None,
     backend: str,
     hash_host_resolved: bool,
+    stamp_passes: Callable[[Any], bool] | None = None,
 ) -> dict[int, dict[str, Any]]:
     """Index -> recorded result for every unit already complete under
-    ``outdir``. ``hash_host_resolved`` says whether the files the decks
+    ``outdir``. ``stamp_passes``, set under a required PDK match, also leaves
+    out a unit whose record keeps no worker stamp that passes it (issue
+    #11978). ``hash_host_resolved`` says whether the files the decks
     leave to the executing host are part of the key
     (:func:`sim_decks_record.unit_input_key`): true where this host is the
     executing host, false on ``batch``, where they are the worker's.
@@ -111,7 +143,7 @@ def _find_resumable(
 
     resumed: dict[int, dict[str, Any]] = {}
     unverified: dict[str, None] = {}
-    affected = 0
+    affected = unstamped = 0
     for index, unit in enumerate(units):
         key = {
             **sim_decks_record.unit_input_key(
@@ -119,16 +151,24 @@ def _find_resumable(
             ),
             "engine_version": engine_version,
         }
-        done = sim_decks._load_complete_unit(
-            unit, unit_dir=os.path.join(outdir, unit["id"]), key=key
-        )
+        unit_dir = os.path.join(outdir, unit["id"])
+        done = sim_decks._load_complete_unit(unit, unit_dir=unit_dir, key=key)
         if done is None:
+            continue
+        if stamp_passes and not stamp_passes(sim_decks_record.worker_pdk(unit_dir)):
+            unstamped += 1
             continue
         if backend == "batch" and unit["host_resolved"]:
             done["unverified_files"] = list(unit["host_resolved"])
             unverified.update(dict.fromkeys(unit["host_resolved"]))
             affected += 1
         resumed[index] = done
+    if unstamped:
+        _warn.warn(
+            f"klt sim: notice: --resume did not reuse {unstamped} finished deck "
+            "unit(s): their records keep no worker PDK stamp that passes "
+            "--require-pdk-match"
+        )
     if unverified:
         _warn.warn(
             f"klt sim: notice: --resume reused {affected} finished deck unit(s) "
@@ -288,4 +328,8 @@ def resolve_resumed(
         ),
         backend=backend,
         hash_host_resolved=backend in ("local", "local-parallel"),
+        # The gate is refused on every backend but batch before this.
+        stamp_passes=sim_batch_pdk.recorded_stamp_check(request)
+        if sim_batch_pdk.require_pdk_match_requested(request)
+        else None,
     )

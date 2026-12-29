@@ -10,6 +10,11 @@ router therefore had to re-apply the block's ``orientation`` and
 ``compose()`` applies (orientation about the group's own origin, then the
 offset), so every ``{block, port}`` resolves to a position from the
 response alone.
+
+The same transform, run the other way round, feeds placement:
+:func:`placement_bboxes_um` hands the ``rows[]``/``abutment[]`` pass each
+group's *oriented* local bbox, the footprint ``compose()`` will actually
+translate (issue #11844).
 """
 
 from __future__ import annotations
@@ -17,28 +22,34 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_finite_number
-from .gen_compose_base import QUARTER_TURN_ORIENTATIONS, orient_bbox_um, orient_port
+from .gen_compose_base import orient_bbox_um, orient_port
 
 
 def placement_bboxes_um(
     device_groups: list[dict[str, Any]], generated: dict[str, dict[str, Any]]
 ) -> dict[str, dict[str, float]]:
-    """``{group id: bbox_um}`` that ``rows[]``/``abutment[]`` are laid out
-    from, before translation.
+    """``{group id: bbox_um}`` the ``rows[]``/``abutment[]`` pass lays the
+    groups out from: each group's ``klt gen`` ``bbox_um`` through its own
+    ``orientation``, about the group's own origin (issue #11844).
 
-    A plan with any ``rotate_90``/``rotate_270`` group (issue #11831) is laid
-    out from every group's placed footprint, its ``klt gen`` bbox under its own
-    ``orientation`` as ``compose()`` will place it: a constraint has two sides,
-    so turning only one of them would misplace a flipped neighbour. A plan with
-    no quarter turn keeps each report's own ``bbox_um``, so its placement is
-    unchanged (issue #11844).
+    :func:`klayout_tools.gen_compose.compose` orients a block's metadata
+    *before* ``offset_um`` translates it, so the edges a neighbour's offset
+    has to respect are the oriented ones. Measured from the report's own
+    un-oriented bbox instead, a successor was placed ``spacing_um`` past a
+    right edge the placed block no longer had: a ``mirror_x`` block whose
+    report runs ``-0.125..1.215`` lands at ``-1.215..0.125``, and the row
+    overlapped it by ``0.09um``; a ``mirror_y``/``rotate_180`` one lost its
+    bottom alignment by its whole height. Every orientation, quarter turns
+    (issue #11831) included, goes through
+    :func:`gen_compose_base.orient_bbox_um` -- the transform ``compose()``
+    itself applies -- so this map and the composed instances cannot drift;
+    ``"none"`` is the identity.
     """
-    orientations = {g["id"]: g.get("orientation", "none") for g in device_groups}
-    if QUARTER_TURN_ORIENTATIONS.isdisjoint(orientations.values()):
-        return {group_id: generated[group_id]["bbox_um"] for group_id in orientations}
     return {
-        group_id: orient_bbox_um(generated[group_id]["bbox_um"], orientation)
-        for group_id, orientation in orientations.items()
+        group["id"]: orient_bbox_um(
+            generated[group["id"]]["bbox_um"], group.get("orientation", "none")
+        )
+        for group in device_groups
     }
 
 
