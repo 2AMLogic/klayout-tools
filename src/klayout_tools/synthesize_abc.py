@@ -60,6 +60,8 @@ class AbcMapping:
     genlib: bool = False
     #: The written genlib's disclosure once staged (``synthesize_genlib``).
     genlib_report: dict[str, Any] | None = None
+    #: Issue #12001: no liberty, so the mapping pass is the gate remap.
+    generic: bool = False
     #: Issue #11986: flatten the elaborated design before mapping.
     flatten: bool = False
 
@@ -70,7 +72,8 @@ class AbcMapping:
                 "path": self.script_name,
                 "sha256": hashlib.sha256(self.script_bytes).hexdigest(),
             }
-        reduced_passes = ["synth_internal", "liberty"] if self.fast else []
+        mapping_pass = "generic_gates" if self.generic else "liberty"
+        reduced_passes = ["synth_internal", mapping_pass] if self.fast else []
         if script is not None:
             reduced_passes = ["liberty"]
         disclosure = {

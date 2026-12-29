@@ -7,6 +7,9 @@ issue #9965 could reduce it. Over the cap, the contacts one card terminal
 owns are counted once -- and built as one port -- so a net that reduces to
 its cards is admitted under the configured cap. Conflicting owners, and a
 card whose contacts reach separate conductors, keep every raw port.
+
+``test_extract_resistance_graph_admission_count.py`` covers the count a
+refusal names (issue #11991).
 """
 
 from __future__ import annotations
@@ -264,9 +267,12 @@ def test_grouped_graph_keeps_the_geometry_caps(tmp_path, cap):
     assert drain["network"]["fallback_reason"] == "graph_too_large"
 
 
-def test_unverified_over_cap_count_is_unknown(tmp_path):
+@pytest.mark.parametrize("limit", ["max_cells", "max_nodes", "max_edges"])
+def test_unverified_over_cap_count_names_the_build_limit(tmp_path, limit):
+    """A build cap too small for the connectivity check leaves the count
+    unknown, naming that cap -- not the report of conflicting owners."""
     report, _ = _network_run(
-        tmp_path, "no_probe", _parallel_fingers(), {"max_terminals": 3, "max_cells": 1}
+        tmp_path, "no_probe", _parallel_fingers(), {"max_terminals": 3, limit: 1}
     )
     drain = _net(report, "D")
     (diagnostic,) = drain["diagnostics"]
@@ -275,6 +281,8 @@ def test_unverified_over_cap_count_is_unknown(tmp_path):
         "max_terminals": 3,
         "raw_terminals": 6,
         "adjusted_terminals": None,
+        "adjusted_terminals_reason": "build_limit",
+        "adjusted_terminals_limits": [limit],
     }
     assert drain["network"]["fallback_reason"] == "graph_too_large"
 
@@ -296,6 +304,7 @@ def test_conflicting_contact_owners_keep_the_raw_terminal_cap(tmp_path):
                 "max_terminals": 3,
                 "raw_terminals": 5,
                 "adjusted_terminals": None,
+                "adjusted_terminals_reason": "conflicting_owners",
             },
         }
     ]

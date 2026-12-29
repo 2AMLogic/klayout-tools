@@ -6369,7 +6369,9 @@ and they have to be attributed to one side. The rule, in full:
    "Substrate DC reference") is kept for every substrate net that survives the
    slice, so the sub-deck inherits the same no-floating-substrate guarantee
    the flat deck has. Node `0` is never exposed as a pin — it already means
-   the same node in every scope.
+   the same node in every scope. A substrate net that the slice exposes as a
+   pin gets no `.GLOBAL` card in the slice's deck, whatever the flat deck did
+   (issue #11838), so the testbench's connection to that pin takes effect.
 
 **Nothing vanishes silently.** Every element rule 2 attributes to the parent
 is counted in `subcircuit.excluded_parasitics` (`r_count`, `c_count`,
@@ -7540,6 +7542,14 @@ digit or `_`) and
 `active` + `nwell` (both or neither). `diffusion` and `diffusion_contacts`
 measure MOS source/drain geometry, so without `active`/`nwell` they must model
 nothing (`null`, or for `diffusion_contacts` both roles `null`). Two conductor roles on one `layer/datatype` is an error.
+
+**`correspondence_ignore_layers`** (issue #11907, optional, with or without
+`--deck`) is an array of `layer/datatype` strings naming source layers the
+LVS runset never reads, such as a second copy of a metal on another datatype.
+Only the merged `klt pex --engine klayout-runset` route uses it, to identify
+unnamed runset layers; extraction itself is unaffected. A pair the effective
+extraction deck reads, or one listed twice, is an error. See
+[`pex.md`](pex.md#a-source-layer-that-repeats-a-conductor-issue-11907).
 
 **Strictness.** An unknown key, a missing key, a list of the wrong length, a
 negative or non-numeric value, a key written twice, a `layers` block beside
@@ -10103,47 +10113,74 @@ MOS body terminal strapped it during device extraction) — but the net this
 section is about is minted by `--parasitics` itself, *after* pin promotion
 already ran, so it was never a pin-promotion candidate in the first place.
 
-**`--parasitics` writes both a DC tie and a node-scope declaration.** For
+**`--parasitics` writes a DC tie, and gives each net exactly one scope.** For
 every synthesized substrate identity in the extraction — the deck's
-`substrate_net` *and* each `_iso<n>` variant — two things are emitted:
+`substrate_net` *and* each `_iso<n>` variant — one large shunt resistor to
+SPICE's global ground node `0` is written **inside** the `.SUBCKT` body (issue
+#1263 — it gives the node a defined DC value, so the DC solve converges even
+when nothing else touches it). How a testbench reaches the net depends on
+whether it is a port:
 
-1. One large shunt resistor to SPICE's global ground node `0`, **inside**
-   the `.SUBCKT` body (issue #1263 — gives the node a defined DC value, so
-   the DC solve converges even when nothing else touches it):
+| The net is | When | `.GLOBAL` card | The testbench reaches it through |
+|---|---|---|---|
+| a `.SUBCKT` port (`scope: "port"`) | a pin was promoted for it, e.g. a MOS body terminal sits on it | none | the node the instance line connects to that port |
+| not a port (`scope: "global"`) | no pin was promoted for it, e.g. a cell with no device | written once, before the first `.SUBCKT` | the top-level node of the same name |
 
-   ```spice
-   .SUBCKT sky130_fd_sc_hd__inv_1 A VGND VPB VPWR Y vsubs
-   ...
-   CY Y vsubs 2.3966e-16
-   Rvsubs_dctie vsubs 0 1e+12
-   .ENDS sky130_fd_sc_hd__inv_1
-   ```
+A port:
 
-2. A `.GLOBAL <net> <net> ...` card, written **once, before the first
-   `.SUBCKT`** (issue #1503 — makes that same net name resolve to the
-   *identical* physical node in every scope: the top-level testbench, this
-   `.SUBCKT`'s own body, and every other `X`-instantiation of it):
+```spice
+.SUBCKT sky130_fd_sc_hd__inv_1 A VGND VPB VPWR Y vsubs
+...
+CY Y vsubs 2.3966e-16
+Rvsubs_dctie vsubs 0 1e+12
+.ENDS sky130_fd_sc_hd__inv_1
+```
 
-   ```spice
-   * extracted by klt extract --deck sky130
-   .GLOBAL vsubs
+`Xdut a vgnd vpb vpwr y 0 sky130_fd_sc_hd__inv_1` grounds that instance's
+substrate; a named node in the last position drives it.
 
-   .SUBCKT sky130_fd_sc_hd__inv_1 A VGND VPB VPWR Y vsubs
-   ...
-   ```
+Not a port (issue #1503):
 
-   Without this, `--parasitics`'s DC tie only kept the *instance's own*
-   internal node from floating — the parasitic ground-capacitance model it
-   anchors was still silently computed against a node an `X`-instantiating
-   testbench could not reach or drive at all (a top-level `vsubs` and the
-   instance's flattened `x1.vsubs` were two electrically distinct nodes).
-   `.GLOBAL` closes that gap: a testbench that drives or measures its own
-   `vsubs` now reaches every instantiation's internal substrate reference
-   too. Verified end to end (not just netlist parsing) by
-   `tests/test_extract.py::test_parasitics_substrate_global_net_reaches_x_instantiated_testbench`,
-   which pulses the top-level `vsubs` node through an `X`-instantiated DUT
-   and measures the coupled voltage on a net that connects to `vsubs` only
-   through its own tiny parasitic capacitor.
+```spice
+* extracted by klt extract --deck sky130
+.GLOBAL vsubs
+
+.SUBCKT TOP AGR VIC
+...
+CAGR AGR__par vsubs 2.9498e-16
+Rvsubs_dctie vsubs 0 1e+12
+.ENDS TOP
+```
+
+Without the card, a top-level `vsubs` and the instance's flattened `x1.vsubs`
+are two distinct nodes, so a testbench could not reach the substrate at all.
+With it they are one. Verified end to end by
+`tests/test_extract.py::test_parasitics_substrate_global_net_reaches_x_instantiated_testbench`,
+which pulses the top-level `vsubs` node through an `X`-instantiated DUT and
+measures the coupled voltage on a net that connects to `vsubs` only through its
+own parasitic capacitor.
+
+**Never both (issue #11838).** ngspice resolves a `.global` name **ahead of**
+a subcircuit's formal ports, so a card for a net that is also a port would
+silently override whatever the instance line connects the port to, with no
+warning. The same precedence applies to cards this file does not contain:
+
+- A testbench that declares `.global vsubs` itself overrides the port: the
+  substrate follows the top-level `vsubs` node whatever the instance line says.
+  Drop that declaration to use the port.
+- A `.GLOBAL` card covers the whole deck. A testbench that includes a
+  port-less extraction beside a port-bearing one gives the second one's port
+  the same override. `klt pex` with several `--top` values handles this (see
+  [`pex.md`](pex.md#the-combined-netlist)); a hand-assembled deck has to
+  rename that formal port in one file.
+- Within one written file, a child or `--abstract-cells` stub pin spelled like
+  a global net would be overridden too. Its formal name is written
+  `<name>__port` (with more `_` if that is taken). Instance lines bind
+  positionally, so the connection is unchanged. The main deck's extract
+  report includes `global_port_renames` when this happens. It maps each
+  lowercased subcircuit name to its original port names (case-folded) and
+  their written aliases. A replacement definition you supply for the stub
+  must not name a formal after the global net.
 
 Design notes, and what this does *not* change:
 
@@ -10156,18 +10193,11 @@ Design notes, and what this does *not* change:
   revisions of this page said a `.global` card inside a `.SUBCKT` body was
   disallowed; issue #1503 resolves that by placing it outside the body
   instead of relaxing the rule.)
-- **A declared pin's own binding still wins, harmlessly, where one exists.**
-  Where a synthesized substrate net already happens to be a declared
-  `.SUBCKT` pin (the MOS body-terminal case above), each call site's own
-  argument already gives that local reference a specific node — SPICE
-  resolves a name against a subcircuit's formal pin list before falling
-  back to a `.global` declaration of the same name, so the two mechanisms
-  do not conflict.
 - **The pin interface is untouched.** No pin is created, promoted, or
   demoted; `pin_count`, the `.SUBCKT` header, `net_count`, `device_count`,
   `devices[]` and `nets[]` are all byte-identical to what they were before
-  issue #1263, and remain so after issue #1503's `.GLOBAL` addition (a
-  top-of-file directive is not a pin declaration). In particular `klt pex`'s
+  issue #1263 (a top-of-file `.GLOBAL` directive is not a pin declaration).
+  In particular `klt pex`'s
   `pin_count_mismatch` / `flat_dut_mismatch` diagnostics read exactly the
   same interface they always did.
 - **It is idempotent with a hand-authored tie.** A testbench that already
@@ -10177,7 +10207,8 @@ Design notes, and what this does *not* change:
   `.global vsubs` declaration is itself harmless (ngspice tolerates
   re-declaring the same name global), and the shunt card lives in the
   subcircuit's own namespace so there is no instance-name collision.
-  Existing testbenches do **not** need to remove their workaround.
+  Existing testbenches do **not** need to remove their workaround — unless
+  they want a `vsubs` *port* to decide the substrate node (see above).
 - **It is harmless where nothing floats.** On a node with a real DC path a
   1 Tohm leak is below every simulator tolerance — the same property that
   makes ngspice's own `.options rshunt` safe. Verified by
@@ -10190,10 +10221,9 @@ Design notes, and what this does *not* change:
   coupling-capacitance measurement, where a floating substrate node would
   create its own aggressor→victim path through two series capacitors) must
   still tie it explicitly in the testbench — `Vvsubs vsubs 0 DC 0`, as this
-  page's own examples do. Issue #1503's `.GLOBAL` card means that explicit
-  tie now reaches every instantiation from one place, rather than needing
-  to be repeated per instance or being unreachable at all where the net is
-  not a pin.
+  page's own examples do. For a port, that line reaches the instances whose
+  port is connected to `vsubs` (or connect the port to `0` directly); for a
+  global net it reaches every instantiation from one place.
 - **It is not a parasitic.** `parasitics.r_count` /
   `parasitics.total_resistance_ohm` count *extracted* resistance only and do
   not include these cards; they are reported separately in
@@ -10201,9 +10231,10 @@ Design notes, and what this does *not* change:
   "`R` cards written" against `r_count` must exclude the devices named
   there.
 - **The chosen node scope is reported in JSON, not just inferable from the
-  SPICE text.** `parasitics.substrate_dc_tie.node_scope` (issue #1503) is
-  the additive, machine-readable surface for this design decision — see the
-  field table below.
+  SPICE text.** `parasitics.substrate_dc_tie.nets[].scope` and
+  `node_scope` are the machine-readable surface for this — see the field
+  table below. Both describe the flat netlist; a `--subcircuit` slice decides
+  its cards from its own pins.
 
 ### Substrate tie value (`--substrate-tie-ohms`, issue #3089)
 
@@ -10471,8 +10502,10 @@ net inside the `.SUBCKT` body, plus (issue #1503) one `.GLOBAL <net> ...`
 card written once, before the first `.SUBCKT` — both additive behavior
 changes recorded in `CHANGELOG.md` rather than versioned, per the same
 pre-1.0 caveat issue #547's R/C value change established. `substrate_dc_tie`
-also gains the additive `node_scope` field (always `"global"`). See
-"Substrate DC reference" above.
+also gains the additive `node_scope` field. Issue #11838 then limits the
+`.GLOBAL` card to nets that are not ports, adds `nets[].scope`, and lets
+`node_scope` (until then always `"global"`) also read `"port"` or `"mixed"`.
+See "Substrate DC reference" above.
 
 **Additive fields, no `schema_version` bump (issue #2764):** the
 `integrity` summary and each `nets[]` entry's inline `integrity` block are
@@ -10595,7 +10628,7 @@ moves, and `model_revision` is unchanged.
   "mom_rlc_override": null,
   "substrate_dc_tie": {
     "resistance_ohm": 1000000000000.0,
-    "nets": [{ "net": "vsubs", "device": "Rvsubs_dctie" }],
+    "nets": [{ "net": "vsubs", "device": "Rvsubs_dctie", "scope": "global" }],
     "node_scope": "global"
   },
   "substrate_spreading": null,
@@ -10658,8 +10691,8 @@ moves, and `model_revision` is unchanged.
 |---|---|---|
 | `resistance_ohm` | number | The resistance actually written on every tie card: `1e12` by default, or the `--substrate-tie-ohms` value (issue #3089). For `--substrate-tie-ohms 0` it is `0.001` (the hard-tie floor, see below). Not deck- or net-dependent. |
 | `mode` | string | Additive (issue #3089). `"shunt"` (a positive `--substrate-tie-ohms`, including the `1e12` default) or `"hard"` (`--substrate-tie-ohms 0`). |
-| `nets` | array\<object\> | One entry per tied net, sorted by net name: `{"net", "device"}` — `net` is the substrate net's node name exactly as the written netlist spells it (the deck's `substrate_net`, or a `<substrate_net>_iso<n>` variant), and `device` is the emitted card's full instance name (e.g. `"Rvsubs_dctie"`), so a consumer cross-checking written `R` cards against `r_count` can exclude them by name. |
-| `node_scope` | string | Additive field (issue #1503). Always `"global"`: every `nets[].net` identity above is also declared SPICE-global (a `.GLOBAL` card written once, before the first `.SUBCKT`) — see "Substrate DC reference" above. Lets a caller detect the node-scoping guarantee programmatically instead of reading the generated SPICE for a `.GLOBAL` card. |
+| `nets` | array\<object\> | One entry per tied net, sorted by net name: `{"net", "device", "scope"}` — `net` is the substrate net's node name exactly as the written netlist spells it (the deck's `substrate_net`, or a `<substrate_net>_iso<n>` variant), and `device` is the emitted card's full instance name (e.g. `"Rvsubs_dctie"`), so a consumer cross-checking written `R` cards against `r_count` can exclude them by name. `scope` (additive, issue #11838) is `"port"` when the net is a `.SUBCKT` port (including one `--tie-declared-pins` appends), `"global"` when it is declared `.GLOBAL`. A multi-`--top` `klt pex` report adds `deck_node` to an entry whose node the combined netlist spells differently from `net` (see [`pex.md`](pex.md#the-combined-netlist)). |
+| `node_scope` | string | Additive field (issue #1503). The scope every `nets[]` entry shares: `"port"` or `"global"`, or `"mixed"` when they differ (a combined multi-`--top` report, or an isolated-region `_iso<n>` net that is a port beside a `substrate_net` that is not). `"global"` when `nets` is `[]`. It was always `"global"` before issue #11838, when a port net was declared `.GLOBAL` too and its port connection had no effect. See "Substrate DC reference" above. |
 
 `substrate_spreading` (non-`null` only when `--substrate-spreading` was given):
 
@@ -11385,20 +11418,78 @@ star, including when grouping leaves only two graph terminals.
 - Conflicting owners (for example, two cards sharing a diffusion region)
   keep the raw count. A card whose contacts reach separate conductors keeps
   those contacts separate, preserving the disconnected pairs.
-- If the candidate count already exceeds the cap, extraction checks the
-  proposed ties against conductor connectivity without solving a pair
-  matrix. If a build limit prevents verification, the cap applies to the raw
-  count and the adjusted count is `null`.
+- If the candidate count already exceeds the cap, extraction still checks the
+  proposed ties against conductor connectivity, so that the refusal names the
+  count a raised cap must meet, however far over it is (issue #11991). The
+  check solves no pair matrix, so the terminal cap does not apply to it. It
+  cuts each polygon on its own vertex grid only, without the contact and
+  grading lines of the real mesh, so a net whose graph is over the cell cap
+  can still be counted. The cell, node, edge and per-net time limits do apply.
 
 In every examined case the terminal-cap diagnostic's `detail` adds
 `raw_terminals` and `adjusted_terminals` beside `terminals` (the count the
 cap compared) and `max_terminals`: `{"terminals": 4, "max_terminals": 3,
 "raw_terminals": 6, "adjusted_terminals": 4}` for a net still refused, and
 `{"terminals": 5, "max_terminals": 3, "raw_terminals": 5,
-"adjusted_terminals": null}` when conflicting owners made the adjusted count
+"adjusted_terminals": null, "adjusted_terminals_reason":
+"conflicting_owners"}` when conflicting owners made the adjusted count
 unavailable. A net with no owned contacts or faces (for example, a rail of
 unowned landings) keeps the two-key `detail`, `terminals` being both counts. Under
 the cap nothing is grouped and the report is unchanged.
+
+`adjusted_terminals_reason` is present exactly when `adjusted_terminals` is
+`null`:
+
+| `adjusted_terminals_reason` | Meaning | What to do |
+|---|---|---|
+| `conflicting_owners` | A contact or face is claimed by several card terminals. Nothing is grouped. | The terminal cap applies to `raw_terminals`. |
+| `build_limit` | The connectivity check was over a build cap, named in `adjusted_terminals_limits` (`max_cells`, `max_nodes`, `max_edges`). | Raise the named cap and run again. |
+| `unsupported_geometry` | A conductor polygon has no exact decomposition into rectangles. | The net has no graph at any cap. |
+
+**Choosing caps for a net with hundreds of card terminals.** No default cap
+grows with the net. To have such a net reduced:
+
+1. Run once at the defaults with `--resistance-graph`. Take the largest
+   `adjusted_terminals` of the nets you want.
+2. Set `--resistance-graph-max-terminals` to that number, not to
+   `raw_terminals`.
+3. Raise the other three caps in the same run. The terminal cap is checked
+   first, so its refusal does not say whether the mesh will also be over
+   another cap. `--resistance-graph-max-cells 65536
+   --resistance-graph-max-nodes 65536 --resistance-graph-max-edges 262144`
+   admits every row of the table below. All caps apply to every net of the run,
+   and a larger cell cap can let another net take a finer mesh around its
+   contacts.
+4. Add `--resistance-graph-max-net-seconds` to bound what one net may cost. A
+   net that runs out keeps the legacy star
+   (`graph_time_budget_exceeded`); see "Bounding run time per net" above.
+
+```bash
+klt pex block.gds --deck sky130 --top BLOCK --extract-only \
+  --resistance-graph --resistance-network \
+  --resistance-graph-max-terminals 201 --resistance-graph-max-cells 65536 \
+  --resistance-graph-max-nodes 65536 --resistance-graph-max-edges 262144 \
+  --resistance-graph-max-net-seconds 600
+```
+
+A net with `T` terminals emits at most `T(T-1)/2` resistors. Measured with
+those options on the parallel-finger fixture `_wide_parallel_fingers(N)` of
+`tests/test_extract_resistance_graph_admission.py` (sky130, `N` fingers with
+four contacts per source and drain face, so nets `D` and `S` have `4N + 1` raw
+ports and `N + 1` card and pin terminals; the whole run, both nets):
+
+| `N` | `T` (`D`, `S`) | `T(T-1)/2` | Resistors written (`D` / `S`) | Wall time | CPU time |
+|---:|---:|---:|---:|---:|---:|
+| 105 | 106 | 5565 | 1891 / 1545 | 5.6 s | 4.5 s |
+| 200 | 201 | 20100 | 3791 / 3065 | 18 s | 14 s |
+| 300 | 301 | 45150 | 5791 / 4665 | 59 s | 38 s |
+
+Times are from one run each on a shared 16-thread host at a load average of 37
+to 53, so read them as upper figures for these layouts. `--extract-only`
+compares nothing, so the command above exits `4` (`nothing_checked`) after
+writing the netlist. These are small, regular cells. A real block with wide
+rails has many more mesh pieces per terminal, so use the table for the order of
+growth, not as a prediction.
 
 **Cost of raising them.** The defaults are resource bounds, not accuracy
 limits: raising them costs time and output size, never a different model.
@@ -12565,17 +12656,16 @@ parse. (`klt lvs` re-reads these cards transparently — see
 PDK subcircuits, see "SPICE model binding" above.) Two-terminal classes
 keep the `R` card and the `.model <class> r` convention above.
 
-**No substrate tie needs hand-authoring (issue #1263), and it reaches every
-instantiation (issue #1503).** A `--parasitics` extraction carries its own DC
-reference for the deck's synthesized substrate net(s) — a `R<net>_dctie <net>
-0 1e+12` card inside the `.SUBCKT` body, plus a `.GLOBAL <net> ...` card
-written once before the first `.SUBCKT` — so a testbench written from scratch
-around the extracted file no longer has to add `.global vsubs` / `Vsubs
-vsubs 0 DC 0` / `.options rshunt=1e12` just to get a non-singular DC solve,
-*and* whatever it does write for `vsubs` (a drive, a probe) reaches every
-`X`-instantiated copy of the extracted cell, not just the top-level node's
-own name. A testbench that *already* has its own tie keeps working unchanged
-(both the resistor and the `.global` declaration are idempotent with it).
+**No substrate tie needs hand-authoring (issue #1263).** A `--parasitics`
+extraction carries its own DC reference for the deck's synthesized substrate
+net(s) — a `R<net>_dctie <net> 0 1e+12` card inside the `.SUBCKT` body — so a
+testbench written from scratch around the extracted file does not have to add
+`.global vsubs` / `Vsubs vsubs 0 DC 0` / `.options rshunt=1e12` just to get a
+non-singular DC solve. Where the net is a `.SUBCKT` port, the instance line
+binds it; where it is not, a `.GLOBAL` card (issue #1503) lets a top-level
+node of the same name reach every `X`-instantiated copy. It is never both
+(issue #11838): see "Substrate DC reference" under `--parasitics` above.
+
 Two things this does **not** cover, which are still the testbench's job:
 
 - an **AC** ground for the substrate net — 1 Tohm is a DC anchor, not a low

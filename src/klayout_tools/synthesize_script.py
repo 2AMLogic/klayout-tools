@@ -16,7 +16,7 @@ from __future__ import annotations
 import functools
 import os
 
-from . import env_provenance, env_provenance_repo, synthesize_abc
+from . import env_provenance, env_provenance_repo, synthesize_abc, synthesize_generic
 from ._verilog_params import (
     chparam_lines,
     macro_blackbox_lines,
@@ -298,7 +298,11 @@ def _abc_pass_command(
     and -- when constrained -- the ``tee`` that captures ABC's own log.
 
     ``genlib_text`` (issue #11667) selects the genlib path instead, whose
-    command carries the library and nothing else."""
+    command carries the library and nothing else. With no liberty at all
+    (the generic target, issue #12001) the command maps onto Yosys's own
+    gates."""
+    if not liberty_text:
+        return synthesize_generic.abc_command(abc_fast)
     if genlib_text is not None:
         return synthesize_abc.genlib_command(genlib_text, abc_fast)
     script_text = (
@@ -378,6 +382,9 @@ def _write_script_lines(
     ``synth -noabc`` one. A design with no ``keep`` wire selects nothing
     and maps as before.
 
+    An empty ``liberty_text`` is the generic target (issue #12001): no
+    ``read_liberty``, no ``dfflibmap``, and ``stat`` without ``-liberty``.
+
     ``flatten`` (issue #11986) ends the frontend with
     :data:`~klayout_tools.synthesize_abc.FLATTEN_PASSES`: after ``proc``, the
     ``keep`` copy and any adder substitution, and before every ``synth`` this
@@ -404,7 +411,7 @@ def _write_script_lines(
     # Issue #4205: load the request's own cell library as cell definitions
     # first, so RTL may instantiate a library cell by name with no stub.
     # `read_verilog` of a legacy stub for the same cell still works.
-    frontend = [f"read_liberty -lib {liberty_text}"]
+    frontend = [f"read_liberty -lib {liberty_text}"] if liberty_text else []
     frontend += synthesize_source_lines(
         sources, defines, parameters, include_dirs, spell=path
     )
@@ -444,14 +451,11 @@ def _write_script_lines(
         tail.append(
             f"tee -q -o {path(pre_map_stats_path)} stat -json -top {hdl_toplevel}"
         )
-    # Issue #11930: `abc` never chooses a flop, so the exclusions that match a
-    # sequential cell go to `dfflibmap` too (both mapping paths share it).
-    dff_exclusions = "".join(f" -dont_use {glob}" for glob in dff_dont_use_globs)
-    tail += [
-        f"dfflibmap -liberty {liberty_text}{dff_exclusions}",
-        abc_command,
-        "clean",
-    ]
+    if liberty_text:
+        # ABC maps combinational cells. Pass sequential exclusions to dfflibmap.
+        dff_exclusions = "".join(f" -dont_use {glob}" for glob in dff_dont_use_globs)
+        tail.append(f"dfflibmap -liberty {liberty_text}{dff_exclusions}")
+    tail += [abc_command, "clean"]
     if tie_cells is not None:
         (hi_cell, hi_port), (lo_cell, lo_port) = tie_cells
         # Issue #1973: resolve every `x` bit to a concrete `0` *before*
@@ -471,9 +475,9 @@ def _write_script_lines(
         # before `stat` counts them; a tie cell that drives a pin is kept,
         # and the `setundef -zero` -> `hilomap` ordering is untouched.
         tail.append("clean")
+    stat_library = f"-liberty {liberty_text} " if liberty_text else ""
     tail += [
-        f"tee -q -o {path(stats_path)} "
-        f"stat -liberty {liberty_text} -json -top {hdl_toplevel}",
+        f"tee -q -o {path(stats_path)} stat {stat_library}-json -top {hdl_toplevel}",
         f"write_verilog -noattr {path(netlist_path)}",
     ]
     return frontend, tail

@@ -241,3 +241,39 @@ def test_real_synthesis_flattens_all_but_keep_hierarchy(tmp_path, mapping):
     assert sensitivity["status"] == "ok", sensitivity
     assert sensitivity["movable_declarations"] == 3  # `mem`, `r0`, `r1`
     assert sensitivity["modules_not_permuted"] == []
+
+
+@pytest.mark.skipif(not HAVE_YOSYS, reason="requires Yosys")
+def test_real_generic_target_flattens(tmp_path):
+    """The generic target (#12001) reads no liberty and flattens the same way."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "top.v").write_text(_HIERARCHY_RTL)
+    path = tmp_path / "request.json"
+    request = _base_request(
+        sources=["top.v"],
+        hdl_toplevel="top",
+        pdk={"cell_library": "generic"},
+        synthesis={"flatten": True},
+    )
+    path.write_text(json.dumps(request))
+    report = synthesize.run_synthesize(str(path), order_sensitivity=1)
+
+    assert report["synthesis"]["flatten"] is True
+    assert {row["module"] for row in report["modules"]} == {"top", "kept"}
+    assert report["target"]["cells_outside_gate_set"] == []
+    assert "$scopeinfo" not in report["instance_counts_by_type"]
+    mapped = report["memory_mapping"]
+    assert [row["module"] for row in mapped["modules"]] == ["top"]
+    assert report["sensitivity"]["movable_declarations"] == 3
+    scripts = _scripts(tmp_path, report)
+    for name in ("synth_top.ys", "top_memory_evidence.ys"):
+        _assert_flattens_before_mapping(name, scripts[name])
+        assert not any("-liberty" in line for line in scripts[name]), name
+
+    committed = tmp_path / "committed.json"
+    committed.write_text(json.dumps(report))
+    check = synthesize.check_synthesize_report(str(committed), str(path))
+    assert check["status"] == "match", check
+    path.write_text(json.dumps({**request, "synthesis": {}}))
+    check = synthesize.check_synthesize_report(str(committed), str(path))
+    assert [c["field"] for c in check["checks"] if not c["match"]] == ["synthesis"]
