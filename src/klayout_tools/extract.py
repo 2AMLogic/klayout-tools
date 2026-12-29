@@ -475,6 +475,11 @@ from .extract_subcircuit_flags import (
     validate_subcircuit_flags,
     validate_subcircuit_placement,
 )
+from .extract_substrate_global import (
+    global_substrate_nets,
+    resolve_substrate_scopes,
+    unshadow_global_ports_in_file,
+)
 from .extract_substrate_nets import (
     _read_substrate_taps,
     annotate_substrate_globals,
@@ -2494,19 +2499,14 @@ def run_extract(
         warnings=warnings,
     )
 
-    # Issue #1503: every synthesized substrate identity `_tie_substrate_nets_
-    # to_ground` just tied to ground (`substrate_dc_tie["nets"]`, already
-    # computed above as part of `parasitics_report`) is declared SPICE-global
-    # via `.GLOBAL` -- see `create_model_binding_delegate`'s `global_nets`
-    # docstring paragraph and `_tie_substrate_nets_to_ground`'s own docstring
-    # for why. `[]` (the pre-#1503 default) whenever `--parasitics` was not
-    # given or synthesized no substrate identity at all (then
-    # `create_model_binding_delegate`'s `write_header` emits nothing).
-    substrate_global_nets: list[str] = []
+    # Every synthesized substrate identity `--parasitics` tied to ground (none
+    # without it). Each deck writer declares `.GLOBAL` the ones that are not
+    # ports of the circuit it writes (issues #1503, #11838).
+    substrate_tied_nets: list[str] = []
     if parasitics_report is not None:
-        substrate_global_nets = [
-            entry["net"] for entry in parasitics_report["substrate_dc_tie"]["nets"]
-        ]
+        substrate_tied_nets = resolve_substrate_scopes(
+            parasitics_report["substrate_dc_tie"], circuit, pin_renames
+        )
     # `--hierarchical-cells` (issue #2722): rebuild hierarchy in the live netlist now --
     # after every flat-view field above (devices[], nets[], counts) was computed and
     # before the writer runs -- so the ordinary writer, model bindings and digest path
@@ -2516,13 +2516,13 @@ def run_extract(
         netlist, circuit, hierarchical_names, hierarchy_placements
     )
 
-    reported_netlist_path, netlist_sha256, pin_ties, safe_names = write_flat_netlist(
+    written = write_flat_netlist(
         kdb=kdb,
         netlist=netlist,
         circuit=circuit,
         deck_name=deck_name,
         model_bindings=model_bindings,
-        substrate_global_nets=substrate_global_nets,
+        substrate_tied_nets=substrate_tied_nets,
         parasitics_report=parasitics_report,
         substrate_tie_requested=substrate_tie_requested,
         fixed_value_capacitor_note=fixed_value_capacitor_note,
@@ -2536,6 +2536,7 @@ def run_extract(
         nwell_body_binding_lines=nwell_body_binding_lines(abstracted_cells),
         safe_spice_names=safe_spice_names,
     )
+    reported_netlist_path, netlist_sha256, pin_ties, safe_names, port_renames = written
 
     # Write and hash the flat result before --subcircuit slices the live
     # circuit. The separate deck contains the selected cell's devices (#2245).
@@ -2551,7 +2552,7 @@ def run_extract(
         device_instance_paths=device_instance_paths,
         pre_parasitic_device_ids=pre_parasitic_device_ids,
         model_bindings=model_bindings,
-        substrate_global_nets=substrate_global_nets,
+        substrate_tied_nets=substrate_tied_nets,
         parasitics=parasitics_report is not None,
         substrate_tie_ohms=substrate_tie_requested,
         coefficient_file=coefficient_file,
@@ -2619,6 +2620,8 @@ def run_extract(
 
     result.update(device_census)
     result.update(extract_label_scope.label_scope_field(label_scope))  # 9298
+    if port_renames and reported_netlist_path is not None:
+        result["global_port_renames"] = port_renames
     if port_network_report is not None:
         result["resistance_subcircuit"] = port_network_report
     return result
@@ -2774,7 +2777,7 @@ def _write_subcircuit_deck(
     device_instance_paths: dict[int, list[dict[str, Any]]],
     pre_parasitic_device_ids: frozenset[int],
     model_bindings: Mapping[str, Any] | None,
-    substrate_global_nets: list[str],
+    substrate_tied_nets: list[str],
     parasitics: bool,
     substrate_tie_ohms: float = SUBSTRATE_DC_TIE_RESISTANCE_OHM,
     coefficient_file: ParasiticsFile | None = None,
@@ -2831,17 +2834,12 @@ def _write_subcircuit_deck(
         raise ExtractError(str(exc)) from exc
 
     # Same writer configuration as the flat deck (so device cards, net
-    # spellings and `--pdk` model bindings are identical), with the `.GLOBAL`
-    # substrate declarations narrowed to the nets that survived the slice.
-    surviving_nets = {
-        spice_safe_net_name(net.expanded_name()) for net in circuit.each_net()
-    }
+    # spellings and `--pdk` model bindings are identical), with `.GLOBAL` cards
+    # decided by the slice's own nets and pins (issue #11838).
     writer = kdb.NetlistSpiceWriter(
         create_model_binding_delegate(
             model_bindings if model_bindings is not None else {},
-            global_nets=[
-                name for name in substrate_global_nets if name in surviving_nets
-            ],
+            global_nets=global_substrate_nets(substrate_tied_nets, circuit),
         )
     )
     writer.use_net_names = True
@@ -2868,6 +2866,7 @@ def _write_subcircuit_deck(
             subcircuit_path,
             str(exc),
         ) from exc
+    unshadow_global_ports_in_file(subcircuit_path)
     report["path"] = subcircuit_path
     report["sha256"] = sha256_file(subcircuit_path)
     return report

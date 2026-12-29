@@ -19,10 +19,8 @@ under the unit directory, apart from any earlier run's artifacts (issue
 artifacts. Runner Liberty hashes must match the locally resolved corner when
 available.
 
-Every job names the fleet's ``heavy`` image profile in its ``job.json``
-(issue #9421): the default ``sim`` image has no ``openroad``, so a request
-naming any other ``request.batch.image_profile`` is refused before any
-upload.
+Every job names an OpenROAD-capable profile in its ``job.json``. The
+default is ``heavy``. Select ``heavylong`` for a longer fleet ceiling.
 """
 
 from __future__ import annotations

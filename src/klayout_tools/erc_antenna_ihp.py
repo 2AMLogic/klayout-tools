@@ -17,8 +17,8 @@ from __future__ import annotations
 #: The table grades Ant.b only. Ant.a measures GatPoly area over field oxide,
 #: while the opt-in `gate_antenna` check measures perimeter area. Ant.c
 #: (Cont/gate) and Ant.d (cumulative via/gate) apply to `vias[]` roles.
-#: `klt erc` uses the conservative no-diode limit because it does not model
-#: the protection diodes required by Ant.e and Ant.f.
+#: For SG13G2, `erc_antenna_diodes` applies Ant.e to qualifying metal levels
+#: with connected diffusion. Ant.f measures cumulative via area.
 SG13G2_ANTENNA_RATIO_MAX_EGAR: dict[str, tuple[float, str]] = {
     "Metal1": (200.0, "Ant_b"),
     "Metal2": (200.0, "Ant_b"),

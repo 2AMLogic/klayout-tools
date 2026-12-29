@@ -114,8 +114,8 @@ def add_equiv_parser(
             " re-hash the request's gold/gate sources and liberty/blackbox files"
             " and compare REPORT's recorded provenance.input.content_hash/"
             "aux_content_hash -- no Yosys run. Combine with --rerun for full mode."
-            " Exits 0 if still consistent, 3 if drifted -- see docs/cli/equiv.md,"
-            " '--check / --rerun'"
+            " Exits 0 if still consistent, 3 if drifted, 4 if the elaboration"
+            " could not be redone -- see docs/cli/equiv.md, '--check / --rerun'"
         ),
     )
     equiv_parser.add_argument(

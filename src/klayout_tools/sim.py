@@ -133,6 +133,7 @@ from . import (
     sim_probit_sigma,
     sim_report_destination,
     sim_search,
+    sim_search_progress,
     sim_settled,
     sim_slope_band_meas,
     sim_snm_meas,
@@ -166,6 +167,7 @@ from . import (
 from . import remote_fleet as remote_fleet
 from . import remote_transport as remote_transport
 from . import sim_adapt as sim_adapt
+from . import sim_alter_rejection as sim_alter_rejection
 from . import sim_analysis_overrides as _sao
 from . import sim_batch_corner_recovery as corner_recovery
 from . import sim_bin_range as sim_bin_range
@@ -201,6 +203,7 @@ from .ngspice_build import probe_engine_build as _probe_engine_build
 from .pdk import PdkNotFoundError, find_pdk
 from .remote_launcher import RemoteLauncher as RemoteLauncher
 from .remote_launcher import RemoteLaunchError as RemoteLaunchError
+from .sim_alter_rejection import alterparam_failures as _alterparam_failures
 from .sim_alter_scan import (
     AlterNetlistScan,
     _included_elements,
@@ -524,9 +527,11 @@ from .sim_request_overrides import (
     _with_capacity_wait_override,
     _with_forwarded_budget,
     refuse_corner_only_flags,
+    refuse_deck_flag_conflicts,
     refuse_sharded_deck_submit,
     refuse_unsupported_submit_only,
     with_forwarded_max_workers,
+    with_report_notes,
 )
 from .sim_request_overrides import (
     _with_max_concurrent_override as _with_max_concurrent_override,
@@ -777,6 +782,16 @@ def resolve_backend(backend: str | None, request: dict[str, Any]) -> tuple[str, 
     if env_value:
         return env_value, True
     return "local", False
+
+
+def _refuse_unknown_backend(backend: str, from_host_default: bool) -> None:
+    """Refuse an unsupported backend, naming ``$KLT_SIM_BACKEND`` as source."""
+    if backend not in SUPPORTED_BACKENDS:
+        source = f" (from ${BACKEND_ENV})" if from_host_default else ""
+        raise SimError(
+            f"unsupported backend '{backend}'{source} "
+            f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
+        )
 
 
 def _backend_source(backend: str | None, request: dict[str, Any]) -> str:
@@ -1366,7 +1381,7 @@ def run_sim(
       or graded -- to the selected backend. Same arguments minus the
       corner-only ``budget_s``/``plot_dir``/``fail_fast_probe``/
       ``fail_on_diagnostic``/``pdk_root``/``timeout_s``, ``hosts`` greater
-      than 1, and ``resume`` on ``remote`` or with ``require_pdk_match``:
+      than 1, and ``resume`` on ``remote``:
       all refused by name. See
       :func:`klayout_tools.sim_decks.run_deck_request` and the guide's
       "Pre-composed decks (`decks` requests)" for the deck report's shape.
@@ -1606,12 +1621,7 @@ def _dispatch_command_request(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
     resolved_backend, from_host_default = resolve_backend(backend, request)
-    if resolved_backend not in SUPPORTED_BACKENDS:
-        source = f" (from ${BACKEND_ENV})" if from_host_default else ""
-        raise SimError(
-            f"unsupported backend '{resolved_backend}'{source} "
-            f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
-        )
+    _refuse_unknown_backend(resolved_backend, from_host_default)
     resolved_backend = yield_host_default_backend(
         resolved_backend,
         from_host_default,
@@ -1666,21 +1676,12 @@ def _dispatch_deck_request(
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
     resolving the backend as for corners (flag > request > host default)
     and refusing corner-only flags by name."""
-    resolved_backend, from_host_default = resolve_backend(backend, request)
-    if resolved_backend not in SUPPORTED_BACKENDS:
-        source = f" (from ${BACKEND_ENV})" if from_host_default else ""
-        raise SimError(
-            f"unsupported backend '{resolved_backend}'{source} "
-            f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
-        )
-    # Deck engines are always ngspice (plan_deck_units enforces it). A single deck
-    # is one unit, so like a one-corner request it stays local under a host default
-    # (no Spot wait), unless a required PDK match (#9399) keeps or refuses batch.
+    host_backend, from_host_default = resolve_backend(backend, request)
+    _refuse_unknown_backend(host_backend, from_host_default)
+    # One deck stays local under a host default unless PDK matching needs batch.
     resolved_backend = yield_host_default_backend(
-        resolved_backend,
-        sim_batch_pdk.allow_backend_fallback(
-            request, resolved_backend, from_host_default
-        ),
+        host_backend,
+        sim_batch_pdk.allow_backend_fallback(request, host_backend, from_host_default),
         reason_ok=len(request.get(sim_decks.DECKS_FIELD) or ()) > 1,
     )
     # Validate detached deck submissions before dispatching a job or shard map.
@@ -1699,22 +1700,17 @@ def _dispatch_deck_request(
     # Issue #5378: the split knobs fold into `request.batch` for a deck list.
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
-    _check_capacity_wait_applies(capacity_wait_s, resolved_backend, attach_job_id)
+    notes = _check_capacity_wait_applies(
+        capacity_wait_s, resolved_backend, attach_job_id, host_backend
+    )
     # Issue #4543: folded in and validated before any S3 write; #9944 passes it on.
     request = _with_capacity_wait_override(request, capacity_wait_s)
-    if dry_run and (submit_only or attach_job_id is not None):
-        raise SimError("--dry-run cannot be combined with --submit-only or --attach")
-    if hosts is not None and hosts != 1:
-        raise SimError(
-            "--hosts/remote.hosts sharding is not supported for "
-            "deck-list requests -- one off-host job runs the whole deck "
-            "list across its own worker pool (options.max_workers)"
-        )
+    refuse_deck_flag_conflicts(dry_run, submit_only, attach_job_id, hosts)
     if resume is None:
         resume = attach_job_id is None and bool(
             sim_errors.request_options(request).get("resume")
         )
-    sim_decks_resume.refuse(request, resume, resolved_backend)
+    sim_decks_resume.refuse(resume, resolved_backend)
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
@@ -1766,7 +1762,9 @@ def _dispatch_deck_request(
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only, request_dir
     )
-    return sim_list_report.scope_list_outdir(report, outdir, request_dir)
+    return with_report_notes(
+        sim_list_report.scope_list_outdir(report, outdir, request_dir), notes
+    )
 
 
 @dataclass(frozen=True)
@@ -1809,6 +1807,7 @@ class _ResolvedSimRequest:
     mismatch_sensitivity: Any
     netlist_path: Any
     netlist_source: Any
+    pre_yield: Any
     ngspice_binary: Any
     ngspice_init_lines: Any
     ngspice_options: Any
@@ -1908,12 +1907,7 @@ def _prepare_sim_request(
     backend_from_host_default = sim_batch_pdk.allow_backend_fallback(
         request, backend, backend_from_host_default
     )
-    if backend not in SUPPORTED_BACKENDS:
-        source = f" (from ${BACKEND_ENV})" if backend_from_host_default else ""
-        raise SimError(
-            f"unsupported backend '{backend}'{source} "
-            f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
-        )
+    _refuse_unknown_backend(backend, backend_from_host_default)
     # Off-host workers use ngspice. Keep a valid Xyce request local when
     # the host default selects an off-host backend.
     backend = yield_host_default_backend(
@@ -2478,6 +2472,7 @@ def _prepare_sim_request(
     # so it stays rejected, mirroring the existing `hosts > 1` + `remote`
     # restriction above rather than inventing a new error shape.
     offhost_before_yield = backend in OFFHOST_BACKENDS
+    pre_yield = None if netlist_overrides_report else backend
     backend = sim_batch_complete.resume_yield(
         backend, backend_from_host_default, resume, artifacts_dir, len(corner_points)
     )
@@ -2552,6 +2547,7 @@ def _prepare_sim_request(
         mismatch_sensitivity=sensitivity_plan,
         netlist_path=netlist_path,
         netlist_source=netlist_source,
+        pre_yield=pre_yield,
         ngspice_binary=ngspice_binary,
         ngspice_init_lines=ngspice_init_lines,
         ngspice_options=ngspice_options,
@@ -2987,7 +2983,14 @@ def _run_sim_corners(
         resume,
         adopt_legacy_fingerprint,
     )
-    _check_capacity_wait_applies(capacity_wait_s, backend, attach_job_id)
+    report_warnings += _check_capacity_wait_applies(
+        capacity_wait_s,
+        backend,
+        attach_job_id,
+        resolved.pre_yield,
+        len(corner_points),
+        recovered=not dispatch_points,
+    )
 
     # Issue #2668: stage the complete job closure once, before any backend
     # runs; see `_preflight_staged_model_inputs` for the rationale.
@@ -4629,40 +4632,6 @@ def _classify_engine_diagnostics(
     return classify_diagnostics(log_text, netlist_path, analysis=analysis)
 
 
-#: ngspice's reply to an ``alterparam`` whose target is not a ``.param`` it
-#: knows: ``Error: parameter 'bogus' not found,`` / ``command 'alterparam'
-#: skipped`` -- printed, but the run continues and exits 0 (issue #3035).
-_ALTERPARAM_FAILURE_RE = re.compile(
-    r"parameter '(?P<name>[^']+)' not found|command 'alterparam' skipped",
-    re.IGNORECASE,
-)
-
-
-def _alterparam_failures(point: CornerPoint, log_text: str) -> list[dict[str, Any]]:
-    """An error diagnostic when the engine refused an ``alterparam`` target,
-    so a corner that simulated the nominal value can never grade ``pass``.
-    A no-op for a corner with no ``params`` axis."""
-    if not point.params:
-        return []
-    match = _ALTERPARAM_FAILURE_RE.search(log_text)
-    if match is None:
-        return []
-    named = match.group("name")
-    return [
-        {
-            "severity": "error",
-            "code": "netlist",
-            "message": (
-                "corners.params could not be applied: the engine rejected "
-                "`alterparam`"
-                + (f" for {named!r}" if named else "")
-                + " (no such top-level .param), so this corner would have "
-                "simulated the netlist's own default"
-            ),
-        }
-    ]
-
-
 def _grade_corner(
     diagnostics: list[dict[str, str]],
     measurement_results: list[dict[str, Any]],
@@ -4963,6 +4932,8 @@ def _run_corner(
             output_tail = _prepend_engine_log_error(output_tail, log_text)
             tail_suffix = f"; last output:\n{output_tail}" if output_tail else ""
             if engine_killed_by_signal is not None:
+                phase = sim_search_progress.killed_clause(measurements_spec, log_text)
+                tail_suffix = phase + tail_suffix  # issue #11980
                 diagnostics.append(oom_watch.engine_killed(engine_name, tail_suffix))
                 engine_aborted = True
             classified = _classify_engine_diagnostics(
@@ -4977,6 +4948,15 @@ def _run_corner(
                 _alterparam_failures(point, log_text + "\n" + stdout_text)
             )
             diagnostics.extend(_nodeset_failures(point, log_text + "\n" + stdout_text))
+            # Issue #12014: an `alter` the deck issued that ngspice rejected
+            # (`no such device or model name`) leaves every later solve at the
+            # netlist's own value, yet ngspice exits 0 -- so the corner itself
+            # must fail. Attributed by name against the deck's own targets.
+            diagnostics.extend(
+                sim_alter_rejection.corner_diagnostics(
+                    deck_path, log_text + "\n" + stdout_text
+                )
+            )
             if engine_exit_code and not log_text and not os.path.exists(log_path):
                 diagnostics.append(
                     {
@@ -5002,16 +4982,12 @@ def _run_corner(
                 engine_aborted = True
 
         # Both engines fold a `.meas`/`.measure` card's name to lower-case in
-        # their own report output (Xyce actually upper-cases, but
-        # `_parse_xyce_measurements` lower-cases its keys to normalize that);
-        # `_parse_engine_measurements` -> `_parse_measurements` for ngspice does
-        # the same, storing keys exactly as the (already lower-cased) log
-        # printed them. `_harvest_measurement_value` folds the requested `name`
-        # to lower-case on a miss for both engines and both measurement forms
-        # (#2546) -- an upper/mixed-case `spice`-form name (e.g. `Vout`) still
-        # harvests even though ngspice's own report prints `vout = ...`. The
-        # *response* below still echoes the caller's original `name` spelling --
-        # only the internal lookup is case-folded.
+        # their own report output (Xyce upper-cases, but
+        # `_parse_xyce_measurements` lower-cases its keys to normalize that).
+        # `_harvest_measurement_value` folds the requested `name` to lower-case
+        # on a miss for both engines and both measurement forms (#2546), so a
+        # `spice`-form `Vout` still harvests from `vout = ...`. The *response*
+        # below still echoes the caller's original `name` spelling.
         measurement_values = _parse_engine_measurements(log_text, engine)
         # Issue #2868: crossings series are read from this corner's own working
         # directory now, before it is cleaned up below -- so the reduced array is
