@@ -756,8 +756,8 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   --substrate-tie-ohms` (issue #3089): the substrate DC-tie resistance (default
   `1e12`, substrate capacitively floating in transient; `0` = hard tie). See
   [`extract.md`](extract.md)'s "Substrate tie value" section. On a multi-top
-  run every extracted top carries its own tie card on the shared global
-  `vsubs`, so a bench sees `R / N` for `N` instantiated extracted cells — see
+  run every extracted top carries its own tie card, so a bench that joins
+  their `vsubs` sees `R / N` for `N` instantiated extracted cells — see
   "Several drawn tops in one run (`--top A --top B`)" below (issue #5997).
 - `--parasitics-file` (issue #11236) — passed through to `klt extract
   --parasitics-file`: a JSON file whose R/C coefficient tables replace the
@@ -1286,10 +1286,11 @@ subcircuit, by an `R<net>_portbind <net> 0 0.001` card (the hard-tie resistance
 `--substrate-tie-ohms 0` writes). No schematic or testbench edit is needed. The
 tie is hard: for such a port it overrides the resistance in
 `extraction.substrate_dc_tie`, so `--substrate-tie-ohms` has no practical
-effect on it. A netlist that also declares the net `.GLOBAL` (a `--pdk` bound
-extraction) gets the same card, so the global net is held at `0` too. To drive
-the substrate yourself, declare `vsubs` as a port of the schematic DUT: it is
-then bound by name like any other. On ASAP7 the NMOS body is `vsubs`, so this
+effect on it. To drive the substrate yourself, declare `vsubs` as a port of the
+schematic DUT: it is then bound by name like any other, and the extracted leg's
+substrate follows the node your instance line connects to it (a `vsubs` port is
+never also declared `.GLOBAL`, issue #11838 — but a testbench that declares
+`.global vsubs` itself overrides the port). On ASAP7 the NMOS body is `vsubs`, so this
 tie is also the NMOS body bias: with it, NMOS bodies sit at 0 V.
 
 **Everything else must match.** Any other port present on only one side, a
@@ -1388,10 +1389,11 @@ an error.
 parallel** (issue #5997). The "one per extraction" reference above is an
 `Rvsubs_dctie vsubs 0 <R>` card *inside* each top's `.SUBCKT`, with `R` the
 `--substrate-tie-ohms` value. Concatenating keeps every tie card as written
-(it de-duplicates only the repeated `.GLOBAL` card — see "The combined
-netlist" below), and `vsubs` is one global net, so the combined netlist
-carries no single substrate tie of its own: a testbench gets **one `<R>` tie
-per *instantiated* extracted cell**, all on the same `vsubs`. For a positive
+(see "The combined netlist" below), and every top's substrate reference is
+either the one global `vsubs` or a port the testbench connects there, so the
+combined netlist carries no single substrate tie of its own: a testbench gets
+**one `<R>` tie per *instantiated* extracted cell**, all on the same `vsubs`.
+For a positive
 `R`, `N > 0` live instances and no other substrate DC path, the bench sees
 `R / N` — and `N` is the number of `X...` instances the bench draws, not the
 number of `--top` flags. Measured in ngspice 47 on a `--top RESA --top RESB`
@@ -1424,19 +1426,41 @@ netlist of whichever wrote last. The report's `netlist` names `-o` and
 pin and DUT mismatch blocks name the copy.
 
 The combined file is the per-top files concatenated in `--top` order, with
-two edits:
+these edits:
 
 - A `klt pex` title comment on line 1 naming the mode and the tops. SPICE
   reads line 1 as the deck title whatever it holds, and `klt extract`'s own
   output already opens with a comment line.
 - A **repeated `.GLOBAL` card is commented out** rather than emitted twice.
-  Each extraction emits one for the substrate identities it synthesized
-  (issue #1503), so two extractions of the same PDK repeat the identical
-  card. The first occurrence is kept; a later card declaring a *different*
+  Each extraction emits one for the synthesized substrate identities that are
+  not its ports (issue #1503), so two extractions of the same PDK can repeat
+  the identical card. The first occurrence is kept; a later card declaring a *different*
   net set is new information and is kept too. The dropped card is left in the
   file as a comment saying so, so the artifact is self-describing. (ngspice
   47 does in fact accept the repeated card; the de-duplication is kept as
   engine-independent hygiene, and is covered by its own test.)
+- A substrate name that is **global in one top and a port of another** would
+  give the port top's port no effect: `.GLOBAL` covers the whole deck and
+  ngspice resolves it ahead of a formal port. The port is renamed in the
+  subcircuit that lists it (issue #11838), at node positions only:
+
+  ```spice
+  .SUBCKT INV A VGND VPB VPWR Y Y$1 vsubs__port
+  Rvsubs_dctie vsubs__port 0 1e+12
+  ```
+
+  Instance lines bind positionally, and no card is added, so every top behaves
+  as it does when extracted alone, whatever `--substrate-tie-ohms` says. A
+  testbench drives or ties top-level `vsubs` for the port-less top, and
+  connects the port top's last pin to whatever node it chooses. Cell names are
+  never renamed. `--bind-pins-by-name` does not apply to a multi-`--top` run,
+  and `pin_order_mismatch` uses the writer's per-subcircuit rename map to
+  compare renamed ports under their original names. Literal port names
+  ending in `__port` keep their spelling in the comparison.
+  `extraction.substrate_dc_tie` then reads `node_scope: "mixed"`, each
+  `nets[].scope` says which is which, and a renamed port's entry adds
+  `deck_node` (`"vsubs__port"`). When the tops agree (all ports, or all
+  global) nothing is renamed.
 
 ### Pre-flight diagnostics run once per top
 
@@ -1839,8 +1863,9 @@ request reports `mode: "hard"` with the 0.001 Ω floor. An explicit positive
 0.001 Ω request reports `mode: "shunt"`. An empty `nets` list records zero
 written ties. An absent block means the engine supplied no tie metadata. The
 block is forwarded from `klt extract`'s own `parasitics.substrate_dc_tie`, so it
-also carries `node_scope` (always `"global"`: every tied net is declared
-SPICE-global); see the `substrate_dc_tie` sub-field table in
+also carries `node_scope` and `nets[].scope`, which say whether each tied net is
+a `.SUBCKT` port or is declared SPICE-global (issue #11838; `node_scope` is
+`"port"`, `"global"` or `"mixed"`); see the `substrate_dc_tie` sub-field table in
 [`extract.md`](extract.md) for the forwarded fields.
 
 `klt extract --parasitics` now emits one `R<net>_dctie <net> 0 1e+12` shunt
@@ -1864,7 +1889,9 @@ command's own contract changes:
   extracted leg that converged before converges to the same numbers now.
 - **A testbench that already ties the substrate keeps working.** The default
   is idempotent with a hand-authored `.global vsubs` / `Vsubs vsubs 0 DC 0`
-  / `.options rshunt=1e12`; there is nothing to remove. Keep an explicit
+  / `.options rshunt=1e12`; there is nothing to remove, unless you want a
+  `vsubs` *port* to decide the substrate node — a `.global vsubs` overrides
+  the port (issue #11838). Keep an explicit
   `Vvsubs vsubs 0 DC 0` where the *measurement* needs the substrate held at a
   real 0 V **AC** reference (any coupling-capacitance delta does) — 1 Tohm
   anchors the DC solve, it is not a low impedance. This repo's own
@@ -4026,7 +4053,7 @@ full `repo`/`external`/`absent` scope meanings.
     "substrate_dc_tie": {
       "resistance_ohm": 1000000000000.0,
       "mode": "shunt",
-      "nets": [{ "net": "vsubs", "device": "Rvsubs_dctie" }],
+      "nets": [{ "net": "vsubs", "device": "Rvsubs_dctie", "scope": "global" }],
       "node_scope": "global",
       "reference_node": "0"
     },
