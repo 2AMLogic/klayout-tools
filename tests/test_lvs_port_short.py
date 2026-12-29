@@ -8,13 +8,14 @@ against a reference subcircuit with ports and no devices.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import lvs
+from klayout_tools import lvs, lvs_port_short
 from klayout_tools.cli import main
 from klayout_tools.lvs_checkpoint import record_checkpoint_state
 from klayout_tools.lvs_port_short import port_short_findings, stage_port_label_nets
@@ -181,12 +182,21 @@ def test_only_labels_naming_reference_ports_are_listed(tmp_path):
     assert [label["text"] for label in finding["details"]["labels"]] == ["A", "B"]
 
 
-def test_a_sub_cell_label_names_no_top_port(tmp_path):
-    # A child's own pin name lands on the parent net under flat extraction.
+def test_a_sub_cell_label_does_not_trigger_routing_extraction(tmp_path, monkeypatch):
+    # A and child label B share one extracted net. The other top label C is
+    # on a separate net, so there is no pair of top labels to check.
     request = _cell_request(
-        tmp_path, strapped=False, labels=(("A", 3, 4),), child_labels=(("B", 3, 6),)
+        tmp_path,
+        strapped=False,
+        labels=(("A", 3, 4), ("C", 15, 4)),
+        child_labels=(("B", 3, 6),),
+        ports="A B C",
     )
 
+    def unexpected_extraction(*args):
+        pytest.fail("routing extraction ran without two top-cell labels on a net")
+
+    monkeypatch.setattr(lvs_port_short, "_drawn_label_islands", unexpected_extraction)
     report = lvs.run_lvs(str(request))
 
     assert "A|B" in {
@@ -230,6 +240,31 @@ def test_sky130_strap_shorts_ports_with_or_without_hierarchy(tmp_path, hierarchi
             "deck": "sky130",
             "hierarchical": hierarchical,
         },
+        "reference": {"netlist": str(tmp_path / "ref.spice")},
+    }
+
+    (finding,) = _shorts(lvs.run_lvs(json.dumps(request)))
+
+    assert finding["details"]["ports"] == ["A", "B"]
+
+
+def test_poly_short_does_not_require_a_metal_stack(tmp_path, monkeypatch):
+    # Keep the main extractor on its curated deck and exercise a metal-free
+    # routing check, including any surplus via definitions.
+    deck = lvs_port_short.get_extraction_deck("sky130")
+    poly_only = replace(deck, metals=(), metal_labels=())
+    monkeypatch.setattr(lvs_port_short, "get_extraction_deck", lambda *_: poly_only)
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("top")
+    top.shapes(layout.layer(66, 20)).insert(kdb.Box(0, 0, 10000, 1000))
+    labels = top.shapes(layout.layer(66, 5))
+    labels.insert(kdb.Text("A", kdb.Trans(500, 500)))
+    labels.insert(kdb.Text("B", kdb.Trans(9500, 500)))
+    layout.write(str(tmp_path / "poly.gds"))
+    (tmp_path / "ref.spice").write_text(".subckt top A B\n.ends\n")
+    request = {
+        "layout": {"file": str(tmp_path / "poly.gds"), "deck": "sky130"},
         "reference": {"netlist": str(tmp_path / "ref.spice")},
     }
 

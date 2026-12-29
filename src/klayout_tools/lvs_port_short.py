@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._layout import load_layout, region, resolve_top_cell
 from .decks import get_extraction_deck
+from .extract_core_connectivity import connect_metal_stack
 from .extract_label_scope import top_cell_texts
 from .lvs_base import LvsError
 from .lvs_checkpoint import PORT_LABELS_STATE, record_checkpoint_state
@@ -51,11 +52,36 @@ _LabelKey = tuple[str, float, float]
 CATEGORY_PIN_SHORT = "pin.short"
 
 
-def _drawn_label_islands(
+def _label_key(label: Mapping[str, Any]) -> _LabelKey:
+    return label["text"], label["x_um"], label["y_um"]
+
+
+def _top_routing_labels(
     layout: kdb.Layout, cell: kdb.Cell, deck: ExtractionDeck
+) -> dict[_LabelKey, list[tuple[int, kdb.Point]]]:
+    """Index top-cell label anchors by report key, with their routing layer
+    index (poly first, then metals) and original database coordinates."""
+    import klayout.db as kdb
+
+    anchors: dict[_LabelKey, list[tuple[int, kdb.Point]]] = {}
+    label_layers = (deck.poly_label, *deck.metal_labels[: len(deck.metals)])
+    for index, layer in enumerate(label_layers):
+        for text in top_cell_texts(layout, cell, layer).each():
+            x_um = round(text.x * layout.dbu, 6)
+            y_um = round(text.y * layout.dbu, 6)
+            anchors.setdefault((text.string, x_um, y_um), []).append(
+                (index, kdb.Point(text.x, text.y))
+            )
+    return anchors
+
+
+def _drawn_label_islands(
+    layout: kdb.Layout,
+    cell: kdb.Cell,
+    deck: ExtractionDeck,
+    anchors: Mapping[_LabelKey, list[tuple[int, kdb.Point]]],
 ) -> dict[_LabelKey, set[int]]:
-    """The routing islands under each label ``cell`` draws directly on a poly
-    or metal label layer of ``deck``.
+    """The routing islands under the given top-cell label anchors.
 
     An island is one piece of drawn routing: ``deck``'s poly, contact, metals
     and vias, read straight off the layout, with nothing else joining them (no
@@ -65,33 +91,33 @@ def _drawn_label_islands(
 
     l2n = kdb.LayoutToNetlist(cell.name, layout.dbu)
 
-    def conductor(pair: tuple[int, int], name: str) -> kdb.Region:
+    def register_conductor(pair: tuple[int, int], name: str) -> kdb.Region:
         shapes = region(layout, cell, pair)
         l2n.register(shapes, name)
-        l2n.connect(shapes)
         return shapes
 
-    poly = conductor(deck.poly, "poly")
-    contact = conductor(deck.contact, "contact")
-    metals = [conductor(pair, f"metal{i}") for i, pair in enumerate(deck.metals)]
+    poly = register_conductor(deck.poly, "poly")
+    contact = register_conductor(deck.contact, "contact")
+    metals = [
+        register_conductor(pair, f"metal{i}") for i, pair in enumerate(deck.metals)
+    ]
+    vias = [
+        register_conductor(pair, f"via{i}")
+        for i, pair in enumerate(deck.vias[: max(len(metals) - 1, 0)])
+    ]
+    l2n.connect(poly)
+    l2n.connect(contact)
     l2n.connect(poly, contact)
-    l2n.connect(contact, metals[0])
-    for i, (pair, below, above) in enumerate(
-        zip(deck.vias, metals, metals[1:], strict=False)
-    ):
-        via = conductor(pair, f"via{i}")
-        l2n.connect(below, via)
-        l2n.connect(via, above)
+    connect_metal_stack(l2n, contact, metals, vias, ())
     l2n.extract_netlist()
 
+    routing_layers = (poly, *metals)
     islands: dict[_LabelKey, set[int]] = {}
-    labelled = zip((poly, *metals), (deck.poly_label, *deck.metal_labels), strict=False)
-    for shapes, label_layer in labelled:
-        for text in top_cell_texts(layout, cell, label_layer).each():
-            net = l2n.probe_net(shapes, kdb.Point(text.x, text.y))
+    for key, locations in anchors.items():
+        for index, point in locations:
+            net = l2n.probe_net(routing_layers[index], point)
             if net is not None:
-                x_um, y_um = (round(v * layout.dbu, 6) for v in (text.x, text.y))
-                islands.setdefault((text.string, x_um, y_um), set()).add(net.cluster_id)
+                islands.setdefault(key, set()).add(net.cluster_id)
     return islands
 
 
@@ -109,8 +135,9 @@ def port_label_nets(
 
     ``label_positions`` is inline extraction's drawn labels per
     ``Net.cluster_id``; a pre-extracted netlist has none, so ``[]``. The
-    layout is read again only when some net carries two or more strings at
-    all.
+    layout is read again only when some net carries two or more strings.
+    Building the routing graph also requires that at least two of those
+    strings on one net come from top-cell routing labels.
     """
     candidates = [
         (net, labels)
@@ -119,20 +146,26 @@ def port_label_nets(
     ]
     if not candidates:
         return []
-    # Not `preflight_layout`: its timed read would add a stage to `timing`.
     layout = load_layout(layout_path, LvsError)
-    islands = _drawn_label_islands(
-        layout,
-        resolve_top_cell(layout, layout_spec.get("top"), LvsError),
-        get_extraction_deck(layout_spec["deck"], opts.deck_options, opts.label_layers),
+    cell = resolve_top_cell(layout, layout_spec.get("top"), LvsError)
+    deck = get_extraction_deck(
+        layout_spec["deck"], opts.deck_options, opts.label_layers
     )
-    entries = []
+    anchors = _top_routing_labels(layout, cell, deck)
+    top_candidates = []
     for net, labels in candidates:
+        drawn = [label for label in labels if _label_key(label) in anchors]
+        if len(_distinct(drawn)) > 1:
+            top_candidates.append((net, drawn))
+    if not top_candidates:
+        return []
+
+    islands = _drawn_label_islands(layout, cell, deck, anchors)
+    entries = []
+    for net, labels in top_candidates:
         groups: dict[int, list[dict[str, Any]]] = {}
         for label in labels:
-            for island in islands.get(
-                (label["text"], label["x_um"], label["y_um"]), ()
-            ):
+            for island in islands.get(_label_key(label), ()):
                 groups.setdefault(island, []).append(label)
         for group in groups.values():
             own = _distinct(group)
