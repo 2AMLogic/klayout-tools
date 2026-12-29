@@ -283,6 +283,10 @@ from .functional_verification_sdf import (
     _write_sdf_dut_wrapper,  # noqa: F401
 )
 from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics  # noqa: F401 -- tests reach it as fv._scan_sdf_diagnostics
+from .functional_verification_sdf_input_race import (
+    prepare_sdf_monitors,
+    sdf_monitor_verdicts,
+)
 from .functional_verification_sdf_pipeline import (
     SDF_BENIGN_DIAGNOSTIC_REASONS,  # noqa: F401 -- tests reach it as fv.SDF_BENIGN_DIAGNOSTIC_REASONS
     _sdf_annotate_scope,  # noqa: F401 -- tests reach it as fv._sdf_annotate_scope
@@ -295,11 +299,7 @@ from .functional_verification_sdf_steps import (
     SDF_BUS_PORT_SOURCE_DROPPED_CLASS,  # noqa: F401 -- tests reach it as fv.SDF_BUS_PORT_SOURCE_DROPPED_CLASS
     _sdf_refusal_error,  # noqa: F401 -- tests reach it as fv._sdf_refusal_error
 )
-from .functional_verification_sdf_timing_monitors import prepare_timing_checks
-from .functional_verification_sdf_timing_report import (
-    sdf_timing_checks_verdict,
-    timing_check_runs,
-)
+from .functional_verification_sdf_timing_report import timing_check_runs
 from .functional_verification_sdf_units import (
     _check_sdf_time_units,
     _reject_sdf_option_conflicts,
@@ -1745,7 +1745,7 @@ def run_functional_verification(
         sdf_vvp_args = prepared.vvp_args
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
-        sources, build_args = prepare_timing_checks(
+        sources, build_args = prepare_sdf_monitors(
             sdf, sources, build_args, hdl_toplevel, verilog_tb, output_dir
         )
     # DUT lookup must see the same scoped defines and includes as the build (#3290).
@@ -1955,7 +1955,7 @@ def run_functional_verification(
             },
         }
     )
-    sdf_timing_checks_verdict(sdf, report, run_specs, bench=module, repo_root=repo_root)
+    sdf_monitor_verdicts(sdf, report, run_specs, bench=module, repo_root=repo_root)
     with_run_inputs(report, run_inputs)
     report.local_paths = {
         "coverage_info_path": coverage_info_path,

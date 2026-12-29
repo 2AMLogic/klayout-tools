@@ -468,9 +468,7 @@ def _run_verilog_top(
             None if initial_state is None else initial_state["netlist"]
         ),
     }
-    _fv.sdf_timing_checks_verdict(
-        sdf, report, run_specs, bench=top, repo_root=repo_root
-    )
+    _fv.sdf_monitor_verdicts(sdf, report, run_specs, bench=top, repo_root=repo_root)
     return report
 
 

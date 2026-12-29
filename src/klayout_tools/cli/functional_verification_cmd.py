@@ -213,6 +213,16 @@ def _print_failure(test: dict) -> None:
         print(f"      {escaped(line)}".rstrip())
 
 
+def _print_input_race(sdf: dict) -> None:
+    """A bench that drove inputs ahead of the annotated clock (issue #11859)."""
+    race = sdf.get("input_race")
+    if race:
+        print(
+            f"sdf: input race -- {race['count']} pin(s) sampled a data input "
+            "before the annotated clock arrived (environment.sdf.input_race)"
+        )
+
+
 def _print_text(report: dict) -> None:
     environment = report["environment"]
     engine_version = environment.get("engine_version") or ""
@@ -293,6 +303,7 @@ def _print_text(report: dict) -> None:
                 f"{klass} (x{info['count']})" for klass, info in sorted(dropped.items())
             )
             print(f"sdf: partial annotation -- dropped: {classes}")
+        _print_input_race(sdf)
 
     mutation_testing = report.get("mutation_testing")
     if mutation_testing is not None:
