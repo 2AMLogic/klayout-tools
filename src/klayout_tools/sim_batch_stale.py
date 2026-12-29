@@ -26,7 +26,7 @@ frozen for that upload once the command has ended.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from ._jsonnum import is_finite_number, is_int
@@ -105,8 +105,8 @@ def _record_age_s(state: str, updated_at: Any, now: datetime | None) -> float | 
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return ((now or datetime.now(timezone.utc)) - parsed).total_seconds()
+        parsed = parsed.replace(tzinfo=UTC)
+    return ((now or datetime.now(UTC)) - parsed).total_seconds()
 
 
 def _executing_stale_after_s(

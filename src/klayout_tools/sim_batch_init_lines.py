@@ -17,7 +17,7 @@ job whose worker evidence says otherwise is not reused.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, NoReturn
 
 from . import sim_batch, sim_batch_legacy_fingerprint
@@ -136,6 +136,8 @@ class InitAdoption:
         self.entry = entry
         self._lock = threading.Lock()
         self._unobserved: set[str] = set()
+        #: Forgets checkpointed results of units set aside; set by a harvest.
+        self.discard: Callable[[list[str]], None] | None = None
         self._jobs = frozenset(entry.get("job_ids") or ())
         self.verified = set(entry.get("worker_verified_units") or ())
         self.asserted = set(entry.get("asserted_units") or ())
@@ -192,6 +194,10 @@ class InitAdoption:
         return InitAdoption(self.path, {"job_ids": sorted(self._jobs)})
 
     def merge(self, other: InitAdoption) -> None:
+        # Before the verdict can reach the map: a harvest stopped after that
+        # write must not leave the set-aside result checkpointed (#11772).
+        if other.unverified and self.discard is not None:
+            self.discard(sorted(other.unverified))
         with self._lock:
             self.verified |= other.verified
             self.asserted |= other.asserted
@@ -232,12 +238,16 @@ def recorded_adoption(document: dict[str, Any], path: str) -> InitAdoption | Non
 
 
 def settled_units(
-    adoption: Any, known: frozenset[str] | set[str]
+    adoption: Any,
+    known: frozenset[str] | set[str],
+    discard: Callable[[list[str]], None] | None,
 ) -> frozenset[str] | set[str]:
     """The reused units a harvest need not read a job again for. One kept on
     the assertion alone is read again while its job's outputs last: they may
-    say which init file ran."""
+    say which init file ran. An init-line adoption also takes the harvest's
+    ``discard``, for the units that reading sets aside."""
     if isinstance(adoption, InitAdoption):
+        adoption.discard = discard
         return known - adoption.unconfirmed()
     return known
 

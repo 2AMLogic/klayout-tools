@@ -69,7 +69,7 @@ STACKUP = [
     {"z0_um": 0.0, "z1_um": OXIDE_TOP_UM, "permittivity": 3.9},
 ]
 
-#: Mesh presets. The lossy stack's kernels are integrated per cell or panel
+#: Mesh presets. The lossy stack's shunt kernel is integrated per panel
 #: pair and per frequency. `coarse` uses the test mesh, `fine` halves the
 #: axial cell size, and both use the same frequency grid.
 PRESETS = {

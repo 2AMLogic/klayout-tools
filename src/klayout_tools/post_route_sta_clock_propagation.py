@@ -62,6 +62,23 @@ _CLOCK_SINK_COUNT_STEM = "===KLT_STA_CLOCK_SINK_COUNT"
 #: ``KLT_STA_CLOCK_SINK_COUNT_ERROR <msg>`` row (the ``catch`` arm) matches
 #: nothing and parses as unknown.
 _CLOCK_SINK_COUNT_RE = re.compile(r"^KLT_STA_CLOCK_SINK_COUNT (\d+)$")
+#: The two non-``None`` ``clock_skew_basis`` values (issue #11856).
+SKEW_IN_SLACKS = "propagated_in_slacks"
+SKEW_NOT_IN_SLACKS = "propagated_not_in_slacks"
+
+
+def skew_fields(metrics: dict[str, Any], propagated_clock: bool) -> dict[str, Any]:
+    """``clock_skew_ns`` and ``clock_skew_basis`` of one session (issue #11856).
+
+    ``report_clock_skew_metric`` computes the figure from arrivals propagated
+    through the clock network (gate and wire delays) in either clock mode, so
+    under an ideal clock the reported slacks were not timed with it. The basis
+    says which case applies; it is ``None`` exactly when the figure is."""
+    skew = metrics.get("clock__skew__setup")
+    if skew is None:
+        return {"clock_skew_ns": None, "clock_skew_basis": None}
+    basis = SKEW_IN_SLACKS if propagated_clock else SKEW_NOT_IN_SLACKS
+    return {"clock_skew_ns": round(skew, 5), "clock_skew_basis": basis}
 
 
 def port_clocks(clock_port: str, clock_extras: dict[str, Any] | None) -> list[str]:

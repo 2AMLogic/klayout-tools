@@ -224,6 +224,27 @@ def capture_digests(
     return snapshot, report
 
 
+def receipt_for(
+    config: Any,
+    job_id: str,
+    request: dict[str, Any],
+    corner_points: list[Any],
+    batch_netlist: BatchNetlist | None,
+) -> dict[str, Any]:
+    """The submit receipt of ``job_id`` as dispatched with ``batch_netlist``:
+    what a first launch and a recovery launch (#11678) both record."""
+    from . import sim_batch_receipt  # imports this module
+
+    return sim_batch_receipt.new_receipt(
+        config,
+        job_id,
+        request,
+        corner_points,
+        batch_netlist.sha256 if batch_netlist else None,
+        batch_netlist.closure_key() if batch_netlist else None,
+    )
+
+
 def job_netlist(
     request: dict[str, Any],
     path: str,

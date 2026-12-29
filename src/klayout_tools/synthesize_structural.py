@@ -88,9 +88,9 @@ def _compute_structural(
       scanned for those primitives, which :data:`_LATCH_CELL_TYPE_RE`
       matches. The final ``stat -liberty`` cannot supply this number (issue
       #10775): from Yosys 0.69 ``dfflibmap`` maps latches to library cells
-      itself, and the cell it picks --
-      ``sky130_fd_sc_hd__lpflow_inputisolatch_1`` for ``$_DLATCH_P_`` in
-      sky130, verified live on 0.72 -- carries no ``dlatch`` in its name.
+      itself, and the cell it picks need not carry ``dlatch`` in its name --
+      with no exclusions, ``sky130_fd_sc_hd__lpflow_inputisolatch_1`` for
+      ``$_DLATCH_P_`` in sky130, verified live on 0.72.
       ``expected_latches`` (``request.structural.expected_latches``,
       via ``synthesize._resolve_expected_latches``) is subtracted, floored
       at ``0``, to produce ``unexpected_latches``.

@@ -127,7 +127,7 @@ from ci_wall_clock_attempt import (
 )
 from ci_wall_clock_attempt import as_json as attempt_as_json
 from ci_wall_clock_guidance import breach_guidance
-from ci_wall_clock_samples import clean_jobs
+from ci_wall_clock_samples import budget_jobs_problem, clean_jobs, drop_fixed_basis
 from ci_wall_clock_steps import (
     UNMEASURABLE_CONCLUSIONS,
     measure_cache_miss,
@@ -330,8 +330,8 @@ class Model:
 
 
 def _parse_iso(stamp: str) -> datetime:
-    # GitHub emits `2026-09-17T07:00:00Z`; fromisoformat only learned `Z` in
-    # 3.11 and this repo targets 3.10.
+    # GitHub emits `2026-09-17T07:00:00Z`; normalised to an explicit offset
+    # before parsing.
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
@@ -362,8 +362,8 @@ def load_budget(path: str) -> dict:
         value = budget.get(key)
         if not isinstance(value, int) or value <= 0:
             raise CannotRun(f"budget file {path} is missing a positive {key!r}")
-    if not isinstance(budget.get("jobs", {}), dict):
-        raise CannotRun(f"budget file {path} has a non-object 'jobs' map")
+    if problem := budget_jobs_problem(budget):
+        raise CannotRun(f"budget file {path} {problem}")
     rolling = budget.get("rolling_window", {})
     if not isinstance(rolling, dict):
         raise CannotRun(f"budget file {path} has a non-object 'rolling_window' block")
@@ -588,7 +588,7 @@ def build_model(
     factor, peers = pool_contention_factor(runs, baselines, cfg)
     return Model(
         cfg=cfg,
-        baselines=baselines,
+        baselines=drop_fixed_basis(baselines, budget),
         total_baseline=total_baseline,
         pool_factor=factor,
         peer_runs=peers,

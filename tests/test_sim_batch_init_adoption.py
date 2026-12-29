@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch_harvest
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_init_lines import ADOPTED_KEY, REQUEST_LINES
 from klayout_tools.sim_checkpoint_file import INIT_KEYED
@@ -277,6 +277,42 @@ def test_job_contradiction_drops_its_checkpointed_units_too(
     kept = json.loads((artifacts / "checkpoint.json").read_text())["completed"]
     set_aside = [u["corner_id"] for u in _block(report)["unverified_units"]]
     assert set_aside == contradicted and not set(set_aside) & set(kept)
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_stopped_harvest_does_not_keep_a_set_aside_unit(tmp_path, monkeypatch):
+    """The map takes each shard's verdicts as it is collected (#11772), so the
+    checkpoint must have dropped a set-aside result by then: a later
+    ``--resume`` trusts the record and does not read that job again."""
+    fleet, path, artifacts, shard_map = _old_run(tmp_path, monkeypatch, checkpoint=True)
+    contradicted = _units(shard_map, 0)
+    first = _jobs(shard_map)[0]
+    _evidence(fleet, first, "request", LINES)
+    collect = sb._run_batch_job
+
+    def stop_after_first(**job):
+        if job["job_id"] != first:
+            raise _Stop
+        return collect(**job)
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(sim_batch_harvest, "HARVEST_MAX_CONCURRENT", 1)
+        stopped.setattr(sb, "_run_batch_job", stop_after_first)
+        with pytest.raises(_Stop):
+            _run(path, artifacts, **ADOPT)
+
+    recorded = json.loads(shard_map.read_text())[ADOPTED_KEY]["unverified_units"]
+    assert [u["corner_id"] for u in recorded] == contradicted
+    kept = json.loads((artifacts / "checkpoint.json").read_text())["completed"]
+    assert kept and not set(contradicted) & set(kept)
+
+    report = _run(path, artifacts, resume=True)
+
+    assert report["status"] == "pass"
+    assert _samples(fleet) == [*range(5), *range(25, 30)]
 
 
 def test_checkpointed_units_are_verified_from_retained_outputs(tmp_path, monkeypatch):
