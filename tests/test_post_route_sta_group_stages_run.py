@@ -138,6 +138,82 @@ def test_live_engine_clock_named_like_a_built_in_group_loses_no_path(tmp_path):
         ) == ["recovery", "setup"]
 
 
+def _setup_and_recovery_macro(folder: Path) -> dict:
+    """``toy_reg`` with a recovery arc beside the setup arc on ``D``, so one
+    pin ends a path of two checks. The constraints put the two slacks closer
+    than the gates' tolerance while the two paths take different edges (rise
+    and fall), hence different delays."""
+    toy = _FIXTURES / "sta_reg_to_reg"
+    text = (toy / "toy_reg.lib").read_text(encoding="utf-8")
+    flat = 'values ("0.2, 0.2");'
+    assert text.count(flat) == 2  # the setup arc: rise, then fall
+    text = text.replace(flat, 'values ("0.211205, 0.211205");', 1)
+    text = text.replace(flat, 'values ("0.05, 0.05");', 1)
+    recovery = """timing () {
+        related_pin : "CLK";
+        timing_type : recovery_rising;
+        rise_constraint (constraint) { values ("0.01, 0.01"); }
+        fall_constraint (constraint) { values ("0.20005, 0.20005"); }
+      }
+      """
+    before = "timing () {"
+    text = text.replace(before, recovery + before, 1)  # the first arc is D's
+    _write(folder / "toy.lib", text)
+    return {
+        "cell": "toy_reg",
+        "lef": str(toy / "toy_reg.lef"),
+        "lib": {
+            corner: str(folder / "toy.lib")
+            for corner in ("tt_025C_1v80", "ss_100C_1v60")
+        },
+    }
+
+
+@_LIVE_ONLY
+def test_live_engine_two_checks_on_one_pin_keep_their_own_tables(tmp_path):
+    """Both rows share the group name, the endpoint pin and (within the gates'
+    tolerance) the slack; only the path itself tells their tables apart."""
+    _write(
+        tmp_path / "top.v",
+        "module top (input asynchronous, input din, output q);\n"
+        "  wire d;\n"
+        "  sky130_fd_sc_hd__buf_1 u_buf (.A(din), .X(d));\n"
+        "  toy_reg capture (.CLK(asynchronous), .D(d), .Q(q));\n"
+        "endmodule\n",
+    )
+    design = {
+        "verilog": "top.v",
+        "hdl_toplevel": "top",
+        "macros": [_setup_and_recovery_macro(tmp_path)],
+    }
+
+    report = _report(
+        tmp_path,
+        design,
+        [{"port": "asynchronous", "period_ns": 4.0}],
+        input_delay_ns=0.3,
+        output_delay_ns=0.0,
+        report_path_group_stages=True,
+    )
+
+    corner = report["corners"][0]
+    rows = {
+        row["check_type"]: row
+        for row in corner["path_group_stages"]["setup"]
+        if row["endpoint"] == "capture/D"
+    }
+    assert sorted(rows) == ["recovery", "setup"]
+    assert abs(rows["setup"]["slack_ns"] - rows["recovery"]["slack_ns"]) < 1e-4
+    incr = {}
+    for check, row in rows.items():
+        stages = row["stages"]
+        assert (stages["status"], stages["reason"]) == ("ok", None), row
+        incr[check] = next(
+            stage["incr_ns"] for stage in stages["stages"] if stage["pin"] == "u_buf/X"
+        )
+    assert incr["recovery"] != incr["setup"]
+
+
 @_LIVE_ONLY
 def test_live_engine_def_mode_stages_both_clock_groups(tmp_path):
     folder = tmp_path / "def"

@@ -7,8 +7,8 @@ and the parser for what it prints.
 ``worst_paths_by_group`` names every group's worst path without its group or
 its stages. The other way to a per-group table, ``report_paths``, is a search
 between two selections and was reported as taking minutes per corner on a
-large netlist. This block asks two queries per path group and side instead,
-neither with a ``-from``.
+large netlist. This block asks one query per path group and side instead,
+without a ``-from``.
 
 Own module for the same reason :mod:`klayout_tools.post_route_sta_stages`
 was: ``post_route_sta.py`` sits at its file-size ceiling. The stage tables
@@ -24,11 +24,13 @@ Engine facts, measured on OpenROAD 26Q3-1510 (sky130A):
 - A design clock named like a built-in group (``asynchronous``) is listed
   twice, and one query by that name returns the worst path end of **both**
   groups. Each name is therefore queried once and every returned end is kept.
-- ``report_checks -to <the end's own pin object> -path_group [list $name]``
-  prints that path's table, top-level ports included.
+- ``sta::report_path_ends [list $end]`` prints the table of exactly that
+  path end, in the format ``sta::parse_report_path_options`` last set (the two
+  calls ``report_checks`` itself makes around its search). A second search
+  could not: one pin can end both a setup and a recovery path in two groups of
+  one name, which no ``report_checks`` selector tells apart.
 - A later ``find_timing_paths`` or ``report_checks`` invalidates the path ends
-  of an earlier query, so every value is copied out before the next query.
-  The endpoint pin is a netlist object and stays valid.
+  of an earlier query, so each query's tables are printed before the next one.
 """
 
 from __future__ import annotations
@@ -45,14 +47,14 @@ from .post_route_sta_path_groups import (
 from .post_route_sta_register_nets import note_path_pins
 from .post_route_sta_stage_fields import parse_stage_units, units_lines
 from .post_route_sta_stages import (
-    STAGE_REPORT_CHECKS,
+    STAGE_REPORT_FORMAT,
     _parse_path_stage_region,
     _unavailable_stage_block,
 )
 
 #: Brackets the block (:func:`group_stage_lines`): the ``UNITS`` row, then per
 #: path one ``GPATH\t<k>\t<max|min>\t<check_role>\t<slack_s>\t<startpoint>\t
-#: <endpoint>\t<path_group>`` row followed by its ``report_checks`` output
+#: <endpoint>\t<path_group>`` row followed by its stage table
 #: between ``GSTAGE\t<k>\tBEGIN`` and ``GSTAGE\t<k>\tEND`` (or
 #: ``GSTAGE\t<k>\tERROR\t<message>`` when the table failed), or one ``ERROR\t
 #: <message>`` row when a path query failed.
@@ -61,7 +63,7 @@ GROUP_STAGES_END = "===KLT_STA_GROUP_STAGES_END==="
 
 _SIDES = (("setup", "max"), ("hold", "min"))
 
-#: One row's stage region: its ``report_checks`` lines and the engine's error
+#: One row's stage region: its stage table lines and the engine's error
 #: message when the report failed.
 _Region = tuple[list[str], str | None]
 
@@ -83,19 +85,21 @@ def group_stage_lines(enabled: bool) -> list[str]:
     marker-delimited; **no lines at all** without ``enabled``, so an
     unrequested session is byte-identical.
 
-    Every path is queried before the first table is printed. A group with no
-    constrained path on a side adds no row. The number of queries is (path
-    group names x 2 sides) plus one table per row, never a function of the
-    design size, and they join the main session. A failed path query is one
-    ``ERROR`` row (``status: "unavailable"``); a failed table is that row's
-    own ``unavailable`` stages."""
+    Each table is printed from the path end its own query returned. A group
+    with no constrained path on a side adds no row. The number of queries is
+    (path group names x 2 sides), never a function of the design size, and they
+    join the main session. A failed path query is one ``ERROR`` row
+    (``status: "unavailable"``); a failed table is that row's own
+    ``unavailable`` stages."""
     if not enabled:
         return []
     return [
         f'puts "{GROUP_STAGES_BEGIN}"',
         *units_lines(),
         "if {[catch {",
-        "    set klt_gs_rows {}",
+        f"    set klt_gs_format [list {STAGE_REPORT_FORMAT}]",
+        "    sta::parse_report_path_options report_checks klt_gs_format full 0",
+        "    set klt_gs_k 0",
         "    foreach klt_stage_side {max min} {",
         "        set klt_gs_seen {}",
         "        foreach klt_gs_group [sta::path_group_names] {",
@@ -105,30 +109,23 @@ def group_stage_lines(enabled: bool) -> list[str]:
         "            foreach klt_pe [find_timing_paths -path_delay "
         "$klt_stage_side -path_group [list $klt_gs_group] "
         "-group_path_count 1 -endpoint_path_count 1] {",
-        "                lappend klt_gs_rows [list $klt_stage_side "
-        "[$klt_pe check_role] [$klt_pe slack] "
-        "[get_full_name [get_property $klt_pe startpoint]] "
-        "[get_full_name [get_property $klt_pe endpoint]] "
-        "$klt_gs_group [get_property $klt_pe endpoint]]",
+        '                puts "GPATH\\t$klt_gs_k\\t$klt_stage_side\\t'
+        "[$klt_pe check_role]\\t[$klt_pe slack]\\t"
+        "[get_full_name [get_property $klt_pe startpoint]]\\t"
+        "[get_full_name [get_property $klt_pe endpoint]]\\t"
+        '$klt_gs_group"',
         f"                {note_path_pins('klt_pe')}",
+        '                puts "GSTAGE\\t$klt_gs_k\\tBEGIN"',
+        "                if {[catch {sta::report_path_ends [list $klt_pe]} "
+        "klt_gs_msg]} {",
+        '                    puts "GSTAGE\\t$klt_gs_k\\tERROR\\t'
+        '[string map [list \\n { } \\t { }] $klt_gs_msg]"',
+        "                } else {",
+        '                    puts "GSTAGE\\t$klt_gs_k\\tEND"',
+        "                }",
+        "                incr klt_gs_k",
         "            }",
         "        }",
-        "    }",
-        "    set klt_gs_k 0",
-        "    foreach klt_gs_row $klt_gs_rows {",
-        "        lassign $klt_gs_row klt_stage_side klt_gs_role klt_gs_slack "
-        "klt_gs_start klt_gs_end klt_gs_group klt_gs_to",
-        '        puts "GPATH\\t$klt_gs_k\\t$klt_stage_side\\t$klt_gs_role\\t'
-        '$klt_gs_slack\\t$klt_gs_start\\t$klt_gs_end\\t$klt_gs_group"',
-        '        puts "GSTAGE\\t$klt_gs_k\\tBEGIN"',
-        "        if {[catch {report_checks -to $klt_gs_to "
-        f"-path_group [list $klt_gs_group] {STAGE_REPORT_CHECKS} }} klt_gs_msg]}} {{",
-        '            puts "GSTAGE\\t$klt_gs_k\\tERROR\\t'
-        '[string map [list \\n { } \\t { }] $klt_gs_msg]"',
-        "        } else {",
-        '            puts "GSTAGE\\t$klt_gs_k\\tEND"',
-        "        }",
-        "        incr klt_gs_k",
         "    }",
         "} klt_gs_error]} {",
         '    puts "ERROR\\t[string map [list \\n { } \\t { }] $klt_gs_error]"',
@@ -137,14 +134,35 @@ def group_stage_lines(enabled: bool) -> list[str]:
     ]
 
 
+def _apply_stage_marker(
+    parts: list[str],
+    current: str | None,
+    row_k: str | None,
+    regions: dict[str, _Region],
+) -> tuple[str | None, bool]:
+    """Apply one ``GSTAGE`` row to ``regions``: ``(k of the region now open or
+    None, True)``, or ``(current, False)`` for a marker out of place. Only the
+    last row's own region (``row_k``) may open, once, with none open."""
+    k, mark = (parts + ["", ""])[1:3]
+    if mark == "BEGIN" and current is None and k == row_k and k not in regions:
+        regions[k] = ([], None)
+        return k, True
+    if mark in ("END", "ERROR") and k == current:
+        if mark == "ERROR":
+            regions[k] = ([], " ".join(parts[3:]).strip())
+        return None, True
+    return current, False
+
+
 def _parse_block(
     block: str,
 ) -> tuple[list[tuple[str, dict[str, Any]]], dict[str, _Region], str | None]:
     """``([(side, row)], {k: region}, None)``, rows in engine order, or a
-    ``reason`` for an ``ERROR`` row or a malformed ``GPATH`` row, so a bad
-    block is never partially reported. A ``GSTAGE`` row is always a marker,
-    even when an earlier region was never closed; lines outside a region that
-    are no row (stray engine warnings) are ignored."""
+    ``reason`` for an ``ERROR`` row, a malformed ``GPATH`` row or a stage
+    region that is unterminated or does not follow its own row, so a bad block
+    is never partially reported. ``GPATH`` and ``GSTAGE`` rows are recognized
+    inside a region too; other lines outside a region (stray engine warnings)
+    are ignored."""
     rows: list[tuple[str, dict[str, Any]]] = []
     regions: dict[str, _Region] = {}
     current: str | None = None
@@ -153,22 +171,24 @@ def _parse_block(
         if line.startswith("ERROR\t"):
             message = line[len("ERROR\t") :].strip()
             return [], {}, f"engine path-group introspection failed: {message}"
-        if parts[0] == "GSTAGE" and len(parts) >= 3:
-            current = None
-            if parts[2] == "BEGIN":
-                current = parts[1]
-                regions[current] = ([], None)
-            elif parts[2] == "ERROR" and parts[1] in regions:
-                regions[parts[1]] = ([], " ".join(parts[3:]).strip())
-        elif current is not None:
-            regions[current][0].append(line)
-        elif parts[0] == "GPATH":
+        if parts[0] == "GPATH":
+            if current is not None:
+                break  # reported as unterminated below
             side, row, reason = parse_path_fields(
                 parts[2:], line, label="path-group", extra_keys=("path_group",)
             )
             if side is None or row is None:
                 return [], {}, reason
             rows.append((side, {**row, "k": parts[1]}))
+        elif parts[0] == "GSTAGE":
+            row_k = rows[-1][1]["k"] if rows else None
+            current, placed = _apply_stage_marker(parts, current, row_k, regions)
+            if not placed:
+                return [], {}, f"malformed path-group stage marker: {line!r}"
+        elif current is not None:
+            regions[current][0].append(line)
+    if current is not None:
+        return [], {}, f"path-group stage report {current} is not terminated"
     return rows, regions, None
 
 

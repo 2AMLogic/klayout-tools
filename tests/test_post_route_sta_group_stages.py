@@ -142,24 +142,25 @@ def test_flag_adds_one_block_and_nothing_else(build, kwargs):
 
 
 def test_engine_queries_grow_with_path_groups_and_sides_only():
-    """One path query inside the (side, path group) loop and one report inside
-    the row loop: nothing walks cells, pins or registers, and nothing narrows a
-    search by startpoint."""
+    """One path query inside the (side, path group) loop, and each table printed
+    from a path end of that query, with no second search: nothing walks cells,
+    pins or registers, and nothing narrows a search by startpoint."""
     assert group_stage_lines(False) == []
     script = "\n".join(group_stage_lines(True))
 
     assert script.count("find_timing_paths") == 1
-    assert script.count("report_checks") == 1
+    assert script.count("sta::report_path_ends [list $klt_pe]") == 1
+    options = script.index("sta::parse_report_path_options report_checks")
     side_loop = script.index("foreach klt_stage_side {max min}")
     group_loop = script.index("foreach klt_gs_group [sta::path_group_names]")
     query = script.index("find_timing_paths")
-    row_loop = script.index("foreach klt_gs_row $klt_gs_rows")
-    report = script.index("report_checks")
-    assert side_loop < group_loop < query < row_loop < report
+    report = script.index("sta::report_path_ends")
+    assert options < side_loop < group_loop < query < report
     assert "-path_group [list $klt_gs_group] -group_path_count 1" in script
-    assert "report_checks -to $klt_gs_to -path_group [list $klt_gs_group]" in script
     for design_sized in (
+        "report_checks -",
         "-from",
+        "-to",
         "-through",
         "get_cells",
         "get_pins",
@@ -305,6 +306,32 @@ def test_row_without_a_region_is_unavailable():
 
     assert _row_of(0, block)["stages"]["reason"] == "no stage report for this path"
     assert _row_of(1, block)["stages"]["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("dropped", "added", "reason"),
+    [
+        # A lost terminator must not swallow the next row (`clk_b`, the worst).
+        ("GSTAGE\t0\tEND", None, "stage report 0 is not terminated"),
+        ("GSTAGE\t7\tEND", None, "stage report 7 is not terminated"),
+        ("GSTAGE\t1\tBEGIN", None, "malformed path-group stage marker"),
+        ("GPATH\t1\t", None, "malformed path-group stage marker"),
+        (None, "GSTAGE\t7\tBEGIN", "malformed path-group stage marker"),
+        (None, "GSTAGE\t7", "malformed path-group stage marker"),
+    ],
+)
+def test_incomplete_region_makes_the_block_unavailable(dropped, added, reason):
+    lines = _captured_lines()
+    if dropped is not None:
+        del lines[next(i for i, ln in enumerate(lines) if ln.startswith(dropped))]
+    if added is not None:
+        lines.append(added)
+
+    block = _path_group_stages(_block(*lines))
+
+    assert block["status"] == "unavailable"
+    assert reason in block["reason"]
+    assert block["setup"] == [] and block["hold"] == []
 
 
 def test_corner_field_is_absent_unless_requested():
