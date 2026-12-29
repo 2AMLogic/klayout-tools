@@ -190,7 +190,6 @@ from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
 from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
-    _mark_unstarted_waited,
     admit_shard_replacement,
     fleet_launch_environment,
     open_shard_manifest,
@@ -396,6 +395,7 @@ from .sim_batch_models import (  # noqa: F401
     _validate_batch_models_lib,
     _validate_batch_pdk_root,
 )
+from .sim_batch_never_launched import shard_never_launched
 
 # --------------------------------------------------------------------------- #
 # Configuration resolution (nothing secret, nothing hardcoded)
@@ -2106,16 +2106,6 @@ class _ShardManifest:
 
         sim_batch_shard_map.stamp_entry(self, index, "interrupted_at")
 
-    def mark_unstarted_waited(self, index: int) -> None:
-        """Stamp ``unstarted_waited_at`` (issue #10613): a resume waited out a
-        ``launching`` shard that showed no ``status.json``. ``state`` stays; the
-        next resume that still cannot read it submits its units again."""
-        from . import sim_batch_shard_map
-
-        sim_batch_shard_map.stamp_entry(
-            self, index, sim_batch_shard_map.UNSTARTED_WAITED_FIELD
-        )
-
     def unlaunched(self) -> int:
         """Shards this run left submitted but never launched."""
         with self._lock:
@@ -3196,6 +3186,13 @@ class _BatchFleetRun:
                 self.config, manifest, index, prior, self.abortable_sleep
             )
             prior_job = str(prior["job_id"])
+            launching = prior.get("state") == "launching"
+            # A launch whose outcome is known never landed: the recorded job
+            # is launched again, once nothing shows it got an instance
+            # (#11574). One that may still land, or did, is only polled.
+            again = launching and shard_never_launched(
+                self.config, manifest, index, prior, self.abortable_sleep
+            )
             result = _try_reattach_job(
                 lambda: self._run_job(
                     shard_points,
@@ -3203,8 +3200,8 @@ class _BatchFleetRun:
                     attach=True,
                     index=index,
                     # Older entries without a state are only polled.
-                    launch_if_unlaunched=prior.get("state") == "submitted",
-                    launching=prior.get("state") == "launching",
+                    launch_if_unlaunched=again or prior.get("state") == "submitted",
+                    launching=launching and not again,
                     resumed=True,
                 ),
                 job_id=prior_job,
@@ -3215,7 +3212,6 @@ class _BatchFleetRun:
             )
             if result is not None:
                 _mark_collected(manifest, index, result)
-                _mark_unstarted_waited(manifest, index, prior, result)
                 return _mark_resumed(result, True)
             job_id = None
         self.version_refusal.admit()

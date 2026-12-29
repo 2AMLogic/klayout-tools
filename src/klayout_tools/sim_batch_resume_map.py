@@ -89,27 +89,6 @@ def _mark_map_collected(
     publish_shard_map(path, document)
 
 
-def _mark_unstarted_waited(
-    manifest: _ShardManifest | None,
-    index: int,
-    prior: dict[str, Any] | None,
-    result: _ShardResult,
-) -> None:
-    """Record a resumed re-attach that waited a ``launching`` shard out
-    without one ``status.json`` to show (issue #10613): nothing was collected
-    and no state was ever observed. A job that showed a state -- running, then
-    a poll that gave up -- is never stamped, and neither is a shard in any
-    other map state: a ``launched`` job was paid for, so one still queued, or
-    whose status reads fail, is polled again by every later ``--resume``."""
-    environment = result[2]
-    if manifest is None or prior is None or environment is None:
-        return
-    if prior.get("state") != "launching":
-        return
-    if not environment.get("client_collected_at") and environment.get("state") is None:
-        manifest.mark_unstarted_waited(index)
-
-
 def _mark_resumed(result: _ShardResult, resumed: bool) -> _ShardResult:
     """Stamp the additive ``resumed`` flag on a shard's ``fleet[]`` entry."""
     corners, engine_version, environment = result

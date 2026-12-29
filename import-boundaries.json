@@ -1935,6 +1935,7 @@
         "klayout_tools.sim_batch_launch_seen",
         "klayout_tools.sim_batch_ledger",
         "klayout_tools.sim_batch_memory",
+        "klayout_tools.sim_batch_never_launched",
         "klayout_tools.sim_batch_models",
         "klayout_tools.sim_batch_plan",
         "klayout_tools.sim_batch_observer",
