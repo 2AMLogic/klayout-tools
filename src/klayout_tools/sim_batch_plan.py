@@ -371,6 +371,7 @@ def preflight_batch_request(
     *,
     dry_run: bool = False,
     attach_job_id: str | None = None,
+    require_pdk_match: bool | None = None,
     plan_out: dict[str, Any] | None = None,
     **overrides: Any,
 ) -> dict[str, Any]:
@@ -402,7 +403,7 @@ def preflight_batch_request(
     request = load_request(request_path)
     sim_errors.refuse_non_finite_preflight(request)  # issue #10405
     for_launch = not dry_run and attach_job_id is None
-    sim_batch_pdk.apply_request_gate(request, None)  # refuses gated `commands`
+    request = sim_batch_pdk.apply_request_gate(request, require_pdk_match)
     sim_batch_pdk.require_expected_stamp(request, None, attach_job_id)
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:

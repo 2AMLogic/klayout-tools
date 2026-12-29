@@ -331,23 +331,45 @@ def test_a_gated_staged_deck_dry_run_is_not_refused(tmp_path, monkeypatch):
     assert report["mode"] == "decks"
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("override", [None, True], ids=["file-gate", "set-gate"])
 def test_batch_set_refuses_a_staged_gated_corner_member_before_any_member_runs(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, dry_run, override
 ):
-    calls: list[str] = []
-    _patch_set_run(monkeypatch, lambda path, **kw: calls.append(path))
-    path = _staged_corner_request(tmp_path, pin=_WORKER_SHA)
+    runner = _fleet(monkeypatch)
+    first = _corner_request(tmp_path, enabled=False, pin=_WORKER_SHA)
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    second = _staged_corner_request(staged, gated=override is None, pin=_WORKER_SHA)
+    outdir = tmp_path / "out"
 
     with pytest.raises(sim.SimError, match=_STAGED_REFUSAL) as err:
         sim_set.run_sim_set(
-            [path],
-            outdir=str(tmp_path / "out"),
-            preflight=sim_set.preflight_batch_request,
+            [first, second],
+            outdir=str(outdir),
+            max_in_flight=1,
+            require_pdk_match=override,
+            dry_run=dry_run,
         )
 
     assert err.value.code == sim_set.SET_PREFLIGHT_CODE
+    assert err.value.carried == (second,)
     _assert_not_phrased_as_a_mismatch(str(err.value))
-    assert calls == []
+    assert runner.calls == []
+    assert not outdir.exists()
+
+
+def test_batch_set_can_disable_a_staged_members_gate(tmp_path, monkeypatch):
+    runner = _fleet(monkeypatch)
+    path = _staged_corner_request(tmp_path, pin=_WORKER_SHA)
+
+    report = sim_set.run_sim_set(
+        [path], outdir=str(tmp_path / "out"), require_pdk_match=False
+    )
+
+    assert report["refused"] == 0
+    assert report["submitted"] == 1
+    assert len(runner.argvs_matching("launch", "--apply")) == 1
 
 
 def test_batch_set_does_not_refuse_a_staged_gated_deck_member(tmp_path, monkeypatch):
