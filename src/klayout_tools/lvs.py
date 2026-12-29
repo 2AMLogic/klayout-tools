@@ -398,11 +398,8 @@ from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
 from .lvs_source_cards import SourceCard, prepare_reference_text
 from .lvs_spice_reader import deck_spice_reader
 from .lvs_stack_normalise import stack_disclosures, stack_replay_options
-from .lvs_timeout import (
-    COMPARE_TIMEOUT_CODE,
-    CompareTimeout,
-    _compare_netlists,
-)
+from .lvs_timeout import COMPARE_TIMEOUT_CODE, CompareTimeout, _compare_netlists
+from .lvs_unmatched_terminals import unmatched_terminal_rerun_excludes
 from .netlist_card_log import CardLog
 from .netlist_normalize_scan import (
     read_spice_text,
@@ -2033,9 +2030,10 @@ def rerun_lvs_report(
     a field a report never carried cannot itself have drifted, so such a
     report re-runs as before rather than reporting the current build's
     richer echo as drift (still only best-effort reconstructible -- use
-    cheap ``--check`` on such reports). The same rule covers the fold-lineage
-    ``details`` issue #9208 added to ``mismatches[]``
-    (:func:`~klayout_tools.lvs_replay._combine_lineage_rerun_excludes`).
+    cheap ``--check`` on such reports). The same rule covers the ``details``
+    issues #9208 and #11889 added to ``mismatches[]``; see
+    ``lvs_replay._combine_lineage_rerun_excludes`` and
+    ``lvs_unmatched_terminals.unmatched_terminal_rerun_excludes``.
 
     ``layout_path`` (#2699, ``--layout``) / ``reference_path`` (#5845, ``--reference``)
     override the recorded inputs unconditionally -- for an external or mis-anchored one.
@@ -2137,6 +2135,7 @@ def rerun_lvs_report(
         _combine_lineage_rerun_excludes(committed, fresh),
         _net_correspondence_rerun_excludes(committed),
         net_location_rerun_excludes(committed, fresh),
+        unmatched_terminal_rerun_excludes(committed, fresh),
     )
     result = rerun_result_for(
         "lvs", report_path, committed=committed, fresh=fresh, extra_exclude=exclude

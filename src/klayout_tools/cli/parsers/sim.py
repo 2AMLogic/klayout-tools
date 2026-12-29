@@ -133,9 +133,10 @@ def add_sim_parser(
             "when given, supplies the bucket/region/profile; without one "
             "they resolve from the KLT_BATCH_* environment and the fleet "
             "batch-fleet.env. The bucket and jobs prefix must match that "
-            "file. --dry-run conflicts with --cancel. A job with nothing "
-            "live to terminate fails with error.code "
-            "batch_cancel_nothing_to_cancel. See docs/cli/sim.md."
+            "file. --dry-run conflicts with --cancel. A refusal saying "
+            "nothing to cancel has error.code "
+            "batch_cancel_nothing_to_cancel; a finished job's refusal has "
+            "none. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(

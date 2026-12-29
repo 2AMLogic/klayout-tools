@@ -1,0 +1,1 @@
+- **`functional-verification` timing checks build for instances with escaped brackets in their name** (#11880). With `options.sdf.timing_checks: true`, an SDF instance such as `ff\[0\]` (Verilog `\ff[0] `) is now monitored under its escaped identifier; Icarus previously failed elaboration because it read the reference as element 0 of `ff`.

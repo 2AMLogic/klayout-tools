@@ -13,7 +13,7 @@ import os
 import re
 import shutil
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -64,12 +64,33 @@ def declaration_marker_lines(marker: str) -> list[str]:
     A source's own attributes can survive in the frontend AST even after
     `setattr` unsets them on the initial RTLIL module. Give library reads a
     fresh marker, then clear any source-supplied canonical marker and replace
-    the fresh one only after hierarchy. The dumps remain deterministic.
+    the fresh one only after hierarchy. The RTLIL dumps can still name the
+    fresh marker: see :func:`normalize_declaration_marker`.
     """
     return [
         f"setattr -mod -unset {DECLARED_BLACKBOX_ATTR} =A:{DECLARED_BLACKBOX_ATTR}",
         f"setattr -mod -set {DECLARED_BLACKBOX_ATTR} 1 -unset {marker} =A:{marker}",
     ]
+
+
+def normalize_declaration_marker(paths: Iterable[str], marker: str) -> None:
+    """Give ``marker`` a fixed name in the RTLIL dumps at ``paths``.
+
+    Newer Yosys writes a string table that still lists an unset attribute, and
+    keeps it through ``read_rtlil``. A per-run name there would change the
+    digest of unchanged inputs (#11935). Dumps without it are not rewritten.
+    """
+    fresh = marker.encode()
+    fixed = f"{DECLARED_BLACKBOX_ATTR}_{'0' * 32}".encode()
+    for path in paths:
+        try:
+            data = Path(path).read_bytes()
+            if fresh in data:
+                Path(path).write_bytes(data.replace(fresh, fixed))
+        except FileNotFoundError:
+            continue  # ``design_hash`` and the proof report a missing dump.
+        except OSError as exc:
+            raise EquivError(f"could not normalize design '{path}': {exc}") from exc
 
 
 def _declares_blackbox(gold: dict[str, Any], gate: dict[str, Any]) -> bool:
@@ -211,6 +232,7 @@ def opaque_check(
         return replace(stop, diagnostics=[timeout], designs={})
     if run.returncode != 0:
         raise EquivError(yosys_error_message(run.stdout, run.stderr, run.returncode))
+    normalize_declaration_marker(designs.values(), marker)
     return replace(stop, diagnostics=_instance_diagnostics(gold, gate, dumps))
 
 
@@ -260,8 +282,8 @@ def _read_stable_pair(
     # Keep raw -E files away from script/log artifact path restoration: these
     # must name the paths Yosys opened, including private mirrored inputs.
     with TemporaryDirectory(prefix="opaque-deps-", dir=output_dir) as scratch:
-        # A directory change can be unrelated to the input files (e.g.
-        # another process created a sibling). Retry validation a bounded
+        # Directory stamps can be unrelated to the input files (e.g. other
+        # processes created entries at two adjacent levels). Retry a bounded
         # number of times within the same timeout; never accept an unstable read.
         for attempt in range(REVISION_ATTEMPTS):
             deps = Path(scratch) / f"{attempt}.d"
@@ -281,7 +303,7 @@ def _read_stable_pair(
                 discovered = digests
             elif revision.files != previous.files or digests != discovered:
                 raise EquivError(_CHANGED_INPUT)
-            elif revision.directories == previous.directories:
+            elif revision.directories_held_since(previous):
                 return replace(run, elapsed_s=elapsed_s)
             previous = revision
             if elapsed_s >= timeout_s:

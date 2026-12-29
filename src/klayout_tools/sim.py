@@ -283,6 +283,9 @@ from .sim_corners import _normalize_nodeset_values as _normalize_nodeset_values
 from .sim_corners import (
     validate_nodeset_rules as _validate_nodeset_rules,
 )
+from .sim_coverage_block import build_coverage as _build_coverage
+from .sim_coverage_block import capture_only_requested as _capture_only_requested
+from .sim_coverage_block import summarise_coverage_requested
 from .sim_decks import run_deck_request
 from .sim_diagnostic_patterns import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS
 from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
@@ -376,7 +379,6 @@ from .sim_pin_settle import (
     settle_version_pins,
 )
 from .sim_process_legs import attach_process_leg_check
-from .sim_report_rollup import build_coverage as _build_coverage
 from .sim_report_rollup import corner_metrics, grade_corners
 from .sim_report_rollup import diagnostic_counts as _diagnostic_counts
 from .sim_report_rollup import rollup_measurements as _rollup_measurements
@@ -1414,9 +1416,9 @@ def run_sim(
       ``status: "inconclusive"``; an unrecognised code raises
       :class:`SimError`. See the guide's
       "Grading a recovered diagnostic as inconclusive".
-    - ``require_pdk_match``: ``batch`` corner and deck-list requests --
-      grade each unit against its worker's PDK revision. See the guide's
-      "Requiring a PDK revision match".
+    - ``require_pdk_match``: ``batch`` corner and deck-list requests -- grade
+      each unit against its worker's PDK revision; an unpinned blocking run
+      with no local stamp is refused. See "Requiring a PDK revision match".
     - ``pdk_root`` (``--pdk-root``): pin the PDK install root like
       ``models.pdk_root``, winning over it (issue #4758).
     - ``submit_only`` (``--submit-only``) / ``attach_job_id`` (``--attach``) apply
@@ -1669,11 +1671,10 @@ def _dispatch_deck_request(
             f"unsupported backend '{resolved_backend}'{source} "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    # A deck request's engine is always ngspice (plan_deck_units
-    # enforces it), so the host-default's ngspice-only condition holds. A
-    # single deck is one unit: like a one-corner request it stays local
-    # under a host default rather than waiting on a Spot instance -- unless
-    # a required PDK match (issue #9399) keeps it on batch, or is refused.
+    # Deck engines are always ngspice (plan_deck_units enforces it). A single
+    # deck is one unit: like a one-corner request it stays local under a host
+    # default rather than waiting on a Spot instance -- unless a required PDK
+    # match (issue #9399) keeps it on batch, or is refused.
     resolved_backend = yield_host_default_backend(
         resolved_backend,
         sim_batch_pdk.allow_backend_fallback(
@@ -1716,6 +1717,7 @@ def _dispatch_deck_request(
     _refuse_corner_only_deck_flags(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
+    sim_batch_pdk.require_expected_stamp(request, submit_only or attach_job_id)
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #3625: the `engine_version` pin (issue #3041) applies to decks too
     # -- they run on ngspice just like corners. Local backends are probed
@@ -1828,6 +1830,7 @@ class _ResolvedSimRequest:
     stimulus_lines: Any
     stimulus_signals: Any
     stimulus_by_corner: Any
+    summarise_coverage: bool
     sweep_started: Any
     report_warnings: Any
     threads_per_worker: Any
@@ -2115,6 +2118,7 @@ def _prepare_sim_request(
     capture_only = _capture_only_requested(
         options, want_waveforms=want_waveforms, measurements_spec=measurements_spec
     )
+    summarise_coverage = summarise_coverage_requested(options)
 
     max_workers = max_workers if max_workers is not None else options.get("max_workers")
     if max_workers is not None:
@@ -2569,6 +2573,7 @@ def _prepare_sim_request(
         stimulus_lines=stimulus_lines,
         stimulus_signals=stimulus_signals,
         stimulus_by_corner=stimulus_by_corner,
+        summarise_coverage=summarise_coverage,
         sweep_started=sweep_started,
         report_warnings=report_warnings,
         threads_per_worker=threads_per_worker,
@@ -2608,12 +2613,11 @@ def _run_sim_corners(
     adopt_legacy_fingerprint: bool = False,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
-    """The corner-sweep body of :func:`run_sim` -- every parameter, the
-    request/response contract, and the deck-list dispatch alternative
-    are documented there. Kept as its own function so the deck dispatch
-    in ``run_sim`` adds nothing to this sweep's own complexity budget.
-    ``request`` is ``run_sim``'s already-loaded request, passed through so
-    the request file is read and expanded once per run."""
+    """The corner-sweep body of :func:`run_sim`, which documents every
+    parameter, the request/response contract and the deck-list alternative.
+    Its own function so the deck dispatch adds nothing to this sweep's
+    complexity budget. ``request`` is ``run_sim``'s already-loaded one, so the
+    file is read and expanded once per run."""
     resolved = _prepare_sim_request(
         request_path,
         request=request,
@@ -2634,6 +2638,7 @@ def _run_sim_corners(
         timeout_s=timeout_s,
         dry_run=dry_run,
     )
+    sim_batch_pdk.require_expected_stamp(resolved.request, submit_only or attach_job_id)
     analysis = resolved.analysis
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
     continuing = resolved.resume or attach_job_id is not None
@@ -2694,6 +2699,7 @@ def _run_sim_corners(
     stimulus_lines = resolved.stimulus_lines
     stimulus_signals = resolved.stimulus_signals
     stimulus_by_corner = resolved.stimulus_by_corner
+    summarise_coverage = resolved.summarise_coverage
     sweep_started = resolved.sweep_started
     report_warnings = resolved.report_warnings
     threads_per_worker = resolved.threads_per_worker
@@ -3305,7 +3311,11 @@ def _run_sim_corners(
 
     grid_stats = sim_probit_sigma.rollup(monte_carlo_stats, corner_points, corners)
     coverage = _build_coverage(
-        measurements_rollup, corners, capture_only=capture_only, grid_stats=grid_stats
+        measurements_rollup,
+        corners,
+        capture_only=capture_only,
+        grid_stats=grid_stats,
+        summarise=summarise_coverage,
     )
     measurements_rollup.extend(grid_stats)
     graded = grade_corners(corners, measurements_rollup, coverage)
@@ -6996,41 +7006,6 @@ def _parse_measurements(log_text: str) -> dict[str, float]:
     for name in failed:
         values.pop(name, None)
     return values
-
-
-def _capture_only_requested(
-    options: dict[str, Any],
-    *,
-    want_waveforms: bool,
-    measurements_spec: list[dict[str, Any]],
-) -> bool:
-    """Validate and return ``request.options.capture_only`` (issue #3158).
-
-    Absent means ``False``. ``true`` declares "capture the waveforms, check
-    nothing", so it only makes sense for a request that does capture them
-    (``options.waveforms`` or ``--plot``) and declares no measurements --
-    anything else would turn the flag into a general "suppress exit 4"
-    switch for a genuinely unchecked run, so it is a request error.
-    """
-    value = options.get("capture_only", False)
-    if not isinstance(value, bool):
-        raise SimError(
-            f"request.options.capture_only must be a boolean (got {value!r})"
-        )
-    if not value:
-        return False
-    if not want_waveforms:
-        raise SimError(
-            "request.options.capture_only requires options.waveforms: true "
-            "(or --plot): there is nothing to capture otherwise"
-        )
-    if measurements_spec:
-        raise SimError(
-            "request.options.capture_only conflicts with a non-empty "
-            "`measurements` list: declare measurements to be checked, or "
-            "none to capture waveforms only"
-        )
-    return True
 
 
 # --------------------------------------------------------------------------- #

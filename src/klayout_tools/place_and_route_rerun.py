@@ -81,6 +81,22 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
 )
 
 
+#: Run-scoped keys of the pin audit's ``pin_connectivity`` block (issue
+#: #11743), dropped from both sides: wall time, the host's time limit and the
+#: input file sizes. The verdict fields still drift, and a report committed
+#: before these keys existed still compares clean.
+RERUN_PIN_AUDIT_RUN_KEYS: tuple[str, ...] = ("elapsed_s", "time_limit_s", "workload")
+
+
+def drop_pin_audit_run_keys(node: dict[str, Any]) -> None:
+    """``node`` is a report, a corner run or a stage: each echoes the block."""
+    completeness = (node.get("congestion") or {}).get("completeness") or {}
+    audit = completeness.get("pin_connectivity")
+    if isinstance(audit, dict):
+        for key in RERUN_PIN_AUDIT_RUN_KEYS:
+            audit.pop(key, None)
+
+
 #: ``--backend batch``'s per-job values (issue #11718), dropped from both sides
 #: of a ``--rerun`` diff: what names or times one job, where the fleet placed
 #: it, and the submitting client's version (excluded as
@@ -200,6 +216,8 @@ def canonicalize_place_and_route_report_for_rerun_diff(
             for stage in stages:
                 if isinstance(stage, dict):
                     stage.pop("threads", None)
+                    drop_pin_audit_run_keys(stage)
+        drop_pin_audit_run_keys(unit)
     return comparison
 
 

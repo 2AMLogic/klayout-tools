@@ -204,6 +204,19 @@ class DefName(str):
         obj.spef = _def_name_to_spef(raw)
         return obj
 
+    def __reduce__(self):
+        # The default rebuilds a copy or an unpickled name through `__new__`,
+        # which would unescape the real spelling a second time (the pin audit
+        # sends its names out of a child process, issue #11743).
+        return _spelled_def_name, (str(self), self.spef)
+
+
+def _spelled_def_name(name: str, spef: str) -> DefName:
+    """A :class:`DefName` from its two spellings, unescaping neither."""
+    obj = str.__new__(DefName, name)
+    obj.spef = spef
+    return obj
+
 
 def _renamed_def_name(name: str, original: str) -> str:
     """``name`` as a :class:`DefName` that keeps ``original``'s SPEF spelling
@@ -213,9 +226,7 @@ def _renamed_def_name(name: str, original: str) -> str:
     to carry, so ``name`` is returned unchanged."""
     if not isinstance(original, DefName):
         return name
-    obj = str.__new__(DefName, name)
-    obj.spef = original.spef
-    return obj
+    return _spelled_def_name(name, original.spef)
 
 
 def _def_name_to_spef(raw: str) -> str:
