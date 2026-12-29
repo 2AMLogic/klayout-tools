@@ -177,6 +177,19 @@ def validate_clocks_list(constraints: dict[str, Any]) -> list[dict[str, Any]]:
     return clocks
 
 
+def clock_port_fields(constraints: dict[str, Any]) -> dict[str, str]:
+    """``{port: request field}`` for every port clock a validated
+    ``constraints`` block declares, so a rejected clock port is reported under
+    the field that named it (issue #11853)."""
+    clocks = validate_clocks_list(constraints)
+    if not clocks:
+        return {constraints["clock_port"]: "constraints.clock_port"}
+    return {
+        clock["port"]: f"constraints.clocks[{index}].port"
+        for index, clock in enumerate(clocks)
+    }
+
+
 def _port_clock_entry(entry: Any, where: str) -> dict[str, Any]:
     """One ``constraints.clocks`` entry as ``{port, period_ns[, duty_pct]}``."""
     if not isinstance(entry, dict):

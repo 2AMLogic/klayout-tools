@@ -73,6 +73,11 @@ def port_clocks(clock_port: str, clock_extras: dict[str, Any] | None) -> list[st
     return [clock_port, *(c["port"] for c in (clock_extras or {}).get("clocks", []))]
 
 
+def _propagated_clock_lines(clock_port: str) -> list[str]:
+    """Quote the clock name so Tcl preserves literal bus brackets and spaces (#5708)."""
+    return [f"set_propagated_clock [get_clocks {_tcl_literal(clock_port)}]"]
+
+
 def sink_count_markers(index: int) -> tuple[str, str]:
     """The ``(begin, end)`` markers of the sink-count block for the port
     clock at declaration *index* (issue #10480). The primary clock (``0``)

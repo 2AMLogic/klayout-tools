@@ -33,6 +33,7 @@ import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.sta_register_nets import (
+    without_clock_port_check,
     without_group_report,
     without_post_capture_spef_evidence,
     without_register_net_lookup,
@@ -527,8 +528,8 @@ def test_sta_script_lines_order_no_spef():
     assert lines[1] == "read_lef /pdk/cells.lef"
     assert lines[2] == "read_def /design/top.def"
     assert lines[3] == "read_liberty /pdk/lib.lib"
-    assert lines[4] == post_route_sta._UNIT_PIN_LINE
-    assert lines[5] == "create_clock -name clk -period 2.5 [get_ports clk]"
+    pin = lines.index(post_route_sta._UNIT_PIN_LINE)  # after the clock-port check
+    assert lines[pin + 1] == "create_clock -name clk -period 2.5 [get_ports clk]"
     assert "report_worst_slack_metric -setup" in lines
     assert "report_worst_slack_metric -hold" in lines
     assert "report_tns_metric -setup" in lines
@@ -664,8 +665,8 @@ def test_sta_netlist_script_lines_order():
     assert lines[2] == "read_lef /pdk/cells.lef"
     assert lines[3] == "read_verilog /design/top.v"
     assert lines[4] == "link_design top"
-    assert lines[5] == post_route_sta._UNIT_PIN_LINE
-    assert lines[6] == "create_clock -name clk -period 2.5 [get_ports clk]"
+    pin = lines.index(post_route_sta._UNIT_PIN_LINE)  # after the clock-port check
+    assert lines[pin + 1] == "create_clock -name clk -period 2.5 [get_ports clk]"
     assert "report_worst_slack_metric -setup" in lines
     assert "report_worst_slack_metric -hold" in lines
     assert "report_tns_metric -setup" in lines
@@ -4365,8 +4366,7 @@ def test_clock_capture_fixture_matches_module_tcl():
     propagated = post_route_sta._propagated_clock_lines("clk")
     assert fragments["propagated_clock_lines"] == propagated
     assert fragments["clock_latency_lines"] == post_route_sta._clock_latency_lines()
-    # Authored (not captured) on the same pinned build the captures came
-    # from: the capture sessions predate the #7417 sink-count query.
+    # Authored, not captured: the capture sessions predate the #7417 query.
     sink_block = post_route_sta._clock_sink_count_lines("clk")
     assert fragments["clock_sink_count_lines"] == sink_block
     placeholders = {
@@ -4401,7 +4401,7 @@ def test_clock_capture_fixture_matches_module_tcl():
     pinned = head[: -len(electrical)]
     pin_idx = pinned.index(post_route_sta._UNIT_PIN_LINE)
     assert pinned[pin_idx + 1].startswith("create_clock")
-    current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
+    current = without_clock_port_check(pinned[:pin_idx] + pinned[pin_idx + 1 :])
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
