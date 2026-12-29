@@ -63,6 +63,8 @@ from .gen_compose_base import (
     _VIA_LANDING_SIZE_UM,
     GenComposeError,
     _port_has_geometry,
+    ring_side_as_generated,
+    ring_side_as_placed,
 )
 
 # Layer-rule resolution (``routing.layer_role`` -> ``(layer, datatype)`` and
@@ -1076,13 +1078,10 @@ def _ring_port_side(name: str) -> str | None:
 
 
 def _ring_gap_ports(block: dict[str, Any]) -> dict[str, dict[str, float]]:
-    """The ring openings ``block`` declares, keyed by side (#434).
+    """The ring openings ``block`` declares, keyed by placed side (#434).
 
-    Reads every ``GAP_<side>`` port with usable geometry into
-    ``{"x_um", "y_um", "opening_um"}`` (block-local coordinates). An empty
-    dict means the block's ring is a closed loop, which is what the
-    guard/collector-ring check (#199 case 2) requires it to reject routes
-    into.
+    Each usable ``GAP_<side>`` port gives ``{"x_um", "y_um", "opening_um"}``
+    (block-local); an empty dict means a closed ring (#199 case 2).
     """
     gaps: dict[str, dict[str, float]] = {}
     for name, port in block["ports"].items():
@@ -1099,26 +1098,26 @@ def _ring_gap_ports(block: dict[str, Any]) -> dict[str, dict[str, float]]:
             values.append(float(value))
         if len(values) != 3 or values[2] <= 0.0:
             continue  # a gap with no usable geometry cannot be routed through
-        gaps[side] = {"x_um": values[0], "y_um": values[1], "opening_um": values[2]}
+        placed = ring_side_as_placed(side, block.get("orientation", "none"))
+        gaps[placed] = {"x_um": values[0], "y_um": values[1], "opening_um": values[2]}
     return gaps
 
 
 def _ring_side_lines(block: dict[str, Any]) -> dict[str, float]:
-    """Each ring side's own centre-line coordinate in the block's local frame
-    (an ``x`` for ``E``/``W``, a ``y`` for ``N``/``S``), keyed by side.
+    """Each ring side's own centre-line coordinate in the block's oriented
+    frame (an ``x`` for ``E``/``W``, a ``y`` for ``N``/``S``), keyed by placed
+    side (:func:`ring_side_as_placed`: a quarter turn moves ``TAP_E``'s side).
 
-    Read off the ring's own reported ports: a ``TAP_``/``COLL_`` tap port sits
-    at the midpoint of its side, and a ``GAP_`` port sits on the same centre
-    line, so between them a ring reports where all four of its sides run --
-    which is what :func:`_ring_gap_route_conflict` needs to tell a route that
-    passes through a declared opening from one that cuts the ring's metal
-    somewhere else.
+    A ``TAP_``/``COLL_`` port sits at the midpoint of its side and a ``GAP_``
+    port on the same centre line, so between them a ring reports where all four
+    sides run, which :func:`_ring_gap_route_conflict` needs.
     """
     lines: dict[str, float] = {}
     for name, port in block["ports"].items():
         side = _ring_port_side(name)
         if side is None or not isinstance(port, dict):
             continue
+        side = ring_side_as_placed(side, block.get("orientation", "none"))
         value = port.get("x_um" if side in ("E", "W") else "y_um")
         if not is_finite_number(value):
             continue
@@ -1427,7 +1426,8 @@ def _ring_gap_route_conflict(
                     f"backbone crosses block '{block['id']}''s ring on its "
                     f"{side} side, which declares no opening -- the route "
                     "would merge this net with the ring's tap net; cut the "
-                    f"opening on that side (params.ring_gap_side: '{side}') "
+                    "opening on that side (params.ring_gap_side: "
+                    f"'{ring_side_as_generated(side, block.get('orientation'))}') "
                     "or route through the side that already has one"
                 )
             if (

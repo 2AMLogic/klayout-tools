@@ -146,10 +146,17 @@ def cap_level_top_metal_space_um(family: str, params: dict[str, Any]) -> float:
     return _UPPER_LEVEL_LIMITS_UM[family]["top_metal_space_um"]
 
 
-def widened_spacing_reason(params: dict[str, Any], separate_bank: bool) -> str:
+def widened_spacing_reason(
+    params: dict[str, Any], separate_bank: bool, *, contact_limited: bool
+) -> str:
     """Why ``spacing_um`` was widened, for the ``drc_hints.notes`` entry."""
     if separate_bank:
         return "to fit the Metal5 trunks and clearance on grid"
+    if contact_limited:
+        return (
+            "to keep neighbouring units' top-contact metal at the PDK's "
+            "minimum TopMetal1 space (TM1.b)"
+        )
     if params.get("level", 1) == 2:
         return (
             "-- the met4 bottom plates of separate upper-level MiM capacitors "

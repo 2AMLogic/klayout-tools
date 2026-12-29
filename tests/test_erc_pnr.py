@@ -79,54 +79,96 @@ def test_generate_validate_and_check_physical_tap(tmp_path, capsys, renamed):
     assert nets == expected
     assert len(nets) == len(spec["nets"])
     assert all("roles" not in entry for entry in spec["nets"])
+    assert spec["ties"] == [
+        {
+            "name": "nwell_tap",
+            "well_layer": "64/20",
+            "tap_layer": "65/44",
+            "tap_is_dedicated": True,
+            "connect_to": "li1",
+            "through": "licon1",
+            "net": power["power_net"],
+        },
+        {
+            "name": "substrate_tap",
+            "well_layer": None,
+            "well_complement_of": "64/20",
+            "tap_layer": "65/44",
+            "tap_is_dedicated": True,
+            "connect_to": "li1",
+            "through": "licon1",
+            "net": power["ground_net"],
+        },
+    ]
     spec_path = tmp_path / "supply.json"
     spec_path.write_text(result)
     assert main(["erc", "--validate-spec", str(spec_path), "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "valid"
 
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-
-    def box(layer, datatype, left, right):
-        return top.shapes(layout.layer(layer, datatype)).insert(
-            kdb.Box(left, 0, right, 1000)
-        )
-
-    box(64, 20, 0, 1000)
-    tap = box(65, 44, 100, 900)
-    tap_contact = box(66, 44, 350, 650)
-    for start, native, configured in (
-        (0, "VPWR", power["power_net"]),
-        (5000, "VGND", power["ground_net"]),
-    ):
-        box(67, 20, start, start + 1000)
-        for i, name in enumerate(sorted({native, configured})):
-            top.shapes(layout.layer(67, 5)).insert(
-                kdb.Text(name, start + 400 + i * 100, 500)
-            )
-    box(65, 20, 2000, 3000)
-    box(66, 20, 2100, 2400)
-    box(66, 44, 2150, 2200)
-    box(67, 20, 2100, 2400)
-    # An unlabelled signal on a strap layer is legitimate.
-    box(68, 20, 7000, 8000)
     gds = tmp_path / "test.gds"
-    for remove in (None, tap_contact, tap):
-        if remove is not None:
-            remove.delete()
+
+    def write_layout(omit=None):
+        layout = kdb.Layout()
+        layout.dbu = 0.001
+        top = layout.create_cell("TOP")
+
+        def box(layer, datatype, left, right):
+            return top.shapes(layout.layer(layer, datatype)).insert(
+                kdb.Box(left, 0, right, 1000)
+            )
+
+        box(64, 20, 0, 1000)
+        taps = {
+            "nwell_tap": box(65, 44, 100, 900),
+            "nwell_contact": box(66, 44, 350, 650),
+            "substrate_tap": box(65, 44, 5200, 5800),
+            "substrate_contact": box(66, 44, 5400, 5600),
+        }
+        for start, native, configured in (
+            (0, "VPWR", power["power_net"]),
+            (5000, "VGND", power["ground_net"]),
+        ):
+            box(67, 20, start, start + 1000)
+            for i, name in enumerate(sorted({native, configured})):
+                top.shapes(layout.layer(67, 5)).insert(
+                    kdb.Text(name, start + 400 + i * 100, 500)
+                )
+        box(65, 20, 2000, 3000)
+        box(66, 20, 2100, 2400)
+        box(66, 44, 2150, 2200)
+        box(67, 20, 2100, 2400)
+        # An unlabelled signal on a strap layer is legitimate.
+        box(68, 20, 7000, 8000)
+        if omit is not None:
+            taps[omit].delete()
         layout.write(str(gds))
+
+    for omit, missing in (
+        (None, []),
+        ("nwell_contact", ["nwell_tap"]),
+        ("nwell_tap", ["nwell_tap"]),
+        ("substrate_contact", ["substrate_tap"]),
+        ("substrate_tap", ["substrate_tap"]),
+    ):
+        write_layout(omit)
         assert main(
             ["erc", str(gds), str(spec_path), "--findings-only", "--format", "json"]
-        ) == (4 if remove is None else 3)
+        ) == (4 if omit is None else 3)
         run = json.loads(capsys.readouterr().out)
-        assert 'erc.missing_tie:["nwell_tap"]' in run["erc_coverage"]["checked"]
+        checked = run["erc_coverage"]["checked"]
+        assert 'erc.missing_tie:["nwell_tap"]' in checked
+        assert 'erc.missing_tie:["substrate_tap"]' in checked
+        assert run["erc_coverage"]["skipped"] == []
+        assert run["erc_coverage"]["checked_by_well_assertion"] == [
+            'erc.missing_tie:["substrate_tap"]'
+        ]
         rules = [f["rule"] for f in run["erc_findings"]]
-        assert rules.count("erc.missing_tie") == int(remove is not None)
+        assert rules.count("erc.missing_tie") == len(missing)
+        assert [
+            f["layer"] for f in run["erc_findings"] if f["rule"] == "erc.missing_tie"
+        ] == missing
         assert "erc.unlabelled_conductor" not in rules
         assert "erc.unconnected_net" not in rules
-        if remove is tap_contact:
-            box(66, 44, 350, 650)
 
 
 @pytest.mark.parametrize(
