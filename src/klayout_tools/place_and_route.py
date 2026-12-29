@@ -462,22 +462,12 @@ def _validate_pdn_core_fit(
     """Issue #2170: raise when this request's strap geometry cannot fit the
     core its floorplan will produce.
 
-    ``_validate_floorplan`` and ``_validate_power`` each validate their own
-    block in isolation, and both pass on a request whose strap geometry
-    cannot physically fit the floorplan's core -- the platform's own
-    verbatim straps plus a small/utilization-derived core. That pair fails
-    deep inside the "floorplan" stage with ``pdngen``'s own PDN-0185
-    "Insufficient width", which names neither request field. This is the
-    joint check; :func:`run_place_and_route` calls it only after
-    ``_resolve_lef``, because it reads the resolved tech LEF (strap-layer
-    routing direction, manufacturing grid) and cell LEF (standard-cell
-    ``SIZE``, for the utilization method's derived core size). It never
-    rejects a request OpenROAD would have accepted -- see
-    :mod:`klayout_tools.place_and_route_pdn_fit`'s own module docstring.
-
-    Kept out of :func:`run_place_and_route`'s own body so the raise-branch
-    is not one more decision point in that already-baselined function
-    (``complexity-baseline.json``).
+    Each block validates alone, but the pair can fail deep in "floorplan" with
+    ``pdngen``'s PDN-0185, which names neither request field. Runs after
+    ``_resolve_lef``: it reads the tech LEF (strap direction, grid) and cell
+    LEF (``SIZE``, for a utilization-derived core). Never rejects a request
+    OpenROAD would accept (:mod:`klayout_tools.place_and_route_pdn_fit`).
+    Separate to keep a branch out of a ``complexity-baseline.json`` function.
     """
     message = check_pdn_core_fit(
         floorplan=floorplan,
@@ -953,7 +943,14 @@ def _run_single_corner(
         cell_library, library, cell_lef, target_stage, corner_override
     )
     tap_gap, tap_gap_risk = preflight_tap_gap(
-        cell_library, library, power, cell_lef, tech_lef, corner_override
+        cell_library,
+        library,
+        power,
+        cell_lef,
+        tech_lef,
+        corner_override,
+        netlist_path,
+        hdl_toplevel,
     )
 
     placement_routability: dict[str, Any] = {}
