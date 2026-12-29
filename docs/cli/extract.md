@@ -4385,6 +4385,8 @@ contacted well named `VDD` writes `Xc GATE VDD sg13_moscap_p W=5U L=1U`
 (instance names vary). These definitions follow the fetch script's pinned
 [CMOS5L capacitor derivations](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13g2/libs.tech/klayout/tech/lvs/rule_decks/cap_derivations.lvs)
 and [MOS capacitor extractor](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13g2/libs.tech/klayout/tech/lvs/rule_decks/custom_moscap_extractor.lvs).
+The links name the `ihp-sg13g2` subtree because the `ihp-sg13cmos5l` paths for
+both files are symlinks to it at that commit.
 
 **Unsupported devices (issue #2919)**: a deck may name marker layers that flag
 a device class it cannot extract (or cannot classify). gf180mcu's `MOS_CAP_MK`

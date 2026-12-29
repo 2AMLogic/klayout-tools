@@ -156,6 +156,10 @@ def test_device_inventory(capsys):
             "G",
             "NW" if name.endswith("_p") else "SUB",
         ]
+        # The CMOS5L path is a symlink upstream; cite where the rule text is.
+        assert cap["provenance"]["source_path"] == (
+            "ihp-sg13g2/libs.tech/klayout/tech/lvs/rule_decks/cap_derivations.lvs"
+        )
     assert not any(
         d["kind"] == "mos_capacitor" for d in deck_devices("sg13g2")["device_classes"]
     )

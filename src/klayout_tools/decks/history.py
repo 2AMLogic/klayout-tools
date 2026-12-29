@@ -543,8 +543,10 @@ def deck_devices(name: str, device_class: str | None = None) -> dict[str, Any]:
 
     For example, gf180mcu's diode_pd2nw_06v0 needs diode_mk at the junction
     and both Pplus and Dualgate at the anode. CMOS5L's MOS capacitors need
-    specific text on their marker layer. A missing class or unknown deck
-    raises :class:`DeckHistoryError`. A supplied class name matches exactly.
+    specific text on their marker layer. A supplied class name matches
+    exactly. A missing class or unknown deck raises :class:`DeckHistoryError`,
+    never an empty list: an empty result would read as "this class has no
+    drawn-layer requirements", not "this class does not exist".
 
     Returns a flat envelope:
 

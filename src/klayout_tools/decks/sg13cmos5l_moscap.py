@@ -1,7 +1,11 @@
 """CMOS5L MOS capacitors from the fetch script's IHP-Open-PDK pin.
 
-The CMOS5L cap_derivations.lvs and custom_moscap_extractor.lvs links
-resolve to the sg13g2 rule_decks directory at this same commit.
+Upstream at this commit, the CMOS5L cap_derivations.lvs and
+custom_moscap_extractor.lvs are git symlinks into the sg13g2 rule_decks
+directory, so the citations name the sg13g2 path, where the rule text is.
+A provisioned PDK can dereference the links and show regular files, so
+``ls -l`` on an install does not settle this. List the pinned tarball with
+``tar -tzvf`` instead.
 """
 
 from .extraction import LabelledMosCapacitor
