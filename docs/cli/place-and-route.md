@@ -5601,12 +5601,14 @@ submodule of OpenROAD `26Q3-1510-g6cb3f2b704` (`sdf/SdfWriter.cc` unless
 another file is named).
 [Pinned OpenSTA source](https://github.com/The-OpenROAD-Project/OpenSTA/tree/509913b1398b36eda23caa1f1f380167465dceee)
 
-**Measured** is a live session on that build on 2026-12-27. The *ring* is the
+**Measured** is a live session on that build, on 2026-12-27 unless dated
+otherwise. The *ring* is the
 120-flop sky130 design of "[Clock mode](#clock-mode-clock_mode-issue-10681)"
 above, run through `route` with `post_route_spef: true` and
 `post_route_sdf: true` (`clock_mode: "propagated"`, 1,307 triplets); the
 probe sessions re-run its `post_route_spef` Tcl by hand over the same ODB and
-SPEF.
+SPEF. The requests behind the 2026-12-27 runs gave no
+[boundary data constraint](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785).
 
 - **`min` and `max` are the arc's timing-graph values at the early and late
   analysis points, respectively.** `writeArcDelays`, `writeCheck` and
@@ -5660,23 +5662,48 @@ conditions (`writeHeader`). The routed SPEF contributes to driver loads and
 thus can change cell delays and slews. In the measured ring, `g10`'s
 `IOPATH CLK Q` was `(0.301:0.301:0.301)` without SPEF and
 `(0.314:0.314:0.314)` with it. `INTERCONNECT` carries each wire edge's computed
-delay (`writeInterconnectFromPin`). All 275 wire edges in this extraction
+delay (`writeInterconnectFromPin`). All 275 wire edges in the ring's extraction
 had zero delay at seven printed decimal places. Clock mode selects which
 slews reach clock-driven arcs and checks as described above.
 
 The generated Tcl omits `set_timing_derate`, `set_operating_conditions`,
-`set_input_transition`, `set_driving_cell`, `set_load`, `set_clock_transition`
-and `set_clock_uncertainty`. The post-route session therefore applies no
-derating, operating-condition override, boundary drive or load override, or
-clock uncertainty. Clock period constrains timing paths, while the SDF writer
-reads the graph delays and library constraints. In the measured session,
+`set_clock_transition` and `set_clock_uncertainty`. The post-route session
+therefore applies no derating, operating-condition override, clock transition
+or clock uncertainty. Clock period constrains timing paths, while the SDF
+writer reads the graph delays and library constraints. In the measured ring,
 changing the period from 2 ns to 1 ns over the same ODB and SPEF changed only
 the `(DATE …)` header. Changing period or I/O delays upstream can affect CTS,
-repair and routing and yield different DEF and SPEF inputs. The same writer
-and member rules apply to the per-corner SDF from
-[`klt sta`](sta.md#post-route-sdf-per-corner-sdf-issue-2886), whose session
-also accepts `constraints.timing_derate`, an input transition or a driving
-cell.
+repair and routing and yield different DEF and SPEF inputs.
+
+**Boundary data constraints also reach the values.** When the request gives any
+of `constraints.input_transition_ns`, `input_transitions`, `driving_cell`,
+`driving_cells`, `output_load_pf` or `output_loads`, the session applies it
+before `write_sdf`
+([Boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785)).
+The earlier stages apply these fields too, so they can also yield a different
+DEF and SPEF. Their effect over one DEF and SPEF was **measured** on
+2026-12-29: the `post_route_spef` Tcl of a routed sky130 netlist (two flops, a
+`nand2`, an inverter and the clock tree, `tt_025C_1v80`), re-run with one field
+added at a time.
+
+| Field added | SDF entries that changed |
+|---|---|
+| `input_transition_ns: 0.5`, or `input_transitions` on port `a` | `IOPATH` of the `nand2` the port feeds; `SETUP` and `HOLD` of both flops (one fed by `a` directly, one through the `nand2`) |
+| `driving_cell`, or `driving_cells` on port `a` (an `inv_1`) | the same kinds, plus the driven port's `INTERCONNECT` entries, zero without the field (`a → g1.A` rise: 0.036 ns) |
+| `output_load_pf: 0.05`, or `output_loads` 0.05 on port `q` | only `IOPATH` of the cells driving a loaded port (`CLK → Q` rise of the flop on `q`: 0.287 → 0.609 ns) |
+
+A non-zero `INTERCONNECT` entry counts in
+`spef_sta.sdf_interconnect_delays.non_zero`. `input_transitions` on `a` alone
+also spread the `nand2`-fed flop's `SETUP (posedge D)` to
+`(0.056:0.064:0.072)`, through the output-slew merge described above. The
+netlist has no asynchronous pin or macro, so `RECOVERY`, `REMOVAL` and macro
+arcs were not measured.
+
+The same writer and member rules apply to the per-corner SDF from
+[`klt sta`](sta.md#post-route-sdf-per-corner-sdf-issue-2886). Its session
+accepts the same six fields, and also `constraints.timing_derate`,
+`clock_transition_ns`, `clock_uncertainty_ns` and `clock_driving_cell`, which
+`klt place-and-route` does not.
 
 **What moved between 0.10.0 and 0.10.12, and how much of it is #10681.** From
 **v0.10.11** (#10681, commit `e4d555413`) the
