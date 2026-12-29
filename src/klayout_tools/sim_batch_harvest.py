@@ -41,6 +41,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, NamedTuple
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
+from . import sim_batch_init_lines as init_lines
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
@@ -335,7 +336,7 @@ def _merge_harvest(
     path: str,
     recovered: bool,
     held: dict[str, dict[str, Any]] | None,
-    adoption: legacy.LegacyAdoption | None,
+    adoption: Any,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Fold the per-shard outcomes, in map order, into the harvest's return
     value and write the map's plan as the serial harvest did."""
@@ -406,6 +407,7 @@ def harvest_resume_shards(
     run: Any = None,
     on_collected: Callable[[_EntryResult, dict[str, Any] | None], None] | None = None,
     max_concurrent: int | None = None,
+    discard: Callable[[list[str]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect terminal shards before dispatch (#5775).
 
@@ -425,13 +427,15 @@ def harvest_resume_shards(
     Shards are collected :data:`HARVEST_MAX_CONCURRENT` at a time (or
     ``max_concurrent``), and ``on_collected(result, fleet_entry)`` sees each
     collected shard's result as soon as it is collected, with the job block
-    its ``fleet[]`` slot holds (``None`` when it keeps none)."""
+    its ``fleet[]`` slot holds (``None`` when it keeps none). ``discard``
+    forgets recorded results an init-line adoption sets aside (#11960)."""
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     loaded = load_resume_shard_map(path, fingerprint, request, run=run)
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
     adoption = legacy.recorded_adoption(document, path, fingerprint)
+    known = init_lines.settled_units(adoption, known, discard)
     config = config or sim_batch.resolve_batch_config(
         request,
         corner_count=len(corner_points),
@@ -472,7 +476,7 @@ def harvest_resume_shards(
             # limit was raised is dropped for the dispatch (#10610). Verify
             # first: it would report a dropped skip as unverified.
             corners = legacy.verified_entry(
-                adoption, result[0], scratch, by_id, measurements_spec, replacements
+                adoption, result[:3], scratch, by_id, measurements_spec, replacements
             )
             corners = reusable_reports(
                 corners, scratch["job_id"], config, request, timeout_s, replacements

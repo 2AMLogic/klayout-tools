@@ -365,7 +365,7 @@ def reuse_or_harvest(
                 and row.get("job_id")
                 and not sim_batch_observer.is_retired_job(row["job_id"])
             ]
-            from .sim_batch_legacy_fingerprint import merged_block
+            from .sim_batch_init_lines import merged_block
 
             rows: dict[str, Any] = {"fleet": fleet} if fleet else {}
             harvested = {**rows, **merged_block(remote)} or None  # #11555

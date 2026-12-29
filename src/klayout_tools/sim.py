@@ -1461,9 +1461,9 @@ def run_sim(
     - ``collect_partial`` (``--collect-partial``): with ``attach_job_id``
       naming a shard map, return the finished shards without waiting.
     - ``adopt_legacy_fingerprint`` (``--adopt-legacy-fingerprint``): recover
-      a Monte Carlo shard map written before #8390 keyed the drawn seeds, on
-      ``--resume`` or ``--attach <shard map> --collect-partial`` (corner
-      requests only; guide: "Adopting a pre-#8390 Monte Carlo shard map").
+      an older client's shard map (corner requests only): a pre-#8390 Monte
+      Carlo one on ``--resume`` or ``--attach <map> --collect-partial``, or a
+      pre-#11270 one of unknown init lines on ``--resume`` (docs/cli/sim.md).
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
       and include seeds for Monte Carlo samples. Deck plans list each unit's

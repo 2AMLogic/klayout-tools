@@ -11,6 +11,7 @@ from functools import partial
 from typing import Any
 
 from . import sim_batch, sim_batch_reuse
+from . import sim_batch_init_lines as init_lines
 from .sim_batch_harvest import HARVEST_MAX_CONCURRENT as HARVEST_MAX_CONCURRENT
 from .sim_batch_harvest import harvest_resume_shards as harvest_resume_shards
 from .sim_batch_resume_map import (
@@ -19,9 +20,8 @@ from .sim_batch_resume_map import (
 from .sim_batch_resume_map import reused_unnamed_job
 from .sim_batch_worker_skips import WORKER_SKIP_CODES
 
-#: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
-#: a job that failed or was stopped by the harness, or a poll that gave up
-#: while the job may still be running (``sim_batch._unrun_corner_report``).
+#: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard, a
+#: job that failed or was stopped, or a poll that gave up while it may still run.
 UNRUN_BATCH_CODES = frozenset(
     {
         "lost_shard",
@@ -172,8 +172,10 @@ def harvest_resume_shard_map(
         held=held,
         run=getattr(checkpoint, "keyed_by", None),
         on_collected=partial(_record_collected, checkpoint),
+        discard=checkpoint.discard,
     )
-    pre_completed.update(held)
+    pre_completed.update({**held, **pre_completed})  # holds no reused result
+    init_lines.drop_set_aside(environment, corners, pre_completed, checkpoint)
     if not corners:
         return None, environment
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
