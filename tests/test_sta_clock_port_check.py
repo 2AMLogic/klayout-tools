@@ -5,7 +5,7 @@ OpenSTA only warns on ``create_clock ... [get_ports <typo>]`` and leaves a
 clock with no source, so the generated session checks every port clock by
 exact name and direction before the first ``create_clock``. No OpenROAD is
 needed here: the emitted check runs in ``tclsh`` against stubbed port
-queries, and ``run_sta`` runs with a stubbed engine. The last two tests run a
+queries, and ``run_sta`` runs with a stubbed engine. The live tests run a
 real OpenROAD and are skipped without one.
 """
 
@@ -49,6 +49,7 @@ _DESIGN = [
     ("p5", "q", "output"),
     ("p6", "dup", "input"),
     ("p7", "dup", "input"),
+    ("p8", "clk[00]", "input"),
 ]
 
 
@@ -74,6 +75,10 @@ def _run_check(clock_ports: list[str]) -> subprocess.CompletedProcess[str]:
         "proc get_full_name {port} {global ports; lindex [dict get $ports $port] 0}",
         "proc get_property {port property} "
         "{global ports; lindex [dict get $ports $port] 1}",
+        # OpenSTA canonicalizes the bus index even with a distinct literal port.
+        "proc get_ports {quiet name} {global ports; "
+        "if {$name eq {clk[00]}} {return p1}; "
+        "dict for {h row} $ports {if {[lindex $row 0] eq $name} {return $h}}}",
         *clock_port_check_lines(clock_ports),
         "puts reached_create_clock",
     ]
@@ -103,6 +108,8 @@ def test_a_literal_input_port_passes_and_prints_no_block(clock_ports):
         ("CLK_I", "not_found"),
         ("q", "direction_output"),
         ("dup", "matches_2"),
+        ("clk[00]", "lookup_mismatch"),
+        (_CLOCK_PORT_CHECK_END, "not_found"),
     ],
 )
 def test_a_bad_clock_port_stops_the_session(port, problem):
@@ -237,8 +244,18 @@ def _stub_rejection(monkeypatch, port: str) -> list[str]:
             "nope",
             "constraints.clocks[1].port",
         ),
+        (
+            {
+                "clocks": [
+                    {"port": "clk", "period_ns": 2.0},
+                    {"port": _CLOCK_PORT_CHECK_END, "period_ns": 5.0},
+                ]
+            },
+            _CLOCK_PORT_CHECK_END,
+            "constraints.clocks[1].port",
+        ),
     ],
-    ids=["shorthand", "only-clocks-entry", "secondary"],
+    ids=["shorthand", "only-clocks-entry", "secondary", "end-marker-as-port"],
 )
 def test_run_sta_reports_the_field_and_value(
     tmp_path, monkeypatch, setup, constraints, port, field
@@ -366,3 +383,52 @@ def test_live_engine_counts_an_inout_clock_port_once(tmp_path):
     )
 
     assert sta.run_sta(str(request_path), pdk_variant="sky130A")["status"] == "ok"
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize("mode", ["def", "verilog"])
+def test_live_engine_clocks_only_the_literal_port_or_rejects_its_alias(tmp_path, mode):
+    """clk[0] and the escaped scalar clk[00] each drive a different register."""
+    fixture = Path(__file__).parent / "fixtures" / "sta_clock_ports" / "bus_alias"
+    design = (
+        {"def": str(fixture.with_suffix(".def"))}
+        if mode == "def"
+        else {"verilog": str(fixture.with_suffix(".v")), "hdl_toplevel": "top"}
+    )
+    request_path = tmp_path / "request.json"
+
+    def time_design(constraints):
+        request_path.write_text(
+            json.dumps(
+                {
+                    **design,
+                    "pdk": {
+                        "cell_library": "sky130_fd_sc_hd",
+                        "corner": "tt_025C_1v80",
+                    },
+                    "constraints": {**constraints, "input_delay_ns": 0.1},
+                }
+            )
+        )
+        return sta.run_sta(str(request_path), pdk_variant="sky130A")
+
+    report = time_design({"clock_port": "clk[0]", "clock_period_ns": 2})
+    unclocked = report["constraint_completeness"]["unclocked_registers"]
+    assert unclocked["count"] == 1
+    assert unclocked["sample"] == ["ff_pad/CLK"]
+
+    for constraints, field in (
+        ({"clock_port": "clk[00]", "clock_period_ns": 2}, "constraints.clock_port"),
+        (
+            {
+                "clocks": [
+                    {"port": "clk[0]", "period_ns": 2},
+                    {"port": "clk[00]", "period_ns": 3},
+                ]
+            },
+            "constraints.clocks[1].port",
+        ),
+    ):
+        with pytest.raises(sta.PostRouteStaError) as excinfo:
+            time_design(constraints)
+        assert f"{field} 'clk[00]': the engine port lookup" in str(excinfo.value)

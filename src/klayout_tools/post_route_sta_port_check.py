@@ -13,7 +13,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ._sta_io_delay_clock import IoDelayMap
-from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_instance_paths import _instance_check_lines
 
@@ -47,22 +46,14 @@ def clock_port_check_lines(clock_ports: Sequence[str]) -> list[str]:
     report one full name (DEF ``bus[0]`` and ``bus\\[0\\]``), so the objects
     are kept apart; an inout both enumerations return counts once.
 
-    OpenSTA answers ``create_clock ... [get_ports <typo>]`` with a warning
-    and a clock that has no source, which leaves every register unclocked in
-    a run that still succeeds; a wildcard it expands (names ``get_ports``
-    would not read literally are already rejected by
-    ``checked_clock_port_fields``). A failure is printed as
-    a ``clock`` row between
-    :data:`_CLOCK_PORT_CHECK_BEGIN`/:data:`_CLOCK_PORT_CHECK_END` and the
-    session exits with :data:`_PORT_CHECK_EXIT_CODE`; a clean check prints
-    nothing. Virtual and generated clocks are not port clocks and are not
-    passed here. The variables are this check's own, so
-    :func:`port_check_lines` stays self-contained."""
+    Clock creation and I/O constraints use ``get_ports``, which can return a
+    different object even for a unique full name (e.g. ``clk[00]`` resolves
+    to bus bit ``clk[0]``). Require that lookup to return the same object.
+    On failure, emit one diagnostic row per rejected name and stop the
+    session before applying any constraints."""
     names = " ".join(_tcl_literal(port) for port in clock_ports)
     allowed = " ".join(_INPUT_PORT_DIRECTIONS)
     return [
-        # Exact full names as dict keys, never a `get_ports` pattern (see
-        # `port_check_lines`).
         "set klt_clock_named [dict create]",
         "foreach klt_port [concat [all_inputs] [all_outputs]] {",
         "    dict set klt_clock_named [get_full_name $klt_port] $klt_port 1",
@@ -71,16 +62,21 @@ def clock_port_check_lines(clock_ports: Sequence[str]) -> list[str]:
         f"foreach klt_name [list {names}] {{",
         "    if {![dict exists $klt_clock_named $klt_name]} {",
         '        lappend klt_clock_errors "$klt_name\\tnot_found"',
-        "    } elseif {[dict size [dict get $klt_clock_named $klt_name]] > 1} {",
-        "        set klt_count [dict size [dict get $klt_clock_named $klt_name]]",
-        '        lappend klt_clock_errors "$klt_name\\tmatches_$klt_count"',
-        "    } else {",
-        "        set klt_port [lindex [dict keys "
-        "[dict get $klt_clock_named $klt_name]] 0]",
-        "        set klt_dir [get_property $klt_port direction]",
-        f"        if {{[lsearch -exact {{{allowed}}} $klt_dir] < 0}} {{",
-        '            lappend klt_clock_errors "$klt_name\\tdirection_$klt_dir"',
-        "        }",
+        "        continue",
+        "    }",
+        "    set klt_matches [dict keys [dict get $klt_clock_named $klt_name]]",
+        "    if {[llength $klt_matches] != 1} {",
+        '        lappend klt_clock_errors "$klt_name\\tmatches_[llength $klt_matches]"',
+        "        continue",
+        "    }",
+        "    set klt_port [lindex $klt_matches 0]",
+        "    set klt_dir [get_property $klt_port direction]",
+        f"    if {{[lsearch -exact {{{allowed}}} $klt_dir] < 0}} {{",
+        '        lappend klt_clock_errors "$klt_name\\tdirection_$klt_dir"',
+        "    } elseif {[catch {get_ports -quiet $klt_name} klt_lookup]",
+        "            || [llength $klt_lookup] != 1",
+        "            || [lindex $klt_lookup 0] ne $klt_port} {",
+        '        lappend klt_clock_errors "$klt_name\\tlookup_mismatch"',
         "    }",
         "}",
         "if {[llength $klt_clock_errors] > 0} {",
@@ -192,12 +188,19 @@ def parse_port_check_errors(stdout: str) -> list[tuple[str, str, str]]:
     :func:`clock_port_check_lines` or :func:`port_check_lines`, or ``[]`` when
     both are absent or empty. A failed check exits, so one session prints at
     most one of them."""
+    lines = stdout.splitlines()
     rows: list[tuple[str, str, str]] = []
     for begin, end in (
         (_CLOCK_PORT_CHECK_BEGIN, _CLOCK_PORT_CHECK_END),
         (_PORT_CHECK_BEGIN, _PORT_CHECK_END),
     ):
-        for line in (_extract_block(stdout, begin, end) or "").splitlines():
+        # A request value may contain either marker inside a diagnostic row.
+        try:
+            start = lines.index(begin) + 1
+            stop = lines.index(end, start)
+        except ValueError:
+            continue
+        for line in lines[start:stop]:
             parts = line.split("\t")
             if len(parts) == 3:
                 rows.append((parts[0], parts[1], parts[2]))
@@ -237,6 +240,8 @@ def _clock_port_detail(field: str, port: str, problem: str) -> str:
             "no port with exactly this name in the design (the name is "
             "literal, never a wildcard or a whole bus)"
         )
+    elif problem == "lookup_mismatch":
+        reason = "the engine port lookup does not resolve to that single literal port"
     elif problem.startswith("matches_"):
         reason = (
             f"{problem.removeprefix('matches_')} distinct ports of the design "

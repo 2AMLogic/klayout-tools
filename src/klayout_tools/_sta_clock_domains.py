@@ -67,7 +67,8 @@ _NAME_RULE = (
 
 #: What a later lookup of a port-clock name would re-interpret: an option
 #: dash, a Tcl-list separator or quoting character, or a wildcard. Narrower
-#: than :data:`_NAME`, since ``$``, ``;`` and any bracket are read literally.
+#: than :data:`_NAME`, since ``$``, ``;`` and bus-bit brackets are allowed.
+#: The engine-side check verifies the resulting port object.
 _REINTERPRETED_PORT = re.compile(r'^-|[\s\x00-\x1f\x7f\\{}"*?]')
 
 

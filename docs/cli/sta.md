@@ -209,7 +209,9 @@ primary clock’s ideal slew during analysis.
   pattern, so `clk*` would also clock `clk_aux`. This is rejected before the
   engine runs.
 - A name that two distinct ports report (DEF `bus[0]` and `bus\[0\]`) is a
-  request error.
+  request error. The engine must also resolve the declared spelling to that
+  same port. For example, if looking up the literal input `clk[00]` returns
+  the bus bit `clk[0]`, the request fails before either receives a clock.
 - A name that matches no port, or names an output port, is a request error:
   exit 1 with the standard error envelope and no timing result, in both `def`
   and `verilog` mode. The message names the field and the value, for example
