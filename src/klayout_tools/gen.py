@@ -264,8 +264,10 @@ from .gen_pitch import _clamp_pitch_override
 from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
 from .gen_res_width import _res_width_default
 from .gen_ring_layout import (
+    _esd_gate_pad_clearance_um,
     _guard_ring_layer_params,
     _ring_layout,
+    _ring_reach_below_um,
     _validate_device_ring_implant_gap,
     _validate_standalone_ring_implant_gap,
 )
@@ -2273,10 +2275,9 @@ def _esd_device_layout(
     top_endcap_um: float = 0.0,
     voltage_flavor_mark_margin_um: float = WELL_ENCLOSURE_MARGIN_UM,
 ) -> dict[str, Any]:
-    """Grounded-gate multi-finger ESD MOS clamp (issue #569): a single
-    :func:`_mos_unit_layout` unit device with ``fingers`` gate stripes across
-    one shared diffusion strip -- the standard ggNMOS ESD-clamp layout idiom
-    -- optionally enclosed by an automatically-sized tap ring.
+    """Grounded-gate multi-finger ESD MOS clamp (issue #569): one
+    :func:`_mos_unit_layout` unit with ``fingers`` gate stripes across a shared
+    diffusion strip (the ggNMOS idiom), optionally enclosed by a sized tap ring.
 
     Composes exactly the way :func:`_diff_pair_layout` composes families 1
     and 3: it calls :func:`_mos_unit_layout` (the same unit-device helper
@@ -2288,18 +2289,17 @@ def _esd_device_layout(
     itself (``diff_pair`` doesn't either; see that class's own docstring).
 
     ``contact_gate_offset_um``/``bottom_endcap_um``/``sd_implant_margin_um``
-    (issue #1577) are forwarded to :func:`_mos_unit_layout` unchanged -- see
-    that function's own docstring.
+    (issue #1577) go to :func:`_mos_unit_layout` unchanged; see its docstring.
 
-    ``voltage_flavor_mark_margin_um`` sizes the returned
-    ``voltage_flavor_mark_box_um`` -- the unit device's active footprint grown
-    by that margin, the same construction :func:`_mos_array_layout` uses for
-    its own ``voltage_flavor`` marker (issue #4299)."""
+    ``voltage_flavor_mark_margin_um`` sizes ``voltage_flavor_mark_box_um`` --
+    the unit's active footprint grown by that margin, as
+    :func:`_mos_array_layout` builds its ``voltage_flavor`` marker (#4299)."""
     unit = _mos_unit_layout(
         finger_width_um,
         l_um,
         fingers,
         gate_contact,
+        gate_pad_clearance_um=_esd_gate_pad_clearance_um(bottom_endcap_um),
         contact_gate_offset_um=contact_gate_offset_um,
         bottom_endcap_um=bottom_endcap_um,
         sd_implant_margin_um=sd_implant_margin_um,
@@ -2317,18 +2317,18 @@ def _esd_device_layout(
     ring = None
     ring_offset = (0.0, 0.0)
     if add_guard_ring:
-        padding = ring_padding_um
-        ring_w = GUARD_RING_DEFAULT_WIDTH_UM
+        padding, ring_w = ring_padding_um, GUARD_RING_DEFAULT_WIDTH_UM
+        below = _ring_reach_below_um(padding, bottom_endcap_um)
         ring = _ring_layout(
             unit["total_len_um"] + 2 * padding,
-            unit["bbox_height_um"] + 2 * padding,
+            unit["bbox_height_um"] + padding + below,
             ring_w,
             GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
             ring_gap_side,
             ring_gap_um,
             ring_gap_offset_um,
         )
-        ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + padding))
+        ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + below))
 
     return {
         "unit": unit,

@@ -133,6 +133,7 @@ def _diff_pair_layout(
         _ring_layout,
         _snap_offset_um,
     )
+    from klayout_tools.gen_ring_layout import _ring_reach_below_um
 
     if ring_padding_um is None:
         ring_padding_um = GUARD_RING_DEFAULT_PADDING_UM
@@ -226,16 +227,17 @@ def _diff_pair_layout(
     if add_guard_ring:
         padding = ring_padding_um
         ring_w = GUARD_RING_DEFAULT_WIDTH_UM
+        below = _ring_reach_below_um(padding, bottom_endcap_um)
         ring = _ring_layout(
             core_w + 2 * padding,
-            core_h + 2 * padding,
+            core_h + padding + below,
             ring_w,
             GUARD_RING_DEFAULT_CONTACTS_PER_SIDE,
             ring_gap_side,
             ring_gap_um,
             ring_gap_offset_um,
         )
-        ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + padding))
+        ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + below))
 
     tap_pads = _optional_tap_pads(
         add_guard_ring,

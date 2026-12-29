@@ -10,3 +10,8 @@
   these rules; see `docs/cli/drc.md`. `DerivedLayer` context stages also accept
   `"overlapping"`. The gf180mcu `examples/dogbone-terminal/` device had a
   0.06 um gate end cap, short of `PL.4`; it is now drawn at 0.22 um.
+- **gf180mcu `esd_device` and ringed `diff_pair` geometry changes to meet
+  `PL.5a`** (#12046). `esd_device`'s gate landing pad abutted the diffusion; it
+  now stands 0.35 um off, so the device is taller and `M1_G` moves up. The
+  bottom side of either generator's guard ring sits at least 0.55 um from the
+  device body (0.05 um further out at the default `ring_padding_um`).
