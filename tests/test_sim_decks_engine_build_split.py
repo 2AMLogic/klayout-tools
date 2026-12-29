@@ -28,6 +28,7 @@ from test_sim_decks_batch_split import (
 from test_sim_decks_engine_build import (
     _ABSENT,
     _ABSENT_BUILD,
+    _UNSAID,
     _WORKER_BANNER,
     _capture,
     _engine_build,
@@ -79,6 +80,7 @@ def test_a_shard_that_ran_nothing_blocks_the_run_level_build():
         "binary_sha256": None,
         "probe": "disagreement",
         "reason": "the sharded members did not report the same banner",
+        **_UNSAID,
     }
     shards = environment["remote"]["shards"]
     assert _shard_digest(shards[0]) == "a" * 64
@@ -138,6 +140,7 @@ def test_split_run_agrees_on_one_digest_and_keeps_it_beside_each_shard(
         "binary_sha256": "a" * 64,
         "probe": "ok",
         "reason": None,
+        **_UNSAID,
     }
     assert [_shard_digest(s) for s in shards] == ["a" * 64, "a" * 64]
     assert "client_engine_build" not in report["environment"]
@@ -172,6 +175,7 @@ def test_split_run_with_different_digests_under_one_banner_reports_disagreement(
         "binary_sha256": None,
         "probe": "disagreement",
         "reason": "the sharded members reported different binary digests",
+        **_UNSAID,
     }
     assert [_shard_digest(s) for s in shards] == ["a" * 64, "b" * 64]
     assert report["status"] == "pass"
@@ -190,6 +194,7 @@ def test_split_run_with_one_shard_missing_its_hash_has_no_run_level_digest(
         "binary_sha256": None,
         "probe": "ok",
         "reason": None,
+        **_UNSAID,
     }
     assert _shard_digest(shards[0]) == "a" * 64
     assert "binary_sha256" not in shards[1]["remote"]["worker_environment"]["simulator"]
@@ -218,6 +223,7 @@ def test_split_run_with_a_failed_shard_reports_no_run_level_digest(
         "binary_sha256": None,
         "probe": "disagreement",
         "reason": "the sharded members did not report the same banner",
+        **_UNSAID,
     }
     assert shards[0]["remote"]["worker_environment"] is None
     assert _shard_digest(shards[1]) == "a" * 64

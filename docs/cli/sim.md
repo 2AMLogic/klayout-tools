@@ -309,9 +309,12 @@ this document (and the code) win.
     the absolute path resolved from `options.ngspice_binary` /
     `$KLT_NGSPICE_BINARY` / `$PATH`; `engine_version` and
     `engine_build.binary_sha256` still identify the engine, and a `null`
-    (`engine: "xyce"`) stays `null`. On `batch` and `remote` the engine path
-    is already the worker's and is kept. A command-list report names no
-    engine and is unchanged.
+    (`engine: "xyce"`) stays `null`. A launcher's
+    `engine_build.launcher_target` keeps its basename alone as well (issue
+    [#11664](https://github.com/2AMLogic/klayout-tools/issues/11664)), its
+    digest beside it. On `batch` and `remote` the engine path is already the
+    worker's and is kept. A command-list report names no engine and is
+    unchanged.
   - A corner report gains the top-level `outdir` the deck- and command-list
     reports carry -- the artifacts directory as `{path, scope}`, the default
     `.klt/sim` beside the request or the `-o` directory. Kept-artifact paths
@@ -921,6 +924,34 @@ to 2000 characters (the worker capture's cap). A failed or timed-out probe
 `null` for `engine: "xyce"`. Additive; `engine_version` and `ngspice_binary`
 are unchanged.
 
+**Which file `binary_sha256` covers (issue
+[#11664](https://github.com/2AMLogic/klayout-tools/issues/11664)).** It is
+the digest of the file `ngspice_binary` names — the `PATH` entry — and on
+some hosts that entry is a small `#!` launcher script that `exec`s the
+simulator from a versioned directory. The digest then identifies the
+script, not the build, and stays put across rebuilds of the binary behind
+it while `version_banner`, which comes from running it, moves.
+`engine_build.binary_kind` says which the file is: `"binary"`, run by the
+kernel itself, so the digest is the build's; `"launcher"`, a `#!` script
+standing in front of the simulator; `null` when the file could not be
+read. For a launcher, `launcher_target` is the absolute path its `exec`
+chain ends at — followed through any further launcher — and
+`launcher_target_sha256` the lowercase SHA-256 of *that* file, the
+simulator's digest, which a rebuild of the target changes while the
+launcher stays byte-identical. Both are `null` when the target cannot be
+read with certainty, and the run is no different for it: the `exec` names a
+variable, a `PATH` lookup or a relative path, the script has a conditional,
+a redirection, a pipeline, a second `exec` or a sourced file, it gives its
+shell `errexit`, `nounset`, `noexec` or the like, its interpreter is not a
+POSIX shell, or the chain is longer than 8 hops. Then the script's own
+`binary_sha256` is all the report has — qualified by `binary_kind`, never
+the build's digest. A launcher that is a symlink is read through it; a
+binary reached through a symlink is still `"binary"` with the same
+`binary_sha256` as before. Additive: `binary_sha256` keeps its meaning, and
+a consumer comparing builds reads a `"launcher"` side's
+`launcher_target_sha256` and compares nothing when it is `null`.
+`klt pdk --load-probe`'s `load_probe.engine_build` carries the same keys.
+
 **On an off-host report `engine_build` describes the worker** (issue
 [#5566](https://github.com/2AMLogic/klayout-tools/issues/5566)), under the
 same `engine_host` contract as `ngspice_binary`: `version_banner` is
@@ -929,7 +960,14 @@ capture's `capture` is `"ok"` (a sharded run reports one only when every
 member captured the same banner). A batch worker also hashes the executable it
 selected. `binary_sha256` contains its lowercase SHA-256 when every member
 captured the same valid digest. Older captures, missing hashes and mixed
-digests yield `null`. When every member reports the same usable banner but two
+digests yield `null`. The worker says what that executable is too (issue
+[#11664](https://github.com/2AMLogic/klayout-tools/issues/11664)):
+`binary_kind` and, for a launcher, `launcher_target` are the kind and the
+path every member agrees on, and `launcher_target_sha256` the target's
+digest when every member's agrees — two that differ behind one banner are a
+`disagreement` like two `binary_sha256` values. A capture that says nothing
+(a runner image predating #11664) leaves all three `null`. When every member
+reports the same usable banner but two
 observed hashes differ, `probe` is `"disagreement"` and `reason` names the
 hash mismatch. With no usable worker banner, `version_banner` is
 `null` and `probe`/`reason` say why (`"absent"` for a runner that predates
@@ -940,11 +978,17 @@ members each failed the probe for *different* reasons, issue
 [#6260](https://github.com/2AMLogic/klayout-tools/issues/6260)) — never the
 submitter's banner. `"absent"` therefore always means no worker probe code was
 reported at all. The submitting host's probe is kept
-verbatim under `environment.client_engine_build`, with the same four keys and
-present only on off-host reports. `worker_environment.engine_build_comparison`
+under `environment.client_engine_build`, with the same keys and
+present only on off-host reports — all but its `launcher_target`, a client
+path, which is `null` there (#9187) while its digest stays.
+`worker_environment.engine_build_comparison`
 (below) compares the two for you: its `status` compares the banners, and when
-both sides carry a valid `binary_sha256` it also carries `digest` — the same
-binary or not, which a banner cannot say. A `local` report is unchanged: there
+both sides carry a valid digest of the simulator that ran — `binary_sha256`
+for a `"binary"`, `launcher_target_sha256` for a `"launcher"` (issue
+#11664), so a launcher whose target could not be read compares nothing — it
+also carries `digest` — the same
+binary or not, which a banner cannot say. A `local` report is unchanged by
+all of this: there
 `engine_build` is the local probe and there is no `client_engine_build`.
 An off-host deck-list (`decks[]`) report carries `environment.engine_build`
 describing the worker the same way, read from the worker capture alone
@@ -9121,14 +9165,20 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `$KLT_NGSPICE_BINARY` or `PATH`), its sha256 and its `--version` banner.
   The fingerprint covers the request, not the engine, so an upgraded,
   rebuilt or relocated `ngspice` changes none of it. `--resume` reuses a
-  recorded corner only when all three are available and match. If a field
+  recorded corner only when all three are available and match -- and, when
+  the executable is a launcher script whose `exec` chain klt can read
+  (#11664, "Which file `binary_sha256` covers"), when the chain's last
+  file and the sha256 of every file along it match too, so a rebuilt
+  target, or an edited launcher in between, reruns every corner; a chain
+  that can be read but not hashed reruns them as well. If a field
   differs or is unavailable on either run, it reruns every corner. The report
   shows `resumed_corners` as `0`, and stderr carries `klt sim: notice: --resume discarded <n> checkpointed
   corner(s) ...`, naming the recorded executable and the resolved one.
   A different spelling of the resolved path (such as a symlink) triggers
-  a full rerun even when both paths name the same file. If the executable
-  is an unchanged wrapper, switching the engine behind it goes undetected
-  when both engines return the same version banner.
+  a full rerun even when both paths name the same file. A wrapper klt
+  cannot read -- its `exec` names a variable, or it is not a POSIX shell
+  script -- still hides a replacement behind it when both engines return
+  the same version banner.
   A local checkpoint written before #10329 records none of the three, so it
   is re-run in full once. This applies to `local`/`local-parallel` `ngspice`
   corner sweeps only: `xyce`, deck lists and off-host resumes are judged by

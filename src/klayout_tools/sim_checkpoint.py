@@ -76,6 +76,10 @@ def restore_checkpoint(
     #11270) matches with or without those lines, so on any backend it is reused
     only when it names this request; otherwise its corners are counted in
     ``unverified_init_corners``.
+
+    A launcher's identity also names its ``exec`` chain (issue #11664): a
+    determinable chain whose files could not all be hashed prevents reuse
+    like any other unreadable field.
     """
     (
         completed,
@@ -88,12 +92,12 @@ def restore_checkpoint(
     ) = _load_checkpoint(checkpoint_path, fingerprint)
     checkpoint = _Checkpoint(checkpoint_path, fingerprint)
     checkpoint.engine_identity = engine_identity
+    required = ["ngspice_binary", "binary_sha256", "version_banner"]
+    if engine_identity is not None and engine_identity.get("launcher_target"):
+        required.append("launcher_chain_sha256")
     if engine_identity is not None and (
         recorded != engine_identity
-        or not all(
-            engine_identity.get(field)
-            for field in ("ngspice_binary", "binary_sha256", "version_banner")
-        )
+        or not all(engine_identity.get(field) for field in required)
     ):
         checkpoint.discarded_corners = len(completed)
         checkpoint.recorded_engine_identity = recorded

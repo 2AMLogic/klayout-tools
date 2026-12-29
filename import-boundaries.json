@@ -1605,6 +1605,7 @@
         "klayout_tools._region_limits",
         "klayout_tools._request_fields",
         "klayout_tools._provenance",
+        "klayout_tools._ngspice_launcher",
         "klayout_tools.ngspice_build",
         "klayout_tools._report_verify",
         "klayout_tools._report_verify_diff",
