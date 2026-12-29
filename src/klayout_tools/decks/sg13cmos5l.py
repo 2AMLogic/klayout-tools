@@ -81,6 +81,8 @@ recognition; it has since grown three follow-on increments the way
   (:class:`~klayout_tools.decks.MomCapacitorDevice`) rather than a
   ``CapacitorDevice`` entry. ``capacitors`` itself stays ``()``: cmos5l's
   own forbidden-layer rule blocks the MiM stack outright.
+- Text ``moscap_n`` / ``moscap_p`` on a thin-oxide gate selects the two
+  MOS capacitor models. See ``sg13cmos5l_moscap.py`` for the PDK pin.
 - **Added by #1476** (the cmos5l sibling of ``sg13g2.py``'s own
   ``poly_label`` fix): ``poly_label`` is now ``GatPoly.pin`` (5/2) -- see
   ``EXTRACTION_DECK.poly_label``'s own inline note for why ``.pin`` rather
@@ -347,6 +349,7 @@ from . import (
     RuleProvenance,
 )
 from .sg13cmos5l_inductor import INDUCTOR, INDUCTOR3
+from .sg13cmos5l_moscap import MOS_CAPACITORS
 from .sg13cmos5l_unmodeled import UNMODELED_RULES  # noqa: F401  (re-export)
 
 DRC_RULE_SOURCES = ("sg13cmos5l_inductor",)
@@ -1603,13 +1606,7 @@ EXTRACTION_DECK = ExtractionDeck(
     # in this module's own `DECK` references layer 100 at all, so `klt drc
     # --deck sg13cmos5l` never checks it.
     #
-    # Verified non-colliding against every layer this `EXTRACTION_DECK`
-    # otherwise reads (`ExtractionDeck.connectivity_layers` -- the
-    # `active`/`poly`/`nwell`/`contact` core, the `metals`/`vias`/
-    # `metal_labels` stacks, `tap_nplus`/`tap_pplus`/`well_label`/
-    # `poly_label`, and every `resistors`/`mos_flavours`/`mom_capacitors`
-    # recognition layer): none of them is on layer 100 at all.
-    # `tests/test_extract.py` asserts that non-collision directly.
+    # The dummy marker is separate from every recognition and connectivity layer.
     dummy=(100, 50),
     contact=(6, 0),  # Cont.drawing -- lands directly on Metal1, no li1-like
     # local-interconnect level (same single-first-metal-level shape as
@@ -1959,6 +1956,7 @@ EXTRACTION_DECK = ExtractionDeck(
     # `TopMetal1` is a level upstream's MoM call never wires a pin layer for
     # in either family, since the device lives entirely on the thin-metal
     # stack. A cmos5l instance can therefore only ever populate `m1p`..`m4p`.
+    labelled_mos_capacitors=MOS_CAPACITORS,
     mom_capacitors=(
         MomCapacitorDevice(
             name="cap_cmomi",  # upstream LVS device-class name

@@ -21,8 +21,8 @@ on to the next rewrite or to KLayout's default writer:
   as a bare ``.model`` keeps that card under the model's name (issue #10380)
   and in its library's geometry style (issue #10429):
   :func:`_write_resistor_card_with_geometry`;
-- an unbound MoM capacitor gets a ``PARAMS:``-free, unit-suffixed ``X`` card
-  (issue #2355): :func:`_write_mom_capacitor_card_with_geometry`.
+- a MoM or labelled MOS capacitor gets an ``X`` card with SI-suffixed
+  dimensions via :func:`_write_geometry_capacitor_card`.
 
 :func:`_device_param` and :func:`_name_and_pins` are the per-device lookups
 the bound path in ``pdk_spice_writer`` shares with these rewrites.
@@ -89,7 +89,7 @@ def _unbound_resistor_card(
 #: has terminals ``A``/``B`` too, but a superset of parameter names
 #: including ``R``; ``DeviceClassInductor`` has terminals ``A``/``B`` but
 #: only parameter ``L``) -- confirmed against the installed ``klayout.db``
-#: module, issue #2355. ``_write_mom_capacitor_card_with_geometry`` below
+#: module, issue #2355. ``_write_geometry_capacitor_card`` below
 #: matches a device class against this shape structurally rather than via
 #: ``isinstance`` against a KLayout built-in class, because there is none
 #: for this shape (see that function's own docstring).
@@ -109,7 +109,7 @@ _MOM_CAPACITOR_PARAMETER_NAMES = frozenset({"W", "L", "MMIN", "MMAX"})
 _MOM_CAPACITOR_FEED_PARAMETER_NAMES = _MOM_CAPACITOR_PARAMETER_NAMES | {"FEED"}
 
 
-def _unbound_mom_capacitor_card(
+def _geometry_capacitor_card_line(
     name: str,
     pins: str,
     class_name: str,
@@ -119,11 +119,9 @@ def _unbound_mom_capacitor_card(
     mmax: int | None = None,
     feed: str | None = None,
 ) -> str:
-    """The plain-element ``X`` card for one *unbound* MoM-capacitor device
-    (``cap_cmomi``/``cap_cmomf``), with its measured ``W``/``L`` geometry
-    carried in the same unit-suffix style :func:`_unbound_resistor_card`
-    uses (issue #2355), plus its measured finger-stack metal range
-    ``MMIN``/``MMAX`` (issue #2435).
+    """Emit a two-terminal capacitor model call with measured W/L in SI units.
+
+    MoM models also carry the measured MMIN/MMAX and optional FEED.
 
     KLayout's own default primitive writer emits this device's generic,
     two-terminal, no-computed-value ``kdb.DeviceClass()`` shape (see
@@ -406,39 +404,25 @@ def _write_resistor_card_with_geometry(
     return True
 
 
-def _write_mom_capacitor_card_with_geometry(
+def _write_geometry_capacitor_card(
     delegate: kdb.NetlistSpiceWriterDelegate, device: kdb.Device
 ) -> bool:
-    """Write an unbound MoM-capacitor device's ``X`` card in the issue #2355
-    ``PARAMS:``-free, unit-suffixed form, and report ``True``; report
-    ``False`` (writing nothing) for any device this rewrite does not own.
-
-    Matches the device class structurally -- non-empty name, terminal names
-    exactly ``{"A", "B"}``, parameter names exactly ``{"W", "L", "MMIN",
-    "MMAX"}`` (plus ``FEED`` for ``cap_cmomi``) -- rather than by
-    ``isinstance`` against a KLayout built-in class, because
-    ``mom_capacitor_device_class`` (``extract.py``) registers a plain
-    ``kdb.DeviceClass()``, not a ``kdb.DeviceClassCapacitor``/
-    ``DeviceClassResistor`` subclass; there is no built-in class to
-    ``isinstance``-check against. See :data:`_MOM_CAPACITOR_TERMINAL_NAMES`/
-    :data:`_MOM_CAPACITOR_PARAMETER_NAMES` and
-    :func:`_unbound_mom_capacitor_card`'s own docstrings for the full
-    rationale and uniqueness verification.
-    """
+    """Write a MoM or labelled MOS capacitor X card with SI-suffixed dimensions."""
     device_class = device.device_class()
     if not device_class.name:
         return False
-
     terminal_defs = list(device_class.terminal_definitions())
     terminal_names = {terminal.name for terminal in terminal_defs}
-    if terminal_names != _MOM_CAPACITOR_TERMINAL_NAMES:
-        return False
-
     parameter_names = {param.name for param in device_class.parameter_definitions()}
-    if parameter_names not in (
+    mom = terminal_names == _MOM_CAPACITOR_TERMINAL_NAMES and parameter_names in (
         _MOM_CAPACITOR_PARAMETER_NAMES,
         _MOM_CAPACITOR_FEED_PARAMETER_NAMES,
-    ):
+    )
+    mos = terminal_names in ({"G", "NW"}, {"G", "SUB"}) and parameter_names == {
+        "W",
+        "L",
+    }
+    if not (mom or mos):
         return False
 
     connected = _connected_name_and_pins(delegate, device, terminal_defs)
@@ -452,7 +436,7 @@ def _write_mom_capacitor_card_with_geometry(
 
     # Issue #2435: the measured finger-stack metal range. Read through the
     # same `_device_param` helper, and passed on as `None` when absent/non-
-    # positive so `_unbound_mom_capacitor_card` omits the tokens rather than
+    # positive so `_geometry_capacitor_card_line` omits the tokens rather than
     # writing a fabricated `0` (see its own docstring) -- the case for a
     # device recovered from a pre-#2435 card.
     mmin = _device_param(device, "MMIN")
@@ -469,7 +453,7 @@ def _write_mom_capacitor_card_with_geometry(
 
     name, pins = connected
     delegate.emit_line(
-        _unbound_mom_capacitor_card(
+        _geometry_capacitor_card_line(
             name,
             pins,
             device_class.name,
@@ -497,4 +481,4 @@ def _write_unbound_device(
         return True
     if _write_resistor_card_with_geometry(delegate, device):
         return True
-    return _write_mom_capacitor_card_with_geometry(delegate, device)
+    return _write_geometry_capacitor_card(delegate, device)
