@@ -18,16 +18,82 @@ subcommand.)
 
 import argparse
 import cmath
+import importlib
+import importlib.util
+import shlex
+import sys
 
+from .._broken_pipe import ignore_closed_stdout
+from ..build_identity import identity
 from ..mom import MomError, run_mom, write_touchstone_s2p
+from ._doc_paths import resolve_doc_paths
 from .output import emit_error, emit_success
+
+_NATIVE_SOURCE = "git+https://github.com/2AMLogic/klayout-tools"
+
+
+class MomHelpAction(argparse._HelpAction):
+    """``klt mom --help``, followed by whether the solver can run here.
+
+    Probed when the flag is used rather than when the parser is built, so no
+    other command imports the extension and ``format_help()`` stays the same
+    with or without it (issue #11806).
+    """
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.print_help()
+        with ignore_closed_stdout():
+            print(f"\n{solver_status()}", flush=True)
+        parser.exit()
+
+
+def solver_status() -> str:
+    """Whether this interpreter can import ``klt_mom_native`` and, if it
+    cannot, how to install it there. Never raises for a failed import."""
+    heading = "native solver:\n  klt_mom_native:"
+    try:
+        importlib.import_module("klt_mom_native")
+    except Exception as exc:  # any load failure is the answer, not a crash
+        reason = " ".join(f"{type(exc).__name__}: {exc}".split())
+    else:
+        return f"{heading} available (importable by {sys.executable})"
+    docs = resolve_doc_paths("docs/cli/mom.md")
+    return (
+        f"{heading} unavailable (not importable by {sys.executable})\n"
+        f"  {reason}\n"
+        "  No prebuilt wheel is published. To build it from source, put git and\n"
+        "  a Rust toolchain (cargo/rustc, https://rustup.rs) on PATH, then run:\n"
+        f"    {_install_command()}\n"
+        "  and re-run `klt mom --help`. For uvx and repo checkouts, see\n"
+        f"  'Building the native extension' in {docs}"
+    )
+
+
+def _install_command() -> str:
+    """The command that builds the extension from this build's own commit into
+    the running interpreter; a uv-made environment has no pip to run."""
+    commit = identity()["git_commit"]
+    at_commit = f"@{commit}" if commit else ""
+    requirement = (
+        f"klt-mom-native @ {_NATIVE_SOURCE}{at_commit}#subdirectory=native/mom"
+    )
+    python = shlex.quote(sys.executable)
+    if importlib.util.find_spec("pip") is not None:
+        installer = f"{python} -m pip install"
+    else:
+        installer = f"uv pip install --python {python}"
+    return f"{installer} {shlex.quote(requirement)}"
 
 
 def run(args: argparse.Namespace) -> int:
     try:
         report = run_mom(args.file, args.spec, top=args.top)
     except MomError as exc:
-        return emit_error("mom", str(exc), args.format)
+        message = str(exc)
+        if isinstance(exc.__cause__, ImportError):
+            # The library's recipe needs a checkout; an installed user's does not.
+            message += "; on an installed build, `klt mom --help` prints the command"
+        return emit_error("mom", message, args.format)
 
     # Optional Touchstone (.s2p) export (issue #1518) -- a courtesy side
     # artifact independent of --format, same convention `klt trajectory`'s
