@@ -128,6 +128,20 @@ def test_a_discovered_install_is_pinned_without_pdk_root(tmp_path, store, monkey
     assert "vb=1" in _stdout(tmp_path)
 
 
+def test_discovery_goes_past_a_pdk_root_without_the_variant(
+    tmp_path, store, monkeypatch
+):
+    """As for a corner request: ``$PDK_ROOT`` is only the first place searched."""
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "no-pdk-here"))
+    monkeypatch.setattr(pdk, "STORE_DIRS", [str(store)])
+    request = _stub_request(tmp_path, _LOADS_LIB, models={"pdk": "sky130A"})
+
+    report = _run(tmp_path, request)
+
+    assert report["status"] == "pass", report
+    assert f"engine-root {store}\n" in _stdout(tmp_path)
+
+
 def test_staged_includes_are_expanded_with_the_same_root(tmp_path, store):
     (tmp_path / "local.inc").write_text(f'.lib "{_TARGET}" tt\n', encoding="utf-8")
     request = _stub_request(

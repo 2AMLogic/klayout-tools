@@ -6,5 +6,7 @@
   resolves `models.pdk` / `models.pdk_root` as a corner request does and uses
   that root for the directives klt expands, the files `--resume` hashes and
   ngspice's environment. A request without `models.pdk`, or whose `models.pdk`
-  resolves to no install, sees the environment unchanged. A recorded unit
-  whose PDK file differs under the pinned root re-runs once on `--resume`.
+  resolves to no install, sees the environment unchanged. As for a corner
+  request, a `$PDK_ROOT` that does not hold `models.pdk` gives way to another
+  install on the host that does. A recorded unit whose PDK file differs under
+  the pinned root re-runs once on `--resume`.

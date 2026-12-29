@@ -7223,7 +7223,10 @@ cannot be combined with `--resume`.
   an install, that install's root is `$PDK_ROOT` for the whole run, whether
   the variable was unset or named another store: in the directives klt
   expands, in the files `--resume` hashes, and in ngspice's environment (so a
-  `.control` block reads the same root). Without `models.pdk`, or when it
+  `.control` block reads the same root). As for a corner request, an install
+  found by discovery counts: if `$PDK_ROOT` names a tree that does not hold
+  `models.pdk` and another install on the host does, that install is used.
+  Set `models.pdk_root` to choose one. Without `models.pdk`, or when it
   resolves to no install on that host, the environment is left as it is; a
   deck that needs no PDK file runs either way. `models.pdk_root` alone does
   not pin `$PDK_ROOT` here. klt's own process environment is not changed.
