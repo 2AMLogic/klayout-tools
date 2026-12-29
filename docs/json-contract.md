@@ -972,6 +972,20 @@ also echoed as `extraction.resistance_graph.caps.max_net_seconds` (beside the
 four caps), only when given. Which nets run out can vary between hosts. Output
 without the flag is unchanged. No `schema_version` bump.
 
+**A flag-gated result block is additive.** Issue #12011 added `on_resistance`
+to the `klt extract` report, present only when `--on-resistance-*` (or the
+`on_resistance_*` request fields) is given; without them the key is absent, not
+`null`, and the report is unchanged. Inside the block every key is present in
+both states: `status` (`ok` or `unsupported`), `current_a`, `resistance_ohm`,
+`voltage_v`, `contributions_ohm` (`{channels, conductors, cuts}`), `ports`,
+`model`, `channels`, `open_channels`, `conductors`, `cuts`,
+`unresolved_loads`, `balance`, `network` and `diagnostics`. When `status` is
+`unsupported` the numeric and object results are `null`, the result lists are
+empty and `diagnostics` (`{code, message, detail}`) says why; the command still
+exits 0. Units are Ω, A, V, µm and, for current density, A/µm of conductor
+width. No `schema_version` bump. See `docs/cli/extract.md`'s "Switch
+on-resistance between two ports".
+
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
 `klt extract` now annotates every `nets[]` entry with `structural_id`
