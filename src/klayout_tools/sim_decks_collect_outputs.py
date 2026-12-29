@@ -61,7 +61,8 @@ def _record_unpinned(identity: dict[str, Any], marker: dict[str, Any]) -> None:
     outcome = (
         "the request was not run"
         if marker["status"] == "refused"
-        else "the units ran unpinned, each on ngspice's default thread team"
+        else "the job-wide pin was not supplied, and a unit without its own "
+        "num_threads setting can run on ngspice's default thread team"
     )
     remedy = REMEDIES.get(marker["reason"] or "", "the pin step on the runner failed")
     message = (

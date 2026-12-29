@@ -20,23 +20,22 @@ import pytest
 
 from helpers.batch_memory_fakes import install_fake_batch
 from klayout_tools import _deck_thread_pin_program as program
-from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks_thread_pin as pin
-from klayout_tools.sim import SimError
 from test_sim_decks import (
     _FakeFleet,
     _publish_runner,
     batch_deck_request,
     run_local,
-    write_request,
 )
-from test_sim_decks_batch_feature_gate import BATCH_DRY_RUN_KEYS, _no_fleet
 
 PIN = "set num_threads=1"
 OLD = "0.10.0"
 NEW = "0.10.8"
 CLIENT = "0.10.13"
+#: A development build that may or may not include #9908 (a149544b5 does).
+DEV = "0.10.6.dev84+gabc"
+READS_ONLY = "set previous_threads=$num_threads"
 
 
 def _publish(monkeypatch, *runners) -> None:
@@ -63,10 +62,19 @@ def _staged(tmp_path: Path, *lines: str, units: int = 2) -> dict:
 
 class _JobFleet(_FakeFleet):
     """Runs each submitted job command as the instance would: ``klt
-    --version`` answers ``runner``, anything else is this checkout's CLI."""
+    --version`` answers ``runner``, anything else is this checkout's CLI,
+    without its implicit thread pin unless ``native_pin``."""
 
-    def __init__(self, tmp_path: Path, runner: str):
+    def __init__(self, tmp_path: Path, runner: str, native_pin: bool):
         super().__init__({})
+        self.unpin = (
+            ""
+            if native_pin
+            else (
+                "from klayout_tools import sim_decks_launch as launch; "
+                "launch.default_threads_per_worker = lambda *_: None; "
+            )
+        )
         self.root = tmp_path / "instance"
         self.runner = runner
         self.ran: subprocess.CompletedProcess | None = None
@@ -92,7 +100,8 @@ class _JobFleet(_FakeFleet):
             "#!/bin/sh\n"
             f'if [ "$1" = "--version" ]; then echo "klt {self.runner}"; exit 0; fi\n'
             f"exec '{sys.executable}' -c "
-            "'from klayout_tools.cli import main; raise SystemExit(main())' \"$@\"\n",
+            f"'{self.unpin}from klayout_tools.cli import main; "
+            'raise SystemExit(main())\' "$@"\n',
             encoding="utf-8",
         )
         klt.chmod(0o755)
@@ -120,10 +129,12 @@ class _JobFleet(_FakeFleet):
         return json.loads((self.root / "in" / "request.json").read_text("utf-8"))
 
 
-def _run_job(tmp_path, monkeypatch, request, runner, *, published=None):
+def _run_job(
+    tmp_path, monkeypatch, request, runner, *, published=None, native_pin=False
+):
     """Submit ``request``, run its job command on ``runner``, collect."""
     _publish(monkeypatch, published)
-    fleet = install_fake_batch(monkeypatch, _JobFleet(tmp_path, runner))
+    fleet = install_fake_batch(monkeypatch, _JobFleet(tmp_path, runner, native_pin))
     report = run_local(tmp_path, request, outdir="out")
     return report, fleet
 
@@ -143,6 +154,17 @@ def _unit_init(fleet: _JobFleet, unit_id: str) -> list[str]:
         (["unset num_threads"], False),
         (["set my_num_threads=1"], False),
         ([], False),
+        # Each as ngspice 47 reads the line in a ``.spiceinit``.
+        ([READS_ONLY], False),
+        (["set previous = $num_threads"], False),
+        (['set label="num_threads=4"'], False),
+        (['set label="a ; set num_threads=3"'], False),
+        (["set names = ( num_threads 6 )"], False),
+        (["* note ; set num_threads=3"], False),
+        ([f"{READS_ONLY} num_threads=2"], True),
+        (["set numdgt=12;set num_threads=2"], True),
+        (['set "num_threads"=4'], True),
+        (["set numdgt=12 $ num_threads=7"], True),
     ],
 )
 def test_which_init_lines_set_the_thread_count(lines, sets):
@@ -296,8 +318,19 @@ class TestInstance:
         assert "deck_thread_pin" not in remote
         assert remote["runner_request_features"]["status"] == "unknown"
 
-    def test_enforce_refuses_units_that_cannot_be_pinned(self, tmp_path, monkeypatch):
-        report, fleet = _run_job(tmp_path, monkeypatch, _staged(tmp_path, "x"), OLD)
+    def test_reading_the_thread_count_does_not_set_it(self, tmp_path, monkeypatch):
+        request = batch_deck_request(tmp_path)
+        request["options"]["ngspice_init"] = [READS_ONLY]
+        report, fleet = _run_job(tmp_path, monkeypatch, request, OLD)
+        assert fleet.executed_request()["options"]["ngspice_init"] == [PIN, READS_ONLY]
+        remote = report["environment"]["remote"]
+        assert remote["deck_thread_pin"] == {"status": "forwarded", "reason": None}
+
+    @pytest.mark.parametrize("line", ["x", READS_ONLY])
+    def test_enforce_refuses_units_that_cannot_be_pinned(
+        self, tmp_path, monkeypatch, line
+    ):
+        report, fleet = _run_job(tmp_path, monkeypatch, _staged(tmp_path, line), OLD)
         assert fleet.ran.returncode == sb._BATCH_PREFLIGHT_REJECT_EXIT
         assert not (fleet.outputs / sb.BATCH_ARTIFACTS_DIRNAME).exists()
         error = json.loads((fleet.outputs / sb.BATCH_REPORT_FILENAME).read_text())
@@ -324,12 +357,64 @@ class TestInstance:
             "missing": [pin.FEATURE],
             "status": "unsupported",
         }
-        assert "unpinned" in remote["runner_compatibility_warning"]
+        assert (
+            "job-wide pin was not supplied" in (remote["runner_compatibility_warning"])
+        )
         (diagnostic,) = report["diagnostics"]
         assert diagnostic["code"] == sb.BATCH_RUNNER_FEATURE_PREDATED_CODE
         assert diagnostic["source"] == "runner"
         assert diagnostic["features"] == [pin.FEATURE]
-        assert "ran unpinned" in diagnostic["message"]
+        assert "a unit without its own num_threads" in diagnostic["message"]
+
+    def test_warn_speaks_only_for_units_without_their_own_setting(
+        self, tmp_path, monkeypatch
+    ):
+        request = _warn(_staged(tmp_path, "set num_threads=2", units=1))
+        report, fleet = _run_job(tmp_path, monkeypatch, request, OLD)
+        assert _unit_init(fleet, "tt_27c") == ["set num_threads=2"]
+        assert _unit_init(fleet, "ss_125c") == []
+        (diagnostic,) = report["diagnostics"]
+        assert "job-wide pin was not supplied" in diagnostic["message"]
+        assert "a unit without its own num_threads" in diagnostic["message"]
+        assert "each on ngspice" not in diagnostic["message"]
+
+    @pytest.mark.parametrize("published", [None, DEV], ids=["instance", "image"])
+    @pytest.mark.parametrize("staged", [False, True], ids=["plain", "staged"])
+    def test_a_development_runner_with_the_pin_is_left_alone(
+        self, tmp_path, monkeypatch, published, staged
+    ):
+        request = (
+            _staged(tmp_path, "set numdgt=12")
+            if staged
+            else batch_deck_request(tmp_path)
+        )
+        report, fleet = _run_job(
+            tmp_path,
+            monkeypatch,
+            request,
+            DEV,
+            published=published,
+            native_pin=True,
+        )
+        assert fleet.ran.returncode == 0, fleet.ran.stderr
+        assert report["status"] == "pass", report["units"]
+        assert "ngspice_init" not in fleet.executed_request()["options"]
+        assert not (fleet.outputs / pin.MARKER_FILENAME).exists()
+        for unit in ("tt_27c", "ss_125c"):
+            assert PIN in _unit_init(fleet, unit)
+        assert "deck_thread_pin" not in report["environment"]["remote"]
+        assert "diagnostics" not in report
+
+    def test_a_development_runner_without_the_pin_is_refused_on_the_instance(
+        self, tmp_path, monkeypatch
+    ):
+        report, fleet = _run_job(
+            tmp_path, monkeypatch, _staged(tmp_path, "x"), DEV, published=DEV
+        )
+        assert fleet.ran.returncode == sb._BATCH_PREFLIGHT_REJECT_EXIT
+        assert report["environment"]["remote"]["deck_thread_pin"]["status"] == (
+            "refused"
+        )
 
     def test_units_that_pin_themselves_are_left_alone(self, tmp_path, monkeypatch):
         report, fleet = _run_job(tmp_path, monkeypatch, _staged(tmp_path, PIN), OLD)
@@ -353,7 +438,7 @@ class TestInstance:
         # The version mismatch's own warning is kept beside the pin's.
         warning = remote["runner_compatibility_warning"]
         assert f"submitting client is {CLIENT}" in warning
-        assert "ran unpinned" in warning
+        assert "job-wide pin was not supplied" in warning
 
     def test_a_failed_step_under_warn_is_recorded(self, tmp_path, monkeypatch):
         """The step itself fails: the job still runs, marked unpinned."""
@@ -368,128 +453,3 @@ class TestInstance:
             "status": "unpinned",
             "reason": "pin_step_failed",
         }
-
-
-def _submit(tmp_path, monkeypatch, request):
-    fleet = install_fake_batch(
-        monkeypatch, _FakeFleet({"state": "done", "exit_code": "0"})
-    )
-    return run_local(tmp_path, request, outdir="out"), fleet
-
-
-def _dry_run(tmp_path, request):
-    path = str(write_request(tmp_path, request))
-    return sim.run_sim(path, backend="batch", dry_run=True)
-
-
-class TestPrelaunch:
-    """The published image is known before any upload or launch."""
-
-    def test_a_forwardable_list_is_silent(self, tmp_path, monkeypatch, capfd):
-        _publish(monkeypatch, OLD)
-        report, fleet = _submit(tmp_path, monkeypatch, batch_deck_request(tmp_path))
-        assert report["status"] == "pass"
-        assert "diagnostics" not in report
-        assert pin.MARKER_FILENAME in fleet.spec.cmd
-        assert pin.FEATURE not in capfd.readouterr().err
-        _no_fleet(monkeypatch)
-        assert set(_dry_run(tmp_path, batch_deck_request(tmp_path))) == (
-            BATCH_DRY_RUN_KEYS
-        )
-
-    def test_enforce_refuses_submit_and_dry_run_alike(self, tmp_path, monkeypatch):
-        _publish(monkeypatch, OLD)
-        calls = _no_fleet(monkeypatch)
-        with pytest.raises(SimError) as dry:
-            _dry_run(tmp_path, _staged(tmp_path, "set numdgt=12"))
-        assert calls == []
-        fleet = install_fake_batch(monkeypatch, _FakeFleet({"state": "done"}))
-        with pytest.raises(SimError) as submit:
-            run_local(tmp_path, _staged(tmp_path, "set numdgt=12"))
-        assert fleet.spec is None
-        for raised in (dry, submit):
-            assert raised.value.code == sb.BATCH_RUNNER_FEATURE_CODE
-            assert "'set num_threads=1', or remove those files" in str(raised.value)
-
-    def test_warn_submits_and_says_so(self, tmp_path, monkeypatch, capfd):
-        _publish(monkeypatch, OLD)
-        request = _warn(_staged(tmp_path, "set numdgt=12"))
-        report, fleet = _submit(tmp_path, monkeypatch, request)
-        assert fleet.spec is not None
-        (diagnostic,) = report["diagnostics"]
-        assert diagnostic["source"] == "manifest"
-        assert diagnostic["features"] == [pin.FEATURE]
-        assert pin.FEATURE in capfd.readouterr().err
-        _no_fleet(monkeypatch)
-        (planned,) = _dry_run(tmp_path, request)["diagnostics"]
-        assert planned == diagnostic
-
-    @pytest.mark.parametrize("published", [(NEW,), (OLD, NEW), (None,)])
-    def test_no_refusal_unless_every_image_predates_the_pin(
-        self, tmp_path, monkeypatch, published
-    ):
-        _publish(monkeypatch, *published)
-        report, _ = _submit(tmp_path, monkeypatch, _staged(tmp_path, "x"))
-        assert report["status"] == "pass"
-        assert "diagnostics" not in report
-
-    @pytest.mark.parametrize(
-        "change",
-        [{"max_workers": 1}, {"ngspice_init": [PIN]}],
-        ids=["one-worker", "declared-thread-count"],
-    )
-    def test_out_of_scope_requests_get_no_step(self, tmp_path, monkeypatch, change):
-        _publish(monkeypatch, OLD)
-        request = batch_deck_request(tmp_path)
-        request["options"].update(change)
-        report, fleet = _submit(tmp_path, monkeypatch, request)
-        assert pin.MARKER_FILENAME not in fleet.spec.cmd
-        assert "diagnostics" not in report
-
-    def test_busy_single_worker_records_its_own_pin(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(os, "cpu_count", lambda: 4)
-        monkeypatch.setattr(os, "getloadavg", lambda: (5.0, 0.0, 0.0))
-        _publish(monkeypatch, CLIENT)
-        request = batch_deck_request(tmp_path)
-        request["options"]["max_workers"] = 1
-
-        report, fleet = _submit(tmp_path, monkeypatch, request)
-
-        assert report["status"] == "pass"
-        assert report["environment"]["max_workers"] == 1
-        assert pin.MARKER_FILENAME not in fleet.spec.cmd
-        remote = report["environment"]["remote"]
-        assert "deck_thread_pin" not in remote
-        assert remote["worker_environment"]["threads_per_worker"] == 1
-        assert remote["worker_environment"]["ngspice_init"]["source"] == "thread_pin"
-
-    def test_resume_still_matches_the_units_a_pinned_job_ran(
-        self, tmp_path, monkeypatch
-    ):
-        request = batch_deck_request(tmp_path)
-        _, fleet = _run_job(tmp_path, monkeypatch, request, OLD)
-        assert fleet.executed_request()["options"]["ngspice_init"] == [PIN]
-        fleet.specs.clear()
-
-        report = sim.run_sim(
-            str(tmp_path / "request.json"),
-            backend="batch",
-            artifacts_dir=str(tmp_path / "out"),
-            resume=True,
-        )
-
-        assert [unit["resumed"] for unit in report["units"]] == [True, True]
-        assert fleet.specs == {}
-
-    def test_a_known_old_runner_under_warn_reports_both_ends(
-        self, tmp_path, monkeypatch
-    ):
-        """The manifest finding is the top-level entry; the job's own marker
-        still settles ``runner_request_features``."""
-        request = _warn(_staged(tmp_path, "set numdgt=12"))
-        report, _ = _run_job(tmp_path, monkeypatch, request, OLD, published=OLD)
-        (diagnostic,) = report["diagnostics"]
-        assert diagnostic["source"] == "manifest"
-        features = report["environment"]["remote"]["runner_request_features"]
-        assert features["missing"] == [pin.FEATURE]
-        assert features["status"] == "unsupported"

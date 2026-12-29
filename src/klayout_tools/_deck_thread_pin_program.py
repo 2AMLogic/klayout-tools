@@ -23,12 +23,28 @@ SELF_PINNED = "self_pinned"
 #: Why the pin cannot be forwarded.
 STAGED_INIT = "staged_spiceinit"
 NO_INIT_SUPPORT = "runner_lacks_ngspice_init"
+#: An init line's words as ngspice splits them: a quoted string is one word.
+_WORD = re.compile(r""""[^"]*"?|'[^']*'?|[;()=]|[^\s;()="']+""")
 
 
 def sets_num_threads(lines: Sequence[str]) -> bool:
-    """Whether an init line sets ``num_threads``."""
-    pattern = r"\s*set\s.*\bnum_threads\b"
-    return any(re.match(pattern, line, re.IGNORECASE) for line in lines)
+    """Whether an init line assigns ``num_threads``. ``;`` ends a command; a
+    mention on the right of ``=``, in a list or in a quoted value, such as
+    ``set old=$num_threads``, only reads or names it."""
+    for line in lines:
+        if line.lstrip().startswith("*"):
+            continue
+        command, depth, previous = "", 0, ";"
+        for word in _WORD.findall(line):
+            if previous == ";":
+                command, depth = word.lower(), 0
+            elif word in ("(", ")"):
+                depth += 1 if word == "(" else -1
+            elif command == "set" and depth == 0 and previous != "=":
+                if word.strip("\"'").lower() == "num_threads":
+                    return True
+            previous = word
+    return False
 
 
 def forward_gap(

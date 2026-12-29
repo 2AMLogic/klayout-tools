@@ -1883,10 +1883,17 @@ the job command checks the runner's version on the instance. On an older
 runner it prepends `set num_threads=1` to `options.ngspice_init` in the
 worker request when the job holds at least two decks, `options.max_workers`
 is unset or greater than `1`, and the request supplies neither
-`options.threads_per_worker` nor a `num_threads` line in `options.ngspice_init`.
+`options.threads_per_worker` nor a line in `options.ngspice_init` that sets
+`num_threads`. A line that only reads it, such as
+`set previous_threads=$num_threads`, does not count; the same rule applies to a
+staged `.spiceinit`.
 This fallback uses the request's worker limit, so it also applies if a host
 or memory cap later reduces the pool to one worker. Runners `0.10.8` and
-newer resolve the pin themselves. The submitted request, its files and the
+newer resolve the pin themselves. A development build's release number does
+not say whether it has the pin (`0.10.6.dev84+g...` can), so for one numbered
+below `0.10.8` the job first asks the runner's own `klt`, with a two-deck local
+run over a stand-in engine, and adds nothing if that run records a pin. Such an
+image is never refused before launch. The submitted request, its files and the
 `--resume` keys do not change. When klt forwards the pin,
 `environment.remote.deck_thread_pin` reads `{"status": "forwarded", "reason": null}`.
 Runners `0.10.0` through `0.10.7` lack launch records, so
@@ -1910,7 +1917,8 @@ the job runs: klt prints a warning, the report carries the
 `batch_runner_request_feature_predated` diagnostic naming
 `decks[] implicit thread pin`, `runner_request_features` reads
 `status: "unsupported"` with that name in `missing`, and `deck_thread_pin`
-reads `status: "unpinned"` with `reason` `staged_spiceinit`,
+reads `status: "unpinned"` (the job-wide pin was not supplied; a unit that sets
+`num_threads` itself keeps its count) with `reason` `staged_spiceinit`,
 `runner_lacks_ngspice_init` or `pin_step_failed` (the instance could not apply
 it; under `enforce` that fails the job instead). A split run keeps each job's
 fields under `remote.shards[].remote`.

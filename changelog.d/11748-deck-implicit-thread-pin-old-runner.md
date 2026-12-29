@@ -10,4 +10,6 @@
   it as `environment.remote.deck_thread_pin`. Where the pin cannot be forwarded
   (units staging their own `.spiceinit` without `num_threads`, or a runner
   before 0.10.0), `runner_version_check: "enforce"` refuses and `warn` reports
-  `decks[] implicit thread pin` as missing.
+  `decks[] implicit thread pin` as missing. A development build numbered below
+  0.10.8 may already have the pin, so the job asks its own `klt` before adding
+  or refusing anything.

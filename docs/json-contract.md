@@ -1919,7 +1919,8 @@ carries `environment.remote.deck_thread_pin` (per job under
 `forwarded` (`reason: null`; the instance added `set num_threads=1` to
 `options.ngspice_init`), `unpinned` or `refused`; `reason` is then
 `staged_spiceinit`, `runner_lacks_ngspice_init` or `pin_step_failed`. The key
-is absent otherwise. When units are not pinned,
+is absent otherwise. When the job-wide pin is not supplied (some units may
+still set their own),
 `runner_request_features.missing` names `decks[] implicit thread pin` and
 `status` is `unsupported`; a pre-launch refusal is
 `batch_runner_feature_unsupported`, and a `warn` run carries
