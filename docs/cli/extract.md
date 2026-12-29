@@ -2764,6 +2764,37 @@ MOS or bipolar device already does not. No new JSON schema field or
 `schema_version` bump was needed for this — see "JSON response" below and
 `docs/json-contract.md`'s own capacitor-devices note.
 
+#### `cap_cmomi` `w_um`/`l_um` are marker extents, not the PCell's `w`/`l`
+
+(Issue #11789.) `w_um`/`l_um`, and the written card's `W=`/`L=`, are the
+recognition marker's bounding box, matching what the PDK's own LVS runset
+extracts. The `cap_cmomi` PCell does **not** draw a marker of its `w` × `l`:
+it rounds them down to whole unit tiles of 0.84 µm (X, `l`) by 0.89 µm
+(Y, `w`), then draws the marker around the tiles *and* the feed pads:
+
+- `nx = max(1, floor(l/0.84 + 1e-6))`, `ny = max(2, floor(w/0.89 + 1e-6))`.
+  The epsilon protects exact pitch multiples from floating-point rounding.
+
+| `feed`   | `l_um` (X)        | `w_um` (Y)        |
+|----------|-------------------|-------------------|
+| `double` | `nx*0.84 + 1.8`   | `ny*0.89 + 0.64`  |
+| `same`   | `nx*0.84 + 1.25`  | `ny*0.89 + 0.42`  |
+| `none`   | `nx*0.84 + 0.1`   | `ny*0.89`         |
+
+A `w=30u l=30u feed=double` cell therefore has `nx=35`, `ny=33` and extracts
+as `w_um=30.01`, `l_um=31.2`. Each pair of tile counts corresponds to a range
+of requested `w`/`l` values that draw the same cell.
+
+This applies to `cap_cmomi` on both `sg13g2` and `sg13cmos5l` (their PCells
+draw the same geometry, IHP-Open-PDK `f7bca326`). `cap_cmomf` is not
+affected: its PCell draws the marker as exactly `l` × `w` (snapped to grid).
+The table uses the PCell's own axes. A 90° or 270° rotation swaps the
+reported extents, and a rotated `double` feed reads as unmeasured. Both
+orientations can fit the table and imply different tile counts even when
+the feed is measured. Use the PCell's axis orientation to resolve such cases.
+The [LVS guide](lvs.md#cap_cmomi-reference-dimensions-are-marker-extents-issue-11789)
+explains how to write a reference netlist for these devices.
+
 **Finger-stack metal range: `mmin`/`mmax` (issue #2435).** Alongside
 `w_um`/`l_um`, `devices[].params` carries `mmin`/`mmax` — the **inclusive,
 1-based metal-index range** the device's fingers are drawn on (`1` =
@@ -2915,13 +2946,26 @@ applies unchanged to a value that is still not measured:
   nothing at all today.
 
 **What this means for a consumer.** A `--pdk`-bound extraction's MoM-cap
-card is value-accurate for `W`/`L` and for the drawn finger stack's
-`MMIN`/`MMAX`, and relies on the PDK subcircuit's own defaults for
-`subblock`/`mm_ok` (and for `feed` when the port layout matches no PCell
-variant). Diffing an extracted card against a design's own
-instantiation will therefore *not* show a mismatch when the design chose a
-non-default `subblock`: the extracted card is simply silent on that. If your design overrides it, rewrite the card (or supply your own
-wrapper `.subckt`) before simulating. Note this also means an extracted card
+card states the drawn finger stack's `MMIN`/`MMAX`, and relies on the PDK
+subcircuit's own defaults for `subblock`/`mm_ok` (and for `feed` when the
+port layout matches no PCell variant). Its `W`/`L` are marker extents (see
+above). For `cap_cmomf`, the marker gives the PCell's own `w`/`l`. For
+`cap_cmomi`, using marker extents can change the simulated tile counts. The
+compact model floors `W`/`L` to tiles (`cap_cmomi.va` uses `floor(w/0.89)`
+and `floor(l/0.84)`). For a marker aligned with the PCell axes, the model
+reads the drawn row count. It reads two extra columns with `feed=double`,
+one extra column with `feed=same`, and the drawn count with `feed=none`.
+In the example above `L=31.2U` reads as 37 columns where 35 are drawn, about
+5.7% too much active area. If the feed and PCell axes are known, use the drawn
+tile extents for simulation (`W = ny*0.89` and `L = nx*0.84`, giving
+`W=29.37U L=29.4U` in this example). If the extents fit both orientations
+with different counts and the axes are unknown, use the schematic's own
+instantiation.
+
+Diffing an extracted card against a design's own instantiation will also
+*not* show a mismatch when the design chose a non-default `subblock`: the
+extracted card is simply silent on that. If your design overrides it, rewrite
+the card (or supply your own wrapper `.subckt`) before simulating. Note this also means an extracted card
 and a hand-written reference card can legitimately disagree on
 `mmin`/`mmax` — a reference that omits them is *not* asserting `1`/`4`, it
 is saying nothing, which is why `klt lvs` never compares these two
@@ -9436,7 +9480,7 @@ and before the netlist is written, with a documented `error.code`:
 
 | `error.code` | Raised for |
 | --- | --- |
-| `lvs_report_unreadable` | The path does not exist, is a directory, is not JSON, is not a `klt lvs` report (no string `status`, no `net_correspondence` array, or a row that is not an object with `layout` and `reference` keys), or is a `netgen`-engine report, which records no correspondence (`net_correspondence: []`) — a rename would silently do nothing. |
+| `lvs_report_unreadable` | The path does not exist, is a directory, is not JSON, is not a `klt lvs` report (no string `status`, no `net_correspondence` array, or a row that is not an object with `layout` and `reference` keys), is a `netgen`-engine report, which records no correspondence (`net_correspondence: []`), or is a report produced with `klt lvs --omit-net-correspondence` (issue #11147; `net_correspondence_omitted: true`, its rows dropped) — a rename would silently do nothing. The compaction is read off that echo, never inferred from an empty list: an ordinary report whose correspondence is genuinely empty is still read, and takes the zero-rename `warnings[]` path below. The message names the omission and the dropped-row count; rerun `klt lvs` without the flag. For a compacted Netgen report, the message also names the engine limitation and advises `--engine klayout`. |
 | `lvs_report_not_matched` | The report's `status` is not `"match"`. Reference names are only valid for a layout LVS has verified. |
 | `lvs_report_net_unknown` | A row's `layout` name is borne by no net of this extraction — the stale-report case: a different layout, or different net-naming options. |
 | `lvs_report_net_ambiguous` | A `layout` name that several nets of the top circuit share and the row's `layout_structural_id` does not single out — an older report without the field, an identity none of them has, or one they all share (so the row cannot say which one it means) — or one net paired with two different reference names. |

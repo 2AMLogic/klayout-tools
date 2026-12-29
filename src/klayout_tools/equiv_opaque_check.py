@@ -267,6 +267,7 @@ def check_planned_instances(
     designs: dict[str, str],
     plan_stem: Path,
     output_dir: str,
+    selected: frozenset[str],
 ) -> OpaqueStop | None:
     """Inspect the planner's hierarchy before flattening can erase a stub.
 
@@ -277,7 +278,7 @@ def check_planned_instances(
     gold, gate = sides["gold"], sides["gate"]
     if not _declares_blackbox(gold, gate):
         return None
-    diagnostics = _instance_diagnostics(gold, gate, designs)
+    diagnostics = _instance_diagnostics(gold, gate, designs, selected)
     if not diagnostics:
         return None
     stem = Path(output_dir) / "equiv_seq_opaque"
@@ -317,13 +318,14 @@ def _load_design(path: str, label: str) -> dict[str, Any]:
 
 
 def _instance_diagnostics(
-    gold: dict[str, Any], gate: dict[str, Any], designs: dict[str, str]
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    designs: dict[str, str],
+    selected: frozenset[str] = frozenset(),
 ) -> list[dict[str, str]]:
     """Name the first unselected instance per side, gold first."""
-    has_cut = bool(gold.get("opaque_cut") or gate.get("opaque_cut"))
     found = {}
     for label, side in (("gold", gold), ("gate", gate)):
-        selected = (side.get("opaque_cut") or {}).get("instance", "")
         design = _load_design(designs[label], label)
         found[label] = _opaque_instance(
             design,
@@ -340,9 +342,9 @@ def _instance_diagnostics(
         subject = "" if path else f"the top module of {label} is"
         message = _unprovable_message(f"{label}.{path}", module, subject)
         if found[other] is None:
-            qualifier = "other " if has_cut else ""
+            qualifier = "other " if selected else ""
             message += f"; {other} instantiates no {qualifier}declared blackbox"
-        if path and not has_cut:
+        if path and not selected:
             message += (
                 "; to prove the logic around one macro, use yosys-sequential "
                 "with opaque_cut"
@@ -372,17 +374,16 @@ def _root_module(design: dict[str, Any], label: str) -> str:
 
 
 def _opaque_instance(
-    design: Any, top: str, selected: str = "", separator: str = "."
+    design: Any, top: str, selected: frozenset[str] = frozenset(), separator: str = "."
 ) -> tuple[str, str] | None:
     """The first unselected blackbox under ``top``, as ``(path, module)`` or
     ``None``; the path is empty when ``top`` itself is one.
 
     The walk follows module instantiations out from the top, breadth first
     and in sorted name order, so an instance in a submodule is reported by its
-    path and uninstantiated modules are ignored. Outside the selected path
+    path and uninstantiated modules are ignored. Outside the selected paths
     every copy of a module holds the same instances, so it is visited once.
-    Each instance along that path is visited, as escaped names (``a.b``) can
-    make several of them prefixes of the selected one.
+    Visit all prefixes of each selection, including escaped names (``a.b``).
     """
     modules = design.get("modules") if isinstance(design, dict) else None
     if not isinstance(modules, dict):
@@ -390,20 +391,27 @@ def _opaque_instance(
     if _is_blackbox(root := modules.get(top)):
         return "", _module_name(top, root)
     queue: deque[tuple[str, str]] = deque([(top, "")])
-    entered = set() if selected else {top}  # visited off the selected path
+    remaining = set(selected)
+    prefixes = {
+        name[:i]
+        for name in selected
+        for i, char in enumerate(name)
+        if char == separator
+    }
+    entered = set() if selected else {top}  # visited off the selected paths
     while queue:
         module, prefix = queue.popleft()
         for name, cell_type in _cells(modules.get(module)):
             target = modules.get(cell_type)
             path = f"{prefix}{name}"
             if _is_blackbox(target):
-                if path == selected:
+                if path in remaining:
                     # An escaped name can spell the same path as a nested cell.
-                    selected = ""
+                    remaining.remove(path)
                     continue
                 return path, _module_name(cell_type, target)
             child_prefix = f"{path}{separator}"
-            if not selected.startswith(child_prefix):
+            if path not in prefixes:
                 if cell_type in entered:
                     continue
                 entered.add(cell_type)

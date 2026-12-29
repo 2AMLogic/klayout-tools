@@ -467,3 +467,32 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "net_correspondence": verdict["net_correspondence"],
         "device_correspondence": None,
     }
+
+
+def runset_lvs_response(
+    request: dict[str, Any],
+    request_dir: str,
+    portable_paths: bool,
+    omit_mismatches: bool,
+    omit_net_correspondence: bool,
+) -> dict[str, Any]:
+    """The ``klayout-runset`` engine's finished report: the runset's own
+    report (:func:`run_lvs_klayout_runset`) with both compaction knobs
+    applied, then the ``portable_paths`` rewrite. Lives here rather than in
+    ``lvs`` so that module stays under its size ratchet (issue #11147). Each
+    knob blanks its own list only, after the runset has tallied its findings,
+    so every summary field keeps its full-run value."""
+    # Deferred: `_finish_response` lives in ``lvs`` (which imports this module).
+    from .lvs import _finish_response
+
+    report = run_lvs_klayout_runset(request, request_dir)
+    report["mismatches_omitted"] = omit_mismatches
+    if omit_mismatches:
+        report["mismatches"] = []
+    # Issue #11147: the runset's own `net_correspondence[]` (issue #2870)
+    # compacts the same way -- the count is read off the full list first.
+    report["net_correspondence_omitted"] = omit_net_correspondence
+    report["net_correspondence_count"] = len(report["net_correspondence"])
+    if omit_net_correspondence:
+        report["net_correspondence"] = []
+    return _finish_response(report, portable=portable_paths, request_dir=request_dir)

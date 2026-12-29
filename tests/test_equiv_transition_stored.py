@@ -157,15 +157,31 @@ def _cut_netlist(initial: str) -> str:
     )
 
 
+def _with_second_macro(source: str) -> str:
+    return source.replace(
+        "output [3:0] y);", "output [3:0] y, output [3:0] z);"
+    ).replace(
+        "endmodule",
+        "  sram_256x32 u_sram_b (.A({h,c,b,a}), .clk(sample), .Q(z));\nendmodule",
+    )
+
+
 @requires_yosys
 @pytest.mark.parametrize("rtl_side", ["gold", "gate"])
 @pytest.mark.parametrize("initial", ["", " = 0"], ids=["uninitialized", "zero"])
-def test_a_cut_join_is_judged_on_the_stored_registers(proof_dir, rtl_side, initial):
+@pytest.mark.parametrize(
+    "selection", ["u_sram", ["u_sram", "u_sram_b"]], ids=["one-macro", "two-macros"]
+)
+def test_a_cut_join_is_judged_on_the_stored_registers(
+    proof_dir, rtl_side, initial, selection
+):
     rtl, netlist = _cut_rtl(initial), _cut_netlist(initial)
+    if isinstance(selection, list):  # The stored design must cut every name.
+        rtl, netlist = _with_second_macro(rtl), _with_second_macro(netlist)
     gold, gate = (rtl, netlist) if rtl_side == "gold" else (netlist, rtl)
 
     report = equiv.run_equiv(
-        _request(proof_dir, rtl=gold, gate_rtl=gate, opaque_cut="u_sram")
+        _request(proof_dir, rtl=gold, gate_rtl=gate, opaque_cut=selection)
     )
 
     check = report["transition_check"]
