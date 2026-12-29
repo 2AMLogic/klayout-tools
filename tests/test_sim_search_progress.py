@@ -61,6 +61,8 @@ FINISHED = "; [search_finished] "
         (ONE, "klt_s0_begin\n", UNFINISHED, "search 'trip' started"),
         # A print cut short (no `st` yet) is not a printed state.
         (ONE, "klt_s0_begin\nklt_s0_lo = 1e-4\n", UNFINISHED, "'trip' started"),
+        # Nor is one cut inside a number.
+        (ONE, "klt_s0_begin\nklt_s0_lo = 1e+", UNFINISHED, "'trip' started"),
         (ONE, "klt_s0_begin\n" + _state(0), FINISHED, "('trip')"),
         (
             TWO,
