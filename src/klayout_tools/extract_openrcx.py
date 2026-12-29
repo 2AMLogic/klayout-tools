@@ -14,7 +14,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +34,7 @@ from ._openroad_io import (
 from ._openroad_mount_hint import mount_namespace_hint
 from ._paths import resolve_relative
 from ._provenance import INPUT_ROLE_LAYOUT, build_provenance
+from ._report_verify import load_committed_report
 from ._request_fields import check_known_fields
 from ._tcl import tcl_literal
 from .env_provenance import find_checkout_root
@@ -58,8 +59,8 @@ _REQUEST_FIELDS = (
 )
 _CORNER_FIELDS = ("rules", "tech_lef")
 
-_DEF_DESIGN_RE = re.compile(r"^\s*DESIGN\s+(\S+)\s*;")
-_DEF_NETS_RE = re.compile(r"^\s*NETS\s+(\d+)\s*;")
+#: A quoted string, ``;``, or any other whitespace-delimited DEF word.
+_DEF_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|;|[^\s;]+')
 
 _RCX_WARNING = "[WARNING RCX-"
 #: ``-ext_model_file`` is deprecated in current OpenRCX. klt chose the option
@@ -83,13 +84,25 @@ def _fail(field: str, problem: str) -> ExtractError:
     return ExtractError(f"`klt extract` request field '{field}' {problem}")
 
 
+def _absolute(path: str) -> str:
+    """``path`` made absolute the way the filesystem reads it: ``..`` after a
+    symlinked directory leaves the link's *target*, so it must not be folded
+    textually (``os.path.abspath``). The final name is kept, link or not."""
+    head, tail = os.path.split(path)
+    if tail in ("", os.curdir, os.pardir):
+        return os.path.realpath(path)
+    return os.path.join(os.path.realpath(head or os.curdir), tail)
+
+
 def _input_file(value: Any, field: str, base_dir: str) -> str:
     """``value`` as the absolute path of a readable input file."""
     if not isinstance(value, str) or not value:
         raise _fail(field, "must be a non-empty string")
-    path = os.path.abspath(resolve_relative(value, base_dir))
+    path = resolve_relative(value, base_dir)
+    # Tested as written: resolution would fold `missing/..` away.
     if not os.path.isfile(path):
         raise _fail(field, f"names a file that was not found: {value}")
+    path = _absolute(path)
     try:
         with open(path, "rb") as handle:
             handle.read(1)
@@ -145,9 +158,26 @@ def _parse_request(request: dict[str, Any], base_dir: str) -> _Request:
             for index, lef in enumerate(lefs)
         ),
         corners=_corners(request.get("corners"), base_dir),
-        output_dir=os.path.abspath(resolve_relative(output_dir, base_dir)),
+        output_dir=os.path.realpath(resolve_relative(output_dir, base_dir)),
         merge_via_res=merge_via_res,
     )
+
+
+def _def_statements(lines: Iterable[str]) -> Iterator[list[str]]:
+    """The DEF's ``;``-terminated statements as word lists, wherever the file
+    breaks its lines. ``END <section>`` closes a section and has no ``;``."""
+    words: list[str] = []
+    for line in lines:
+        for word in _DEF_TOKEN_RE.findall(line):
+            if word.startswith("#"):
+                break
+            if word == ";":
+                yield words
+                words = []
+                continue
+            words.append(word)
+            if len(words) == 2 and words[0] == "END":
+                words = []
 
 
 def _def_header(path: str) -> tuple[str, int | None]:
@@ -156,11 +186,14 @@ def _def_header(path: str) -> tuple[str, int | None]:
     design: str | None = None
     nets: int | None = None
     with open(path, encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            if design is None and (match := _DEF_DESIGN_RE.match(line)):
-                design = match[1]
-            elif match := _DEF_NETS_RE.match(line):
-                nets = int(match[1])
+        for words in _def_statements(handle):
+            if len(words) != 2:
+                continue
+            keyword, value = words
+            if keyword == "DESIGN" and design is None:
+                design = value
+            elif keyword == "NETS" and value.isdigit():
+                nets = int(value)
                 break
     if design is None:
         raise _fail("file", "is not a DEF: it has no 'DESIGN <name> ;' statement")
@@ -289,23 +322,92 @@ def _spef_envelope(path: str, *, checkout: Any, base_dir: str) -> dict[str, Any]
     return envelope
 
 
+def _engine_version(runs: dict[str, dict[str, Any]]) -> tuple[str | None, list[str]]:
+    """The one OpenROAD build the corners' own banners name, and the warnings.
+
+    Corners that ran different builds have no single version, so it is
+    ``None``. ``openroad -version`` is probed only when no run had a banner.
+    """
+    builds = {corner: run["version"] for corner, run in runs.items()}
+    named = {build for build in builds.values() if build}
+    if len(named) > 1:
+        each = ", ".join(f"{c}: {b or 'unresolved'}" for c, b in builds.items())
+        return None, [
+            "engine version mixed: engine_version is null because the corners "
+            f"ran different OpenROAD builds ({each})"
+        ]
+    version = named.pop() if named else openroad_version()
+    if version is None:
+        return None, ["engine version unresolved: engine_version is null"]
+    return version, []
+
+
+@contextlib.contextmanager
+def _published(partials: dict[str, str], finals: dict[str, str]) -> Iterator[None]:
+    """Rename every partial SPEF to its final name, all or none.
+
+    The files being replaced are set aside until the ``with`` body succeeds;
+    on any failure they are put back and the newly published files removed.
+    """
+    previous: dict[str, str] = {}
+    created: list[str] = []
+    try:
+        for corner, final in finals.items():
+            if os.path.islink(final) or os.path.isfile(final):
+                os.replace(final, f"{final}.previous")
+                previous[final] = f"{final}.previous"
+            os.replace(partials[corner], final)
+            if final not in previous:
+                created.append(final)
+        yield
+    except BaseException:
+        for final in created:
+            with contextlib.suppress(OSError):
+                _remove(final)
+        for final, saved in previous.items():
+            # A failed restore leaves the old SPEF under its `.previous` name.
+            with contextlib.suppress(OSError):
+                os.replace(saved, final)
+        raise
+    for saved in previous.values():
+        with contextlib.suppress(OSError):
+            _remove(saved)
+
+
+def load_committed_extract_report(
+    path: str, error_cls: type[Exception]
+) -> dict[str, Any]:
+    """:func:`~klayout_tools._report_verify.load_committed_report` for ``klt
+    extract``'s ``--check``/``--rerun`` verifiers, refusing this engine: they
+    re-hash a deck and a netlist, which an OpenRCX report has neither of, so
+    they would call an unchanged report drifted."""
+    report = load_committed_report(path, error_cls)
+    if report.get("engine") == OPENRCX_ENGINE:
+        raise error_cls(
+            f"--check does not support engine '{OPENRCX_ENGINE}' reports; re-run "
+            "the request and compare the input digests"
+        )
+    return report
+
+
 def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any]:
     """Run OpenRCX once per requested corner and return the report.
 
-    ``base_dir`` anchors the request's relative paths. A SPEF is published to
-    its final name only once every corner has produced one, so a failed run
-    never leaves a fresh-looking partial set. Raises :class:`ExtractError`
+    ``base_dir`` anchors the request's relative paths. SPEFs take their final
+    names only once every corner has produced one, and all together, so a
+    failed run leaves the previous files in place. Raises :class:`ExtractError`
     (or :class:`~klayout_tools.output_lock.OutputLockError` when another run
     owns ``output_dir``).
     """
     req = _parse_request(request, base_dir)
-    design, def_net_count = _def_header(req.def_path)
     inputs = (
         req.def_path,
         *req.lefs,
         *(path for files in req.corners.values() for path in files.values()),
     )
     digests = _digests(inputs)
+    # Read after hashing, so the re-hash below covers what it saw.
+    design, def_net_count = _def_header(req.def_path)
     checkout = find_checkout_root(base_dir)
     stem = script_stem(os.path.splitext(os.path.basename(req.def_path))[0])
     finals = {
@@ -329,13 +431,12 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
             }
             if _digests(inputs) != digests:
                 raise ExtractError("an OpenRCX input changed during extraction")
-            for corner, path in finals.items():
-                os.replace(partials[corner], path)
-            # Hashed while the directory is still this run's.
-            spefs = {
-                corner: _spef_envelope(path, checkout=checkout, base_dir=base_dir)
-                for corner, path in finals.items()
-            }
+            with _published(partials, finals):
+                # Hashed while the directory is still this run's.
+                spefs = {
+                    corner: _spef_envelope(path, checkout=checkout, base_dir=base_dir)
+                    for corner, path in finals.items()
+                }
         except OSError as exc:
             raise ExtractError(
                 f"could not write to output directory '{req.output_dir}': {exc}"
@@ -360,11 +461,19 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
         for corner, run in runs.items()
         if def_net_count is not None and run["net_count"] < def_net_count
     ]
-    version = next((run["version"] for run in runs.values() if run["version"]), None)
+    version, version_warnings = _engine_version(runs)
+    warnings += version_warnings
+    provenance = build_provenance(input_path=None)
+    # The verified digest, not a re-read: the DEF may have changed since.
+    provenance["input"] = {
+        "content_hash": digests[req.def_path],
+        "role": INPUT_ROLE_LAYOUT,
+    }
+    provenance["engine"] = {"name": "openroad", "version": version}
     return {
         "schema_version": SCHEMA_VERSION,
         "engine": OPENRCX_ENGINE,
-        "engine_version": version or openroad_version(),
+        "engine_version": version,
         "design": design,
         "def": envelope(req.def_path),
         "lefs": [envelope(lef) for lef in req.lefs],
@@ -376,12 +485,11 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
                 "rules": envelope(req.corners[corner]["rules"]),
                 "tech_lef": envelope(req.corners[corner]["tech_lef"]),
                 "net_count": run["net_count"],
+                "engine_version": run["version"],
                 "engine_log": run["engine_log"],
             }
             for corner, run in runs.items()
         },
         "warnings": warnings,
-        "provenance": build_provenance(
-            input_path=req.def_path, input_role=INPUT_ROLE_LAYOUT
-        ),
+        "provenance": provenance,
     }

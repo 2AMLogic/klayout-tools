@@ -16,6 +16,7 @@ from klayout_tools._openroad_engine import OpenRoadResult
 from klayout_tools._openroad_input_mounts import script_input_files, tcl_words
 from klayout_tools._sta_spef_inputs import resolve_spef_map
 from klayout_tools.cli import main
+from klayout_tools.extract import ExtractError, check_extract_report
 from klayout_tools.output_lock import OutputDirLockedError
 
 _BANNER = "OpenROAD 26Q3-1510-g6cb3f2b704 \n"
@@ -424,3 +425,6 @@ def test_check_refuses_an_openrcx_report(design, monkeypatch, capsys):
         payload = _envelope(code, capsys)
         assert code == 1
         assert "does not support engine 'openrcx'" in payload["error"]["message"]
+
+    with pytest.raises(ExtractError, match="does not support engine 'openrcx'"):
+        check_extract_report(str(committed))

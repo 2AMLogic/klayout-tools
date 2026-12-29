@@ -1,6 +1,6 @@
 """``klt extract``'s CLI half for ``"engine": "openrcx"`` (issue #12076): the
-hand-off from :func:`~klayout_tools.cli.extract_cmd.run`, the batch-backend and
-``--check`` refusals and the ``--format text`` rendering. The engine itself is
+hand-off from :func:`~klayout_tools.cli.extract_cmd.run`, the batch-backend
+refusal and the ``--format text`` rendering. The engine itself is
 :mod:`klayout_tools.extract_openrcx`.
 """
 
@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 from typing import Any
 
-from .._report_verify import load_committed_report
 from ..env_provenance import render_path_field
 from ..extract_base import ExtractError
 from ..extract_openrcx import OPENRCX_ENGINE, run_openrcx_extract
@@ -37,17 +36,6 @@ def refuse_batch(request: dict[str, Any]) -> None:
         raise ExtractError(
             f"engine '{OPENRCX_ENGINE}' cannot be used with --backend batch: "
             "it runs OpenROAD on this host (--backend local)"
-        )
-
-
-def refuse_check(report_path: str) -> None:
-    """``--check`` re-hashes a deck and a netlist, which an OpenRCX report has
-    neither of, so it would call an unchanged report drifted."""
-    report = load_committed_report(report_path, ExtractError)
-    if report.get("engine") == OPENRCX_ENGINE:
-        raise ExtractError(
-            f"--check does not support engine '{OPENRCX_ENGINE}' reports; re-run "
-            "the request and compare the input digests"
         )
 
 

@@ -225,6 +225,22 @@ def test_undriven_net_read_by_cells_is_reported_with_its_name(tmp_path, monkeypa
     }
 
 
+def test_dead_alias_does_not_make_synthesis_critical(tmp_path, monkeypatch, capsys):
+    text = """\
+module top(input a, output y);
+  wire [1:0] x;
+  wire unused_x = x[1];
+  assign y = a;
+endmodule
+"""
+    request_path = _setup(tmp_path, monkeypatch, text)
+    assert main(["synthesize", request_path, "--format", "json"]) == 0
+    structural = json.loads(capsys.readouterr().out)["structural"]
+    assert structural["undriven_nets"] == 0
+    assert structural["open_inputs"] == []
+    assert structural["has_critical"] is False
+
+
 def test_cells_the_liberty_does_not_describe_are_disclosed_not_guessed(
     tmp_path, monkeypatch
 ):

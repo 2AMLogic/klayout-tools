@@ -1691,6 +1691,30 @@ the root cell as an empty `(INSTANCE)`, and sub-instance cells whose first
 path component is an instance of the scope's module. Same skip conditions as
 the endpoint check above.
 
+**A non-zero `INTERCONNECT` across one bit of an internal bus is rejected up
+front** (issue #11977). Icarus 13.0 applies no delay between two instance pins
+on such a net: it compiles and runs the test, then reports each entry as
+`Could not find intermodpath!`, so the run cannot produce a report. `klt`
+refuses before the build and names each arc and the shared bit (the first
+five). Any non-zero delay member counts, whatever `options.sdf.corner`
+selects. The refusal's `error.sdf.dropped` still counts the zero-delay
+entries on internal-bus nets
+(`zero_delay_internal_bus_net_interconnect`). **Workaround:** in the simulated
+netlist, connect every pin on that bit to a scalar wire and, if something else
+reads the bus, keep it driven with `assign <bus>[<bit>] = <wire>;`. The SDF
+names pins, so it needs no change.
+
+It applies when both endpoints are `<instance><DIVIDER><pin>` pins of the top
+cell whose nets, after `assign` aliases, are the same bit of an internal
+vector wider than one bit. Scalar nets (including an escaped scalar literally
+named `\nb[2] `), one-bit vectors, port bits and endpoints the netlist parse
+cannot resolve are not refused here, and neither is a netlist outside the
+gate-level grammar (ANSI header, behavioral RTL). The same is true when the
+netlist module (or a module on the `options.sdf.scope` path) has no single
+unconditional definition: defined more than once, or with an `` `ifdef `` /
+`` `ifndef `` around or inside it. Any of those that Icarus cannot annotate
+still fails on the post-run diagnostic gate.
+
 **A zero-delay `INTERCONNECT` onto an `assign`-aliased top-level port bit is
 dropped before annotation, and counted** (issue #2285). A P&R backend drives
 a constant output through a tie cell plus a Verilog `assign` alias rather
@@ -2461,7 +2485,7 @@ the run and identify the affected cell arcs in `arcs`.
 | `zero_delay_alias_port_interconnect` | SDF-text normalization (issue #2285) | An `INTERCONNECT` entry whose destination is a top-level port bit the netlist drives through an `assign` alias, carrying zero delay at every corner, was removed before annotation because Icarus cannot insert an intermodpath across that join. |
 | `zero_delay_physical_only_interconnect` | SDF-text normalization (issue #2363) | An `INTERCONNECT` entry from a bit-selected top-level input port onto a physical-only instance was removed before annotation. Icarus can annotate only the last-declared load on the port bit's net. Zero delay at every corner makes the removal timing-neutral even when the physical-only instance is that load. |
 | `zero_delay_bus_port_source_interconnect` | SDF-text normalization (issue #2984) | An `INTERCONNECT` entry whose source is a bit-selected top-level **input** port (`ui_in[3] u1.A`), whatever its destination, carrying zero delay at every corner, was removed before annotation because Icarus can fail to insert an intermodpath from such a source (`Could not find intermodpath!`). Entries the `zero_delay_physical_only_interconnect` pass already removed are not counted again. A non-zero entry of the same shape is left in place and still fails the run. |
-| `zero_delay_internal_bus_net_interconnect` | SDF-text normalization (issue #6075) | An `INTERCONNECT` entry running across a bit-select of an **internal** wire — both endpoints ordinary instance pins whose parsed netlist connections resolve to the same bit-select of a wire that is not a top-level port — carrying zero delay at every corner, was removed before annotation. Measured live on Icarus 13.0: Icarus inserts **no** intermodpath for *every* entry on such a net (0-of-N at any fanout, unlike a port bit's last-declared-survivor rule), and the entry text is byte-identical to an entry on a scalar net that annotates cleanly, so the decision is made from the same gate-level parse the run already compiles, not from the SDF text. A non-zero entry on the identical net is left in place and still fails the run. |
+| `zero_delay_internal_bus_net_interconnect` | SDF-text normalization (issue #6075) | An `INTERCONNECT` entry running across a bit-select of an **internal** wire — both endpoints ordinary instance pins whose parsed netlist connections resolve to the same bit-select of a wire that is not a top-level port — carrying zero delay at every corner, was removed before annotation. Measured live on Icarus 13.0: Icarus inserts **no** intermodpath for *every* entry on such a net (0-of-N at any fanout, unlike a port bit's last-declared-survivor rule), and the entry text is byte-identical to an entry on a scalar net that annotates cleanly, so the decision is made from the same gate-level parse the run already compiles, not from the SDF text. A non-zero entry on the identical net is never dropped: the run is refused before the build (issue #11977, above). |
 | `iopath_interconnect_only` | Requested mode (issue #2364) | The request selected `options.sdf.entries: "interconnect"`, so every non-`INTERCONNECT` delay entry — on a real `write_sdf` output, the `IOPATH` module-path delays — was removed before annotation and counted here. Only ever present on a run that selected the mode. The cell models' own `specify` delays then apply unless `options.build_args` carries `-gno-specify`; see `model_path_delays_in_force` (issue #11383). |
 | `iopath_ifnone_edge_modpath` | SDF-text normalization (issue #2885) | An `IOPATH` entry onto a cell arc whose only module paths in the cell's own Verilog model are `ifnone` + edge-sensitive (gf180mcu XOR/XNOR/MUX-select/half-adder-sum arcs) was removed before annotation, because Icarus discards those paths at elaboration and no `IOPATH` can match them. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc, sorted — naming every arc that ran with no module-path delay. |
 | `iopath_bus_bit_modpath` | SDF-text normalization (issue #2958) | A bit-selected `IOPATH` entry (`IOPATH A_CLK A_DOUT[0]`) onto a bus output that the cell's own Verilog model reaches only through a whole-vector module path (a hard macro's `(A_CLK *> A_DOUT)`) was removed before annotation, because Icarus registers no per-bit modpath. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc (`to` is the bus, bit-select dropped), sorted. |

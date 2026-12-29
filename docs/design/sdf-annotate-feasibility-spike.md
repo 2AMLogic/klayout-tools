@@ -547,6 +547,14 @@ covers the raw-simulator verdicts and the end-to-end run that previously
 refused with "did not fully apply" and four diagnostics. The run now
 completes and reports the count under this class.
 
+**2026-12-29 addendum (issue #11977):** the non-zero entries are now refused
+before the build instead of after the run. The refusal reads a narrower pin
+map than the drop, measured on the same Icarus 13.0: a scalar net literally
+named `\nb[2] ` and the bit of a one-bit vector annotate a non-zero delay
+cleanly, so neither is refused. An `assign` alias of a wider vector's bit
+fails like the bit itself. See
+`tests/test_functional_verification_sdf_internal_bit_refusal.py`.
+
 **§3.7.2 Which load on a port bit survives** (2026-12-29, issue #11990).
 Same method (raw `iverilog`/`vvp` 13.0, one non-zero entry per sink, verdict
 read from the waveform and the transcript). The bit's one modpath goes to the
