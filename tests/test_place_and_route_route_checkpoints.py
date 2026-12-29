@@ -570,6 +570,47 @@ def test_cli_refuses_the_flag_without_resume_or_with_another_mode(
     assert message in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
+def test_cli_resumes_from_the_checkpoint_with_both_flags(tmp_path, monkeypatch, capsys):
+    """``--resume --route-checkpoint <pass>`` through the CLI: exit 0, the
+    report names the pass, and ``--format text`` prints the stage's list."""
+    path, state, _ = _failing_env(tmp_path, monkeypatch)
+    state.update(fail_repair=None)
+    _stub_merge_def_to_gds(monkeypatch)
+    assert (
+        main(
+            [
+                "place-and-route",
+                path,
+                "--format",
+                "json",
+                "--resume",
+                "--route-checkpoint",
+                "0",
+            ]
+        )
+        == 0
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["resume"]["route_checkpoint"] == 0
+    assert _listed(report) == [(0, 0), (1, 7)]
+    state["read_dbs"] = []
+    assert (
+        main(
+            [
+                "place-and-route",
+                path,
+                "--format",
+                "text",
+                "--resume",
+                "--route-checkpoint",
+                "0",
+            ]
+        )
+        == 0
+    )
+    assert "route_checkpoints=" in capsys.readouterr().out
+
+
 def test_api_refuses_a_negative_pass_a_short_target_and_the_batch_backend(
     tmp_path, monkeypatch
 ):
@@ -641,6 +682,16 @@ def test_record_is_written_atomically_and_malformed_is_no_record(tmp_path):
         "status": "running",
         "checkpoints": [],
     }
+    assert not (tmp_path / "top_route_checkpoints.json.tmp").exists()
+    # A record that cannot be serialised is dropped, never raised.
+    checkpoints.write_record(
+        out,
+        "top",
+        input_hash="h",
+        status="running",
+        checkpoints=[{"pass_index": object()}],
+    )
+    assert checkpoints.load_record(out, "top")["input_hash"] == "h"  # the old one
     assert not (tmp_path / "top_route_checkpoints.json.tmp").exists()
     for text in ("{", "[]", json.dumps({"schema": "other", "checkpoints": []})):
         (tmp_path / "top_route_checkpoints.json").write_text(text)

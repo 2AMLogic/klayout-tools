@@ -58,7 +58,6 @@ from .place_and_route_base import (
     _ANTENNA_REPAIR_PASS_LINE,
     PlaceAndRouteError,
 )
-from .place_and_route_cell_libraries import _ANTENNA_DIODE_CELLS
 from .place_and_route_checkpoints import (
     checkpoint_odb_path,
     pass_drc_report_path,
@@ -113,35 +112,6 @@ def _disable_via_gen(value: Any) -> bool:
     if not isinstance(value, bool):
         raise PlaceAndRouteError("request.route_disable_via_gen must be a boolean")
     return value
-
-
-def _antenna_diode_absent(library: dict[str, Any] | None) -> bool:
-    """True when the request states ``library.antenna_diode: null`` (#4274)."""
-    return library is not None and library.get("antenna_diode", ()) is None
-
-
-def _route_diode_cell(cell_library: str, library: dict[str, Any] | None) -> str | None:
-    """The antenna-repair diode master, or ``None`` when the library has none."""
-    if _antenna_diode_absent(library):
-        return None
-    if library is not None and "antenna_diode" in library:
-        return library["antenna_diode"][0]
-
-    return _ANTENNA_DIODE_CELLS[cell_library][0]
-
-
-def _repair_iterations(diode_cell: str | None, requested: int) -> int:
-    """Antenna-repair iterations to emit: 0 when there is no diode to insert."""
-    return 0 if diode_cell is None else requested
-
-
-def final_pass(
-    cell_library: str, library: dict[str, Any] | None, requested: int
-) -> int:
-    """The index of the route stage's last ``detailed_route`` pass: the
-    number of repair reroutes it emits, ``0`` without a diode (issue #11979:
-    what both the script and its checkpoint bookkeeping need)."""
-    return _repair_iterations(_route_diode_cell(cell_library, library), requested)
 
 
 @dataclass(frozen=True)

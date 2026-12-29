@@ -18,8 +18,6 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING
 
-from .place_and_route_script import _stage_script_lines
-
 if TYPE_CHECKING:
     from .place_and_route_clock import ClockConstraints
     from .place_and_route_macro_views import MacroViews
@@ -30,23 +28,25 @@ if TYPE_CHECKING:
 
 
 def script_composer(
+    build: Callable[..., list[str]],
     checks: _RequestLevelChecks,
     tech_lef: str,
     cell_lef: str,
     liberty_path: str,
-    output_dir: str,
     macro_liberty_paths: list[str],
     views: MacroViews,
 ) -> Compose:
-    """Bind one run's resolved inputs (``checks``, which carries the
-    ``dont_touch`` protection, plus the resolved LEF and liberty paths, the
-    output directory, the macro liberties and the ``macro_views`` writer) to
-    ``_stage_script_lines``. The per-stage call supplies
+    """Bind one run's resolved inputs to ``build`` (``_stage_script_lines``,
+    passed in so the caller's namespace -- and a test's patch of it -- is the
+    one used): ``checks``, which carries the ``dont_touch`` protection, the
+    resolved LEF and liberty paths, the macro liberties and the
+    ``macro_views`` writer, whose output directory and top name place the
+    stage checkpoints. The per-stage call supplies
     ``stage``, its ``clocks``, the checkpoint it reads (``None`` at
     ``floorplan``) and ``route_from_pass`` (issue #11979), and writes the
     stage's own ``<top>_<stage>.odb`` checkpoint path under ``output_dir``."""
-    build = partial(
-        _stage_script_lines,
+    stage_lines = partial(
+        build,
         instance_groups=checks.instance_groups,
         tech_lef=tech_lef,
         cell_lef=cell_lef,
@@ -67,7 +67,7 @@ def script_composer(
         power_activity=checks.power_activity,
         cell_library=checks.cell_library,
         seed=checks.seed,
-        output_dir=output_dir,
+        output_dir=views.output_dir,
         route_critical_nets_percentage=checks.route_critical_nets_percentage,
         placement_density=checks.placement_density,
         route_congestion_iterations=checks.route_congestion_iterations,
@@ -87,12 +87,12 @@ def script_composer(
         checkpoint_in: str | None,
         route_from_pass: int | None,
     ) -> list[str]:
-        lines = build(
+        lines = stage_lines(
             stage=stage,
             clocks=clocks,
             checkpoint_in=checkpoint_in,
             checkpoint_out=os.path.join(
-                output_dir, f"{checks.hdl_toplevel}_{stage}.odb"
+                views.output_dir, f"{checks.hdl_toplevel}_{stage}.odb"
             ),
             route_from_pass=route_from_pass,
         )

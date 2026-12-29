@@ -49,6 +49,8 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from glob import escape as _glob_escape
 from glob import glob as _glob
 from shutil import copyfile
@@ -510,6 +512,18 @@ class RouteStage:
         """False only for a route stage resumed from a checkpoint: no
         ``detailed_route`` pass 0 ran in that session."""
         return stage != "route" or self.inherited is None
+
+
+@contextmanager
+def failure_recorded(book: RouteStage, stage: str) -> Iterator[None]:
+    """Around a stage's engine run: a route stage that raises has its
+    completed checkpoints recorded and named on the error, and every error
+    passes through unchanged."""
+    try:
+        yield
+    except PlaceAndRouteError as exc:
+        book.attach_failure(stage, exc)
+        raise
 
 
 def _count_text(checkpoint: dict[str, Any]) -> str:

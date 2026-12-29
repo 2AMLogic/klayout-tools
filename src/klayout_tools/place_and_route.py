@@ -979,11 +979,11 @@ def _run_single_corner(
     lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
     compose = _stage_script.script_composer(
+        _stage_script_lines,
         checks,
         tech_lef,
         cell_lef,
         liberty_path,
-        output_dir,
         macro_liberty_paths,
         views,
     )
@@ -1050,7 +1050,7 @@ def _run_single_corner(
         )
         route_stage.before_launch(stage)
 
-        try:
+        with _checkpoints.failure_recorded(route_stage, stage):  # issue #11979
             completed, script_path, lines = _fence_release.run_stage_releasing(
                 run_stage,
                 stage,
@@ -1099,9 +1099,6 @@ def _run_single_corner(
                 )
                 inventory = clocks.stage_inventory(metrics, completed.stdout or "")
                 inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
-        except PlaceAndRouteError as exc:
-            route_stage.attach_failure(stage, exc)  # issue #11979
-            raise
         route_stage.after_stage(stage)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
