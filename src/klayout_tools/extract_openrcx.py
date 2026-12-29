@@ -37,6 +37,7 @@ from ._provenance import INPUT_ROLE_LAYOUT, build_provenance
 from ._request_fields import check_known_fields
 from ._tcl import tcl_literal
 from .env_provenance import find_checkout_root
+from .env_provenance_repo import output_root
 from .extract_base import SCHEMA_VERSION, ExtractError
 from .output_lock import hold_output_dir
 
@@ -127,7 +128,9 @@ def _parse_request(request: dict[str, Any], base_dir: str) -> _Request:
     lefs = request.get("lefs")
     if not isinstance(lefs, list) or not lefs:
         raise _fail("lefs", "must be a non-empty array of cell and macro LEF paths")
-    merge_via_res = request.get("merge_via_res", True)
+    merge_via_res = request.get("merge_via_res")
+    if merge_via_res is None:  # absent or `null`, as for other request fields
+        merge_via_res = True
     if not isinstance(merge_via_res, bool):
         raise _fail("merge_via_res", "must be a boolean")
     output_dir = request.get("output_dir")
@@ -242,7 +245,7 @@ def _run_corner(
         error_cls=ExtractError,
     )
     completed = run_openroad(
-        script, metrics, error_cls=ExtractError, repo_root=checkout
+        script, metrics, error_cls=ExtractError, repo_root=output_root(checkout)
     )
     with completed.diagnostics(ExtractError):
         if completed.returncode != 0:
@@ -328,6 +331,11 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
                 raise ExtractError("an OpenRCX input changed during extraction")
             for corner, path in finals.items():
                 os.replace(partials[corner], path)
+            # Hashed while the directory is still this run's.
+            spefs = {
+                corner: _spef_envelope(path, checkout=checkout, base_dir=base_dir)
+                for corner, path in finals.items()
+            }
         except OSError as exc:
             raise ExtractError(
                 f"could not write to output directory '{req.output_dir}': {exc}"
@@ -364,9 +372,7 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
         "def_net_count": def_net_count,
         "corners": {
             corner: {
-                "spef": _spef_envelope(
-                    finals[corner], checkout=checkout, base_dir=base_dir
-                ),
+                "spef": spefs[corner],
                 "rules": envelope(req.corners[corner]["rules"]),
                 "tech_lef": envelope(req.corners[corner]["tech_lef"]),
                 "net_count": run["net_count"],

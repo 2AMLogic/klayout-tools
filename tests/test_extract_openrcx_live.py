@@ -7,11 +7,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from test_post_route_sta import _LIVE_ONLY, _propagated_constraints, _write_request
-
 from klayout_tools import post_route_sta
 from klayout_tools.extract_openrcx import run_openrcx_extract
 from klayout_tools.post_route_sta import run_sta
+from test_post_route_sta import _LIVE_ONLY, _propagated_constraints, _write_request
 
 _ROUTED_DEF = Path(__file__).parent / "fixtures" / "openrcx" / "routed.def"
 

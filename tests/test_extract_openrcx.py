@@ -170,7 +170,9 @@ def test_report_records_every_digest(design, monkeypatch, capsys):
         assert entry["net_count"] == 2
         assert entry["rules"]["sha256"] == _sha(design / f"rules.{corner}")
         assert entry["tech_lef"]["sha256"] == _sha(design / f"tech_{corner}.tlef")
-        assert entry["spef"]["sha256"] == _sha(design / "spef" / f"routed.{corner}.spef")
+        assert entry["spef"]["sha256"] == _sha(
+            design / "spef" / f"routed.{corner}.spef"
+        )
     assert report["warnings"] == []
     assert _spefs(design) == sorted(f"routed.{c}.spef" for c in _CORNERS)
     # No absolute host path anywhere in a report for an out-of-repo request.
@@ -206,11 +208,13 @@ def test_default_output_dir_and_a_corner_subset(design, monkeypatch, capsys):
     _stub_engine(monkeypatch)
     request = _request(("nom",))
     del request["output_dir"]
+    request["merge_via_res"] = None  # `null` means the default, `true`
 
     code, report = _run(design, request, capsys)
 
     assert code == 0
     assert list(report["corners"]) == ["nom"]
+    assert report["merge_via_res"] is True
     assert (design / ".klt" / "openrcx" / "routed.nom.spef").is_file()
 
 
@@ -308,8 +312,9 @@ def test_an_unreadable_rules_file_is_refused(design, monkeypatch, capsys):
     code, payload = _run(design, _request(), capsys)
 
     assert code == 1
-    assert "'corners.min.rules' names a file that cannot be read" in (
-        payload["error"]["message"]
+    assert (
+        "'corners.min.rules' names a file that cannot be read"
+        in (payload["error"]["message"])
     )
     assert scripts == {}
 
