@@ -7,8 +7,8 @@ nothing, and ``klt erc`` rightly skips the tie as degenerate). Coordinates are
 database units read from the cited GDS; a rectangle stands for the part of a
 polygon that matters to the tie.
 
-- gf180mcu: ``filltie`` + ``inv_1`` of ``gf180mcu_fd_sc_mcu7t5v0`` (1 nm dbu,
-  open_pdks f6eeac7d). The 9t library draws the same layers on a taller row.
+- gf180mcu: ``filltie`` + ``inv_1`` of ``gf180mcu_fd_sc_mcu7t5v0`` and of
+  ``gf180mcu_fd_sc_mcu9t5v0`` (1 nm dbu, open_pdks f6eeac7d).
 - IHP: ``sg13g2_inv_1`` (IHP-Open-PDK v0.3.0; ``sg13cmos5l_inv_1`` at v.0.4.0
   has the same boxes), 1 nm dbu. It draws its own ties, and no nSD.
 - ASAP7: ``TAPCELL_ASAP7_75t_R`` + ``INVx1_ASAP7_75t_R`` (lambdapdk v0.2.17
@@ -100,44 +100,122 @@ _COMP, _NWELL, _PPLUS, _NPLUS, _CONTACT, _METAL1, _POLY = (
     (30, 0),
 )
 
-GF180MCU = Cells(
-    dbu=0.001,
-    label_layer=(34, 10),
-    diffusion_layer=_COMP,
-    contact_layer=_CONTACT,
-    die=((0, 0), (-5000, -5000, 9000, 9000)),
-    fixed=(
-        # One n-well over both cells' upper halves.
-        (_NWELL, (-430, 1760, 3790, 4350)),
-        # inv_1 (at x=1120): n+ NMOS and p+ PMOS diffusion, gate, rails.
-        (_NPLUS, (920, -200, 3560, 1760)),
-        (_PPLUS, (1320, 1760, 3560, 4120)),
-        (_COMP, (1300, 340, 2780, 1160)),
-        (_COMP, (1400, 2360, 2780, 3580)),
-        (_POLY, (1740, 120, 2340, 3800)),
-        (_CONTACT, (1910, 1420, 2130, 1640)),
-        (_METAL1, (1830, 1200, 2155, 2200)),
-        (_METAL1, (0, -300, 3360, 1185)),
-        (_METAL1, (0, 2530, 3360, 4220)),
-        (_METAL1, (0, 1930, 1120, 2600)),
-    ),
-    nwell_tap=Side(
-        diffusion=(360, 1920, 760, 3560),
-        contacts=(
-            (450, 1990, 670, 2210),
-            (450, 2630, 670, 2850),
-            (450, 3270, 670, 3490),
+
+def _gf180mcu(
+    *,
+    nwell: Box,
+    nplus: Box,
+    pplus: Box,
+    nmos: Box,
+    pmos: Box,
+    gate: Box,
+    gate_contact: Box,
+    pin: Box,
+    metal1: tuple[Box, ...],
+    well_tap: Side,
+    substrate_tap: Side,
+) -> Cells:
+    """``filltie`` at x=0 with ``inv_1`` at x=1120; arguments are placed boxes."""
+    return Cells(
+        dbu=0.001,
+        label_layer=(34, 10),
+        diffusion_layer=_COMP,
+        contact_layer=_CONTACT,
+        die=((0, 0), (-5000, -5000, 9000, 11000)),
+        fixed=(
+            # One n-well over both cells' upper halves.
+            (_NWELL, nwell),
+            # inv_1: n+ NMOS and p+ PMOS diffusion, gate, pin and rails.
+            (_NPLUS, nplus),
+            (_PPLUS, pplus),
+            (_COMP, nmos),
+            (_COMP, pmos),
+            (_POLY, gate),
+            (_CONTACT, gate_contact),
+            (_METAL1, pin),
+            *((_METAL1, shape) for shape in metal1),
         ),
-        implant=(_NPLUS, (200, 1760, 920, 3720)),
-        foreign_implant=(_PPLUS, (200, 1760, 920, 3720)),
+        nwell_tap=well_tap,
+        substrate_tap=substrate_tap,
+    )
+
+
+def _gf180mcu_tap(
+    diffusion: Box,
+    contacts: tuple[Box, ...],
+    implant: Box,
+    *,
+    own: Layer,
+    other: Layer,
+    label_at: tuple[int, int],
+) -> Side:
+    return Side(diffusion, contacts, (own, implant), (other, implant), label_at)
+
+
+GF180MCU_7T = _gf180mcu(
+    nwell=(-430, 1760, 3790, 4350),
+    nplus=(920, -200, 3560, 1760),
+    pplus=(1320, 1760, 3560, 4120),
+    nmos=(1300, 340, 2780, 1160),
+    pmos=(1400, 2360, 2780, 3580),
+    gate=(1740, 120, 2340, 3800),
+    gate_contact=(1910, 1420, 2130, 1640),
+    pin=(1830, 1200, 2155, 2200),
+    # Both rails across the row, then filltie's stubs down to its contacts.
+    metal1=(
+        (0, -300, 3360, 300),
+        (0, 3620, 3360, 4220),
+        (0, -300, 1120, 1185),
+        (0, 1930, 1120, 4220),
+    ),
+    well_tap=_gf180mcu_tap(
+        (360, 1920, 760, 3560),
+        ((450, 1990, 670, 2210), (450, 2630, 670, 2850), (450, 3270, 670, 3490)),
+        (200, 1760, 920, 3720),
+        own=_NPLUS,
+        other=_PPLUS,
         label_at=(570, 3920),
     ),
-    substrate_tap=Side(
-        diffusion=(280, 280, 840, 1280),
-        contacts=((450, 400, 670, 620), (450, 905, 670, 1125)),
-        implant=(_PPLUS, (200, 200, 920, 1360)),
-        foreign_implant=(_NPLUS, (200, 200, 920, 1360)),
+    substrate_tap=_gf180mcu_tap(
+        (280, 280, 840, 1280),
+        ((450, 400, 670, 620), (450, 905, 670, 1125)),
+        (200, 200, 920, 1360),
+        own=_PPLUS,
+        other=_NPLUS,
         label_at=(570, 0),
+    ),
+)
+
+GF180MCU_9T = _gf180mcu(
+    nwell=(-430, 2265, 3790, 5470),
+    nplus=(920, -200, 3560, 2265),
+    pplus=(1320, 2265, 3560, 5240),
+    nmos=(1300, 345, 2780, 1665),
+    pmos=(1400, 2865, 2780, 4695),
+    gate=(1740, 125, 2340, 4915),
+    gate_contact=(1910, 1835, 2130, 2055),
+    pin=(1830, 1210, 2190, 2530),
+    metal1=(
+        (0, -450, 3360, 450),
+        (0, 4590, 3360, 5490),
+        (0, -450, 1120, 1910),
+        (0, 2340, 1120, 5490),
+    ),
+    well_tap=_gf180mcu_tap(
+        (360, 2425, 720, 3855),
+        ((430, 2495, 650, 2715), (430, 2965, 650, 3185), (430, 3435, 650, 3655)),
+        (200, 2265, 880, 4015),
+        own=_NPLUS,
+        other=_PPLUS,
+        label_at=(560, 5040),
+    ),
+    substrate_tap=_gf180mcu_tap(
+        (360, 410, 720, 1785),
+        ((430, 555, 650, 775), (430, 1025, 650, 1245), (430, 1495, 650, 1715)),
+        (200, 250, 880, 1865),
+        own=_PPLUS,
+        other=_NPLUS,
+        label_at=(560, 0),
     ),
 )
 

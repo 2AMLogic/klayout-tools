@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from helpers.erc_pnr_cells import ASAP7, GF180MCU, IHP
+from helpers.erc_pnr_cells import ASAP7, GF180MCU_7T, GF180MCU_9T, IHP
 from klayout_tools.cli import main
 from klayout_tools.place_and_route_cell_libraries import (
     _NO_TAPCELL_LIBRARIES,
@@ -26,14 +26,14 @@ _CASES = {
         "family",
         "gf180mcu.map",
         "gf180mcu_7t_6M",
-        GF180MCU,
+        GF180MCU_7T,
     ),
     "gf180mcu_fd_sc_mcu9t5v0": (
         "gf180mcuC",
         "exact",
         "gf180mcuC.map",
         "gf180mcu_9t_6M",
-        GF180MCU,
+        GF180MCU_9T,
     ),
     "sg13g2_stdcell": ("ihp-sg13g2", "family", "sg13g2.map", "sg13g2", IHP),
     "sg13cmos5l_stdcell": (
