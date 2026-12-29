@@ -20,7 +20,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
-from klayout_tools.drc import run_drc
+from klayout_tools.drc import _apply_context, run_drc
 from klayout_tools.drc_check_kinds import (
     _ANTENNA_CHECKS,
     _AREA_CHECKS,
@@ -32,7 +32,10 @@ from klayout_tools.drc_check_kinds import (
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
 )
-from klayout_tools.drc_layer_selection import SELECTION_VACUOUS_CHECKS
+from klayout_tools.drc_layer_selection import (
+    CONTEXT_SELECTORS,
+    SELECTION_VACUOUS_CHECKS,
+)
 
 # `tests/test_drc.py` shadows pytest's `tmp_path` to seed a `.git` marker so
 # the layout resolves as a repo-relative input; nothing here reads the `file`
@@ -395,3 +398,29 @@ def test_selection_vacuous_checks_is_every_dispatched_kind_but_the_two_carve_out
     excluded = _COMP_COVERAGE_CHECKS | _TAP_DISTANCE_CHECKS | {"net_space"}
 
     assert SELECTION_VACUOUS_CHECKS == dispatched - excluded
+
+
+@pytest.mark.parametrize(
+    ("mode", "kept"),
+    [("near", [0, 100]), ("far", [200]), ("overlapping", [0])],
+)
+def test_apply_context_selects_by_mode(mode, kept):
+    """Of three boxes -- one overlapping the context, one only touching it,
+    one clear of it -- each known context mode keeps its own subset (#12046)."""
+    assert set(CONTEXT_SELECTORS) == {"near", "far", "overlapping"}
+    region = kdb.Region()
+    for left in (0, 100, 200):
+        region.insert(kdb.Box(left, 0, left + 10, 10))
+    context = kdb.Region()
+    context.insert(kdb.Box(0, 0, 5, 10))  # overlaps the first box
+    context.insert(kdb.Box(110, 0, 120, 10))  # abuts the second
+
+    selected = _apply_context(region, context, 0.0, mode, 0.001)
+
+    assert sorted(polygon.bbox().left for polygon in selected.each()) == kept
+
+
+def test_apply_context_refuses_an_unknown_mode():
+    """An unlisted mode raises rather than being measured as another one."""
+    with pytest.raises(KeyError, match="inside"):
+        _apply_context(kdb.Region(), kdb.Region(), 0.0, "inside", 0.001)

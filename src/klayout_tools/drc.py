@@ -106,6 +106,7 @@ from .drc_edge_band import run_edge_band_check, validate_edge_band
 from .drc_enclosing_reduction import two_layer_edge_pairs
 from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
+    CONTEXT_SELECTORS,
     _cell_region_or_empty,
     carve,
     cell_other_region,
@@ -605,8 +606,7 @@ def _apply_context(
     ``"near"`` (touching), ``"far"``, or ``"overlapping"`` (by area, #12046)."""
     size_dbu = round(sized_by_um / dbu)
     ctx = context_region.sized(size_dbu) if size_dbu else context_region
-    select = {"near": region.interacting, "far": region.not_interacting}
-    return select.get(mode, region.overlapping)(ctx)
+    return getattr(region, CONTEXT_SELECTORS[mode])(ctx)
 
 
 def _context_region(

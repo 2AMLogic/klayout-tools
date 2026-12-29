@@ -77,17 +77,24 @@ def _by_dualgate(
     base: tuple[int, int],
     mv: bool,
     subtract: tuple[tuple[int, int], ...],
-    **context: object,
+    context_layers: tuple[tuple[int, int], ...] = (),
+    context: str | None = None,
+    context2_layers: tuple[tuple[int, int], ...] = (),
+    context2: str | None = None,
 ) -> DerivedLayer:
     """``base`` polygons of one voltage column (``overlapping`` ``Dualgate``
-    for 5V/6V, not touching it for 3.3V), minus ``subtract``."""
+    for 5V/6V, not touching it for 3.3V), minus ``subtract``, then split by
+    the optional ``DerivedLayer`` context stages."""
     return DerivedLayer(
         base=base,
         sized_by_um=0.0,  # unsized marker, as in the PDK's own deck
         intersect_with=_DUALGATE,
         mode="overlapping" if mv else "not_interacting",
+        context_layers=context_layers,
+        context=context,
+        context2_layers=context2_layers,
+        context2=context2,
         subtract=subtract,
-        **context,
     )
 
 
@@ -126,9 +133,8 @@ def gate_rules(
                     mv,
                     _PL_EXCLUDED,
                     # `poly_pl_mv.outside(sramcore)`, 5V/6V only.
-                    **(
-                        {"context_layers": (_SRAMCORE,), "context": "far"} if mv else {}
-                    ),
+                    context_layers=(_SRAMCORE,) if mv else (),
+                    context="far" if mv else None,
                 ),
                 other_derived_layer=_COMP_PL,
                 scope="7.7 Poly2",

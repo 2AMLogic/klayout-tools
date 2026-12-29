@@ -52,6 +52,16 @@ _OTHER_DERIVED_MODES = frozenset(
     {"sized_intersection", "overlapping", "not_interacting"}
 )
 
+# `DerivedLayer.context` / `.context2` mode -> the `kdb.Region` method that
+# selects by it. The one list of known modes: the validator accepts its keys
+# and `drc._apply_context` dispatches on it, so a mode cannot be accepted and
+# then measured as a different one.
+CONTEXT_SELECTORS = {
+    "near": "interacting",
+    "far": "not_interacting",
+    "overlapping": "overlapping",
+}
+
 # Check kinds for which an *empty primary region* -- the rule's own `layer`
 # region after `rule.layer_selection` is applied (`select_primary_region`)
 # -- provably reports no violation, so a rule whose selection selects away
@@ -376,10 +386,10 @@ def validate_derived_contexts(rule_id: str, derived: DerivedLayer, field: str) -
         ("context", derived.context, derived.context_layers),
         ("context2", derived.context2, derived.context2_layers),
     ):
-        if context not in (None, "near", "far", "overlapping"):
+        if context is not None and context not in CONTEXT_SELECTORS:
             raise DrcError(
                 f"rule '{rule_id}': unknown {field} {name} "
-                f"'{context}' (known: near, far, overlapping, or unset)"
+                f"'{context}' (known: {', '.join(CONTEXT_SELECTORS)}, or unset)"
             )
         if (context is None) == bool(layers):
             raise DrcError(
